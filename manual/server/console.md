@@ -3,7 +3,7 @@
 `console_listen` serves the web console and the management API on one address, over TLS. `api_listen` serves the API
 alone, so a script on another host can call it with an API token. The socket in the runtime directory keeps serving as
 before. Only a binary built with the console holds the web console.
-[Build and test from source](building.md#build-with-the-web-console) says how to build one. Such a build holds the
+[Build with the web console](building.md#build-with-the-web-console) says how to build one. Such a build holds the
 console of the same checkout, from the `console/` directory.
 
 ## Turn on the web console
@@ -26,10 +26,10 @@ Then follow these steps:
 5. On a new server, [Setting Up the First Administrator](../console/setup.md) says how to use the setup token. Then log
    in with the account.
 
-[Encrypted DNS](encrypted-dns.md#a-certificate-that-the-server-makes) says when the server makes a new certificate, and
-the browser warns again. To get a certificate that a browser trusts at once, name `tls_certificate_file` and
-`tls_private_key_file` in place of `tls_self_signed`, or use `acme_names`. [The web console](#the-web-console) below
-gives the rules of the [door](glossary.md#door), the proxy and HTTP/3.
+[A certificate that the server makes](encrypted-dns.md#a-certificate-that-the-server-makes) says when the server
+makes a new certificate, and the browser warns again. To get a certificate that a browser trusts at once, name `tls_certificate_file` and
+`tls_private_key_file` in place of `tls_self_signed`, or use `acme_names`. [The web console](#the-web-console) gives
+the rules of the [door](glossary.md#door), the proxy and HTTP/3.
 
 ## Turn on `api_listen`
 
@@ -157,13 +157,13 @@ a TLS proxy in front of the socket.
 ## Metrics and logs
 
 Four metrics count the connections, the failed handshakes, the refused attempts and the bodies that waited, with the
-label `door`. [Logs and metrics](observability.md#the-doors-of-the-api) lists them. A failed login writes an `INFO`
+label `door`. [The doors of the API](observability.md#the-doors-of-the-api) lists them. A failed login writes an `INFO`
 line with the client address and the name. No line carries a password, a token or a cookie.
 
 ## The web console
 
 The web console is a set of web pages inside the binary. It runs in a browser, and it calls the API on the address that
-served it. [Build and test from source](building.md#build-with-the-web-console) says how to build a binary with it.
+served it. [Build with the web console](building.md#build-with-the-web-console) says how to build a binary with it.
 [Turn on the web console](#turn-on-the-web-console) shows the steps. A certificate from files or from ACME works as it
 does for `api_listen`:
 
@@ -176,9 +176,9 @@ tls_private_key_file = "/etc/letsencrypt/live/dns.example.net/privkey.pem"
 Then open `https://dns.example.net:5343/` in a browser, and log in with an account. [Accounts](accounts.md) says how to
 make the first administrator.
 
-`console_listen` follows the rules of `api_listen`. It uses the same certificate, the server refuses the same lists for
-it, it has the same limits, and a revision changes it with no restart. Under `/api`, it answers as `api_listen` does.
-Every other path is a page or a file of the console. An address and port cannot be in both lists.
+`console_listen` follows the rules of `api_listen`. It uses the same certificate, and the server refuses the same lists
+for it. It has the same limits, and a revision changes it with no restart. Under `/api`, it answers as `api_listen`
+does. Every other path is a page or a file of the console. An address and port cannot be in both lists.
 
 A binary built without the console refuses a revision that names an address in `console_listen`. It says that this
 build holds no console, so build it with the console or use `api_listen`.
@@ -194,8 +194,8 @@ The proxy connects to `console_listen` over TLS, and the browser connects to the
 the proxy. [Behind a reverse proxy](#behind-a-reverse-proxy) says how the server reads `api_client_header`.
 
 Each page of the console goes out with a `Content-Security-Policy` header. It lists the hash of each script that the
-pages carry, so it can be longer than 4 KiB. nginx keeps the headers of an answer in one buffer of 4 KiB on most
-machines, and it refuses a longer header with 502. A `location` of the console for nginx:
+pages carry, so it can be longer than 4 KiB. On most machines nginx keeps the headers of an answer in one buffer of
+4 KiB, and it refuses a longer header with 502. A `location` of the console for nginx:
 
 ```nginx
 location / {
@@ -229,13 +229,12 @@ console_http3 = true
 
 Open UDP port 5343 in the firewall as well as TCP port 5343. A browser learns of the door from the `Alt-Svc` header,
 which [How a browser finds HTTP/3](#how-a-browser-finds-http3) explains. A request over HTTP/3 meets the same rules as
-over TCP: the certificate, the session, the forgery token, the
-failed attempts, the body limits, the policy of the pages, and the rule of a proxy of `api_trust`. The address of a
-client is the address that its QUIC handshake proved.
+over TCP. These are the certificate, the session, the forgery token, the failed attempts, the body limits, the policy of
+the pages, and the rule of a proxy of `api_trust`. The address of a client is the address that its QUIC handshake proved.
 
-- No 0-RTT. A client that resumes a session sends no request before the handshake ends, so a write never runs twice.
+- No 0-RTT. A client that resumes a session sends no request before the handshake ends. So a write never runs twice.
 - A connection keeps the address of its handshake. A client whose address changes opens a new connection.
-- The tickets of a resumed session open on the UDP doors alone, and a new certificate ends them.
+- The tickets of a resumed session open on the UDP doors alone. A new certificate ends them.
 - The UDP port of a door is its own, whether `console_http3` is on or off. No DNS listener can take it.
 
 | Limit                                    | What happens past it                                                         |
@@ -250,11 +249,10 @@ client is the address that its QUIC handshake proved.
 | 30 seconds with no request               | The connection closes                                                        |
 | 16 KiB for the head of a request         | The request never reaches a route                                            |
 
-A revision that turns `console_http3` off, or that takes an address out of `console_listen`, stops the UDP door. Each
-connection learns which requests ran, and those still running get up to 10 seconds in all to finish. Then each connection
-whose handshake ended closes with the code of no error, the door closes, and its port is free about 11 and a quarter
-seconds after the stop. A revision that names the same address again within that time can fail to bind it. Save it again
-a moment later.
+A revision that turns `console_http3` off, or that takes an address out of `console_listen`, stops the UDP door. The
+requests that still run get up to 10 seconds in all to finish. Then each connection whose handshake ended closes with the
+code of no error, and the door closes. Its port is free a little over 11 seconds after the stop. A revision that names
+the same address again within that time can fail to bind it. Save it again a moment later.
 
 Four metrics count the handshakes in progress, the connections that hold a place, the Retries and the refusals of the UDP doors.
 [Logs and metrics](observability.md#the-doors-of-the-api) lists them.
@@ -270,30 +268,30 @@ Alt-Svc: h3=":5343"; ma=86400
 The header names the UDP port of the same address, for one day. A browser can then send its next requests over HTTP/3,
 and it can fall back to TCP when HTTP/3 does not answer. The door sends the header only where all of these hold:
 
-- The UDP door of that address serves. The header starts with the revision that starts the door, and it stops with
+- The UDP door of that address serves. The header starts with the revision that starts the door. It stops with
   the revision that turns `console_http3` off or takes the address out of `console_listen`.
 - The UDP door has a certificate. The certificate must be valid for the name in the address bar of the browser, as over
   TCP.
 - No DNS listener holds the same UDP port on any address of the node, in either family: not `listen`, `quic_listen` or
-  `http3_listen`. A browser can try the port at each address of the name that it asked for, and a DNS listener there
+  `http3_listen`. A browser can try the port at each address of the name that it asked for. A DNS listener there
   can take the requests of the console.
-- The UDP doors take attempts. While they refuse every attempt, as
-  [The UDP doors refuse every attempt](troubleshooting.md#the-udp-doors-refuse-every-attempt) says, no door is named.
+- The UDP doors take attempts. No door is named while they refuse every attempt, as
+  [The UDP doors refuse every attempt](troubleshooting.md#the-udp-doors-refuse-every-attempt) says.
 - The client is not a proxy of `api_trust`.
 - Nothing was published while the request ran: no revision and no update of a zone.
 
 An answer over HTTP/3 does not carry the header, and neither does an answer of `api_listen`. The door never sends
 `Alt-Svc: clear`, so a browser can keep the header for up to a day after the door stops. Its HTTP/3 connections end
-when the door stops, but while it holds the header it can try the port again. There it can find nothing and fall back
-to TCP, or it can reach another service on that port, as
+when the door stops, but while it holds the header it can try the port again. It can find nothing there and fall back
+to TCP. Or it can reach another service on that port, as
 [The console fails over HTTP/3 after a change of ports](troubleshooting.md#the-console-fails-over-http3-after-a-change-of-ports)
 says.
 
 The server cannot see two setups that send a browser to the wrong place:
 
 - The name of the console resolves to an address that does not serve the console on that port, such as an IPv6
-  address beside the IPv4 address of `console_listen`. Make each address of the name serve the console on that port,
-  or nothing on its UDP port.
+  address beside the IPv4 address of `console_listen`. Make each address of the name serve the console on that port.
+  Or let it serve nothing on its UDP port.
 - A router forwards another port to the door, such as TCP port 443 to 5343. The header names 5343, which the browser
   then tries on the router. Forward the same port number for TCP and UDP.
 

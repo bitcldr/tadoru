@@ -1,7 +1,7 @@
 # Install and run
 
 Three ways in. Each needs the binary, and the binary comes from a release or from a build of your
-own. "A release" below says where a release is and how to check it. There is no package yet.
+own. [A release](#a-release) says where a release is and how to check it. There is no package yet.
 
 | Way              | Pick it when                                                       |
 | ---------------- | ------------------------------------------------------------------ |
@@ -12,7 +12,7 @@ own. "A release" below says where a release is and how to check it. There is no 
 The container and the unit both keep the server running after a power cut. A checkout does not:
 it dies with the terminal.
 
-For a house with one router, [A home network](home-network.md) is one path from the install to the router.
+For a house with one router, [A home network, start to end](home-network.md) is one path from the install to the router.
 
 ## A release
 
@@ -45,23 +45,16 @@ There are two kinds of release:
   a test, so do not keep a host on one.
 
 The release workflow aims to keep the 20 newest pre-releases of `main`, by the number at the end.
-Each run that publishes a release deletes older ones: first the image tag, then the release, then
-its tag. One run deletes at most 50, and stops early when its time for pruning ends. Later runs
-delete the rest. A release of a version tag is never deleted. To keep a build of `main`, copy its
-files and its image before 20 newer ones exist.
+Each run that publishes deletes older ones, a batch at a time, and later runs delete the rest. A
+release of a version tag is never deleted. To keep a build of `main`, copy its files and its image
+before 20 newer ones exist.
 
-Some old pre-releases stay:
-
-- A pre-release whose image GitHub refuses to delete, because it has more than 5000 downloads,
-  stays whole. Each run tries it again. Only GitHub support can delete such an image.
-- A draft stays, with its tag and its image.
-- An image that has another tag beside its old version stays, with both tags.
-- The images of each platform, and their layers, stay after their version tag goes. A newer
-  image can share them.
+Some old pre-releases stay: a draft, a pre-release whose image GitHub refuses to delete (only GitHub
+support can delete it), and an image that has another tag beside its old version.
 
 Do not delete a pre-release of `main` by hand. The run that made it could then publish it again.
-The summary of each run names a tag or an image of an old pre-release that has no release. The
-workflow never deletes those. Delete them by hand.
+The summary of each run names the tags and images of old pre-releases that have no release. The
+workflow never deletes those, so delete them by hand.
 
 A tag of the image is always one version. There is no `latest` tag, and a tag never moves to
 another image.
@@ -86,11 +79,11 @@ version in the file names, such as `tadoru-0.2.0-dev.42-linux-amd64.tar.gz`.
 `sha256sum` must print `OK` for the archive. If it prints anything else, delete the files and do
 not install them. The release page also shows the SHA-256 of each file. The archive has no top
 directory, so it goes into a directory of its own. `install.sh` installs the `tadoru` next to it.
-"The systemd unit" below says what the script does, and how to start the service.
+[The systemd unit](#the-systemd-unit) says what the script does, and how to start the service.
 
 For a container, log in to the registry once. The token of `gh` needs the scope `read:packages`,
 and `gh auth refresh -s read:packages` adds it. Then use the image of the release in place of
-`tadoru:local` in "A container" below:
+`tadoru:local` in [A container](#a-container):
 
 ```bash
 gh auth token | docker login ghcr.io -u <your GitHub user> --password-stdin
@@ -115,9 +108,9 @@ console has it, as the binary of a release does.
 the server alone, Tadoru needs the version of Rust that `rust-toolchain.toml` names at the root of
 the repository. `rustup` installs that version and `cargo` uses it, so you do not pick one. The
 binary is static apart from the system C library, and SQLite is built in. For the console, you
-also need `just` and `mise`, and Node and pnpm at the versions of `mise.toml`, and the network, because the
-build downloads the packages of the console. [Build and test from source](building.md) says how to
-get the tools. A server built without the console refuses a [revision](glossary.md#revision)
+also need `just`, `mise`, and Node and pnpm at the versions of `mise.toml`. You also need the
+network, because the build downloads the packages of the console.
+[Build and test from source](building.md) says how to get the tools. A server built without the console refuses a [revision](glossary.md#revision)
 that sets `console_listen`.
 
 The repository is private for now, so the clone needs a login, such as `gh auth login` or a token
@@ -145,8 +138,8 @@ TADORU_COMMIT=$(git rev-parse --short HEAD) cargo build --release
 ```
 
 A build names the version in `Cargo.toml`, such as `0.1.0`. The release workflow sets
-`TADORU_RELEASE_VERSION` to give a build of `main` a version of its own, such as `0.1.0-dev.42`,
-where 42 is the number of the run. `tadoru --version`, `GET /api/info`, the startup log and the
+`TADORU_RELEASE_VERSION` to give a build of `main` a version of its own, such as `0.1.0-dev.42`.
+The 42 is the number of the run. `tadoru --version`, `GET /api/info`, the startup log and the
 user agent of the server then name it. The value must be the version in `Cargo.toml`, or that
 version and `-dev.N`. A version that is already a pre-release, such as `3.0.0-alpha.2`, takes
 `.dev.N`. Any other value stops the build. A backup archive always names the version in
@@ -169,10 +162,9 @@ docker run -d --name tadoru --restart unless-stopped \
 The two build arguments give the image its commit and the time of the commit.
 [Build and test from source](building.md) says what each one does.
 
-The image holds the web console. Its build compiles the console from the `console/` directory of the checkout in a
-stage of its own, with Node and pnpm, and builds the server with the feature `console`. So the build needs no Node on
-your machine, but it downloads the packages of the console. A `console/out/` of your checkout never goes into the
-image. An empty `console_listen`, the default, serves nothing. [Console and remote API](console.md) says how to turn it
+The image holds the web console. Its build compiles the console from the `console/` directory of the checkout, in a
+stage of its own. So the build needs no Node on your machine, but it downloads the packages of the console. A
+`console/out/` of your checkout never goes into the image. An empty `console_listen`, the default, serves nothing. [Console and remote API](console.md) says how to turn it
 on.
 
 Four things in the `docker run` command need the reason said.
@@ -209,12 +201,13 @@ docker run -d --name tadoru --restart unless-stopped \
 ```
 
 The `docker stop` and `docker rm` are there because the name is taken by the container you already
-started. Stop it first, and do not force the removal: a stop lets the server finish its writes,
+started. Stop it first, and do not force the removal. A stop lets the server finish its writes,
 which can take a few seconds. Docker kills a container that has not stopped after 10 seconds, so
-use `docker stop -t 60 tadoru` where you want it to wait longer. That
-capability is the right to bind a privileged port, and it is the only privilege the server takes.
-It never runs as root. Docker allows it by default, and `--cap-add` keeps it allowed where a
-setup drops the rest.
+use `docker stop -t 60 tadoru` where you want it to wait longer.
+
+The capability `NET_BIND_SERVICE` is the right to bind a privileged port, and it is the only
+privilege the server takes. The server never runs as root. Docker allows the capability by default,
+and `--cap-add` keeps it allowed where a setup drops the rest.
 
 If you start the container with `--cap-drop ALL`, also give `--cap-add NET_BIND_SERVICE`. Without
 it the container does not start, and Docker reports `operation not permitted` for
@@ -231,8 +224,8 @@ docker exec tadoru /usr/bin/tadoru health
 
 For a query log in memory (`telemetry_storage = "memory"`), give the container a tmpfs of its own
 at `/run/tadoru`, writable by uid 65532. The room of 64 MiB, the default of `telemetry_memory_mib`,
-holds 204 days of hourly counts, so set `stats_retention_days = 204` or fewer in `server.toml`, or
-raise the room and the mount with it ([Configuration](configuration.md#the-query-log-in-memory)).
+holds 204 days of hourly counts. Set `stats_retention_days = 204` or fewer in `server.toml`. Or
+raise the room, and the mount with it ([The query log in memory](configuration.md#the-query-log-in-memory)).
 The default of 1826 days needs a room of 571 MiB. Without either, the query log is off with the
 reason `unfit`:
 
@@ -251,12 +244,12 @@ In `compose.yaml`, the same mount is a `tmpfs:` entry of the service:
 
 The mount must be private to the container: `--tmpfs`, or a `tmpfs:` entry of compose, and never a
 named volume. A named volume can be mounted by a second container, which then reaches the socket of
-the API. Without such a mount, `/run/tadoru` is on the layer of the image, which is no tmpfs, and
+the API. Without such a mount, `/run/tadoru` is on the layer of the image. That is no tmpfs, so
 the query log is off with the reason `not_memory`. Docker empties a tmpfs when the container
 stops, so a restart of the container, and a new container, start with an empty query log.
 
 The first start also writes a one-time setup token, because nobody can use the management API
-yet. It is in the directory you mounted, and "The first start" below says what it is for.
+yet. It is in the directory you mounted, and [The first start](#the-first-start) says what it is for.
 
 ```bash
 sudo cat data/state/setup-token
@@ -267,7 +260,7 @@ sudo cat data/state/setup-token
 `packaging/install.sh` creates the service account, both roots, and the unit. It does not start
 the service, because the first start writes files and mints a token you have to read.
 
-This build has no web console, as "What you need to build" says. To get the console, build with
+This build has no web console, as [What you need to build](#what-you-need-to-build) says. To get the console, build with
 `just build-all` in place of `cargo build --release`. The binary of a release has it already.
 
 ```bash
@@ -296,10 +289,10 @@ names the other two roots. It belongs to root, and only you change it.
 Running the script twice is safe, and it is not a no-op. It makes the account and the two roots
 only where they are absent, and an existing root keeps its own owner and mode. It always replaces
 the binary and the unit, which is what makes it the upgrade path. After an upgrade, run `sudo
-systemctl restart tadoru`. A running service keeps the old binary until it stops. If you upgrade from a
-build that lets a command change the files of a dynamic zone, stop that server cleanly before you
-start the new binary. A crash of the old build can leave a change staged, and the new build then
-finishes it at its start.
+systemctl restart tadoru`. A running service keeps the old binary until it stops. Where the old
+build lets a command change the files of a dynamic zone, stop that server cleanly before you start
+the new binary. A crash of the old build can leave a change staged, and the new build then finishes
+it at its start.
 
 `journalctl -u tadoru` is the log. `systemctl status tadoru` says whether it is running, and
 `tadoru health` says whether it is serving. The two answer different questions: a process that
@@ -308,7 +301,8 @@ is up and a server that answers are not the same thing.
 ### The query log in memory
 
 With `telemetry_storage = "memory"` in `node.toml`, the query log and the statistics live on a
-tmpfs at the [runtime root](glossary.md#runtime-root), `/run/tadoru`, and a reboot empties them ([Configuration](configuration.md#the-query-log-in-memory)).
+tmpfs at the [runtime root](glossary.md#runtime-root), `/run/tadoru`, and a reboot empties them
+([The query log in memory](configuration.md#the-query-log-in-memory)).
 The unit keeps `/run/tadoru` from a stop to the next start (`RuntimeDirectoryPreserve=yes`), so a
 restart, or a stop and a start, keeps the store. A start takes over the socket that a stopped
 server left there.
@@ -318,9 +312,9 @@ its own. But every service of the machine shares its room, which is often a smal
 memory. A tmpfs of its own gives the store its room alone. Mount it at `/run/tadoru` itself, the
 runtime root. A mount below it is refused, because the directory of the store must be on the
 mount of the runtime root. Size it past `telemetry_memory_mib`, with a few MiB for the sockets:
-80 MiB for the default 64. That room holds 204 days of hourly counts, so set
-`stats_retention_days = 204` or fewer in `server.toml`, or give the default 1826 days a room of 571
-MiB and a tmpfs of about 600 MiB ([Configuration](configuration.md#the-query-log-in-memory)).
+80 MiB for the default 64. That room holds 204 days of hourly counts. Set
+`stats_retention_days = 204` or fewer in `server.toml`. Or give the default 1826 days a room of 571
+MiB and a tmpfs of about 600 MiB ([The query log in memory](configuration.md#the-query-log-in-memory)).
 Where the days do not fit, the query log is off with the reason `unfit`.
 
 ```text
@@ -341,7 +335,7 @@ of the query log on a disk, not that no page of it ever reaches one.
 ### The buffers of the kernel
 
 `udp_receive_buffer_kib`, `udp_send_buffer_kib` and `tcp_backlog` of `node.toml` ask the kernel for
-larger buffers and a longer queue ([Configuration](configuration.md#the-backlog-and-the-udp-buffers)).
+larger buffers and a longer queue ([The backlog and the UDP buffers](configuration.md#the-backlog-and-the-udp-buffers)).
 The kernel caps each, and the unit has no right to pass the caps, so raise them on the host. The
 server writes a warning that names the sysctl where a cap cut a setting.
 
@@ -364,7 +358,7 @@ the setting. A container shares these caps with its host, so set them on the hos
 ### A listener on a device
 
 An entry of a DNS listen list can name a network device or a VRF on Linux
-([Configuration](configuration.md#a-listener-on-a-device)). It needs Linux 5.7 or later. Linux 5.6
+([A listener on a device](configuration.md#a-listener-on-a-device)). It needs Linux 5.7 or later. Linux 5.6
 and older give a socket a device only for a process with `CAP_NET_RAW`, and the unit grants
 `CAP_NET_BIND_SERVICE` alone. A newer kernel needs no more than that, so the unit stays as it is.
 
@@ -386,7 +380,7 @@ A socket keeps the index of the device of its bind. A device that is deleted and
 its name, as `wg-quick down` and `wg-quick up` do, is a new device with another index. A socket
 that keeps the old index takes no packet until the server restarts. The server reads the sockets
 every 10 seconds. The log warns where they hold an index that no device has, or a device of another
-name ([Troubleshooting](troubleshooting.md#a-listener-on-a-device-that-answers-nothing)).
+name ([A listener on a device that answers nothing](troubleshooting.md#a-listener-on-a-device-that-answers-nothing)).
 
 A container sees the devices of its own network namespace. With `network_mode: host`, as in
 `packaging/compose.yaml`, those are the devices of the host.
@@ -437,23 +431,22 @@ sudo cat /var/lib/tadoru/setup-token   # the systemd unit
 
 The first start of a new build can bring each database under the state root up to the schema of
 that build. The log shows a `migrating` line before each step and a `migrated` line after it. On
-a large [ledger](glossary.md#ledger), this start takes longer. On the test machine, a `control.sqlite` of 1,000,000
-commands took about 7 s with the file already in memory, and about 10 s where it came from a
-build before the prune of the ledger. A first start reads the whole file from
-disk, so on slow storage, such as an SD card, it can take many times longer. Wait for the
-`migrated` line, and do not stop the server. While the steps run, the server can use up to about
-256 MiB more memory for each database, for the cache and the sort of SQLite. A step is one
-transaction. If the server stops during a step, the step undoes itself, and the next start runs
-it again. If a step fails, the server does not start, and [Troubleshooting](troubleshooting.md)
-says what the message means.
+a large [ledger](glossary.md#ledger), this start takes longer. On the test machine, a
+`control.sqlite` of 1,000,000 commands took about 7 seconds with the file already in memory, and
+about 10 seconds where it came from a build before the prune of the ledger. A first start reads the whole file
+from disk, so on slow storage, such as an SD card, it can take many times longer.
 
-The server deletes old commands of dynamic updates, of ACME, of aging, of [serial witness](glossary.md#serial-witness) moves and
-of expiry sweeps from `control.sqlite`.
-It deletes none in the first 7 days and 1 hour after each start, so the ledger stops growing only
+Wait for the `migrated` line, and do not stop the server. While the steps run, each database can
+take up to about 256 MiB more memory. A step undoes itself if the server stops during it, and the
+next start runs it again. If a step fails, the server does not start.
+[Troubleshooting](troubleshooting.md) says what the message means.
+
+The server deletes old commands of dynamic updates, of ACME, of aging, of
+[serial witness](glossary.md#serial-witness) moves and of expiry sweeps from `control.sqlite`.
+It deletes none in the first 7 days and 1 hour after each start. So the ledger stops growing only
 on a server that runs that long. After an upgrade, the first start stamps up to 1,000 finished
 commands, and each later tick goes on with the rest. Each command then waits that long from its own
-stamp.
-[A ledger that keeps growing](troubleshooting.md#a-ledger-that-keeps-growing) says more.
+stamp. [A ledger that keeps growing](troubleshooting.md#a-ledger-that-keeps-growing) says more.
 
 ## Upgrade
 
@@ -465,16 +458,16 @@ ways, apart from how the new binary arrives.
    open it again. Do this before you replace the binary.
 2. Put the new binary in place and start it, as below.
 3. Watch the log. A first start of a new build can bring each database up to its schema. Wait for
-   the `migrated` line after each `migrating` line, and do not stop the server in between ("The
-   first start" above says how long that can take).
+   the `migrated` line after each `migrating` line, and do not stop the server in between
+   ([The first start](#the-first-start) says how long that can take).
 4. Check with the health command of your way below.
 
-Before the first upgrade to a build with the narrow default of `query_from`, read
-[Zones answer the private ranges](#zones-answer-the-private-ranges) below: a zone that answered
-clients outside your network can stop doing so.
+Read [Zones answer the private ranges](#zones-answer-the-private-ranges) below before the first
+upgrade to a build with the narrow default of `query_from`. A zone that answered clients outside
+your network can stop doing so.
 
 **A container.** The directory `data/` keeps your files. Take the backup inside the container,
-into `data/`, and then pull the new version, stop and remove the container, and start a new one on
+into `data/`. Then pull the new version, stop and remove the container, and start a new one on
 the same directory. The passphrase file is a file that you wrote, with one line of text in it ([The
 passphrase](backup.md#the-passphrase) says what it is for). The container runs as user 65532, so
 the file must belong to that user, with mode 0600. Do not go on if the backup fails, or if
@@ -501,10 +494,10 @@ docker exec tadoru /usr/bin/tadoru health
 ```
 
 For an image that you built from a checkout, run `git pull` and the `docker build` again, with the
-same name for the image, and then stop, remove and start the container. Use the same `docker run`
+same name for the image. Then stop, remove and start the container. Use the same `docker run`
 command as before, and keep each flag that you added, such as the tmpfs.
 
-**The systemd unit.** Take the backup as the service account, in a private directory, and then
+**The systemd unit.** Take the backup as the service account, in a private directory. Then
 run `install.sh` again with the new binary, and restart the service. The script replaces the binary
 and the unit, and keeps the account and both roots. The passphrase file is a file that you wrote,
 with one line of text in it. It goes into a directory that only the `tadoru` account reads, and you
@@ -529,8 +522,8 @@ sudo systemctl restart tadoru
 sudo tadoru health
 ```
 
-For a release, unpack the new archive in a directory of its own, as in "A release", and run its
-`install.sh`.
+For a release, unpack the new archive in a directory of its own, as in [A release](#a-release), and
+run its `install.sh`.
 
 **A checkout.** Take the backup, then stop the server with Ctrl-C, run `git pull`, build again, and
 start the server on the same `./data`. Run the health command in a second terminal:
@@ -543,7 +536,7 @@ tadoru health --data-dir ./data --runtime-dir ./data/run
 
 **A downgrade.** An older build does not run on the files of a newer one. Do not start the old
 binary on the same files. [Going back to an older build](backup.md#going-back-to-an-older-build)
-says what to do: it takes the older binary and a restore of an archive that the older build made.
+says what to do. It takes the older binary and a restore of an archive that the older build made.
 Each change after that archive is lost. So keep the backup of step 1 until the new build has run
 well for a while.
 
@@ -553,12 +546,12 @@ A zone used to answer every address where nobody wrote `query_from`. From this b
 answers the default ranges of `allow_recursion` alone, not the list you wrote there: `127.0.0.0/8`,
 `::1`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `fe80::/10` and
 `fc00::/7`. The start logs one line while a zone takes that default. The start and each change of
-the configuration also warn about each network of `allow_recursion` that the default leaves out,
-and of `encrypted_allow_recursion` where the node has an encrypted listener.
+the configuration also warn about each network that the default leaves out. The warning covers
+`allow_recursion`, and `encrypted_allow_recursion` where the node has an encrypted listener.
 
 1. Write into `query_from` of `[zones]` in `server.toml` each network that may ask your zones and
-   that the default leaves out: the IPv6 prefix of your provider, a VPN range, and the addresses of
-   phones that roam over TLS.
+   that the default leaves out. Examples are the IPv6 prefix of your provider, a VPN range, and the
+   addresses of phones that roam over TLS.
 2. For a zone that the internet asks, write this line in its `zone.toml`, or in `[zones]` for every
    zone:
 
@@ -577,7 +570,7 @@ What else follows the same list, for a zone that writes none:
 - A dynamic update from outside the list gets REFUSED.
 
 Over plain UDP, a client outside `allow_recursion` that asks your zones too often now gets empty
-answers with the TC bit set, and asks again over TCP. An answer to ANY over UDP holds one record
+answers with the TC bit set. It then asks again over TCP. An answer to ANY over UDP holds one record
 set. [Troubleshooting](troubleshooting.md) has both.
 
 ## Who the server resolves for
@@ -735,7 +728,7 @@ dig @$SERVER -p $PORT nothing.home.arpa A
 [Local Zones](zones.md) has the record format and what a refusal means. Every other name stays
 NXDOMAIN until you name an upstream, because the forwarder list starts empty.
 [Configuration](configuration.md) shows how, and then
-`dig @$SERVER -p $PORT example.com A` reaches that upstream. "Make your network use it" below
+`dig @$SERVER -p $PORT example.com A` reaches that upstream. [Make your network use it](#make-your-network-use-it)
 puts this server to work for the whole network.
 
 ## Where every file lands
@@ -778,10 +771,10 @@ says. The file belongs to one machine: a backup carries a copy, and a restore me
 it and never replaces it. A start moves a file that does not read aside to
 `STATE/serials.sqlite.damaged`, which the server never reads.
 
-With `log_file_days` above 0 in `node.toml`, the server writes the log to `STATE/logs/`, one file a
-day, `tadoru-YYYY-MM-DD.log`, at mode 0600 in a directory at mode 0700. It keeps `log_file_days`
-days, within `log_file_mib` in all. You can delete a file while the server runs, but the file of
-the day keeps its room until the day ends, because the server holds it open. No backup holds the
+With `log_file_days` above 0 in `node.toml`, the server writes the log to `STATE/logs/`. It writes
+one file a day, `tadoru-YYYY-MM-DD.log`, at mode 0600, in a directory at mode 0700. It keeps
+`log_file_days` days, within `log_file_mib` in all. You can delete a file while the server runs.
+The file of the day keeps its room until the day ends, because the server holds it open. No backup holds the
 directory, and a restore leaves it as it is. [Logs and metrics](observability.md#the-log-file)
 says what the files hold.
 
@@ -832,22 +825,23 @@ stop out. After a second signal they get half a second, and the process ends wit
 also where the stop ends first. Lines that still wait then are lost, and no counter counts them.
 
 A signal that comes while the server starts stops it before the management API serves anybody and
-before any NOTIFY goes out, with the line `stopping before the start ends`. A request that waited
+before any NOTIFY goes out. The log says `stopping before the start ends`. A request that waited
 on `api.sock` during the start gets no answer, and changes nothing. A dynamic update that waited is
 not applied. A start that cannot bind `api.sock` takes the same stop, and then ends with the error
 `the management API failed`. So does a start that cannot write the setup token, with the error
 `the setup token file could not be written`.
 
-The server hears a signal from the moment its log is up, and says so with the line `asked to
-stop, so the server stops after the step that runs`. A signal during a long step of the start,
-such as the replay of the journals of the zones, the moves of the serial witness or the prune, lets
-that step finish, and the start then stops with the line `stopping before the start ends` and exit
-status 0. Each of those steps writes, and a step cut half way would leave the next start a repair
-to make. The load of the blocklists writes nothing, so a signal cuts it. A second signal during
-the start cuts the step that runs, and ends the process within half a second with exit status 1
-and the warning `asked again to stop, so the stop ends here`. Send it only to a step that does not
-end. A signal in the first moments, before the log is up, still ends the process where it stands,
-before the server has opened any of its stores.
+The server hears a signal from the moment its log is up. It says so with the line `asked to
+stop, so the server stops after the step that runs`. A long step of the start lets that step
+finish. Such steps are the replay of the journals of the zones, the moves of the serial witness and
+the prune. The start then stops with the line `stopping before the start ends` and exit status 0.
+Each of those steps writes, and a step cut half way would leave the next start a repair to make.
+The load of the blocklists writes nothing, so a signal cuts it.
+
+A second signal during the start cuts the step that runs. The process ends within half a second
+with exit status 1 and the warning `asked again to stop, so the stop ends here`. Send it only to a
+step that does not end. A signal in the first moments, before the log is up, still ends the process
+where it stands, before the server has opened any of its stores.
 
 A writer cut off half way is what the stop exists to avoid. The queries in flight then get up to
 five seconds, and the stop abandons them after that. A stop that never finishes is worse than one
@@ -883,9 +877,9 @@ That is what turns on blocking and your local names for everyone. It has five pa
 the forwarders, the router, and a check.
 
 **1. Give the machine a fixed address.** The router will name this address to every device, so it
-must not change. Either set a static address on the machine, or tell the router to hand out the
-same address to it every time (a "reservation" or "static lease"). The rest of this section uses
-`192.168.1.2`. Use your own.
+must not change. Set a static address on the machine. Or tell the router to hand out the same
+address to it every time, which a router calls a "reservation" or a "static lease". The rest of this
+section uses `192.168.1.2`. Use your own.
 
 **2. Listen on that address, at port 53.** Port 53 is the port that every DNS client uses, and a
 router or a phone cannot ask another one. Name the address of the machine in `listen` in
@@ -897,8 +891,8 @@ listen = ["127.0.0.1:53", "192.168.1.2:53"]
 ```
 
 A new address in `listen` takes effect at once. Port 53 needs the right to bind it, which the
-unit and the container grant, and "The first start" says how a checkout gets it. "Who the server
-resolves for" above says which clients the server answers. The default list holds the private
+unit and the container grant, and [The first start](#the-first-start) says how a checkout gets it.
+[Who the server resolves for](#who-the-server-resolves-for) says which clients the server answers. The default list holds the private
 ranges, so a machine of your house is answered. If your network uses another range, add it to
 `allow_recursion`.
 
@@ -915,7 +909,7 @@ in its place.
 
 **4. Point the router at the server.** Open the settings of your router, and find where it sets
 the DNS server that it gives to the devices. It is often in the page of the DHCP server or of the
-LAN, and it may be named "DNS server", "DHCP DNS" or "LAN DNS". Put the address of this machine
+LAN. It may be named "DNS server", "DHCP DNS" or "LAN DNS". Put the address of this machine
 there. Leave the second entry empty, or use another Tadoru. A second resolver of another kind
 answers some of the questions, and those skip your blocking and your local names. A device takes
 the new setting when it renews its lease, which can take hours. To take it at once, turn the

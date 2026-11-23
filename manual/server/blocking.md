@@ -18,8 +18,8 @@ dig @127.0.0.1 -p 5300 ads.example.com A +short
 0.0.0.0
 ```
 
-`0.0.0.0` means blocked. [Configuration](configuration.md) has every key this file takes,
-with its default and its range.
+`0.0.0.0` means blocked. [`blocking.toml`: the lists this server blocks from](configuration.md#blockingtoml-the-lists-this-server-blocks-from)
+has every key this file takes, with its default and its range.
 
 ## What a source is
 
@@ -27,31 +27,34 @@ A source is one list somebody publishes, with an id you choose. The id is yours:
 column a blocked query's row carries, so `hagezi-pro` in a row is the source you called
 `hagezi-pro`.
 
-A source is a `url` or a `path`, never both. A `url` is `https` only. A list over plain HTTP
-is a list anybody on the path can edit, and what they edit is which names this server
-refuses. A `url` goes through the outbound proxy where `outbound_proxy_for` names
-`blocklists`, which it does by default, and never direct where the proxy fails
-([Configuration](configuration.md#requests-through-a-proxy)). A `path` is a file inside the config
-root, for the names you keep yourself. Its name
-cannot be one that the [config root](glossary.md#config-root) skips, such as `.local-list`, `names.tmp` or `notes~`, because
-no [revision](glossary.md#revision) holds such a file. [Troubleshooting](troubleshooting.md#a-blocklist-this-server-will-not-take)
-says what to do with one. A file under
-`blocklists/` of the config root can hold 16 MiB, about 600,000 names, and a file at another place
-4 MiB. Every revision and every backup holds the file. The kept revisions can share one copy of a
-file under `blocklists/` that did not change. A file at another place stays a copy in each, and so
-does a file where the server cannot make a hard link.
+A source is a `url` or a `path`, never both.
 
-Every hop of a fetch reaches a public address or the fetch ends, the first one included. A list
-served by a machine of your network, or by this one, needs `private = true` on its source, which
-an admin sets ([Configuration](configuration.md#blocklist-sources-on-your-network)). It covers the
-host and the port that the URL names. A redirect to another host still reaches a public address
-alone: a publisher who answers with `location:` pointing at an address in your house gets the
-fetch stopped. Without the rule, whoever can name a URL could make this server knock on the
-machines of the house, and a publisher who points its name inside later would reach them at each
-refresh.
+A `url` is `https` only. Anybody on the path can edit a list over plain HTTP, and so can change which
+names this server refuses. A `url` goes through the outbound proxy where `outbound_proxy_for` names
+`blocklists`, which it does by default. It never goes direct where the proxy fails
+([Requests through a proxy](configuration.md#requests-through-a-proxy)).
+
+A `path` is a file inside the config root, for the names you keep yourself. Its name cannot be one
+that the [config root](glossary.md#config-root) skips, such as `.local-list`, `names.tmp` or `notes~`,
+because no [revision](glossary.md#revision) holds such a file.
+[A blocklist this server will not take](troubleshooting.md#a-blocklist-this-server-will-not-take)
+says what to do with one.
+
+A file under `blocklists/` of the config root can hold 16 MiB, about 600,000 names. A file at another
+place can hold 4 MiB. Every revision and every backup holds the file. A file under `blocklists/` that
+did not change takes the disk space of one copy for all the kept revisions. A file at another place
+takes one copy for each revision, and so does a file where the server cannot make a hard link.
+
+Every hop of a fetch must reach a public address, the first hop included, or the fetch ends. A list
+served by a machine of your network, or by this one, needs `private = true` on its source. An admin
+sets it ([Blocklist sources on your network](configuration.md#blocklist-sources-on-your-network)). The
+setting covers the host and the port that the URL names. A redirect to another host still reaches a
+public address alone. A publisher who answers with `location:` pointing at an address in your house
+gets the fetch stopped. Without the rule, whoever can name a URL could make this server knock on the
+machines of the house. A publisher who later points its name inside would reach them at each refresh.
 
 The rule is a filter of special addresses, not a firewall. It puts each address in one of three
-classes, and an address that carries another one, in an IPv6 form, a NAT64 prefix, 6to4 or Teredo,
+classes. An address that carries another one, in an IPv6 form, a NAT64 prefix, 6to4 or Teredo,
 takes the worse class of the two:
 
 - A public address passes, on every hop.
@@ -60,65 +63,67 @@ takes the worse class of the two:
   documentation ranges, every IPv6 address outside `2000::/3`, and the prefixes of `rebind_inside`.
   An address in a prefix of `rebind_nat64` is judged by the IPv4 address that it carries.
 - An address that no source reaches is always refused: the unspecified address, link-local such as
-  `169.254.169.254`, multicast and broadcast. So is a host that reads as a number in another form
-  than four decimal parts, such as `0xa9fea9fe` or `169.254`, because a resolver or a proxy can
-  read it as any address.
+  `169.254.169.254`, multicast and broadcast. A host written as a number in a form other than four
+  decimal parts is refused too, such as `0xa9fea9fe` or `169.254`. A resolver or a proxy can read it
+  as any address.
 
 What it does not do:
 
-- A global address of your house that no prefix of `rebind_inside` names passes, and so does an
+- A global address of your house that no prefix of `rebind_inside` names passes. So does an
   address of a translation prefix that nobody declared. An operator can change both lists in
-  `server.toml`, so they hold a publisher to the rule, and not an operator.
+  `server.toml`. The rule binds a publisher, and not an operator.
 - Through the outbound proxy, the proxy looks the name up, so this server sees no address. An
-  address in the URL meets the three classes above. A name of one label, `localhost`, a name under
-  `local`, `home.arpa` or `internal` goes to the proxy only from a source with `private = true`. Any
-  other name goes to the proxy, and the proxy decides where it connects. So a role below admin adds
-  a URL through the proxy only from the catalog of known lists, and an admin adds any other, and
-  only an admin sends the lists through a proxy that no list fetch of the running revision went
-  through: a moved proxy, a new one, or one that sat unused while the lists went direct.
+  address in the URL meets the three classes above. A name of one label, such as `localhost`, and a
+  name under `local`, `home.arpa` or `internal` go to the proxy only from a source with
+  `private = true`. Any other name goes to the proxy, and the proxy decides where it connects. A
+  role below admin adds a URL through the proxy only from the catalog of known lists. An admin adds
+  any other. Only an admin sends the lists through a proxy that no list fetch of the running
+  revision went through: a moved proxy, a new one, or one that sat unused while the lists went
+  direct.
 - The time a refresh takes can still tell a refused connection from a silent one. The rule does not
   hide that.
 
 The record of a refused fetch names the address for an admin. An operator, a viewer and the log
 read a short phrase of its kind, which names no address.
 
-A pass reads the list file of a `path` from the running revision, not from the config root. So a
-pass serves the bytes that the revision recorded, and a hand edit of the file serves only once the
-watcher takes it as a revision. An edit that the watcher refuses is not served, and the list keeps
-the file of the revision. A revision that changes the file makes the source due at once, so the pass
-that the revision starts reads the new file. The old list serves until the new one is compiled.
+A [pass](glossary.md#pass) reads the list file of a `path` from the running revision, not from the
+config root. A hand edit of the file serves only once the watcher takes it as a revision. An edit
+that the watcher refuses is not served, and the list keeps the file of the revision. A revision
+that changes the file makes the source due at once, so the pass that the revision starts reads the
+new file. The old list serves until the new one is compiled.
+
 Write the path in the case of the file: where the file is `blocklists/home.txt`, the path
 `blocklists/Home.txt` is refused. A list can hold bytes that are not UTF-8, such as a list in
-Latin-1, and each line with such a byte counts as an invalid line.
-[Configuration](configuration.md) says when such a file enters a revision. A
-hard link is not a link this can see, so keep the config root to the account that runs the
-server.
+Latin-1. Each line with such a byte counts as an invalid line.
+[Configuration](configuration.md) says when such a file enters a revision. The server cannot see a
+hard link to a file, so keep the config root to the account that runs the server.
 
 The server reads every source at a start and at every change to this file. After that each
 source has its own interval. A publisher declares how long their file stays current, and a
 declaration shorter than `refresh_hours` shortens that source's interval, down to
 `min_refresh_minutes`. So a list that says one hour is read hourly beside one that says eight
-hours. [Configuration](configuration.md) has both settings and the `refresh_hours` you can put
+hours. [`blocking.toml`: the lists this server blocks from](configuration.md#blockingtoml-the-lists-this-server-blocks-from) has both settings and the `refresh_hours` you can put
 on one source, which wins over the other two.
 
 An interval carries up to a tenth of itself as jitter, so every server does not ask its publisher
-at the same moment. A source that did not arrive is tried again in half a minute, and the server
+at the same moment. A source that did not arrive is tried again in half a minute. The server
 keeps answering meanwhile with whatever that source held. A body that arrived and was refused
-waits the source's ordinary interval instead: the publisher has to change it, and asking them for
-it twice a minute is a bill they pay for this server's opinion. A list file that the running
-revision does not hold, or holds damaged, waits the interval too, because the revision does not
-change in half a minute. The log warns about it once, and again when a revision changes it or the
-source did something else in between. Any revision after it, a rollback among them, makes the
-source due at once. A list file that the system did not open, such as with too many files open, is
-tried again in half a minute.
+waits the ordinary interval of the source instead. The publisher has to change it, and asking
+twice a minute would only load the publisher. A list file that the running revision does not hold,
+or holds damaged, waits the interval too, because the revision does not change in half a minute.
+The log warns about it once, and again when a revision changes it or the source did something else
+in between. Any revision after it, a rollback among them, makes the source due at once. A list
+file that the system did not open, such as with too many files open, is tried again in half a
+minute.
 
 A source whose `url` you change is read at once, whatever its interval says. So is one whose
 `action`, `subtree` or `exceptions` you change, because those decide what the compiled list holds.
 
-What each source last did is written down. `blocklists/attempts.toml` in the [state root](glossary.md#state-root) holds one
-record per source: when this server last asked, what happened, when it last worked, the numbers a
-gate refused it with, and the body it refused. A source that keeps failing is stale from the last
-time it worked rather than from the last time it was asked.
+What each source last did is written down. `blocklists/attempts.toml` in the
+[state root](glossary.md#state-root) holds one record per source. The record names when this server
+last asked, what happened, when it last worked, the numbers a gate refused it with, and the body it
+refused. A source that keeps failing is stale from the last time it worked rather than from the
+last time it was asked.
 
 A source you take out of the file has its content deleted by the pass that notices, and its record
 with it.
@@ -147,10 +152,10 @@ wants `subtree = false` on its source. An Adblock rule says what it covers itsel
 
 `||ads.example.com` without the separator means a prefix in a browser, so it would also match
 `ads.example.com.other.test`. This server reads it as the name and the names under it and
-nothing else, for a block and for an `@@` line alike. Narrower is the safe direction in both: a
-block that covered a prefix would block a stranger's name because a list mentioned part of it, and
-an exception read narrowly blocks a name the publisher meant to let through. The second is a name
-you can add to your own allow entries; the first is a name nobody can find.
+nothing else, for a block and for an `@@` line alike. Narrower is the safe direction in both. A
+block that covered a prefix would block a stranger's name because a list mentioned part of it. An
+exception read narrowly blocks a name that the publisher meant to let through, and you can add that
+name to your own allow entries. Nobody can find the stranger's name.
 
 An `@@` line allows a name inside the list it came from, which is the same rule your own allow
 entries follow for a source. To let a list's exceptions cancel every list, write
@@ -188,11 +193,12 @@ becomes visible. `format = "auto"` is the default and reads all of the above.
 ## How to allow a name
 
 Put it in the same file. Your own allow entries beat every list. Your own blocks beat every list
-except two kinds of allow rule: an `@@` line of a source with `exceptions = "global"`, and every
-rule of an allow source, below.
+except two kinds of allow rule. These are an `@@` line of a source with `exceptions = "global"`,
+and every rule of an allow source, below.
 
 A group can allow a name you block here. Every allow name is read before every block name, so
-an allow wins wherever you write it. [Configuration](configuration.md) has the group keys.
+an allow wins wherever you write it. [`clients.toml`: who is asking](configuration.md#clientstoml-who-is-asking)
+has the group keys.
 
 ```toml
 [[allow]]
@@ -251,9 +257,10 @@ pattern = "^ad[sx]?[0-9]*\\."
 note = "the advertiser that numbers its hosts"
 ```
 
-Save the file and apply it, the same as any other change. [Configuration](configuration.md)
-has every key of a rule: the query types it applies to, the answer it carries, the groups it
-covers, and the limits one revision holds them all to.
+Save the file and apply it, the same as any other change.
+[`blocking.toml`: the lists this server blocks from](configuration.md#blockingtoml-the-lists-this-server-blocks-from)
+has every key of a rule. These are the query types it applies to, the answer it carries, the groups
+it covers, and the limits that one revision holds them all to.
 
 A pattern is tested last. Your own entries answer first, then the lists, then the patterns. So an
 allow entry of yours reaches no pattern at all, and a name a list blocked keeps the list's
@@ -306,7 +313,7 @@ modifiers. A blank line and a `#` comment are skipped. The server refuses the wh
 than write a rule that means less than your old one did. These modifiers refuse, and each refusal
 names the line it read:
 
-- A negated query type, such as `;querytype=!A`. No rule here says "every type except this one"
+- A negated query type, such as `;querytype=!A`, because no rule here says "every type except this one"
 - `;querytype=OTHER`, which is a blocker class of query rather than a query type
 - A query type this build does not name by word, and the message says what to write instead
 - Any `;reply=` value beyond `NXDOMAIN`, `NODATA` and `IP`
@@ -339,19 +346,19 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: $(uuidgen
 - The file can be 4 MiB, the bound of `blocking.toml`. One byte more gets `413`. One list holds
   10,000 names at most, and `blocking.toml` holds 200 patterns at most. Past either bound, the
   answer is `422 too-many-entries`. A file of more than 200 different patterns is refused at the
-  201st, as `invalid-import` with its line. A file of more than 10,000 different names is read up to
-  the name past the bound, and refused there as `too-many-entries`.
+  201st, as `invalid-import` with its line. The server reads a file of more than 10,000 different
+  names up to the name past the bound, and refuses it there as `too-many-entries`.
 - The answer `200` gives `revision`, `command`, `added` and `already`. For patterns with
   `;reply=IP`, `address` names the address that they answer with.
 - The import reads `blocking.toml` of the revision that runs, and not the file in the config root.
   A change that lands before the import is written gets `409`, and nothing is imported. Send
-  `If-Match` with the `ETag` of a read, so that the import is refused where the file changed since.
+  `If-Match` with the `ETag` of a read. The import is then refused where the file changed since.
 - A file that adds nothing, sent with no key, changes nothing. The answer says `unchanged: true`
   with the revision that runs. With a key, it makes a revision with the same `blocking.toml`, so
   the same key again gets that answer.
 - The same `Idempotency-Key`, the same file and the same `into` get the first answer again, with
-  `repeat: true` and no counts, also after a restart. Another file or another `into` under the key
-  is another import.
+  `repeat: true` and no counts, also after a restart. Another file under the key is another import.
+  So is another `into`.
 - With a key, these refusals are kept, so the same key again answers `409 already-refused`: a
   line or a bound of the file (`422`), `blocking.toml` that cannot take it (`422`), and an
   `If-Match` that names another revision (`409`). A revision that moved between the read and the
@@ -359,8 +366,8 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: $(uuidgen
   the import reads the file, such as `400`, `401`, `403` or `413`, is not kept either.
 
 `GET /api/blocking/export?list=block` gives your own entries of one list, as
-`tadoru blocklist export block` writes them: one name a line, sorted, with each note as `# ` lines
-above its name. Only those entries: no name of a source, no pattern, and nothing of the other list.
+`tadoru blocklist export block` writes them. It writes one name a line, sorted, with each note as
+`# ` lines above its name. Only those entries: no name of a source, no pattern, and nothing of the other list.
 It reads the revision that runs, not the config root, and its `ETag` names that revision. Any role
 can read it. The socket takes no word of the kernel for it: on the machine,
 `tadoru blocklist export` reads the config root.
@@ -391,16 +398,19 @@ A query whose type is CNAME is the one query with no second test. It asks for th
 itself, so the answer stops there and the chain behind it is the client's business.
 
 Three answers are refused for every client, whatever its group, and whether or not anything
-blocks. An answer with two different aliases of one name has no single chain, because the client
-picks whichever record comes first. An answer with more hops than the walk covers holds a name no
-rule was read against. A name that holds an alias and other data as well says two things, which the
-DNS forbids. This server asks another upstream or name server for each of them, and answers
-SERVFAIL with Extended DNS Error 0 where none gives a clean answer
-([Troubleshooting](troubleshooting.md#a-name-that-answers-servfail-because-of-its-aliases)). An
-answer rewritten by a DNAME record is read the way a client follows it: the name the DNAME leads
-to is tested like any name of the chain, with an alias beside the DNAME or without one. A failed
-answer is not
-blocked either, because the names it carries resolved for nobody.
+blocks:
+
+- An answer with two different aliases of one name has no single chain, because the client
+  picks whichever record comes first.
+- An answer with more hops than the walk covers holds a name that no rule was read against.
+- A name that holds an alias and other data as well says two things, which the DNS forbids.
+
+This server asks another upstream or name server for each of them. It answers SERVFAIL with
+Extended DNS Error 0 where none gives a clean answer
+([A name that answers SERVFAIL because of its aliases](troubleshooting.md#a-name-that-answers-servfail-because-of-its-aliases)).
+An answer rewritten by a DNAME record is read the way a client follows it. The name that the DNAME
+leads to is tested like any name of the chain, with an alias beside the DNAME or without one. A
+failed answer is not blocked either, because the names it carries resolved for nobody.
 
 The first blocked name in chain order is the one that matched. An allow entry exempts the name it
 is about and nothing else. So an allowed name in the middle of a chain does not clear a block
@@ -433,7 +443,7 @@ no answer of its own. A group in `clients.toml` can write its own `cname_blockin
 of its rules, either way round: `false` in one group with the test on everywhere else, or `true` in
 one group with it off everywhere else. That is the answer for one group that has to tolerate one
 vendor's aliases. Where the test is off, only the name in the question is tested for that group.
-[Configuration](configuration.md) has both settings.
+[`blocking.toml`: the lists this server blocks from](configuration.md#blockingtoml-the-lists-this-server-blocks-from) has both settings.
 
 ## What the counts mean
 
@@ -473,10 +483,10 @@ source had. The log line names the numbers, so you can see which gate and by how
 
 Each of those six is a setting in `blocking.toml` and a key on one source, and a source's own
 number wins. So a publisher who lists forty names gets `min_rules = 40` on their own source and
-everybody else keeps the hundred. [Configuration](configuration.md) has the defaults and the
+everybody else keeps the hundred. [`blocking.toml`: the lists this server blocks from](configuration.md#blockingtoml-the-lists-this-server-blocks-from) has the defaults and the
 ranges.
 
-A rule line is any line the reader was meant to make a rule of, so a comment and a blank line
+A rule line is any line the reader was meant to make a rule of. A comment and a blank line
 count towards neither side of that share. A hosts line naming three names is three rule lines.
 
 An error page from a publisher's web server fails the second gate, and usually the third as well.
@@ -531,7 +541,7 @@ about the settings before your change.
 At a start, a source with a `path` serves its compiled list only where the list came from the
 file of the running revision. The server keeps a copy of each list on disk. Where that copy is
 there, the server compares it with the record of the revision, and reads no file. Otherwise it
-reads the file of the revision. Three cases put such a source in `empty` after a start:
+reads the file of the revision. Four cases put such a source in `empty` after a start:
 
 - The server stopped after a revision changed the file, and before a pass read it.
 - A rollback took an older file back.
@@ -549,8 +559,10 @@ it, and only the start can tell which. So the status compares `blocking.toml` an
 source with the running revision. Where one differs, it prints a line that the hand edit is
 waiting and that the next start judges it. The rows stay what the running revision serves. A file
 that you deleted by hand counts as an edit too. So does a link in place of the file or of its
-directory. Before the first start there is no revision yet: a
-line says that the config root waits for the first start, and a source with a `path` shows `empty`.
+directory.
+
+Before the first start there is no revision yet. A line says that the config root waits for the
+first start, and a source with a `path` shows `empty`.
 
 One list at a time, with what each one is doing:
 
@@ -559,21 +571,27 @@ curl -s --unix-socket ./data/run/api.sock \
   http://localhost/api/blocking/sources | jq '.[] | {id, state}'
 ```
 
-Each row has three parts. `serving` is the set answering queries now: its rules, what it costs to
-hold, when the body it came from arrived, and the six counts of that body. `last_attempt` is what the
-last pass did: what it ended as, when, when the source itself last answered, the numbers a gate
-refused it with, and the checksum of the refused body. `interval_minutes` is how often the list is
-read, and `next_at` is when the server reads it next on its own schedule, in seconds since 1970.
-`next_at` holds the jitter, and it is half a minute away after a host that did not answer. It is
-absent until the schedule first reads the list after a start, while the list is due now, and as soon
-as you change the list's address, its file, its compile settings or the limits of its gate, because
-the old time was for the list as it was. A change of `refresh_hours` or `min_refresh_minutes` leaves
-it as it was, and the new interval counts from the read after it. A refresh that you ask for leaves
-it as it was too. It is an estimate, worked out from the clock of the machine when you ask, so it
-follows the clock if the clock jumps, and it is never in the past while the read is still ahead. `state` is `ok` while it is serving, `refused` where a gate refused
-the body it read, and `empty` for every other way of serving nothing. `uploaded` is true where the
-source reads `blocklists/<id>.txt`, the place of an upload of that id, whether an upload or a hand
-edit wrote it. [API Reference](api.md) has every field.
+Each row has these fields:
+
+- `serving` is the set answering queries now. It holds its rules, what it costs to hold, when the
+  body it came from arrived, and the six counts of that body.
+- `last_attempt` is what the last pass did. It holds what the pass ended as, when, when the source
+  itself last answered, the numbers a gate refused it with, and the checksum of the refused body.
+- `interval_minutes` is how often the list is read.
+- `next_at` is when the server reads the list next on its own schedule, in seconds since 1970. It
+  holds the jitter, and it is half a minute away after a host that did not answer.
+- `state` is `ok` while the list is serving, `refused` where a gate refused the body it read, and
+  `empty` for every other way of serving nothing.
+- `uploaded` is true where the source reads `blocklists/<id>.txt`, the place of an upload of that
+  id, whether an upload or a hand edit wrote it.
+
+`next_at` is absent until the schedule first reads the list after a start. It is absent while the
+list is due now. It is absent as soon as you change the address of the list, its file, its compile
+settings or the limits of its gate, because the old time was for the list as it was. A change of
+`refresh_hours` or `min_refresh_minutes` leaves it as it was, and the new interval counts from the
+read after it. A refresh that you ask for leaves it as it was too. It is an estimate, worked out
+from the clock of the machine when you ask. So it follows the clock if the clock jumps, and it is
+never in the past while the read is still ahead. [API Reference](api.md) has every field.
 
 The file itself, as the server runs it:
 
@@ -587,7 +605,7 @@ The first answer is every setting of `blocking.toml` and every `[[source]]`, `[[
 that runs. It is `null` where no one value applies, such as a limit that each source takes from its
 own kind. The second answer is the file's own text, with its comments, and it is empty on a server
 that has no `blocking.toml`. Both carry an `ETag`, the revision they come from. The JSON is what the
-server runs, so it answers even where the copy of the file on disk is damaged; the text then
+server runs, so it answers even where the copy of the file on disk is damaged. The text then
 answers 500 and says to roll back or restore.
 
 The body's age and the last answer from the source are two numbers on purpose. A publisher who says
@@ -607,16 +625,20 @@ curl -s --unix-socket ./data/run/api.sock -X PATCH \
 ```
 
 `$TAG` is the `ETag` of your read. If the configuration changed since that read, in this file or
-in any other, the answer is 409, and nothing is written. A setting you leave out stays as it is, and a setting sent as `null` goes back
-to its default. A list, `source`, `block`, `allow` or `regex`, goes whole: it replaces every block
-of that list in the file, in place. The comment lines above each block stay at their place in the
-list, and do not follow their entry: the comment above the first block stays above the first block,
-whatever entry is first now. So a comment moves to another entry when you take an entry out or
-change the order. The comment lines inside a block are lost. An empty list or `null` takes every block out. So to add one name, read the list,
-add the name, and send the whole list back. A list that is the same as the one that runs changes
-nothing. A server that has no `blocking.toml` gets one with the first change that writes into it,
-and a change that leaves it empty, such as `{"block": []}`, adds no file and spends no revision. Each change is one
-revision, with every check of a change of the file, and `GET /api/revisions` shows who made it.
+in any other, the answer is 409, and nothing is written. A setting you leave out stays as it is,
+and a setting sent as `null` goes back to its default.
+
+A list, `source`, `block`, `allow` or `regex`, goes whole. It replaces every block of that list in
+the file, in place. The comment lines above each block stay at their place in the list, and do not
+follow their entry. The comment above the first block stays above the first block, whatever entry
+is first now. So a comment moves to another entry when you take an entry out or change the order.
+The comment lines inside a block are lost. An empty list or `null` takes every block out. So to add
+one name, read the list, add the name, and send the whole list back. A list that is the same as
+the one that runs changes nothing.
+
+A server that has no `blocking.toml` gets one with the first change that writes into it. A change
+that leaves it empty, such as `{"block": []}`, adds no file and spends no revision. Each change is
+one revision, with every check of a change of the file, and `GET /api/revisions` shows who made it.
 
 Send only the settings that change. If you send a whole read back, each setting in it is written
 into the file, so a later change of a default does not reach that setting any more. The lists are
@@ -636,18 +658,20 @@ curl -s --unix-socket ./data/run/api.sock -X PUT -H "if-match: $TAG" \
 
 The server keeps the text as you sent it, byte for byte, with its comments and its line ends. Any
 content type is taken, so `--data-binary` alone does. The body can be up to 4 MiB, the bound of one
-configuration file, on `PUT` and on `PATCH`, and a larger one is refused with 413 before it is read. A server that has no `blocking.toml` gets
-one. An empty body writes an empty file: every setting goes back to its default, and every list is
-empty. The text is checked as a whole before anything changes. A file that does not read as TOML, a
-key that the file does not take, or a value that the server cannot use is refused with 422, which
+configuration file, on `PUT` and on `PATCH`. A larger one is refused with 413 before it is read. A
+server that has no `blocking.toml` gets one. An empty body writes an empty file: every setting goes
+back to its default, and every list is empty.
+
+The text is checked as a whole before anything changes. The server refuses with 422 a file that does
+not read as TOML, a key that the file does not take, and a value that it cannot use. The answer
 names the line or the setting, and the file stays as it was.
 
 `$TAG` is the `ETag` of the read. If any file of the configuration changed since that read, the
-answer is 409 and nothing is written: read the file again, make your edit on it, and send it with
+answer is 409 and nothing is written. Read the file again, make your edit on it, and send it with
 the new tag. Where the answer did not arrive, or was a 503 `still-writing`, the change may have
-landed. Send the same request with the same `$KEY`: it answers with the outcome of the
+landed. Send the same request with the same `$KEY`. It answers with the outcome of the
 first, and does not apply it twice. A request with a new key or with none is a new change. Without a
-key, the same text sent again against the same revision is the same change, so a refused text sent
+key, the same text sent again against the same revision is the same change. So a refused text sent
 again answers 409 `already-refused` until something changes.
 
 To find out whether the server takes a change, without making it, send it to the check:
@@ -668,10 +692,12 @@ refusal is the refusal of the save, with the same `setting` and `line`. A rule o
 its place in the list, such as `regex[1].pattern`. An entry of `source`, `block` or `allow` is named
 by its list alone, and the detail says which entry. For a JSON change, `line` is a line of the file
 that the change makes, not a line of your body. A key that the file does not take is named only by
-that line. `If-Match` and `Idempotency-Key` are read as the save reads them, and the check keeps no
-record, so the key stays free for the save. The check does not fetch a source, so a URL that does
-not answer passes here. A change that lands between the check and the save is not covered: send the
-save with the same `$TAG`, and it answers 409 then.
+that line.
+
+`If-Match` and `Idempotency-Key` are read as the save reads them. The check keeps no record, so the
+key stays free for the save. The check does not fetch a source, so a URL that does not answer
+passes here. A change that lands between the check and the save is not covered. Send the save with
+the same `$TAG`, and it answers 409 then.
 
 A check waits for the same lock as a save. At most four checks wait at once. Past that, a check
 answers 503 `too-many-changes` at once, so a save keeps at least four places. Send the check again
@@ -691,14 +717,16 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 ```
 
 Each entry gives the `id` that the console proposes for the source, the `title` and the
-`publisher`, the `url` of the list and the `homepage` of the project, its `license`, a one-word
-`topic` (`ads`, `privacy`, `security`, `adult`, `gambling`, `social` or `fixes`), and the `action`,
-`format` and `subtree` that the source takes. `names` is an estimate of how many names the list held
-on the day `as_of`. It is not the size of the list today. An entry that the running revision already
-reads has a `source`: the id of the first source with the same address, which may not be the `id`
-that the entry proposes. An entry that no source reads has no `source`. Any role can read it. The match of the address ignores the case of the scheme and the host, and takes
-the rest byte for byte. The route is on the socket too, but the word of the socket does not count
-here: a token or a session is needed.
+`publisher`, the `url` of the list and the `homepage` of the project, and its `license`. It also
+gives a one-word `topic` (`ads`, `privacy`, `security`, `adult`, `gambling`, `social` or `fixes`),
+and the `action`, `format` and `subtree` that the source takes. `names` is an estimate of how many
+names the list held on the day `as_of`. It is not the size of the list today.
+
+An entry that the running revision already reads has a `source`. It is the id of the first source
+with the same address, which may not be the `id` that the entry proposes. An entry that no source
+reads has no `source`. The match of the address ignores the case of the scheme and the host, and
+takes the rest byte for byte. Any role can read the catalog. The route is on the socket too, but
+the word of the socket does not count here: a token or a session is needed.
 
 ## Uploading a list file
 
@@ -716,10 +744,10 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H "If-Match: $TAG" \
   "$API/api/blocking/sources/ours/list"
 ```
 
-- The body is the text of the list, up to 16 MiB, in UTF-8. Its lines are read as the lines of any
-  list (see [The lines this server reads](#the-lines-this-server-reads)).
-- `?action=allow` makes the source allow its names (see
-  [A list of names to allow](#a-list-of-names-to-allow)). With no `action`, a new source blocks
+- The body is the text of the list, up to 16 MiB, in UTF-8. The server reads its lines as the lines
+  of any list ([The lines this server reads](#the-lines-this-server-reads)).
+- `?action=allow` makes the source allow its names
+  ([A list of names to allow](#a-list-of-names-to-allow)). With no `action`, a new source blocks
   its names, and a source that exists keeps its action.
 - A new id adds the source at the end of the `source` array. An id that reads `blocklists/<id>.txt`
   gets the new version of its file. A source that reads a URL or another path is refused
@@ -736,10 +764,10 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H "If-Match: $TAG" \
 - To take such a list, send the same request with `?accept=<checksum>`. An `accept` of another
   checksum gets `422 accept-mismatch`, and every other gate still applies. The file lands as a
   revision, and the same request runs the pass that takes the list, held to that revision. The
-  answer says `accepted: true` where that pass published the list, and `accepted: false` where it
-  did not, such as where another revision landed first. Where the pass still runs at the end of
-  the request, the answer is `202` with `pass_running: true`. The pass ends after the answer, and
-  `GET /api/blocking/sources` says whether it published.
+  answer says `accepted: true` where that pass published the list. It says `accepted: false` where
+  the pass did not, such as where another revision landed first. Where the pass still runs at the
+  end of the request, the answer is `202` with `pass_running: true`. The pass ends after the
+  answer, and `GET /api/blocking/sources` says whether it published.
 - Where another pass holds the lists until the request runs out of time, or where nothing keeps
   the lists current, no pass starts for the accept, and the answer says `accepted: false`. Then
   the pass that the revision wakes refuses the list as smaller once more, and the row has its
@@ -749,15 +777,15 @@ curl -s -X PUT -H "Authorization: Bearer $TOKEN" -H "If-Match: $TAG" \
 
 The answer `200` gives `revision`, `command`, `source`, `created`, and `counts`, what the reader
 made of the list. A `200` confirms the revision, not that the list serves. The pass that the
-revision wakes reads the list a second or two later, and `GET /api/blocking/sources` says what that
-pass did: the names block or allow where it took the list. With `accept`, the answer says what the
-pass that takes the list did, as the list above says.
+revision wakes reads the list a second or two later. `GET /api/blocking/sources` says what that
+pass did, and the names block or allow where it took the list. With `accept`, the answer says what
+the pass that takes the list did, as the list above says.
 
-The same `Idempotency-Key` again gets the first answer, whatever ran since: `revision`, `command`
-and `source` of the first try, with `repeat: true`. A refusal with a key is kept as its words, so the
-same key again answers `409 already-refused`. Send it again with a new key, or with none, to read
-its numbers again. The same text and the same source as they run, sent with no key, change nothing,
-and the answer says `unchanged: true` with the revision that runs.
+The same `Idempotency-Key` again gets the first answer, whatever ran since. The answer holds
+`revision`, `command` and `source` of the first try, with `repeat: true`. A refusal with a key is
+kept as its words, so the same key again answers `409 already-refused`. Send it again with a new
+key, or with none, to read its numbers again. The same text and the same source as they run, sent
+with no key, change nothing, and the answer says `unchanged: true` with the revision that runs.
 
 ## Reading and deleting an uploaded list
 
@@ -813,9 +841,9 @@ curl -s -X POST --unix-socket ./data/run/api.sock \
   http://localhost/api/blocking/sources/hagezi-pro/refresh
 ```
 
-The answer is that source's row afterwards, so you see what the pass did. One pass runs at a time: a
-refresh asked for while the server is reading its sources is refused with `pass-running`, because the
-pass that is running is already doing what you asked. A refresh does not move the list's own
+The answer is that source's row afterwards, so you see what the pass did. One pass runs at a time.
+A refresh asked for while the server is reading its sources is refused with `pass-running`, because
+the pass that is running is already doing what you asked. A refresh does not move the list's own
 schedule.
 
 And take a body the continuity gate refused, once you have looked at the numbers and decided that
@@ -829,15 +857,16 @@ curl -s -X POST --unix-socket ./data/run/api.sock \
 ```
 
 The checksum is the one the record shows for the refused body, which
-`GET /api/blocking/sources` gives as `last_attempt.refused`. It is required rather than convenient:
-it names one body rather than "whatever arrives next", so this cannot become a habit that turns the
-gate off.
+`GET /api/blocking/sources` gives as `last_attempt.refused`. The request must name it. It names one
+body rather than "whatever arrives next", so an accept cannot become a habit that turns the gate
+off.
 
 An accept passes four gates of the content: the continuity gate, the floor of rules, the share of
-lines that are not names, and the drift from the count that the header declares. The two bounds of
-bytes stay: the size of the body and the size of its compiled set, which are what this machine can
-hold and read back. A body past either is refused again, and [Configuration](configuration.md) lists
-the settings that change them.
+lines that are not names, and the drift from the count that the header declares. Two bounds of
+bytes stay. They are the size of the body and the size of its compiled set, which are what this
+machine can hold and read back. A body past either is refused again.
+[`blocking.toml`: the lists this server blocks from](configuration.md#blockingtoml-the-lists-this-server-blocks-from)
+lists the settings that change them.
 
 What you accept is one body, not an address. The body that arrives has to hash to the checksum you
 named. A publisher who changed their file in between gets the ordinary gates. If the server refused a
@@ -873,18 +902,18 @@ schedule that ran after this one can already show in it.
 
 The server reads one list at a time for the whole run. While it runs, a refresh of one list is
 refused with `pass-running`, and the server's own schedule waits. A second refresh of every list
-straight after the first can be refused too, because the scheduled read goes first. A list that
-the configuration adds or changes during the run is read by the scheduled read straight after the
-run. The run moves no list's schedule.
+straight after the first can be refused too, because the scheduled read goes first. The scheduled
+read takes a list that the configuration adds or changes during the run straight after the run.
+The run moves no list's schedule.
 
-After 20 seconds the answer is `202`, and the run carries on: read
-`GET /api/blocking/sources` to see what it did. A `500` with `pass-failed` is a fault inside the
-server, a panic, and not a list that could not be read: that one is `ran`, and `attempt` says why.
-The lists before the fault keep what they read, and the rest were not read in this run. The log
-says what happened. If the next request answers `blocking-not-running`, nothing reads the lists any
-more, so restart the server.
+After 20 seconds the answer is `202`, and the run carries on. Read `GET /api/blocking/sources` to
+see what it did. A `500` with `pass-failed` is a fault inside the server, a panic. It is not a list
+that could not be read, because that list is `ran` and `attempt` says why. The lists before the
+fault keep what they read, and the rest were not read in this run. The log says what happened. If
+the next request answers `blocking-not-running`, nothing reads the lists any more, so restart the
+server.
 
-Five metrics carry the same thing over time, at the endpoint [Install and run](install.md) names:
+Five metrics carry the same thing over time, at the endpoint that [Metrics](install.md#metrics) names:
 
 | Metric                            | Is                                                             |
 | --------------------------------- | -------------------------------------------------------------- |
@@ -895,10 +924,10 @@ Five metrics carry the same thing over time, at the endpoint [Install and run](i
 | `dns_blocked_total`               | Blocked answers, by group and by the source that held the rule |
 
 Alert on `dns_blocklist_check_age_seconds`. A source that cannot be reached keeps serving what it
-had, which is right for an afternoon and wrong for a month, and this is the number that says which.
-A source that has never worked publishes no value at all rather than zero, because zero reads as
-"checked just now". A publisher that answers "your copy is current" counts as a check that worked,
-so this number stays low for a list whose body is old on purpose.
+had. That is right for an afternoon and wrong for a month, and this number says which. A source
+that has never worked publishes no value at all rather than zero, because zero reads as "checked
+just now". A publisher that answers "your copy is current" counts as a check that worked, so this
+number stays low for a list whose body is old on purpose.
 
 A source you take out of the file stops being measured, and the last value it published stays at the
 endpoint until the server restarts. So the health line above, not a dashboard, is what says which
@@ -931,9 +960,9 @@ Three other modes answer differently:
 | `nxdomain` | NXDOMAIN                        | NXDOMAIN            |
 | `address`  | `block_v4`, `block_v6`, or both | NOERROR, no records |
 
-A zone transfer request, of type AXFR or IXFR, is decided before the blocking test runs: it gets the
+A zone transfer request, of type AXFR or IXFR, is decided before the blocking test runs. It gets the
 zone where its rules allow the client, and a refusal where they do not
-([Local Zones](zones.md#zone-transfers)). The mode does not reach it, and the query log row for it
+([Zone transfers](zones.md#zone-transfers)). The mode does not reach it, and the query log row for it
 names no rule.
 
 `zero` is the shape that keeps a device talking to this server. A browser with its own resolver
@@ -948,7 +977,8 @@ to hold either one for. This server itself caches none of the five. A blocked na
 reaches an upstream resolver. So the first query for it tells nobody outside your network what
 a device in your house asked for.
 
-A different policy per client arrives with the rest of the blocking work.
+A group of `clients.toml` gives a client its own blocked answer: `mode`, `block_v4` and `block_v6`
+of the group win over these. [Groups](clients.md#groups) says how.
 
 ## Why a name was blocked
 
@@ -1031,13 +1061,13 @@ default, and only a `[[regex]]` rule with `qtype` reads it.
 
 - `decision` is what the rules answer: `blocked`, `allowed` or `unlisted`. `by` is the rule that
   decided, and it is absent for `unlisted`.
-- `policy` is what a query gets now, in the words of the query log. `decision` is still the answer
-  of the rules where `policy` says that they do not run. So you can see what blocks a name before
-  you turn blocking on again.
+- `policy` is what a query gets now, in the words of the query log. Where `policy` says that the
+  rules do not run, `decision` is still the answer of the rules. So you can see what blocks a name
+  before you turn blocking on again.
 - `bypass` is `listed` or `not-listed` for an address, and `not-tested` for a name, which has no
   address.
 - `matches` lists the rules that cover the name, in the order of the test. `effect` says what each
-  one did: `decides` is `by`, `cancelled` is a block that an allow of its own list cancels,
+  one did. `decides` is `by`, `cancelled` is a block that an allow of its own list cancels,
   `cancels` is that allow, and `unused` changed nothing. Above, list `a` allows and blocks the
   name, so its two rules cancel out and list `b` decides.
 - `rule` is the rule as this server compiled it, `name` or `*.name`, for a list and for an entry of
@@ -1046,9 +1076,10 @@ default, and only a `[[regex]]` rule with `qtype` reads it.
 
 The search tests the name you sent. It does not resolve it, so the answer leaves out a block that
 the target of an alias causes. The query log row of such a query names that block in `block_name`.
-It skips what the server does before the rules, such as a name under `resolver.arpa`, the recursion
-access list and the decision of a zone transfer. It reads no `arrived_on` selector, because that needs
-the address a query came to. A list that the group of the client does not use is not in `matches`.
+The search skips what the server does before the rules. Examples are a name under `resolver.arpa`,
+the recursion access list and the decision of a zone transfer. It reads no `arrived_on` selector,
+because that needs the address a query came to. A list that the group of the client does not use is
+not in `matches`.
 
 A viewer can search. The server does not take the operating system's word on the socket here, so
 the call sends a token. One search runs at a time, and a second one answers 429 with
@@ -1071,14 +1102,16 @@ refused, because `192.168.10.5` is one address inside `192.168.10.0/24` and not 
 itself.
 
 A wide prefix bypasses many clients rather than one. `0.0.0.0/0` bypasses every IPv4 client this
-server hears from, and `::/0` every IPv6 one. The pair stops blocking for everybody, but the
-durable way to do that is `enabled = false` in `blocking.toml`, which names it as one setting
-([Configuration](configuration.md)). Two narrower ways exist: `blocking = false` on a group, and the timed
-disable over the API. `bypass` holds 64 entries at most. An IPv4 range written as an IPv6 one is
-refused as well, such as `::ffff:192.168.10.0/120`. A client of that network arrives as an IPv4
-address, and the line matches no IPv4 client. `::/96` and each range inside it, such as `::/120`,
-are refused for the same reason. A range that holds nothing but `::` and `::1`, such as `::/127`,
-is read. `allow_recursion` and the client selectors refuse both.
+server hears from, and `::/0` every IPv6 one. The pair stops blocking for everybody. The durable way
+to do that is `enabled = false` in `blocking.toml`, which names it as one setting
+([`blocking.toml`: the lists this server blocks from](configuration.md#blockingtoml-the-lists-this-server-blocks-from)).
+Two narrower ways exist: `blocking = false` on a group, and the timed disable over the API.
+
+`bypass` holds 64 entries at most. An IPv4 range written as an IPv6 one is refused as well, such as
+`::ffff:192.168.10.0/120`. A client of that network arrives as an IPv4 address, and the line
+matches no IPv4 client. `::/96` and each range inside it, such as `::/120`, are refused for the same
+reason. A range that holds nothing but `::` and `::1`, such as `::/127`, is read. `allow_recursion`
+and the client selectors refuse both.
 
 A bypassed client's query is still logged. Its row carries no list and no rule, the same as a
 name nobody blocked.
@@ -1112,8 +1145,7 @@ Anything that stops filtering stops these two answers as well. `enabled = false`
 `blocking.toml` turns them off for every client, and `tadoru blocking disable` turns them off for
 as long as it lasts. A `bypass` address never gets them. A group with
 `blocking = false` gets them for none of its machines. A server that filters nothing must not tell
-Firefox that it does. A disable command also has to answer "is this server the cause", with no name
-left behind.
+Firefox that it does.
 
 `canary = false` and `private_relay = "allow"` mean "treat these names like any other name" rather
 than "let them resolve". A list that holds `mask.icloud.com` still blocks it, under that list's own
@@ -1122,7 +1154,7 @@ Private Relay working while the rest of the house does not.
 
 A blocked row for either one reads `canary` or `private-relay` in `block_origin`, with no list and
 no rule. Nothing holds the name, so there is nothing to name. Those two words stay in the row with
-`store_names` off, and each one names its name: a `canary` row is a query for
+`store_names` off, and each one names its name. A `canary` row is a query for
 `use-application-dns.net`. Every Firefox asks that name on every network it joins, so the row says
 which device features are on rather than what somebody read.
 
@@ -1130,10 +1162,10 @@ This server leaves three related things alone. `_esni` was part of an older way 
 a connection asks for, and nothing asks for it now. The names under `resolver.arpa` are how a
 client finds the encrypted addresses of the resolver it already uses, which is this server. This
 server answers those names itself, and no list or rule blocks them. A rule that blocks the name of
-`tls_server_name` does change one answer: the encrypted listeners are not named to a client whose
-group blocks that name ([Encrypted DNS](encrypted-dns.md) says why). Refusing either breaks clients that use this
-server correctly. Chrome upgrades only to a resolver
-on its own list, and a home address is never on it, so there is nothing to stop.
+`tls_server_name` does change one answer. The encrypted listeners are not named to a client whose
+group blocks that name ([Encrypted DNS](encrypted-dns.md) says why). Refusing either breaks clients
+that use this server correctly. Chrome upgrades only to a resolver on its own list, and a home
+address is never on it, so there is nothing to stop.
 
 None of this is a firewall rule. A television with `8.8.8.8` compiled in never asks this server at
 all. On the router, block outbound port 53 and port 853 for every address except this server, and
@@ -1158,11 +1190,12 @@ The switch lives in the memory of a running server, not in a file. A restart alw
 with the switch on, whatever the switch said before the restart.
 
 To keep blocking off across a restart, write `enabled = false` in `blocking.toml`
-([Configuration](configuration.md) has the key). That is a revision: every node of a cluster takes
-it, and the history keeps it. Blocking is in force only where the setting is true and the switch
-is on, so `tadoru blocking enable` while the setting is false turns the switch on and leaves
-blocking off, and its output says so. The lists stay current while either one is off. [The command line](cli.md) has the third
-command, `tadoru blocking status`.
+([`blocking.toml`: the lists this server blocks from](configuration.md#blockingtoml-the-lists-this-server-blocks-from)
+has the key). That is a revision: every node of a cluster takes it, and the history keeps it.
+Blocking is in force only where the setting is true and the switch is on. So `tadoru blocking enable`
+while the setting is false turns the switch on and leaves blocking off, and its output says so. The
+lists stay current while either one is off. [The command line](cli.md) has the third command,
+`tadoru blocking status`.
 
 A timed disable is bounded to 24 hours, and a duration past that is refused with the bound in
 the message. An untimed disable has no bound. It is meant for a device you are debugging right
@@ -1170,8 +1203,9 @@ now, and it is safe because it is loud: `GET /api/health` names it, `tadoru bloc
 names it, and the metric below reads 1 while it holds.
 
 Every query that reaches the blocking test while the switch is off, or while the setting
-`enabled` is false, is logged the same as one nobody blocked. Its `policy` column reads `disabled` rather than `applied`. A device that keeps
-working while you tune the rest is a device whose queries you can still read back.
+`enabled` is false, is logged the same as one nobody blocked. Its `policy` column reads `disabled`
+rather than `applied`. A device that keeps working while you tune the rest is a device whose queries
+you can still read back.
 
 A query the server refuses before that test keeps `applied`. Three kinds are refused that early:
 a malformed question, an EDNS version this server does not answer, and a class other than `IN`.
@@ -1204,7 +1238,7 @@ its name, because a body read leniently turns a ten-minute disable into one with
 `disabled: false` is refused as well. There is no length to turn blocking on for.
 
 `dns_blocking_disabled` is 1 while the switch is off and 0 while it is on, at the endpoint
-[Install and run](install.md) names. `dns_blocking_setting_disabled` is 1 while the setting
+that [Metrics](install.md#metrics) names. `dns_blocking_setting_disabled` is 1 while the setting
 `enabled` is false and 0 while it is true. Blocking is in force where both read 0.
 
 ## Reading what was blocked

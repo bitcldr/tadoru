@@ -4,37 +4,36 @@ This is the manual for running Tadoru. It has two parts. [The server](#the-serve
 commands do, what the HTTP API answers, and what to do about a refusal. It assumes you have a server to run and
 questions about it. [The console](#the-console) is for whoever uses the web console of a Tadoru server. It says what
 each page shows, how to do a task, and what an error means. It assumes that you have a Tadoru server with its console
-turned on.
+turned on. [Turn on the web console](server/console.md#turn-on-the-web-console) says how.
 
-This is not the design. The design tree is for whoever changes the code, and it holds the decisions, what was rejected,
-and what each phase of the work adds. It lives in a repository of its own, and this manual does not link into it. Two
-trees, two readers, and neither one pretends to be the other.
+This is not the design. The design tree is for whoever changes the code. It holds the decisions, what was rejected,
+and what each phase of the work adds. It lives in a repository of its own, and this manual does not link into it.
 
 ## The server
 
 The pages of the server are in `server/`.
 
-| Page                                         | Read it for                                                     |
-| -------------------------------------------- | --------------------------------------------------------------- |
-| [Install and run](server/install.md)         | A container, the systemd unit, a checkout, and where files land |
-| [A home network](server/home-network.md)     | One path for a house: listen, resolve, block, console, router   |
-| [Configuration](server/configuration.md)     | Every setting, its default and its range                        |
-| [The command line](server/cli.md)            | Every command and flag                                          |
-| [Accounts](server/accounts.md)               | Roles, the setup token, passwords, tokens and sessions          |
-| [Console and remote API](server/console.md)  | Turn on the web console, the API for a script, and a proxy      |
-| [API Reference](server/api.md)               | Every route, with a call you can run                            |
-| [Blocking](server/blocking.md)               | Name a blocklist, allow a name, and read the counts             |
-| [Clients](server/clients.md)                 | Name a client, and which entry wins                             |
-| [Local Zones](server/zones.md)               | Write a zone this server answers itself                         |
-| [The DNS client](server/dns-client.md)       | Ask any DNS server a question, and copy an answer into a zone   |
-| [DNSSEC](server/dnssec.md)                   | What AD, CD and a failed signature mean to a client             |
-| [Encrypted DNS](server/encrypted-dns.md)     | DNS over TLS and HTTPS, a certificate, and a reverse proxy      |
-| [The query log](server/query-log.md)         | Reading the query log, privacy and retention                    |
-| [Logs and metrics](server/observability.md)  | Read the log, choose what it holds, and every metric            |
-| [Backup and restore](server/backup.md)       | Backup, restore, and what a restore replaces                    |
-| [The databases](server/databases.md)         | What each SQLite file holds, its tables, and what a backup does |
-| [Troubleshooting](server/troubleshooting.md) | Find a problem by its symptom, and what to do about it          |
-| [Glossary](server/glossary.md)               | The words that this manual uses in its own way                  |
+| Page                                                   | Read it for                                                     |
+| ------------------------------------------------------ | --------------------------------------------------------------- |
+| [Install and run](server/install.md)                   | A container, the systemd unit, a checkout, and where files land |
+| [A home network, start to end](server/home-network.md) | One path for a house: listen, resolve, block, console, router   |
+| [Configuration](server/configuration.md)               | Every setting, its default and its range                        |
+| [The command line](server/cli.md)                      | Every command and flag                                          |
+| [Accounts](server/accounts.md)                         | Roles, the setup token, passwords, tokens and sessions          |
+| [Console and remote API](server/console.md)            | Turn on the web console, the API for a script, and a proxy      |
+| [API Reference](server/api.md)                         | Every route, with a call you can run                            |
+| [Blocking](server/blocking.md)                         | Name a blocklist, allow a name, and read the counts             |
+| [Clients](server/clients.md)                           | Name a client, and which entry wins                             |
+| [Local Zones](server/zones.md)                         | Write a zone this server answers itself                         |
+| [The DNS client](server/dns-client.md)                 | Ask any DNS server a question, and copy an answer into a zone   |
+| [DNSSEC](server/dnssec.md)                             | What AD, CD and a failed signature mean to a client             |
+| [Encrypted DNS](server/encrypted-dns.md)               | DNS over TLS and HTTPS, a certificate, and a reverse proxy      |
+| [The query log](server/query-log.md)                   | Reading the query log, privacy and retention                    |
+| [Logs and metrics](server/observability.md)            | Read the log, choose what it holds, and every metric            |
+| [Backup and restore](server/backup.md)                 | Backup, restore, and what a restore replaces                    |
+| [The databases](server/databases.md)                   | What each SQLite file holds, its tables, and what a backup does |
+| [Troubleshooting](server/troubleshooting.md)           | Find a problem by its symptom, and what to do about it          |
+| [Glossary](server/glossary.md)                         | The words that this manual uses in its own way                  |
 
 These pages are for whoever builds, measures or changes the server:
 
@@ -50,17 +49,15 @@ Start at [Install and run](server/install.md). It ends where [Configuration](ser
 ### What is generated
 
 Some pages of the server are rendered from the code rather than written beside it. `server/api.md` is one. It comes from
-the schema document the server serves at `/api/openapi.json`, and the handlers produce that document themselves. If the
-page here is not what the build renders, a test fails.
+the schema document that the server serves at `/api/openapi.json`, and the handlers produce that document themselves. If
+the page here is not what the build renders, a test fails.
 
-What that buys is narrow, and worth stating. Every route, parameter, field and status the page lists is one this build
-declares, because the handlers are where the list comes from. The words next to them are the doc comments of those
-handlers, so they are as true as the comments are. Nothing machine-checks a description against what a handler does, and
-nothing proves a handler declared every answer it can give. A script walked every route against its handler once, and
-found 54 answers that were missing.
+Every route, parameter, field and status that the page lists is one this build declares. The words next to them are the
+doc comments of those handlers, so they are as true as the comments are. No test checks a description against what a
+handler does. No test proves that a handler declared every answer it can give.
 
 A generated page says so at the top. Do not edit it by hand, and do not let a formatter touch it. A plain test run fails
-on an edit rather than undoing it, and the fix belongs in the code the page comes from.
+on an edit rather than undoing it. The fix belongs in the code that the page comes from.
 
 Some written pages of the server are held to the code by tests. Each test holds a part of a page, and no test holds a
 whole page:
@@ -80,7 +77,7 @@ whole page:
 | `server/query-log.md`       | Every source label that a row of the query log can hold                                      |
 
 A setting, a command or a crate that arrives without its row fails the build. Tests read every page of the server and
-this index too: no page links into the design tree or names a decision. Every relative link and anchor of both parts
+this index too. No page links into the design tree or names a decision. Every relative link and anchor of both parts
 leads somewhere. No test holds the rest of `server/install.md`, `server/accounts.md`, `server/console.md`,
 `server/blocking.md`, `server/clients.md`, `server/dns-client.md`, `server/dnssec.md`, `server/encrypted-dns.md` or
 `server/building.md`.
