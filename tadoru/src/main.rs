@@ -5679,12 +5679,6 @@ mod tests {
         );
     }
 
-    /// The manual names every command and every flag.
-    ///
-    /// `manual/server/cli.md` is written rather than generated, because a page of `--help`
-    /// output is not a page anybody reads. The list of commands and flags is still the
-    /// code's, so this test owns it: a subcommand or a flag added without its mention in
-    /// the manual fails the build.
     /// Every `tadoru zone` command that `manual/server/zones.md` names is a command of this binary. The
     /// page of zones is not the page of commands, so a renamed command left it behind before this.
     #[test]
@@ -5746,6 +5740,12 @@ mod tests {
         );
     }
 
+    /// The manual names every command and every flag.
+    ///
+    /// `manual/server/cli.md` is written rather than generated, because a page of `--help`
+    /// output is not a page anybody reads. The list of commands and flags is still the
+    /// code's, so this test owns it: a subcommand or a flag added without its mention in
+    /// the manual fails the build.
     #[test]
     fn the_manual_names_every_command_and_flag() {
         use clap::CommandFactory as _;
@@ -5767,7 +5767,7 @@ mod tests {
             .map(|flag| format!("--{flag}"))
             .collect();
         for flag in &global {
-            if !text.contains(flag) {
+            if !names_flag(&text, flag) {
                 missing.push(flag.clone());
             }
         }
@@ -5781,23 +5781,28 @@ mod tests {
                 missing.push(format!("a section for {name}"));
                 continue;
             }
-            for one in group.get_subcommands() {
-                if !section.contains(one.get_name()) {
-                    missing.push(format!("{name} {}", one.get_name()));
-                }
-                for flag in one.get_arguments().filter_map(clap::Arg::get_long) {
-                    let flag = format!("--{flag}");
-                    if !section.contains(&flag) && !global.contains(&flag) {
-                        missing.push(format!("{name} {} {flag}", one.get_name()));
-                    }
-                }
+            // A command with no subcommand has a row of its own where its heading is shared with
+            // another command, and its flags are in that row, not anywhere in the section.
+            let shared = section
+                .lines()
+                .next()
+                .is_some_and(|heading| heading.split('`').skip(1).step_by(2).count() > 1);
+            let rows = rows_of(section, &[name]);
+            if shared && group.get_subcommands().next().is_none() && rows.is_empty() {
+                missing.push(format!("a row for {name}"));
             }
             for flag in group.get_arguments().filter_map(clap::Arg::get_long) {
                 let flag = format!("--{flag}");
-                if !section.contains(&flag) && !global.contains(&flag) {
+                let named = if rows.is_empty() {
+                    names_flag(section, &flag)
+                } else {
+                    rows.iter().any(|row| names_flag(row, &flag))
+                };
+                if !named && !global.contains(&flag) {
                     missing.push(format!("{name} {flag}"));
                 }
             }
+            walk(group, &mut vec![name], section, &global, &mut missing);
         }
         assert!(
             missing.is_empty(),
@@ -5805,15 +5810,128 @@ mod tests {
         );
     }
 
-    /// The part of the page under a heading that names this group of commands.
+    /// The matchers of the cli.md test refuse what their comments say they refuse.
+    #[test]
+    fn the_matchers_of_the_cli_page_test_refuse_what_they_should() {
+        let table = "| `zone journal remake` | A zone | none |\n\
+                     | `zone journal cut` | A zone | `--at` |\n\
+                     Run `tadoru zone journal remake` now.\n\
+                     | `cache flush NAME` | A name | `--all` |\n\
+                     | `cache flush-all` | none | none |\n";
+        assert!(rows_of(table, &["zone", "journal"]).is_empty());
+        assert_eq!(rows_of(table, &["zone", "journal", "remake"]).len(), 1);
+        assert_eq!(rows_of(table, &["cache", "flush"]).len(), 1);
+        assert!(
+            rows_of(
+                "Run `tadoru zone journal cut` now.\n",
+                &["zone", "journal", "cut"]
+            )
+            .is_empty()
+        );
+        assert!(!has_word("--address", "--add"));
+        assert!(has_word("`--add`, `--ttl`", "--add"));
+        let page =
+            "\n## `tadoru zone journal`\nrows\n\n## `tadoru backup` and `tadoru restore`\nboth\n";
+        assert_eq!(section(page, "zone"), "");
+        assert!(section(page, "backup").starts_with("## `tadoru backup` and"));
+        assert!(section(page, "restore").contains("both"));
+    }
+
+    /// Every command under `parent`, at every level, has a row in the table of its group, and the
+    /// row names each flag of the command. `path` is the words from the group down to `parent`.
+    fn walk<'a>(
+        parent: &'a clap::Command,
+        path: &mut Vec<&'a str>,
+        section: &str,
+        global: &[String],
+        missing: &mut Vec<String>,
+    ) {
+        for one in parent.get_subcommands() {
+            path.push(one.get_name());
+            // A command that only holds other commands has no row: each of those has one.
+            let rows = rows_of(section, path);
+            if rows.is_empty() && one.get_subcommands().next().is_none() {
+                missing.push(format!("a row for {}", path.join(" ")));
+            }
+            for flag in one.get_arguments().filter_map(clap::Arg::get_long) {
+                let flag = format!("--{flag}");
+                if !rows.iter().any(|row| names_flag(row, &flag)) && !global.contains(&flag) {
+                    missing.push(format!("{} {flag}", path.join(" ")));
+                }
+            }
+            walk(one, path, section, global, missing);
+            path.pop();
+        }
+    }
+
+    /// A character that can be part of the name of a command or a flag.
+    fn is_name_char(c: char) -> bool {
+        c.is_ascii_alphanumeric() || c == '-' || c == '_'
+    }
+
+    /// The text holds `needle` as a whole word: no name character beside it.
+    fn has_word(text: &str, needle: &str) -> bool {
+        text.match_indices(needle).any(|(at, _)| {
+            let before = text[..at].chars().next_back();
+            let after = text[at + needle.len()..].chars().next();
+            !before.is_some_and(is_name_char) && !after.is_some_and(is_name_char)
+        })
+    }
+
+    /// The section names this flag as a whole word, so `--add` is not found in `--address`.
+    fn names_flag(section: &str, flag: &str) -> bool {
+        has_word(section, flag)
+    }
+
+    /// The rows of the tables of the section whose first cell is this command: the path from the
+    /// group, or the path without the group word, and then the end of the cell or an argument. A
+    /// sentence that holds the name of the command is not a row, and neither is a row of a longer
+    /// command.
+    fn rows_of<'a>(section: &'a str, path: &[&str]) -> Vec<&'a str> {
+        let full = path.join(" ");
+        let relative = path[1..].join(" ");
+        let forms: Vec<&str> = [full.as_str(), relative.as_str()]
+            .into_iter()
+            .filter(|form| !form.is_empty())
+            .collect();
+        section
+            .lines()
+            .filter(|line| {
+                let Some(row) = line.trim_start().strip_prefix('|') else {
+                    return false;
+                };
+                let cell = row.split('|').next().unwrap_or_default().replace('`', "");
+                let cell = cell.trim();
+                forms.iter().any(|form| {
+                    cell.strip_prefix(form).is_some_and(|rest| {
+                        rest.is_empty()
+                            || rest.starts_with(' ')
+                                && !rest
+                                    .trim_start()
+                                    .starts_with(|c: char| c.is_ascii_lowercase())
+                    })
+                })
+            })
+            .collect()
+    }
+
+    /// The part of the page under a heading that is the command of this group.
     ///
-    /// The headings are ``## `tadoru config` `` and the like, and one heading can cover
-    /// two groups whose commands belong together.
+    /// The headings are ``## `tadoru config` `` and the like. One heading can cover two groups
+    /// whose commands belong together, as ``## `tadoru backup` and `tadoru restore` `` does, so
+    /// the heading is read as code spans, and one of them must be the command itself. A heading
+    /// that only mentions the command in a longer span does not match.
     fn section<'a>(text: &'a str, group: &str) -> &'a str {
         for (index, _) in text.match_indices("\n## ") {
             let rest = &text[index + 1..];
             let heading = rest.lines().next().unwrap_or_default();
-            if !heading.contains(&format!("`tadoru {group}`")) {
+            let wanted = format!("tadoru {group}");
+            if !heading
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .any(|span| span == wanted)
+            {
                 continue;
             }
             let end = rest[1..].find("\n## ").map_or(rest.len(), |at| at + 1);
