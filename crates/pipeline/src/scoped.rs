@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -106,6 +107,19 @@ struct Held {
 #[derive(Debug, Default)]
 pub struct Scoped {
     held: Mutex<Held>,
+    /// The count of `held`, which a read takes before the lock, so a query takes no lock while the
+    /// store is empty. Only a holder of the lock writes it, after each change of the count, so at
+    /// each unlock the two agree.
+    ///
+    /// Relaxed, because the lock orders each read of the map and this is only a hint. A read sees
+    /// an insert where something orders the read after it, such as the handoff of a task or the
+    /// flight of a resolution, and where no later change removed the entry. A read that races the
+    /// insert can see 0 and miss the entry once, as a read that took the lock just before the
+    /// insert did. It then reads the plain cache, or asks upstream.
+    count: AtomicUsize,
+    /// How many times the store was locked, so a test can see that a query took no lock.
+    #[cfg(test)]
+    locks: AtomicUsize,
 }
 
 impl Scoped {
@@ -147,7 +161,7 @@ impl Scoped {
             part,
             v6: stored.address().is_ipv6(),
         };
-        let mut held = lock(&self.held);
+        let mut held = self.lock();
         let entry = Tailored {
             stored,
             matches,
@@ -183,6 +197,7 @@ impl Scoped {
                 break;
             }
         }
+        self.publish(&held);
     }
 
     /// The tailored answer for `asker`, or `None` where no network holds one for it.
@@ -203,6 +218,10 @@ impl Scoped {
         prefetch: Option<Prefetch>,
         now: Instant,
     ) -> Option<Found> {
+        // Before the key, which costs an owned name, and before the lock.
+        if self.is_empty() {
+            return None;
+        }
         let key = Key {
             name: name.clone().into_owned(),
             qtype,
@@ -210,7 +229,7 @@ impl Scoped {
             part: part.into(),
             v6: asker.address.is_ipv6(),
         };
-        let mut held = lock(&self.held);
+        let mut held = self.lock();
         let networks = held.entries.get_mut(&key)?;
         // A client whose option names a network is inside a stored one only where its whole
         // network is: a claimed /16 is not inside a stored /24, although its first address is.
@@ -250,7 +269,7 @@ impl Scoped {
             Flush::Name(flushed) => name == flushed,
             Flush::Below(flushed) => name.is_subdomain_of(flushed),
         };
-        let mut held = lock(&self.held);
+        let mut held = self.lock();
         let (mut count, mut bytes) = (0, 0);
         held.entries.retain(|key, networks| {
             let keep = !doomed(&key.name);
@@ -262,6 +281,7 @@ impl Scoped {
         });
         held.count -= count;
         held.bytes -= bytes;
+        self.publish(&held);
         count
     }
 
@@ -278,7 +298,7 @@ impl Scoped {
         now: Instant,
         below: Option<&mut BelowNames>,
     ) -> (Vec<TailoredAnswer>, TailoredTotals) {
-        let held = lock(&self.held);
+        let held = self.lock();
         let current = |key: &Key| shown.contains(&key.part) && key.qclass == Class::IN;
         let mut answers = Vec::new();
         for (key, networks) in &held.entries {
@@ -316,13 +336,55 @@ impl Scoped {
         (answers, totals)
     }
 
-    /// How many tailored answers the store holds.
+    /// How many tailored answers the store holds, the expired ones that wait for their removal
+    /// included. Read without the lock, so it can be a change behind a writer on another thread.
     pub fn len(&self) -> usize {
-        lock(&self.held).count
+        self.count.load(Ordering::Relaxed)
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Write the count of `held` beside the lock. Only a holder of the lock calls it, after each
+    /// change of the count.
+    fn publish(&self, held: &Held) {
+        // In a test build, a write of the count with the lock free fails at once, so a test of any
+        // change catches it, and not only a race that happens to meet it.
+        #[cfg(test)]
+        assert!(
+            matches!(
+                self.held.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ),
+            "the count beside the lock is written only while the lock is held"
+        );
+        self.count.store(held.count, Ordering::Relaxed);
+    }
+
+    /// The lock of the store. A panic while a writer held it can leave the counts apart from the
+    /// map, and the count beside the lock hides the entries while it reads 0. So the first lock
+    /// after such a panic counts again from the map, writes the count beside the lock, and clears
+    /// the poison, so the count runs once.
+    fn lock(&self) -> MutexGuard<'_, Held> {
+        #[cfg(test)]
+        self.locks.fetch_add(1, Ordering::Relaxed);
+        match self.held.lock() {
+            Ok(held) => held,
+            Err(poisoned) => {
+                let mut held = poisoned.into_inner();
+                held.count_again();
+                self.publish(&held);
+                self.held.clear_poison();
+                held
+            }
+        }
+    }
+
+    /// How many times the store was locked.
+    #[cfg(test)]
+    pub(crate) fn locks(&self) -> usize {
+        self.locks.load(Ordering::Relaxed)
     }
 }
 
@@ -366,6 +428,13 @@ impl Tailored {
 }
 
 impl Held {
+    /// Set the count and the bytes from the entries of the map.
+    fn count_again(&mut self) {
+        let entries = self.entries.values().flatten();
+        self.count = entries.clone().count();
+        self.bytes = entries.map(|held| held.bytes).sum();
+    }
+
     /// Drop what expired, and where nothing did, the most specific entry of any name. Answers
     /// whether something went.
     fn drop_most_specific(&mut self, now: Instant) -> bool {
@@ -407,13 +476,6 @@ impl Held {
     }
 }
 
-fn lock(held: &Mutex<Held>) -> MutexGuard<'_, Held> {
-    match held.lock() {
-        Ok(held) => held,
-        Err(poisoned) => poisoned.into_inner(),
-    }
-}
-
 /// The network and the match an answer is stored under, from the SOURCE that went out, the SCOPE
 /// that came back and the most this server sends for the family (RFC 7871 section 7.3.1).
 ///
@@ -436,7 +498,7 @@ pub fn stored_under(address: IpAddr, source: u8, scope: u8, most: u8) -> Option<
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
     use dns_proto::{RData, Record};
@@ -755,7 +817,7 @@ mod tests {
         assert_eq!(store.len(), 2);
         assert_eq!(store.flush(&Flush::Below(name("b.example.com"))), 2);
         assert!(store.is_empty());
-        assert_eq!(lock(&store.held).bytes, 0);
+        assert_eq!(store.lock().bytes, 0);
         put(
             &store,
             "198.51.100.0/24",
@@ -893,7 +955,7 @@ mod tests {
                 Validation::Unchecked,
                 Instant::now(),
             );
-            lock(&store.held).bytes
+            store.lock().bytes
         };
         let suffix = format!(
             "{}.{}.{}.example",
@@ -905,5 +967,349 @@ mod tests {
         let forward = bytes(Partition::in_forward(Generation::INITIAL, name(&suffix)));
         // Three labels of 60 octets with their lengths, `example` with its length, and the root.
         assert_eq!(forward - shared, 3 * 61 + 8 + 1);
+    }
+
+    /// The count beside the lock, the count under it and the entries of the map agree, and the
+    /// bytes under the lock are the sum of the entries.
+    fn assert_agrees(store: &Scoped, step: &str) {
+        let held = store.lock();
+        let entries: usize = held.entries.values().map(Vec::len).sum();
+        let bytes: usize = held.entries.values().flatten().map(|held| held.bytes).sum();
+        let (count, counted) = (held.count, held.bytes);
+        drop(held);
+        assert_eq!(count, entries, "{step}: the count under the lock");
+        assert_eq!(
+            store.count.load(Ordering::Relaxed),
+            entries,
+            "{step}: the count beside the lock"
+        );
+        assert_eq!(counted, bytes, "{step}: the bytes");
+        assert_eq!(store.is_empty(), entries == 0, "{step}: is_empty");
+    }
+
+    /// A set of `size` addresses, all different, so the set holds each of them.
+    fn wide(size: u32, ttl: u32) -> RecordSet {
+        let records = (0..size)
+            .map(|index| {
+                Record::new(
+                    name("www.example.com"),
+                    Class::IN,
+                    Ttl::new(ttl).unwrap(),
+                    RData::A(std::net::Ipv4Addr::from(0x0A00_0000 + index)),
+                )
+            })
+            .collect();
+        RecordSet::new(records).unwrap()
+    }
+
+    fn insert_at(
+        store: &Scoped,
+        owner: &str,
+        stored: &str,
+        matches: Match,
+        sets: Vec<RecordSet>,
+        now: Instant,
+    ) {
+        store.insert(
+            &name(owner),
+            RecordType::A,
+            Class::IN,
+            Generation::INITIAL,
+            net(stored),
+            matches,
+            sets,
+            Validation::Unchecked,
+            now,
+        );
+    }
+
+    /// The count beside the lock follows each change of the store: an insert of no sets and one
+    /// over the bound of bytes, which store nothing, the replace of a network, the cap of the
+    /// networks of a name, the bound of entries with the removal of the expired ones, the bound of
+    /// bytes, each kind of flush, and a long run of steps that a fixed seed picks.
+    #[test]
+    fn the_count_beside_the_lock_follows_every_change() {
+        let store = Scoped::default();
+        let now = Instant::now();
+        insert_at(
+            &store,
+            "www.example.com",
+            "93.184.216.0/24",
+            Match::Inside,
+            Vec::new(),
+            now,
+        );
+        assert_agrees(&store, "no sets");
+        insert_at(
+            &store,
+            "www.example.com",
+            "93.184.216.0/24",
+            Match::Inside,
+            vec![wide(200_000, 300)],
+            now,
+        );
+        assert!(
+            store.is_empty(),
+            "an answer over the bound of bytes is refused"
+        );
+        assert_agrees(&store, "over the bound of bytes");
+        put(&store, "93.184.216.0/24", Match::Inside, [1, 1, 1, 1], now);
+        put(&store, "93.184.216.0/24", Match::Inside, [2, 2, 2, 2], now);
+        assert_eq!(store.len(), 1, "a replace");
+        assert_agrees(&store, "a replace");
+        for prefix in 8..=32u8 {
+            let network = dns_proto::ClientSubnet::new("93.184.216.34".parse().unwrap(), prefix);
+            put(
+                &store,
+                &format!("{}/{prefix}", network.address()),
+                Match::Inside,
+                [1, 1, 1, prefix],
+                now,
+            );
+        }
+        assert_eq!(
+            store.len(),
+            MOST_NETWORKS,
+            "the cap of the networks of a name"
+        );
+        assert_agrees(&store, "the cap of the networks of a name");
+
+        // The bound of entries, reached with answers of one second, so the insert past it removes
+        // every expired one.
+        store.flush(&Flush::All);
+        for index in 0..MOST_ENTRIES {
+            insert_at(
+                &store,
+                &format!("n{index}.example.com"),
+                "93.184.216.0/24",
+                Match::Inside,
+                vec![set([1, 1, 1, 1], 1)],
+                now,
+            );
+        }
+        assert_eq!(store.len(), MOST_ENTRIES);
+        assert_agrees(&store, "at the bound of entries");
+        let later = now + std::time::Duration::from_secs(2);
+        insert_at(
+            &store,
+            "past.example.com",
+            "93.184.216.0/24",
+            Match::Inside,
+            vec![set([1, 1, 1, 1], 300)],
+            later,
+        );
+        assert_eq!(store.len(), 1, "the expired entries went");
+        assert_agrees(&store, "past the bound of entries");
+
+        // The bound of bytes, which drops the most specific entries.
+        for index in 0..120 {
+            let stored = format!("10.{index}.0.0/16");
+            insert_at(
+                &store,
+                &format!("w{index}.example.com"),
+                &stored,
+                Match::Inside,
+                vec![wide(1_000, 300)],
+                later,
+            );
+        }
+        assert!(store.lock().bytes <= MOST_BYTES);
+        assert!(store.len() < 121, "the bound of bytes dropped entries");
+        assert_agrees(&store, "past the bound of bytes");
+        store.flush(&Flush::Below(name("example.com")));
+        assert!(store.is_empty());
+        assert_agrees(&store, "a flush below a name");
+
+        // A long run of steps over a few names and networks, picked by a fixed seed.
+        let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
+        let mut next = |bound: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % bound
+        };
+        let mut at = later;
+        for step in 0..3_000 {
+            let owner = format!("r{}.example.com", next(6));
+            let stored = format!("93.{}.0.0/{}", next(4), 16 + 4 * next(3));
+            let matches = match next(3) {
+                0 => Match::ExactSource(16),
+                _ => Match::Inside,
+            };
+            match next(20) {
+                0 => {
+                    store.flush(&Flush::Name(name(&owner)));
+                }
+                1 => {
+                    store.flush(&Flush::All);
+                }
+                2 => at += std::time::Duration::from_secs(next(4)),
+                _ => {
+                    let ttl = u32::try_from(1 + next(3)).unwrap();
+                    insert_at(
+                        &store,
+                        &owner,
+                        &stored,
+                        matches,
+                        vec![set([1, 1, 1, 1], ttl)],
+                        at,
+                    );
+                }
+            }
+            assert_agrees(&store, &format!("step {step}"));
+        }
+    }
+
+    /// A read of an empty store takes no lock: at the start, and after a flush emptied it.
+    #[test]
+    fn an_empty_store_is_read_without_its_lock() {
+        let store = Scoped::default();
+        let now = Instant::now();
+        assert!(get(&store, ask("93.184.216.34", None), now).is_none());
+        assert_eq!(store.locks(), 0);
+        put(&store, "93.184.216.0/24", Match::Inside, [1, 1, 1, 1], now);
+        assert!(get(&store, ask("93.184.216.34", None), now).is_some());
+        assert_eq!(store.flush(&Flush::All), 1);
+        let locked = store.locks();
+        assert!(get(&store, ask("93.184.216.34", None), now).is_none());
+        assert_eq!(
+            store.locks(),
+            locked,
+            "a read of an empty store took the lock"
+        );
+    }
+
+    /// An insert, a flush and a read on three threads at once, round after round, leave the count
+    /// beside the lock equal to the entries of the map at the end of each round. A count written
+    /// after the unlock lets an older flush write 0 over a newer insert, and a round can then end
+    /// with an entry that the count hides. This test meets that race only by chance. The check in
+    /// `publish` that the lock is held is what catches such a write each time.
+    #[test]
+    fn the_count_agrees_after_each_round_of_writers_and_a_reader() {
+        const ROUNDS: u32 = 3_000;
+        let (done, finished) = std::sync::mpsc::channel();
+        let rounds = std::thread::spawn(move || {
+            let store = std::sync::Arc::new(Scoped::default());
+            let edge = std::sync::Arc::new(std::sync::Barrier::new(4));
+            let workers: Vec<_> = (0..3u32)
+                .map(|worker| {
+                    let (store, edge) = (store.clone(), edge.clone());
+                    std::thread::spawn(move || {
+                        let now = Instant::now();
+                        for round in 0..ROUNDS {
+                            let owner = name(&format!("t{}.example.com", round % 4));
+                            edge.wait();
+                            match worker {
+                                0 => store.insert(
+                                    &owner,
+                                    RecordType::A,
+                                    Class::IN,
+                                    Generation::INITIAL,
+                                    net("93.1.0.0/16"),
+                                    Match::Inside,
+                                    vec![set([1, 1, 1, 1], 300)],
+                                    Validation::Unchecked,
+                                    now,
+                                ),
+                                1 if round % 2 == 0 => {
+                                    store.flush(&Flush::Name(owner));
+                                }
+                                1 => {
+                                    store.flush(&Flush::All);
+                                }
+                                _ => {
+                                    let _ = store.get(
+                                        &owner,
+                                        RecordType::A,
+                                        Class::IN,
+                                        Generation::INITIAL,
+                                        ask("93.1.2.3", None),
+                                        None,
+                                        now,
+                                    );
+                                }
+                            }
+                            edge.wait();
+                        }
+                    })
+                })
+                .collect();
+            for round in 0..ROUNDS {
+                edge.wait();
+                edge.wait();
+                assert_agrees(&store, &format!("round {round}"));
+            }
+            for worker in workers {
+                worker.join().unwrap();
+            }
+            done.send(()).unwrap();
+        });
+        // A bound on the wait, so a thread that never reaches the barrier fails the test rather
+        // than holds it. A failed check ends the thread of the rounds, and the wait ends at once.
+        let ended = finished.recv_timeout(std::time::Duration::from_secs(120));
+        if ended.is_err() && rounds.is_finished() {
+            rounds.join().unwrap();
+        }
+        ended.expect("every round ends, each with the counts in agreement");
+    }
+
+    /// A reader that a writer hands off to through a channel, after the writer emptied the store
+    /// and inserted again, finds the entry each time.
+    #[test]
+    fn a_read_after_a_handoff_from_the_writer_finds_the_entry() {
+        let store = std::sync::Arc::new(Scoped::default());
+        let (written, to_read) = std::sync::mpsc::channel::<Instant>();
+        let (read, to_write) = std::sync::mpsc::channel::<()>();
+        let reading = store.clone();
+        let reader = std::thread::spawn(move || {
+            for round in 0..500 {
+                let now = to_read
+                    .recv_timeout(std::time::Duration::from_secs(60))
+                    .expect("the writer hands off");
+                assert!(
+                    get(&reading, ask("93.184.216.34", None), now).is_some(),
+                    "round {round}"
+                );
+                read.send(()).unwrap();
+            }
+        });
+        for _ in 0..500 {
+            let now = Instant::now();
+            store.flush(&Flush::All);
+            put(&store, "93.184.216.0/24", Match::Inside, [1, 1, 1, 1], now);
+            written.send(now).unwrap();
+            to_write
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .expect("the reader answers");
+        }
+        reader.join().unwrap();
+    }
+
+    /// The first lock after a panic that held the lock counts again from the map. Until then a
+    /// count of 0 beside the lock hides the entry, which is the loss that the count accepts.
+    #[test]
+    fn a_poisoned_store_counts_again_at_its_next_lock() {
+        let store = std::sync::Arc::new(Scoped::default());
+        let now = Instant::now();
+        put(&store, "93.184.216.0/24", Match::Inside, [1, 1, 1, 1], now);
+        let spoiling = store.clone();
+        let panicked = std::thread::spawn(move || {
+            let mut held = spoiling.held.lock().unwrap();
+            held.count = 7;
+            held.bytes = 0;
+            spoiling.count.store(0, Ordering::Relaxed);
+            panic!("a panic that holds the lock of the store");
+        })
+        .join();
+        assert!(panicked.is_err());
+        assert!(store.held.is_poisoned());
+        assert!(
+            get(&store, ask("93.184.216.34", None), now).is_none(),
+            "hidden"
+        );
+        assert_eq!(store.flush(&Flush::Name(name("other.example.com"))), 0);
+        assert!(!store.held.is_poisoned());
+        assert_agrees(&store, "after the panic");
+        assert!(get(&store, ask("93.184.216.34", None), now).is_some());
     }
 }

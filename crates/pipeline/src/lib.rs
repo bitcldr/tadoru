@@ -8620,6 +8620,11 @@ impl DnsService {
     /// The client is matched by the address its option named where the query carries one, and by
     /// its own address otherwise. An entry stored for an exact source length answers only a query
     /// whose option has that length (RFC 7871 section 7.3.2).
+    ///
+    /// With the outbound direction off, nothing is read and no lock is taken. No answer goes into
+    /// the store under such a policy, because an answer is stored for the bits this server sends.
+    /// The bits sent are part of what an answer depends on, so a policy that sends none runs under
+    /// a cache generation of its own, and the store holds nothing that its reads can match.
     fn tailored(
         &self,
         forwarder: &Forwarder,
@@ -8629,6 +8634,10 @@ impl DnsService {
         prefetch: Option<tadoru_core::Prefetch>,
     ) -> Option<(Answer<'static>, bool)> {
         let asker = asker?;
+        // The outbound direction off: nothing to read, and no lock.
+        policy.settings.subnets.send()?;
+        // An empty store: no lock, and no part, whose suffix of a forward or apex of a stub is a
+        // name to copy, and no read of the clock.
         if self.scoped.is_empty() {
             return None;
         }
@@ -30821,8 +30830,14 @@ mod tests {
                 std::time::SystemTime::now(),
             )))
         });
+        // The outbound direction on, as an entry of the store needs.
         let service = DnsService::new().built_with(Settings {
             dnssec: Some(Arc::clone(&validator)),
+            subnets: tadoru_core::SubnetPolicy::new(
+                Some(tadoru_core::SendBits { v4: 24, v6: 56 }),
+                false,
+                Vec::new(),
+            ),
             ..settings()
         });
         let policy = service.policy.load_full();
@@ -41150,6 +41165,136 @@ mod tests {
                 asked.load(Ordering::SeqCst),
                 2,
                 "another network walked again"
+            );
+        }
+
+        /// With the outbound direction off, a query reads nothing of the network-aware store and
+        /// takes no lock of it, even where the store holds an answer for the client under the
+        /// generation in force, as only a test can put there.
+        #[tokio::test]
+        async fn with_ecs_off_a_query_takes_no_lock_of_the_store() {
+            let (upstream, asked) = counting_upstream([203, 0, 113, 40]).await;
+            let service = service().with_upstreams(vec![upstream]);
+            assert_eq!(service.settings().subnets.send(), None, "off by default");
+            let owner = Name::from_text("www.example.test").unwrap();
+            let stored = RecordSet::new(vec![Record::new(
+                owner.clone(),
+                Class::IN,
+                Ttl::new(300).unwrap(),
+                RData::A([192, 0, 2, 1].into()),
+            )])
+            .unwrap();
+            service.scoped.insert(
+                &owner,
+                RecordType::A,
+                Class::IN,
+                service.cache_generation(),
+                dns_proto::IpNet::parse("198.51.100.0/24").unwrap(),
+                scoped::Match::Inside,
+                vec![stored],
+                tadoru_core::Validation::Unchecked,
+                Instant::now(),
+            );
+            let locked = service.scoped.locks();
+            for _ in 0..2 {
+                let reply = answer_as(&service, &query("www.example.test"), "198.51.100.7").await;
+                assert_eq!(
+                    reply.answers[0].rdata,
+                    RData::A([203, 0, 113, 40].into()),
+                    "the plain answer"
+                );
+            }
+            assert_eq!(asked.load(Ordering::SeqCst), 1, "a miss and then a hit");
+            assert_eq!(service.scoped.locks(), locked, "a query took the lock");
+        }
+
+        /// With the outbound direction on and nothing tailored stored, a query takes no lock of the
+        /// network-aware store.
+        #[tokio::test]
+        async fn with_ecs_on_an_empty_store_takes_no_lock() {
+            let (upstream, asked) = counting_upstream([203, 0, 113, 41]).await;
+            let service = DnsService::new()
+                .built_with(Settings {
+                    subnets: tadoru_core::SubnetPolicy::new(
+                        Some(tadoru_core::SendBits { v4: 24, v6: 56 }),
+                        false,
+                        Vec::new(),
+                    ),
+                    ..settings()
+                })
+                .with_upstreams(vec![upstream]);
+            for _ in 0..2 {
+                let reply = answer_as(&service, &query("www.example.test"), "198.51.100.7").await;
+                assert_eq!(reply.rcode(), Rcode::NOERROR);
+            }
+            assert_eq!(asked.load(Ordering::SeqCst), 1, "a miss and then a hit");
+            assert!(service.scoped.is_empty(), "the answer was for everybody");
+            assert_eq!(service.scoped.locks(), 0, "a query took the lock");
+        }
+
+        /// Under a `[[forward]]`, whose part holds its suffix, a query with the outbound direction
+        /// on and nothing tailored stored takes no lock of the network-aware store either.
+        #[tokio::test]
+        async fn with_ecs_on_a_forward_and_an_empty_store_takes_no_lock() {
+            let (upstream, asked) = counting_upstream([203, 0, 113, 43]).await;
+            let router = socket_at(&upstream.addresses()[0]);
+            let forwarding = forwarding_suffixes(
+                zoned(),
+                vec![tadoru_core::Forward::new(
+                    Name::from_text("corp.example").unwrap(),
+                    tadoru_core::Forwarder::Plain(router),
+                    Vec::new(),
+                    tadoru_core::Dnssec::Insecure { note: None },
+                    true,
+                )],
+                Vec::new(),
+            );
+            let service = forwarding.clone().built_with(Settings {
+                subnets: tadoru_core::SubnetPolicy::new(
+                    Some(tadoru_core::SendBits { v4: 24, v6: 56 }),
+                    false,
+                    Vec::new(),
+                ),
+                ..settings_of(&forwarding)
+            });
+            for _ in 0..2 {
+                let reply = answer_as(&service, &query("www.corp.example"), "198.51.100.7").await;
+                assert_eq!(
+                    reply.answers[0].rdata,
+                    RData::A([203, 0, 113, 43].into()),
+                    "the answer of the router"
+                );
+            }
+            assert_eq!(asked.load(Ordering::SeqCst), 1, "a miss and then a hit");
+            assert!(service.scoped.is_empty(), "the answer was for everybody");
+            assert_eq!(service.scoped.locks(), 0, "a query took the lock");
+        }
+
+        /// An answer stored for a subnet is read by the next query from that subnet, through the
+        /// store, and a client of another subnet asks again.
+        #[tokio::test]
+        async fn a_tailored_answer_is_read_by_the_next_query_of_its_subnet() {
+            let (service, asked) = tailoring_service(24, "192.0.2.0/24").await;
+            let first = answer_as(&service, &query("www.example.test"), "93.184.216.34").await;
+            assert_eq!(first.rcode(), Rcode::NOERROR);
+            assert_eq!(asked.load(Ordering::SeqCst), 1);
+            assert_eq!(service.scoped.len(), 1, "stored for the subnet");
+            let locked = service.scoped.locks();
+
+            let next = answer_as(&service, &query("www.example.test"), "93.184.216.99").await;
+            assert_eq!(next.rcode(), Rcode::NOERROR);
+            assert_eq!(asked.load(Ordering::SeqCst), 1, "the subnet read the store");
+            assert!(
+                service.scoped.locks() > locked,
+                "the read went through the store"
+            );
+
+            let control = answer_as(&service, &query("www.example.test"), "94.1.1.1").await;
+            assert_eq!(control.rcode(), Rcode::NOERROR);
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                2,
+                "another subnet asked again"
             );
         }
 
