@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
+use dns_proto::Serial;
 
 /// The files of a zone `id` at `apex` with serial `serial`, and the host `ns` at
 /// `192.0.2.<host>`, as one batch that makes it.
@@ -45,7 +46,7 @@ pub(super) fn running(serial: u32) -> (tempfile::TempDir, ConfigManager, Arc<Liv
     replayed.unwrap();
     assert_eq!(
         row(&manager_rows(&manager), "lab.test").map(|row| (row.first, row.serial)),
-        Some((serial, serial))
+        Some((Serial::new(serial), Serial::new(serial)))
     );
     (dir, manager, live)
 }
@@ -74,8 +75,8 @@ fn a_generation_writes_the_row_of_a_new_apex_and_judges_no_other_zone() {
         let mut witness = manager.witness_lock();
         let held = witness.as_mut().unwrap();
         let behind = held.rows.get_mut(&lab).unwrap();
-        behind.serial = 0;
-        behind.first = 0;
+        behind.serial = Serial::new(0);
+        behind.first = Serial::new(0);
     }
     generation(
         &manager,
@@ -109,7 +110,13 @@ fn a_generation_writes_the_row_of_a_new_apex_and_judges_no_other_zone() {
             new.digest,
             new.zone_id.as_deref()
         ),
-        (7, 7, 7, Some(digest), Some("new-test"))
+        (
+            7,
+            Serial::new(7),
+            Serial::new(7),
+            Some(digest),
+            Some("new-test")
+        )
     );
 }
 
@@ -139,7 +146,7 @@ fn a_zone_made_again_under_another_id_counts_past_its_old_row() {
     assert_eq!(served(&live, "again-test").0, 41);
     assert_eq!(
         row(&manager_rows(&manager), "lab.test").map(|row| (row.first, row.serial)),
-        Some((40, 41))
+        Some((Serial::new(40), Serial::new(41)))
     );
     assert_eq!(manager.run_serial_moves(NOW + 30), []);
     let root = dir.path().join("config/zones/again-test/records.zone");
@@ -181,7 +188,7 @@ fn an_edit_past_the_bound_is_refused_with_a_serial_to_write() {
     assert_eq!(served(&live, "lab-test").0, 1 << 31);
     assert_eq!(
         row(&manager_rows(&manager), "lab.test").map(|row| (row.first, row.serial)),
-        Some((1, 1 << 31))
+        Some((Serial::new(1), Serial::new(1 << 31)))
     );
 }
 
@@ -238,7 +245,10 @@ fn the_row_of_a_generation_is_on_the_disk_before_its_pointer_moves() {
         NOW + 10,
     );
     crate::generation::BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
-    assert_eq!(seen.borrow().clone(), Some((Some(5), before.clone())));
+    assert_eq!(
+        seen.borrow().clone(),
+        Some((Some(Serial::new(5)), before.clone()))
+    );
     assert_ne!(pointer_of(&dir), before, "the pointer moved after the hook");
 }
 
@@ -305,7 +315,7 @@ fn a_write_that_fails_after_its_commit_reads_its_rows_back() {
     );
     assert_eq!(
         row(&manager_rows(&manager), "lab.test").map(|row| row.serial),
-        Some(5),
+        Some(Serial::new(5)),
         "the rows of the failed write are on the disk"
     );
     generation(
@@ -317,7 +327,7 @@ fn a_write_that_fails_after_its_commit_reads_its_rows_back() {
     assert_eq!(served(&live, "lab-test").0, 6);
     assert_eq!(
         row(&manager_rows(&manager), "lab.test").map(|row| (row.first, row.serial)),
-        Some((1, 6))
+        Some((Serial::new(1), Serial::new(6)))
     );
 }
 
@@ -331,7 +341,7 @@ fn a_crash_after_the_stage_ends_with_one_move() {
         let (dir, manager, live) = running(1);
         drop(live);
         crashed_at(manager, at, "edit", replaced(records_at("lab.test", 5, 9)));
-        let wrote = row(&rows_of(&dir), "lab.test").map(|row| row.serial);
+        let wrote = row(&rows_of(&dir), "lab.test").map(|row| row.serial.value());
         assert_eq!(
             wrote,
             Some(if at == CrashBefore::Rows { 1 } else { 5 }),
@@ -346,7 +356,7 @@ fn a_crash_after_the_stage_ends_with_one_move() {
         let now = row(&rows, "lab.test").unwrap();
         assert_eq!(
             (serial, now.first, now.serial, now.digest),
-            (5, 1, 5, Some(digest)),
+            (5, Serial::new(1), Serial::new(5), Some(digest)),
             "{at:?}"
         );
         assert_eq!(super::waits::lab_transactions(&dir), [], "{at:?}");
@@ -383,7 +393,7 @@ fn a_crash_before_the_flip_that_the_start_cannot_finish_moves_once_more() {
     drop(manager);
     assert_eq!(
         row(&rows_of(&dir), "lab.test").map(|row| (row.first, row.serial)),
-        Some((1, 6))
+        Some((Serial::new(1), Serial::new(6)))
     );
 }
 
@@ -482,7 +492,7 @@ fn a_change_that_does_not_name_a_zone_stops_it_at_the_bound() {
     drop((manager, live));
     let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
     let mut half = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
-    half.serial = 1 << 30;
+    half.serial = Serial::new(1 << 30);
     store.record(&[state::WitnessWrite::Import(half)]).unwrap();
     drop(store);
     offline(&dir, NOW + 5, |manager| {
@@ -606,7 +616,11 @@ fn a_hand_edit_that_keeps_the_serial_moves_it_in_its_text() {
         let (first, witness) = row(&manager_rows(&manager), "lab.test")
             .map(|row| (row.first, row.serial))
             .unwrap();
-        assert_eq!((first, witness), (1, want), "raised {raised}");
+        assert_eq!(
+            (first, witness),
+            (Serial::new(1), Serial::new(want)),
+            "raised {raised}"
+        );
         let revision = manager.generations.current().unwrap().unwrap();
         let record = manager.recorded_generation(revision).unwrap().unwrap();
         let moves: Vec<_> = record
@@ -615,8 +629,8 @@ fn a_hand_edit_that_keeps_the_serial_moves_it_in_its_text() {
             .map(|moved| {
                 (
                     moved.zone.as_str(),
-                    moved.serial_before,
-                    moved.serial_after,
+                    moved.serial_before.value(),
+                    moved.serial_after.value(),
                     moved.replaced,
                 )
             })
@@ -645,7 +659,7 @@ fn the_row_of_a_command_names_the_text_that_its_move_rewrote() {
         let mut witness = manager.witness_lock();
         let held = witness.as_mut().unwrap();
         let mut ahead = held.rows.get(&wire("lab.test")).unwrap().clone();
-        ahead.serial = 5;
+        ahead.serial = Serial::new(5);
         held.store
             .record(&[state::WitnessWrite::Import(ahead.clone())])
             .unwrap();
@@ -744,7 +758,7 @@ fn a_text_moved_to_a_serial_reads_as_the_text_written_at_it() {
     pairs.extend((0..2_000).map(|_| (next(), next())));
     for (c, to) in pairs {
         let (zone, document) = read(c);
-        let text = crate::command::thaw::serial_moved(&zone, &document, to)
+        let text = crate::command::thaw::serial_moved(&zone, &document, Serial::new(to))
             .unwrap()
             .unwrap();
         let parts = crate::zones::Parts {
@@ -914,8 +928,8 @@ fn an_adoption_writes_a_text_whole_where_it_cannot_take_its_serial() {
             let ahead = WitnessRow {
                 spent_at: None,
                 apex: wire("lab.test"),
-                first: 10,
-                serial: 10,
+                first: Serial::new(10),
+                serial: Serial::new(10),
                 digest: Some([7; 32]),
                 digest_version: zone::ContentDigest::VERSION,
                 state: WitnessState::Served,
@@ -958,7 +972,7 @@ fn an_adoption_writes_a_text_whole_where_it_cannot_take_its_serial() {
         );
         assert_eq!(
             row(&manager_rows(&manager), "lab.test").map(|row| row.serial),
-            Some(11),
+            Some(Serial::new(11)),
             "split {split}"
         );
     }
@@ -990,7 +1004,7 @@ fn a_thaw_that_would_need_a_move_is_refused() {
             let mut witness = manager.witness_lock();
             let held = witness.as_mut().unwrap();
             let mut ahead = held.rows.get(&wire("lab.test")).unwrap().clone();
-            ahead.serial = 5;
+            ahead.serial = Serial::new(5);
             held.store
                 .record(&[state::WitnessWrite::Import(ahead.clone())])
                 .unwrap();
@@ -1019,7 +1033,7 @@ fn a_thaw_that_would_need_a_move_is_refused() {
                 assert_eq!(served(&live, "lab-test").0, 3);
                 assert_eq!(
                     row(&manager_rows(&manager), "lab.test").map(|row| row.serial),
-                    Some(3)
+                    Some(Serial::new(3))
                 );
             }
         }
@@ -1074,7 +1088,7 @@ fn a_move_past_a_bound_refuses_an_edit_and_stops_a_rollback() {
         let mut witness = manager.witness_lock();
         let held = witness.as_mut().unwrap();
         let mut ahead = held.rows.get(&wire("lab.test")).unwrap().clone();
-        ahead.serial = 10;
+        ahead.serial = Serial::new(10);
         held.store
             .record(&[state::WitnessWrite::Import(ahead.clone())])
             .unwrap();
@@ -1165,7 +1179,7 @@ fn a_bystander_that_cannot_take_its_serial_waits() {
     drop((manager, live));
     let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
     let mut ahead = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
-    ahead.serial = 9;
+    ahead.serial = Serial::new(9);
     store.record(&[state::WitnessWrite::Import(ahead)]).unwrap();
     drop(store);
     let mut landed = None;
@@ -1217,7 +1231,7 @@ fn a_zone_that_serves_its_journal_waits_for_a_serial_move() {
             let held = witness.as_mut().unwrap();
             let mut ahead = held.rows.get(&wire("example.test")).unwrap().clone();
             if raised {
-                ahead.serial = 10;
+                ahead.serial = Serial::new(10);
                 held.store
                     .record(&[state::WitnessWrite::Import(ahead.clone())])
                     .unwrap();
@@ -1236,7 +1250,7 @@ fn a_zone_that_serves_its_journal_waits_for_a_serial_move() {
                 );
                 manager.run_serial_moves(NOW + 30);
                 assert_eq!(stop_in(&live, "example-test"), Some(None));
-                assert_eq!(served(&live, "example-test").0, served_serial + 1);
+                assert_eq!(served(&live, "example-test").0, served_serial.plus(1));
             }
             false => {
                 assert_eq!(stop, None);
@@ -1406,7 +1420,7 @@ fn a_zone_moved_again_keeps_the_binding_of_its_first_edit() {
         .unwrap()
         .moves
         .iter()
-        .map(|moved| (moved.serial_before, moved.serial_after))
+        .map(|moved| (moved.serial_before.value(), moved.serial_after.value()))
         .collect();
     assert_eq!(carried, [(2, 3), (1, 2)]);
     let manager = Arc::new(manager);
@@ -1433,7 +1447,7 @@ pub(super) fn kept_frozen_journal(dir: &tempfile::TempDir, id: &str, serial: u32
         replacement: None,
     }
     .write(&mut bytes);
-    zone::journal::Transaction::freeze(1, serial, 900, [2; 16])
+    zone::journal::Transaction::freeze(1, Serial::new(serial), 900, [2; 16])
         .write(&mut bytes)
         .unwrap();
     std::fs::write(zones.join(crate::journal::FILE), bytes).unwrap();
@@ -1451,8 +1465,8 @@ pub(super) fn seat_row(manager: &ConfigManager, apex: &str, serial: u32) {
     let row = WitnessRow {
         spent_at: None,
         apex: wire(apex),
-        first: serial,
-        serial,
+        first: Serial::new(serial),
+        serial: Serial::new(serial),
         digest: Some([7; 32]),
         digest_version: zone::ContentDigest::VERSION,
         state: WitnessState::Served,
@@ -1519,7 +1533,11 @@ fn an_import_over_a_kept_frozen_journal_checks_the_bound_from_its_head() {
                     .and_then(|zone| zone.frozen());
                 // A stopped zone is published thawed, so the zone that serves shows the freeze.
                 let shown = ahead.is_none().then_some(H);
-                assert_eq!(frozen.map(|freeze| freeze.serial), shown, "{ahead:?}");
+                assert_eq!(
+                    frozen.map(|freeze| freeze.serial),
+                    shown.map(Serial::new),
+                    "{ahead:?}"
+                );
             }
         }
     }
@@ -1544,7 +1562,7 @@ fn a_zone_served_frozen_before_is_not_checked_again() {
         let mut witness = manager.witness_lock();
         let held = witness.as_mut().unwrap();
         let mut ahead = held.rows.get(&wire("lab.test")).unwrap().clone();
-        ahead.serial = 1 << 31;
+        ahead.serial = Serial::new(1 << 31);
         held.store
             .record(&[state::WitnessWrite::Import(ahead.clone())])
             .unwrap();
@@ -1583,10 +1601,10 @@ fn a_row_behind_the_frozen_head_passes_the_bound_from_it() {
         .iter()
         .find(|zone| zone.id().as_str() == "new-test")
         .and_then(|zone| zone.frozen());
-    assert_eq!(frozen.map(|freeze| freeze.serial), Some(100));
+    assert_eq!(frozen.map(|freeze| freeze.serial), Some(Serial::new(100)));
     assert_eq!(
         row(&manager_rows(&manager), "new.test").map(|row| row.serial),
-        Some(100)
+        Some(Serial::new(100))
     );
 }
 
@@ -1618,7 +1636,7 @@ fn a_rollback_over_a_kept_frozen_journal_past_the_bound_stops_the_zone() {
         let mut witness = manager.witness_lock();
         let held = witness.as_mut().unwrap();
         let mut far = held.rows.get(&wire("new.test")).unwrap().clone();
-        far.serial = H + 2_147_483_647;
+        far.serial = Serial::new(H + 2_147_483_647);
         held.store
             .record(&[state::WitnessWrite::Serve(far.clone())])
             .unwrap();

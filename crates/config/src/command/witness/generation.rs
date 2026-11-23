@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use dns_proto::Serial;
 use state::{WitnessRow, WitnessWrite};
 use zone::{Judgment, MoveReason, WitnessStop, Witnessed};
 
@@ -131,9 +132,9 @@ pub(in crate::command) struct GenerationGate {
 pub(in crate::command) struct MovedLine {
     zone: zone::ZoneId,
     apex: String,
-    from: u32,
-    to: u32,
-    witness: u32,
+    from: Serial,
+    to: Serial,
+    witness: Serial,
     reason: MoveReason,
     /// The text could not take the serial in place, so `records.zone` is the export of the zone.
     whole: bool,
@@ -145,7 +146,7 @@ impl MovedLine {
         if self.whole {
             tracing::warn!(
                 zone = %self.zone,
-                serial = self.to,
+                serial = self.to.value(),
                 "the serve gate moved the serial of the zone and wrote its records.zone whole, \
                  because its text cannot take the new serial in place, as where an $INCLUDE line \
                  splits it or where it ends in a backslash that escapes nothing, so the layout of \
@@ -155,9 +156,9 @@ impl MovedLine {
         tracing::warn!(
             zone = %self.zone,
             apex = %self.apex,
-            from = self.from,
-            to = self.to,
-            witness = self.witness,
+            from = self.from.value(),
+            to = self.to.value(),
+            witness = self.witness.value(),
             reason = reason_word(self.reason),
             "moved the serial of a zone past the serial it served"
         );
@@ -424,13 +425,13 @@ impl ConfigManager {
             // held its bound. A row behind H needs nothing of the thaw: any serial ahead of H is
             // ahead of it.
             if let (Some(freeze), Some(row)) = (freeze, row)
-                && !zone::is_ahead(freeze.serial, row.serial)
+                && !freeze.serial.is_ahead_of(row.serial)
                 && !zone::thaws_past(freeze.serial, row.serial)
             {
                 // Where W plus 1 passes the bound from F, the history has no room for the move of
                 // the start, so the reset comes after the zone is made and before the thaw: a reset
                 // before the zone exists would delete the row.
-                let way = match zone::is_inside_bound(row.serial.wrapping_add(1), row.first) {
+                let way = match zone::is_inside_bound(row.serial.plus(1), row.first) {
                     true => format!(
                         "Make the zone under another id, which has no journal yet. Or make it \
                          with the server stopped, run `tadoru zone thaw {id} --serial-bump` with \
@@ -655,7 +656,7 @@ impl ConfigManager {
         &self,
         files: &FileSet,
         zone: &zone::Zone,
-        to: u32,
+        to: Serial,
         class: Class,
         grown: &mut Grown,
     ) -> Result<Text, CommandError> {
@@ -813,7 +814,7 @@ pub(in crate::command) enum Unmovable {
 
 /// The words of `why` for the serial `to`, with the way out, as the refusal of an edit and the
 /// stop of a rollback name them.
-pub(in crate::command) fn unmoved_why(why: Unmovable, to: u32) -> String {
+pub(in crate::command) fn unmoved_why(why: Unmovable, to: Serial) -> String {
     match why {
         Unmovable::InPlace => format!(
             "its records.zone cannot take a new serial in place, as where an $INCLUDE line \
@@ -848,11 +849,13 @@ fn bound_problem(
 ) -> String {
     let id = zone.id();
     let apex = zone.apex();
-    let (first, witness) = row.map_or((0, 0), |row| (row.first, row.serial));
+    let (first, witness) = row.map_or((Serial::new(0), Serial::new(0)), |row| {
+        (row.first, row.serial)
+    });
     let next = scheme.next(witness, system_time(now));
     let next = match zone::is_inside_bound(next, first) {
         true => Some(next),
-        false => Some(witness.wrapping_add(1)).filter(|one| zone::is_inside_bound(*one, first)),
+        false => Some(witness.plus(1)).filter(|one| zone::is_inside_bound(*one, first)),
     };
     match next {
         Some(next) => format!(

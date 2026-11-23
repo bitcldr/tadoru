@@ -8,6 +8,7 @@
 //! intent whole, one row of `witness_command_rows` per apex. Its fingerprint is the fingerprint
 //! that `applied` holds, so the read checks the two together.
 
+use dns_proto::Serial;
 use rusqlite::{OptionalExtension as _, Transaction, params};
 
 use super::ControlStore;
@@ -432,8 +433,8 @@ fn insert_rows(
         let side = |side: &Option<WitnessContent>| {
             side.map(|side| {
                 (
-                    side.first,
-                    side.serial,
+                    side.first.value(),
+                    side.serial.value(),
                     side.digest.map(|digest| digest.to_vec()),
                     side.digest_version,
                     side.state.label(),
@@ -471,12 +472,12 @@ fn insert_rows(
                 row.quarantine.map(|quarantine| quarantine.new.until),
                 row.quarantine
                     .and_then(|quarantine| quarantine.new.max_expire),
-                row.stated_old.map(|arc| arc.first()),
-                row.stated_old.map(|arc| arc.last()),
-                arc_old.map(|arc| arc.first()),
-                arc_old.map(|arc| arc.last()),
-                arc_new.map(|arc| arc.first()),
-                arc_new.map(|arc| arc.last()),
+                row.stated_old.map(|arc| arc.first().value()),
+                row.stated_old.map(|arc| arc.last().value()),
+                arc_old.map(|arc| arc.first().value()),
+                arc_old.map(|arc| arc.last().value()),
+                arc_new.map(|arc| arc.first().value()),
+                arc_new.map(|arc| arc.last().value()),
             ])
             .map_err(|error| StoreError::failed("recording the intent of a command", &error))?;
     }
@@ -561,8 +562,8 @@ fn extra_of(
         match (first, last) {
             (None, None) => Some(None),
             (Some(first), Some(last)) => Some(Some(OldSerials::new(
-                u32::try_from(first).ok()?,
-                u32::try_from(last).ok()?,
+                Serial::new(u32::try_from(first).ok()?),
+                Serial::new(u32::try_from(last).ok()?),
             ))),
             _ => None,
         }
@@ -654,8 +655,8 @@ fn with_rows(transaction: &Transaction<'_>, head: Head) -> Result<WitnessAudit, 
     let content = |side: Option<RawSide>| {
         side.map(|(first, serial, digest, version, state)| {
             Some(WitnessContent {
-                first: u32::try_from(first).ok()?,
-                serial: u32::try_from(serial).ok()?,
+                first: Serial::new(u32::try_from(first).ok()?),
+                serial: Serial::new(u32::try_from(serial).ok()?),
                 digest: match digest {
                     None => None,
                     Some(digest) => Some(<[u8; 32]>::try_from(digest.as_slice()).ok()?),

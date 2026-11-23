@@ -116,6 +116,7 @@ fn the_largest_list_loses_its_oldest_difference_first() {
             .next()
             .unwrap()
             .older_serial()
+            .value()
     };
     assert_eq!((oldest(&live), oldest(&over.zones)), (1, 2));
     let bb = ZoneId::new("bb").unwrap();
@@ -252,8 +253,10 @@ fn a_seeded_run_keeps_the_sizes_in_step_and_the_sum_within_the_budget() {
                 for difference in list.iter() {
                     let from = difference.older_serial();
                     let since = list.since(from).unwrap();
-                    let applied =
-                        apply_strict(&copies[&(each, from)], since.iter().map(AsRef::as_ref));
+                    let applied = apply_strict(
+                        &copies[&(each, from.value())],
+                        since.iter().map(AsRef::as_ref),
+                    );
                     assert_eq!(applied.as_ref(), Ok(&now), "seed {seed} from {from}");
                 }
             }

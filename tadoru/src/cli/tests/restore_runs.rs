@@ -6,6 +6,8 @@
 
 use std::collections::BTreeMap;
 
+use dns_proto::Serial;
+
 use super::*;
 
 /// The mode, the inode, the time of the last change in nanoseconds and the octets of an entry, or
@@ -151,7 +153,7 @@ fn a_command_after_step_one(roots: &Roots) {
         .into_iter()
         .find(|row| row.apex == b"\x04home\x04arpa\x00")
         .unwrap();
-    row.serial = 9;
+    row.serial = Serial::new(9);
     let now = state::backup::now();
     let intent = store
         .intent_of(
@@ -202,8 +204,8 @@ fn rows_of(roots: &Roots) -> (bool, Vec<Row>) {
                 .map(|row| {
                     (
                         row.apex,
-                        row.first,
-                        row.serial,
+                        row.first.value(),
+                        row.serial.value(),
                         row.state,
                         row.digest.is_some(),
                     )
@@ -327,8 +329,8 @@ fn rows_into(roots: &Roots, prefix: &str, count: usize) {
             apex.extend_from_slice(b"\x04test\x00");
             state::WitnessWrite::Serve(state::WitnessRow {
                 apex,
-                first: 40,
-                serial: 40,
+                first: Serial::new(40),
+                serial: Serial::new(40),
                 digest: Some([7; 32]),
                 digest_version: 1,
                 state: state::WitnessState::Served,

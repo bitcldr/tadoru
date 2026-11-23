@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use dns_proto::Serial;
 use state::{WitnessRow, WitnessWrite};
 use tadoru_core::CommandId;
 use zone::{Judgment, Witnessed};
@@ -31,7 +32,11 @@ pub enum MoveOutcome {
     /// The zone waits for no move: another path settled it.
     Nothing,
     /// The serial moved from `from` to `to` in `steps` transactions, and the zone serves.
-    Moved { from: u32, to: u32, steps: usize },
+    Moved {
+        from: Serial,
+        to: Serial,
+        steps: usize,
+    },
     /// The judgment under the lock found the zone at its row or ahead of it, and the zone serves
     /// with no move.
     Lifted,

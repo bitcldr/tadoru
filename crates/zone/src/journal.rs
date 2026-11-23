@@ -17,7 +17,7 @@
 use std::io::{self, Read};
 use std::num::NonZeroU64;
 
-use dns_proto::{Name, Record, RecordType};
+use dns_proto::{Name, Record, RecordType, Serial};
 
 use crate::{Expiry, Notes, RecordComment, ZoneId};
 
@@ -239,8 +239,8 @@ pub struct Transaction {
     pub kind: Kind,
     /// One more than the transaction before.
     pub sequence: u64,
-    pub serial_before: u32,
-    pub serial_after: u32,
+    pub serial_before: Serial,
+    pub serial_after: Serial,
     /// Seconds since 1970 in UTC.
     pub time: u64,
     /// The first 16 octets of the `blake3` digest of the command id, which the recovery of a
@@ -276,7 +276,7 @@ pub enum JournalError {
     MarkHoldsRecords { kind: Kind },
     /// A freeze records the serial of the zone, so its serial before and after are one.
     #[error("a freeze records one serial, and this one moves it from {before} to {after}")]
-    FreezeMovesSerial { before: u32, after: u32 },
+    FreezeMovesSerial { before: Serial, after: Serial },
     /// A time of the change that no `Addition::New` of the frame carries: a time on a record that
     /// the change turns on, or on a record that it does not add. The frame would drop it, so it is
     /// refused. Review found such a time dropped without a word.
@@ -291,7 +291,7 @@ impl Transaction {
     /// The freeze at `sequence` of a zone at `serial`, made at `time` by the command whose digest
     /// is `command`. It holds no record, and its serial before and after are the serial of the
     /// zone at the freeze.
-    pub fn freeze(sequence: u64, serial: u32, time: u64, command: [u8; 16]) -> Self {
+    pub fn freeze(sequence: u64, serial: Serial, time: u64, command: [u8; 16]) -> Self {
         Self {
             kind: Kind::Freeze,
             sequence,
@@ -324,7 +324,7 @@ impl Transaction {
     /// than written without it. The notes of `change` are the notes of the frame, in their order.
     pub fn change(
         sequence: u64,
-        (serial_before, serial_after): (u32, u32),
+        (serial_before, serial_after): (Serial, Serial),
         time: u64,
         command: [u8; 16],
         change: &crate::Change,
@@ -434,7 +434,13 @@ impl Transaction {
 
     /// The thaw at `sequence` of a zone frozen at `frozen`, whose file is at `serial`. It holds
     /// no record. It is a base: the file holds the zone at its mark, and no replay crosses it.
-    pub fn thaw(sequence: u64, frozen: u32, serial: u32, time: u64, command: [u8; 16]) -> Self {
+    pub fn thaw(
+        sequence: u64,
+        frozen: Serial,
+        serial: Serial,
+        time: u64,
+        command: [u8; 16],
+    ) -> Self {
         Self {
             kind: Kind::Thaw,
             sequence,
@@ -503,8 +509,8 @@ pub struct Outline {
 pub struct Summary {
     pub kind: Kind,
     pub sequence: u64,
-    pub serial_before: u32,
-    pub serial_after: u32,
+    pub serial_before: Serial,
+    pub serial_after: Serial,
     pub time: u64,
     pub command: [u8; 16],
     pub checksum: [u8; 32],
@@ -835,8 +841,8 @@ impl Transaction {
             Kind::Base => 3,
         });
         out.extend_from_slice(&self.sequence.to_be_bytes());
-        out.extend_from_slice(&self.serial_before.to_be_bytes());
-        out.extend_from_slice(&self.serial_after.to_be_bytes());
+        out.extend_from_slice(&self.serial_before.value().to_be_bytes());
+        out.extend_from_slice(&self.serial_after.value().to_be_bytes());
         out.extend_from_slice(&self.time.to_be_bytes());
         out.extend_from_slice(&self.command);
         out.extend_from_slice(&count(self.removed.len())?.to_be_bytes());
@@ -1309,8 +1315,8 @@ fn fill(source: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
 struct Head {
     kind: Kind,
     sequence: u64,
-    serial_before: u32,
-    serial_after: u32,
+    serial_before: Serial,
+    serial_after: Serial,
     time: u64,
     command: [u8; 16],
 }
@@ -1405,8 +1411,8 @@ fn walk<'a>(
     let head = Head {
         kind,
         sequence: at.u64()?,
-        serial_before: at.u32()?,
-        serial_after: at.u32()?,
+        serial_before: Serial::new(at.u32()?),
+        serial_after: Serial::new(at.u32()?),
         time: at.u64()?,
         command: at.array()?,
     };
@@ -1474,7 +1480,7 @@ fn walk<'a>(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Frozen {
     pub sequence: u64,
-    pub serial: u32,
+    pub serial: Serial,
     pub since: u64,
 }
 
@@ -1521,8 +1527,8 @@ pub enum OrderError {
     )]
     ThawSerial {
         sequence: u64,
-        thaw: u32,
-        freeze: u32,
+        thaw: Serial,
+        freeze: Serial,
     },
 }
 
@@ -1530,7 +1536,7 @@ pub enum OrderError {
 struct Mark {
     kind: Kind,
     sequence: u64,
-    serial_before: u32,
+    serial_before: Serial,
     time: u64,
 }
 
@@ -1680,8 +1686,8 @@ mod tests {
         Transaction {
             kind: Kind::Change,
             sequence,
-            serial_before: 7,
-            serial_after: 8,
+            serial_before: Serial::new(7),
+            serial_after: Serial::new(8),
             time: 1_791_374_400,
             command: [5; 16],
             removed: vec![Removed {
@@ -1772,8 +1778,8 @@ mod tests {
         header(false).write(&mut bytes);
         assert_eq!(bytes.len(), layout::HEADER);
         let mut sums = Vec::new();
-        let freeze = Transaction::freeze(43, 7, 1_791_374_400, [6; 16]);
-        let thaw = Transaction::thaw(44, 7, 9, 1_791_374_500, [7; 16]);
+        let freeze = Transaction::freeze(43, Serial::new(7), 1_791_374_400, [6; 16]);
+        let thaw = Transaction::thaw(44, Serial::new(7), Serial::new(9), 1_791_374_500, [7; 16]);
         for written in [transaction(42), freeze.clone(), thaw.clone()] {
             sums.push(written.write(&mut bytes).unwrap());
         }
@@ -1834,8 +1840,8 @@ mod tests {
         let written = vec![
             transaction(42),
             turned,
-            Transaction::freeze(44, 8, 1_791_374_500, [6; 16]),
-            Transaction::thaw(45, 8, 9, 1_791_374_600, [7; 16]),
+            Transaction::freeze(44, Serial::new(8), 1_791_374_500, [6; 16]),
+            Transaction::thaw(45, Serial::new(8), Serial::new(9), 1_791_374_600, [7; 16]),
             base,
             empty,
         ];
@@ -1876,12 +1882,54 @@ mod tests {
         let expected = Outline {
             header: header(true),
             frames: vec![
-                summary(0, Kind::Change, (7, 8), at, [5; 16], [0, 0, 1, 1, 0, 1]),
-                summary(1, Kind::Change, (7, 8), at, [5; 16], [1, 1, 0, 0, 1, 0]),
-                summary(2, Kind::Freeze, (8, 8), 1_791_374_500, [6; 16], none),
-                summary(3, Kind::Thaw, (8, 9), 1_791_374_600, [7; 16], none),
-                summary(4, Kind::Base, (7, 8), at, [5; 16], none),
-                summary(5, Kind::Change, (7, 8), at, [5; 16], none),
+                summary(
+                    0,
+                    Kind::Change,
+                    (Serial::new(7), Serial::new(8)),
+                    at,
+                    [5; 16],
+                    [0, 0, 1, 1, 0, 1],
+                ),
+                summary(
+                    1,
+                    Kind::Change,
+                    (Serial::new(7), Serial::new(8)),
+                    at,
+                    [5; 16],
+                    [1, 1, 0, 0, 1, 0],
+                ),
+                summary(
+                    2,
+                    Kind::Freeze,
+                    (Serial::new(8), Serial::new(8)),
+                    1_791_374_500,
+                    [6; 16],
+                    none,
+                ),
+                summary(
+                    3,
+                    Kind::Thaw,
+                    (Serial::new(8), Serial::new(9)),
+                    1_791_374_600,
+                    [7; 16],
+                    none,
+                ),
+                summary(
+                    4,
+                    Kind::Base,
+                    (Serial::new(7), Serial::new(8)),
+                    at,
+                    [5; 16],
+                    none,
+                ),
+                summary(
+                    5,
+                    Kind::Change,
+                    (Serial::new(7), Serial::new(8)),
+                    at,
+                    [5; 16],
+                    none,
+                ),
             ],
             end: End::Whole,
         };
@@ -1951,17 +1999,17 @@ mod tests {
                 Err(JournalError::MarkHoldsRecords { kind })
             );
         }
-        let mut moved = Transaction::freeze(42, 7, 1, [5; 16]);
-        moved.serial_after = 8;
+        let mut moved = Transaction::freeze(42, Serial::new(7), 1, [5; 16]);
+        moved.serial_after = Serial::new(8);
         assert_eq!(
             moved.write(&mut Vec::new()),
             Err(JournalError::FreezeMovesSerial {
-                before: 7,
-                after: 8
+                before: Serial::new(7),
+                after: Serial::new(8)
             })
         );
         assert!(
-            Transaction::thaw(42, 7, 8, 1, [5; 16])
+            Transaction::thaw(42, Serial::new(7), Serial::new(8), 1, [5; 16])
                 .write(&mut Vec::new())
                 .is_ok()
         );
@@ -2012,9 +2060,11 @@ mod tests {
     /// and a first thaw at base 0 has no freeze. Every other order is refused.
     #[test]
     fn the_marks_of_a_journal_hold_their_order() {
-        let freeze = |sequence| Transaction::freeze(sequence, 7, 1_000 + sequence, [6; 16]);
-        let thaw = |sequence| Transaction::thaw(sequence, 7, 9, 2_000, [7; 16]);
-        let mut base = Transaction::thaw(0, 0, 0, 0, [0; 16]);
+        let freeze =
+            |sequence| Transaction::freeze(sequence, Serial::new(7), 1_000 + sequence, [6; 16]);
+        let thaw =
+            |sequence| Transaction::thaw(sequence, Serial::new(7), Serial::new(9), 2_000, [7; 16]);
+        let mut base = Transaction::thaw(0, Serial::new(0), Serial::new(0), 0, [0; 16]);
         base.kind = Kind::Base;
         let based = |sequence| Transaction {
             sequence,
@@ -2028,7 +2078,7 @@ mod tests {
             state_of(vec![transaction(42), freeze(43)]),
             Ok(Freezing::Frozen(Frozen {
                 sequence: 43,
-                serial: 7,
+                serial: Serial::new(7),
                 since: 1_043
             }))
         );
@@ -2078,13 +2128,13 @@ mod tests {
             })
         );
         let mut late = thaw(43);
-        late.serial_before = 8;
+        late.serial_before = Serial::new(8);
         assert_eq!(
             state_of(vec![freeze(42), late]),
             Err(OrderError::ThawSerial {
                 sequence: 43,
-                thaw: 8,
-                freeze: 7
+                thaw: Serial::new(8),
+                freeze: Serial::new(7)
             })
         );
     }
@@ -2177,7 +2227,7 @@ mod tests {
     fn a_frame_with_no_note_is_the_frame_of_today() {
         let mut bytes = Vec::new();
         transaction(42).write(&mut bytes).unwrap();
-        Transaction::freeze(43, 8, 1_791_374_500, [6; 16])
+        Transaction::freeze(43, Serial::new(8), 1_791_374_500, [6; 16])
             .write(&mut bytes)
             .unwrap();
         let hex: String = bytes.iter().map(|octet| format!("{octet:02x}")).collect();
@@ -2426,7 +2476,7 @@ mod tests {
         twice.write(&mut frame).unwrap();
         assert_eq!(verdict(&frame, 41).unwrap().0, twice, "it reads");
         assert_eq!(
-            crate::Zone::alone(&twice, 7),
+            crate::Zone::alone(&twice, Serial::new(7)),
             Err(crate::ReplayError::NotedTwice {
                 sequence: 42,
                 name: Name::from_text("laptop.HOME.arpa").unwrap(),
@@ -2435,12 +2485,16 @@ mod tests {
         );
         twice.noted.pop();
         assert_eq!(
-            crate::Zone::alone(&twice, 7),
+            crate::Zone::alone(&twice, Serial::new(7)),
             Ok(true),
             "a frame with notes"
         );
         twice.noted.clear();
-        assert_eq!(crate::Zone::alone(&twice, 7), Ok(true), "a frame of today");
+        assert_eq!(
+            crate::Zone::alone(&twice, Serial::new(7)),
+            Ok(true),
+            "a frame of today"
+        );
     }
 
     /// A mark holds no note: the writer refuses a freeze, a thaw or a base with one, and the
@@ -2449,7 +2503,7 @@ mod tests {
     #[test]
     fn a_mark_holds_no_note() {
         let mut alone = transaction(42);
-        (alone.serial_after, alone.removed, alone.added) = (7, Vec::new(), Vec::new());
+        (alone.serial_after, alone.removed, alone.added) = (Serial::new(7), Vec::new(), Vec::new());
         alone.noted = vec![noted(record("laptop.home.arpa", 5), Some("x"), None)];
         for kind in [Kind::Freeze, Kind::Thaw, Kind::Base] {
             let marked = Transaction {
@@ -3005,8 +3059,8 @@ mod tests {
         (at.pos == bytes.len()).then_some(Transaction {
             kind,
             sequence,
-            serial_before,
-            serial_after,
+            serial_before: Serial::new(serial_before),
+            serial_after: Serial::new(serial_after),
             time,
             command,
             removed,
@@ -4340,14 +4394,17 @@ mod tests {
             }
             bytes
         };
-        let frozen = marked(&[transaction(42), Transaction::freeze(43, 8, 1, [6; 16])]);
+        let frozen = marked(&[
+            transaction(42),
+            Transaction::freeze(43, Serial::new(8), 1, [6; 16]),
+        ]);
         let thawed = marked(&[
-            Transaction::freeze(42, 7, 1, [6; 16]),
-            Transaction::thaw(43, 7, 9, 2, [7; 16]),
+            Transaction::freeze(42, Serial::new(7), 1, [6; 16]),
+            Transaction::thaw(43, Serial::new(7), Serial::new(9), 2, [7; 16]),
         ]);
         let mut after = transaction(43);
-        after.serial_before = 7;
-        let change_after = marked(&[Transaction::freeze(42, 7, 1, [6; 16]), after]);
+        after.serial_before = Serial::new(7);
+        let change_after = marked(&[Transaction::freeze(42, Serial::new(7), 1, [6; 16]), after]);
         // The fields of a freeze with a record, and of a freeze that moves its serial, to seal: the
         // writer refuses both, so a sealed frame of either is damage of its fields.
         let fields_of = |kind: u8, records: bool| {
@@ -4379,7 +4436,8 @@ mod tests {
             times: crate::Times::empty(),
             notes: Vec::new(),
         };
-        let turning = Transaction::change(42, (7, 8), 1, [8; 16], &change).unwrap();
+        let turning =
+            Transaction::change(42, (Serial::new(7), Serial::new(8)), 1, [8; 16], &change).unwrap();
         let hows: Vec<Removal> = turning.removed.iter().map(|removed| removed.how).collect();
         assert_eq!(hows, [Removal::TurnedOff, Removal::DeletedWhileOff]);
         let hows: Vec<Addition> = turning.added.iter().map(|added| added.how).collect();
@@ -4457,7 +4515,7 @@ mod tests {
             notes_alone.serial_before,
             notes_alone.removed,
             notes_alone.added,
-        ) = (8, Vec::new(), Vec::new());
+        ) = (Serial::new(8), Vec::new(), Vec::new());
         notes_alone.noted = vec![noted(
             record("printer.home.arpa", 6),
             Some("été"),

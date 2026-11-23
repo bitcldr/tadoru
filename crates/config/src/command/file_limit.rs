@@ -5,6 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
+use dns_proto::Serial;
+
 use super::tests::{command, manager, roots_of};
 use super::*;
 use crate::generation::{
@@ -553,8 +555,8 @@ fn the_longest_record_of_short_paths_fits_the_ledger() {
             .map(|zone| ThawRecord {
                 zone: zone.clone(),
                 sequence: u64::MAX,
-                serial_before: u32::MAX,
-                serial_after: u32::MAX,
+                serial_before: Serial::new(u32::MAX),
+                serial_after: Serial::new(u32::MAX),
                 time: u64::MAX,
                 command: [u8::MAX; 16],
                 bumped_from: Some([u8::MAX; 32]),
@@ -564,8 +566,8 @@ fn the_longest_record_of_short_paths_fits_the_ledger() {
             .iter()
             .map(|zone| MoveRecord {
                 zone: zone.clone(),
-                serial_before: u32::MAX,
-                serial_after: u32::MAX,
+                serial_before: Serial::new(u32::MAX),
+                serial_after: Serial::new(u32::MAX),
                 replaced: [u8::MAX; 32],
             })
             .collect(),
@@ -696,8 +698,8 @@ fn a_restore_counts_the_moves_that_its_record_carries() {
         .flat_map(|at| {
             (0..4).map(move |n| MoveRecord {
                 zone: zone(at),
-                serial_before: n,
-                serial_after: n + 1,
+                serial_before: Serial::new(n),
+                serial_after: Serial::new(n + 1),
                 replaced: [u8::MAX; 32],
             })
         })

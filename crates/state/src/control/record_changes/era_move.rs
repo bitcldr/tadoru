@@ -201,7 +201,7 @@ mod tests {
             list: RecordList::Add,
             acted,
         };
-        RecordOutcomes::new(vec![line], 1).unwrap()
+        RecordOutcomes::new(vec![line], dns_proto::Serial::new(1)).unwrap()
     }
 
     fn pending(octet: u8) -> RecordStart {

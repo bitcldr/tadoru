@@ -8,6 +8,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Instant;
 
+use dns_proto::Serial;
 use dns_proto::transfer::{Limits, Mode, Reader, Step, Transferred};
 use dns_proto::{
     Class, Edns, IpNet, Message, Name, Opcode, Question, RData, Rcode, Record, RecordType, Ttl,
@@ -636,7 +637,7 @@ async fn the_state_of_a_zone_answers_an_allowed_client_alone() {
     }
     let freeze = zone::journal::Frozen {
         sequence: 1,
-        serial: 7,
+        serial: Serial::new(7),
         since: 0,
     };
     let frozen =
@@ -704,7 +705,7 @@ fn soa_at(owner: &str, class: Class, serial: u32) -> Record<'static> {
         RData::Soa(dns_proto::Soa {
             mname: Name::from_text("ns.example.test.").expect("a name"),
             rname: Name::from_text("admin.example.test.").expect("a name"),
-            serial,
+            serial: Serial::new(serial),
             refresh: 3600,
             retry: 600,
             expire: 604_800,
@@ -752,7 +753,7 @@ async fn an_ixfr_at_or_ahead_of_the_serial_gets_one_soa() {
             zone.transfer_order().take(1).collect::<Vec<_>>()
         );
         let mode = Mode::Ixfr {
-            serial: client,
+            serial: Serial::new(client),
             datagram: false,
         };
         let reader = Reader::new(
@@ -800,7 +801,7 @@ async fn an_ixfr_behind_or_half_the_space_away_gets_the_whole_zone() {
         let first = Message::parse(&first).expect("a message");
         assert_eq!(first.questions[0].qtype, RecordType::IXFR);
         let mode = Mode::Ixfr {
-            serial: client,
+            serial: Serial::new(client),
             datagram: false,
         };
         let Transferred::Whole { soa, records } = read_back(&whole, mode) else {
@@ -1485,7 +1486,7 @@ mod stream {
         };
         let serial = |record: &Record<'_>| match &record.rdata {
             RData::Soa(soa) => soa.serial,
-            _ => 0,
+            _ => Serial::new(0),
         };
         assert_eq!(serial(&soa), 1);
         assert!(

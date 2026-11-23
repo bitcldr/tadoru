@@ -2515,8 +2515,8 @@ mod tests {
         Transaction {
             kind: Kind::Change,
             sequence,
-            serial_before: 1,
-            serial_after: 2,
+            serial_before: dns_proto::Serial::new(1),
+            serial_after: dns_proto::Serial::new(2),
             time: 1_791_374_400,
             command: [5; 16],
             removed: Vec::new(),
@@ -2760,7 +2760,7 @@ mod tests {
     /// freeze after it.
     #[test]
     fn the_quiet_timer_counts_from_the_last_change_past_the_base() {
-        let freeze = Transaction::freeze(3, 2, 1_791_374_400, [5; 16]);
+        let freeze = Transaction::freeze(3, dns_proto::Serial::new(2), 1_791_374_400, [5; 16]);
         let reading = journal_of(&[transaction(1), transaction(2), freeze]);
         let sequence = |base| last_change(&reading, base).map(|change| change.sequence);
         assert_eq!(sequence(0), Some(2));

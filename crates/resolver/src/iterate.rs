@@ -4657,7 +4657,7 @@ mod tests {
             RData::Soa(Soa {
                 mname: name("ns.example.com"),
                 rname: name("admin.example.com"),
-                serial: 1,
+                serial: dns_proto::Serial::new(1),
                 refresh: 1,
                 retry: 1,
                 expire: 1,
@@ -4740,7 +4740,7 @@ mod tests {
             RData::Soa(Soa {
                 mname: name("ns1.example.com"),
                 rname: name("hostmaster.example.com"),
-                serial: 1,
+                serial: dns_proto::Serial::new(1),
                 refresh: 7200,
                 retry: 3600,
                 expire: 604_800,

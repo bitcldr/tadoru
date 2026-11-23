@@ -143,7 +143,7 @@ fn soa_of_zone(apex: &str) -> Record<'static> {
         RData::Soa(dns_proto::Soa {
             mname: name_of(&format!("ns.{apex}")),
             rname: name_of(&format!("admin.{apex}")),
-            serial: 1,
+            serial: dns_proto::Serial::new(1),
             refresh: 1,
             retry: 1,
             expire: 1,

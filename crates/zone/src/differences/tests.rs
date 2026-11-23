@@ -5,6 +5,7 @@
 //! the apex 11, the fixed part 10, `ns.home.arpa` 14, `admin.home.arpa` 17 and five times 4. A
 //! difference of its two SOA records alone is 144 octets.
 
+use dns_proto::Serial;
 use dns_proto::{Class, Name, RData, Soa, Ttl};
 
 use super::*;
@@ -21,7 +22,7 @@ fn soa_named(serial: u32, mname: &str) -> Record<'static> {
         RData::Soa(Soa {
             mname: name(mname),
             rname: name("admin.home.arpa"),
-            serial,
+            serial: Serial::new(serial),
             refresh: 3600,
             retry: 600,
             expire: 604_800,
@@ -67,7 +68,7 @@ fn through(mut list: Differences, serials: &[u32]) -> Differences {
 }
 
 fn starts(list: &Differences) -> Vec<u32> {
-    list.iter().map(|one| one.older_serial()).collect()
+    list.iter().map(|one| one.older_serial().value()).collect()
 }
 
 /// Four differences of 144 octets and the SOA twice are 720 octets. A whole answer of 720 keeps
@@ -212,14 +213,22 @@ fn since_finds_each_start_across_the_wrap_and_nothing_else() {
     );
     let from = |serial| wrapped.since(serial).map(|list| list.len());
     assert_eq!(
-        [from(0xFFFF_FFF0), from(0xFFFF_FFFA), from(5)],
+        [
+            from(Serial::new(0xFFFF_FFF0)),
+            from(Serial::new(0xFFFF_FFFA)),
+            from(Serial::new(5))
+        ],
         [Some(3), Some(2), Some(1)]
     );
-    assert_eq!(wrapped.since(5).unwrap()[0].older_serial(), 5);
+    assert_eq!(wrapped.since(Serial::new(5)).unwrap()[0].older_serial(), 5);
     for serial in [20, 6, 0, 0xFFFF_FFF1, 0x8000_0005, 0x7FFF_FFF0] {
-        assert_eq!(from(serial), None, "{serial:#x}");
+        assert_eq!(from(Serial::new(serial)), None, "{serial:#x}");
     }
-    assert_eq!(list(1, usize::MAX).since(1), None, "an empty list");
+    assert_eq!(
+        list(1, usize::MAX).since(Serial::new(1)),
+        None,
+        "an empty list"
+    );
 }
 
 /// Two steps of 2^30 make half the circle, and the oldest goes. The control, a second step one
@@ -411,7 +420,7 @@ fn with_frozen_keeps_every_list() {
     let frozen = zones.with_frozen(&[(
         id("home-arpa"),
         crate::journal::Frozen {
-            serial: 1,
+            serial: Serial::new(1),
             sequence: 0,
             since: 0,
         },

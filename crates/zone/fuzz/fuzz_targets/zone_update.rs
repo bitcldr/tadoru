@@ -485,7 +485,7 @@ fn first_ignored(
                     let RData::Soa(new) = &record.rdata else {
                         return refused(&record.name, rtype, "Soa");
                     };
-                    if owner != apex || !(ahead(new.serial, serial) && ahead(new.serial, start)) {
+                    if owner != apex || !(ahead(new.serial.value(), serial.value()) && ahead(new.serial.value(), start.value())) {
                         return refused(&record.name, rtype, "Soa");
                     }
                     serial = new.serial;
@@ -1729,7 +1729,7 @@ fuzz_target!(|data: &[u8]| {
         let (RData::Soa(new), RData::Soa(held)) = (&add.rdata, &soa.rdata) else {
             continue;
         };
-        if add.name == apex && ahead(new.serial, held.serial) && ahead(new.serial, start) {
+        if add.name == apex && ahead(new.serial.value(), held.serial.value()) && ahead(new.serial.value(), start.value()) {
             soa = add.clone().into_owned();
         }
     }

@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use dns_proto::Name;
+use dns_proto::{Name, Serial};
 
 use super::*;
 use crate::testing::{Draw, Secondary, apply_strict};
@@ -95,7 +95,7 @@ fn each_start_applies(zones: &Zones, copies: &HashMap<u32, Secondary>) {
     for difference in list(zones).iter() {
         let from = difference.older_serial();
         let since = list(zones).since(from).unwrap();
-        let applied = apply_strict(&copies[&from], since.iter().map(AsRef::as_ref));
+        let applied = apply_strict(&copies[&from.value()], since.iter().map(AsRef::as_ref));
         assert_eq!(applied.as_ref(), Ok(&now), "from {from}");
     }
 }
@@ -203,7 +203,7 @@ fn rule_3_the_same_soa_and_content_keep_the_list() {
     assert!(std::ptr::eq(list(&same.zones), list(&live)));
     let frozen = zone(2, "x IN A 192.0.2.99\n").with_frozen(Some(crate::journal::Frozen {
         sequence: 1,
-        serial: 2,
+        serial: Serial::new(2),
         since: 0,
     }));
     let kept = publish(&live, frozen, Publish::Generation);
@@ -223,7 +223,7 @@ fn a_frozen_zone_keeps_a_list_that_ends_at_it_with_its_digest() {
     let live = holding();
     let freeze = crate::journal::Frozen {
         sequence: 1,
-        serial: 2,
+        serial: Serial::new(2),
         since: 0,
     };
     let frozen = live.with_frozen(&[(ID.clone(), freeze)]);
@@ -354,7 +354,7 @@ fn a_chain_of_publishes_applies_from_each_start() {
     }
     assert_eq!(list(&live).len(), 3);
     each_start_applies(&live, &copies);
-    assert!(list(&live).since(4).is_none());
+    assert!(list(&live).since(Serial::new(4)).is_none());
     assert_eq!(
         Some(list(&live).whole_octets()),
         crate::differences::whole_octets_of(&held(&live))
@@ -504,8 +504,10 @@ fn a_seeded_run_keeps_each_list_beside_its_zone() {
                 for difference in list.iter() {
                     let from = difference.older_serial();
                     let since = list.since(from).unwrap();
-                    let applied =
-                        apply_strict(&copies[&(each, from)], since.iter().map(AsRef::as_ref));
+                    let applied = apply_strict(
+                        &copies[&(each, from.value())],
+                        since.iter().map(AsRef::as_ref),
+                    );
                     assert_eq!(applied.as_ref(), Ok(&now), "seed {seed} from {from}");
                 }
             }

@@ -2,6 +2,7 @@
 //! that a type holds is a row that the table takes, and a reader that gets one holds a row that
 //! the table keeps.
 
+use dns_proto::Serial;
 use tadoru_core::CommandId;
 
 use super::super::{JournalPlace, truncated};
@@ -215,7 +216,7 @@ pub struct RecordCounts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordOutcomes {
     effect: Effect,
-    serial: u32,
+    serial: Serial,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,7 +228,7 @@ enum Effect {
 impl RecordOutcomes {
     /// The outcomes of the lines of a change. `None` for no line, or for more than
     /// [`MAX_RECORD_LINES`].
-    pub fn new(lines: Vec<RecordOutcome>, serial: u32) -> Option<Self> {
+    pub fn new(lines: Vec<RecordOutcome>, serial: Serial) -> Option<Self> {
         (1..=MAX_RECORD_LINES)
             .contains(&lines.len())
             .then_some(Self {
@@ -237,7 +238,7 @@ impl RecordOutcomes {
     }
 
     /// The counts of a merge of a zone file.
-    pub fn counted(counts: RecordCounts, serial: u32) -> Self {
+    pub fn counted(counts: RecordCounts, serial: Serial) -> Self {
         Self {
             effect: Effect::Counts(counts),
             serial,
@@ -268,7 +269,7 @@ impl RecordOutcomes {
         }
     }
 
-    pub fn serial(&self) -> u32 {
+    pub fn serial(&self) -> Serial {
         self.serial
     }
 
@@ -586,9 +587,9 @@ mod tests {
             list: RecordList::Add,
             acted: true,
         };
-        assert!(RecordOutcomes::new(Vec::new(), 1).is_none());
-        assert!(RecordOutcomes::new(vec![line; MAX_RECORD_LINES], 1).is_some());
-        assert!(RecordOutcomes::new(vec![line; MAX_RECORD_LINES + 1], 1).is_none());
+        assert!(RecordOutcomes::new(Vec::new(), Serial::new(1)).is_none());
+        assert!(RecordOutcomes::new(vec![line; MAX_RECORD_LINES], Serial::new(1)).is_some());
+        assert!(RecordOutcomes::new(vec![line; MAX_RECORD_LINES + 1], Serial::new(1)).is_none());
         let excerpt = || Excerpt::new("a").unwrap();
         assert!(RefusedLine::new(RecordList::Add, 999, excerpt()).is_some());
         assert!(RefusedLine::new(RecordList::Add, 1000, excerpt()).is_none());

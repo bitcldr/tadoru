@@ -6,6 +6,7 @@ use crate::command::witness::{
     WitnessCommandDone, WitnessCommandError, WitnessCommandStop, WitnessListing,
     stop_next_witness_command_for_tests, witness_list,
 };
+use dns_proto::Serial;
 
 /// A manager over `dir` with no witness, as the command line has it with the server stopped.
 pub(super) fn stopped(dir: &tempfile::TempDir) -> ConfigManager {
@@ -109,7 +110,7 @@ fn list_and_a_command_tell_an_unfinished_start_a_log_and_a_loss_apart() {
     let mut held = row(&store.read_all().unwrap(), "example.test")
         .unwrap()
         .clone();
-    held.serial = 9;
+    held.serial = Serial::new(9);
     store.write_row_as_is(&held).unwrap();
     let names = ["serials.sqlite", "serials.sqlite-wal", "serials.sqlite-shm"];
     let crashed: Vec<Vec<u8>> = names
@@ -130,7 +131,10 @@ fn list_and_a_command_tell_an_unfinished_start_a_log_and_a_loss_apart() {
     assert_ne!(store_files(&dir), before);
     match listed(&dir).unwrap() {
         WitnessListing::Read { rows, .. } => {
-            assert_eq!(row(&rows, "example.test").map(|row| row.serial), Some(9));
+            assert_eq!(
+                row(&rows, "example.test").map(|row| row.serial),
+                Some(Serial::new(9))
+            );
         }
         other => panic!("{other:?}"),
     }
@@ -217,7 +221,7 @@ fn list_gives_a_row_past_the_bound_apart() {
         let mut held = row(&store.read_all().unwrap(), "example.test")
             .unwrap()
             .clone();
-        held.serial = held.first.wrapping_add(1 << 31);
+        held.serial = held.first.plus(1 << 31);
         store.write_row_as_is(&held).unwrap();
     }
     match listed(&dir).unwrap() {
@@ -251,7 +255,7 @@ pub(super) fn raised_by_hand(
         .clone();
     let writes = [state::WitnessWrite::Raise {
         row: WitnessRow {
-            serial,
+            serial: Serial::new(serial),
             digest: None,
             ..old
         },
@@ -389,7 +393,7 @@ fn past_the_bound() -> tempfile::TempDir {
     let mut held = row(&store.read_all().unwrap(), "example.test")
         .unwrap()
         .clone();
-    held.serial = held.first.wrapping_add(1 << 31);
+    held.serial = held.first.plus(1 << 31);
     store.write_row_as_is(&held).unwrap();
     dir
 }
@@ -469,8 +473,8 @@ fn a_reset_forgets_an_apex_with_no_zone_and_keeps_one_turned_off() {
             store
                 .record(&[state::WitnessWrite::Serve(WitnessRow {
                     apex: wire(name),
-                    first: 40,
-                    serial: 40,
+                    first: Serial::new(40),
+                    serial: Serial::new(40),
                     ..template.clone()
                 })])
                 .unwrap();
@@ -479,8 +483,8 @@ fn a_reset_forgets_an_apex_with_no_zone_and_keeps_one_turned_off() {
         store
             .record(&[state::WitnessWrite::Serve(WitnessRow {
                 apex: wire("off.test"),
-                first: 40,
-                serial: 45,
+                first: Serial::new(40),
+                serial: Serial::new(45),
                 ..template
             })])
             .unwrap();
@@ -495,7 +499,7 @@ fn a_reset_forgets_an_apex_with_no_zone_and_keeps_one_turned_off() {
         .unwrap();
     assert_eq!(
         kept.rows[0].new.map(|row| (row.first, row.serial)),
-        Some((45, 45))
+        Some((Serial::new(45), Serial::new(45)))
     );
     let rows = rows_of(&dir);
     assert!(row(&rows, "gone.test").is_none());
@@ -651,13 +655,16 @@ fn a_reset_waits_for_a_command_that_the_next_start_decides() {
                 assert!(words.contains("which the next start decides"), "{words}");
                 assert_eq!(
                     row(&rows_of(&dir), "gone.test").map(|row| row.serial),
-                    Some(100)
+                    Some(Serial::new(100))
                 );
             }
         }
         let (manager, live, _moved) = super::start::a_start(&dir, NOW + 30);
         let serial = served(&live, "gone-test").0;
-        assert!(zone::is_ahead(serial, 100), "{serial}");
+        assert!(
+            Serial::new(serial).is_ahead_of(Serial::new(100)),
+            "{serial}"
+        );
         drop(manager);
     }
 }
@@ -717,7 +724,7 @@ fn a_raise_keeps_room_for_one_more_serial() {
     drop(manager);
     let words = refusal(stopped(&dir).raise_witness(
         "other.test",
-        (1 << 31) - 1,
+        Serial::new((1 << 31) - 1),
         None,
         None,
         "uid:1000",
@@ -727,7 +734,7 @@ fn a_raise_keeps_room_for_one_more_serial() {
     stopped(&dir)
         .raise_witness(
             "other.test",
-            (1 << 31) - 2,
+            Serial::new((1 << 31) - 2),
             None,
             None,
             "uid:1000",
@@ -735,7 +742,10 @@ fn a_raise_keeps_room_for_one_more_serial() {
         )
         .unwrap();
     let raised = row(&rows_of(&dir), "other.test").unwrap().clone();
-    assert_eq!((raised.first, raised.serial), (0, (1 << 31) - 2));
+    assert_eq!(
+        (raised.first, raised.serial),
+        (Serial::new(0), Serial::new((1 << 31) - 2))
+    );
     let (manager, live, _witness, replayed) = started(&dir, NOW + 20, |_| {});
     replayed.unwrap();
     manager.run_serial_moves(NOW + 20);
@@ -754,10 +764,24 @@ fn a_raise_of_an_apex_with_no_zone_needs_its_expire() {
     let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
     replayed.unwrap();
     drop(manager);
-    let words = refusal(stopped(&dir).raise_witness("new.test", 70, None, None, "uid:1000", NOW));
+    let words = refusal(stopped(&dir).raise_witness(
+        "new.test",
+        Serial::new(70),
+        None,
+        None,
+        "uid:1000",
+        NOW,
+    ));
     assert!(words.contains("--max-expire"), "{words}");
     let done = stopped(&dir)
-        .raise_witness("new.test", 70, Some(100), None, "uid:1000", NOW)
+        .raise_witness(
+            "new.test",
+            Serial::new(70),
+            Some(100),
+            None,
+            "uid:1000",
+            NOW,
+        )
         .unwrap();
     assert_eq!(done.rows[0].stated, Some(100));
     assert_eq!(
@@ -768,9 +792,12 @@ fn a_raise_of_an_apex_with_no_zone_needs_its_expire() {
         [NOW + 100]
     );
     let new = row(&rows_of(&dir), "new.test").unwrap().clone();
-    assert_eq!((new.first, new.serial, new.digest), (70, 70, None));
+    assert_eq!(
+        (new.first, new.serial, new.digest),
+        (Serial::new(70), Serial::new(70), None)
+    );
     let done = stopped(&dir)
-        .raise_witness("example.test", 9, None, None, "uid:1000", NOW)
+        .raise_witness("example.test", Serial::new(9), None, None, "uid:1000", NOW)
         .unwrap();
     assert_eq!(done.rows[0].stated, Some(604_800));
 }
@@ -795,13 +822,20 @@ fn a_raise_after_a_lost_witness_lifts_its_apex_alone() {
     }
     drop(manager);
     stopped(&dir)
-        .raise_witness("example.test", 5, None, None, "uid:1000", NOW + 20)
+        .raise_witness(
+            "example.test",
+            Serial::new(5),
+            None,
+            None,
+            "uid:1000",
+            NOW + 20,
+        )
         .unwrap();
     let (manager, live, _witness, replayed) = started(&dir, NOW + 30, |_| {});
     replayed.unwrap();
     manager.run_serial_moves(NOW + 30);
     assert_eq!(stop_in(&live, "example-test"), Some(None));
-    assert!(zone::is_ahead(served(&live, "example-test").0, 5));
+    assert!(Serial::new(served(&live, "example-test").0).is_ahead_of(Serial::new(5)));
     let stop = stop_in(&live, "lab-test").unwrap().unwrap();
     assert!(stop.starts_with(STOP_HISTORY_LOST), "{stop}");
 }
@@ -826,7 +860,7 @@ fn a_raise_of_a_frozen_zone_keeps_one_step_from_its_head() {
         for past in [1u32 << 31, (1 << 31) + 1] {
             let words = refusal(stopped(&dir).raise_witness(
                 "example.test",
-                head.wrapping_add(past),
+                head.plus(past),
                 None,
                 None,
                 "uid:1000",
@@ -843,7 +877,7 @@ fn a_raise_of_a_frozen_zone_keeps_one_step_from_its_head() {
             stopped(&dir)
                 .raise_witness(
                     "example.test",
-                    head.wrapping_add((1 << 31) - 2),
+                    head.plus((1 << 31) - 2),
                     None,
                     None,
                     "uid:1000",
@@ -864,7 +898,14 @@ fn a_raise_of_a_zone_whose_head_does_not_read_is_refused() {
         if damaged {
             std::fs::write(super::freeze::example_journal(&dir), b"not a journal").unwrap();
         }
-        let done = stopped(&dir).raise_witness("example.test", 9, None, None, "uid:1000", NOW + 10);
+        let done = stopped(&dir).raise_witness(
+            "example.test",
+            Serial::new(9),
+            None,
+            None,
+            "uid:1000",
+            NOW + 10,
+        );
         match damaged {
             true => {
                 let words = refusal(done);
@@ -988,7 +1029,14 @@ fn an_accept_of_other_records_at_the_serial_of_the_row_is_left_out() {
                 );
                 assert_eq!(state, WitnessState::Fenced);
                 stopped(&dir)
-                    .raise_witness("example.test", 5, None, None, "uid:1000", NOW + 30)
+                    .raise_witness(
+                        "example.test",
+                        Serial::new(5),
+                        None,
+                        None,
+                        "uid:1000",
+                        NOW + 30,
+                    )
                     .unwrap();
                 let again = stopped(&dir)
                     .accept_witness(None, "uid:1000", NOW + 40)
@@ -1015,7 +1063,8 @@ fn an_accept_covers_only_the_zones_that_the_witness_stops() {
         let mut held = row(&store.read_all().unwrap(), "example.test")
             .unwrap()
             .clone();
-        (held.first, held.serial, held.state) = (0, 0, WitnessState::Fenced);
+        (held.first, held.serial, held.state) =
+            (Serial::new(0), Serial::new(0), WitnessState::Fenced);
         store.write_row_as_is(&held).unwrap();
     }
     let written = stopped(&dir)
@@ -1033,7 +1082,10 @@ fn an_accept_covers_only_the_zones_that_the_witness_stops() {
     );
     let rows = rows_of(&dir);
     let example = row(&rows, "example.test").unwrap();
-    assert_eq!((example.first, example.serial), (0, 1));
+    assert_eq!(
+        (example.first, example.serial),
+        (Serial::new(0), Serial::new(1))
+    );
     assert!(
         rows.quarantine
             .iter()
@@ -1115,8 +1167,8 @@ fn an_accept_of_a_frozen_zone_writes_its_head() {
             store
                 .write_row_as_is(&WitnessRow {
                     apex: wire("example.test"),
-                    first: serial,
-                    serial,
+                    first: Serial::new(serial),
+                    serial: Serial::new(serial),
                     digest: Some([9; 32]),
                     digest_version: 1,
                     state: WitnessState::Fenced,
@@ -1188,7 +1240,14 @@ fn every_command_with_no_mark_leaves_a_damaged_store_as_it_is() {
                 .accept_witness(None, "uid:1000", NOW + 10)
                 .map(|_| ()),
             stopped(&dir)
-                .raise_witness("example.test", 9, None, None, "uid:1000", NOW + 10)
+                .raise_witness(
+                    "example.test",
+                    Serial::new(9),
+                    None,
+                    None,
+                    "uid:1000",
+                    NOW + 10,
+                )
                 .map(|_| ()),
             stopped(&dir)
                 .reset_witness("example.test", "uid:1000", NOW + 10)

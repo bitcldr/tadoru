@@ -15,6 +15,8 @@
 
 use std::num::NonZeroU64;
 
+use dns_proto::Serial;
+
 use super::*;
 
 /// A zone whose file marks `www` and `alias` with a time, and holds `old` turned off.
@@ -220,8 +222,8 @@ fn by_hand() -> Vec<(&'static str, Transaction, Want)> {
     let not_ahead = || {
         Want::Error(ReplayError::SerialNotAhead {
             sequence: 1,
-            before: 1,
-            after: 1,
+            before: Serial::new(1),
+            after: Serial::new(1),
         })
     };
     let at = time().unwrap().get();

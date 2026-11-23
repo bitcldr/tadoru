@@ -7,6 +7,7 @@
 //! covers it. A crash before the row leaves the source ahead of the row, and the next start judges
 //! what the disk holds against the row as it was, and covers it before it serves.
 
+use dns_proto::Serial;
 use tadoru_core::{ChangeOrigin, CommandId, CommandState};
 use zone::{MovePlan, MoveReason};
 
@@ -72,7 +73,7 @@ impl ConfigManager {
         &self,
         (applying, live): (&Applying<'_>, &crate::live::Live),
         id: &zone::ZoneId,
-        (candidate, to, reason): (&zone::Zone, u32, MoveReason),
+        (candidate, to, reason): (&zone::Zone, Serial, MoveReason),
         (row, now, at): (Option<&state::WitnessRow>, i64, i64),
     ) -> MoveOutcome {
         let from = candidate.soa().serial;
@@ -270,9 +271,9 @@ impl ConfigManager {
         tracing::warn!(
             zone = %id,
             apex = %candidate.apex(),
-            from,
-            to = moved.soa().serial,
-            witness = row.map_or(from, |row| row.serial),
+            from = from.value(),
+            to = moved.soa().serial.value(),
+            witness = row.map_or(from, |row| row.serial).value(),
             reason = reason_word(reason),
             steps = places.len(),
             "moved the serial of a zone past the serial it served"

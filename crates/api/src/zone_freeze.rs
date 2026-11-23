@@ -25,6 +25,7 @@ use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
+use dns_proto::Serial;
 use serde::Serialize;
 
 use crate::problem::Problem;
@@ -38,7 +39,9 @@ pub struct Frozen {
     pub zone: String,
     /// The serial of the zone at the freeze, which the edited file must pass where its records
     /// change.
-    pub serial: u32,
+    #[serde(with = "config::serial_number")]
+    #[schema(value_type = u32)]
+    pub serial: Serial,
     /// When the freeze was made, in seconds since 1970.
     pub since: u64,
 }
@@ -534,7 +537,8 @@ fn replay_of(
             let serial = row
                 .summary
                 .rsplit_once(" at serial ")
-                .and_then(|(_, serial)| serial.parse::<u32>().ok());
+                .and_then(|(_, serial)| serial.parse::<u32>().ok())
+                .map(Serial::new);
             match serial {
                 Some(serial) => Json(Frozen {
                     zone: id.to_string(),
@@ -566,7 +570,7 @@ fn replay_of(
 }
 
 /// The refusal of a freeze of zone `id`, frozen at `serial`.
-fn already_frozen(id: &zone::ZoneId, serial: u32) -> Problem {
+fn already_frozen(id: &zone::ZoneId, serial: Serial) -> Problem {
     Problem::new(
         StatusCode::CONFLICT,
         "zone-frozen",
@@ -712,6 +716,54 @@ mod tests {
             request = request.header(*name, *value);
         }
         request.body(Body::from(body.to_owned())).unwrap()
+    }
+
+    /// The serial of each answer that carries one is a JSON number, as it was before serials had
+    /// a type: at 0 and at 4294967295, in the body of a freeze, of a change of records and of a
+    /// merge.
+    #[test]
+    fn a_serial_is_a_json_number_in_each_answer() {
+        use crate::zone_records::import::RecordsImported;
+        use crate::zone_records::{ChangeResult, RecordOutcomes, RecordsChanged};
+        for raw in [0, 4_294_967_295_u32] {
+            let serial = dns_proto::Serial::new(raw);
+            let frozen = serde_json::to_value(super::Frozen {
+                zone: "home-arpa".into(),
+                serial,
+                since: 1,
+            })
+            .unwrap();
+            assert_eq!(frozen["serial"], serde_json::json!(raw), "{frozen}");
+            let changed = serde_json::to_value(RecordsChanged {
+                command: "records:a".into(),
+                result: ChangeResult::Applied,
+                version: None,
+                serial,
+                outcomes: RecordOutcomes {
+                    add: Vec::new(),
+                    remove: Vec::new(),
+                    turn_off: Vec::new(),
+                    turn_on: Vec::new(),
+                    set_ttl: Vec::new(),
+                    replace: None,
+                    notes: None,
+                },
+            })
+            .unwrap();
+            assert_eq!(changed["serial"], serde_json::json!(raw), "{changed}");
+            let imported = serde_json::to_value(RecordsImported {
+                command: "records:a".into(),
+                result: ChangeResult::Applied,
+                version: None,
+                serial,
+                added: 0,
+                removed: 0,
+                in_effect: 0,
+                skipped: 0,
+            })
+            .unwrap();
+            assert_eq!(imported["serial"], serde_json::json!(raw), "{imported}");
+        }
     }
 
     async fn row(router: &Router, zone: &str) -> serde_json::Value {
@@ -1026,7 +1078,7 @@ mod tests {
             .await
             .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["serial"], frozen.serial, "{body}");
+        assert_eq!(body["serial"], frozen.serial.value(), "{body}");
 
         let config::Thaw::Made(applied) = manager
             .thaw_keyed(

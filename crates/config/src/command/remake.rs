@@ -2,6 +2,7 @@
 //! whether a zone takes a remake, which journal it replaces, and what it names, and the steps that
 //! make it.
 
+use dns_proto::Serial;
 use tadoru_core::{CommandId, CommandState};
 use zone::Origin;
 use zone::journal::Header;
@@ -211,7 +212,7 @@ impl ConfigManager {
         &self,
         id: &zone::ZoneId,
         sequence: u64,
-        serial: u32,
+        serial: Serial,
     ) -> Result<bool, CommandError> {
         Ok(self
             .waiting_thaw_record()?

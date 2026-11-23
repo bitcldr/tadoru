@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use dns_proto::Serial;
 use state::{
     AuditState, ControlStore, IntendedRow, IntentVersion, SerialWitness, WitnessCommandKind,
     WitnessContent, WitnessIntent, WitnessRow, WitnessState,
@@ -173,7 +174,7 @@ fn served(live: &Live, id: &str) -> (u32, [u8; 32]) {
         .zones
         .iter()
         .find(|zone| zone.id().as_str() == id)
-        .map(|zone| (zone.soa().serial, zone.digest().octets()))
+        .map(|zone| (zone.soa().serial.value(), zone.digest().octets()))
         .expect("the zone is in the set")
 }
 
@@ -223,11 +224,19 @@ fn the_first_start_seeds_each_zone_that_serves_and_writes_the_mark() {
     let other = row(&rows, "other.test").expect("a row of other.test");
     assert_eq!(
         (other.first, other.serial, other.digest, other.state),
-        (7, 7, Some(digest), WitnessState::Served)
+        (
+            Serial::new(7),
+            Serial::new(7),
+            Some(digest),
+            WitnessState::Served
+        )
     );
     assert_eq!(other.zone_id.as_deref(), Some("other-test"));
     assert_eq!(other.served_at, NOW);
-    assert_eq!(row(&rows, "example.test").map(|row| row.serial), Some(1));
+    assert_eq!(
+        row(&rows, "example.test").map(|row| row.serial),
+        Some(Serial::new(1))
+    );
     assert!(row(&rows, "off.test").is_none());
     assert_eq!(mark_of(&dir), Some(NOW));
 
@@ -255,7 +264,7 @@ fn the_seed_takes_the_serial_of_the_replayed_journal() {
     drop(manager);
     assert_eq!(
         row(&rows_of(&dir), "example.test").map(|row| row.serial),
-        Some(head)
+        Some(Serial::new(head))
     );
 
     // A damaged journal stops its zone, which gets no row.
@@ -308,7 +317,7 @@ fn a_frozen_zone_gets_its_row_at_the_serial_that_it_serves() {
     let seeded = row(&rows, "example.test").expect("a row of the frozen zone");
     assert_eq!(
         (seeded.first, seeded.serial, seeded.digest),
-        (serial, serial, Some(digest))
+        (Serial::new(serial), Serial::new(serial), Some(digest))
     );
 }
 
@@ -418,7 +427,7 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
                 assert_eq!(serial, 2, "{fault:?}");
                 assert_eq!(
                     (now.first, now.serial, now.digest),
-                    (1, 2, Some(digest)),
+                    (Serial::new(1), Serial::new(2), Some(digest)),
                     "{fault:?}: the row moves ahead with the zone"
                 );
                 assert_ne!(wrote.digest, Some(digest), "{fault:?}");
@@ -427,7 +436,7 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
                 assert_eq!(serial, 0, "{fault:?}");
                 assert_eq!(
                     (now.first, now.serial, now.digest),
-                    (0, 0, Some(digest)),
+                    (Serial::new(0), Serial::new(0), Some(digest)),
                     "{fault:?}"
                 );
             }
@@ -435,7 +444,7 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
         // A marked store takes no seed: the serve gate writes that row, as the seed does.
         assert_eq!(
             row(&after, "other.test").map(|row| (row.first, row.serial)),
-            Some((9, 9)),
+            Some((Serial::new(9), Serial::new(9))),
             "{fault:?}"
         );
         let mark = match fault {
@@ -566,7 +575,7 @@ fn a_row_past_the_bound_stops_its_zone_alone() {
     let mut past = row(&store.read_all().unwrap(), "example.test")
         .unwrap()
         .clone();
-    past.serial = past.first.wrapping_add(1 << 31);
+    past.serial = past.first.plus(1 << 31);
     store.write_row_as_is(&past).unwrap();
     drop(store);
     let (manager, live, witness, replayed) = started(&dir, NOW + 100, |_| {});
@@ -731,7 +740,7 @@ fn raised(
         .clone();
     let writes = [state::WitnessWrite::Raise {
         row: WitnessRow {
-            serial,
+            serial: Serial::new(serial),
             digest: None,
             ..old
         },
@@ -1030,7 +1039,7 @@ fn a_held_row_keeps_its_mark_where_its_serial_stays() {
     held.take_written([&written]);
     assert_eq!(held.rows.get(&apex).unwrap().spent_at, Some(NOW));
     let moved = WitnessRow {
-        serial: written.serial + 1,
+        serial: written.serial.plus(1),
         ..written
     };
     held.take_written([&moved]);

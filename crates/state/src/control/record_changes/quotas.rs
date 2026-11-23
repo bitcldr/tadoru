@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use dns_proto::Serial;
+
 use super::super::{ControlStore, Durability, FILE, JournalPlace, MIGRATIONS, open};
 use super::era::loosen;
 use super::insert::{
@@ -57,7 +59,7 @@ fn outcomes(acted: bool) -> RecordOutcomes {
         list: RecordList::Add,
         acted,
     };
-    RecordOutcomes::new(vec![line], 1).unwrap()
+    RecordOutcomes::new(vec![line], Serial::new(1)).unwrap()
 }
 
 fn pending(octet: u8) -> RecordStart {

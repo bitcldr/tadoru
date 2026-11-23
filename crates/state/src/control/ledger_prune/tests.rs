@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
+use dns_proto::Serial;
 use rusqlite::{OptionalExtension, params};
 
 use super::super::{ControlStore, FILE};
@@ -210,7 +211,7 @@ fn with_record_changes(store: &ControlStore) {
                         list: crate::RecordList::Add,
                         acted: true,
                     }],
-                    1,
+                    Serial::new(1),
                 )
                 .unwrap(),
             },

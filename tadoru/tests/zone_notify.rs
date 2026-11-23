@@ -15,6 +15,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use dns_proto::Serial;
 use dns_proto::notify::Received;
 use dns_proto::transfer::{Limits, Mode, Reader, Step, Transferred};
 use dns_proto::{Class, Message, Name, Opcode, Question, RData, RecordType};
@@ -72,7 +73,7 @@ impl Secondary {
                 let request = Received::read(wire).expect("a NOTIFY request that reads");
                 let one = Got {
                     apex: request.apex().to_string(),
-                    serial: request.serial(),
+                    serial: request.serial().map(Serial::value),
                     from,
                 };
                 if seen.send(one).is_err() {
@@ -249,7 +250,7 @@ fn transferred(listen: &str) -> u32 {
         match reader.read(&message).expect("the transfer reads") {
             Step::More(next) => reader = next,
             Step::Done(Transferred::Whole { soa, .. }) => match soa.rdata {
-                RData::Soa(soa) => return soa.serial,
+                RData::Soa(soa) => return soa.serial.value(),
                 other => panic!("not an SOA record: {other:?}"),
             },
             Step::Done(other) => panic!("not a whole zone: {other:?}"),

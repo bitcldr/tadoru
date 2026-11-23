@@ -15,14 +15,15 @@
 //! EXPIRE of the two, so a deadline after a new history never comes in shorter than either side
 //! holds it.
 
+use dns_proto::Serial;
 use rusqlite::{OptionalExtension as _, Transaction, params};
 
 use super::applied::{self, AppliedEntry, AppliedState, MAX_RESTORED_APPLIED};
 use super::audit::{AuditState, SettledCommand, WitnessAudit};
 use super::{
     MAX_WITNESS_ROWS, SerialWitness, WitnessContent, WitnessFile, WitnessRow, WitnessState,
-    WitnessWrite, apex_text, apply, content, hex, inside_bound, is_ahead, is_inside_bound,
-    merged_mark, quarantine, read_file, stored, uncovered,
+    WitnessWrite, apex_text, apply, content, hex, inside_bound, is_inside_bound, merged_mark,
+    quarantine, read_file, stored, uncovered,
 };
 use crate::ControlStore;
 use crate::error::StoreError;
@@ -176,8 +177,8 @@ impl SerialWitness {
         if let Some(row) = archive.past_bound.first() {
             return Err(StoreError::WitnessCopyPastBound {
                 apex: apex_text(&row.apex).unwrap_or_default(),
-                first: row.first,
-                serial: row.serial,
+                first: row.first.value(),
+                serial: row.serial.value(),
             });
         }
         quarantine::check_copy(&archive.quarantine, now)?;
@@ -448,12 +449,12 @@ pub(super) fn merge_row(
     // A W of the copy inside the bound from the local F, and the local W, are ordered by their
     // distances from F, and no two of them lie 2^31 apart. With one F, the W of the copy always
     // lies inside.
-    let from_first = |serial: u32| serial.wrapping_sub(local.first);
+    let from_first = |serial: Serial| serial.distance_from(local.first);
     let inside = is_inside_bound(archive.serial, local.first);
     let ahead = inside && from_first(archive.serial) > from_first(local.serial);
     let kind = if archive.first == local.first {
         MergeKind::OneFirst
-    } else if inside || is_ahead(local.serial, archive.serial) {
+    } else if inside || local.serial.is_ahead_of(archive.serial) {
         MergeKind::TwoFirsts
     } else {
         MergeKind::TwoFirstsPastBound

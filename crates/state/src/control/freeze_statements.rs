@@ -12,6 +12,7 @@
 //! digest of its id in the journal, as it settles a freeze. Every other statement writes no frame,
 //! so it is written `activated` in one transaction ([`ControlStore::activate_freeze_statement`]).
 
+use dns_proto::Serial;
 use rusqlite::params;
 use tadoru_core::{ChangeOrigin, CommandId, CommandState};
 
@@ -45,7 +46,7 @@ pub enum Stated {
     /// No freeze stands.
     NotFrozen,
     /// The zone is frozen at this serial, the serial at the head of its journal.
-    FrozenAt(u32),
+    FrozenAt(Serial),
 }
 
 impl Stated {
@@ -61,7 +62,7 @@ impl Stated {
     fn serial(self) -> Option<u32> {
         match self {
             Self::NotFrozen => None,
-            Self::FrozenAt(serial) => Some(serial),
+            Self::FrozenAt(serial) => Some(serial.value()),
         }
     }
 }
@@ -296,7 +297,7 @@ impl ControlStore {
                 u64::try_from(sequence).map_err(|_| unreadable("a negative sequence"))?;
             let stated = match (statement.as_str(), serial.map(u32::try_from)) {
                 ("not-frozen", None) => Stated::NotFrozen,
-                ("frozen-at", Some(Ok(serial))) => Stated::FrozenAt(serial),
+                ("frozen-at", Some(Ok(serial))) => Stated::FrozenAt(Serial::new(serial)),
                 _ => return Err(unreadable("a statement that this build does not know")),
             };
             let on = match bound.as_str() {
@@ -490,7 +491,7 @@ mod tests {
         let command = id("frozen");
         assert_eq!(
             store
-                .record_freeze_statement(&stating(&command, Stated::FrozenAt(9)))
+                .record_freeze_statement(&stating(&command, Stated::FrozenAt(Serial::new(9))))
                 .unwrap(),
             Outcome::Recorded(())
         );
@@ -503,7 +504,7 @@ mod tests {
         assert_eq!(held.len(), 1);
         assert_eq!(
             (held[0].stated, held[0].state, held[0].sequence),
-            (Stated::FrozenAt(9), CommandState::Received, 4)
+            (Stated::FrozenAt(Serial::new(9)), CommandState::Received, 4)
         );
         // The same id again writes nothing.
         let again = FreezeStating {
@@ -571,7 +572,7 @@ mod tests {
             .unwrap();
         let lower = id("lower");
         store
-            .activate_freeze_statement(&stating(&lower, Stated::FrozenAt(3)))
+            .activate_freeze_statement(&stating(&lower, Stated::FrozenAt(Serial::new(3))))
             .unwrap();
         assert_eq!(store.highest_sequence(J).unwrap(), Some(9));
         // A gone journal of which the ledger records none raises nothing.
@@ -603,7 +604,7 @@ mod tests {
         store
             .record_freeze_statement(&FreezeStating {
                 zone: "lab-test",
-                ..stating(&two, Stated::FrozenAt(1))
+                ..stating(&two, Stated::FrozenAt(Serial::new(1)))
             })
             .unwrap();
         let home = store.freeze_statements_of("home-arpa").unwrap();

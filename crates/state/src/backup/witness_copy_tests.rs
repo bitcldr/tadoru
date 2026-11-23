@@ -2,13 +2,14 @@
 
 use super::*;
 use crate::witness::{SerialWitness, WitnessRow, WitnessState, WitnessWrite};
+use dns_proto::Serial;
 
 /// A served row of `apex` in lowercased wire form at F and W `serial`.
 fn served(apex: &[u8], serial: u32) -> WitnessRow {
     WitnessRow {
         apex: apex.to_vec(),
-        first: serial,
-        serial,
+        first: Serial::new(serial),
+        serial: Serial::new(serial),
         digest: Some([7; 32]),
         digest_version: 1,
         state: WitnessState::Served,

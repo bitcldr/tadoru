@@ -466,7 +466,9 @@ fn said(edit: &Edit, result: &Result<Edited, EditError>) -> Said {
                 None => format!("{error:?}"),
             },
         ),
-        Ok(Edited::Unchanged { outcomes, serial }) => Said::Unchanged(by_text(outcomes), *serial),
+        Ok(Edited::Unchanged { outcomes, serial }) => {
+            Said::Unchanged(by_text(outcomes), serial.value())
+        }
         Ok(Edited::Applied { applied, outcomes }) => Said::Applied {
             change: [
                 ids(&applied.change.removed),
@@ -503,7 +505,7 @@ fn said(edit: &Edit, result: &Result<Edited, EditError>) -> Said {
             ),
             sets: sets_in_order(&applied.zone),
             off: ids(applied.zone.turned_off()),
-            serial: applied.zone.soa().serial,
+            serial: applied.zone.soa().serial.value(),
             outcomes: by_text(outcomes),
         },
     }
@@ -621,7 +623,7 @@ fn a_record_change_gives_one_result_in_every_order_and_holds_again() {
                     && change.off_removed.is_empty()
                     && change.off_added.is_empty());
                 let moved = match records {
-                    true => before.soa().serial.wrapping_add(1),
+                    true => before.soa().serial.plus(1),
                     false => before.soa().serial,
                 };
                 assert_eq!(applied.zone.soa().serial, moved, "seed {seed}");

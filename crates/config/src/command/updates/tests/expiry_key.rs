@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::aging_chains::{checkpointed_text, files, frames_of, host};
+use dns_proto::Serial;
 // The writer of a journal by hand is a hook of a build with debug assertions alone.
 #[cfg(debug_assertions)]
 use super::aging_chains::rewrite;
@@ -133,7 +134,8 @@ fn journal_zone(
     let change = zone::Change::default()
         .with_notes(vec![Noted { record, notes }])
         .unwrap();
-    let frame = Transaction::change(1, (1, 1), 220, [1; 16], &change).unwrap();
+    let frame =
+        Transaction::change(1, (Serial::new(1), Serial::new(1)), 220, [1; 16], &change).unwrap();
     rewrite(&dir, std::slice::from_ref(&frame), damaged);
     dir
 }
@@ -636,7 +638,8 @@ fn a_rollback_that_turns_the_key_off_clears_every_expiry_time() {
             notes: notes("the web", Some(1_900_000_000)),
         }])
         .unwrap();
-    let frame = Transaction::change(1, (1, 1), 220, [1; 16], &change).unwrap();
+    let frame =
+        Transaction::change(1, (Serial::new(1), Serial::new(1)), 220, [1; 16], &change).unwrap();
     rewrite(&dir, std::slice::from_ref(&frame), false);
     let (manager, live, _) = restarted(&dir);
     assert_eq!(www_in(&live).0, Some(1_900_000_000));

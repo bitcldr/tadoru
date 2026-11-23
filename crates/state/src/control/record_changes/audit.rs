@@ -755,7 +755,7 @@ mod tests {
                 list: RecordList::Add,
                 acted: true,
             }],
-            1,
+            dns_proto::Serial::new(1),
         )
         .unwrap();
         let started = first.start_record_change(
@@ -1073,7 +1073,7 @@ mod tests {
                         list: RecordList::Add,
                         acted: false,
                     }],
-                    1,
+                    dns_proto::Serial::new(1),
                 )
                 .unwrap(),
                 version: super::super::kinds::RecordsVersion::new([5; 16]),

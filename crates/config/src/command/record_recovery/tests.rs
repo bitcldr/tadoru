@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use dns_proto::Serial;
 use zone::journal::Header;
 
 use tadoru_core::{CommandId, CommandState};
@@ -988,8 +989,8 @@ fn the_start_checks_a_full_window() {
             zone::journal::Transaction {
                 kind: zone::journal::Kind::Change,
                 sequence,
-                serial_before: 2,
-                serial_after: 2,
+                serial_before: Serial::new(2),
+                serial_after: Serial::new(2),
                 time: 150,
                 command: crate::command::updates::command_digest(&command),
                 removed: Vec::new(),

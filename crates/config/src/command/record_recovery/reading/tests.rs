@@ -1,3 +1,4 @@
+use dns_proto::Serial;
 use zone::journal::Kind;
 
 use super::super::fixture::{ZONE, command};
@@ -20,8 +21,8 @@ fn a_file_reads_into_its_frames_and_its_end() {
     let transaction = |sequence, digest| zone::journal::Transaction {
         kind: Kind::Change,
         sequence,
-        serial_before: 1,
-        serial_after: 2,
+        serial_before: Serial::new(1),
+        serial_after: Serial::new(2),
         time: 100,
         command: digest,
         removed: Vec::new(),

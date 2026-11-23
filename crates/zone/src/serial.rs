@@ -5,6 +5,8 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use dns_proto::Serial;
+
 use crate::civil::civil_from_days;
 
 /// How the server moves the serial of a zone. Each scheme gives a serial ahead of the old one.
@@ -24,24 +26,18 @@ impl SerialScheme {
     /// the clock where the scheme reads one and it is ahead of `old`, and `old` plus 1 otherwise. So
     /// the second change of a day under `Date` gives `YYYYMMDD01`, and a clock that runs behind
     /// the serial never moves it back.
-    pub fn next(self, old: u32, now: SystemTime) -> u32 {
+    pub fn next(self, old: Serial, now: SystemTime) -> Serial {
         let clock = match self {
             Self::Increment => None,
-            Self::UnixTime => Some(unix_time(now)),
-            Self::Date => Some(date(now)),
+            Self::UnixTime => Some(Serial::new(unix_time(now))),
+            Self::Date => Some(Serial::new(date(now))),
         };
         match clock {
-            Some(clock) if is_ahead(clock, old) => clock,
-            _ => old.wrapping_add(1),
+            Some(clock) if clock.is_ahead_of(old) => clock,
+            _ => old.plus(1),
         }
     }
 }
-
-/// Whether serial `new` is ahead of serial `old` by RFC 1982 section 3.2: the distance from `old` to
-/// `new`, modulo 2^32, is between 1 and 2^31 - 1. A distance of exactly 2^31 is no order, so it is
-/// not ahead either. The rule is the one of `dns-proto`, which the reader of a transfer reads too,
-/// so one rule of RFC 1982 exists.
-pub use dns_proto::is_ahead;
 
 /// The seconds since 1970 at `now`, or 0 before 1970.
 fn seconds(now: SystemTime) -> u64 {
@@ -91,9 +87,15 @@ mod tests {
 
     #[test]
     fn increment_adds_one_and_wraps() {
-        assert_eq!(SerialScheme::Increment.next(5, at(NOON)), 6);
-        assert_eq!(SerialScheme::Increment.next(u32::MAX, at(NOON)), 0);
-        assert!(is_ahead(0, u32::MAX), "0 is ahead of 4294967295");
+        assert_eq!(SerialScheme::Increment.next(Serial::new(5), at(NOON)), 6);
+        assert_eq!(
+            SerialScheme::Increment.next(Serial::new(u32::MAX), at(NOON)),
+            0
+        );
+        assert!(
+            Serial::new(0).is_ahead_of(Serial::new(u32::MAX)),
+            "0 is ahead of 4294967295"
+        );
     }
 
     /// The first change of a day gives the day with 00, the second 01. The 101st passes the two digits
@@ -102,12 +104,18 @@ mod tests {
     #[test]
     fn date_gives_the_day_and_counts_after_it() {
         let scheme = SerialScheme::Date;
-        let first = scheme.next(2_026_100_600, at(NOON));
+        let first = scheme.next(Serial::new(2_026_100_600), at(NOON));
         assert_eq!(first, 2_026_100_700);
         assert_eq!(scheme.next(first, at(NOON)), 2_026_100_701);
-        assert_eq!(scheme.next(2_026_100_799, at(NOON)), 2_026_100_800);
+        assert_eq!(
+            scheme.next(Serial::new(2_026_100_799), at(NOON)),
+            2_026_100_800
+        );
         // 2026-10-31 12:00:00 UTC, where the 101st change gives the 32nd of October.
-        assert_eq!(scheme.next(2_026_103_199, at(1_793_448_000)), 2_026_103_200);
+        assert_eq!(
+            scheme.next(Serial::new(2_026_103_199), at(1_793_448_000)),
+            2_026_103_200
+        );
     }
 
     /// The day of `Date` turns at midnight UTC: the last second of a day, a month, a year and a leap day
@@ -128,7 +136,11 @@ mod tests {
             (1_835_481_600, 2_028_030_100),
         ];
         for (seconds, day) in edges {
-            assert_eq!(SerialScheme::Date.next(1, at(seconds)), day, "{seconds}");
+            assert_eq!(
+                SerialScheme::Date.next(Serial::new(1), at(seconds)),
+                day,
+                "{seconds}"
+            );
         }
     }
 
@@ -137,11 +149,11 @@ mod tests {
     #[test]
     fn date_at_half_the_space_is_not_ahead() {
         assert_eq!(
-            SerialScheme::Date.next(4_173_584_348, at(NOON)),
+            SerialScheme::Date.next(Serial::new(4_173_584_348), at(NOON)),
             4_173_584_349
         );
         assert_eq!(
-            SerialScheme::Date.next(4_173_584_349, at(NOON)),
+            SerialScheme::Date.next(Serial::new(4_173_584_349), at(NOON)),
             2_026_100_700
         );
     }
@@ -151,22 +163,22 @@ mod tests {
     #[test]
     fn the_clock_wraps_like_a_serial() {
         assert_eq!(
-            SerialScheme::UnixTime.next(2_147_483_649, at(4_294_967_296)),
+            SerialScheme::UnixTime.next(Serial::new(2_147_483_649), at(4_294_967_296)),
             0
         );
         // 5000-01-01 12:00 UTC: 5000010100 modulo 2^32.
         assert_eq!(
-            SerialScheme::Date.next(705_042_794, at(95_617_627_200)),
+            SerialScheme::Date.next(Serial::new(705_042_794), at(95_617_627_200)),
             705_042_804
         );
         // 12345-06-01 12:00 UTC: 12345060100 modulo 2^32.
         assert_eq!(
-            SerialScheme::Date.next(3_755_125_500, at(327_416_472_000)),
+            SerialScheme::Date.next(Serial::new(3_755_125_500), at(327_416_472_000)),
             3_755_125_508
         );
         // 2^32 days after 1970, 11761191-01-21.
         assert_eq!(
-            SerialScheme::Date.next(1_570_555_552, at(371_085_174_374_400)),
+            SerialScheme::Date.next(Serial::new(1_570_555_552), at(371_085_174_374_400)),
             1_570_555_652
         );
     }
@@ -176,20 +188,26 @@ mod tests {
     #[test]
     fn unix_time_stays_ahead_of_a_serial_ahead_of_the_clock() {
         let scheme = SerialScheme::UnixTime;
-        assert_eq!(scheme.next(1, at(NOON)), 1_791_374_400);
-        assert_eq!(scheme.next(1_791_374_410, at(NOON)), 1_791_374_411);
+        assert_eq!(scheme.next(Serial::new(1), at(NOON)), 1_791_374_400);
+        assert_eq!(
+            scheme.next(Serial::new(1_791_374_410), at(NOON)),
+            1_791_374_411
+        );
     }
 
     /// A clock value that is a larger number and more than half the space ahead is behind by RFC
     /// 1982, so it is not used.
     #[test]
     fn a_clock_more_than_half_the_space_ahead_is_not_used() {
-        assert_eq!(SerialScheme::UnixTime.next(u32::MAX, at(2_147_483_648)), 0);
+        assert_eq!(
+            SerialScheme::UnixTime.next(Serial::new(u32::MAX), at(2_147_483_648)),
+            0
+        );
         assert!(
-            !is_ahead(2_147_483_648, 0),
+            !Serial::new(2_147_483_648).is_ahead_of(Serial::new(0)),
             "exactly half the space is no order"
         );
-        assert!(is_ahead(2_147_483_647, 0));
+        assert!(Serial::new(2_147_483_647).is_ahead_of(Serial::new(0)));
     }
 
     /// A day that the civil date reads right: the start of 1970, a leap day, and the day of the noon
@@ -206,14 +224,21 @@ mod tests {
     #[test]
     fn a_time_before_1970_still_moves_the_serial() {
         let before = UNIX_EPOCH - Duration::from_secs(86_400);
-        assert_eq!(SerialScheme::Increment.next(7, before), 8);
-        assert_eq!(SerialScheme::UnixTime.next(7, before), 8, "0 is behind 7");
+        assert_eq!(SerialScheme::Increment.next(Serial::new(7), before), 8);
         assert_eq!(
-            SerialScheme::UnixTime.next(2_147_483_653, before),
+            SerialScheme::UnixTime.next(Serial::new(7), before),
+            8,
+            "0 is behind 7"
+        );
+        assert_eq!(
+            SerialScheme::UnixTime.next(Serial::new(2_147_483_653), before),
             0,
             "0 is ahead"
         );
-        assert_eq!(SerialScheme::Date.next(7, before), 1_970_010_100);
+        assert_eq!(
+            SerialScheme::Date.next(Serial::new(7), before),
+            1_970_010_100
+        );
     }
 
     /// The civil date and its inverse agree on every seventh day from 1970 to past the year 10000, and
@@ -255,8 +280,8 @@ mod tests {
         ((year * 10_000 + month * 100 + day) * 100).rem_euclid(1 << 32) as u32
     }
 
-    /// Whether `new` is ahead of `old` by RFC 1982 section 3.2, written apart from [`is_ahead`]: the
-    /// distance modulo 2^32 is between 1 and 2^31 - 1.
+    /// Whether `new` is ahead of `old` by RFC 1982 section 3.2, written apart from
+    /// [`Serial::is_ahead_of`]: the distance modulo 2^32 is between 1 and 2^31 - 1.
     fn ahead(new: u32, old: u32) -> bool {
         let distance = (i64::from(new) - i64::from(old)).rem_euclid(1 << 32);
         0 < distance && distance < 1 << 31
@@ -265,7 +290,7 @@ mod tests {
     /// For every scheme, every old serial and every time, `next` is ahead of the old serial, and it is
     /// the value of its scheme: the clock where the clock is ahead, and `old` plus 1 otherwise. Both
     /// are checked with a comparison written apart from the code. Review found the test asking the
-    /// code's own `is_ahead`, which passed a `next` that always added 1.
+    /// code's own `is_ahead_of`, which passed a `next` that always added 1.
     ///
     /// The old serials and the times are the edges of the space and a million pairs of a fixed
     /// generator, with times up to 2^50 seconds. A uniform time lands near an edge of the order a few
@@ -306,8 +331,11 @@ mod tests {
         let check = |old: u32, seconds: u64| {
             let now = at(seconds);
             for scheme in SCHEMES {
-                let next = scheme.next(old, now);
-                assert!(ahead(next, old), "{scheme:?} at {seconds}: {old} to {next}");
+                let next = scheme.next(Serial::new(old), now);
+                assert!(
+                    ahead(next.value(), old),
+                    "{scheme:?} at {seconds}: {old} to {next}"
+                );
                 let clock = match scheme {
                     SerialScheme::Increment => None,
                     SerialScheme::UnixTime => Some((seconds % (1 << 32)) as u32),
@@ -325,11 +353,11 @@ mod tests {
             }
             let before = UNIX_EPOCH - Duration::from_secs(1);
             for scheme in SCHEMES {
-                let next = scheme.next(old, before);
-                assert!(ahead(next, old), "{scheme:?} before 1970");
+                let next = scheme.next(Serial::new(old), before);
+                assert!(ahead(next.value(), old), "{scheme:?} before 1970");
                 assert_eq!(
                     next,
-                    scheme.next(old, at(0)),
+                    scheme.next(Serial::new(old), at(0)),
                     "{scheme:?} before 1970 reads as 1970"
                 );
             }

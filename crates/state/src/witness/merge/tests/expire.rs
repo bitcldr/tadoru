@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::witness::{MAX_QUARANTINE_ROWS, OldSerials, QuarantineRow, UNKNOWN_EXPIRE};
+use dns_proto::Serial;
 
 /// `row` with the EXPIRE `max_expire`.
 fn expiring(row: WitnessRow, max_expire: Option<u32>) -> WitnessRow {
@@ -35,8 +36,8 @@ fn put_deadlines(dir: &tempfile::TempDir, rows: &[QuarantineRow]) {
                     row.until,
                     row.max_expire,
                     row.command.as_slice(),
-                    row.old.first(),
-                    row.old.last()
+                    row.old.first().value(),
+                    row.old.last().value()
                 ],
             )
             .unwrap();
@@ -693,7 +694,7 @@ fn put_old(dir: &tempfile::TempDir, name: &str, old: OldSerials) {
     by_hand(dir)
         .execute(
             "UPDATE quarantine SET old_first = ?1, old_last = ?2 WHERE apex = ?3",
-            params![old.first(), old.last(), apex(name)],
+            params![old.first().value(), old.last().value(), apex(name)],
         )
         .unwrap();
 }
@@ -710,15 +711,15 @@ fn the_merge_takes_the_shortest_arc_of_both_sides() {
         &dir,
         &[
             QuarantineRow {
-                old: OldSerials::new(10, 20),
+                old: OldSerials::new(Serial::new(10), Serial::new(20)),
                 ..deadline("a.test", NOW + 100, Some(10), 1)
             },
             QuarantineRow {
-                old: OldSerials::new(10, 20),
+                old: OldSerials::new(Serial::new(10), Serial::new(20)),
                 ..deadline("b.test", NOW + 100, Some(10), 1)
             },
             QuarantineRow {
-                old: OldSerials::new(10, 20),
+                old: OldSerials::new(Serial::new(10), Serial::new(20)),
                 ..deadline("c.test", NOW + 100, Some(10), 1)
             },
         ],
@@ -730,10 +731,17 @@ fn the_merge_takes_the_shortest_arc_of_both_sides() {
             deadline("b.test", NOW + 100, Some(10), 2),
         ],
     );
-    put_old(&copy_dir, "a.test", OldSerials::new(30, 40));
+    put_old(
+        &copy_dir,
+        "a.test",
+        OldSerials::new(Serial::new(30), Serial::new(40)),
+    );
     merge(&local, &copy).unwrap();
     let old = |name: &str| deadline_of(&local, name).map(|row| row.old);
-    assert_eq!(old("a.test"), Some(OldSerials::new(10, 40)));
+    assert_eq!(
+        old("a.test"),
+        Some(OldSerials::new(Serial::new(10), Serial::new(40)))
+    );
     assert_eq!(
         old("b.test"),
         Some(OldSerials::EVERY),
@@ -741,7 +749,7 @@ fn the_merge_takes_the_shortest_arc_of_both_sides() {
     );
     assert_eq!(
         old("c.test"),
-        Some(OldSerials::new(10, 20)),
+        Some(OldSerials::new(Serial::new(10), Serial::new(20))),
         "one side alone"
     );
     let merged = deadlines(&local);

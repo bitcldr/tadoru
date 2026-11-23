@@ -1157,7 +1157,7 @@ mod tests {
             RData::Soa(dns_proto::Soa {
                 mname: Name::from_text("ns1.example.com").unwrap(),
                 rname: Name::from_text("hostmaster.example.com").unwrap(),
-                serial: 1,
+                serial: dns_proto::Serial::new(1),
                 refresh: 7200,
                 retry: 3600,
                 expire: 604_800,

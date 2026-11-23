@@ -30,6 +30,7 @@
 
 use std::num::NonZeroU64;
 
+use dns_proto::Serial;
 use tadoru_core::CommandId;
 
 #[cfg(test)]
@@ -200,7 +201,7 @@ fn bound_answer(bound: state::RecordBound, zone: &zone::ZoneId) -> RecordChangeA
 /// a stand-in of the digest of its command, of the same length.
 fn frame_fits(
     next: Option<u64>,
-    serials: (u32, u32),
+    serials: (Serial, Serial),
     now: i64,
     change: &zone::Change,
 ) -> Result<(), RecordChangeAnswer> {
@@ -923,7 +924,7 @@ impl ConfigManager {
                 (&planned.0, Some((work, &planned.1)))
             }
         };
-        let effect = |outcomes: &zone::Outcomes, serial: u32| match merge {
+        let effect = |outcomes: &zone::Outcomes, serial: Serial| match merge {
             None => record_outcomes(outcomes.lines(), serial),
             Some((work, _)) => import_counts(outcomes, work.import(), serial),
         };
@@ -1570,7 +1571,7 @@ fn record_list(list: zone::EditList) -> state::RecordList {
 /// lines, so it is a `500`.
 fn record_outcomes(
     lines: &[(zone::EditList, zone::Outcome)],
-    serial: u32,
+    serial: Serial,
 ) -> Result<state::RecordOutcomes, RecordChangeAnswer> {
     let count = lines.len();
     let lines: Vec<state::RecordOutcome> = lines
@@ -1592,7 +1593,7 @@ fn record_outcomes(
 /// it.
 fn acting_outcomes(
     lines: &[(zone::EditList, zone::Outcome)],
-    serial: u32,
+    serial: Serial,
 ) -> Result<state::RecordOutcomes, RecordChangeAnswer> {
     let outcomes = record_outcomes(lines, serial)?;
     match outcomes.lines().iter().any(|line| line.acted) {
@@ -1611,7 +1612,7 @@ fn acting_outcomes(
 fn import_counts(
     outcomes: &zone::Outcomes,
     import: &zone::RecordImport,
-    serial: u32,
+    serial: Serial,
 ) -> Result<state::RecordOutcomes, RecordChangeAnswer> {
     let adds = || {
         outcomes
@@ -1911,7 +1912,7 @@ pub(super) mod tests {
         };
         state::RecordStart::Pending {
             place,
-            outcomes: state::RecordOutcomes::new(vec![acted], 2).unwrap(),
+            outcomes: state::RecordOutcomes::new(vec![acted], Serial::new(2)).unwrap(),
         }
     }
 
@@ -2132,7 +2133,7 @@ pub(super) mod tests {
                 acted: false,
             })
             .collect();
-        let outcomes = state::RecordOutcomes::new(lines, 1).unwrap();
+        let outcomes = state::RecordOutcomes::new(lines, Serial::new(1)).unwrap();
         let version = "0f".repeat(16);
         let body = std::cell::RefCell::new(Vec::new());
         start(&manager, &big, 100, |command| {
@@ -3890,7 +3891,7 @@ pub(super) mod tests {
         );
         assert_eq!(settings(&live), (zone::SerialScheme::Date, 600));
         assert!(matches!(
-            record_outcomes(&[], 1),
+            record_outcomes(&[], Serial::new(1)),
             Err(RecordChangeAnswer::Internal {
                 rule: "internal",
                 ..
@@ -3935,7 +3936,7 @@ pub(super) mod tests {
             let added = planned.holds().find(|record| record.name == name).unwrap();
             (planned.soa().serial, added.ttl.seconds())
         };
-        assert_eq!(planned("k1"), (2, 3600), "the defaults");
+        assert_eq!(planned("k1"), (Serial::new(2), 3600), "the defaults");
         generation(
             &manager,
             "zones",
@@ -3945,14 +3946,18 @@ pub(super) mod tests {
             ),
             100,
         );
-        assert_eq!(planned("k2"), (1_800_000_000, 900), "[zones]");
+        assert_eq!(planned("k2"), (Serial::new(1_800_000_000), 900), "[zones]");
         generation(
             &manager,
             "zone",
             meta("serial = \"date\"\ndefault_ttl = 600\n"),
             110,
         );
-        assert_eq!(planned("k3"), (2_027_011_500, 600), "zone.toml");
+        assert_eq!(
+            planned("k3"),
+            (Serial::new(2_027_011_500), 600),
+            "zone.toml"
+        );
         let id = zone::ZoneId::new("example-test").unwrap();
         assert_eq!(default_lifetime(600, &id).map(|ttl| ttl.seconds()), Ok(600));
         assert!(matches!(
@@ -5002,7 +5007,7 @@ pub(super) mod tests {
         let state::RecordStarted::New(command) =
             start(&manager, &sent, 110, |_| state::RecordStart::Pending {
                 place,
-                outcomes: state::RecordOutcomes::new(vec![acted], 2).unwrap(),
+                outcomes: state::RecordOutcomes::new(vec![acted], Serial::new(2)).unwrap(),
             })
         else {
             panic!("a new row");
@@ -5184,10 +5189,13 @@ pub(super) mod tests {
     #[test]
     fn the_frame_of_a_change_is_known_to_fit_before_its_rows() {
         let change = zone::Change::default();
-        assert_eq!(frame_fits(Some(1), (1, 2), 100, &change), Ok(()));
+        assert_eq!(
+            frame_fits(Some(1), (Serial::new(1), Serial::new(2)), 100, &change),
+            Ok(())
+        );
         for next in [None, Some(1 << 63)] {
             assert!(matches!(
-                frame_fits(next, (1, 2), 100, &change),
+                frame_fits(next, (Serial::new(1), Serial::new(2)), 100, &change),
                 Err(RecordChangeAnswer::Internal {
                     rule: "internal",
                     ..
@@ -5664,7 +5672,7 @@ pub(super) mod tests {
     fn a_change_that_acts_on_no_line_is_refused_before_its_rows() {
         let in_effect = [(zone::EditList::Add, zone::Outcome::InEffect)];
         assert!(matches!(
-            acting_outcomes(&in_effect, 2),
+            acting_outcomes(&in_effect, Serial::new(2)),
             Err(RecordChangeAnswer::Internal { rule: "internal", detail })
                 if detail.contains("no line acts")
         ));
@@ -5672,7 +5680,7 @@ pub(super) mod tests {
             (zone::EditList::Add, zone::Outcome::InEffect),
             (zone::EditList::Add, zone::Outcome::Acted),
         ];
-        let outcomes = acting_outcomes(&acted, 2).unwrap();
+        let outcomes = acting_outcomes(&acted, Serial::new(2)).unwrap();
         assert_eq!(outcomes.serial(), 2);
         assert!(outcomes.lines()[1].acted);
     }

@@ -1,3 +1,4 @@
+use dns_proto::Serial;
 use rusqlite::params;
 
 use super::*;
@@ -275,7 +276,7 @@ fn the_fingerprint_of_version_3_covers_the_arcs_of_old_serials() {
         change(&mut intent.rows[0]);
         intent
     };
-    let arc = OldSerials::new(10, 20);
+    let arc = OldSerials::new(Serial::new(10), Serial::new(20));
     let cases = [
         with(&|row| row.stated_old = Some(arc)),
         with(&|row| {
@@ -310,7 +311,7 @@ fn the_fingerprint_of_version_3_covers_the_arcs_of_old_serials() {
     };
     assert_ne!(
         with_old(arc).fingerprint(),
-        with_old(OldSerials::one(10)).fingerprint(),
+        with_old(OldSerials::one(Serial::new(10))).fingerprint(),
         "the arc of the row before"
     );
     for case in &cases {

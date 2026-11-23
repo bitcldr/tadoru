@@ -11,6 +11,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use dns_proto::Serial;
 use dns_proto::notify::{NOTIFY_LIMIT, Notify, Received};
 use dns_proto::{
     Class, Message, Name, Opcode, Question, RData, Rcode, Record, RecordType, Soa, Ttl,
@@ -74,7 +75,7 @@ fn case(random: &mut Random) -> (Name<'static>, Record<'static>, usize) {
     let soa = RData::Soa(Soa {
         mname: target(random),
         rname: target(random),
-        serial: random.below(1 << 32) as u32,
+        serial: Serial::new(random.below(1 << 32) as u32),
         refresh: random.below(1 << 20) as u32,
         retry: 900,
         expire: 604_800,

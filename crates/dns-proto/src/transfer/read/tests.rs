@@ -27,7 +27,7 @@ fn soa_at(owner: &str, serial: u32) -> Record<'static> {
         RData::Soa(Soa {
             mname: name("ns.example.com."),
             rname: name("admin.example.com."),
-            serial,
+            serial: crate::Serial::new(serial),
             refresh: 3600,
             retry: 600,
             expire: 86400,
@@ -606,7 +606,10 @@ fn read_ixfr(
     datagram: bool,
     mut messages: Vec<Message<'static>>,
 ) -> Option<Result<Transferred, TransferError>> {
-    let mode = Mode::Ixfr { serial, datagram };
+    let mode = Mode::Ixfr {
+        serial: crate::Serial::new(serial),
+        datagram,
+    };
     let mut reader = Reader::new(ID, name("example.com."), mode, WIDE);
     for message in &mut messages {
         for question in &mut message.questions {
@@ -713,7 +716,7 @@ fn the_question_has_the_type_of_the_mode() {
         ID,
         name("example.com."),
         Mode::Ixfr {
-            serial: 7,
+            serial: crate::Serial::new(7),
             datagram: false,
         },
         WIDE,

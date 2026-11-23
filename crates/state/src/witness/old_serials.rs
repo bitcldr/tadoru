@@ -7,7 +7,7 @@
 //! both ends lies between 1 and 2^31 - 1. No serial is ahead of a longer arc. The highest serial
 //! alone is not enough: an arc longer than half the circle holds serials ahead of it.
 
-use dns_proto::is_ahead;
+use dns_proto::Serial;
 
 /// The steps that an arc spans at most where a serial can still be ahead of it: 2^31 - 2. An arc
 /// of that span has one serial ahead of it, `last` plus 1.
@@ -17,19 +17,22 @@ const MAX_PASSABLE_SPAN: u32 = (1 << 31) - 2;
 /// every serial ([`OldSerials::EVERY`]), and every arc that spans the whole circle is that one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct OldSerials {
-    first: u32,
-    last: u32,
+    first: Serial,
+    last: Serial,
 }
 
 impl OldSerials {
     /// Every serial: the old serials are not known.
-    pub const EVERY: Self = Self { first: 1, last: 0 };
+    pub const EVERY: Self = Self {
+        first: Serial::new(1),
+        last: Serial::new(0),
+    };
 
     /// The arc from `first` forward to `last`. An arc that spans the whole circle is
     /// [`OldSerials::EVERY`].
     #[must_use]
-    pub const fn new(first: u32, last: u32) -> Self {
-        match last.wrapping_sub(first) {
+    pub const fn new(first: Serial, last: Serial) -> Self {
+        match last.distance_from(first) {
             u32::MAX => Self::EVERY,
             _ => Self { first, last },
         }
@@ -37,7 +40,7 @@ impl OldSerials {
 
     /// The arc of one serial.
     #[must_use]
-    pub const fn one(serial: u32) -> Self {
+    pub const fn one(serial: Serial) -> Self {
         Self {
             first: serial,
             last: serial,
@@ -46,20 +49,20 @@ impl OldSerials {
 
     /// The first serial of the arc.
     #[must_use]
-    pub const fn first(&self) -> u32 {
+    pub const fn first(&self) -> Serial {
         self.first
     }
 
     /// The last serial of the arc.
     #[must_use]
-    pub const fn last(&self) -> u32 {
+    pub const fn last(&self) -> Serial {
         self.last
     }
 
     /// The steps from `first` to `last`: 0 for one serial, 2^32 - 1 for every serial.
     #[must_use]
     pub const fn span(&self) -> u32 {
-        self.last.wrapping_sub(self.first)
+        self.last.distance_from(self.first)
     }
 
     /// Whether the arc holds every serial.
@@ -70,8 +73,8 @@ impl OldSerials {
 
     /// Whether `serial` lies on the arc.
     #[must_use]
-    pub const fn holds(&self, serial: u32) -> bool {
-        serial.wrapping_sub(self.first) <= self.span()
+    pub const fn holds(&self, serial: Serial) -> bool {
+        serial.distance_from(self.first) <= self.span()
     }
 
     /// Whether some serial is ahead of the arc: it spans fewer than 2^31 - 1 steps.
@@ -86,8 +89,8 @@ impl OldSerials {
     pub const fn ahead(&self) -> Option<Self> {
         match self.is_passable() {
             true => Some(Self {
-                first: self.last.wrapping_add(1),
-                last: self.first.wrapping_add((1 << 31) - 1),
+                first: self.last.plus(1),
+                last: self.first.plus((1 << 31) - 1),
             }),
             false => None,
         }
@@ -96,14 +99,14 @@ impl OldSerials {
     /// Whether `serial` is ahead of every serial of the arc (RFC 1982): the arc is passable, and
     /// `serial` is ahead of both of its ends.
     #[must_use]
-    pub fn is_behind(&self, serial: u32) -> bool {
-        self.is_passable() && is_ahead(serial, self.first) && is_ahead(serial, self.last)
+    pub fn is_behind(&self, serial: Serial) -> bool {
+        self.is_passable() && serial.is_ahead_of(self.first) && serial.is_ahead_of(self.last)
     }
 
     /// Whether every serial of `inner` lies on this arc.
     const fn contains(&self, inner: &Self) -> bool {
-        let from = inner.first.wrapping_sub(self.first);
-        let to = inner.last.wrapping_sub(self.first);
+        let from = inner.first.distance_from(self.first);
+        let to = inner.last.distance_from(self.first);
         from <= to && to <= self.span()
     }
 

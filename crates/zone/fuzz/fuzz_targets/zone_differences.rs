@@ -84,11 +84,11 @@ impl Kept {
         Self {
             forms: forms(difference),
             octets: difference.wire_len(),
-            older: difference.older_serial(),
+            older: difference.older_serial().value(),
             step: u64::from(
                 difference
                     .newer_serial()
-                    .wrapping_sub(difference.older_serial()),
+                    .distance_from(difference.older_serial()),
             ),
         }
     }
@@ -119,7 +119,7 @@ fn holds_the_model(zones: &Zones, id: &ZoneId, model: &[Kept]) {
     assert_eq!(list.len(), model.len(), "the length of the list");
     assert_eq!(
         list.iter().next().map(|one| one.older_serial()),
-        model.first().map(|one| one.older),
+        model.first().map(|one| dns_proto::Serial::new(one.older)),
         "the oldest start"
     );
     let expected: Vec<&Vec<Vec<u8>>> = model.iter().map(|one| &one.forms).collect();
@@ -181,7 +181,7 @@ fuzz_target!(|data: &[u8]| {
         .zones;
     let mut copies: HashMap<u32, Secondary> = HashMap::new();
     let zone = the_zone(&live, &id);
-    copies.insert(zone.soa().serial, Secondary::of(zone));
+    copies.insert(zone.soa().serial.value(), Secondary::of(zone));
     let mut model: Vec<Kept> = Vec::new();
     let mut rest = &data[nul + 1..];
     let mut now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_791_000_000);
@@ -318,7 +318,7 @@ fuzz_target!(|data: &[u8]| {
             .differences(zone)
             .expect("a zone that serves has a list");
         holds_the_model(&live, &id, &model);
-        copies.insert(zone.soa().serial, Secondary::of(zone));
+        copies.insert(zone.soa().serial.value(), Secondary::of(zone));
 
         // The list against the zone.
         let soa = zone
@@ -336,7 +336,7 @@ fuzz_target!(|data: &[u8]| {
         assert!(list.len() <= MAX_DIFFERENCES);
         let steps: u64 = list
             .iter()
-            .map(|one| u64::from(one.newer_serial().wrapping_sub(one.older_serial())))
+            .map(|one| u64::from(one.newer_serial().distance_from(one.older_serial())))
             .sum();
         assert!(steps < 1 << 31, "half the circle");
         let differences: Vec<&Arc<Difference>> = list.iter().collect();
@@ -354,11 +354,11 @@ fuzz_target!(|data: &[u8]| {
             let since = list.since(from).expect("a start of the list");
             assert!(Arc::ptr_eq(&since[0], difference));
             let held = copies
-                .get(&from)
+                .get(&from.value())
                 .expect("a version that served at each start");
             let applied = apply_strict(held, since.iter().map(AsRef::as_ref));
             assert_eq!(applied.as_ref(), Ok(&copy), "from {from}");
-            let past = from.wrapping_add(1);
+            let past = from.plus(1);
             if differences.iter().all(|one| one.older_serial() != past) {
                 assert!(list.since(past).is_none());
             }

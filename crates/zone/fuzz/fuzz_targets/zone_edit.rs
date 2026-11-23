@@ -451,7 +451,7 @@ fn said(edit: &Edit, result: &Result<Edited, EditError>) -> Said {
                 None => format!("{error:?}"),
             },
         ),
-        Ok(Edited::Unchanged { outcomes, serial }) => Said::Unchanged(by_text(outcomes), *serial),
+        Ok(Edited::Unchanged { outcomes, serial }) => Said::Unchanged(by_text(outcomes), serial.value()),
         Ok(Edited::Applied { applied, outcomes }) => Said::Applied {
             change: [
                 wires(&applied.change.removed),
@@ -475,7 +475,7 @@ fn said(edit: &Edit, result: &Result<Edited, EditError>) -> Said {
             ),
             sets: sets(&applied.zone),
             off: off(&applied.zone),
-            serial: applied.zone.soa().serial,
+            serial: applied.zone.soa().serial.value(),
             outcomes: by_text(outcomes),
         },
     }
@@ -759,7 +759,7 @@ fuzz_target!(|data: &[u8]| {
                 && change.off_added.is_empty();
             let moved = match notes_alone {
                 true => serials.0,
-                false => serials.0.wrapping_add(1),
+                false => serials.0.plus(1),
             };
             assert_eq!(serials.1, moved, "the serial after");
             let transaction = Transaction::change(1, serials, 0, [0; 16], &applied.change)

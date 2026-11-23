@@ -706,7 +706,7 @@ mod tests {
             let moved = u32::try_from(changed["serial"].as_u64().unwrap()).unwrap();
             // The scheme of `zone` gives the day, and the route tests of `zone_changes` hold it
             // to literal days.
-            let day = |when| zone::SerialScheme::Date.next(0, when);
+            let day = |when| zone::SerialScheme::Date.next(dns_proto::Serial::new(0), when);
             let expected = match next {
                 Next::Exact(serial) => moved == serial,
                 Next::Clock => (before..=after).contains(&moved),

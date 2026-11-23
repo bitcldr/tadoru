@@ -337,7 +337,7 @@ pub(super) fn ahead_by_five(dir: &tempfile::TempDir) {
     let mut ahead = row(&store.read_all().unwrap(), "example.test")
         .unwrap()
         .clone();
-    ahead.serial += 5;
+    ahead.serial = ahead.serial.plus(5);
     store.record(&[state::WitnessWrite::Import(ahead)]).unwrap();
 }
 

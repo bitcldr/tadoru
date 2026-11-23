@@ -71,7 +71,7 @@ use crate::message::MAX_MESSAGE_LEN;
 use crate::transfer::{Difference, identity, same_in_full};
 use crate::{
     Class, Message, MessageKind, Name, Opcode, ProtoError, Question, RData, Rcode, Record,
-    RecordType, is_ahead,
+    RecordType, Serial,
 };
 
 /// What the query asked for, which decides the form of the answer.
@@ -81,7 +81,7 @@ pub enum Mode {
     Axfr,
     /// An IXFR from `serial`, the serial of the client. `datagram` is true where the answer came
     /// over UDP, in one message. The reader finds the form in the answer (RFC 1995 section 4).
-    Ixfr { serial: u32, datagram: bool },
+    Ixfr { serial: Serial, datagram: bool },
 }
 
 /// The most that a reader takes. Each bound is inclusive, and counts what arrives: every message
@@ -210,7 +210,10 @@ enum State {
     /// No record read yet.
     Start,
     /// The mode `Ixfr`, after the first SOA: the next record decides the form.
-    Deciding { soa: Record<'static>, serial: u32 },
+    Deciding {
+        soa: Record<'static>,
+        serial: Serial,
+    },
     /// The form of AXFR: records until the SOA again.
     Whole(Box<Whole>),
     /// The incremental form: differences until the SOA of the server again.
@@ -228,7 +231,7 @@ struct Incremental {
     /// The first SOA of the answer, the SOA of the server.
     soa: Record<'static>,
     /// Its serial, Z.
-    server: u32,
+    server: Serial,
     differences: Vec<Difference>,
     part: Part,
 }
@@ -246,7 +249,7 @@ enum Part {
         older: Record<'static>,
         deleted: Vec<Record<'static>>,
         newer: Record<'static>,
-        newer_serial: u32,
+        newer_serial: Serial,
         added: List,
     },
 }
@@ -354,7 +357,7 @@ impl Reader {
                 let Mode::Ixfr { serial: client, .. } = self.mode else {
                     return Err(TransferError::Sequence);
                 };
-                if serial == client || is_ahead(client, serial) {
+                if serial == client || client.is_ahead_of(serial) {
                     Ok(Step::Done(Transferred::Current { soa }))
                 } else if datagram {
                     Ok(Step::Done(Transferred::OverTcp { soa }))
@@ -462,7 +465,7 @@ impl Reader {
     fn decide(
         &mut self,
         soa: Record<'static>,
-        server: u32,
+        server: Serial,
         record: Record<'_>,
     ) -> Result<bool, TransferError> {
         let client = match self.mode {
@@ -488,7 +491,7 @@ impl Reader {
         if serial != client {
             return Err(TransferError::Sequence);
         }
-        if !is_ahead(server, client) {
+        if !server.is_ahead_of(client) {
             return Err(TransferError::SerialOrder);
         }
         self.state = State::Incremental(Box::new(Incremental {
@@ -527,8 +530,8 @@ impl Incremental {
             Part::Deleted { older, deleted } => {
                 // 10.6.1: the newer SOA, ahead of the older one, and not past the server.
                 let from = soa_serial(&older).unwrap_or(serial);
-                let on_arc = serial == self.server || is_ahead(self.server, serial);
-                if !is_ahead(serial, from) || !on_arc {
+                let on_arc = serial == self.server || self.server.is_ahead_of(serial);
+                if !serial.is_ahead_of(from) || !on_arc {
                     return Err(TransferError::SerialOrder);
                 }
                 if serial == self.server && !same_in_full(&record, &self.soa) {
@@ -589,7 +592,7 @@ impl List {
 }
 
 /// The serial of an SOA record, and `None` for any other record.
-fn soa_serial(record: &Record<'_>) -> Option<u32> {
+fn soa_serial(record: &Record<'_>) -> Option<Serial> {
     match &record.rdata {
         RData::Soa(soa) => Some(soa.serial),
         _ => None,

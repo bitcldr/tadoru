@@ -14,6 +14,7 @@
 //! arc that a `raise` states. An audit row of version 1 or 2 keeps its form the same way.
 
 use super::{OldSerials, SerialWitness, WitnessRow, WitnessState};
+use dns_proto::Serial;
 
 /// The context from which BLAKE3 derives the key of a fingerprint of version 1. It names the
 /// version of the canonical form of an intent.
@@ -90,8 +91,8 @@ impl WitnessCommandKind {
 /// time of a row are for a person, and no intent holds them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WitnessContent {
-    pub first: u32,
-    pub serial: u32,
+    pub first: Serial,
+    pub serial: Serial,
     pub digest: Option<[u8; 32]>,
     pub digest_version: u16,
     pub state: WitnessState,
@@ -185,8 +186,8 @@ impl WitnessIntent {
                     continue;
                 };
                 hasher.update(&[1]);
-                hasher.update(&side.first.to_be_bytes());
-                hasher.update(&side.serial.to_be_bytes());
+                hasher.update(&side.first.value().to_be_bytes());
+                hasher.update(&side.serial.value().to_be_bytes());
                 match side.digest {
                     None => hasher.update(&[0]),
                     Some(digest) => hasher.update(&[1]).update(&digest),
@@ -216,8 +217,8 @@ impl WitnessIntent {
                     Some(arc) => {
                         hasher
                             .update(&[1])
-                            .update(&arc.first().to_be_bytes())
-                            .update(&arc.last().to_be_bytes());
+                            .update(&arc.first().value().to_be_bytes())
+                            .update(&arc.last().value().to_be_bytes());
                     }
                 }
             };

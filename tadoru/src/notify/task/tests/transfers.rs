@@ -6,6 +6,7 @@
 use std::collections::HashSet;
 use std::net::IpAddr;
 
+use dns_proto::Serial;
 use dns_proto::{Class, Edns, Message, Opcode, Question};
 use pipeline::{DnsService, Ended, QueryContext, Response, Streamed, Transfer};
 
@@ -51,11 +52,11 @@ impl Transferring {
                     .send_to(&reply(wire, [0xa4, 0x00]), to)
                     .await
                     .unwrap();
-                if !heard.insert((apex.clone(), serial)) {
+                if !heard.insert((apex.clone(), serial.value())) {
                     continue;
                 }
-                let _ = tell.send(Seen::Notified(apex.clone(), serial));
-                if serial > held {
+                let _ = tell.send(Seen::Notified(apex.clone(), serial.value()));
+                if serial.is_ahead_of(Serial::new(held)) {
                     let from = *asks_from.lock().unwrap();
                     let got = ask(&service, &apex, from).await;
                     let _ = tell.send(Seen::Transferred(apex, got));

@@ -4,6 +4,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
+use dns_proto::Serial;
 use tadoru_core::CommandState;
 
 use super::generation::manager_rows;
@@ -137,7 +138,7 @@ fn sweeps(manager: &ConfigManager) -> Vec<(tadoru_core::CommandId, CommandState,
 
 /// The serial of the row of `example.test`.
 fn row_serial(manager: &ConfigManager) -> Option<u32> {
-    row(&manager_rows(manager), "example.test").map(|row| row.serial)
+    row(&manager_rows(manager), "example.test").map(|row| row.serial.value())
 }
 
 /// The state of the row of the sweep in `manager`, where it has one row.
@@ -167,8 +168,8 @@ fn a_sweep_removes_the_records_due_in_one_frame() {
         outcome,
         ExpiryOutcome::Removed {
             removed: 2,
-            from: 1,
-            to: 2,
+            from: Serial::new(1),
+            to: Serial::new(2),
             left: 0,
             bound: 0,
             finished: SweepFinished::Activated,
@@ -246,7 +247,7 @@ fn the_list_of_differences_takes_the_sweep() {
     assert_eq!(serials(), Some(vec![]));
     assert!(matches!(
         sweep(&manager, NOW + 10),
-        ExpiryOutcome::Removed { from: 1, to: 2, .. }
+        ExpiryOutcome::Removed { from, to, .. } if from == 1 && to == 2
     ));
     assert_eq!(serials(), Some(vec![(1, 2)]));
 }
@@ -511,7 +512,7 @@ fn a_crash_at_each_step_of_a_sweep_is_settled_by_the_next_start() {
                 assert!(holds(&live, "old"));
                 assert!(matches!(
                     sweep(&manager, NOW + 110),
-                    ExpiryOutcome::Removed { from: 1, to: 2, .. }
+                    ExpiryOutcome::Removed { from, to, .. } if from == 1 && to == 2
                 ));
             }
             SweepCrash::Ledger => {
@@ -519,7 +520,7 @@ fn a_crash_at_each_step_of_a_sweep_is_settled_by_the_next_start() {
                 assert!(holds(&live, "old"));
                 assert!(matches!(
                     sweep(&manager, NOW + 110),
-                    ExpiryOutcome::Removed { from: 1, to: 2, .. }
+                    ExpiryOutcome::Removed { from, to, .. } if from == 1 && to == 2
                 ));
             }
             SweepCrash::Row => {
@@ -541,7 +542,10 @@ fn a_crash_at_each_step_of_a_sweep_is_settled_by_the_next_start() {
                 let ExpiryOutcome::Removed { from, to, .. } = after else {
                     panic!("{after:?}");
                 };
-                assert!(from > 2 && to == from + 1, "{from} {to}");
+                assert!(
+                    from.is_ahead_of(Serial::new(2)) && to == from.plus(1),
+                    "{from} {to}"
+                );
             }
             SweepCrash::Append | SweepCrash::Publish => {
                 assert_eq!(
@@ -651,13 +655,13 @@ fn a_row_of_the_witness_that_does_not_write_writes_no_frame() {
             (false, _) => {
                 assert_eq!(row_serial(&manager), Some(2));
                 assert!(
-                    matches!(next, ExpiryOutcome::Removed { from: 1, to: 2, .. }),
+                    matches!(next, ExpiryOutcome::Removed { from, to, .. } if from == 1 && to == 2),
                     "{next:?}"
                 );
             }
             (true, false) => {
                 assert!(
-                    matches!(next, ExpiryOutcome::Removed { from: 1, to: 3, .. }),
+                    matches!(next, ExpiryOutcome::Removed { from, to, .. } if from == 1 && to == 3),
                     "{next:?}"
                 );
                 assert_eq!(changes(&dir), [(1, 3)]);
@@ -697,10 +701,10 @@ fn an_append_that_fails_waits_for_the_next_start() {
             manager.submit_record_expiry(&example_test(), &early, NOW + 5),
             ExpiryOutcome::Removed {
                 removed: 1,
-                from: 1,
-                to: 2,
+                from,
+                to,
                 ..
-            }
+            } if from == 1 && to == 2
         ));
         let length = std::fs::metadata(journal(&dir)).unwrap().len();
         match fault {
@@ -789,8 +793,8 @@ fn a_finish_that_fails_holds_the_zone_until_the_next_start() {
             sweep(&manager, NOW + 10),
             ExpiryOutcome::Removed {
                 removed: 2,
-                from: 1,
-                to: 2,
+                from: Serial::new(1),
+                to: Serial::new(2),
                 left: 0,
                 bound: 0,
                 finished,
@@ -831,10 +835,10 @@ fn an_append_that_the_journal_refuses_fails_the_row() {
             next,
             ExpiryOutcome::Removed {
                 removed: 3,
-                from: 1,
-                to: 3,
+                from,
+                to,
                 ..
-            }
+            } if from == 1 && to == 3
         ),
         "{next:?}"
     );
@@ -1101,7 +1105,7 @@ fn the_serial_of_a_date_zone_counts_at_the_clock_and_past_the_row() {
             let mut row = row(&manager_rows(&manager), "example.test")
                 .unwrap()
                 .clone();
-            row.serial = 2_027_030_105;
+            row.serial = Serial::new(2_027_030_105);
             row.digest = Some([7; 32]);
             let mut witness = manager.witness_lock();
             let held = witness.as_mut().unwrap();
@@ -1114,7 +1118,10 @@ fn the_serial_of_a_date_zone_counts_at_the_clock_and_past_the_row() {
             true => 2_027_030_106,
         };
         assert!(
-            matches!(outcome, ExpiryOutcome::Removed { from: 2_027_022_800, to: got, .. } if got == to),
+            matches!(
+                outcome,
+                ExpiryOutcome::Removed { from, to: got, .. } if from == 2_027_022_800 && got == to
+            ),
             "ahead {ahead}: {outcome:?}"
         );
         assert_eq!(changes(&dir), [(2_027_022_800, to)], "ahead {ahead}");

@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use crate::heap::{items_bound, sum};
 use crate::transfer::identity;
-use crate::{Class, Name, RData, Record, RecordType, is_ahead};
+use crate::{Class, Name, RData, Record, RecordType, Serial};
 
 /// One difference sequence of RFC 1995 section 4: one change of a zone, from one serial to the
 /// next. The older SOA record, the records that the change deleted, the newer SOA record, and the
@@ -21,8 +21,8 @@ pub struct Difference {
     newer: Record<'static>,
     deleted: Vec<Record<'static>>,
     added: Vec<Record<'static>>,
-    older_serial: u32,
-    newer_serial: u32,
+    older_serial: Serial,
+    newer_serial: Serial,
     /// The owners below the apex of the NS and DS records of both lists, each once.
     cuts: Vec<Name<'static>>,
 }
@@ -74,7 +74,7 @@ impl Difference {
         if older.name != newer.name {
             return Err(SequenceError::TwoOwners);
         }
-        if !is_ahead(newer_serial, older_serial) {
+        if !newer_serial.is_ahead_of(older_serial) {
             return Err(SequenceError::NotAhead);
         }
         let mut cuts = Vec::new();
@@ -125,12 +125,12 @@ impl Difference {
     }
 
     /// The serial of [`Difference::older`].
-    pub fn older_serial(&self) -> u32 {
+    pub fn older_serial(&self) -> Serial {
         self.older_serial
     }
 
     /// The serial of [`Difference::newer`].
-    pub fn newer_serial(&self) -> u32 {
+    pub fn newer_serial(&self) -> Serial {
         self.newer_serial
     }
 
@@ -208,7 +208,7 @@ impl Difference {
 }
 
 /// The serial of an SOA record, and `None` for any other record.
-fn serial(record: &Record<'_>) -> Option<u32> {
+fn serial(record: &Record<'_>) -> Option<Serial> {
     match &record.rdata {
         RData::Soa(soa) => Some(soa.serial),
         _ => None,

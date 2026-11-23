@@ -49,6 +49,8 @@ pub(super) mod tests {
     use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
     use std::time::Instant;
 
+    use dns_proto::Serial;
+
     use super::*;
     use crate::command::prune_rounds::{PruneEvent, PruneKind};
     use crate::command::record_change::{CallerId, IdempotencyKey, QuotaScope, RecordSubmission};
@@ -89,7 +91,7 @@ pub(super) mod tests {
                 list: state::RecordList::Add,
                 acted,
             }],
-            1,
+            Serial::new(1),
         )
         .unwrap()
     }

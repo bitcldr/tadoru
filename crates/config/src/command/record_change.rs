@@ -1318,8 +1318,8 @@ mod tests {
         let thaw = crate::generation::ThawRecord {
             zone: String::from("example-test"),
             sequence: 2,
-            serial_before: 1,
-            serial_after: 1,
+            serial_before: dns_proto::Serial::new(1),
+            serial_after: dns_proto::Serial::new(1),
             time: 100,
             command: [0; 16],
             bumped_from: None,

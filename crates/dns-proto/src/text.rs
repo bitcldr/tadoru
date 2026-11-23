@@ -12,7 +12,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::{
     Algorithm, Apl, AplItem, Caa, Dhcid, DigestType, Ds, Hinfo, Name, Naptr, RData, RecordType, Rp,
-    ServiceBinding, Soa, Sshfp, SvcbError, Tlsa, TxtData, Uri,
+    Serial, ServiceBinding, Soa, Sshfp, SvcbError, Tlsa, TxtData, Uri,
 };
 
 /// The longest presentation text of a name: 255 octets, each written as `\DDD` at most.
@@ -271,7 +271,7 @@ impl RData<'_> {
                     rname: name_of(word(1)?, origin)?,
                     // The serial is a number. The four timers are lifetimes, so they read the
                     // units that BIND and Knot write, `( 2024010101 1d 2h 4w 1h )`.
-                    serial: number_of(word(2)?)?,
+                    serial: Serial::new(number_of(word(2)?)?),
                     refresh: seconds_of(word(3)?)?,
                     retry: seconds_of(word(4)?)?,
                     expire: seconds_of(word(5)?)?,
@@ -922,7 +922,13 @@ mod tests {
             panic!("a SOA");
         };
         assert_eq!(
-            (soa.serial, soa.refresh, soa.retry, soa.expire, soa.minimum),
+            (
+                soa.serial.value(),
+                soa.refresh,
+                soa.retry,
+                soa.expire,
+                soa.minimum
+            ),
             (2_024_010_101, 86_400, 7_200, 2_419_200, 3_600)
         );
         assert_eq!(

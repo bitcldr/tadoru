@@ -2,6 +2,7 @@
 //! gives, each rule beside its control.
 
 use super::*;
+use dns_proto::Serial;
 
 const T: &str = "192.0.2.53:53";
 
@@ -26,7 +27,7 @@ fn sender(n: u32, serial: u32, targets: &[&str]) -> Sender {
     Sender {
         zone: zone(n),
         apex: apex(n),
-        serial,
+        serial: Serial::new(serial),
         refresh: Duration::from_secs(3600),
         targets: targets.iter().map(|one| target(one)).collect(),
     }
@@ -65,7 +66,10 @@ fn only_a_change_of_the_serial_starts_a_round() {
     rounds.observe(&[sender(1, 7, &[T])], t0);
     let first = rounds.due(t0, none).starts;
     assert_eq!(first.len(), 1);
-    assert_eq!((first[0].serial, first[0].kind), (7, Kind::Start));
+    assert_eq!(
+        (first[0].serial, first[0].kind),
+        (Serial::new(7), Kind::Start)
+    );
     assert!(rounds.end(first[0].round, End::Other, at(t0, 1)));
     rounds.observe(&[sender(1, 7, &[T])], at(t0, 100));
     assert_eq!(rounds.due(at(t0, 100), none).starts, vec![]);
@@ -73,7 +77,10 @@ fn only_a_change_of_the_serial_starts_a_round() {
     rounds.observe(&[sender(1, 8, &[T])], at(t0, 200));
     let next = rounds.due(at(t0, 200), none).starts;
     assert_eq!(next.len(), 1);
-    assert_eq!((next[0].serial, next[0].kind), (8, Kind::Change));
+    assert_eq!(
+        (next[0].serial, next[0].kind),
+        (Serial::new(8), Kind::Change)
+    );
 }
 
 /// Three zones of one target: two rounds start, and the third waits while both are in flight,
@@ -226,15 +233,18 @@ fn a_round_that_waits_past_refresh_is_dropped() {
         due.dropped,
         [Dropped {
             aim: aim(1, T),
-            serial: 1
+            serial: Serial::new(1)
         }]
     );
     assert_eq!(rounds.view(&aim(1, T)), Some(View::Idle(1)));
     assert_eq!(rounds.due(at(t0, 61), none).starts, vec![]);
-    zone.serial = 2;
+    zone.serial = Serial::new(2);
     rounds.observe(std::slice::from_ref(&zone), at(t0, 70));
     let starts = rounds.due(at(t0, 70), none).starts;
-    assert_eq!((starts[0].serial, starts[0].kind), (2, Kind::Change));
+    assert_eq!(
+        (starts[0].serial, starts[0].kind),
+        (Serial::new(2), Kind::Change)
+    );
 }
 
 /// A round that reaches its REFRESH while its address has no start left is dropped in the pass,
@@ -264,7 +274,7 @@ fn a_round_dropped_at_its_refresh_frees_its_prefix_in_the_same_pass() {
                 due.dropped,
                 [Dropped {
                     aim: aim(1, T),
-                    serial: 1
+                    serial: Serial::new(1)
                 }]
             );
         } else {
@@ -320,7 +330,7 @@ fn a_refresh_of_zero_sends_at_once_and_a_held_round_is_dropped_at_its_refresh() 
         due.dropped,
         [Dropped {
             aim: aim(2, T),
-            serial: 1
+            serial: Serial::new(1)
         }]
     );
 }
@@ -370,14 +380,17 @@ fn a_newer_serial_waits_behind_the_round_in_flight() {
     assert_eq!(rounds.observe(&[sender(1, 2, &[T])], at(t0, 10)), vec![]);
     let flying = View::Sending {
         round: first.round,
-        serial: 1,
+        serial: Serial::new(1),
         behind: Some(2),
     };
     assert_eq!(rounds.view(&aim(1, T)), Some(flying));
     assert_eq!(rounds.due(at(t0, 10), none).starts, vec![]);
     assert!(rounds.end(first.round, End::Other, at(t0, 122)));
     let next = rounds.due(at(t0, 122), none).starts;
-    assert_eq!((next[0].serial, next[0].kind), (2, Kind::Change));
+    assert_eq!(
+        (next[0].serial, next[0].kind),
+        (Serial::new(2), Kind::Change)
+    );
     assert_ne!(next[0].round, first.round);
 }
 
@@ -469,7 +482,7 @@ fn an_entry_goes_with_its_zone_or_its_target() {
         [Cancelled {
             round: round_of(other),
             aim: aim(1, other),
-            serial: 1,
+            serial: Serial::new(1),
             left: Left::Target
         }]
     );

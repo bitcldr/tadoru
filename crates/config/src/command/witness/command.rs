@@ -9,6 +9,7 @@
 //! the audit. This process never holds the witness of a start, so every other command of the
 //! command line stays judged by the next start alone.
 
+use dns_proto::Serial;
 use state::{
     AppliedState, AuditState, ControlStore, IntendedRow, QuarantineRow, SerialWitness,
     SettledCommand, WitnessCommandKind, WitnessFile, WitnessFound, WitnessLook, WitnessRows,
@@ -243,7 +244,7 @@ pub struct WitnessAccepted {
 /// serial at the head of its journal, or in doubt with a head that does not read.
 fn freeze_head(
     zone: &zone::Zone,
-    frozen: Option<u32>,
+    frozen: Option<Serial>,
     doubted: bool,
     stopped: bool,
 ) -> state::FreezeHead {
@@ -379,7 +380,7 @@ fn accepted_write(
                  {apex}`"
             ));
         }
-        if serial != row.serial && !zone::is_ahead(serial, row.serial) {
+        if serial != row.serial && !serial.is_ahead_of(row.serial) {
             let way = way_past(id, &apex.to_string(), (row.first, row.serial), frozen);
             return Err(match frozen {
                 Some(head) => format!(
@@ -426,15 +427,15 @@ fn accepted_write(
 /// arc, which can cross the wrap of 2^32 and can begin at H rather than at W plus 1, where W lies
 /// behind H. `None` where no serial keeps all three.
 pub(in crate::command) fn raise_room(
-    first: u32,
-    witness: u32,
-    head: Option<u32>,
-) -> Option<(u32, u32)> {
+    first: Serial,
+    witness: Serial,
+    head: Option<Serial>,
+) -> Option<(Serial, Serial)> {
     // Ahead of W: W + 1 to W + 2^31 - 1. Room for one more: F - 1 to F + 2^31 - 2. One frame
     // from H: H to H + 2^31 - 2. Each as its first serial and its count.
-    let mut room = (witness.wrapping_add(1), (1u32 << 31) - 1);
+    let mut room = (witness.plus(1), (1u32 << 31) - 1);
     for arc in [
-        Some((first.wrapping_sub(1), 1u32 << 31)),
+        Some((first.minus(1), 1u32 << 31)),
         head.map(|head| (head, (1u32 << 31) - 1)),
     ]
     .into_iter()
@@ -442,17 +443,17 @@ pub(in crate::command) fn raise_room(
     {
         room = overlap(room, arc)?;
     }
-    Some((room.0, room.0.wrapping_add(room.1 - 1)))
+    Some((room.0, room.0.plus(room.1 - 1)))
 }
 
 /// The overlap of two arcs of serials, each as its first serial and its count, shorter together
 /// than the circle, so the overlap is one arc or none.
-fn overlap((a, a_len): (u32, u32), (b, b_len): (u32, u32)) -> Option<(u32, u32)> {
-    let from_a = b.wrapping_sub(a);
+fn overlap((a, a_len): (Serial, u32), (b, b_len): (Serial, u32)) -> Option<(Serial, u32)> {
+    let from_a = b.distance_from(a);
     if from_a < a_len {
         return Some((b, b_len.min(a_len - from_a)));
     }
-    let from_b = a.wrapping_sub(b);
+    let from_b = a.distance_from(b);
     if from_b < b_len {
         return Some((a, a_len.min(b_len - from_b)));
     }
@@ -467,8 +468,8 @@ fn overlap((a, a_len): (u32, u32), (b, b_len): (u32, u32)) -> Option<(u32, u32)>
 fn way_past(
     id: &zone::ZoneId,
     apex: &str,
-    (first, witness): (u32, u32),
-    head: Option<u32>,
+    (first, witness): (Serial, Serial),
+    head: Option<Serial>,
 ) -> String {
     let reset = format!("`tadoru zone witness reset {apex}`");
     let thaw = format!("`tadoru zone thaw {id} --serial-bump`");
@@ -600,7 +601,7 @@ impl ConfigManager {
     pub fn raise_witness(
         &self,
         apex: &str,
-        serial: u32,
+        serial: Serial,
         max_expire: Option<u32>,
         old_serials: Option<state::OldSerials>,
         actor: &str,
@@ -657,7 +658,7 @@ impl ConfigManager {
                     "zone {zone_word} is frozen at serial {frozen}, and {serial} is too far past it \
                      for a thaw to move past it in one step. Thaw the zone first, then raise. While \
                      it is frozen, the highest serial that raise takes is {}",
-                    frozen.wrapping_add((1 << 31) - 2)
+                    frozen.plus((1 << 31) - 2)
                 )));
             }
             state::FreezeHead::Unknown => return Err(unknown_head(&zone_word)),
@@ -666,19 +667,19 @@ impl ConfigManager {
         let row = rows.rows.iter().find(|row| row.apex == wire);
         let first = match row {
             Some(row) => {
-                if !zone::is_ahead(serial, row.serial) {
+                if !serial.is_ahead_of(row.serial) {
                     return Err(WitnessCommandError::Refused(format!(
                         "{name} served serial {}, and {serial} is not ahead of it. Raise it to a \
                          serial ahead of {}",
                         row.serial, row.serial
                     )));
                 }
-                if !zone::is_inside_bound(serial.wrapping_add(1), row.first) {
+                if !zone::is_inside_bound(serial.plus(1), row.first) {
                     return Err(WitnessCommandError::Refused(format!(
                         "{serial} leaves no room past it inside 2^31 from the first serial {} of \
                          {name}. The highest serial that raise takes for {name} is {}",
                         row.first,
-                        row.first.wrapping_add((1 << 31) - 2)
+                        row.first.plus((1 << 31) - 2)
                     )));
                 }
                 row.first

@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
+use dns_proto::Serial;
 
 /// A stub of `example.test` that learns its servers from one primary.
 pub(super) const LEARNED: &str =
@@ -981,8 +982,8 @@ fn a_refusal_of_the_witness_names_a_way_out_for_the_kind_that_runs() {
     let refusal = |zone: &str, damaged: bool| crate::FrozenPastRestore::PastReach {
         zone: zone::ZoneId::new(zone).unwrap(),
         apex: String::from("example.test."),
-        head: 1,
-        serial: 1 << 31,
+        head: Serial::new(1),
+        serial: Serial::new(1 << 31),
         damaged,
     };
     for damaged in [false, true] {

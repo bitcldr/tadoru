@@ -525,12 +525,12 @@ fn moving(zone: &Zone, mut change: Change) -> Transaction {
     let before = soa(zone);
     let mut after = before.clone();
     if let RData::Soa(soa) = &mut after.rdata {
-        soa.serial += 1;
+        soa.serial = soa.serial.plus(1);
     }
     let serial = zone.soa().serial;
     change.removed.insert(0, before);
     change.added.insert(0, after);
-    Transaction::change(1, (serial, serial + 1), 1, [0; 16], &change).unwrap()
+    Transaction::change(1, (serial, serial.plus(1)), 1, [0; 16], &change).unwrap()
 }
 
 /// The fold looks only at the identities with notes. A run of many transactions that move the

@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use dns_proto::Serial;
 use state::WitnessWrite;
 
 use super::*;
@@ -194,19 +195,20 @@ fn lab_after_a_start(dir: &tempfile::TempDir, now: i64) -> (u32, Option<String>)
         .map(|zone| zone.soa().serial)
         .unwrap();
     drop(manager);
-    (serial, stop)
+    (serial.value(), stop)
 }
 
 /// The serial of `lab.test` in the text of `revision`.
 fn lab_in(dir: &tempfile::TempDir, revision: u64) -> u32 {
     let manager = ConfigManager::open(&roots_of(dir)).unwrap();
     let snapshot = manager.snapshot_of(revision).unwrap();
-    snapshot
+    (snapshot
         .zones
         .iter()
         .find(|zone| zone.id().as_str() == "lab-test")
         .map(|zone| zone.soa().serial)
-        .unwrap()
+        .unwrap())
+    .value()
 }
 
 /// A restore of a zone that moved on since its backup, in `config`: a zone backed up at 100 serves
@@ -241,9 +243,9 @@ fn a_zone_restored_on_its_node_serves_past_what_it_served_at_once() {
                 assert_eq!(
                     moves,
                     [RestoreOutcome::Moves {
-                        from: 100,
-                        to: 106,
-                        past: 105
+                        from: Serial::new(100),
+                        to: Serial::new(106),
+                        past: Serial::new(105)
                     }]
                 );
                 assert!(judged[0].line().contains("moves from 100 to 106"));
@@ -300,9 +302,9 @@ fn only_the_content_that_this_node_served_at_w_serves_at_w() {
             _ => assert_eq!(
                 moved,
                 [RestoreOutcome::Moves {
-                    from: 100,
-                    to: 101,
-                    past: 100
+                    from: Serial::new(100),
+                    to: Serial::new(101),
+                    past: Serial::new(100)
                 }],
                 "{case}"
             ),
@@ -418,8 +420,8 @@ fn the_rows_of_a_restore_never_lower_a_row_of_this_node() {
         let lineage = local.file().unwrap().lineage;
         let held = |serial: u32, digest: [u8; 32]| WitnessRow {
             apex: wire("lab.test"),
-            first,
-            serial,
+            first: Serial::new(first),
+            serial: Serial::new(serial),
             digest: Some(digest),
             digest_version: 1,
             state: WitnessState::Served,
@@ -456,7 +458,7 @@ fn the_rows_of_a_restore_never_lower_a_row_of_this_node() {
         .unwrap();
         let after = preflight.rows.get(&wire("lab.test")).unwrap().content;
         assert!(
-            after.serial >= here_w,
+            after.serial == here_w || after.serial.is_ahead_of(Serial::new(here_w)),
             "case {case}: {after:?} below {here_w}"
         );
         if after.serial == here_w {

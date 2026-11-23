@@ -576,7 +576,7 @@ async fn read(
                     id: zone.id().clone(),
                     parked,
                     next: zone.next_expiry(),
-                    serial: zone.soa().serial,
+                    serial: zone.soa().serial.value(),
                     expiries: expiries_of(zone),
                     version: view
                         .as_ref()

@@ -1,3 +1,4 @@
+use dns_proto::Serial;
 use rusqlite::params;
 
 use super::*;
@@ -438,8 +439,8 @@ fn two_commands_never_share_an_id() {
 #[test]
 fn the_summary_is_capped_and_the_intent_is_not() {
     let side = WitnessContent {
-        first: 10,
-        serial: 20,
+        first: Serial::new(10),
+        serial: Serial::new(20),
         digest: None,
         digest_version: 1,
         state: WitnessState::Fenced,

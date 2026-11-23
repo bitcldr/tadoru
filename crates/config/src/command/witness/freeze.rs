@@ -291,7 +291,7 @@ impl ConfigManager {
                 .unwrap_or_default();
             let (stated, serial) = match statement.stated {
                 state::Stated::NotFrozen => ("not-frozen", None),
-                state::Stated::FrozenAt(serial) => ("frozen-at", Some(serial)),
+                state::Stated::FrozenAt(serial) => ("frozen-at", Some(serial.value())),
             };
             let line = "the freeze state of a zone is certain by the statement of an operator";
             match self.witness_lock().is_some() {

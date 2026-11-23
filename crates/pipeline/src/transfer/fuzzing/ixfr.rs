@@ -25,6 +25,7 @@
 use std::cell::Cell;
 use std::sync::{Arc, OnceLock};
 
+use dns_proto::Serial;
 use dns_proto::transfer::{Limits, Mode, Reader, Step, TransferError, Transferred};
 use dns_proto::{Edns, Message, Name, RData, Rcode, Record, RecordType};
 use zone::testing::{DIFFERENCES_READ, Secondary, apply_strict};
@@ -148,7 +149,9 @@ fn build() -> Result<Fixture, String> {
     if list.len() != SERIALS.len() - 1 {
         return Err(format!("the list of home.arpa holds {}", list.len()));
     }
-    let newest = list.since(SERIALS[SERIALS.len() - 2]).ok_or("no newest")?;
+    let newest = list
+        .since(Serial::new(SERIALS[SERIALS.len() - 2]))
+        .ok_or("no newest")?;
     let room = run_footprint(list.soa(), newest);
     Ok(Fixture {
         budget: live.footprint() + room,
@@ -255,7 +258,7 @@ enum Expect {
 /// with a bad client subnet, a record in the answer or additional section, and an authority section
 /// that is not the one SOA of class IN at the name of the question for an IXFR, or not empty for
 /// an AXFR.
-fn shaped(request: &Message<'_>, qtype: RecordType) -> Option<u32> {
+fn shaped(request: &Message<'_>, qtype: RecordType) -> Option<Serial> {
     let edns = request.edns.as_ref().is_none_or(|edns| {
         edns.version.cmp(&Edns::SUPPORTED_VERSION).is_le()
             && edns
@@ -266,7 +269,7 @@ fn shaped(request: &Message<'_>, qtype: RecordType) -> Option<u32> {
         return None;
     }
     match (qtype, request.authorities.as_slice()) {
-        (RecordType::AXFR, []) => Some(0),
+        (RecordType::AXFR, []) => Some(Serial::new(0)),
         (RecordType::IXFR, [record])
             if record.class == dns_proto::Class::IN && record.name == request.questions[0].name =>
         {
@@ -320,8 +323,8 @@ fn expect(fixture: &Fixture, input: &Input<'_>, request: &Message<'_>) -> Option
         _ if input.transport == Transport::Udp => Expect::Soa,
         "wait-arpa" => whole(ixfr.then_some(WholeReason::WholeZoneTime)),
         _ if !ixfr => whole(None),
-        _ if client == serial || dns_proto::is_ahead(client, serial) => Expect::Soa,
-        _ if !dns_proto::is_ahead(serial, client) => whole(Some(WholeReason::Undefined)),
+        _ if client == serial || client.is_ahead_of(serial) => Expect::Soa,
+        _ if !serial.is_ahead_of(client) => whole(Some(WholeReason::Undefined)),
         _ => match starts.iter().position(|zone| zone.soa().serial == client) {
             Some(at) if input.tight && at + 1 != starts.len() => whole(Some(WholeReason::Budget)),
             Some(at) => Expect::Incremental(at),
@@ -406,7 +409,7 @@ fn read_back(
 ) {
     let mode = match transfer_asked(request) {
         Some(RecordType::IXFR) => Mode::Ixfr {
-            serial: shaped(request, RecordType::IXFR).unwrap_or_default(),
+            serial: shaped(request, RecordType::IXFR).unwrap_or(Serial::new(0)),
             datagram: false,
         },
         _ => Mode::Axfr,

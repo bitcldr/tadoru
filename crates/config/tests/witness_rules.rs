@@ -1,8 +1,8 @@
 //! The serial witness holds its rules twice: `zone::Witnessed::judge` judges a serial, and
 //! `state::SerialWitness` refuses a row that breaks the table of transitions. Both read RFC 1982
-//! order from `dns_proto::is_ahead`, but each crate keeps its own copy of the bound of 2^31,
-//! because `state` cannot name `zone`. `config` depends on both, so this test holds the two to one
-//! answer at the edges of the circle.
+//! order from `dns_proto::Serial::is_ahead_of`, but each crate keeps its own copy of the bound of
+//! 2^31, because `state` cannot name `zone`. `config` depends on both, so this test holds the two
+//! to one answer at the edges of the circle.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 // The seam it uses is not in a build without debug assertions.
@@ -10,6 +10,7 @@
 
 use std::time::SystemTime;
 
+use dns_proto::Serial;
 use state::{SerialWitness, StoreError, WitnessRow, WitnessState, WitnessWrite};
 use zone::{ContentDigest, Judgment, RowState, SerialScheme, Witnessed};
 
@@ -20,8 +21,8 @@ fn row(first: u32, serial: u32) -> WitnessRow {
     WitnessRow {
         spent_at: None,
         apex: b"\x04home\x04arpa\x00".to_vec(),
-        first,
-        serial,
+        first: Serial::new(first),
+        serial: Serial::new(serial),
         digest: Some([1; 32]),
         digest_version: ContentDigest::VERSION,
         state: WitnessState::Served,
@@ -61,8 +62,8 @@ fn the_store_and_the_judgment_agree_at_the_edges_of_the_circle() {
             }
             store.record(&writes).unwrap();
             let witnessed = Witnessed::new(
-                first,
-                serial,
+                Serial::new(first),
+                Serial::new(serial),
                 Some(digest),
                 ContentDigest::VERSION,
                 RowState::Served,
@@ -75,7 +76,7 @@ fn the_store_and_the_judgment_agree_at_the_edges_of_the_circle() {
                 let judgment = Witnessed::judge(
                     Some(&witnessed),
                     false,
-                    (candidate, digest),
+                    (Serial::new(candidate), digest),
                     SerialScheme::Increment,
                     SystemTime::UNIX_EPOCH,
                 );
@@ -121,15 +122,15 @@ fn the_store_marks_a_spent_history_where_the_writer_finds_it_exhausted() {
             }
             store.record(&writes).unwrap();
             let witnessed = Witnessed::new(
-                first,
-                serial,
+                Serial::new(first),
+                Serial::new(serial),
                 Some(ContentDigest::new([1; 32])),
                 ContentDigest::VERSION,
                 RowState::Served,
             )
             .unwrap();
             let exhausted = matches!(
-                witnessed.thaw_to(serial, serial.wrapping_add(1)),
+                witnessed.thaw_to(Serial::new(serial), Serial::new(serial.wrapping_add(1))),
                 Err(zone::ThawStop::Exhausted)
             );
             store.fail_next_write();

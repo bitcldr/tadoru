@@ -29,7 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use dns_proto::Name;
+use dns_proto::{Name, Serial};
 use pipeline::TransferPlaces;
 use tokio::time::Instant;
 use zone::ZoneId;
@@ -86,7 +86,7 @@ pub(crate) struct Spacing {
 pub(crate) struct Sender {
     pub(crate) zone: ZoneId,
     pub(crate) apex: Name<'static>,
-    pub(crate) serial: u32,
+    pub(crate) serial: Serial,
     /// The REFRESH of the SOA of the zone, the longest a round of it waits.
     pub(crate) refresh: Duration,
     pub(crate) targets: Vec<SocketAddr>,
@@ -119,7 +119,7 @@ pub(crate) struct RoundId(u64);
 pub(crate) struct Start {
     pub(crate) round: RoundId,
     pub(crate) aim: Aim,
-    pub(crate) serial: u32,
+    pub(crate) serial: Serial,
     pub(crate) kind: Kind,
     /// The end of the REFRESH of the wait, which the first send must not pass (RFC 1996 section
     /// 4.3). The plan starts a round only at it or before it.
@@ -142,7 +142,7 @@ impl Start {
 pub(crate) struct Cancelled {
     pub(crate) round: RoundId,
     pub(crate) aim: Aim,
-    pub(crate) serial: u32,
+    pub(crate) serial: Serial,
     pub(crate) left: Left,
 }
 
@@ -159,7 +159,7 @@ pub(crate) enum Left {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Dropped {
     pub(crate) aim: Aim,
-    pub(crate) serial: u32,
+    pub(crate) serial: Serial,
 }
 
 /// How a round ended, as the plan counts it.
@@ -185,7 +185,7 @@ pub(crate) struct Due {
 
 #[derive(Debug, Clone, Copy)]
 struct Waiting {
-    serial: u32,
+    serial: Serial,
     kind: Kind,
     since: Instant,
     place: u64,
@@ -194,12 +194,12 @@ struct Waiting {
 #[derive(Debug, Clone, Copy)]
 enum State {
     Idle {
-        serial: u32,
+        serial: Serial,
     },
     Waiting(Waiting),
     Sending {
         round: RoundId,
-        serial: u32,
+        serial: Serial,
         /// A newer serial, which waits as a change round from the moment it came.
         behind: Option<Waiting>,
     },
@@ -299,7 +299,7 @@ impl Rounds {
     }
 
     /// One entry of [`Rounds::observe`].
-    fn read(&mut self, aim: &Aim, serial: u32, refresh: Duration, now: Instant) {
+    fn read(&mut self, aim: &Aim, serial: Serial, refresh: Duration, now: Instant) {
         let place = self.places;
         let waiting = |kind| Waiting {
             serial,
@@ -571,8 +571,8 @@ impl Rounds {
     #[cfg(test)]
     pub(crate) fn view(&self, aim: &Aim) -> Option<View> {
         self.entries.get(aim).map(|entry| match entry.state {
-            State::Idle { serial } => View::Idle(serial),
-            State::Waiting(wait) => View::Waiting(wait.serial, wait.kind),
+            State::Idle { serial } => View::Idle(serial.value()),
+            State::Waiting(wait) => View::Waiting(wait.serial.value(), wait.kind),
             State::Sending {
                 round,
                 serial,
@@ -580,7 +580,7 @@ impl Rounds {
             } => View::Sending {
                 round,
                 serial,
-                behind: behind.map(|wait| wait.serial),
+                behind: behind.map(|wait| wait.serial.value()),
             },
         })
     }
@@ -600,7 +600,7 @@ pub(crate) enum View {
     Waiting(u32, Kind),
     Sending {
         round: RoundId,
-        serial: u32,
+        serial: Serial,
         behind: Option<u32>,
     },
 }

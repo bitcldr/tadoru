@@ -21,7 +21,7 @@ use std::cmp::Ordering;
 use dns_proto::transfer::{Difference, SequenceError};
 use dns_proto::{Name, Record, RecordType};
 
-use crate::{KEY, Zone, is_ahead, key_in, key_of};
+use crate::{KEY, Zone, key_in, key_of};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -158,7 +158,7 @@ impl Zone {
         let (Some(older), Some(newer)) = (self.soa_record(), after.soa_record()) else {
             return Err(DifferenceError::Stopped);
         };
-        if !is_ahead(after.soa.serial, self.soa.serial) {
+        if !after.soa.serial.is_ahead_of(self.soa.serial) {
             return Err(DifferenceError::NotAhead);
         }
         let spent = older.wire_len().saturating_add(newer.wire_len());

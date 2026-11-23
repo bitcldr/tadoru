@@ -358,7 +358,7 @@ mod tests {
                     acted: *acted,
                 })
                 .collect(),
-            serial,
+            dns_proto::Serial::new(serial),
         )
         .unwrap()
     }
@@ -440,7 +440,7 @@ unknown The outcome of the change is not known";
             ChangeResult::Applied {
                 version: Some(&version),
             },
-            &state::RecordOutcomes::counted(counts(3, 1), 7),
+            &state::RecordOutcomes::counted(counts(3, 1), dns_proto::Serial::new(7)),
         );
         assert_eq!(
             String::from_utf8(applied).unwrap(),
@@ -452,7 +452,7 @@ unknown The outcome of the change is not known";
         let recovered = change_body(
             &id,
             ChangeResult::Applied { version: None },
-            &state::RecordOutcomes::counted(counts(0, 0), 1),
+            &state::RecordOutcomes::counted(counts(0, 0), dns_proto::Serial::new(1)),
         );
         assert_eq!(
             String::from_utf8(recovered).unwrap(),
@@ -464,7 +464,7 @@ unknown The outcome of the change is not known";
         let unchanged = change_body(
             &id,
             ChangeResult::Unchanged { version: &version },
-            &state::RecordOutcomes::counted(counts(0, 0), 9),
+            &state::RecordOutcomes::counted(counts(0, 0), dns_proto::Serial::new(9)),
         );
         assert_eq!(
             String::from_utf8(unchanged).unwrap(),

@@ -18,7 +18,7 @@ fn soa(serial: u32) -> Record<'static> {
         RData::Soa(Soa {
             mname: Name::from_text("ns.example.com.").unwrap(),
             rname: Name::from_text("admin.example.com.").unwrap(),
-            serial,
+            serial: crate::Serial::new(serial),
             refresh: 3600,
             retry: 900,
             expire: 604_800,
@@ -58,7 +58,7 @@ fn reply(id: u16, flags: u16) -> Vec<u8> {
 type Seed = (
     &'static str,
     Vec<u8>,
-    Result<Option<u32>, NotifyError>,
+    Result<Option<crate::Serial>, NotifyError>,
     Result<Rcode, NotifyError>,
 );
 
@@ -110,7 +110,7 @@ fn seeds() -> Vec<Seed> {
         (
             "request-hinted",
             hinted.clone(),
-            Ok(Some(7)),
+            Ok(Some(crate::Serial::new(7))),
             Err(NotifyError::NotAReply),
         ),
         (
@@ -122,7 +122,7 @@ fn seeds() -> Vec<Seed> {
         (
             "request-opt-tsig",
             with_additionals(hinted.clone(), &[OPT, TSIG]),
-            Ok(Some(7)),
+            Ok(Some(crate::Serial::new(7))),
             Err(NotifyError::NotAReply),
         ),
         (

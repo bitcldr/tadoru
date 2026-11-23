@@ -731,7 +731,7 @@ mod tests {
         let rdata = RData::Soa(Soa {
             mname: name("ns.example."),
             rname: name("admin.example."),
-            serial: 1,
+            serial: dns_proto::Serial::new(1),
             refresh: 3600,
             retry: 600,
             expire: 86_400,

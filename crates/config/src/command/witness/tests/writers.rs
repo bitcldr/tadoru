@@ -6,6 +6,7 @@ use super::thaws::frames_of;
 use super::*;
 use crate::command::updates::UpdateFailed;
 use crate::command::updates::tests::update;
+use dns_proto::Serial;
 
 /// `example-test` at `example.test`, at serial 1, with its row at 1, after a start.
 pub(super) fn example() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
@@ -15,7 +16,7 @@ pub(super) fn example() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     replayed.unwrap();
     assert_eq!(
         row(&manager_rows(&manager), "example.test").map(|row| (row.first, row.serial)),
-        Some((1, 1))
+        Some((Serial::new(1), Serial::new(1)))
     );
     (dir, manager, live)
 }
@@ -33,7 +34,7 @@ pub(super) fn fail_next(manager: &ConfigManager, committed: bool) {
 
 /// The serial of the row of `example.test` in the store of `manager`.
 fn row_serial(manager: &ConfigManager) -> Option<u32> {
-    row(&manager_rows(manager), "example.test").map(|row| row.serial)
+    row(&manager_rows(manager), "example.test").map(|row| row.serial.value())
 }
 
 /// Whether `live` serves the A record of `label.example.test`.
@@ -179,8 +180,8 @@ fn an_update_that_sends_a_serial_behind_the_row_gets_the_next_one() {
         assert_eq!(moved.zone.soa().serial, expected, "ahead: {ahead}");
         let moved_past = ahead.then(|| crate::command::witness::writer::Moved {
             apex: dns_proto::Name::from_text("example.test").unwrap(),
-            from: 1,
-            witness: 3,
+            from: Serial::new(1),
+            witness: Serial::new(3),
             reason: zone::MoveReason::Behind,
         });
         assert_eq!(
@@ -378,8 +379,8 @@ fn set_row(manager: &ConfigManager, (first, serial): (u32, u32), digest: [u8; 32
     let apex = wire("example.test");
     held.spent.remove(&apex);
     let mut row = held.rows.get(&apex).unwrap().clone();
-    row.first = first;
-    row.serial = serial;
+    row.first = Serial::new(first);
+    row.serial = Serial::new(serial);
     row.digest = Some(digest);
     held.rows.insert(apex, row);
 }
@@ -435,10 +436,13 @@ fn the_serial_of_a_writer_passes_its_row_in_one_frame() {
         match manager.judge_writer(&before, candidate(), scheme, (NOW, NOW)) {
             Ok((moved, Written::Row { row, .. })) => {
                 let to = moved.zone.soa().serial;
-                assert!(zone::is_ahead(to, c), "{c} {first} {serial} {to}");
-                assert!(zone::is_ahead(to, serial), "{c} {first} {serial} {to}");
-                assert!(inside(to), "{c} {first} {serial} {to}");
-                assert_eq!((row.first, row.serial), (first, to));
+                assert!(to.is_ahead_of(Serial::new(c)), "{c} {first} {serial} {to}");
+                assert!(
+                    to.is_ahead_of(Serial::new(serial)),
+                    "{c} {first} {serial} {to}"
+                );
+                assert!(inside(to.value()), "{c} {first} {serial} {to}");
+                assert_eq!((row.first, row.serial), (Serial::new(first), to));
                 counts[0] += 1;
             }
             Ok((kept, Written::Same)) => {
@@ -788,7 +792,7 @@ fn a_crash_between_the_row_and_the_append_costs_one_serial() {
                 assert!(
                     matches!(
                         moved.as_slice(),
-                        [(_, MoveOutcome::Moved { from: 1, to: 3, .. })]
+                        [(_, MoveOutcome::Moved { from, to, .. })] if *from == 1 && *to == 3
                     ),
                     "{moved:?}"
                 );
@@ -831,7 +835,7 @@ fn a_crash_of_a_change_between_its_row_and_its_append_costs_one_serial() {
                 assert!(
                     matches!(
                         moved.as_slice(),
-                        [(_, MoveOutcome::Moved { from: 1, to: 3, .. })]
+                        [(_, MoveOutcome::Moved { from, to, .. })] if *from == 1 && *to == 3
                     ),
                     "{moved:?}"
                 );
@@ -1047,7 +1051,7 @@ fn a_clock_past_the_bound_at_the_row_takes_the_serial_after_it() {
     ] {
         let at = super::super::gate::system_time(clock);
         let change = before.update(&add("a", 1), scheme, at).unwrap();
-        assert_eq!(i64::from(change.zone.soa().serial), clock);
+        assert_eq!(i64::from(change.zone.soa().serial.value()), clock);
         let (moved, written) = manager
             .judge_writer(&before, change, scheme, (clock, NOW))
             .unwrap();

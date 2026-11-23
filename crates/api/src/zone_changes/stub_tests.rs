@@ -5,6 +5,7 @@
 //! from the file, the revision that runs and the rows of the audit, never from a read of the API.
 
 use axum::http::StatusCode;
+use dns_proto::Serial;
 use tadoru_core::Role;
 
 use super::tests::{files_of, patch, send};
@@ -375,7 +376,7 @@ async fn a_patch_of_a_stub_that_holds_a_journal_is_refused() {
     };
     let mut bytes = Vec::new();
     header.write(&mut bytes);
-    zone::journal::Transaction::freeze(1, 1, 0, [0; 16])
+    zone::journal::Transaction::freeze(1, Serial::new(1), 0, [0; 16])
         .write(&mut bytes)
         .unwrap();
     let held = manager.roots().state.path.join("zones/corp-stub");

@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use dns_proto::Serial;
 use state::{WitnessRow, WitnessState, WitnessWrite};
 use tadoru_core::CommandId;
 use zone::{ContentDigest, Judgment, MoveReason, RowState, WitnessStop, Witnessed};
@@ -171,7 +172,11 @@ pub(in crate::command) fn served_row(
 }
 
 /// The reason of a zone that waits for its move past the row at `witness`.
-pub(in crate::command) fn move_reason(zone: &zone::Zone, witness: u32, frozen: bool) -> Arc<str> {
+pub(in crate::command) fn move_reason(
+    zone: &zone::Zone,
+    witness: Serial,
+    frozen: bool,
+) -> Arc<str> {
     let id = zone.id();
     let serial = zone.soa().serial;
     Arc::from(match frozen {
@@ -201,13 +206,13 @@ enum Gated {
 pub(in crate::command) struct BoundLine {
     pub(in crate::command) zone: zone::ZoneId,
     pub(in crate::command) apex: String,
-    pub(in crate::command) first: u32,
-    pub(in crate::command) serial: u32,
+    pub(in crate::command) first: Serial,
+    pub(in crate::command) serial: Serial,
 }
 
 impl BoundLine {
     /// The line of `zone`, whose serial `serial` reaches the bound from the first serial `first`.
-    pub(in crate::command) fn new(zone: &zone::Zone, first: u32, serial: u32) -> Self {
+    pub(in crate::command) fn new(zone: &zone::Zone, first: Serial, serial: Serial) -> Self {
         Self {
             zone: zone.id().clone(),
             apex: zone.apex().to_string(),
@@ -224,7 +229,7 @@ impl BoundLine {
         let Some(row) = row else {
             return Self::new(zone, candidate, candidate);
         };
-        let serial = match candidate.wrapping_sub(row.first) >= 1 << 31 {
+        let serial = match candidate.distance_from(row.first) >= 1 << 31 {
             true => candidate,
             false => row.serial,
         };
@@ -241,8 +246,8 @@ impl BoundLine {
         tracing::error!(
             zone = %self.zone,
             apex = %self.apex,
-            first = self.first,
-            serial = self.serial,
+            first = self.first.value(),
+            serial = self.serial.value(),
             %way_out,
             "a zone serves nothing: its serial reaches half the serial space past its first serial"
         );
@@ -258,7 +263,7 @@ pub(in crate::command) fn judged_stop_reason(
     row: Option<&WitnessRow>,
     stop: WitnessStop,
     frozen: bool,
-    candidate: u32,
+    candidate: Serial,
 ) -> String {
     let mut reason = stop_text(zone, row, stop);
     if let (true, WitnessStop::Bound, Some(row)) = (frozen, stop, row)
@@ -528,7 +533,9 @@ impl ConfigManager {
 /// [`Held::stop_text`], which reads nothing of the witness that the process holds.
 pub(super) fn stop_text(zone: &zone::Zone, row: Option<&WitnessRow>, stop: WitnessStop) -> String {
     let name = zone.apex();
-    let (first, witness) = row.map_or((0, 0), |row| (row.first, row.serial));
+    let (first, witness) = row.map_or((Serial::new(0), Serial::new(0)), |row| {
+        (row.first, row.serial)
+    });
     match stop {
         WitnessStop::Bound => format!(
             "{STOP_BOUND}: zone {} serves serial {}, and the serial witness holds the first \

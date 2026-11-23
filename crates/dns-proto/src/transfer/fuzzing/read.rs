@@ -39,7 +39,7 @@ use std::collections::BTreeMap;
 use crate::message::MAX_MESSAGE_LEN;
 use crate::transfer::{Bound, Difference, Limits, Mode, Reader, Step, TransferError, Transferred};
 use crate::{
-    Class, Message, MessageKind, Name, Opcode, ProtoError, RData, Rcode, Record, RecordType,
+    Class, Message, MessageKind, Name, Opcode, ProtoError, RData, Rcode, Record, RecordType, Serial,
 };
 
 /// The limits of an octet of 0: wide, but small enough that one input stays fast.
@@ -81,7 +81,7 @@ impl<'a> Input<'a> {
         let mode = match (control[0] & 0x7f) % 3 {
             0 => Mode::Axfr,
             kind => Mode::Ixfr {
-                serial,
+                serial: Serial::new(serial),
                 datagram: kind == 2,
             },
         };
@@ -185,8 +185,8 @@ fn harness<'a>(input: &Input<'a>) -> (Seen, Fed<'a>) {
     )
 }
 
-/// RFC 1982 section 3.2, written apart from `is_ahead`: the distance from `old` to `new`, modulo
-/// 2^32, is between 1 and 2^31 - 1.
+/// RFC 1982 section 3.2, written apart from `Serial::is_ahead_of`: the distance from `old` to
+/// `new`, modulo 2^32, is between 1 and 2^31 - 1.
 fn ahead(new: u32, old: u32) -> bool {
     let distance = (i64::from(new) - i64::from(old)).rem_euclid(1 << 32);
     0 < distance && distance < 1 << 31
@@ -194,7 +194,7 @@ fn ahead(new: u32, old: u32) -> bool {
 
 fn serial_of(record: &Record<'_>) -> Option<u32> {
     match &record.rdata {
-        RData::Soa(soa) => Some(soa.serial),
+        RData::Soa(soa) => Some(soa.serial.value()),
         _ => None,
     }
 }
@@ -259,7 +259,7 @@ impl Copies {
 }
 
 /// The distance of `serial` from `client` round the circle of 2^32, written apart from
-/// `is_ahead`: the serials of an incremental answer climb by it, up to the server.
+/// `Serial::is_ahead_of`: the serials of an incremental answer climb by it, up to the server.
 fn rank(serial: u32, client: u32) -> i64 {
     (i64::from(serial) - i64::from(client)).rem_euclid(1 << 32)
 }
@@ -292,7 +292,7 @@ fn model_at(
 ) -> Result<Transferred, TransferError> {
     let (client, datagram) = match input.mode {
         Mode::Axfr => (None, false),
-        Mode::Ixfr { serial, datagram } => (Some(serial), datagram),
+        Mode::Ixfr { serial, datagram } => (Some(serial.value()), datagram),
     };
     let qtype = if client.is_some() {
         RecordType::IXFR
@@ -806,6 +806,7 @@ fn check_done(input: &Input<'_>, fed: &[&[u8]], done: &Transferred) -> Result<()
             else {
                 return Err("a lone SOA of an AXFR".to_owned());
             };
+            let client = client.value();
             let server = serial_of(soa).ok_or("a lone SOA that is no SOA")?;
             let current = server == client || ahead(client, server);
             let fits = match done {
@@ -820,7 +821,7 @@ fn check_done(input: &Input<'_>, fed: &[&[u8]], done: &Transferred) -> Result<()
             let Mode::Ixfr { serial: client, .. } = input.mode else {
                 return Err("an incremental answer of an AXFR".to_owned());
             };
-            check_incremental(client, &answers, soa, differences)?;
+            check_incremental(client.value(), &answers, soa, differences)?;
         }
     }
     Ok(())

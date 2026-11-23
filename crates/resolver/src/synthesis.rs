@@ -505,7 +505,7 @@ mod tests {
         let rdata = RData::Soa(Soa {
             mname: name(&format!("ns.{apex}")),
             rname: name(&format!("admin.{apex}")),
-            serial: 1,
+            serial: dns_proto::Serial::new(1),
             refresh: 3600,
             retry: 600,
             expire: 86_400,
@@ -1228,7 +1228,7 @@ mod tests {
         let one = soa(3600).to_records(ttl(3600)).remove(0);
         let mut two = one.clone();
         if let RData::Soa(soa) = &mut two.rdata {
-            soa.serial = 2;
+            soa.serial = dns_proto::Serial::new(2);
         }
         let pair = RecordSet::new(vec![one, two]).unwrap();
         let pair = pair

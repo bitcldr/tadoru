@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::transfer::{TransferKind, Transfers, WholeReason, run_footprint};
+use dns_proto::Serial;
 use zone::testing::{Secondary, apply_strict};
 use zone::{Fresh, Publish, Published};
 
@@ -96,7 +97,7 @@ fn run_of(
 ) -> (Record<'static>, Vec<Arc<dns_proto::transfer::Difference>>) {
     let list = set.differences(served(set)).expect("a list");
     let run = list
-        .since(serial)
+        .since(Serial::new(serial))
         .expect("a difference from the serial")
         .to_vec();
     (list.soa().clone(), run)
@@ -125,7 +126,7 @@ fn incremental(set: &zone::Zones, serial: u32, counts: &Arc<Transfers>) -> Trans
 /// records of `zone`.
 fn reads_whole_from(transfer: &Transfer, serial: u32, zone: &zone::Zone) {
     let mode = Mode::Ixfr {
-        serial,
+        serial: Serial::new(serial),
         datagram: false,
     };
     let Transferred::Whole { soa, records } = read_back(transfer, mode) else {
@@ -146,7 +147,7 @@ fn applied(transfer: &Transfer, serial: u32, from: &zone::Zone) -> Secondary {
     let Transferred::Incremental { differences, .. } = read_back(
         transfer,
         Mode::Ixfr {
-            serial,
+            serial: Serial::new(serial),
             datagram: false,
         },
     ) else {
@@ -583,13 +584,13 @@ async fn inside_the_whole_zone_time_every_ixfr_gets_the_whole_zone() {
             &listed_from(fresh, &versions[1..2]),
             crate::Ixfr::Incremental,
         );
-        for serial in [at, at + 5, at - 1] {
-            let asked = ask_from(&service, CLIENT, serial).await;
-            match (quarantined, serial < at) {
+        for serial in [at, at.plus(5), at.minus(1)] {
+            let asked = ask_from(&service, CLIENT, serial.value()).await;
+            match (quarantined, at.is_ahead_of(serial)) {
                 (true, _) => {
                     let whole = transfer(asked);
                     assert_eq!(whole.reason(), Some(WholeReason::WholeZoneTime), "{serial}");
-                    reads_whole_from(&whole, serial, &versions[1]);
+                    reads_whole_from(&whole, serial.value(), &versions[1]);
                 }
                 (false, true) => assert_eq!(transfer(asked).reason(), Some(WholeReason::Empty)),
                 (false, false) => assert_eq!(single(&asked).0.answers.len(), 1, "{serial}"),

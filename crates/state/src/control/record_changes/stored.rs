@@ -4,6 +4,7 @@
 //! each column before it reads it, takes the exact columns that the result needs and no other, and
 //! holds each value to its type. A row that breaks any of these is unreadable, never a guess.
 
+use dns_proto::Serial;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension as _};
 use tadoru_core::CommandId;
@@ -467,7 +468,7 @@ impl Raw {
             if let Some(counts) = counts {
                 let serial =
                     u32::try_from(integer(serial)?).map_err(|_| "a serial past its range")?;
-                return Ok(RecordOutcomes::counted(counts, serial));
+                return Ok(RecordOutcomes::counted(counts, Serial::new(serial)));
             }
             let lines = blob(outcomes)?
                 .into_iter()
@@ -475,7 +476,7 @@ impl Raw {
                 .collect::<Option<Vec<_>>>()
                 .ok_or("an outcome that no line has")?;
             let serial = u32::try_from(integer(serial)?).map_err(|_| "a serial past its range")?;
-            RecordOutcomes::new(lines, serial).ok_or("outcomes past their bound")
+            RecordOutcomes::new(lines, Serial::new(serial)).ok_or("outcomes past their bound")
         };
         let version_of = |value: Option<Value>| -> Result<RecordsVersion, &'static str> {
             let octets: [u8; 16] = blob(value)?
@@ -731,7 +732,7 @@ mod tests {
                     acted: true,
                 },
             ];
-            RecordOutcomes::new(lines, 2026102001).unwrap()
+            RecordOutcomes::new(lines, dns_proto::Serial::new(2026102001)).unwrap()
         };
         let settled = |settled| RecordResult::Settled {
             at: 100,
@@ -1379,7 +1380,7 @@ mod tests {
                 in_effect: 2,
                 skipped: 4,
             };
-            RecordOutcomes::counted(counts, 2026102001)
+            RecordOutcomes::counted(counts, dns_proto::Serial::new(2026102001))
         };
         let settled = |settled| RecordResult::Settled {
             at: 100,

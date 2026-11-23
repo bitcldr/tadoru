@@ -1070,7 +1070,7 @@ mod tests {
         let soa = dns_proto::Soa {
             mname: Name::from_text("ns.example.com").unwrap(),
             rname: Name::from_text("admin.example.com").unwrap(),
-            serial: 1,
+            serial: dns_proto::Serial::new(1),
             refresh: 1,
             retry: 1,
             expire: 1,

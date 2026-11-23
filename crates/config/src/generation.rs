@@ -14,6 +14,7 @@ pub mod marks;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use dns_proto::Serial;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -151,9 +152,11 @@ pub struct ThawRecord {
     pub zone: String,
     pub sequence: u64,
     /// The serial of the freeze.
-    pub serial_before: u32,
+    #[serde(with = "crate::serial_number")]
+    pub serial_before: Serial,
     /// The serial of the edited file.
-    pub serial_after: u32,
+    #[serde(with = "crate::serial_number")]
+    pub serial_after: Serial,
     /// Seconds since 1970 in UTC.
     pub time: u64,
     /// The first 16 octets of the `blake3` digest of the id of the thaw command, read at its
@@ -180,9 +183,11 @@ pub struct MoveRecord {
     /// The id of the zone, as its directory is named.
     pub zone: String,
     /// The serial of the text that the move replaced.
-    pub serial_before: u32,
+    #[serde(with = "crate::serial_number")]
+    pub serial_before: Serial,
     /// The serial that the generation serves.
-    pub serial_after: u32,
+    #[serde(with = "crate::serial_number")]
+    pub serial_after: Serial,
     /// The SHA-256 digest of the text of `records.zone` that the move replaced, read at its length
     /// ([`exactly`]).
     #[serde(deserialize_with = "exactly")]
@@ -1817,8 +1822,8 @@ mod tests {
         let thaw = ThawRecord {
             zone: "home-arpa".into(),
             sequence: 4,
-            serial_before: 7,
-            serial_after: 9,
+            serial_before: Serial::new(7),
+            serial_after: Serial::new(9),
             time: 1_700_000_000,
             command: [3; 16],
             bumped_from: None,
@@ -1851,6 +1856,65 @@ mod tests {
         assert!(!text.contains("thaws"), "{text}");
     }
 
+    /// The serials of a thaw and of a move are plain numbers in the stored text, as they were
+    /// before serials had a type, across the whole range of `u32`. Text written by hand in that
+    /// form reads back to the same serials, and a serial past the range does not read.
+    #[test]
+    fn the_serials_of_a_generation_are_plain_numbers() {
+        let generation = ConfigGeneration {
+            revision: 2,
+            parent_revision: Some(1),
+            manifest: Vec::new(),
+            deletions: Vec::new(),
+            journals: Vec::new(),
+            unmarked: Vec::new(),
+            thaws: vec![ThawRecord {
+                zone: "home-arpa".into(),
+                sequence: 4,
+                serial_before: Serial::new(0),
+                serial_after: Serial::new(4_294_967_295),
+                time: 1_700_000_000,
+                command: [3; 16],
+                bumped_from: None,
+            }],
+            moves: vec![MoveRecord {
+                zone: "lab-test".into(),
+                serial_before: Serial::new(2_147_483_648),
+                serial_after: Serial::new(7),
+                replaced: [5; 32],
+            }],
+            nonce: None,
+        };
+        let text = String::from_utf8(generation.to_bytes().unwrap()).unwrap();
+        for line in [
+            "serial_before = 0\n",
+            "serial_after = 4294967295\n",
+            "serial_before = 2147483648\n",
+            "serial_after = 7\n",
+        ] {
+            assert!(text.contains(line), "{line:?} in {text}");
+        }
+        let by_hand = text
+            .replace("serial_after = 4294967295\n", "serial_after = 12\n")
+            .replace("serial_before = 2147483648\n", "serial_before = 1\n");
+        let read = ConfigGeneration::from_bytes(by_hand.as_bytes()).unwrap();
+        assert_eq!(
+            (read.thaws[0].serial_before, read.thaws[0].serial_after),
+            (Serial::new(0), Serial::new(12))
+        );
+        assert_eq!(
+            (read.moves[0].serial_before, read.moves[0].serial_after),
+            (Serial::new(1), Serial::new(7))
+        );
+        for past in ["serial_after = 4294967296\n", "serial_after = -1\n"] {
+            let wrong = text.replace("serial_after = 4294967295\n", past);
+            assert!(
+                ConfigGeneration::from_bytes(wrong.as_bytes()).is_err(),
+                "{past}"
+            );
+        }
+    }
+
     /// A generation with the serials that it moved reads back with them, one written before the
     /// witness reads with none, and a digest of the replaced text that is not 32 octets does not
     /// read, a longer one included, which a fixed array of serde would cut short.
@@ -1866,8 +1930,8 @@ mod tests {
             thaws: Vec::new(),
             moves: vec![MoveRecord {
                 zone: "home-arpa".into(),
-                serial_before: 7,
-                serial_after: 8,
+                serial_before: Serial::new(7),
+                serial_after: Serial::new(8),
                 replaced: [5; 32],
             }],
             nonce: None,
@@ -1918,8 +1982,8 @@ mod tests {
             let thaw = ThawRecord {
                 zone: "home-arpa".into(),
                 sequence,
-                serial_before: u32::try_from(next() >> 32).unwrap_or(0),
-                serial_after: u32::try_from(next() >> 32).unwrap_or(0),
+                serial_before: Serial::new(u32::try_from(next() >> 32).unwrap_or(0)),
+                serial_after: Serial::new(u32::try_from(next() >> 32).unwrap_or(0)),
                 time: wide(next()),
                 command: u128::from(next()).to_be_bytes(),
                 bumped_from: None,
@@ -1953,11 +2017,11 @@ mod tests {
                     ..thaw.clone()
                 },
                 ThawRecord {
-                    serial_before: thaw.serial_before.wrapping_add(1),
+                    serial_before: thaw.serial_before.plus(1),
                     ..thaw.clone()
                 },
                 ThawRecord {
-                    serial_after: thaw.serial_after.wrapping_add(1),
+                    serial_after: thaw.serial_after.plus(1),
                     ..thaw.clone()
                 },
                 ThawRecord {
@@ -2418,8 +2482,8 @@ mod tests {
             thaws: vec![ThawRecord {
                 zone: "home-arpa".into(),
                 sequence: 4,
-                serial_before: 7,
-                serial_after: 9,
+                serial_before: Serial::new(7),
+                serial_after: Serial::new(9),
                 time: 1_700_000_000,
                 command: [33; 16],
                 bumped_from: None,

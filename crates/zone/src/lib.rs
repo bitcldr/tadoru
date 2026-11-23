@@ -97,7 +97,7 @@ pub use record_times::{
 };
 pub use refreshed::Refreshed;
 pub use replay::ReplayError;
-pub use serial::{SerialScheme, is_ahead};
+pub use serial::SerialScheme;
 pub use stub::{
     MAX_STUB_ADDRESSES, MAX_STUB_SERVERS, StubError, StubServer, StubServers, StubWarning,
 };
@@ -8526,7 +8526,10 @@ ns.iot     IN A  192.168.6.2
             .find(|zone| zone.id() == &id("home"))
             .expect("the zone stopped above");
         assert_eq!((home.records(), home.names()), (0, 0));
-        assert_eq!((home.apex(), home.soa().serial), (&name("home.arpa"), 1));
+        assert_eq!(
+            (home.apex(), home.soa().serial.value()),
+            (&name("home.arpa"), 1)
+        );
         let served = live.covering(&name("home.arpa")).expect("the zone served");
         assert!(served.records() > 0);
         let again = home
@@ -8560,7 +8563,7 @@ ns.iot     IN A  192.168.6.2
             .clone();
         let freeze = journal::Frozen {
             sequence: 7,
-            serial: 1,
+            serial: dns_proto::Serial::new(1),
             since: 1_791_374_400,
         };
         let frozen = live.with_frozen(&[
@@ -8584,7 +8587,12 @@ ns.iot     IN A  192.168.6.2
             .expect("the frozen zone made again");
         assert_eq!(again.frozen(), Some(freeze));
         let replayed = home
-            .replay(&journal::Transaction::freeze(8, 1, 1, [1; 16]))
+            .replay(&journal::Transaction::freeze(
+                8,
+                dns_proto::Serial::new(1),
+                1,
+                [1; 16],
+            ))
             .expect("the freeze replays");
         assert_eq!(replayed.frozen(), Some(freeze));
         assert_eq!(

@@ -1990,6 +1990,8 @@ pub(crate) fn same_records(one: &Zone, other: &Zone) -> bool {
 pub(crate) mod tests {
     use std::path::PathBuf;
 
+    use dns_proto::Serial;
+
     use super::*;
 
     const META_TEXT: &str = "name = \"home.arpa\"\nkind = \"primary\"\n";
@@ -4337,8 +4339,14 @@ pub(crate) mod tests {
 
         let (at_files, _) = document_of(Path::new(""), &checkpoint_id(), &files).unwrap();
         let change = change_between(&at_files, &at_head);
-        let transaction =
-            zone::journal::Transaction::change(1, (1, 3), 1, [0; 16], &change).unwrap();
+        let transaction = zone::journal::Transaction::change(
+            1,
+            (Serial::new(1), Serial::new(3)),
+            1,
+            [0; 16],
+            &change,
+        )
+        .unwrap();
         let turned_on = transaction
             .added
             .iter()
@@ -4583,13 +4591,13 @@ pub(crate) mod tests {
             .clone();
         let mut after = before.clone();
         if let dns_proto::RData::Soa(soa) = &mut after.rdata {
-            soa.serial += 1;
+            soa.serial = soa.serial.plus(1);
         }
         let serial = at.soa().serial;
         change.removed.insert(0, before);
         change.added.insert(0, after);
         let frame =
-            zone::journal::Transaction::change(1, (serial, serial + 1), 1, [0; 16], &change)
+            zone::journal::Transaction::change(1, (serial, serial.plus(1)), 1, [0; 16], &change)
                 .unwrap();
         at.replay(&frame).unwrap()
     }

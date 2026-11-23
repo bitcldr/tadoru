@@ -13,7 +13,7 @@ use std::time::Duration;
 use dns_proto::transfer::{Difference, Oversized, Pack};
 
 use dns_proto::{
-    Edns, ExtendedError, InfoCode, Message, Name, Opcode, Question, Record, RecordType,
+    Edns, ExtendedError, InfoCode, Message, Name, Opcode, Question, Record, RecordType, Serial,
 };
 use metrics::counter;
 use query_log::Source;
@@ -204,7 +204,7 @@ struct Run {
     /// The id, the apex and the serial of the zone, for the lines of the transfer.
     zone: zone::ZoneId,
     apex: Name<'static>,
-    serial: u32,
+    serial: Serial,
 }
 
 impl Body {
@@ -222,7 +222,7 @@ impl Body {
         }
     }
 
-    fn serial(&self) -> u32 {
+    fn serial(&self) -> Serial {
         match self {
             Self::Whole(zone) => zone.soa().serial,
             Self::Incremental(run) => run.serial,
@@ -273,7 +273,7 @@ pub struct Transfer {
     /// Why an IXFR of the kind `IxfrWhole` gets the whole zone, where the gate is open.
     reason: Option<WholeReason>,
     /// The serial of the client of an IXFR, for the line of its end.
-    from: Option<u32>,
+    from: Option<Serial>,
     deadline: tokio::time::Instant,
     gate: Option<Arc<ConnectionGate>>,
     /// The places of the transfer and the version it holds, which go back when it drops.
@@ -501,7 +501,7 @@ impl Transfer {
             .sent
             .each_ref()
             .map(|sent| sent.load(Ordering::Relaxed));
-        let (zone, serial, client) = (self.body.zone(), self.body.serial(), self.client());
+        let (zone, serial, client) = (self.body.zone(), self.body.serial().value(), self.client());
         match ended {
             Ended::Sent => {
                 outcome(self.kind.family(), "sent");
@@ -512,7 +512,7 @@ impl Transfer {
                     Body::Whole(_) => None,
                 };
                 tracing::info!(%zone, apex = %self.body.apex(), serial, %client,
-                    kind = self.kind.label(), from = self.from, differences,
+                    kind = self.kind.label(), from = self.from.map(Serial::value), differences,
                     reason = self.reason.map(WholeReason::label), records, messages, octets,
                     seconds = self.started.elapsed().as_secs_f64(), "sent a zone transfer");
             }
@@ -659,7 +659,7 @@ impl DnsService {
         // the SOA of the client's version alone (RFC 1995 section 3), whose serial is C.
         let client_serial = match question.qtype {
             RecordType::IXFR => client_serial(request),
-            _ => request.authorities.is_empty().then_some(0),
+            _ => request.authorities.is_empty().then_some(Serial::new(0)),
         };
         let Some(client_serial) =
             client_serial.filter(|_| request.answers.is_empty() && request.additionals.is_empty())
@@ -730,8 +730,8 @@ impl DnsService {
             // Inside the whole-zone time of its apex, a client at any serial must take the whole
             // zone, which never goes over UDP: TC with no record sends it to TCP. The check reads
             // whether the list is empty and why it started empty, and no difference.
-            let behind = client_serial != zone.soa().serial
-                && !dns_proto::is_ahead(client_serial, zone.soa().serial);
+            let behind =
+                client_serial != zone.soa().serial && !client_serial.is_ahead_of(zone.soa().serial);
             return Decision::answer(match zones.in_whole_zone_time(zone) {
                 true => {
                     // No SOA goes, so no line says that one did.
@@ -773,7 +773,7 @@ impl DnsService {
         let kind = match question.qtype {
             RecordType::IXFR => {
                 let serial = zone.soa().serial;
-                let held = client_serial == serial || dns_proto::is_ahead(client_serial, serial);
+                let held = client_serial == serial || client_serial.is_ahead_of(serial);
                 if held && !whole_zone_time {
                     // `dns_transfers_total` counts the SOA answer over TCP as sent, as it did
                     // before.
@@ -894,11 +894,11 @@ impl DnsService {
 fn run_of(
     zones: &zone::Zones,
     zone: &zone::Zone,
-    client: u32,
+    client: Serial,
 ) -> Result<(dns_proto::Record<'static>, Vec<Arc<Difference>>), WholeReason> {
     // C is neither Z nor ahead of it here, so where Z is not ahead of C either, the two lie
     // exactly 2^31 apart.
-    if !dns_proto::is_ahead(zone.soa().serial, client) {
+    if !zone.soa().serial.is_ahead_of(client) {
         return Err(WholeReason::Undefined);
     }
     let Some(list) = zones.differences(zone) else {
@@ -944,7 +944,7 @@ fn kind_of(qtype: RecordType) -> &'static str {
 fn with_the_soa<'a>(
     zone: &zone::Zone,
     ctx: &QueryContext,
-    from: u32,
+    from: Serial,
     answer: IxfrAnswer,
 ) -> Answer<'a> {
     answer.count(ctx);
@@ -968,8 +968,8 @@ fn with_the_soa<'a>(
 pub(crate) struct SoaLine {
     zone: zone::ZoneId,
     client: std::net::IpAddr,
-    from: u32,
-    serial: u32,
+    from: Serial,
+    serial: Serial,
     transport: &'static str,
     kind: &'static str,
 }
@@ -985,6 +985,7 @@ impl SoaLine {
             transport,
             kind,
         } = self;
+        let (from, serial) = (from.value(), serial.value());
         tracing::debug!(%zone, %client, from, serial, transport, kind,
             "answered an IXFR with the SOA");
     }
@@ -992,7 +993,7 @@ impl SoaLine {
 
 /// The serial of the client in the authority section of an IXFR query: exactly one SOA record,
 /// of class IN, at the name of the question, or `None`, which is FORMERR.
-fn client_serial(request: &Message<'_>) -> Option<u32> {
+fn client_serial(request: &Message<'_>) -> Option<Serial> {
     match request.authorities.as_slice() {
         [record]
             if record.class == dns_proto::Class::IN && record.name == request.questions[0].name =>

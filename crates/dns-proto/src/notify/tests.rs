@@ -18,7 +18,7 @@ fn soa(owner: &str, mname: &str, rname: &str, serial: u32) -> Record<'static> {
         RData::Soa(Soa {
             mname: name(mname),
             rname: name(rname),
-            serial,
+            serial: crate::Serial::new(serial),
             refresh: 3600,
             retry: 900,
             expire: 604_800,

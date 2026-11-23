@@ -12,7 +12,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dns_proto::transfer::Difference;
-use dns_proto::{Record, heap_block};
+use dns_proto::{Record, Serial, heap_block};
 
 use crate::digest::wire_form;
 use crate::footprint::{sum, table};
@@ -258,12 +258,11 @@ impl Differences {
     /// starts there: the list is empty, `serial` is the serial of the zone, or this list never held
     /// it. The older serials climb from the first on an arc shorter than half the circle, so a
     /// binary search by the distance from the first finds it.
-    pub fn since(&self, serial: u32) -> Option<&[Arc<Difference>]> {
+    pub fn since(&self, serial: Serial) -> Option<&[Arc<Difference>]> {
         let first = self.list.first()?.older_serial();
-        let distance = |at: u32| at.wrapping_sub(first);
-        let at = self
-            .list
-            .partition_point(|one| distance(one.older_serial()) < distance(serial));
+        let at = self.list.partition_point(|one| {
+            one.older_serial().distance_from(first) < serial.distance_from(first)
+        });
         let found = self.list.get(at)?;
         (found.older_serial() == serial).then(|| self.list.get(at..).unwrap_or_default())
     }
@@ -282,7 +281,7 @@ pub(crate) fn whole_octets_of(zone: &Zone) -> Option<usize> {
 
 /// The step of `one`, from its older serial to its newer one round the circle.
 fn step(one: &Difference) -> u64 {
-    u64::from(one.newer_serial().wrapping_sub(one.older_serial()))
+    u64::from(one.newer_serial().distance_from(one.older_serial()))
 }
 
 /// The sum of the steps of `list`.

@@ -289,9 +289,14 @@ fn full_sets() -> (Zones, Zones, usize) {
 fn evict(c: &mut Criterion) {
     let (empty, full, rounds) = full_sets();
     let id = ZoneId::new("zone-0").expect("an id");
-    let serial = |zones: &Zones| held(zones, &id).soa().serial + 1;
+    let serial = |zones: &Zones| (held(zones, &id).soa().serial).plus(1);
     let large = |zones: &Zones, host: Ipv4Addr| {
-        let zone = read("zone-0", &apex(0), serial(zones), &padded(0, host, true));
+        let zone = read(
+            "zone-0",
+            &apex(0),
+            serial(zones).value(),
+            &padded(0, host, true),
+        );
         zones.with_zone(zone).expect("the set with the large zone")
     };
     let large_on_full = large(&full, ADDRESSES[rounds % 2]);

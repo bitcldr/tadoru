@@ -5,6 +5,7 @@
 
 use std::cell::Cell;
 
+use dns_proto::Serial;
 use state::SerialWitness;
 
 use super::*;
@@ -172,7 +173,7 @@ fn the_first_change_at_until_adds_a_difference_again() {
     let serial = before.soa().serial;
     assert_eq!(
         serials(&live, "example-test"),
-        Some(vec![(serial, serial + 1)])
+        Some(vec![(serial.value(), serial.plus(1).value())])
     );
     assert!(!waits(&live, "example-test"));
     applies(&live, "example-test", &before);
@@ -190,7 +191,7 @@ fn example_row_at(dir: &tempfile::TempDir, first: u32, serial: u32) {
         .find(|row| row.apex == apex)
         .unwrap()
         .clone();
-    (held.first, held.serial) = (first, serial);
+    (held.first, held.serial) = (Serial::new(first), Serial::new(serial));
     store.write_row_as_is(&held).unwrap();
 }
 
@@ -204,7 +205,7 @@ fn moved(dir: &tempfile::TempDir) -> (String, Arc<Live>) {
     let mut moves = Vec::new();
     let logs = logged_debug(|| moves = manager.run_serial_moves(NOW + 150));
     assert!(
-        matches!(moves[0].1, MoveOutcome::Moved { from: 3, .. }),
+        matches!(moves[0].1, MoveOutcome::Moved { from, .. } if from == 3),
         "{moves:?}"
     );
     (logs, live)
@@ -372,7 +373,7 @@ fn accepted(max_expire: Option<u32>) -> (tempfile::TempDir, Arc<ConfigManager>, 
         .unwrap();
     assert!(accepted.left_out.is_empty(), "{:?}", accepted.left_out);
     assert!(accepted.written.is_some());
-    example_old_at(&dir, state::OldSerials::one(2));
+    example_old_at(&dir, state::OldSerials::one(Serial::new(2)));
     let (manager, live, _) = start(&dir, NOW + 60);
     (dir, manager, live)
 }
@@ -443,7 +444,10 @@ fn the_seeds_of_a_first_start_are_uncovered() {
             .map(|row| row.old)
     };
     assert_eq!(arc("example.test"), Some(state::OldSerials::EVERY));
-    assert_eq!(arc("lab.test"), Some(state::OldSerials::new(5, 6)));
+    assert_eq!(
+        arc("lab.test"),
+        Some(state::OldSerials::new(Serial::new(5), Serial::new(6)))
+    );
 }
 
 /// Write the arc of old serials of the quarantine row of `example.test` in `dir` by hand, with the
@@ -454,7 +458,7 @@ fn example_old_at(dir: &tempfile::TempDir, old: state::OldSerials) {
         .unwrap()
         .execute(
             "UPDATE quarantine SET old_first = ?1, old_last = ?2 WHERE apex = ?3",
-            rusqlite::params![old.first(), old.last(), apex],
+            rusqlite::params![old.first().value(), old.last().value(), apex],
         )
         .unwrap();
     assert_eq!(changed, 1);
@@ -548,7 +552,10 @@ fn after_accept_no_difference_starts_at_a_serial_that_no_statement_names() {
             .accept_witness(None, "test", NOW + 10)
             .unwrap();
         if stated {
-            example_old_at(&dir, state::OldSerials::new(100, 103));
+            example_old_at(
+                &dir,
+                state::OldSerials::new(Serial::new(100), Serial::new(103)),
+            );
         }
         let (manager, live, _) = start(&dir, NOW + 60);
         update(&manager, EXAMPLE, "u1", NOW + 120);

@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
+use dns_proto::Serial;
 
 /// A frozen journal that a restore meets, by what the running configuration makes of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,7 +32,7 @@ fn row_at(roots: &Roots, serial: u32) {
         .into_iter()
         .find(|row| row.apex == b"\x04home\x04arpa\x00")
         .unwrap();
-    row.serial = serial;
+    row.serial = Serial::new(serial);
     store.write_row_as_is(&row).unwrap();
 }
 
@@ -618,7 +619,11 @@ fn an_orphan_or_a_waiting_thaw_says_what_the_restored_revision_does() {
             .unwrap_err();
         match at {
             ArchiveAt::AfterFreeze => {
-                assert_eq!(zone.frozen().map(|frozen| frozen.serial), Some(1), "{case}");
+                assert_eq!(
+                    zone.frozen().map(|frozen| frozen.serial),
+                    Some(Serial::new(1)),
+                    "{case}"
+                );
                 assert!(
                     matches!(refused, config::UpdateFailed::Frozen { .. }),
                     "{case}: {refused:?}"

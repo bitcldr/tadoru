@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use dns_proto::Rcode;
+use dns_proto::{Rcode, Serial};
 use state::{JournalPlace, Outcome};
 use tadoru_core::CommandState;
 use zone::Origin;
@@ -5297,7 +5297,7 @@ impl OneReplay {
     }
 
     /// The serial of the zone after the replay, where a transaction past the base was replayed.
-    pub(super) fn replayed_serial(&self) -> Option<u32> {
+    pub(super) fn replayed_serial(&self) -> Option<Serial> {
         self.replayed.as_ref().map(|(zone, _)| zone.soa().serial)
     }
 
@@ -5490,7 +5490,7 @@ impl OpenJournal {
     pub(super) fn append_freeze(
         &mut self,
         command: &tadoru_core::CommandId,
-        serial: u32,
+        serial: Serial,
         now: i64,
     ) -> Result<(JournalPlace, [u8; 32]), Append> {
         let sequence = self.journal.sequence().checked_add(1).ok_or_else(|| {
@@ -5518,8 +5518,8 @@ impl OpenJournal {
     fn append_change(
         &mut self,
         command: &Command,
-        serial_before: u32,
-        serial_after: u32,
+        serial_before: Serial,
+        serial_after: Serial,
         now: i64,
         change: &zone::Change,
     ) -> Result<(JournalPlace, [u8; 32]), Append> {
@@ -5597,7 +5597,7 @@ impl OpenJournal {
         &mut self,
         intended: JournalPlace,
         digest: [u8; 16],
-        serials: (u32, u32),
+        serials: (Serial, Serial),
         now: i64,
         change: &zone::Change,
     ) -> Result<(JournalPlace, [u8; 32]), Append> {
@@ -6014,7 +6014,7 @@ pub(super) mod tests {
         let (transaction, _) = &reading.transactions[0];
         assert_eq!((transaction.kind, transaction.sequence), (Kind::Change, 1));
         assert_eq!(transaction.added.len(), 2, "the record, and the new SOA");
-        assert_eq!(transaction.serial_after, transaction.serial_before + 1);
+        assert_eq!(transaction.serial_after, transaction.serial_before.plus(1));
 
         assert_eq!(
             manager.generations.current().unwrap(),
@@ -6210,8 +6210,8 @@ pub(super) mod tests {
             .map(|(transaction, _)| {
                 (
                     transaction.sequence,
-                    transaction.serial_before,
-                    transaction.serial_after,
+                    transaction.serial_before.value(),
+                    transaction.serial_after.value(),
                 )
             })
             .collect()
@@ -6473,8 +6473,8 @@ pub(super) mod tests {
                 made.append(&Transaction {
                     kind: Kind::Change,
                     sequence: 1,
-                    serial_before: 1,
-                    serial_after: 2,
+                    serial_before: Serial::new(1),
+                    serial_after: Serial::new(2),
                     time: 1,
                     command: command_digest(&id("u0")),
                     removed: Vec::new(),
@@ -8145,7 +8145,7 @@ pub(super) mod tests {
         manager.submit(set("early", "3"), 390).unwrap();
         std::fs::write(
             root_records(&dir),
-            records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+            records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
         )
         .unwrap();
         super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
@@ -8469,7 +8469,11 @@ pub(super) mod tests {
         let (dir, manager, live, frozen) = frozen_serving();
         manager.set_room_for_tests(u64::MAX, running_room(&manager, &live) + 100);
         let comment = format!("; {}\n", "c".repeat(4000));
-        std::fs::write(root_records(&dir), records_at(frozen.serial + 1, &comment)).unwrap();
+        std::fs::write(
+            root_records(&dir),
+            records_at(frozen.serial.plus(1).value(), &comment),
+        )
+        .unwrap();
         let refused = manager.thaw(
             &example_test(),
             id("thaw-1"),
@@ -9121,8 +9125,8 @@ pub(super) mod tests {
         made.append(&Transaction {
             kind: Kind::Change,
             sequence: 1,
-            serial_before: 1,
-            serial_after: 2,
+            serial_before: Serial::new(1),
+            serial_after: Serial::new(2),
             time: 1,
             command: [5; 16],
             removed: Vec::new(),
@@ -10984,7 +10988,7 @@ pub(super) mod tests {
     /// The serial of `example-test` after the last transaction of its journal in `dir`.
     fn last_serial(dir: &tempfile::TempDir) -> u32 {
         let reading = zone::journal::read(&std::fs::read(journal(dir)).unwrap()).unwrap();
-        reading.transactions.last().unwrap().0.serial_after
+        reading.transactions.last().unwrap().0.serial_after.value()
     }
 
     /// Append `transactions` to the journal of `example-test` in `dir`, and record the last of them
@@ -11043,7 +11047,7 @@ pub(super) mod tests {
     fn freeze_at(serial: u32) -> zone::journal::Frozen {
         zone::journal::Frozen {
             sequence: 2,
-            serial,
+            serial: Serial::new(serial),
             since: 1_791_374_400,
         }
     }
@@ -11067,7 +11071,12 @@ pub(super) mod tests {
         append_marks(
             &dir,
             &manager,
-            &[Transaction::freeze(2, serial, 1_791_374_400, [6; 16])],
+            &[Transaction::freeze(
+                2,
+                Serial::new(serial),
+                1_791_374_400,
+                [6; 16],
+            )],
         );
         drop(manager);
         let (manager, live, replayed) = restarted(&dir);
@@ -11087,7 +11096,7 @@ pub(super) mod tests {
             zone: "example-test".into(),
             sequence: freeze.sequence + 1,
             serial_before: freeze.serial_after,
-            serial_after: freeze.serial_after + 1,
+            serial_after: freeze.serial_after.plus(1),
             time,
             command: [7; 16],
             bumped_from: None,
@@ -11214,7 +11223,7 @@ pub(super) mod tests {
         set(
             &mut marks,
             crate::generation::ThawRecord {
-                serial_before: thaw.serial_before + 1,
+                serial_before: thaw.serial_before.plus(1),
                 ..thaw.clone()
             },
         );
@@ -11280,8 +11289,8 @@ pub(super) mod tests {
         let change = Transaction {
             kind: Kind::Change,
             sequence: 3,
-            serial_before: serial,
-            serial_after: serial + 1,
+            serial_before: Serial::new(serial),
+            serial_after: Serial::new(serial + 1),
             time: 1_791_374_500,
             command: [7; 16],
             removed: Vec::new(),
@@ -11296,7 +11305,7 @@ pub(super) mod tests {
             &dir,
             &manager,
             &[
-                Transaction::freeze(2, serial, 1_791_374_400, [6; 16]),
+                Transaction::freeze(2, Serial::new(serial), 1_791_374_400, [6; 16]),
                 change,
             ],
         );
@@ -11346,7 +11355,7 @@ pub(super) mod tests {
                 .clone();
             let mut after = before.clone();
             if let dns_proto::RData::Soa(soa) = &mut after.rdata {
-                soa.serial += 1;
+                soa.serial = soa.serial.plus(1);
             }
             let serial = zone.soa().serial;
             let change = match turning_off {
@@ -11367,7 +11376,7 @@ pub(super) mod tests {
             };
             Transaction::change(
                 sequence,
-                (serial, serial + 1),
+                (serial, serial.plus(1)),
                 1_791_374_500,
                 [8; 16],
                 &change,
@@ -11447,7 +11456,12 @@ pub(super) mod tests {
         append_marks(
             &dir,
             &manager,
-            &[Transaction::freeze(2, serial, 1_791_374_400, [6; 16])],
+            &[Transaction::freeze(
+                2,
+                Serial::new(serial),
+                1_791_374_400,
+                [6; 16],
+            )],
         );
         drop(manager);
         let (_manager, live, _replayed) = restarted_with(&dir, |manager| {
@@ -11526,9 +11540,9 @@ pub(super) mod tests {
     #[test]
     fn a_generation_that_stops_a_frozen_zone_forgets_its_freeze() {
         let (dir, manager, live, _replayed, serial) = frozen_start();
-        let mut change = Transaction::freeze(3, serial, 1_791_374_500, [7; 16]);
+        let mut change = Transaction::freeze(3, Serial::new(serial), 1_791_374_500, [7; 16]);
         change.kind = Kind::Change;
-        change.serial_after = serial + 1;
+        change.serial_after = Serial::new(serial + 1);
         append_marks(&dir, &manager, &[change]);
         generation(&manager, "note", note(), 300);
         let served = example_served(&live);
@@ -11567,7 +11581,12 @@ pub(super) mod tests {
         append_marks(
             &dir,
             &manager,
-            &[Transaction::freeze(2, serial, 1_791_374_400, [6; 16])],
+            &[Transaction::freeze(
+                2,
+                Serial::new(serial),
+                1_791_374_400,
+                [6; 16],
+            )],
         );
         drop(manager);
         let (_manager, live, replayed) = restarted(&dir);
@@ -11639,10 +11658,10 @@ pub(super) mod tests {
             let (_manager, live, replayed) = restarted(&dir);
             (example_served(&live), replayed)
         };
-        let mut change = Transaction::freeze(1, 1, 1, [5; 16]);
+        let mut change = Transaction::freeze(1, Serial::new(1), 1, [5; 16]);
         change.kind = Kind::Change;
-        change.serial_after = 2;
-        let freeze = Transaction::freeze(2, 2, 1_791_374_400, [6; 16]);
+        change.serial_after = Serial::new(2);
+        let freeze = Transaction::freeze(2, Serial::new(2), 1_791_374_400, [6; 16]);
         let (served, replayed) = listed(&[change.clone(), freeze.clone()]);
         assert!(
             replayed
@@ -11654,8 +11673,8 @@ pub(super) mod tests {
 
         let mut after = change.clone();
         after.sequence = 3;
-        after.serial_before = 2;
-        after.serial_after = 3;
+        after.serial_before = Serial::new(2);
+        after.serial_after = Serial::new(3);
         let (served, replayed) = listed(&[change, freeze, after]);
         assert!(
             replayed
@@ -11681,7 +11700,12 @@ pub(super) mod tests {
         append_marks(
             &dir,
             &manager,
-            &[Transaction::freeze(2, serial, 1_791_374_400, [6; 16])],
+            &[Transaction::freeze(
+                2,
+                Serial::new(serial),
+                1_791_374_400,
+                [6; 16],
+            )],
         );
         drop(manager);
         let path = journal(&dir);
@@ -11737,7 +11761,12 @@ pub(super) mod tests {
         append_marks(
             &dir,
             &manager,
-            &[Transaction::freeze(2, serial, 1_791_374_400, [6; 16])],
+            &[Transaction::freeze(
+                2,
+                Serial::new(serial),
+                1_791_374_400,
+                [6; 16],
+            )],
         );
         drop(manager);
         let (manager, live, replayed) = restarted(&dir);
@@ -11766,7 +11795,12 @@ pub(super) mod tests {
         append_marks(
             &dir,
             &manager,
-            &[Transaction::freeze(4, serial, 1_791_374_400, [6; 16])],
+            &[Transaction::freeze(
+                4,
+                Serial::new(serial),
+                1_791_374_400,
+                [6; 16],
+            )],
         );
         drop(manager);
         let (manager, _live, _replayed) = restarted_with(&dir, |manager| {
@@ -11967,7 +12001,7 @@ pub(super) mod tests {
             zone: "example-test".into(),
             sequence: frozen.sequence + 1,
             serial_before: frozen.serial,
-            serial_after: serial,
+            serial_after: Serial::new(serial),
             time: 1_791_400_000,
             command: [9; 16],
             bumped_from: None,
@@ -11982,29 +12016,33 @@ pub(super) mod tests {
     #[test]
     fn the_applier_holds_a_thaw_to_its_journal_and_its_files() {
         let (_dir, manager, live, frozen) = frozen_serving();
-        let next = frozen.serial + 1;
-        let edit = || records_at(next, "new IN A 192.0.2.9\n");
+        let next = frozen.serial.plus(1);
+        let edit = || records_at(next.value(), "new IN A 192.0.2.9\n");
         let wrong = [
             (
                 crate::generation::ThawRecord {
                     sequence: frozen.sequence + 2,
-                    ..thaw_of(frozen, next)
+                    ..thaw_of(frozen, next.value())
                 },
                 edit(),
                 "does not end in the freeze",
             ),
             (
                 crate::generation::ThawRecord {
-                    serial_before: frozen.serial + 7,
-                    ..thaw_of(frozen, next)
+                    serial_before: frozen.serial.plus(7),
+                    ..thaw_of(frozen, next.value())
                 },
                 edit(),
                 "does not end in the freeze",
             ),
-            (thaw_of(frozen, next + 1), edit(), "another serial"),
             (
-                thaw_of(frozen, frozen.serial),
-                records_at(frozen.serial, "new IN A 192.0.2.9\n"),
+                thaw_of(frozen, next.plus(1).value()),
+                edit(),
+                "another serial",
+            ),
+            (
+                thaw_of(frozen, frozen.serial.value()),
+                records_at(frozen.serial.value(), "new IN A 192.0.2.9\n"),
                 "the serial did not move",
             ),
         ];
@@ -12020,7 +12058,7 @@ pub(super) mod tests {
 
         let applied = manager
             .submit(
-                thaw_command("thaw-right", edit(), thaw_of(frozen, next)),
+                thaw_command("thaw-right", edit(), thaw_of(frozen, next.value())),
                 410,
             )
             .unwrap();
@@ -12030,7 +12068,7 @@ pub(super) mod tests {
             .recorded_generation(applied.revision)
             .unwrap()
             .unwrap();
-        assert_eq!(record.thaws, [thaw_of(frozen, next)]);
+        assert_eq!(record.thaws, [thaw_of(frozen, next.value())]);
         let marks = record
             .journals
             .iter()
@@ -12047,20 +12085,20 @@ pub(super) mod tests {
     #[test]
     fn a_thaw_is_appended_after_its_flip() {
         let (dir, manager, _live, frozen) = frozen_serving();
-        let next = frozen.serial + 1;
+        let next = frozen.serial.plus(1);
         manager
             .submit(
                 thaw_command(
                     "thaw-right",
-                    records_at(next, "new IN A 192.0.2.9\n"),
-                    thaw_of(frozen, next),
+                    records_at(next.value(), "new IN A 192.0.2.9\n"),
+                    thaw_of(frozen, next.value()),
                 ),
                 410,
             )
             .unwrap();
         assert_eq!(
             *journal_of(&dir).last().unwrap(),
-            thaw_of(frozen, next).transaction()
+            thaw_of(frozen, next.value()).transaction()
         );
         assert_eq!(
             manager.files_held(&example_test()),
@@ -12089,7 +12127,7 @@ pub(super) mod tests {
                 .holds()
                 .any(|record| record.name.to_string().starts_with("h0."))
         );
-        let at_freeze = records_at(frozen.serial, "h0 IN A 192.0.2.1\n");
+        let at_freeze = records_at(frozen.serial.value(), "h0 IN A 192.0.2.1\n");
         let turned = |serial: u32| {
             at_freeze
                 .replace(&format!("( {} ", frozen.serial), &format!("( {serial} "))
@@ -12099,8 +12137,8 @@ pub(super) mod tests {
             .submit(
                 thaw_command(
                     "thaw-equal",
-                    turned(frozen.serial),
-                    thaw_of(frozen, frozen.serial),
+                    turned(frozen.serial.value()),
+                    thaw_of(frozen, frozen.serial.value()),
                 ),
                 400,
             )
@@ -12113,8 +12151,8 @@ pub(super) mod tests {
             .submit(
                 thaw_command(
                     "thaw-ahead",
-                    turned(frozen.serial + 1),
-                    thaw_of(frozen, frozen.serial + 1),
+                    turned(frozen.serial.plus(1).value()),
+                    thaw_of(frozen, frozen.serial.plus(1).value()),
                 ),
                 410,
             )
@@ -12179,8 +12217,8 @@ pub(super) mod tests {
             .submit(
                 thaw_command(
                     "thaw-1",
-                    records_at(frozen.serial + 1, ""),
-                    thaw_of(frozen, frozen.serial + 1),
+                    records_at(frozen.serial.plus(1).value(), ""),
+                    thaw_of(frozen, frozen.serial.plus(1).value()),
                 ),
                 400,
             )
@@ -12199,8 +12237,8 @@ pub(super) mod tests {
             .submit(
                 thaw_command(
                     "thaw-1",
-                    records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
-                    thaw_of(frozen, frozen.serial + 1),
+                    records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
+                    thaw_of(frozen, frozen.serial.plus(1).value()),
                 ),
                 400,
             )
@@ -12222,8 +12260,8 @@ pub(super) mod tests {
         let (_dir, manager, _live, frozen) = frozen_serving();
         let thaw = thaw_command(
             "thaw-1",
-            records_at(frozen.serial + 1, ""),
-            thaw_of(frozen, frozen.serial + 1),
+            records_at(frozen.serial.plus(1).value(), ""),
+            thaw_of(frozen, frozen.serial.plus(1).value()),
         );
         let error = manager
             .submit(
@@ -12248,7 +12286,7 @@ pub(super) mod tests {
         let (dir, manager, live, frozen) = frozen_serving();
         std::fs::write(
             root_records(&dir),
-            records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+            records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
         )
         .unwrap();
         let super::super::Thaw::Made(applied) = manager
@@ -12271,7 +12309,7 @@ pub(super) mod tests {
         assert_eq!(thaw.sequence, frozen.sequence + 1);
         assert_eq!(
             (thaw.serial_before, thaw.serial_after),
-            (frozen.serial, frozen.serial + 1)
+            (frozen.serial, frozen.serial.plus(1))
         );
         let record = manager
             .recorded_generation(applied.revision)
@@ -12309,7 +12347,7 @@ pub(super) mod tests {
         let (dir, manager, live, frozen) = frozen_serving();
         std::fs::write(
             root_records(&dir),
-            records_at(frozen.serial, "new IN A 192.0.2.9\n"),
+            records_at(frozen.serial.value(), "new IN A 192.0.2.9\n"),
         )
         .unwrap();
         let journal_bytes = std::fs::read(journal(&dir)).unwrap();
@@ -12359,7 +12397,7 @@ pub(super) mod tests {
         let (dir, manager, live, frozen) = frozen_serving();
         std::fs::write(
             root_records(&dir),
-            records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+            records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
         )
         .unwrap();
         super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
@@ -12391,11 +12429,14 @@ pub(super) mod tests {
     /// The edit of `example-test` at the serial of `frozen`, written into the config root, and the
     /// text that `--serial-bump` makes of it.
     fn bump_edit(dir: &tempfile::TempDir, frozen: zone::journal::Frozen) -> (String, String) {
-        let edit = records_at(frozen.serial, "; kept by hand\nnew IN A 192.0.2.9\n");
+        let edit = records_at(
+            frozen.serial.value(),
+            "; kept by hand\nnew IN A 192.0.2.9\n",
+        );
         std::fs::write(root_records(dir), &edit).unwrap();
         let bumped = edit.replace(
             &format!("( {} ", frozen.serial),
-            &format!("( {} ", frozen.serial + 1),
+            &format!("( {} ", frozen.serial.plus(1)),
         );
         (edit, bumped)
     }
@@ -12478,7 +12519,7 @@ pub(super) mod tests {
         let (dir_kept, manager_kept, _live_kept, frozen_kept) = frozen_serving();
         std::fs::write(
             root_records(&dir_kept),
-            records_at(frozen_kept.serial + 5, "new IN A 192.0.2.9\n"),
+            records_at(frozen_kept.serial.plus(5).value(), "new IN A 192.0.2.9\n"),
         )
         .unwrap();
         let super::super::Thaw::Made(kept) = manager_kept
@@ -12502,7 +12543,7 @@ pub(super) mod tests {
         // Another text after the thaw is somebody's edit: the pass takes it as one, and refuses it
         // as a hand edit of a dynamic zone, and the text stays.
         let later = records_at(
-            frozen.serial + 7,
+            frozen.serial.plus(7).value(),
             "new IN A 192.0.2.9\nlater IN A 192.0.2.10\n",
         );
         std::fs::write(root_records(&dir), &later).unwrap();
@@ -12528,7 +12569,7 @@ pub(super) mod tests {
         let (edit, bumped) = bump_edit(&dir, frozen);
         thaw_crashing(manager, super::super::CrashBefore::Projection);
         assert_eq!(std::fs::read_to_string(root_records(&dir)).unwrap(), edit);
-        assert_bumped_after_start(&dir, &bumped, frozen.serial + 1);
+        assert_bumped_after_start(&dir, &bumped, frozen.serial.plus(1).value());
     }
 
     /// A crash before the flip of a bumped thaw leaves its generation staged. The recovery of the
@@ -12540,7 +12581,7 @@ pub(super) mod tests {
         let (edit, bumped) = bump_edit(&dir, frozen);
         thaw_crashing(manager, super::super::CrashBefore::Flip);
         assert_eq!(std::fs::read_to_string(root_records(&dir)).unwrap(), edit);
-        assert_bumped_after_start(&dir, &bumped, frozen.serial + 1);
+        assert_bumped_after_start(&dir, &bumped, frozen.serial.plus(1).value());
     }
 
     /// `static-test`, a zone with no update policy, frozen, with an edit in the config root that
@@ -12571,9 +12612,16 @@ pub(super) mod tests {
         std::fs::write(&path, &edit).unwrap();
         let bumped = edit.replace(
             &format!("( {} ", frozen.serial),
-            &format!("( {} ", frozen.serial + 1),
+            &format!("( {} ", frozen.serial.plus(1)),
         );
-        (dir, manager, live, edit, bumped, frozen.serial + 1)
+        (
+            dir,
+            manager,
+            live,
+            edit,
+            bumped,
+            frozen.serial.plus(1).value(),
+        )
     }
 
     /// The command id `text`.
@@ -12583,13 +12631,15 @@ pub(super) mod tests {
 
     /// The serial that `live` serves for `static-test`.
     fn static_serial(live: &Live) -> u32 {
-        live.load()
+        (live
+            .load()
             .zones
             .iter()
             .find(|zone| zone.id().as_str() == "static-test")
             .unwrap()
             .soa()
-            .serial
+            .serial)
+            .value()
     }
 
     /// A pass of the watcher over `manager`, which must import nothing and refuse nothing.
@@ -12711,11 +12761,11 @@ pub(super) mod tests {
         use sha2::Digest as _;
         let (dir, manager, live, frozen) = frozen_serving();
         let (edit, bumped) = bump_edit(&dir, frozen);
-        let next = frozen.serial + 1;
+        let next = frozen.serial.plus(1);
         let digest = |text: &str| <[u8; 32]>::from(sha2::Sha256::digest(text.as_bytes()));
         let bound = |replaced| crate::generation::ThawRecord {
             bumped_from: Some(replaced),
-            ..thaw_of(frozen, next)
+            ..thaw_of(frozen, next.value())
         };
         let revision = manager.generations.current().unwrap();
         for (number, (thaw, records, says)) in [
@@ -12839,7 +12889,7 @@ pub(super) mod tests {
         let (edit, bumped) = bump_edit(&dir, frozen);
         let thaw = crate::generation::ThawRecord {
             bumped_from: Some(<[u8; 32]>::from(sha2::Sha256::digest(edit.as_bytes()))),
-            ..thaw_of(frozen, frozen.serial + 1)
+            ..thaw_of(frozen, frozen.serial.plus(1).value())
         };
         let zone = dir.path().join("config/zones/example-test");
         let outside = dir.path().join("outside");
@@ -12932,7 +12982,10 @@ pub(super) mod tests {
     #[test]
     fn a_serial_bump_moves_only_the_serial_of_the_file() {
         let (dir, manager, live, frozen) = frozen_serving();
-        let edit = records_at(frozen.serial, "; kept by hand\nnew IN A 192.0.2.9\n");
+        let edit = records_at(
+            frozen.serial.value(),
+            "; kept by hand\nnew IN A 192.0.2.9\n",
+        );
         std::fs::write(root_records(&dir), &edit).unwrap();
         let super::super::Thaw::Made(applied) = manager
             .thaw(
@@ -12946,7 +12999,7 @@ pub(super) mod tests {
         else {
             panic!("the thaw is made");
         };
-        let next = frozen.serial + 1;
+        let next = frozen.serial.plus(1);
         assert_eq!(example_served(&live).soa().serial, next);
         assert!(holds_new(&live));
         let written = std::fs::read_to_string(
@@ -12970,10 +13023,10 @@ pub(super) mod tests {
 
         // A serial ahead already stays as written.
         let (dir, manager, live, frozen) = frozen_serving();
-        let ahead = frozen.serial + 5;
+        let ahead = frozen.serial.plus(5);
         std::fs::write(
             root_records(&dir),
-            records_at(ahead, "new IN A 192.0.2.9\n"),
+            records_at(ahead.value(), "new IN A 192.0.2.9\n"),
         )
         .unwrap();
         manager
@@ -13005,7 +13058,7 @@ pub(super) mod tests {
         // A serial written below the freeze moves to the serial after the freeze, not after the
         // one written.
         let (dir, manager, live, frozen) = frozen_serving();
-        let below = frozen.serial - 1;
+        let below = frozen.serial.minus(1).value();
         std::fs::write(
             root_records(&dir),
             records_at(below, "new IN A 192.0.2.9\n"),
@@ -13020,10 +13073,10 @@ pub(super) mod tests {
                 crate::ThawSerial::Bump,
             )
             .unwrap();
-        assert_eq!(example_served(&live).soa().serial, frozen.serial + 1);
+        assert_eq!(example_served(&live).soa().serial, frozen.serial.plus(1));
         let text = std::fs::read_to_string(root_records(&dir)).unwrap();
         assert!(
-            text.contains(&format!("( {} ", frozen.serial + 1)),
+            text.contains(&format!("( {} ", frozen.serial.plus(1))),
             "{text}"
         );
     }
@@ -13060,7 +13113,7 @@ pub(super) mod tests {
             )
             .unwrap();
         let served = example_served(&live);
-        assert_eq!(served.soa().serial, frozen.serial + 1);
+        assert_eq!(served.soa().serial, frozen.serial.plus(1));
         assert_eq!(served.anames().len(), 1);
         assert_eq!(served.frozen(), None);
     }
@@ -13077,7 +13130,7 @@ pub(super) mod tests {
                 .freeze(&example_test(), id("freeze-1"), operator(), 300)
                 .unwrap();
             let serial = example_served(&live).soa().serial;
-            let edit = records_at(serial, "new IN A 192.0.2.9\n");
+            let edit = records_at(serial.value(), "new IN A 192.0.2.9\n");
             std::fs::write(root_records(&dir), edit).unwrap();
             (dir, manager, live, serial)
         };
@@ -13117,7 +13170,7 @@ pub(super) mod tests {
         )
         .unwrap();
         bump(&manager);
-        assert_eq!(example_served(&live).soa().serial, serial.wrapping_add(1));
+        assert_eq!(example_served(&live).soa().serial, serial.plus(1));
     }
 
     /// A serial bump of a `records.zone` that `$INCLUDE` splits is refused, and the zone stays
@@ -13585,7 +13638,7 @@ pub(super) mod tests {
         );
         std::fs::write(
             root_records(&dir),
-            records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+            records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
         )
         .unwrap();
         manager
@@ -13633,7 +13686,7 @@ pub(super) mod tests {
         let (dir, manager, _live, frozen) = frozen_serving();
         std::fs::write(
             root_records(&dir),
-            records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+            records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
         )
         .unwrap();
         super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
@@ -14518,7 +14571,7 @@ pub(super) mod tests {
         let (dir, manager, _live, frozen) = frozen_serving();
         std::fs::write(
             root_records(&dir),
-            records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+            records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
         )
         .unwrap();
         super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
@@ -14620,7 +14673,7 @@ pub(super) mod tests {
         let (dir, manager, _live, frozen) = frozen_serving();
         std::fs::write(
             root_records(&dir),
-            records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+            records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
         )
         .unwrap();
         let error = manager
@@ -14691,8 +14744,8 @@ pub(super) mod tests {
             .submit(
                 thaw_command(
                     "thaw-1",
-                    records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
-                    thaw_of(frozen, frozen.serial + 1),
+                    records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
+                    thaw_of(frozen, frozen.serial.plus(1).value()),
                 ),
                 400,
             )
@@ -14742,7 +14795,7 @@ pub(super) mod tests {
                  @  IN SOA ns.other.test. admin.other.test. ( {} 3600 600 604800 300 )\n\
                  @  IN NS  ns.other.test.\n\
                  ns IN A   192.0.2.1\n",
-                frozen.serial + 1
+                frozen.serial.plus(1)
             ),
         )
         .unwrap();
@@ -14833,7 +14886,7 @@ pub(super) mod tests {
         let at_freeze = manager.generations.current().unwrap().unwrap();
         std::fs::write(
             root_records(&dir),
-            records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+            records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
         )
         .unwrap();
         let super::super::Thaw::Made(thawed) = manager
@@ -14895,8 +14948,8 @@ pub(super) mod tests {
             .submit(
                 thaw_command(
                     "thaw-1",
-                    records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
-                    thaw_of(frozen, frozen.serial + 1),
+                    records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
+                    thaw_of(frozen, frozen.serial.plus(1).value()),
                 ),
                 400,
             )
@@ -15019,8 +15072,8 @@ pub(super) mod tests {
             manager.submit(
                 thaw_command(
                     "thaw-1",
-                    records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
-                    thaw_of(frozen, frozen.serial + 1),
+                    records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
+                    thaw_of(frozen, frozen.serial.plus(1).value()),
                 ),
                 400,
             )
@@ -15057,7 +15110,7 @@ pub(super) mod tests {
         drop(manager);
         let mut damaged = std::fs::read(journal(&dir)).unwrap();
         let mut frame = Vec::new();
-        Transaction::freeze(frozen.sequence + 2, 1, 1, [7; 16])
+        Transaction::freeze(frozen.sequence + 2, Serial::new(1), 1, [7; 16])
             .write(&mut frame)
             .unwrap();
         let last = frame.len() - 1;
@@ -15071,7 +15124,7 @@ pub(super) mod tests {
         let reading = zone::journal::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
         assert_eq!(
             reading.transactions.last().unwrap().0,
-            thaw_of(frozen, frozen.serial + 1).transaction(),
+            thaw_of(frozen, frozen.serial.plus(1).value()).transaction(),
             "the cut keeps the thaw"
         );
         let manager = stopped(&dir);
@@ -15141,8 +15194,8 @@ pub(super) mod tests {
             if at == last
                 && let Some(serial) = serial
             {
-                transaction.serial_before = serial;
-                transaction.serial_after = serial;
+                transaction.serial_before = Serial::new(serial);
+                transaction.serial_after = Serial::new(serial);
             }
             transaction.write(&mut out).unwrap();
         }
@@ -15236,7 +15289,7 @@ pub(super) mod tests {
     #[test]
     fn a_remake_of_a_journal_that_ends_in_another_freeze_is_refused() {
         let (dir, frozen) = thaw_not_appended();
-        rewrite_journal(&dir, [0x55; 16], None, Some(frozen.serial + 3));
+        rewrite_journal(&dir, [0x55; 16], None, Some(frozen.serial.plus(3).value()));
         let bytes = std::fs::read(journal(&dir)).unwrap();
         let error = stopped(&dir)
             .decide_remake(&example_test())
@@ -15256,7 +15309,7 @@ pub(super) mod tests {
         assert_eq!(recovered.thawed, [example_test()]);
         assert_eq!(
             *journal_of(&dir).last().unwrap(),
-            thaw_of(frozen, frozen.serial + 1).transaction()
+            thaw_of(frozen, frozen.serial.plus(1).value()).transaction()
         );
         let served = example_served(&live);
         assert!(served.stopped().is_none() && served.frozen().is_none());
@@ -15275,7 +15328,7 @@ pub(super) mod tests {
     fn the_start_cuts_a_torn_thaw_and_appends_it() {
         let (dir, frozen) = thaw_not_appended();
         let mut frame = Vec::new();
-        thaw_of(frozen, frozen.serial + 1)
+        thaw_of(frozen, frozen.serial.plus(1).value())
             .transaction()
             .write(&mut frame)
             .unwrap();
@@ -15297,7 +15350,7 @@ pub(super) mod tests {
         let (dir, frozen) = thaw_not_appended();
         let other = crate::generation::ThawRecord {
             time: 1,
-            ..thaw_of(frozen, frozen.serial + 1)
+            ..thaw_of(frozen, frozen.serial.plus(1).value())
         };
         let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
         append_marks(&dir, &manager, &[other.transaction()]);
@@ -15333,7 +15386,7 @@ pub(super) mod tests {
         // Before the stage: nothing but the edit in the config root.
         std::fs::write(
             dir.path().join("config/zones/example-test/records.zone"),
-            records_at(frozen.serial + 1, "new IN A 192.0.2.9\n"),
+            records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
         )
         .unwrap();
         drop(manager);
@@ -15342,13 +15395,13 @@ pub(super) mod tests {
         assert_eq!(example_served(&live).frozen(), Some(frozen));
 
         // Staged, recorded as staged, and the pointer not moved.
-        let thaw = thaw_of(frozen, frozen.serial + 1);
+        let thaw = thaw_of(frozen, frozen.serial.plus(1).value());
         let current = manager.generations.current().unwrap().unwrap();
         let mut files = manager.current_files(Some(current)).unwrap();
         files.insert(
             std::path::PathBuf::from("zones/example-test/records.zone"),
             (
-                records_at(frozen.serial + 1, "new IN A 192.0.2.9\n").into_bytes(),
+                records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n").into_bytes(),
                 crate::generation::Scope::Shared,
             ),
         );
@@ -15407,7 +15460,7 @@ pub(super) mod tests {
             frozen,
             zone::journal::Frozen {
                 sequence: 4,
-                serial,
+                serial: Serial::new(serial),
                 since: 300
             }
         );
@@ -15422,7 +15475,10 @@ pub(super) mod tests {
             "the checkpoint holds the updates"
         );
         let last = journal_of(&dir).pop().unwrap();
-        assert_eq!(last, Transaction::freeze(4, serial, 300, last.command));
+        assert_eq!(
+            last,
+            Transaction::freeze(4, Serial::new(serial), 300, last.command)
+        );
         assert_eq!(example_served(&live).frozen(), Some(frozen));
         assert!(serves(&live, "h2"));
         drop(manager);
@@ -15802,7 +15858,7 @@ pub(super) mod tests {
         opened
             .append(&Transaction::freeze(
                 reading.sequence() + 1,
-                serial,
+                Serial::new(serial),
                 250,
                 [9; 16],
             ))
@@ -15935,7 +15991,12 @@ pub(super) mod tests {
         append_marks(
             &dir,
             &manager,
-            &[Transaction::freeze(2, serial + 5, 1_791_374_400, [6; 16])],
+            &[Transaction::freeze(
+                2,
+                Serial::new(serial + 5),
+                1_791_374_400,
+                [6; 16],
+            )],
         );
         let error = manager
             .freeze(&example_test(), id("freeze-1"), operator(), 300)
@@ -16141,12 +16202,17 @@ pub(super) mod tests {
         };
         let mut made =
             Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
-        let mut change = Transaction::freeze(1, 1, 1, [5; 16]);
+        let mut change = Transaction::freeze(1, Serial::new(1), 1, [5; 16]);
         change.kind = Kind::Change;
-        change.serial_after = 2;
+        change.serial_after = Serial::new(2);
         made.append(&change).unwrap();
-        made.append(&Transaction::freeze(2, 2, 1_791_374_400, [6; 16]))
-            .unwrap();
+        made.append(&Transaction::freeze(
+            2,
+            Serial::new(2),
+            1_791_374_400,
+            [6; 16],
+        ))
+        .unwrap();
         drop(made);
         let rename = |from: &str, to: &str| {
             manager
@@ -16170,7 +16236,7 @@ pub(super) mod tests {
         // A damaged frame after the freeze, which the start stops for, and a cut before it.
         let mut damaged = bytes.clone();
         let mut frame = Vec::new();
-        Transaction::freeze(3, 2, 1, [7; 16])
+        Transaction::freeze(3, Serial::new(2), 1, [7; 16])
             .write(&mut frame)
             .unwrap();
         let last = frame.len() - 1;
@@ -16270,8 +16336,8 @@ pub(super) mod tests {
             made.append(&Transaction {
                 kind: Kind::Change,
                 sequence,
-                serial_before: 1,
-                serial_after: 2,
+                serial_before: Serial::new(1),
+                serial_after: Serial::new(2),
                 time: 1,
                 command: [5; 16],
                 removed: Vec::new(),
@@ -16531,8 +16597,8 @@ pub(super) mod tests {
         made.append(&Transaction {
             kind: Kind::Change,
             sequence: 1,
-            serial_before: 1,
-            serial_after: 2,
+            serial_before: Serial::new(1),
+            serial_after: Serial::new(2),
             time: 1,
             command: [5; 16],
             removed: Vec::new(),
@@ -17289,13 +17355,15 @@ pub(super) mod tests {
 
     /// The serial of the zone that `live` serves.
     fn served_serial(live: &Live) -> u32 {
-        live.load()
+        (live
+            .load()
             .zones
             .iter()
             .find(|zone| zone.id() == &example_test())
             .unwrap()
             .soa()
-            .serial
+            .serial)
+            .value()
     }
 
     /// An update moves the serial by the scheme of `[zones]` in `server.toml`: under `date`, the
@@ -18050,8 +18118,8 @@ pub(super) mod tests {
                     made.append(&Transaction {
                         kind: Kind::Change,
                         sequence,
-                        serial_before: 1,
-                        serial_after: 2,
+                        serial_before: Serial::new(1),
+                        serial_after: Serial::new(2),
                         time: 1,
                         command: command_digest(&id("u0")),
                         removed: Vec::new(),
@@ -20405,8 +20473,8 @@ pub(super) mod tests {
             wrong.sequence = bad;
             match case {
                 "does not replay" => {
-                    wrong.serial_before = wrong.serial_before.wrapping_add(7);
-                    wrong.serial_after = wrong.serial_after.wrapping_add(7);
+                    wrong.serial_before = wrong.serial_before.plus(7);
+                    wrong.serial_after = wrong.serial_after.plus(7);
                 }
                 _ => wrong.time += 1,
             }
@@ -20449,8 +20517,8 @@ pub(super) mod tests {
             .iter()
             .map(|(transaction, _)| transaction.clone())
             .collect();
-        frames[1].serial_before = frames[1].serial_before.wrapping_add(7);
-        frames[1].serial_after = frames[1].serial_after.wrapping_add(7);
+        frames[1].serial_before = frames[1].serial_before.plus(7);
+        frames[1].serial_after = frames[1].serial_after.plus(7);
         frames[2].time += 1;
         std::fs::remove_file(journal(&dir)).unwrap();
         let mut again = Journal::create(&zones, &reading.header).unwrap();
@@ -25376,8 +25444,8 @@ pub(super) mod tests {
         let first = &reading.transactions[0].0;
         let mut wrong = first.clone();
         wrong.sequence = 2;
-        wrong.serial_before = first.serial_before.wrapping_add(7);
-        wrong.serial_after = first.serial_after.wrapping_add(7);
+        wrong.serial_before = first.serial_before.plus(7);
+        wrong.serial_after = first.serial_after.plus(7);
         open.append(&wrong).unwrap();
         drop(open);
         let path = journal(&dir);
@@ -27009,8 +27077,8 @@ pub(super) mod tests {
             .append(&Transaction {
                 kind: Kind::Change,
                 sequence: 1,
-                serial_before: 1,
-                serial_after: 2,
+                serial_before: Serial::new(1),
+                serial_after: Serial::new(2),
                 time: 1,
                 command: command_digest(&id(command)),
                 removed: Vec::new(),
@@ -27105,7 +27173,13 @@ pub(super) mod tests {
             },
         ] {
             assert!(matches!(
-                journal_of.append_change_at(wrong, [0; 16], (1, 2), 100, &change),
+                journal_of.append_change_at(
+                    wrong,
+                    [0; 16],
+                    (Serial::new(1), Serial::new(2)),
+                    100,
+                    &change
+                ),
                 Err(Append::Refused(_))
             ));
             assert_eq!(std::fs::read(journal(&dir)).unwrap(), bytes);
@@ -27117,7 +27191,13 @@ pub(super) mod tests {
             let mut journal_of = open();
             hook.with(|fail| fail.set(true));
             assert!(matches!(
-                journal_of.append_change_at(next, [0; 16], (1, 2), 100, &change),
+                journal_of.append_change_at(
+                    next,
+                    [0; 16],
+                    (Serial::new(1), Serial::new(2)),
+                    100,
+                    &change
+                ),
                 Err(Append::Io { stage: failed, .. }) if failed == stage
             ));
             assert_eq!(std::fs::read(journal(&dir)).unwrap(), bytes);
@@ -27220,8 +27300,8 @@ pub(super) mod tests {
         Transaction {
             kind: Kind::Change,
             sequence: 2,
-            serial_before: 2,
-            serial_after: 3,
+            serial_before: Serial::new(2),
+            serial_after: Serial::new(3),
             time: 1,
             command: command_digest(&id("u2")),
             removed: Vec::new(),
@@ -27382,8 +27462,8 @@ pub(super) mod tests {
             .append(&Transaction {
                 kind: Kind::Change,
                 sequence: 1,
-                serial_before: 1,
-                serial_after: 2,
+                serial_before: Serial::new(1),
+                serial_after: Serial::new(2),
                 time: 1,
                 command: command_digest(&id("u1")),
                 removed: Vec::new(),
@@ -27526,8 +27606,8 @@ pub(super) mod tests {
             .append(&Transaction {
                 kind: Kind::Change,
                 sequence: 1,
-                serial_before: 1,
-                serial_after: 2,
+                serial_before: Serial::new(1),
+                serial_after: Serial::new(2),
                 time: 1,
                 command: command_digest(&id("u1")),
                 removed: Vec::new(),
@@ -27851,8 +27931,8 @@ pub(super) mod tests {
                     .append(&Transaction {
                         kind: Kind::Change,
                         sequence,
-                        serial_before: 1,
-                        serial_after: 2,
+                        serial_before: Serial::new(1),
+                        serial_after: Serial::new(2),
                         time: 1,
                         command: command_digest(&id(&format!("old{sequence}"))),
                         removed: Vec::new(),
@@ -27913,8 +27993,8 @@ pub(super) mod tests {
             .append(&Transaction {
                 kind: Kind::Change,
                 sequence: 5,
-                serial_before: 1,
-                serial_after: 2,
+                serial_before: Serial::new(1),
+                serial_after: Serial::new(2),
                 time: 1,
                 command: command_digest(&id("u1")),
                 removed: Vec::new(),
@@ -28929,8 +29009,8 @@ pub(super) mod tests {
         file.append(&Transaction {
             kind: Kind::Change,
             sequence: 5,
-            serial_before: 5,
-            serial_after: 6,
+            serial_before: Serial::new(5),
+            serial_after: Serial::new(6),
             time: 400,
             command: command_digest(&id("u5")),
             removed: Vec::new(),
@@ -29051,8 +29131,8 @@ pub(super) mod tests {
         file.append(&Transaction {
             kind: Kind::Change,
             sequence: 3,
-            serial_before: 3,
-            serial_after: 4,
+            serial_before: Serial::new(3),
+            serial_after: Serial::new(4),
             time: 400,
             command: command_digest(&id("u3")),
             removed: Vec::new(),
@@ -29218,8 +29298,8 @@ pub(super) mod tests {
         let frame = |sequence: u64, name: &str| Transaction {
             kind: Kind::Change,
             sequence,
-            serial_before: u32::try_from(sequence).unwrap(),
-            serial_after: u32::try_from(sequence + 1).unwrap(),
+            serial_before: Serial::new(u32::try_from(sequence).unwrap()),
+            serial_after: Serial::new(u32::try_from(sequence + 1).unwrap()),
             time: 160,
             command: command_digest(&id(name)),
             removed: Vec::new(),
@@ -29294,8 +29374,8 @@ pub(super) mod tests {
         file.append(&Transaction {
             kind: Kind::Change,
             sequence: 5,
-            serial_before: 90,
-            serial_after: 91,
+            serial_before: Serial::new(90),
+            serial_after: Serial::new(91),
             time: 400,
             command: command_digest(&id("nobody")),
             removed: Vec::new(),
@@ -29408,8 +29488,8 @@ pub(super) mod tests {
         file.append(&Transaction {
             kind: Kind::Change,
             sequence: 5,
-            serial_before: 5,
-            serial_after: 6,
+            serial_before: Serial::new(5),
+            serial_after: Serial::new(6),
             time: 400,
             command: command_digest(&id("u5")),
             removed: Vec::new(),

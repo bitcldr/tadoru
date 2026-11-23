@@ -17848,7 +17848,7 @@ mod tests {
             RData::Soa(dns_proto::Soa {
                 mname: name_of("ns.example.test"),
                 rname: name_of("admin.example.test"),
-                serial: 1,
+                serial: dns_proto::Serial::new(1),
                 refresh: 3600,
                 retry: 600,
                 expire: 604_800,
@@ -18224,7 +18224,7 @@ mod tests {
             RData::Soa(dns_proto::Soa {
                 mname: name_of("ns.example.test"),
                 rname: name_of("admin.example.test"),
-                serial: 1,
+                serial: dns_proto::Serial::new(1),
                 refresh: 3600,
                 retry: 600,
                 expire: 604_800,
@@ -25017,7 +25017,7 @@ mod tests {
                             .unwrap()
                             .0
                             .into_owned(),
-                        serial: 1,
+                        serial: dns_proto::Serial::new(1),
                         refresh: 7_200,
                         retry: 3_600,
                         expire: 604_800,
@@ -28115,7 +28115,7 @@ mod tests {
             RData::Soa(dns_proto::Soa {
                 mname: Name::from_text("ns.example").unwrap(),
                 rname: Name::from_text("admin.example").unwrap(),
-                serial: 1,
+                serial: dns_proto::Serial::new(1),
                 refresh: 1,
                 retry: 1,
                 expire: 1,
@@ -30047,7 +30047,7 @@ mod tests {
             RData::Soa(dns_proto::Soa {
                 mname: name_of("ns.example"),
                 rname: name_of("admin.example"),
-                serial: 1,
+                serial: dns_proto::Serial::new(1),
                 refresh: 1,
                 retry: 1,
                 expire: 1,
@@ -30216,7 +30216,7 @@ mod tests {
                 RData::Soa(dns_proto::Soa {
                     mname: name_of("ns.example"),
                     rname: name_of("admin.example"),
-                    serial: 1,
+                    serial: dns_proto::Serial::new(1),
                     refresh: 1,
                     retry: 1,
                     expire: 1,
@@ -31580,7 +31580,7 @@ mod tests {
                 RData::Soa(dns_proto::Soa {
                     mname: name_of(&format!("ns.{apex}")),
                     rname: name_of(&format!("admin.{apex}")),
-                    serial: 1,
+                    serial: dns_proto::Serial::new(1),
                     refresh: 1,
                     retry: 1,
                     expire: 1,
@@ -36554,7 +36554,7 @@ mod tests {
             RData::Soa(dns_proto::Soa {
                 mname: name_of("ns.example.com"),
                 rname: name_of("admin.example.com"),
-                serial: 1,
+                serial: dns_proto::Serial::new(1),
                 refresh: 1,
                 retry: 1,
                 expire: 1,
@@ -40418,7 +40418,7 @@ mod tests {
                                 RData::Soa(dns_proto::Soa {
                                     mname: name("a.root-servers.net"),
                                     rname: name("nstld.example"),
-                                    serial: 1,
+                                    serial: dns_proto::Serial::new(1),
                                     refresh: 1800,
                                     retry: 900,
                                     expire: 604_800,
@@ -42837,7 +42837,7 @@ mod tests {
                             rdata: RData::Soa(dns_proto::Soa {
                                 mname: Name::from_text("ns.example.com").unwrap(),
                                 rname: Name::from_text("root.example.com").unwrap(),
-                                serial: 1,
+                                serial: dns_proto::Serial::new(1),
                                 refresh: 7200,
                                 retry: 3600,
                                 expire: 604_800,
@@ -43711,7 +43711,7 @@ mod tests {
                 RData::Soa(dns_proto::Soa {
                     mname: Name::from_text("ns.example.com").unwrap(),
                     rname: Name::from_text("root.example.com").unwrap(),
-                    serial: 1,
+                    serial: dns_proto::Serial::new(1),
                     refresh: 7200,
                     retry: 3600,
                     expire: 604_800,
@@ -44004,7 +44004,7 @@ mod tests {
                     RData::Soa(dns_proto::Soa {
                         mname: at("ns.example.test"),
                         rname: at("admin.example.test"),
-                        serial: 1,
+                        serial: dns_proto::Serial::new(1),
                         refresh: 3600,
                         retry: 600,
                         expire: 86400,
@@ -44655,7 +44655,7 @@ mod tests {
                         RData::Soa(dns_proto::Soa {
                             mname: Name::from_text("ns.example.com").expect("a name"),
                             rname: Name::from_text("admin.example.com").expect("a name"),
-                            serial: 1,
+                            serial: dns_proto::Serial::new(1),
                             refresh: 1800,
                             retry: 900,
                             expire: 604_800,
@@ -46701,7 +46701,7 @@ mod tests {
                 RData::Soa(dns_proto::Soa {
                     mname: Name::from_text("ns.example").unwrap(),
                     rname: Name::from_text("admin.example").unwrap(),
-                    serial: 1,
+                    serial: dns_proto::Serial::new(1),
                     refresh: 1,
                     retry: 1,
                     expire: 1,
@@ -46718,7 +46718,7 @@ mod tests {
         fn tampered(example: &resolver::testing::Signed) -> Vec<Record<'static>> {
             let mut signed = example.sign(vec![soa()]);
             if let RData::Soa(soa) = &mut signed[0].rdata {
-                soa.serial = 2;
+                soa.serial = dns_proto::Serial::new(2);
             }
             signed
         }
@@ -47901,7 +47901,7 @@ mod tests {
             let soa = dns_proto::Soa {
                 mname: name("dc1.corp.example"),
                 rname: name("admin.corp.example"),
-                serial: 1,
+                serial: dns_proto::Serial::new(1),
                 refresh: 3600,
                 retry: 600,
                 expire: 86_400,
@@ -48692,7 +48692,7 @@ mod tests {
                     RData::Soa(dns_proto::Soa {
                         mname: name(&format!("ns0.{apex}")),
                         rname: name(&format!("admin.{apex}")),
-                        serial: 1,
+                        serial: dns_proto::Serial::new(1),
                         refresh: 3600,
                         retry: 600,
                         expire: 604_800,
@@ -48719,7 +48719,7 @@ mod tests {
                     RData::A(_) => RData::A(BAD),
                     RData::Cname(_) => RData::Cname(name("www.elsewhere")),
                     RData::Soa(soa) => RData::Soa(dns_proto::Soa {
-                        serial: soa.serial + 1,
+                        serial: soa.serial.plus(1),
                         ..soa.clone()
                     }),
                     other => panic!("no change for {other:?}"),
@@ -49634,7 +49634,7 @@ mod tests {
                 let soa = dns_proto::Soa {
                     mname: name("dc1.corp"),
                     rname: name("admin.corp"),
-                    serial: 1,
+                    serial: dns_proto::Serial::new(1),
                     refresh: 3600,
                     retry: 600,
                     expire: 86_400,
@@ -49706,7 +49706,7 @@ mod tests {
                 let soa = dns_proto::Soa {
                     mname: name("dc1.corp"),
                     rname: name("admin.corp"),
-                    serial: 1,
+                    serial: dns_proto::Serial::new(1),
                     refresh: 3600,
                     retry: 600,
                     expire: 86_400,
@@ -51276,7 +51276,7 @@ mod tests {
                     let soa = dns_proto::Soa {
                         mname: name("dc.corp.test"),
                         rname: name("admin.corp.test"),
-                        serial: 1,
+                        serial: dns_proto::Serial::new(1),
                         refresh: 3600,
                         retry: 600,
                         expire: 86_400,
@@ -53262,7 +53262,7 @@ mod tests {
                         RData::Soa(dns_proto::Soa {
                             mname: name("a.root.test"),
                             rname: name("admin.root.test"),
-                            serial: 1,
+                            serial: dns_proto::Serial::new(1),
                             refresh: 3600,
                             retry: 600,
                             expire: 604_800,
@@ -55968,7 +55968,7 @@ mod tests {
                 RData::Soa(dns_proto::Soa {
                     mname: name("a.example"),
                     rname: name("admin.example"),
-                    serial: 1,
+                    serial: dns_proto::Serial::new(1),
                     refresh: 3600,
                     retry: 600,
                     expire: 86400,
@@ -56034,7 +56034,7 @@ mod tests {
                 RData::Soa(dns_proto::Soa {
                     mname: name("ns.corp.example"),
                     rname: name("admin.corp.example"),
-                    serial: 1,
+                    serial: dns_proto::Serial::new(1),
                     refresh: 3600,
                     retry: 600,
                     expire: 86400,
@@ -56098,7 +56098,7 @@ mod tests {
                 RData::Soa(dns_proto::Soa {
                     mname: name("ns.corp.example"),
                     rname: name("admin.corp.example"),
-                    serial: 1,
+                    serial: dns_proto::Serial::new(1),
                     refresh: 3600,
                     retry: 600,
                     expire: 86400,

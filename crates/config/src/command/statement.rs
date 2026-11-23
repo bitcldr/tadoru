@@ -10,6 +10,7 @@
 //! recovery of a start settles its row from the journal, as it settles a freeze. Every other
 //! statement writes no frame, and is written `activated` in one transaction of the ledger.
 
+use dns_proto::Serial;
 use tadoru_core::{CommandId, CommandState};
 
 use super::ConfigManager;
@@ -40,7 +41,7 @@ pub struct Statement {
     on: state::StatedOn,
     journal: Option<[u8; 16]>,
     sequence: u64,
-    serial: u32,
+    serial: Serial,
     write: Write,
     /// The `blake3` digest of the octets of `updates.jnl` that the decision read, for a statement
     /// that appends: the steps make nothing where the file holds other octets.
@@ -75,7 +76,7 @@ impl Statement {
     }
 
     /// The serial of the zone at the head of its journal.
-    pub fn serial(&self) -> u32 {
+    pub fn serial(&self) -> Serial {
         self.serial
     }
 
@@ -417,7 +418,7 @@ impl ConfigManager {
         &self,
         id: &zone::ZoneId,
         served: &zone::Zone,
-        head: u32,
+        head: Serial,
     ) -> Result<(), JournalCommandError> {
         let Some(witness) = self.served_serial(served) else {
             return Ok(());
@@ -433,7 +434,7 @@ impl ConfigManager {
 
     /// The serial that the row of the apex of `served` holds, good or past the bound, where the
     /// serial witness reads now.
-    pub(super) fn served_serial(&self, served: &zone::Zone) -> Option<u32> {
+    pub(super) fn served_serial(&self, served: &zone::Zone) -> Option<Serial> {
         let apex = served.apex().wire().to_ascii_lowercase();
         match state::SerialWitness::look(&self.roots.state.path) {
             Ok(state::WitnessLook::Store { rows, .. }) => rows
@@ -466,7 +467,7 @@ pub struct StatementMade {
     /// The sequence that it binds.
     pub sequence: u64,
     /// The serial of the zone at the head of its journal.
-    pub serial: u32,
+    pub serial: Serial,
     /// What the next start does with the zone.
     pub next: NextStart,
     /// Whether an edit of the files of the zone waits in the configuration root, which the next
@@ -551,7 +552,7 @@ pub fn statement_finished_line(id: &zone::ZoneId, command: &CommandId, stated: S
 /// # Errors
 ///
 /// The message of the command for neither flag and for both.
-pub fn stated_from_flags(not_frozen: bool, frozen_at: Option<u32>) -> Result<Stated, String> {
+pub fn stated_from_flags(not_frozen: bool, frozen_at: Option<Serial>) -> Result<Stated, String> {
     match (not_frozen, frozen_at) {
         (true, None) => Ok(Stated::NotFrozen),
         (false, Some(serial)) => Ok(Stated::FrozenAt(serial)),
@@ -568,7 +569,7 @@ pub enum NextStart {
     /// The zone serves.
     Serves,
     /// The zone serves once its serial moves past `served`, the serial that its apex served.
-    ServesPast { served: u32 },
+    ServesPast { served: Serial },
     /// The zone serves, frozen.
     ServesFrozen,
     /// The zone stays stopped, for each reason, with its way out.

@@ -71,7 +71,13 @@ impl RData<'_> {
             Self::Soa(soa) => {
                 soa.mname.write_canonical(out);
                 soa.rname.write_canonical(out);
-                for field in [soa.serial, soa.refresh, soa.retry, soa.expire, soa.minimum] {
+                for field in [
+                    soa.serial.value(),
+                    soa.refresh,
+                    soa.retry,
+                    soa.expire,
+                    soa.minimum,
+                ] {
                     out.extend_from_slice(&field.to_be_bytes());
                 }
             }
@@ -466,7 +472,7 @@ mod tests {
             RData::Soa(crate::rdata::Soa {
                 mname: name(mname),
                 rname: name(rname),
-                serial: 2_026_092_701,
+                serial: crate::Serial::new(2_026_092_701),
                 refresh: 7200,
                 retry: 3600,
                 expire: 1_209_600,

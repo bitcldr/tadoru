@@ -81,8 +81,8 @@ fn put(dir: &tempfile::TempDir, rows: &[WitnessRow]) {
                 ),
                 params![
                     row.apex,
-                    row.first,
-                    row.serial,
+                    row.first.value(),
+                    row.serial.value(),
                     row.digest.as_ref().map(<[u8; 32]>::as_slice),
                     row.digest_version,
                     row.state.label(),
@@ -690,10 +690,10 @@ fn every_merge_raises_keeps_each_fence_and_passes_the_import() {
             );
             continue;
         };
-        let from_first = |serial: u32| serial.wrapping_sub(local.first);
+        let from_first = |serial: dns_proto::Serial| serial.distance_from(local.first);
         if kind == MergeKind::TwoFirstsPastBound {
             assert!(!is_inside_bound(archive.serial, local.first), "{case}");
-            assert!(!is_ahead(local.serial, archive.serial), "{case}");
+            assert!(!local.serial.is_ahead_of(archive.serial), "{case}");
         }
         assert_eq!(merged.first, local.first, "{case}");
         assert!(

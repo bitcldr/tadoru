@@ -12,6 +12,7 @@
 
 use std::path::Path;
 
+use dns_proto::Serial;
 use zone::Origin;
 
 use super::super::ConfigManager;
@@ -27,8 +28,8 @@ pub enum FrozenPastRestore {
     PastReach {
         zone: zone::ZoneId,
         apex: String,
-        head: u32,
-        serial: u32,
+        head: Serial,
+        serial: Serial,
         damaged: bool,
     },
     /// The journal of `zone`, whose apex `apex` has a row after the restore, does not say whether
@@ -318,7 +319,7 @@ pub fn frozen_past_restore(
                 continue;
             }
         };
-        if !zone::is_ahead(freeze.serial, serial) && !zone::thaws_past(freeze.serial, serial) {
+        if !freeze.serial.is_ahead_of(serial) && !zone::thaws_past(freeze.serial, serial) {
             refused.push(FrozenPastRestore::PastReach {
                 zone: id.clone(),
                 apex,

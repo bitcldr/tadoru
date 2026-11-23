@@ -7,6 +7,8 @@
 
 use std::path::Path;
 
+use dns_proto::Serial;
+
 use crate::check;
 use crate::error::ConfigError;
 use crate::raw;
@@ -374,7 +376,7 @@ impl ZoneDefaults {
                 responsible: self.responsible.to_string(),
                 apex: apex.clone().into_owned(),
             })?;
-        let serial = serial.unwrap_or(self.serial).next(0, now);
+        let serial = serial.unwrap_or(self.serial).next(Serial::new(0), now);
         let [soa_ttl, refresh, retry, expire, minimum] = self.soa_times();
         let mut text = format!(
             "$TTL {ttl}\n\
@@ -1090,7 +1092,13 @@ mod tests {
         assert_eq!(soa.mname, name("ns1.example.net"));
         assert_eq!(soa.rname.to_string(), "first\\.last.example.net.");
         assert_eq!(
-            [soa.serial, soa.refresh, soa.retry, soa.expire, soa.minimum],
+            [
+                soa.serial,
+                Serial::new(soa.refresh),
+                Serial::new(soa.retry),
+                Serial::new(soa.expire),
+                Serial::new(soa.minimum)
+            ],
             [1, 7200, 600, 864_000, 60]
         );
         let soa_ttl: Vec<u32> = set_of(&zone, "example.com", dns_proto::RecordType::SOA)

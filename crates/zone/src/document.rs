@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU64;
 use std::ops::Range;
 
+use dns_proto::Serial;
 use dns_proto::{Name, RData, Record, Soa, Ttl};
 
 use crate::master::{EXPIRES, REFRESHED};
@@ -116,7 +117,7 @@ struct Plan<'c> {
     /// The entries whose set takes a new lifetime, by their place.
     retimed: HashMap<usize, Ttl>,
     /// The SOA entries whose serial alone changes, by their place.
-    serials: HashMap<usize, u32>,
+    serials: HashMap<usize, Serial>,
     /// The added records by the entry they go after, or `None` for the end of the text.
     added: HashMap<Option<usize>, Vec<&'c Record<'static>>>,
     /// The `;off` lines added, by the entry they go after, or `None` for the end of the text.
@@ -2063,7 +2064,7 @@ mod tests {
             if let RData::Soa(soa) = &record.rdata {
                 let mut again = record.clone();
                 again.rdata = RData::Soa(Soa {
-                    serial: soa.serial.wrapping_add(1),
+                    serial: soa.serial.plus(1),
                     ..soa.clone()
                 });
                 changes.push(Change {

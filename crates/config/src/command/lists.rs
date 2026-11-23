@@ -21,7 +21,7 @@
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use dns_proto::Name;
+use dns_proto::{Name, Serial};
 use zone::{Emptied, Fresh, Origin, Publish, Published, Zone, ZoneId, Zones};
 
 use super::ConfigManager;
@@ -138,7 +138,7 @@ pub(in crate::command) type Said = Arc<Mutex<BTreeSet<Vec<u8>>>>;
 /// the append or a hook, says nothing of lists that never served, and marks no new history as said.
 #[derive(Debug, Default)]
 pub(in crate::command) struct EmptiedLists {
-    lists: Vec<(ZoneId, Name<'static>, u32, Emptied)>,
+    lists: Vec<(ZoneId, Name<'static>, Serial, Emptied)>,
     histories: Vec<state::QuarantineRow>,
     said: Said,
 }
@@ -180,13 +180,13 @@ impl EmptiedLists {
                 Emptied::Digest => tracing::warn!(
                     zone = %id,
                     %apex,
-                    serial,
+                    serial = serial.value(),
                     "a zone published another content at its serial"
                 ),
                 _ => tracing::debug!(
                     zone = %id,
                     %apex,
-                    serial,
+                    serial = serial.value(),
                     reason = reason.label(),
                     "the differences of a zone start empty"
                 ),
@@ -233,7 +233,7 @@ fn published(
 fn history_line(row: &state::QuarantineRow) {
     let apex = apex_shown(&row.apex);
     let (until, command) = (utc_text(row.until), hex(&row.command));
-    let (old_first, old_last) = (row.old.first(), row.old.last());
+    let (old_first, old_last) = (row.old.first().value(), row.old.last().value());
     match row.old.ahead() {
         Some(_) => tracing::info!(%apex, %until, old_first, old_last, %command,
             "an apex sends whole zones after a new history"),

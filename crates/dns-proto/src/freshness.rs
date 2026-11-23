@@ -179,7 +179,7 @@ mod tests {
             RData::Soa(Soa {
                 mname: name("ns.example.com"),
                 rname: name("hostmaster.example.com"),
-                serial: 1,
+                serial: crate::Serial::new(1),
                 refresh: 3600,
                 retry: 600,
                 expire: 604_800,

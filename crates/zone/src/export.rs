@@ -429,7 +429,7 @@ fn write_end(
 fn write_soa(out: &mut fmt::Formatter<'_>, soa: &Soa<'_>, indent: usize) -> fmt::Result {
     writeln!(out, "{} {} (", soa.mname, soa.rname)?;
     let fields = [
-        (soa.serial, "serial"),
+        (soa.serial.value(), "serial"),
         (soa.refresh, "refresh"),
         (soa.retry, "retry"),
         (soa.expire, "expire"),

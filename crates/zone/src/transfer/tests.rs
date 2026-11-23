@@ -397,7 +397,7 @@ mod order {
         for after in [updated, replayed] {
             let sent = order(&after);
             let serial = |record: &Record<'_>| match &record.rdata {
-                RData::Soa(soa) => soa.serial,
+                RData::Soa(soa) => soa.serial.value(),
                 _ => 0,
             };
             assert_eq!((serial(sent[0]), serial(sent[sent.len() - 1])), (2, 2));

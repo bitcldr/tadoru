@@ -8,10 +8,10 @@
 //! writer: each write names its kind, and only the changes of the table of transitions pass. So a
 //! writer that passes a wrong row fails here, before its source, rather than writing a row that
 //! goes back. This store knows little of DNS: an apex is the octets of a lowercased name, and a
-//! serial is a `u32` compared by `dns_proto::is_ahead`, the one rule of RFC 1982 in the server. A
-//! read holds each row to the bound, so a row past it reads as damaged and never as absent. A row
-//! whose apex is no lowercased name fails the read of the whole file, because it can hide the row
-//! of a name.
+//! serial is a `dns_proto::Serial` compared by `Serial::is_ahead_of`, the one rule of RFC 1982 in
+//! the server. A read holds each row to the bound, so a row past it reads as damaged and never as
+//! absent. A row whose apex is no lowercased name fails the read of the whole file, because it can
+//! hide the row of a name.
 //!
 //! The table `quarantine` holds the deadline of each apex after a new history, before IXFR sends
 //! differences of it again. Each audited command writes it in the transaction of its
@@ -22,9 +22,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-// Whether a serial is ahead of another, by RFC 1982 section 3.2. The one rule of the server, which
-// `zone::is_ahead` re-exports too.
-use dns_proto::is_ahead;
+use dns_proto::Serial;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use crate::error::StoreError;
@@ -212,9 +210,9 @@ pub struct WitnessRow {
     /// store writes the text of the column `name` from it, for a person.
     pub apex: Vec<u8>,
     /// F, the first serial of the history of the apex.
-    pub first: u32,
+    pub first: Serial,
     /// W, the last serial that the apex served. It lies less than 2^31 ahead of F.
-    pub serial: u32,
+    pub serial: Serial,
     /// The digest of the records served with W, or `None` for a row that `raise` wrote.
     pub digest: Option<[u8; 32]>,
     /// The version of the rules of the digest.
@@ -244,8 +242,8 @@ pub struct WitnessRow {
 pub struct PastBoundRow {
     /// The apex in lowercased wire form.
     pub apex: Vec<u8>,
-    pub first: u32,
-    pub serial: u32,
+    pub first: Serial,
+    pub serial: Serial,
 }
 
 /// Every row of the witness, in the order of the apex: the good ones, those past the bound, and
@@ -420,7 +418,7 @@ pub enum FreezeHead {
     NotFrozen,
     /// The zone is frozen or `freeze-uncertain`, and H, the serial at the head of its journal,
     /// reads.
-    FrozenAt(u32),
+    FrozenAt(Serial),
     /// The zone is `freeze-uncertain`, and the head of its journal does not read. Each write is
     /// refused.
     Unknown,
@@ -883,8 +881,8 @@ const COLUMNS: &str = "apex, name, first, serial, digest, digest_version, state,
                        served_at, max_expire, spent_at";
 
 /// Whether `serial` lies less than 2^31 ahead of `first`, as `zone::is_inside_bound` reads it.
-fn is_inside_bound(serial: u32, first: u32) -> bool {
-    serial.wrapping_sub(first) < 1 << 31
+fn is_inside_bound(serial: Serial, first: Serial) -> bool {
+    serial.distance_from(first) < 1 << 31
 }
 
 /// The store row, or `None` where the file has none.
@@ -928,8 +926,12 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<WitnessRow, Stor
     let unreadable = |problem: &str| StoreError::unreadable("witness", text.clone(), problem);
     let built = (|| {
         Ok(WitnessRow {
-            first: u32::try_from(first).map_err(|_| unreadable("a first serial out of range"))?,
-            serial: u32::try_from(serial).map_err(|_| unreadable("a serial out of range"))?,
+            first: u32::try_from(first)
+                .map(Serial::new)
+                .map_err(|_| unreadable("a first serial out of range"))?,
+            serial: u32::try_from(serial)
+                .map(Serial::new)
+                .map_err(|_| unreadable("a serial out of range"))?,
             digest: digest
                 .map(|digest| <[u8; 32]>::try_from(digest.as_slice()))
                 .transpose()
@@ -1012,8 +1014,8 @@ fn inside_bound(row: WitnessRow) -> Result<WitnessRow, StoreError> {
     Err(StoreError::WitnessPastBound {
         apex: apex_text(&row.apex).unwrap_or_default(),
         wire: row.apex,
-        first: row.first,
-        serial: row.serial,
+        first: row.first.value(),
+        serial: row.serial.value(),
     })
 }
 
@@ -1161,7 +1163,7 @@ fn apply(
 
 /// Whether W plus 1 of `row` passes the bound from its F, so no next serial is left.
 fn is_spent(row: &WitnessRow) -> bool {
-    !is_inside_bound(row.serial.wrapping_add(1), row.first)
+    !is_inside_bound(row.serial.plus(1), row.first)
 }
 
 /// The mark of a spent history that a write of `new` over `old` leaves. A write of a
@@ -1234,7 +1236,7 @@ fn serve_allows(
         }
         return Ok(());
     }
-    if !is_ahead(new.serial, old.serial) {
+    if !new.serial.is_ahead_of(old.serial) {
         return Err("the serial is not ahead of the last serial served");
     }
     Ok(())
@@ -1244,10 +1246,10 @@ fn serve_allows(
 /// ahead of H, so W plus 1 is one step ahead of H and the thaw stays one frame. The way out past it
 /// is the thaw, never a reset, which keeps W. A zone that can be frozen with no head that reads is
 /// refused, because no bound can hold.
-fn head_allows(serial: u32, head: FreezeHead) -> Result<(), &'static str> {
+fn head_allows(serial: Serial, head: FreezeHead) -> Result<(), &'static str> {
     match head {
         FreezeHead::NotFrozen => Ok(()),
-        FreezeHead::FrozenAt(head) if serial.wrapping_sub(head) >= (1 << 31) - 1 => Err(
+        FreezeHead::FrozenAt(head) if serial.distance_from(head) >= (1 << 31) - 1 => Err(
             "the zone is frozen, and the serial lies 2^31 - 1 or more past the head of its \
              journal: thaw the zone first, then raise",
         ),
@@ -1317,7 +1319,7 @@ fn accept_allows(
         }
         return Ok(());
     }
-    if !is_ahead(new.serial, old.serial) {
+    if !new.serial.is_ahead_of(old.serial) {
         return Err("the serial is not ahead of the last serial served");
     }
     Ok(())
@@ -1342,10 +1344,10 @@ fn raise_allows(
     if new.first != old.first {
         return Err("only reset moves the first serial");
     }
-    if !is_ahead(new.serial, old.serial) {
+    if !new.serial.is_ahead_of(old.serial) {
         return Err("the serial is not ahead of the last serial served");
     }
-    if !is_inside_bound(new.serial.wrapping_add(1), new.first) {
+    if !is_inside_bound(new.serial.plus(1), new.first) {
         return Err(
             "the serial leaves no room for one more step inside 2^31 from the first serial",
         );
@@ -1392,7 +1394,7 @@ fn stated_old_fits(
 
 /// What a row says: W, the digest, its version and the state. The zone and the time are for a
 /// person.
-fn content(row: &WitnessRow) -> (u32, Option<[u8; 32]>, u16, WitnessState) {
+fn content(row: &WitnessRow) -> (Serial, Option<[u8; 32]>, u16, WitnessState) {
     (row.serial, row.digest, row.digest_version, row.state)
 }
 
@@ -1419,7 +1421,7 @@ fn import_allows(
     if new.first != old.first {
         return Err("a restore keeps the first serial of the row");
     }
-    if new.serial != old.serial && !is_ahead(new.serial, old.serial) {
+    if new.serial != old.serial && !new.serial.is_ahead_of(old.serial) {
         return Err("the serial is not ahead of the last serial served");
     }
     if new.serial == old.serial
@@ -1450,8 +1452,8 @@ fn upsert(transaction: &Transaction<'_>, row: &WitnessRow) -> Result<(), StoreEr
             params![
                 row.apex,
                 apex_text(&row.apex).unwrap_or_default(),
-                row.first,
-                row.serial,
+                row.first.value(),
+                row.serial.value(),
                 row.digest.as_ref().map(<[u8; 32]>::as_slice),
                 row.digest_version,
                 row.state.label(),

@@ -6,6 +6,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
+use dns_proto::Serial;
 
 /// A stub of `corp.example` that learns its servers from one primary.
 const STUB: &str = "name = \"corp.example\"\nkind = \"stub\"\nprimaries = [\"192.0.2.9\"]\n";
@@ -115,7 +116,7 @@ fn frozen_journal(roots: &Roots) {
     };
     let mut bytes = Vec::new();
     header.write(&mut bytes);
-    zone::journal::Transaction::freeze(1, 1, 0, [0; 16])
+    zone::journal::Transaction::freeze(1, Serial::new(1), 0, [0; 16])
         .write(&mut bytes)
         .unwrap();
     std::fs::create_dir_all(journal_of(roots).parent().unwrap()).unwrap();

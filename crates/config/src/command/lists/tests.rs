@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
+use dns_proto::Serial;
 use dns_proto::{Name, Update};
 use tadoru_core::{ChangeOrigin, Transport};
 use zone::testing::{Secondary, apply_strict};
@@ -146,7 +147,12 @@ fn serials_in(zones: &zone::Zones, zone: &str) -> Option<Vec<(u32, u32)>> {
         .find(|held| held.origin() == Origin::Operator && held.id().as_str() == zone)?;
     zones.differences(held).map(|list| {
         list.iter()
-            .map(|difference| (difference.older_serial(), difference.newer_serial()))
+            .map(|difference| {
+                (
+                    difference.older_serial().value(),
+                    difference.newer_serial().value(),
+                )
+            })
             .collect()
     })
 }
@@ -277,10 +283,10 @@ fn an_update_adds_one_difference_at_the_owners_of_its_change() {
         .unwrap();
     let after = zone_of(&live, "example-test");
     let (from, to) = (before.soa().serial, after.soa().serial);
-    assert_eq!(to, from + 1);
+    assert_eq!(to, from.plus(1));
     let list = serials(&live, "example-test").unwrap();
     assert_eq!(list.len(), held + 1, "{list:?}");
-    assert_eq!(list.last(), Some(&(from, to)));
+    assert_eq!(list.last(), Some(&(from.value(), to.value())));
     applies(&live, "example-test", &before);
 }
 
@@ -503,7 +509,7 @@ fn a_change_of_records_adds_one_difference() {
         "{done:?}"
     );
     let after = zone_of(&live, "example-test");
-    assert_eq!(after.soa().serial, before.soa().serial + 1);
+    assert_eq!(after.soa().serial, before.soa().serial.plus(1));
     assert_eq!(serials(&live, "example-test").unwrap().len(), held + 1);
     applies(&live, "example-test", &before);
 }
@@ -741,7 +747,10 @@ fn a_start_publishes_an_empty_list_and_the_next_update_adds_one() {
     manager
         .submit_update(sent("u2", "example-test", update), 400)
         .unwrap();
-    assert_eq!(serials(&live, "example-test"), Some(vec![(head, head + 1)]));
+    assert_eq!(
+        serials(&live, "example-test"),
+        Some(vec![(head.value(), head.plus(1).value())])
+    );
 }
 
 /// The `zone.toml` of a zone at `apex` with no update policy.
@@ -944,12 +953,12 @@ fn a_rollback_adds_one_difference_over_every_owner() {
     generation(&manager, "back", Payload::Rollback { to: first }, 120);
     let back = zone_of(&live, "example-test");
     assert!(
-        zone::is_ahead(back.soa().serial, 3),
+        back.soa().serial.is_ahead_of(Serial::new(3)),
         "{}",
         back.soa().serial
     );
     let list = serials(&live, "example-test").unwrap();
-    assert_eq!(list, vec![(2, 3), (3, back.soa().serial)]);
+    assert_eq!(list, vec![(2, 3), (3, back.soa().serial.value())]);
     assert_eq!(last_counts(&live, "example-test"), (2, 2));
     applies(&live, "example-test", &edited);
 }

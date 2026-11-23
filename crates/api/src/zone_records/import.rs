@@ -16,6 +16,7 @@ use axum::response::{IntoResponse, Response};
 use config::command::record_answer::title;
 use config::command::record_change::{ImportRefused, RecordSubmission};
 use config::command::record_submit::RecordChangeAnswer;
+use dns_proto::Serial;
 use serde::Serialize;
 
 use super::request::{caller_of, key_of, precondition_of, scope_of};
@@ -50,7 +51,9 @@ pub struct RecordsImported {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// The serial of the SOA of the zone after the merge.
-    pub serial: u32,
+    #[serde(with = "config::serial_number")]
+    #[schema(value_type = u32)]
+    pub serial: Serial,
     /// The records of the file that the zone did not serve, which the merge added.
     pub added: u32,
     /// The records that the zone served in a set that `replace` names, and that the file does not

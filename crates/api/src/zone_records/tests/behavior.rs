@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
 
 use axum::http::StatusCode;
+use dns_proto::Serial;
 use tadoru_core::Role;
 
 use super::{ADD, bare, changes, post, post_as, records};
@@ -190,7 +191,7 @@ fn pending_of_another_writer(
         list: state::RecordList::Add,
         acted: true,
     };
-    let outcomes = state::RecordOutcomes::new(vec![acted], 8).unwrap();
+    let outcomes = state::RecordOutcomes::new(vec![acted], Serial::new(8)).unwrap();
     let store = state::ControlStore::open(&dir.path().join("state")).unwrap();
     let started = store
         .start_record_change(

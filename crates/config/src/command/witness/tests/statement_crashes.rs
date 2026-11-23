@@ -9,6 +9,7 @@ use super::statements::{decide, in_doubt};
 use super::*;
 use crate::command::statement::{StatementStop, stop_next_statement};
 use crate::command::{JournalCommandError, Stated, StatementDecision};
+use dns_proto::Serial;
 use tadoru_core::CommandState;
 
 /// Who meets what a crash left first.
@@ -44,7 +45,7 @@ fn a_crash_before_the_append_settles_the_statement_failed() {
     for next in [Next::Start, Next::Run] {
         let dir = in_doubt();
         stop_next_statement(StatementStop::AfterRecord);
-        assert!(make(&dir, Stated::FrozenAt(2), "first").is_err());
+        assert!(make(&dir, Stated::FrozenAt(Serial::new(2)), "first").is_err());
         assert_eq!(settle_of(&dir), CommandState::Received);
         match next {
             Next::Start => {
@@ -52,7 +53,7 @@ fn a_crash_before_the_append_settles_the_statement_failed() {
                 assert_eq!(settle_of(&dir), CommandState::Failed);
             }
             Next::Run => {
-                make(&dir, Stated::FrozenAt(2), "second").unwrap();
+                make(&dir, Stated::FrozenAt(Serial::new(2)), "second").unwrap();
                 let held = statements_of(&dir);
                 let states: Vec<_> = held
                     .iter()
@@ -77,7 +78,7 @@ fn a_crash_before_the_append_settles_the_statement_failed() {
 fn a_torn_freeze_frame_settles_the_statement_failed() {
     let dir = in_doubt();
     stop_next_statement(StatementStop::AfterAppend);
-    assert!(make(&dir, Stated::FrozenAt(2), "torn").is_err());
+    assert!(make(&dir, Stated::FrozenAt(Serial::new(2)), "torn").is_err());
     let path = example_journal(&dir);
     let bytes = std::fs::read(&path).unwrap();
     std::fs::write(&path, &bytes[..bytes.len() - 3]).unwrap();
@@ -93,7 +94,7 @@ fn a_crash_after_the_append_settles_the_statement_activated() {
     for next in [Next::Start, Next::Run] {
         let dir = in_doubt();
         stop_next_statement(StatementStop::AfterAppend);
-        assert!(make(&dir, Stated::FrozenAt(2), "first").is_err());
+        assert!(make(&dir, Stated::FrozenAt(Serial::new(2)), "first").is_err());
         assert_eq!(settle_of(&dir), CommandState::Received);
         match next {
             Next::Start => {
@@ -108,12 +109,12 @@ fn a_crash_after_the_append_settles_the_statement_activated() {
                 );
             }
             Next::Run => {
-                let decided = decide(&dir, Stated::FrozenAt(2)).unwrap();
+                let decided = decide(&dir, Stated::FrozenAt(Serial::new(2))).unwrap();
                 assert_eq!(
                     decided,
                     StatementDecision::Finished {
                         command: crate::command::tests::id("first"),
-                        stated: Stated::FrozenAt(2),
+                        stated: Stated::FrozenAt(Serial::new(2)),
                     }
                 );
                 assert_eq!(settle_of(&dir), CommandState::Activated);
@@ -130,7 +131,7 @@ fn a_crash_after_the_append_settles_the_statement_activated() {
 fn a_settle_that_fails_after_the_append_is_settled_by_the_next_start() {
     let dir = in_doubt();
     stop_next_statement(StatementStop::SettleFails);
-    let made = make(&dir, Stated::FrozenAt(2), "first");
+    let made = make(&dir, Stated::FrozenAt(Serial::new(2)), "first");
     let Err(JournalCommandError::Unfinished(text)) = made else {
         panic!("{made:?}");
     };

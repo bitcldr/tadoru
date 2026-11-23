@@ -4,7 +4,7 @@
 use super::*;
 use crate::journal::{Noted, Removal, Transaction};
 use crate::{Files, Notes, Refreshed, ReplayError, ZoneError, ZoneId};
-use dns_proto::Name;
+use dns_proto::{Name, Serial};
 use std::time::{Duration, SystemTime};
 
 /// 2027-01-15T08:00:00Z, the limit of most sweeps here.
@@ -112,7 +112,7 @@ fn held(zone: &Zone, wanted: &str) -> Option<Record<'static>> {
 
 /// The frame of `change` from the serial `from` to `to`.
 fn frame(change: &Change, (from, to): (u32, u32)) -> Transaction {
-    Transaction::change(1, (from, to), 0, [0; 16], change).unwrap()
+    Transaction::change(1, (Serial::new(from), Serial::new(to)), 0, [0; 16], change).unwrap()
 }
 
 /// A record due at the limit goes, and one a second after it stays, with its notes; a sweep a
@@ -136,7 +136,7 @@ fn a_record_due_at_the_limit_goes_and_one_a_second_later_stays() {
         .iter()
         .chain(&change.added)
         .filter_map(|record| match &record.rdata {
-            RData::Soa(soa) => Some(soa.serial),
+            RData::Soa(soa) => Some(soa.serial.value()),
             _ => None,
         })
         .collect();
@@ -469,7 +469,7 @@ fn a_zone_that_no_sweep_takes_is_refused() {
     );
     let frozen = keyed.clone().with_frozen(Some(crate::journal::Frozen {
         sequence: 1,
-        serial: 1,
+        serial: Serial::new(1),
         since: 0,
     }));
     assert_eq!(refusal(&frozen), NotSwept::Frozen);

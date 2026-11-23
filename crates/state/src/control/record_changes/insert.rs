@@ -775,7 +775,7 @@ impl Columns {
         };
         let count = |columns: &mut Columns, outcomes: &RecordOutcomes| {
             columns.outcomes = outcomes.octets();
-            columns.serial = Some(outcomes.serial());
+            columns.serial = Some(outcomes.serial().value());
             columns.kind = Some(outcomes.kind());
             if let Some(counts) = outcomes.counts() {
                 columns.added = Some(counts.added);
@@ -900,7 +900,7 @@ mod tests {
             line(RecordList::Add, false),
             line(RecordList::SetTtl, acted),
         ];
-        RecordOutcomes::new(lines, 2026102101).unwrap()
+        RecordOutcomes::new(lines, dns_proto::Serial::new(2026102101)).unwrap()
     }
 
     fn pending() -> RecordStart {

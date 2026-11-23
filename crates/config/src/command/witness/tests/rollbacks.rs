@@ -4,6 +4,7 @@
 use super::generation::{manager_rows, records_at, replaced, running};
 use super::thaws::raise_row;
 use super::*;
+use dns_proto::Serial;
 
 /// The running revision of `manager`.
 fn current(manager: &ConfigManager) -> u64 {
@@ -52,7 +53,7 @@ fn a_rollback_after_a_delete_moves_past_the_row() {
     assert_eq!(served(&live, "lab-test").0, 42);
     assert_eq!(
         row(&manager_rows(&manager), "lab.test").map(|row| (row.first, row.serial)),
-        Some((40, 42))
+        Some((Serial::new(40), Serial::new(42)))
     );
     assert!(running_text(&manager, "lab-test").contains("(42 3600"));
     assert!(
@@ -116,7 +117,7 @@ fn a_rollback_that_puts_back_an_apex_counts_from_its_row() {
     assert_eq!(served(&live, "lab-test").0, 42);
     assert_eq!(
         row(&manager_rows(&manager), "lab.test").map(|row| row.serial),
-        Some(42)
+        Some(Serial::new(42))
     );
 
     let (_dir, manager, _live) = serving();
@@ -227,7 +228,7 @@ fn a_rollback_counts_past_every_zone_that_serves_its_apex() {
         assert_eq!(served(&live, "a-test").0, expected, "updated: {updated}");
         assert_eq!(
             row(&manager_rows(&manager), "example.test").map(|row| row.serial),
-            Some(expected)
+            Some(Serial::new(expected))
         );
     }
 }
@@ -253,7 +254,7 @@ fn a_rollback_of_a_zone_with_a_kept_journal_counts_from_its_row_alone() {
                 .unwrap();
             assert_eq!(
                 row(&manager_rows(&manager), "example.test").map(|row| row.serial),
-                Some(2)
+                Some(Serial::new(2))
             );
         }
         let gone = |name: &str| Payload::DeleteFile {
@@ -287,7 +288,7 @@ fn a_rollback_of_a_zone_with_a_kept_journal_counts_from_its_row_alone() {
         );
         assert_eq!(
             row(&manager_rows(&manager), "example.test").map(|row| row.serial),
-            Some(expected)
+            Some(Serial::new(expected))
         );
         assert!(
             running_text(&manager, "example-test").contains(&format!("( {expected} 3600")),
@@ -364,7 +365,7 @@ fn a_rollback_with_no_serial_ahead_of_the_others_stops_its_zone() {
         assert_eq!(dry, stop, "undefined: {undefined}");
         assert_eq!(
             row(&manager_rows(&manager), "lab.test").map(|row| row.serial),
-            Some(1000)
+            Some(Serial::new(1000))
         );
         match undefined {
             true => {
@@ -558,8 +559,8 @@ fn a_rollback_stop_leaves_a_wait_for_a_thaw_as_it_is() {
             .record(&[state::WitnessWrite::Serve(WitnessRow {
                 spent_at: None,
                 apex: wire("new.test"),
-                first: FAR,
-                serial: FAR,
+                first: Serial::new(FAR),
+                serial: Serial::new(FAR),
                 digest: Some([7; 32]),
                 digest_version: zone::ContentDigest::VERSION,
                 state: WitnessState::Served,
@@ -672,7 +673,7 @@ fn a_rollback_counts_past_the_update_of_a_zone_deleted_since() {
         assert_eq!(served(&live, "a-test").0, expected, "updated: {updated}");
         assert_eq!(
             row(&manager_rows(&manager), "example.test").map(|row| row.serial),
-            Some(expected)
+            Some(Serial::new(expected))
         );
         assert!(
             running_text(&manager, "a-test").contains(&format!("({expected} 3600")),

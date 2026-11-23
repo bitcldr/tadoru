@@ -15,6 +15,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use dns_proto::Serial;
 use sha2::Digest;
 use state::{ControlStore, Recorded, StoreError};
 use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState};
@@ -2527,8 +2528,8 @@ impl ConfigManager {
         for (zone, before, after) in unmoved {
             tracing::warn!(
                 zone = %zone,
-                serial = after,
-                before,
+                serial = after.value(),
+                before = before.value(),
                 "the records of the zone changed and its serial did not move forward, so a \
                  secondary keeps the old records. Raise the serial in the SOA record"
             );
@@ -3103,7 +3104,7 @@ impl ConfigManager {
         checked: &crate::Unserved,
         parent: Option<&ConfigGeneration>,
         unchanged: &dyn Fn(&zone::ZoneId) -> bool,
-    ) -> Vec<(zone::ZoneId, u32, u32)> {
+    ) -> Vec<(zone::ZoneId, Serial, Serial)> {
         let Some(parent) = parent else {
             return Vec::new();
         };
@@ -3131,7 +3132,7 @@ impl ConfigManager {
                 continue;
             };
             let (old, new) = (before.soa().serial, zone.soa().serial);
-            if !zone::is_ahead(new, old) && !crate::zones::same_records(zone, &before) {
+            if !new.is_ahead_of(old) && !crate::zones::same_records(zone, &before) {
                 unmoved.push((id.clone(), old, new));
             }
         }
@@ -3695,8 +3696,8 @@ pub fn admit_restored(
         .iter()
         .map(|zone| crate::generation::MoveRecord {
             zone: zone.clone(),
-            serial_before: u32::MAX,
-            serial_after: u32::MAX,
+            serial_before: Serial::new(u32::MAX),
+            serial_after: Serial::new(u32::MAX),
             replaced: [u8::MAX; 32],
         })
         .collect();
@@ -4299,7 +4300,7 @@ struct Judged {
     marks: crate::generation::Marks,
     /// Each zone of a hand edit whose records changed and whose serial is not ahead, with the
     /// serial before and after, warned of once the generation is active.
-    unmoved: Vec<(zone::ZoneId, u32, u32)>,
+    unmoved: Vec<(zone::ZoneId, Serial, Serial)>,
     /// Each zone that the generation turns `record_expiry` on for, with the records that then
     /// leave it at their expiry times, warned of once the generation is active.
     expiring: Vec<record_expiry::Expiring>,
@@ -6163,8 +6164,8 @@ fn hash_payload(payload: &Payload, hasher: &mut sha2::Sha256) {
                 hash_payload(member, hasher);
             }
             hasher.update(thaw.sequence.to_le_bytes());
-            hasher.update(thaw.serial_before.to_le_bytes());
-            hasher.update(thaw.serial_after.to_le_bytes());
+            hasher.update(thaw.serial_before.value().to_le_bytes());
+            hasher.update(thaw.serial_after.value().to_le_bytes());
             hasher.update(thaw.time.to_le_bytes());
             hasher.update(thaw.command);
         }
@@ -10078,8 +10079,8 @@ mod tests {
                 .append(&Transaction {
                     kind: Kind::Freeze,
                     sequence: 1,
-                    serial_before: 1,
-                    serial_after: 1,
+                    serial_before: Serial::new(1),
+                    serial_after: Serial::new(1),
                     time: 1,
                     command: [1; 16],
                     removed: Vec::new(),

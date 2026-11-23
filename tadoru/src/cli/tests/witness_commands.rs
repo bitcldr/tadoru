@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
+use dns_proto::Serial;
 
 /// The words of the refusal of a state root that a restore did not finish.
 const UNFINISHED: &str = "a restore of this state root started and did not finish";
@@ -216,7 +217,7 @@ fn settle_freeze_takes_one_flag_before_it_reads_a_root() {
         assert_eq!(read.get(), reads, "{not_frozen} {frozen_at:?}");
         if !reads {
             assert_eq!(
-                config::stated_from_flags(not_frozen, frozen_at).unwrap_err(),
+                config::stated_from_flags(not_frozen, frozen_at.map(Serial::new)).unwrap_err(),
                 "state one of --not-frozen or --frozen-at <serial>"
             );
         }
@@ -279,7 +280,10 @@ fn a_statement_after_a_cut_records_the_uid_of_the_process() {
 /// serial.
 #[test]
 fn the_stated_old_serials_reach_the_row_and_the_audit() {
-    for stated in [Some(state::OldSerials::new(10, 39)), None] {
+    for stated in [
+        Some(state::OldSerials::new(Serial::new(10), Serial::new(39))),
+        None,
+    ] {
         let (_dir, roots) = witnessed();
         witness::run(
             &roots,

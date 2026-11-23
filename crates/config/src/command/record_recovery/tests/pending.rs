@@ -2,6 +2,7 @@
 //! landing, with what an operator did with the server stopped.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+use dns_proto::Serial;
 use tadoru_core::{CommandId, CommandState};
 
 use super::super::decide::{DROPPED, NO_FRAME, OTHER_FRAME};
@@ -58,7 +59,7 @@ fn damage_the_end(dir: &tempfile::TempDir) {
         .last()
         .map_or(0, |(transaction, _)| transaction.sequence);
     let mut frame = Vec::new();
-    zone::journal::Transaction::freeze(last + 1, 2, 190, [7; 16])
+    zone::journal::Transaction::freeze(last + 1, Serial::new(2), 190, [7; 16])
         .write(&mut frame)
         .unwrap();
     let end = frame.len() - 1;
@@ -134,7 +135,7 @@ pub(super) fn append_frame(dir: &tempfile::TempDir, sequence: u64, digest: [u8; 
         .unwrap()
         .transactions
         .last()
-        .map_or(0, |(transaction, _)| transaction.serial_after);
+        .map_or(Serial::new(0), |(transaction, _)| transaction.serial_after);
     zone::journal::Transaction {
         kind: zone::journal::Kind::Change,
         sequence,

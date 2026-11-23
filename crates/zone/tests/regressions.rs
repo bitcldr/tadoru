@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use dns_proto::Serial;
 use dns_proto::{Name, ProtoError, Rcode, RecordType, Update};
 use zone::{Files, Found, MAX_TEXT_BYTES, SerialScheme, Served, Zone, ZoneError, ZoneId, Zones};
 
@@ -753,7 +754,7 @@ fn an_off_line_added_again_with_a_time_is_served_with_its_mark() {
         Some(bound - 32)
     );
     assert!(matches!(
-        Transaction::change(1, (1, 2), 0, [0; 16], &change),
+        Transaction::change(1, (Serial::new(1), Serial::new(2)), 0, [0; 16], &change),
         Err(JournalError::TimeUnwritten { .. })
     ));
 }

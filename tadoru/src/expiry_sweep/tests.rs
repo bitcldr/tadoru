@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use config::zone_clock::{Limit, Reading, Reliance, Sample, SharedClock, ZoneClock};
 use config::{ExpiryOutcome, PassedOver, SweepCheck, SweepRecorded};
+use dns_proto::Serial;
 use tokio::time::Instant;
 
 use super::schedule::{
@@ -74,8 +75,8 @@ fn failed() -> ExpiryOutcome {
 fn removed(left: usize) -> ExpiryOutcome {
     ExpiryOutcome::Removed {
         removed: 1,
-        from: 1,
-        to: 2,
+        from: Serial::new(1),
+        to: Serial::new(2),
         left,
         bound: 0,
         finished: config::SweepFinished::Activated,

@@ -14,6 +14,8 @@
 
 use std::time::{Duration, Instant};
 
+use dns_proto::Serial;
+
 use super::writers::example;
 use super::*;
 use crate::command::updates::UpdateDone;
@@ -107,7 +109,7 @@ fn run(synced: bool) -> (Vec<Duration>, Duration) {
     let serial = row(&rows, "example.test").map(|row| row.serial);
     assert_eq!(
         serial,
-        Some(1 + u32::try_from(UPDATES).unwrap()),
+        Some(Serial::new(1 + u32::try_from(UPDATES).unwrap())),
         "each update moved the row of the witness"
     );
     (times, total)
@@ -149,8 +151,8 @@ fn filled(dir: &tempfile::TempDir, rows: usize) {
         .map(|index| {
             WitnessWrite::Serve(WitnessRow {
                 apex: wire(&format!("z{index}.cost.test.")),
-                first: 7,
-                serial: 7,
+                first: Serial::new(7),
+                serial: Serial::new(7),
                 digest: Some([3; 32]),
                 digest_version: zone::ContentDigest::VERSION,
                 state: WitnessState::Served,

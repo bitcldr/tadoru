@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use dns_proto::Serial;
+
 use super::super::tests::{ZONE_RECORDS, command as generation_of, replace, roots_of};
 use super::super::updates::tests::{add, command, generation, journal, note, restarted, serving};
 use super::*;
@@ -181,7 +183,7 @@ fn a_zone_that_the_start_stops() {
         .unwrap();
     {
         let _applying = manager.hold_applying().unwrap();
-        let frame = zone::journal::Transaction::freeze(9, 1, 300, [0; 16]);
+        let frame = zone::journal::Transaction::freeze(9, Serial::new(1), 300, [0; 16]);
         manager.times_queue_frames(&example(), (stand_in, whole), &[frame]);
     }
     assert_eq!(

@@ -404,7 +404,7 @@ mod tests {
         Soa {
             mname: name("dc1.corp.example"),
             rname: name("admin.corp.example"),
-            serial: 1,
+            serial: dns_proto::Serial::new(1),
             refresh,
             retry,
             expire,

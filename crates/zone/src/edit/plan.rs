@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use dns_proto::Serial;
 use dns_proto::{Name, Record, RecordType, Ttl};
 
 use super::engine::{Act, Step, Steps};
@@ -55,7 +56,7 @@ impl Outcomes {
 #[derive(Debug)]
 pub enum Edited {
     /// Every line was in effect already: nothing to journal, and the serial stays.
-    Unchanged { outcomes: Outcomes, serial: u32 },
+    Unchanged { outcomes: Outcomes, serial: Serial },
     /// One line at least acted: the zone after, and the change for the journal, which moves the
     /// serial once. A change of notes alone keeps the serial, as a frame of notes alone does.
     /// Boxed, because a zone is large beside the outcomes alone.

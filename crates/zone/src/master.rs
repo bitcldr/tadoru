@@ -4984,7 +4984,7 @@ mod tests {
             RData::Soa(Soa {
                 mname: name(r"\@.Home.arpa"),
                 rname: odd.clone(),
-                serial: 7,
+                serial: dns_proto::Serial::new(7),
                 refresh: 3600,
                 retry: 900,
                 expire: 604_800,

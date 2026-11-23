@@ -4,6 +4,7 @@
 //! the id, the lineage and the fingerprint that `applied` holds.
 
 use super::*;
+use dns_proto::Serial;
 
 use config::WitnessCommandStop as Stop;
 use state::{AppliedState, AuditState};
@@ -102,7 +103,7 @@ fn row(roots: &Roots, apex: &[u8]) -> Option<state::WitnessRow> {
 fn lifted(kind: Kind, row: Option<&state::WitnessRow>) -> bool {
     row.is_some_and(|row| match kind {
         Kind::Accept => true,
-        Kind::Raise => row.serial >= 9,
+        Kind::Raise => row.serial == 9 || row.serial.is_ahead_of(Serial::new(9)),
         Kind::Reset => row.first == row.serial && row.first != 1,
     })
 }
@@ -260,7 +261,10 @@ fn raised_in_the_archive() -> (tempfile::TempDir, Roots, PathBuf) {
     assert!(row(&roots, OTHER).is_none());
     let before = audit_ids(&roots);
     run(&roots, other(30), Some(Stop::AfterStepTwo)).unwrap_err();
-    assert_eq!(row(&roots, OTHER).map(|row| row.serial), Some(30));
+    assert_eq!(
+        row(&roots, OTHER).map(|row| row.serial),
+        Some(Serial::new(30))
+    );
     let id = new_audit(&roots, &before).unwrap();
     assert_eq!(entry_state(&roots, id), Some(AppliedState::Open));
     (dir, roots, archive)
@@ -312,7 +316,10 @@ fn a_restore_settles_a_command_after_step_2_by_its_id_before_the_merge() {
             true => AppliedState::Unknown,
         };
         assert_eq!(entry_state(&roots, id), Some(settled), "{forged}");
-        assert_eq!(row(&roots, OTHER).map(|row| row.serial), Some(40));
+        assert_eq!(
+            row(&roots, OTHER).map(|row| row.serial),
+            Some(Serial::new(40))
+        );
     }
 }
 

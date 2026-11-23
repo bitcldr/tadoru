@@ -672,8 +672,8 @@ mod tests {
         Transaction {
             kind: Kind::Change,
             sequence,
-            serial_before: 1,
-            serial_after: 2,
+            serial_before: dns_proto::Serial::new(1),
+            serial_after: dns_proto::Serial::new(2),
             time: 1_791_374_400,
             command: [5; 16],
             removed: Vec::new(),

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use dns_proto::Serial;
 use tadoru_core::CommandId;
 
 use super::super::record_answer;
@@ -549,7 +550,7 @@ pub(super) struct Landing<'a> {
     pub(super) now: i64,
     pub(super) bound: Bound,
     pub(super) outcomes: state::RecordOutcomes,
-    pub(super) serials: (u32, u32),
+    pub(super) serials: (Serial, Serial),
     pub(super) change: &'a zone::Change,
     pub(super) zones: zone::Zones,
     pub(super) carried: super::super::room::Carried,
@@ -2274,7 +2275,7 @@ mod landing {
             let (frame, _) = reading.transactions.last().unwrap();
             assert_eq!(
                 (frame.serial_before, frame.serial_after),
-                (1, serial),
+                (Serial::new(1), Serial::new(serial)),
                 "{extra}"
             );
             assert_eq!(
@@ -2442,7 +2443,7 @@ mod landing {
                 let (frame, _) = reading.transactions.last().unwrap();
                 assert_eq!(
                     (frame.serial_before, frame.serial_after),
-                    (before, serial),
+                    (Serial::new(before), Serial::new(serial)),
                     "{extra} {list:?}"
                 );
                 assert_eq!(

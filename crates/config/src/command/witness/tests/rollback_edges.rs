@@ -7,6 +7,7 @@ use super::generation::{manager_rows, records_at, replaced, running};
 use super::waits::lab_transactions;
 use super::*;
 use crate::command::CrashBefore;
+use dns_proto::Serial;
 
 /// The path of file `name` of zone `id`.
 fn path_of(id: &str, name: &str) -> std::path::PathBuf {
@@ -87,10 +88,11 @@ fn a_rollback_with_no_witness_held_leaves_the_judgment_to_the_next_start() {
 /// the bound moves to that date.
 #[test]
 fn a_rollback_past_a_row_near_its_bound_moves_to_the_row_plus_one() {
-    let date = zone::SerialScheme::Date.next(0, super::super::gate::system_time(NOW + 30));
+    let date =
+        zone::SerialScheme::Date.next(Serial::new(0), super::super::gate::system_time(NOW + 30));
     for (first, witness, moved) in [
         (0xF400_0000_u32, 1_000_000_000_u32, 1_000_000_001_u32),
-        (1, 1_000_000_000, date),
+        (1, 1_000_000_000, date.value()),
     ] {
         let (_dir, manager, live) = running(1);
         generation(
@@ -115,8 +117,8 @@ fn a_rollback_past_a_row_near_its_bound_moves_to_the_row_plus_one() {
             NOW + 10,
         );
         set_row(&manager, "lab.test", |row| {
-            row.first = first;
-            row.serial = witness;
+            row.first = Serial::new(first);
+            row.serial = Serial::new(witness);
         });
         generation(
             &manager,
@@ -141,7 +143,7 @@ fn running_serial(manager: &ConfigManager) -> String {
 
 /// The serial of the row of `lab.test` in the store of `dir`, with the server stopped.
 fn lab_row(dir: &tempfile::TempDir) -> Option<u32> {
-    row(&rows_of(dir), "lab.test").map(|row| row.serial)
+    row(&rows_of(dir), "lab.test").map(|row| row.serial.value())
 }
 
 /// A server whose `lab.test` served 1 and then 3, and the revision that holds it at 1.
@@ -201,7 +203,7 @@ fn a_crash_of_a_rollback_after_its_stage_ends_with_one_move() {
         let lab = row(&rows, "lab.test").unwrap();
         assert_eq!(
             (lab.first, lab.serial, lab.digest),
-            (1, 4, Some(digest)),
+            (Serial::new(1), Serial::new(4), Some(digest)),
             "{at:?}"
         );
         assert_eq!(lab_transactions(&dir), [], "{at:?}");
@@ -267,7 +269,7 @@ fn a_failed_write_of_the_rows_of_a_rollback_refuses_it_and_stops_nothing() {
         let left = if after_commit { 4 } else { 3 };
         assert_eq!(
             row(&manager_rows(&manager), "lab.test").map(|row| row.serial),
-            Some(left),
+            Some(Serial::new(left)),
             "{after_commit}"
         );
         generation(

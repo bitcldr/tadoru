@@ -36,6 +36,7 @@
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 
+use dns_proto::Serial;
 use dns_proto::transfer::{Limits, Mode, Reader, Step, Transferred};
 use dns_proto::{
     Class, Header, MAX_MESSAGE_LEN, Message, MessageKind, Name, Opcode, PADDING, Padding, RData,
@@ -474,7 +475,7 @@ fn read_stream(
 fn serial_of(request: &Message<'_>) -> Option<u32> {
     match request.authorities.as_slice() {
         [record] => match &record.rdata {
-            RData::Soa(soa) => Some(soa.serial),
+            RData::Soa(soa) => Some(soa.serial.value()),
             _ => None,
         },
         _ => None,
@@ -541,7 +542,8 @@ fn check(
                 RecordType::AXFR => Mode::Axfr,
                 _ => {
                     let client = serial_of(&request).ok_or("an IXFR with no SOA")?;
-                    if client == serial || dns_proto::is_ahead(client, serial) {
+                    let client = Serial::new(client);
+                    if client == serial || client.is_ahead_of(serial) {
                         return Err("the whole zone to an IXFR that is current".to_owned());
                     }
                     Mode::Ixfr {
@@ -590,7 +592,7 @@ fn check(
                 }
                 let client = serial_of(&request).ok_or("NOERROR to an IXFR with no SOA")?;
                 let mode = Mode::Ixfr {
-                    serial: client,
+                    serial: Serial::new(client),
                     datagram: false,
                 };
                 let limits = Limits {
@@ -639,7 +641,7 @@ mod tests {
                 RData::Soa(Soa {
                     mname: Name::from_text("ns.home.arpa").unwrap(),
                     rname: Name::from_text("admin.home.arpa").unwrap(),
-                    serial,
+                    serial: Serial::new(serial),
                     refresh: 3600,
                     retry: 600,
                     expire: 604_800,

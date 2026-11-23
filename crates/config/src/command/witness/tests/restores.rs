@@ -2,6 +2,7 @@
 //! before the mark, the order of the settles, the merge after the files and the mark.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+use dns_proto::Serial;
 use state::{StoreError, WitnessFound, WitnessWrite};
 
 use super::*;
@@ -41,8 +42,8 @@ pub(super) fn served_node() -> tempfile::TempDir {
 pub(super) fn served_row(name: &str, serial: u32) -> WitnessRow {
     WitnessRow {
         apex: wire(name),
-        first: serial,
-        serial,
+        first: Serial::new(serial),
+        serial: Serial::new(serial),
         digest: Some([7; 32]),
         digest_version: 1,
         state: WitnessState::Served,
@@ -468,8 +469,8 @@ fn a_lost_witness_stays_lost_over_an_archive_with_no_mark() {
 fn past_the_bound_copy(dir: &std::path::Path) -> SerialWitness {
     let (copy, _) = SerialWitness::open(dir).unwrap();
     copy.write_row_as_is(&WitnessRow {
-        first: 0,
-        serial: 1 << 31,
+        first: Serial::new(0),
+        serial: Serial::new(1 << 31),
         ..served_row("far.test", 0)
     })
     .unwrap();

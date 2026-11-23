@@ -4,6 +4,8 @@
 
 use std::num::NonZeroU64;
 
+use dns_proto::Serial;
+
 use super::*;
 
 const WIDE: state::RecordLimits = state::RecordLimits {
@@ -44,7 +46,7 @@ fn outcomes(acted: bool) -> state::RecordOutcomes {
         list: state::RecordList::Add,
         acted,
     };
-    state::RecordOutcomes::new(vec![line], 1).unwrap()
+    state::RecordOutcomes::new(vec![line], Serial::new(1)).unwrap()
 }
 
 fn unchanged() -> state::RecordStart {

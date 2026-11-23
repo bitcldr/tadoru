@@ -1,3 +1,4 @@
+use dns_proto::Serial;
 use rusqlite::params;
 
 use super::*;
@@ -46,8 +47,8 @@ pub(super) fn row(
     WitnessRow {
         spent_at: None,
         apex: apex(name),
-        first,
-        serial,
+        first: Serial::new(first),
+        serial: Serial::new(serial),
         digest: Some([digest; 32]),
         digest_version: 1,
         state,
@@ -80,8 +81,8 @@ fn put(dir: &tempfile::TempDir, row: &WitnessRow, name: &str) {
             params![
                 row.apex,
                 name,
-                row.first,
-                row.serial,
+                row.first.value(),
+                row.serial.value(),
                 row.digest.as_ref().map(<[u8; 32]>::as_slice),
                 row.digest_version,
                 match row.state {
@@ -266,8 +267,8 @@ fn rows_past_the_bound_read_apart_and_the_good_rows_still_read() {
     assert_eq!(read.rows, [served("b.test", 7, 7)]);
     let past = |name: &str, first: u32, serial: u32| PastBoundRow {
         apex: apex(name),
-        first,
-        serial,
+        first: Serial::new(first),
+        serial: Serial::new(serial),
     };
     assert_eq!(
         read.past_bound,
@@ -303,7 +304,10 @@ fn rows_past_the_bound_read_apart_and_the_good_rows_still_read() {
         .iter()
         .find(|row| row.apex == apex("c.test"))
         .unwrap();
-    assert_eq!((reset.first, reset.serial), (9 + HALF, 9 + HALF));
+    assert_eq!(
+        (reset.first.value(), reset.serial.value()),
+        (9 + HALF, 9 + HALF)
+    );
 }
 
 /// A row whose apex is no lowercased name in wire form fails the read of the whole file, because
@@ -491,11 +495,11 @@ fn a_serve_never_goes_back_moves_its_first_serial_or_passes_the_bound() {
     serve(served("home.arpa", 100, 111)).unwrap();
     serve(served("home.arpa", 100, 100 + HALF - 1)).unwrap();
     serve(served("lab.test", 3, 3)).unwrap();
-    let serials: Vec<u32> = rows(&store).iter().map(|row| row.serial).collect();
+    let serials: Vec<u32> = rows(&store).iter().map(|row| row.serial.value()).collect();
     assert_eq!(serials, [3, 100 + HALF - 1]);
 }
 
-/// The witness reads the one rule of RFC 1982 in the server, `dns_proto::is_ahead`.
+/// The witness reads the one rule of RFC 1982 in the server, `Serial::is_ahead_of`.
 /// By hand at the edges: a serial equal to itself, one step across the wrap in
 /// each direction, the last distance that is ahead, and 2^31 apart in each direction, which is no
 /// order. Then a seeded sweep, with the edge distances from each seed, against the rule as RFC
@@ -508,6 +512,7 @@ fn the_witness_reads_the_order_of_rfc_1982() {
     // i1 - i2 > 2^31). Here i1 is `old` and i2 is `new`.
     let rfc =
         |new: u32, old: u32| (old < new && new - old < HALF) || (old > new && old - new > HALF);
+    let is_ahead = |new: u32, old: u32| Serial::new(new).is_ahead_of(Serial::new(old));
     let edges = [
         (7, 7, false),
         (0, u32::MAX, true),

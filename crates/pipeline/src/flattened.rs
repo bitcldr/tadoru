@@ -624,7 +624,7 @@ mod tests {
             RData::Soa(dns_proto::Soa {
                 mname: Name::from_text("ns.example.org").expect("a name"),
                 rname: Name::from_text("admin.example.org").expect("a name"),
-                serial: 1,
+                serial: dns_proto::Serial::new(1),
                 refresh: 3_600,
                 retry: 600,
                 expire: 604_800,

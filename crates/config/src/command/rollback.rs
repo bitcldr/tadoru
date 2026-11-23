@@ -36,6 +36,8 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use dns_proto::Serial;
+
 use super::ConfigManager;
 use super::witness::{Unmovable, unmoved_why};
 use crate::generation::{ConfigGeneration, FileSet};
@@ -47,23 +49,23 @@ pub(super) enum SerialNote {
     /// The serial moved to `serial`, and `records.zone` is the export of the zone, because its
     /// text cannot take the serial in place: an `$INCLUDE` line splits it, or it ends in a
     /// backslash that escapes nothing. The layout of the file is not kept.
-    Whole { zone: zone::ZoneId, serial: u32 },
+    Whole { zone: zone::ZoneId, serial: Serial },
     /// The apex of the zone changed under its id since the revision put back, so nothing holds the
     /// serial that the apex put back served. The serial `serial` stays.
-    OtherApex { zone: zone::ZoneId, serial: u32 },
+    OtherApex { zone: zone::ZoneId, serial: Serial },
     /// No serial is ahead of every one of `served` by RFC 1982, so the serial `serial` stays.
     NoOrder {
         zone: zone::ZoneId,
-        serial: u32,
-        served: Vec<u32>,
+        serial: Serial,
+        served: Vec<Serial>,
     },
     /// Neither the text of `records.zone` nor the export of the zone takes the serial `next`, or
     /// the text with it does not fit the bounds of one file and of the set, so the serial `serial`
     /// stays.
     Unwritten {
         zone: zone::ZoneId,
-        serial: u32,
-        next: u32,
+        serial: Serial,
+        next: Serial,
     },
 }
 
@@ -73,7 +75,7 @@ impl SerialNote {
         match self {
             Self::Whole { zone, serial } => tracing::warn!(
                 zone = %zone,
-                serial,
+                serial = serial.value(),
                 "the rollback moved the serial of the zone and wrote its records.zone whole, \
                  because its text cannot take the new serial in place, as where an $INCLUDE line \
                  splits it or where it ends in a backslash that escapes nothing, so the layout of \
@@ -81,7 +83,7 @@ impl SerialNote {
             ),
             Self::OtherApex { zone, serial } => tracing::warn!(
                 zone = %zone,
-                serial,
+                serial = serial.value(),
                 "the rollback puts the zone back at its serial: its apex changed since, so \
                  nothing holds the serial that it served, and a secondary that holds a later one \
                  keeps the zone it has"
@@ -92,15 +94,15 @@ impl SerialNote {
                 served,
             } => tracing::warn!(
                 zone = %zone,
-                serial,
+                serial = serial.value(),
                 ?served,
                 "the rollback puts the zone back at its serial: no serial is ahead of every \
                  serial that the zone serves by RFC 1982, so a secondary can keep the zone it has"
             ),
             Self::Unwritten { zone, serial, next } => tracing::warn!(
                 zone = %zone,
-                serial,
-                next,
+                serial = serial.value(),
+                next = next.value(),
                 "the rollback puts the zone back at its serial: the new serial cannot be written \
                  into its records.zone, so a secondary can keep the zone it has. Raise the serial \
                  in the SOA record"
@@ -183,7 +185,7 @@ impl ConfigManager {
                             .records_at(restored)
                             .is_some_and(|zone| crate::zones::same_records(&target, zone))
                     };
-                    let next = |last: u32| next_inside(scheme.next(last, at), last, row);
+                    let next = |last: Serial| next_inside(scheme.next(last, at), last, row);
                     let decided =
                         step_with_row(restored, &serials, row.map(|(_, last)| last), same, next);
                     (serials, decided)
@@ -337,7 +339,7 @@ impl ConfigManager {
     /// such as the kept journal of a zone made again, or one that a cut or a remake replaced since,
     /// holds no serial of the zone that runs. The journal is read up to its first frame that does
     /// not read, so a torn or damaged end hides no whole transaction before it.
-    fn marked_head(&self, record: &ConfigGeneration, id: &zone::ZoneId) -> Option<u32> {
+    fn marked_head(&self, record: &ConfigGeneration, id: &zone::ZoneId) -> Option<Serial> {
         let marks = record
             .journals
             .iter()
@@ -368,12 +370,12 @@ struct Served<'a> {
     /// The apex in the `zone.toml` of the running revision, where it holds the zone.
     apex: Option<Apex>,
     /// The serial after the last whole transaction of the journal that the running revision marks.
-    head: Option<u32>,
+    head: Option<Serial>,
 }
 
 impl Served<'_> {
     /// Each serial that a secondary can hold now.
-    fn serials(&self) -> Vec<u32> {
+    fn serials(&self) -> Vec<Serial> {
         self.live
             .into_iter()
             .chain(self.files.as_ref())
@@ -420,7 +422,7 @@ struct AtApex<'a> {
     live: Vec<&'a zone::Zone>,
     /// The zone at the files of the running revision, where they read, and the serial of its
     /// marked journal.
-    running: Vec<(Option<zone::Zone>, Option<u32>)>,
+    running: Vec<(Option<zone::Zone>, Option<Serial>)>,
 }
 
 impl<'a> AtApex<'a> {
@@ -457,7 +459,7 @@ impl<'a> AtApex<'a> {
     }
 
     /// Each serial that a secondary of the apex can hold now.
-    fn serials(&self) -> Vec<u32> {
+    fn serials(&self) -> Vec<Serial> {
         self.live
             .iter()
             .map(|zone| zone.soa().serial)
@@ -473,7 +475,7 @@ impl<'a> AtApex<'a> {
 
     /// The records that the apex serves now at `serial`: a live zone that answers at it, and else
     /// a zone at its files at it, where no transaction of its journal moved past them.
-    fn records_at(&self, serial: u32) -> Option<&zone::Zone> {
+    fn records_at(&self, serial: Serial) -> Option<&zone::Zone> {
         self.live
             .iter()
             .copied()
@@ -553,7 +555,7 @@ enum Step {
     /// The serial put back stays.
     Keep,
     /// The serial moves to this one.
-    Move(u32),
+    Move(Serial),
     /// No serial is ahead of every served one.
     NoOrder,
 }
@@ -568,18 +570,18 @@ enum Step {
 /// the result is not ahead of each, as a step to exactly 2^31 past the lowest, no serial is right
 /// for every secondary, and nothing moves. RFC 1982 orders no two serials 2^31 apart.
 fn step(
-    restored: u32,
-    served: &[u32],
+    restored: Serial,
+    served: &[Serial],
     same: impl FnOnce() -> bool,
-    next: impl FnOnce(u32) -> u32,
+    next: impl FnOnce(Serial) -> Serial,
 ) -> Step {
-    if served.iter().all(|&one| zone::is_ahead(restored, one)) {
+    if served.iter().all(|&one| restored.is_ahead_of(one)) {
         return Step::Keep;
     }
-    let ahead_of_the_others = |one: u32| {
+    let ahead_of_the_others = |one: Serial| {
         served
             .iter()
-            .all(|&other| other == one || zone::is_ahead(one, other))
+            .all(|&other| other == one || one.is_ahead_of(other))
     };
     let Some(&last) = served.iter().find(|&&one| ahead_of_the_others(one)) else {
         return Step::NoOrder;
@@ -588,7 +590,7 @@ fn step(
         return Step::Keep;
     }
     let serial = next(last);
-    match served.iter().all(|&one| zone::is_ahead(serial, one)) {
+    match served.iter().all(|&one| serial.is_ahead_of(one)) {
         true => Step::Move(serial),
         false => Step::NoOrder,
     }
@@ -603,8 +605,8 @@ const RESTART: &str = "A restart lifts the stop: its start judges the zone again
 fn no_order_reason(
     id: &zone::ZoneId,
     apex: &dns_proto::Name<'_>,
-    restored: u32,
-    served: &[u32],
+    restored: Serial,
+    served: &[Serial],
 ) -> String {
     format!(
         "{}: the rollback puts zone {id} back at serial {restored}, and no serial is ahead of \
@@ -619,9 +621,9 @@ fn no_order_reason(
 fn unwritten_reason(
     id: &zone::ZoneId,
     apex: &dns_proto::Name<'_>,
-    restored: u32,
+    restored: Serial,
     why: Unmovable,
-    next: u32,
+    next: Serial,
 ) -> String {
     format!(
         "{}: the rollback puts zone {id} back at serial {restored}, behind a serial that {apex} \
@@ -637,16 +639,16 @@ fn unwritten_reason(
 /// of the generation judges it against the row, and moves it once. Else the row is one
 /// more served serial, and the step counts past them all.
 fn step_with_row(
-    restored: u32,
-    served: &[u32],
-    row: Option<u32>,
+    restored: Serial,
+    served: &[Serial],
+    row: Option<Serial>,
     same: impl FnOnce() -> bool,
-    next: impl FnOnce(u32) -> u32,
+    next: impl FnOnce(Serial) -> Serial,
 ) -> Step {
     if let Some(last) = row
         && served
             .iter()
-            .all(|&one| one == last || zone::is_ahead(last, one))
+            .all(|&one| one == last || last.is_ahead_of(one))
     {
         return Step::Keep;
     }
@@ -658,13 +660,13 @@ fn step_with_row(
 /// The serial `next` after `last` by the scheme, held to the bound from the first serial of `row`
 /// as the judgment holds a move: `last` plus 1 where `next` passes the bound and `last` plus 1
 /// does not, as where the clock of `unixtime` or `date` jumps.
-fn next_inside(next: u32, last: u32, row: Option<(u32, u32)>) -> u32 {
+fn next_inside(next: Serial, last: Serial, row: Option<(Serial, Serial)>) -> Serial {
     match row {
         Some((first, _))
             if !zone::is_inside_bound(next, first)
-                && zone::is_inside_bound(last.wrapping_add(1), first) =>
+                && zone::is_inside_bound(last.plus(1), first) =>
         {
-            last.wrapping_add(1)
+            last.plus(1)
         }
         _ => next,
     }
@@ -694,7 +696,7 @@ pub(super) fn moved_text(
     root: &Path,
     id: &zone::ZoneId,
     parts: &crate::zones::Parts<'_>,
-    serial: u32,
+    serial: Serial,
 ) -> Option<Rewritten> {
     let (read, document) = crate::zones::document_of(root, id, parts).ok()?;
     match super::thaw::serial_moved(&read, &document, serial) {
@@ -722,6 +724,8 @@ pub(super) fn moved_text(
 mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+
+    use dns_proto::Serial;
 
     use super::super::tests::{id, manager};
     use super::super::{Command, Payload};
@@ -981,7 +985,7 @@ mod tests {
             notes_of(&manager, 1, 300),
             [SerialNote::Whole {
                 zone: zone.clone(),
-                serial: 501
+                serial: dns_proto::Serial::new(501)
             }]
         );
         let back = submit(&manager, "back", Payload::Rollback { to: 1 }, 300);
@@ -1059,7 +1063,7 @@ mod tests {
             notes_of(&manager, made, 300),
             [SerialNote::Whole {
                 zone: zone.clone(),
-                serial: 501
+                serial: dns_proto::Serial::new(501)
             }]
         );
         // An export past the bound of one file is not written, and the serial stays. Review found
@@ -1072,8 +1076,8 @@ mod tests {
         super::LOWERED.with(|lowered| lowered.set(None));
         let unwritten = SerialNote::Unwritten {
             zone,
-            serial: 7,
-            next: 501,
+            serial: dns_proto::Serial::new(7),
+            next: dns_proto::Serial::new(501),
         };
         assert_eq!(notes, [unwritten]);
         let back = submit(&manager, "back", Payload::Rollback { to: made }, 300);
@@ -1117,7 +1121,10 @@ mod tests {
         let zone = zone::ZoneId::new("static-test").unwrap();
         assert_eq!(
             notes_of(&manager, made, 300),
-            [SerialNote::OtherApex { zone, serial: 7 }]
+            [SerialNote::OtherApex {
+                zone,
+                serial: dns_proto::Serial::new(7)
+            }]
         );
         assert_eq!(rolled_back(&manager, made), records_at(7, OLD));
     }
@@ -1150,7 +1157,10 @@ mod tests {
         let zone = zone::ZoneId::new("static-test").unwrap();
         assert_eq!(
             notes_of(&manager, made, 300),
-            [SerialNote::OtherApex { zone, serial: 7 }]
+            [SerialNote::OtherApex {
+                zone,
+                serial: dns_proto::Serial::new(7)
+            }]
         );
     }
 
@@ -1201,13 +1211,13 @@ mod tests {
         // serial after the third update, and not the serial before it.
         assert_eq!(
             (at_files, head),
-            (1, 4),
+            (1, dns_proto::Serial::new(4)),
             "the serial after the last whole frame"
         );
         drop(manager);
         let manager = super::ConfigManager::open(&super::super::tests::roots_of(&dir)).unwrap();
         manager.recover(310).unwrap();
-        (dir, manager, made, at_files, head)
+        (dir, manager, made, at_files, head.value())
     }
 
     fn example() -> zone::ZoneId {
@@ -1219,7 +1229,7 @@ mod tests {
         let root = &manager.roots.config.path;
         let parts = crate::zones::parts_in_set(root, files, &example()).unwrap();
         let zone = crate::zones::one(root, &example(), &parts).unwrap();
-        zone.soa().serial
+        zone.soa().serial.value()
     }
 
     /// The serial of `example-test` that a rollback of `manager` to `to` writes.
@@ -1306,8 +1316,8 @@ mod tests {
         let zone = zone::ZoneId::new("static-test").unwrap();
         let kept = [SerialNote::Unwritten {
             zone,
-            serial: 7,
-            next: 501,
+            serial: dns_proto::Serial::new(7),
+            next: dns_proto::Serial::new(501),
         }];
         assert_eq!(unwritten(&manager, made, (moved - 1, u64::MAX)), kept);
         assert_eq!(unwritten(&manager, made, (u64::MAX, total)), kept);
@@ -1338,17 +1348,58 @@ mod tests {
     /// served serial is ahead of the others or that the next one is not ahead of each.
     #[test]
     fn a_step_moves_ahead_of_every_served_serial() {
-        let increment = |serial: u32| serial.wrapping_add(1);
-        assert_eq!(step(7, &[], || false, increment), Step::Keep);
-        assert_eq!(step(7, &[500], || false, increment), Step::Move(501));
-        assert_eq!(step(500, &[500], || true, increment), Step::Keep);
-        assert_eq!(step(500, &[500], || false, increment), Step::Move(501));
-        assert_eq!(step(u32::MAX, &[0], || false, increment), Step::Move(1));
-        assert_eq!(step(5, &[500, 520], || false, increment), Step::Move(521));
-        assert_eq!(step(5, &[0, 1 << 31], || false, increment), Step::NoOrder);
+        let increment = |serial: Serial| serial.plus(1);
+        assert_eq!(step(Serial::new(7), &[], || false, increment), Step::Keep);
+        assert_eq!(
+            step(Serial::new(7), &[Serial::new(500)], || false, increment),
+            Step::Move(Serial::new(501))
+        );
+        assert_eq!(
+            step(Serial::new(500), &[Serial::new(500)], || true, increment),
+            Step::Keep
+        );
+        assert_eq!(
+            step(Serial::new(500), &[Serial::new(500)], || false, increment),
+            Step::Move(Serial::new(501))
+        );
+        assert_eq!(
+            step(
+                Serial::new(u32::MAX),
+                &[Serial::new(0)],
+                || false,
+                increment
+            ),
+            Step::Move(Serial::new(1))
+        );
+        assert_eq!(
+            step(
+                Serial::new(5),
+                &[Serial::new(500), Serial::new(520)],
+                || false,
+                increment
+            ),
+            Step::Move(Serial::new(521))
+        );
+        assert_eq!(
+            step(
+                Serial::new(5),
+                &[Serial::new(0), Serial::new(1 << 31)],
+                || false,
+                increment
+            ),
+            Step::NoOrder
+        );
         // The step from 2^31 - 1 lands at 2^31, which is no order with 0.
         let half = (1 << 31) - 1;
-        assert_eq!(step(5, &[0, half], || false, increment), Step::NoOrder);
+        assert_eq!(
+            step(
+                Serial::new(5),
+                &[Serial::new(0), Serial::new(half)],
+                || false,
+                increment
+            ),
+            Step::NoOrder
+        );
         let mut seed: u64 = 0x5eed_f00d_cafe_7a15;
         let mut draw = || {
             seed ^= seed << 13;
@@ -1363,19 +1414,20 @@ mod tests {
             }
         };
         for round in 0..200_000 {
-            let restored = draw();
-            let served: Vec<u32> = (0..round % 4).map(|_| draw()).collect();
+            let restored = Serial::new(draw());
+            let served: Vec<Serial> = (0..round % 4).map(|_| Serial::new(draw())).collect();
             let same = round % 3 == 0;
-            let jump = draw();
-            let next = |last: u32| match jump % 2 == 0 && zone::is_ahead(jump, last) {
+            let jump = Serial::new(draw());
+            let next = |last: Serial| match jump.value().is_multiple_of(2) && jump.is_ahead_of(last)
+            {
                 true => jump,
-                false => last.wrapping_add(1),
+                false => last.plus(1),
             };
-            let ahead_of_all = |serial: u32| served.iter().all(|&one| zone::is_ahead(serial, one));
+            let ahead_of_all = |serial: Serial| served.iter().all(|&one| serial.is_ahead_of(one));
             let last = served.iter().copied().find(|&one| {
                 served
                     .iter()
-                    .all(|&other| other == one || zone::is_ahead(one, other))
+                    .all(|&other| other == one || one.is_ahead_of(other))
             });
             match step(restored, &served, || same, next) {
                 Step::Move(serial) => {
@@ -1401,40 +1453,93 @@ mod tests {
     /// from F.
     #[test]
     fn a_step_with_the_row_counts_from_it() {
-        let increment = |serial: u32| serial.wrapping_add(1);
+        let increment = |serial: Serial| serial.plus(1);
         assert_eq!(
-            step_with_row(30, &[40, 41], Some(41), || false, increment),
+            step_with_row(
+                Serial::new(30),
+                &[Serial::new(40), Serial::new(41)],
+                Some(Serial::new(41)),
+                || false,
+                increment
+            ),
             Step::Keep
         );
         assert_eq!(
-            step_with_row(30, &[], Some(40), || false, increment),
+            step_with_row(
+                Serial::new(30),
+                &[],
+                Some(Serial::new(40)),
+                || false,
+                increment
+            ),
             Step::Keep
         );
         assert_eq!(
-            step_with_row(30, &[41], Some(40), || false, increment),
-            Step::Move(42)
+            step_with_row(
+                Serial::new(30),
+                &[Serial::new(41)],
+                Some(Serial::new(40)),
+                || false,
+                increment
+            ),
+            Step::Move(Serial::new(42))
         );
         assert_eq!(
-            step_with_row(30, &[41], None, || false, increment),
-            Step::Move(42)
+            step_with_row(
+                Serial::new(30),
+                &[Serial::new(41)],
+                None,
+                || false,
+                increment
+            ),
+            Step::Move(Serial::new(42))
         );
         assert_eq!(
-            step_with_row(30, &[], None, || false, increment),
+            step_with_row(Serial::new(30), &[], None, || false, increment),
             Step::Keep
         );
         // A served serial 2^31 from the row: no order.
         assert_eq!(
-            step_with_row(5, &[1000 + (1 << 31)], Some(1000), || false, increment),
+            step_with_row(
+                Serial::new(5),
+                &[Serial::new(1000 + (1 << 31))],
+                Some(Serial::new(1000)),
+                || false,
+                increment
+            ),
             Step::NoOrder
         );
         // A served serial 2^31 - 1 ahead of the row: its next serial is no order with the row.
         assert_eq!(
-            step_with_row(5, &[999 + (1 << 31)], Some(1000), || false, increment),
+            step_with_row(
+                Serial::new(5),
+                &[Serial::new(999 + (1 << 31))],
+                Some(Serial::new(1000)),
+                || false,
+                increment
+            ),
             Step::NoOrder
         );
-        assert_eq!(next_inside(4_000_000_000, 1000, Some((990, 1000))), 1001);
-        assert_eq!(next_inside(1500, 1000, Some((990, 1000))), 1500);
-        assert_eq!(next_inside(4_000_000_000, 1000, None), 4_000_000_000);
+        assert_eq!(
+            next_inside(
+                Serial::new(4_000_000_000),
+                Serial::new(1000),
+                Some((Serial::new(990), Serial::new(1000)))
+            ),
+            1001
+        );
+        assert_eq!(
+            next_inside(
+                Serial::new(1500),
+                Serial::new(1000),
+                Some((Serial::new(990), Serial::new(1000)))
+            ),
+            1500
+        );
+        assert_eq!(
+            next_inside(Serial::new(4_000_000_000), Serial::new(1000), None),
+            4_000_000_000
+        );
     }
 
     /// Over a seeded sample: a serial that a step with the row moves to is ahead of each served
@@ -1458,32 +1563,24 @@ mod tests {
         };
         let mut moved = 0usize;
         for round in 0..200_000 {
-            let restored = draw();
-            let served: Vec<u32> = (0..round % 4).map(|_| draw()).collect();
-            let row = draw();
-            let speaks = served
-                .iter()
-                .all(|&one| one == row || zone::is_ahead(row, one));
-            match step_with_row(
-                restored,
-                &served,
-                Some(row),
-                || false,
-                |last| last.wrapping_add(1),
-            ) {
+            let restored = Serial::new(draw());
+            let served: Vec<Serial> = (0..round % 4).map(|_| Serial::new(draw())).collect();
+            let row = Serial::new(draw());
+            let speaks = served.iter().all(|&one| one == row || row.is_ahead_of(one));
+            match step_with_row(restored, &served, Some(row), || false, |last| last.plus(1)) {
                 Step::Move(serial) => {
                     assert!(!speaks, "{restored} {served:?} {row}");
-                    assert!(zone::is_ahead(serial, row), "{restored} {served:?} {row}");
+                    assert!(serial.is_ahead_of(row), "{restored} {served:?} {row}");
                     assert!(
-                        served.iter().all(|&one| zone::is_ahead(serial, one)),
+                        served.iter().all(|&one| serial.is_ahead_of(one)),
                         "{restored} {served:?} {row}"
                     );
                     moved += 1;
                 }
                 Step::Keep if speaks => {}
                 Step::Keep => assert!(
-                    zone::is_ahead(restored, row)
-                        && served.iter().all(|&one| zone::is_ahead(restored, one)),
+                    restored.is_ahead_of(row)
+                        && served.iter().all(|&one| restored.is_ahead_of(one)),
                     "{restored} {served:?} {row}"
                 ),
                 Step::NoOrder => assert!(!speaks, "{restored} {served:?} {row}"),

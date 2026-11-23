@@ -3,6 +3,7 @@
 //! though the replay does not stop it, and the next start serves it.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+use dns_proto::Serial;
 use tadoru_core::CommandId;
 
 use super::pending::{crashed, journal_cut, journal_remake, pending_at, row};
@@ -64,7 +65,7 @@ fn stopped_for(stop: Stop) -> (tempfile::TempDir, CommandId) {
             let path = journal(&dir);
             let mut bytes = std::fs::read(&path).unwrap();
             let digest = crate::command::updates::command_digest(&command);
-            zone::journal::Transaction::freeze(2, 2, 190, digest)
+            zone::journal::Transaction::freeze(2, Serial::new(2), 190, digest)
                 .write(&mut bytes)
                 .unwrap();
             std::fs::write(&path, bytes).unwrap();

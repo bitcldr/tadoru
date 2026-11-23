@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 use std::time::SystemTime;
 
+use dns_proto::Serial;
 use dns_proto::{
     Class, Name, Prerequisite, RData, Rcode, Record, RecordType, Ttl, Update, UpdateRecord,
 };
@@ -17,7 +18,6 @@ use crate::expire::{GroupKey, group_of};
 use crate::export::TIME_SLACK;
 use crate::journal::Noted;
 use crate::notes::NotesAfter;
-use crate::serial::is_ahead;
 use crate::{
     Aging, AgingNow, Aname, Origin, RecordKey, Refreshed, SerialScheme, Transport, UpdatePolicy,
     Zone, ZoneError, ZoneWarning, key_of, record_key,
@@ -1231,7 +1231,7 @@ pub(crate) struct Working {
     /// The serial of the zone before the update. A SOA add must be ahead of it as well as of the SOA
     /// it replaces, or two adds in one update carry the serial past half the space and behind where
     /// it started (RFC 1982 section 3.2). Review found it.
-    serial: u32,
+    serial: Serial,
     /// The records of each owner that a change of the update section reached through
     /// [`Working::owner_mut`], as they were before the first change that reached it, in the order
     /// of the zone. An owner can be here and not change. The `Change` compares these owners alone,
@@ -1382,7 +1382,7 @@ impl Working {
     pub(crate) fn of<'z>(
         records: impl Iterator<Item = &'z Record<'static>>,
         anames: HashSet<Vec<u8>>,
-        serial: u32,
+        serial: Serial,
     ) -> Self {
         Self {
             owners: sets_of(records),
@@ -1621,7 +1621,7 @@ impl Working {
                         rdata: RData::Soa(old),
                         ..
                     }),
-                ) => is_ahead(new.serial, old.serial) && is_ahead(new.serial, self.serial),
+                ) => new.serial.is_ahead_of(old.serial) && new.serial.is_ahead_of(self.serial),
                 _ => false,
             };
             if name == *apex && larger {
@@ -1859,7 +1859,7 @@ impl Replaying {
     /// The serial of the one SOA record at `apex`, or `None` where the apex holds none or more
     /// than one, which the rules of a zone refuse. A replay that folds a journal reads the serial
     /// of each transaction here, without building the zone.
-    pub(crate) fn serial_at(&self, apex: &Name<'_>) -> Option<u32> {
+    pub(crate) fn serial_at(&self, apex: &Name<'_>) -> Option<Serial> {
         let set = self
             .owners
             .get(&key_of(apex))?
@@ -2049,7 +2049,7 @@ a.b.deep A     192.0.2.60
         RData::Soa(Soa {
             mname: at("ns"),
             rname: at("admin"),
-            serial,
+            serial: Serial::new(serial),
             refresh: 3600,
             retry: 600,
             expire: 604_800,
@@ -2331,17 +2331,17 @@ a.b.deep A     192.0.2.60
         };
         assert_eq!(
             refused(&|t| {
-                t.serial_before += 1;
-                t.serial_after += 1;
+                t.serial_before = t.serial_before.plus(1);
+                t.serial_after = t.serial_after.plus(1);
             }),
             ReplayError::SerialBefore {
                 sequence: 1,
-                transaction: 2,
-                zone: 1
+                transaction: Serial::new(2),
+                zone: Serial::new(1)
             }
         );
         assert!(matches!(
-            refused(&|t| t.serial_after += 1),
+            refused(&|t| t.serial_after = t.serial_after.plus(1)),
             ReplayError::SerialAfter { .. }
         ));
         // A change that leaves the serial where it was, or moves it back.
@@ -2350,7 +2350,7 @@ a.b.deep A     192.0.2.60
             ReplayError::SerialNotAhead { .. }
         ));
         assert!(matches!(
-            refused(&|t| t.serial_after = t.serial_before.wrapping_sub(1)),
+            refused(&|t| t.serial_after = t.serial_before.minus(1)),
             ReplayError::SerialNotAhead { .. }
         ));
         assert_eq!(
@@ -2375,22 +2375,22 @@ a.b.deep A     192.0.2.60
         assert_eq!(before.replay(&freeze).unwrap(), before);
         assert_eq!(
             before
-                .replay(&Transaction::freeze(1, serial + 1, 1, [1; 16]))
+                .replay(&Transaction::freeze(1, serial.plus(1), 1, [1; 16]))
                 .unwrap_err(),
             ReplayError::FreezeSerial {
                 sequence: 1,
-                transaction: serial + 1,
+                transaction: serial.plus(1),
                 zone: serial
             }
         );
         // A freeze that moves the serial is refused first, whatever the zone is at.
-        let mut moving = Transaction::freeze(1, serial + 1, 1, [1; 16]);
+        let mut moving = Transaction::freeze(1, serial.plus(1), 1, [1; 16]);
         moving.serial_after = serial;
         assert_eq!(
             before.replay(&moving).unwrap_err(),
             ReplayError::FreezeMovesSerial {
                 sequence: 1,
-                before: serial + 1,
+                before: serial.plus(1),
                 after: serial
             }
         );
@@ -3509,7 +3509,7 @@ a.b.deep A     192.0.2.60
         let before = zone();
         let applied = apply(&[], &[data("laptop", IN, 300, a(5))]).unwrap();
         let (old, new) = (before.soa(), applied.zone.soa());
-        assert_eq!(new.serial, old.serial + 1);
+        assert_eq!(new.serial, old.serial.plus(1));
         assert_eq!(
             (
                 &new.mname,

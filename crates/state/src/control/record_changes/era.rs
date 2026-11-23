@@ -2,6 +2,7 @@
 
 #![allow(clippy::unwrap_used)]
 
+use dns_proto::Serial;
 use tadoru_core::CommandId;
 
 use super::super::{ControlStore, Durability, FILE, JournalPlace, MIGRATIONS, open};
@@ -45,7 +46,7 @@ fn outcomes(acted: bool) -> RecordOutcomes {
         list: RecordList::Add,
         acted,
     };
-    RecordOutcomes::new(vec![line], 1).unwrap()
+    RecordOutcomes::new(vec![line], Serial::new(1)).unwrap()
 }
 
 fn pending(octet: u8) -> RecordStart {

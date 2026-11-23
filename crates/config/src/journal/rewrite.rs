@@ -763,8 +763,8 @@ mod tests {
         Transaction {
             kind: Kind::Change,
             sequence,
-            serial_before: u32::try_from(sequence).unwrap(),
-            serial_after: u32::try_from(sequence).unwrap() + 1,
+            serial_before: dns_proto::Serial::new(u32::try_from(sequence).unwrap()),
+            serial_after: dns_proto::Serial::new(u32::try_from(sequence).unwrap() + 1),
             time: sequence,
             command: [u8::try_from(sequence % 256).unwrap(); 16],
             removed: Vec::new(),

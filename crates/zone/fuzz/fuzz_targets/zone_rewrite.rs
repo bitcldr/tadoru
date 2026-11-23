@@ -405,7 +405,7 @@ fn with_serial(records: &[Record<'static>], serial: u32, by: u32) -> Vec<Record<
     let mut out = records.to_vec();
     for record in &mut out {
         if let RData::Soa(soa) = &mut record.rdata {
-            soa.serial = serial.wrapping_add(by);
+            soa.serial = dns_proto::Serial::new(serial.wrapping_add(by));
         }
     }
     out
@@ -562,7 +562,7 @@ fn later_marks(text: &str, apex: &Name<'_>, on: bool) -> (Vec<Written>, Vec<Writ
 
 /// The transaction of `change` from the serial `before` to `after`, as the journal holds it.
 fn transaction(change: &Change, before: u32, after: u32) -> Transaction {
-    Transaction::change(1, (before, after), 0, [0; 16], change)
+    Transaction::change(1, (dns_proto::Serial::new(before), dns_proto::Serial::new(after)), 0, [0; 16], change)
         .expect("a frame that writes every time of the change")
 }
 
@@ -665,7 +665,7 @@ fuzz_target!(|data: &[u8]| {
                 }
             }
             candidate.insert(key(chosen), (comment, expiry));
-            let after = with_serial(&records, serial, by);
+            let after = with_serial(&records, serial.value(), by);
             let change = build(&after, &off, &times, &candidate);
             if !on && expiry.is_some() {
                 // The reader of a text without the key reads the mark as comment.
@@ -676,7 +676,7 @@ fuzz_target!(|data: &[u8]| {
                 );
                 continue;
             }
-            let tx = transaction(&change, serial, serial.wrapping_add(by));
+            let tx = transaction(&change, serial.value(), serial.plus(by).value());
             if let Ok(next) = zone.replay(&tx) {
                 model = candidate;
                 replayed = Some((change, next));
@@ -710,7 +710,7 @@ fuzz_target!(|data: &[u8]| {
                 // refuses it, and the document refuses it too, in its own tests. The change is the
                 // one of the steps so far, with the time of the model set, as any step of time
                 // builds it. The SOA of the change is the one with the serial moved on.
-                let after = with_serial(&records, serial, by);
+                let after = with_serial(&records, serial.value(), by);
                 let target = match chosen.record_type() {
                     RecordType::SOA => after
                         .iter()
@@ -733,9 +733,9 @@ fuzz_target!(|data: &[u8]| {
                 true => candidate_times.remove(&key(chosen)),
                 false => candidate_times.insert(key(chosen), time),
             };
-            let after = with_serial(&records, serial, by);
+            let after = with_serial(&records, serial.value(), by);
             let change = build(&after, &off, &candidate_times, &model);
-            let tx = transaction(&change, serial, serial.wrapping_add(by));
+            let tx = transaction(&change, serial.value(), serial.plus(by).value());
             if let Ok(next) = zone.replay(&tx) {
                 times = candidate_times;
                 replayed = Some((change, next));
@@ -744,11 +744,11 @@ fuzz_target!(|data: &[u8]| {
         }
         let step = [step[0] & 0x7f, step[1], step[2]];
         if step[0] % 16 == 8 {
-            let after = with_serial(&records, serial, by);
+            let after = with_serial(&records, serial.value(), by);
             let change = change_with_off((&base, &after), (&base_off, &off));
             hostile(
                 &zone,
-                transaction(&change, serial, serial.wrapping_add(by)),
+                transaction(&change, serial.value(), serial.plus(by).value()),
                 step[1],
                 step[2],
             );
@@ -762,7 +762,7 @@ fuzz_target!(|data: &[u8]| {
         let (candidate, candidate_off) =
             stepped((&records, &off), at, step).unwrap_or_else(|| (records.clone(), off.clone()));
         let candidate_by = by + more;
-        let after = with_serial(&candidate, serial, candidate_by);
+        let after = with_serial(&candidate, serial.value(), candidate_by);
         // The times go with the records that stay. A record whose set took a new lifetime keeps
         // its time, by its key; a record turned on or new has none until a step of time. The
         // notes go with the records that stay, served or off, by their key.
@@ -777,7 +777,7 @@ fuzz_target!(|data: &[u8]| {
             .map(|(held, notes)| (held.clone(), notes.clone()))
             .collect();
         let change = build(&after, &candidate_off, &times, &candidate_model);
-        let tx = transaction(&change, serial, serial.wrapping_add(candidate_by));
+        let tx = transaction(&change, serial.value(), serial.plus(candidate_by).value());
         if let Ok(next) = zone.replay(&tx) {
             records = candidate;
             off = candidate_off;

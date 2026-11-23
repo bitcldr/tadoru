@@ -166,7 +166,7 @@ fn a_note_names_a_record_that_the_request_adds_or_turns_off() {
         after.comment_of(parked).map(RecordComment::as_str),
         Some("parked")
     );
-    assert_eq!(after.soa().serial, zone.soa().serial + 1);
+    assert_eq!(after.soa().serial, zone.soa().serial.plus(1));
 }
 
 /// The refusals of a note under the lock, each with its list and its index: `outside-zone`,

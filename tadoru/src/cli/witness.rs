@@ -6,6 +6,7 @@
 //! restore. The words of every line come from `config`, which its tests hold.
 
 use super::{Roots, ZONE_JOURNAL_WAY_OUT, ZoneWitnessCommand, open, restore_finished, zone_id};
+use dns_proto::Serial;
 
 /// The actor of an audited command of the command line: the real uid of the process, as the
 /// kernel gives it, and no name that the environment of the shell can set.
@@ -58,7 +59,14 @@ pub(super) fn run(roots: &Roots, command: ZoneWitnessCommand) -> Result<(), Stri
             max_expire,
             old_serials,
         } => manager
-            .raise_witness(&apex, serial, max_expire, old_serials, &actor, at)
+            .raise_witness(
+                &apex,
+                Serial::new(serial),
+                max_expire,
+                old_serials,
+                &actor,
+                at,
+            )
             .map_err(said)?
             .lines(),
         ZoneWitnessCommand::Reset { apex } => manager

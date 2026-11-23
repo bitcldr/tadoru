@@ -14,6 +14,7 @@ use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::IntoResponse as _;
+use dns_proto::Serial;
 use serde::Serialize;
 
 use crate::problem::Problem;
@@ -47,9 +48,12 @@ pub struct ZoneRow {
     pub reason: Option<String>,
     /// The serial of the SOA record of the zone. Absent for a stub zone, which serves no SOA of
     /// its own.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub serial: Option<u32>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        with = "config::serial_number::option"
+    )]
+    #[schema(nullable = false, value_type = Option<u32>)]
+    pub serial: Option<Serial>,
     /// How many records the zone holds: the records that it serves, or for a zone turned off the
     /// records that it serves once it is turned on. Absent for a zone stopped for its journal,
     /// because the server keeps the name of such a zone alone until a start replays it.
@@ -85,15 +89,21 @@ pub struct ZoneRow {
     /// moves. Present on `GET /api/zones/{id}` alone, for a zone whose apex has a row, fenced or
     /// past the bound too. A row stays after its zone goes, so a zone made again at the apex, under
     /// any id, counts from it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub served_serial: Option<u32>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        with = "config::serial_number::option"
+    )]
+    #[schema(nullable = false, value_type = Option<u32>)]
+    pub served_serial: Option<Serial>,
     /// The first serial of the history of the apex in the serial witness: every serial that the
     /// apex serves lies less than 2^31 past it. From the same copy as `served_serial`, and present
     /// with it alone.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub first_serial: Option<u32>,
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        with = "config::serial_number::option"
+    )]
+    #[schema(nullable = false, value_type = Option<u32>)]
+    pub first_serial: Option<Serial>,
     /// The lifetime of a new NS set, one that the zone does not serve, where an add names none,
     /// with the key of `zone.toml` that sets it. Present for a primary zone on
     /// `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no
@@ -1175,6 +1185,7 @@ pub(crate) mod tests {
     use axum::Router;
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
+    use dns_proto::Serial;
     use tadoru_core::Role;
     use tower::ServiceExt as _;
 
@@ -1392,7 +1403,7 @@ pub(crate) mod tests {
         let soa = dns_proto::Soa {
             mname: name("ns.lab.example"),
             rname: name("admin.lab.example"),
-            serial: 1,
+            serial: Serial::new(1),
             refresh: 3600,
             retry: 600,
             expire: 86_400,
@@ -2064,8 +2075,8 @@ pub(crate) mod tests {
             .unwrap();
         let row = |apex: &str, first: u32, serial: u32, state| state::WitnessRow {
             apex: apex_wire(apex),
-            first,
-            serial,
+            first: Serial::new(first),
+            serial: Serial::new(serial),
             digest: Some([1; 32]),
             digest_version: 1,
             state,
@@ -2880,7 +2891,14 @@ pub(crate) mod tests {
                 notes,
             }])
             .unwrap();
-        let frame = zone::journal::Transaction::change(1, (1, 1), 220, [1; 16], &change).unwrap();
+        let frame = zone::journal::Transaction::change(
+            1,
+            (Serial::new(1), Serial::new(1)),
+            220,
+            [1; 16],
+            &change,
+        )
+        .unwrap();
         let replayed = zone.replay(&frame).unwrap();
         assert_eq!(
             replayed.expiry_of(&www).map(zone::Expiry::get),

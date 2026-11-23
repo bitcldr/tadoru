@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use dns_proto::Serial;
+
 use super::tests::{against, command, id, manager, replace, roots_of};
 use super::*;
 
@@ -380,8 +382,8 @@ fn a_thaw_does_not_reach_an_absent_blocking_file() {
         thaw: crate::generation::ThawRecord {
             zone: "home-arpa".into(),
             sequence: 1,
-            serial_before: 1,
-            serial_after: 2,
+            serial_before: Serial::new(1),
+            serial_after: Serial::new(2),
             time: 0,
             command: [0; 16],
             bumped_from: None,

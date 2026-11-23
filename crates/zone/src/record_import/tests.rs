@@ -160,7 +160,7 @@ fn a_large_file_in_effect_is_unchanged() {
     for replace in [false, true] {
         let (result, _) = merge(&before, &text, replace);
         assert!(
-            matches!(result, Ok(Edited::Unchanged { serial: 7, .. })),
+            matches!(result, Ok(Edited::Unchanged { serial, .. }) if serial == 7),
             "{result:?}"
         );
     }
@@ -210,7 +210,7 @@ fn a_file_of_skipped_records_alone_is_unchanged() {
         let Ok(Edited::Unchanged { outcomes, serial }) = result else {
             panic!("{result:?}");
         };
-        assert_eq!((outcomes.lines().len(), serial), (0, 7));
+        assert_eq!((outcomes.lines().len(), serial.value()), (0, 7));
     }
     for text in ["", "$TTL 300\n", "; a comment alone\n\n"] {
         assert_eq!(

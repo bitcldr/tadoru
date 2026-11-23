@@ -2833,7 +2833,7 @@ mod tests {
             RData::Soa(Soa {
                 mname: name("ns.example.test"),
                 rname: name("admin.example.test"),
-                serial: 1,
+                serial: dns_proto::Serial::new(1),
                 refresh: 3600,
                 retry: 600,
                 expire: 604_800,

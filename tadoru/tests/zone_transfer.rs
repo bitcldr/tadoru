@@ -140,7 +140,7 @@ fn transferred(listen: &str) -> Result<(u32, usize), TransferError> {
 /// The serial of an SOA record.
 fn serial_of(rdata: &RData<'_>) -> u32 {
     match rdata {
-        RData::Soa(soa) => soa.serial,
+        RData::Soa(soa) => soa.serial.value(),
         other => panic!("not an SOA record: {other:?}"),
     }
 }

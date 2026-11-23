@@ -4,6 +4,7 @@
 use super::freeze::{example_journal, remade, seeded_pair};
 use super::*;
 use crate::command::{JournalCommandError, Stated, StatementDecision};
+use dns_proto::Serial;
 
 /// The time of a statement in these tests.
 const AT: i64 = NOW + 80;
@@ -54,14 +55,19 @@ pub(super) fn row_at(dir: &tempfile::TempDir, serial: u32) {
 fn a_freeze_at_another_serial_is_refused_with_the_head_serial() {
     let dir = in_doubt();
     assert_eq!(
-        refusal(decide(&dir, Stated::FrozenAt(3))),
+        refusal(decide(&dir, Stated::FrozenAt(Serial::new(3)))),
         "zone example-test holds serial 2 at the head of its journal"
     );
-    let StatementDecision::Statement(statement) = decide(&dir, Stated::FrozenAt(2)).unwrap() else {
+    let StatementDecision::Statement(statement) =
+        decide(&dir, Stated::FrozenAt(Serial::new(2))).unwrap()
+    else {
         panic!("a statement");
     };
     assert!(statement.appends());
-    assert_eq!((statement.serial(), statement.sequence()), (2, 1));
+    assert_eq!(
+        (statement.serial(), statement.sequence()),
+        (Serial::new(2), 1)
+    );
 }
 
 /// `--frozen-at H` is refused where no thaw frame from H passes the serial W that the zone served:
@@ -80,7 +86,7 @@ fn a_freeze_that_no_thaw_frame_passes_the_served_serial_is_refused() {
     ] {
         let dir = in_doubt();
         row_at(&dir, H.wrapping_add(distance));
-        let decided = decide(&dir, Stated::FrozenAt(H));
+        let decided = decide(&dir, Stated::FrozenAt(Serial::new(H)));
         match taken {
             true => assert!(
                 matches!(decided, Ok(StatementDecision::Statement(_))),
@@ -108,7 +114,7 @@ fn a_zone_whose_freeze_state_is_certain_is_refused() {
             true => in_doubt(),
             false => seeded_pair(),
         };
-        for stated in [Stated::NotFrozen, Stated::FrozenAt(2)] {
+        for stated in [Stated::NotFrozen, Stated::FrozenAt(Serial::new(2))] {
             let decided = decide(&dir, stated);
             match doubt {
                 true => assert!(matches!(decided, Ok(StatementDecision::Statement(_)))),
@@ -130,7 +136,7 @@ fn a_journal_that_does_not_read_is_refused_with_either_flag() {
     let mut bytes = std::fs::read(&path).unwrap();
     bytes.extend_from_slice(&[0xff; 64]);
     std::fs::write(&path, &bytes).unwrap();
-    for stated in [Stated::NotFrozen, Stated::FrozenAt(2)] {
+    for stated in [Stated::NotFrozen, Stated::FrozenAt(Serial::new(2))] {
         assert_eq!(
             refusal(decide(&dir, stated)),
             "cut or remake the journal of zone example-test first, then state its freeze"
@@ -169,7 +175,7 @@ fn a_freeze_over_updates_past_the_files_is_refused() {
                 .unwrap();
         }
         let head = if updates { 3 } else { 2 };
-        let decided = decide(&dir, Stated::FrozenAt(head));
+        let decided = decide(&dir, Stated::FrozenAt(Serial::new(head)));
         match updates {
             true => {
                 assert_eq!(
@@ -196,7 +202,7 @@ fn a_gone_journal_takes_a_statement_that_it_is_not_frozen_alone() {
     let dir = seeded_pair();
     std::fs::remove_file(example_journal(&dir)).unwrap();
     assert_eq!(
-        refusal(decide(&dir, Stated::FrozenAt(2))),
+        refusal(decide(&dir, Stated::FrozenAt(Serial::new(2)))),
         "the journal of zone example-test is gone, so no freeze can stand in it: state \
          --not-frozen, or restore a backup"
     );
@@ -272,10 +278,12 @@ fn a_journal_that_ends_in_a_freeze_that_stands_takes_that_freeze_alone() {
          and thaw the zone once it serves"
     );
     assert_eq!(
-        refusal(decide(&dir, Stated::FrozenAt(3))),
+        refusal(decide(&dir, Stated::FrozenAt(Serial::new(3)))),
         "zone example-test holds serial 2 at the head of its journal"
     );
-    let StatementDecision::Statement(statement) = decide(&dir, Stated::FrozenAt(2)).unwrap() else {
+    let StatementDecision::Statement(statement) =
+        decide(&dir, Stated::FrozenAt(Serial::new(2))).unwrap()
+    else {
         panic!("a statement");
     };
     assert!(!statement.appends());
@@ -290,7 +298,8 @@ fn a_journal_that_ends_in_a_freeze_that_stands_takes_that_freeze_alone() {
         decide(&thawed, Stated::NotFrozen),
         Ok(StatementDecision::Statement(_))
     ));
-    let StatementDecision::Statement(appends) = decide(&thawed, Stated::FrozenAt(2)).unwrap()
+    let StatementDecision::Statement(appends) =
+        decide(&thawed, Stated::FrozenAt(Serial::new(2))).unwrap()
     else {
         panic!("a statement");
     };
@@ -324,7 +333,7 @@ fn the_refusals_over_a_freeze_that_stands_do_not_point_at_each_other() {
                  --frozen-at 2, {thaw}"
             )
         );
-        let decided = decide(&dir, Stated::FrozenAt(2));
+        let decided = decide(&dir, Stated::FrozenAt(Serial::new(2)));
         assert!(
             matches!(&decided, Ok(StatementDecision::Statement(statement)) if !statement.appends()),
             "{decided:?}"
@@ -377,7 +386,7 @@ fn a_waiting_thaw_and_a_command_of_no_zone_refuse_a_statement() {
     drop(manager);
     // The thaw stopped after its flip, so its command is still staged, and the shared refusal of
     // every journal command meets it before the check of the thaw that waits.
-    let refused = refusal(decide(&dir, Stated::FrozenAt(2)));
+    let refused = refusal(decide(&dir, Stated::FrozenAt(Serial::new(2))));
     assert!(
         refused.starts_with(&format!("command thaw-{} of revision ", NOW + 90))
             && refused.ends_with("is staged, and a start settles it first"),
@@ -399,7 +408,7 @@ fn a_waiting_thaw_and_a_command_of_no_zone_refuse_a_statement() {
 fn a_freeze_of_a_zone_that_serves_its_files_is_refused() {
     let dir = in_doubt();
     assert!(matches!(
-        decide(&dir, Stated::FrozenAt(2)),
+        decide(&dir, Stated::FrozenAt(Serial::new(2))),
         Ok(StatementDecision::Statement(_))
     ));
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
@@ -411,7 +420,7 @@ fn a_freeze_of_a_zone_that_serves_its_files_is_refused() {
         NOW + 85,
     );
     drop(manager);
-    let refused = refusal(decide(&dir, Stated::FrozenAt(2)));
+    let refused = refusal(decide(&dir, Stated::FrozenAt(Serial::new(2))));
     assert!(
         refused.starts_with("zone example-test serves its files, because ")
             && refused.ends_with(

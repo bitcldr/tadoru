@@ -13,12 +13,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use dns_proto::{Class, Name, Record, RecordType};
+use dns_proto::{Class, Name, Record, RecordType, Serial};
 
 use crate::journal::{Addition, Kind, Removal, Transaction};
 use crate::master::not_record_data;
 use crate::notes::NotesAfter;
-use crate::serial::is_ahead;
 use crate::update::Replaying;
 use crate::{Notes, Origin, RecordKey, Refreshed, Zone, ZoneError, made_by_a_signer, record_key};
 
@@ -48,8 +47,8 @@ pub enum ReplayError {
     #[error("transaction {sequence} is a freeze that moves the serial from {before} to {after}")]
     FreezeMovesSerial {
         sequence: u64,
-        before: u32,
-        after: u32,
+        before: Serial,
+        after: Serial,
     },
     /// A freeze whose serial is not the serial of the zone.
     #[error(
@@ -57,8 +56,8 @@ pub enum ReplayError {
     )]
     FreezeSerial {
         sequence: u64,
-        transaction: u32,
-        zone: u32,
+        transaction: Serial,
+        zone: Serial,
     },
     /// A SOA turned off or added off. A zone holds one SOA, and the reader refuses an `;off` line
     /// that holds one.
@@ -118,8 +117,8 @@ pub enum ReplayError {
     #[error("transaction {sequence} moves the serial from {before} to {after}, which is not ahead")]
     SerialNotAhead {
         sequence: u64,
-        before: u32,
-        after: u32,
+        before: Serial,
+        after: Serial,
     },
     /// A second note of one record in a transaction: its owner in any case, its type and its
     /// canonical data. A note states the whole notes of its record, so two notes of one record say
@@ -150,8 +149,8 @@ pub enum ReplayError {
     #[error("transaction {sequence} starts from serial {transaction}, and the zone is at {zone}")]
     SerialBefore {
         sequence: u64,
-        transaction: u32,
-        zone: u32,
+        transaction: Serial,
+        zone: Serial,
     },
     /// A record that the transaction removes, which the zone does not hold as written: in the case
     /// of its owner, with its data and its lifetime.
@@ -192,8 +191,8 @@ pub enum ReplayError {
     )]
     SerialAfter {
         sequence: u64,
-        transaction: u32,
-        zone: u32,
+        transaction: Serial,
+        zone: Serial,
     },
     /// The zone after the transaction breaks a rule of a zone.
     #[error("transaction {sequence} leaves a zone that breaks a rule: {error}")]
@@ -438,7 +437,7 @@ impl Zone {
     /// The checks of `transaction` that read it alone and `serial`, the serial of the zone before
     /// it, in the order of [`Zone::replay`]. Whether it changes records: a freeze that fits
     /// changes none.
-    pub(crate) fn alone(transaction: &Transaction, serial: u32) -> Result<bool, ReplayError> {
+    pub(crate) fn alone(transaction: &Transaction, serial: Serial) -> Result<bool, ReplayError> {
         let sequence = transaction.sequence;
         let holds = !(transaction.removed.is_empty()
             && transaction.added.is_empty()
@@ -575,7 +574,11 @@ impl Zone {
                 .added
                 .iter()
                 .all(|added| added.how == Addition::New);
-        if !times_alone && !is_ahead(transaction.serial_after, transaction.serial_before) {
+        if !times_alone
+            && !transaction
+                .serial_after
+                .is_ahead_of(transaction.serial_before)
+        {
             return Err(ReplayError::SerialNotAhead {
                 sequence,
                 before: transaction.serial_before,
@@ -930,12 +933,12 @@ mod tests {
             .clone();
         let mut after = before.clone();
         if let dns_proto::RData::Soa(soa) = &mut after.rdata {
-            soa.serial += 1;
+            soa.serial = soa.serial.plus(1);
         }
         let serial = zone.soa().serial;
         change.removed.insert(0, before);
         change.added.insert(0, after);
-        Transaction::change(1, (serial, serial + 1), 1, [0; 16], &change).unwrap()
+        Transaction::change(1, (serial, serial.plus(1)), 1, [0; 16], &change).unwrap()
     }
 
     fn served(zone: &Zone, line: &str) -> bool {
@@ -1298,8 +1301,8 @@ mod tests {
                     record: record("nowhere IN A 203.0.113.1"),
                     how: Removal::Deleted,
                 }),
-                1 => transaction.serial_before = transaction.serial_before.wrapping_add(1),
-                2 => transaction.serial_after = transaction.serial_after.wrapping_add(1),
+                1 => transaction.serial_before = transaction.serial_before.plus(1),
+                2 => transaction.serial_after = transaction.serial_after.plus(1),
                 3 => transaction.kind = Kind::Thaw,
                 4 => transaction.added.push(Added {
                     record: Record {
@@ -1319,7 +1322,7 @@ mod tests {
                     }
                 }
                 _ => {
-                    let serial = transaction.serial_before.wrapping_add(5);
+                    let serial = transaction.serial_before.plus(5);
                     *transaction = Transaction::freeze(transaction.sequence, serial, 1, [1; 16]);
                 }
             }
@@ -1394,7 +1397,7 @@ mod tests {
                 },
             ],
         );
-        let mut frozen = vec![Transaction::freeze(1, 1, 1, [1; 16])];
+        let mut frozen = vec![Transaction::freeze(1, Serial::new(1), 1, [1; 16])];
         frozen.extend(chained(
             &start,
             vec![Change {
@@ -1451,7 +1454,7 @@ mod tests {
                 .unwrap()
                 .clone();
             if let dns_proto::RData::Soa(fields) = &mut soa.rdata {
-                fields.serial = serial;
+                fields.serial = Serial::new(serial);
             }
             soa
         };
@@ -1462,7 +1465,7 @@ mod tests {
         };
         [
             broken,
-            Transaction::change(2, (2, 3), 1, [0; 16], &mended).unwrap(),
+            Transaction::change(2, (Serial::new(2), Serial::new(3)), 1, [0; 16], &mended).unwrap(),
         ]
     }
 
@@ -1497,7 +1500,7 @@ mod tests {
             .unwrap()
             .clone();
         if let dns_proto::RData::Soa(fields) = &mut soa.rdata {
-            fields.serial = serial;
+            fields.serial = Serial::new(serial);
         }
         soa
     }
@@ -1531,11 +1534,16 @@ mod tests {
                 added: vec![soa_at(at + 2), www(at)],
                 ..Change::default()
             };
-            let transaction =
-                Transaction::change(u64::from(at) + 1, (at + 1, at + 2), 1, [0; 16], &change)
-                    .unwrap();
+            let transaction = Transaction::change(
+                u64::from(at) + 1,
+                (Serial::new(at + 1), Serial::new(at + 2)),
+                1,
+                [0; 16],
+                &change,
+            )
+            .unwrap();
             Zone::onto(&transaction, &mut sets, &mut off).unwrap();
-            assert_eq!(sets.serial_at(&start.apex), Some(at + 2));
+            assert_eq!(sets.serial_at(&start.apex), Some(Serial::new(at + 2)));
             assert!(
                 sets.places() <= places + 2 * 9,
                 "{} places at {at}",
@@ -1559,9 +1567,14 @@ mod tests {
                 change.added.push(stays.clone());
                 change.off_removed.push(stays.clone());
             }
-            let transaction =
-                Transaction::change(u64::from(at) + 1, (at + 1, at + 2), 1, [0; 16], &change)
-                    .unwrap();
+            let transaction = Transaction::change(
+                u64::from(at) + 1,
+                (Serial::new(at + 1), Serial::new(at + 2)),
+                1,
+                [0; 16],
+                &change,
+            )
+            .unwrap();
             Zone::onto(&transaction, &mut sets, &mut off).unwrap();
         }
         assert!(
@@ -1638,13 +1651,13 @@ mod tests {
             },
         ));
         let mut before = plain();
-        (before.serial_before, before.serial_after) = (2, 3);
+        (before.serial_before, before.serial_after) = (Serial::new(2), Serial::new(3));
         cases.push((
             before,
             ReplayError::SerialBefore {
                 sequence: 1,
-                transaction: 2,
-                zone: 1,
+                transaction: Serial::new(2),
+                zone: Serial::new(1),
             },
         ));
         let mut off_soa = plain();
@@ -1691,16 +1704,16 @@ mod tests {
         refreshed.added[0].refreshed = std::num::NonZeroU64::new(1);
         cases.push((refreshed, ReplayError::TimedSoa { sequence: 1 }));
         let mut back = plain();
-        back.serial_after = 1;
+        back.serial_after = Serial::new(1);
         cases.push((
             back,
             ReplayError::SerialNotAhead {
                 sequence: 1,
-                before: 1,
-                after: 1,
+                before: Serial::new(1),
+                after: Serial::new(1),
             },
         ));
-        let mut thaw = Transaction::thaw(1, 1, 2, 1, [1; 16]);
+        let mut thaw = Transaction::thaw(1, Serial::new(1), Serial::new(2), 1, [1; 16]);
         cases.push((
             thaw.clone(),
             ReplayError::Kind {
@@ -1708,7 +1721,7 @@ mod tests {
                 kind: Kind::Thaw,
             },
         ));
-        thaw = Transaction::freeze(1, 1, 1, [1; 16]);
+        thaw = Transaction::freeze(1, Serial::new(1), 1, [1; 16]);
         thaw.removed.push(Removed {
             record: record("www 60 IN A 192.0.2.80"),
             how: Removal::Deleted,
@@ -1721,21 +1734,21 @@ mod tests {
             },
         ));
         cases.push((
-            Transaction::freeze(1, 9, 1, [1; 16]),
+            Transaction::freeze(1, Serial::new(9), 1, [1; 16]),
             ReplayError::FreezeSerial {
                 sequence: 1,
-                transaction: 9,
-                zone: 1,
+                transaction: Serial::new(9),
+                zone: Serial::new(1),
             },
         ));
         let mut after = plain();
-        after.serial_after = 5;
+        after.serial_after = Serial::new(5);
         cases.push((
             after,
             ReplayError::SerialAfter {
                 sequence: 1,
-                transaction: 5,
-                zone: 2,
+                transaction: Serial::new(5),
+                zone: Serial::new(2),
             },
         ));
         for (transaction, error) in cases {

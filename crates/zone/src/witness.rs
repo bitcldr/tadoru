@@ -4,19 +4,21 @@
 //! digest of what it served with W. Every serial that the apex serves lies less than 2^31 ahead of
 //! F. On that arc the order of RFC 1982 is total, so F, W and the digest are enough to hold two
 //! rules: a served serial never goes behind one that the apex served, and one serial never names
-//! two contents. The rule is pure, so it lives here, beside [`SerialScheme`] and [`is_ahead`].
-//! `state` keeps the rows, and `config` acts on the judgment.
+//! two contents. The rule is pure, so it lives here, beside [`SerialScheme`] and
+//! [`Serial::is_ahead_of`]. `state` keeps the rows, and `config` acts on the judgment.
 
 use std::time::SystemTime;
 
-use crate::{ContentDigest, SerialScheme, is_ahead};
+use dns_proto::Serial;
+
+use crate::{ContentDigest, SerialScheme};
 
 /// What the witness holds for one apex. Its serial always lies inside the bound from its first
 /// serial ([`is_inside_bound`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Witnessed {
-    first: u32,
-    serial: u32,
+    first: Serial,
+    serial: Serial,
     digest: Option<ContentDigest>,
     digest_version: u16,
     state: RowState,
@@ -42,7 +44,7 @@ pub enum Judgment {
     Ahead,
     /// The zone moves to `to` before it serves. `to` is `scheme.next(W, now)` where that lies
     /// inside the bound, and W plus 1 otherwise. It is always ahead of W.
-    MovePast { to: u32, reason: MoveReason },
+    MovePast { to: Serial, reason: MoveReason },
     /// The zone serves nothing until a person acts.
     Stop(WitnessStop),
 }
@@ -93,7 +95,7 @@ pub enum ThawStop {
 /// transaction, and only N serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MovePlan {
-    steps: [u32; 3],
+    steps: [Serial; 3],
     /// How many of `steps` the plan holds: 1, 2 or 3.
     len: usize,
 }
@@ -115,24 +117,24 @@ impl MovePlan {
     /// from it, so a prefix is never a serial ahead of `to`. A middle step can name a serial that
     /// the apex served. No incremental answer reads one, because every move empties the list of
     /// differences of its zone.
-    pub fn new(c: u32, to: u32) -> Option<Self> {
-        let distance = u64::from(to.wrapping_sub(c));
+    pub fn new(c: Serial, to: Serial) -> Option<Self> {
+        let distance = u64::from(to.distance_from(c));
         let (steps, len) = if distance == 0 {
             return None;
         } else if distance <= LONGEST_STEP {
             ([to, to, to], 1)
         } else if distance <= 2 * LONGEST_STEP {
             // Below 2^32, so the low 32 bits are the step along the circle.
-            ([c.wrapping_add(LONGEST_STEP as u32), to, to], 2)
+            ([c.plus(LONGEST_STEP as u32), to, to], 2)
         } else {
-            ([to.wrapping_add(1 << 31), to.wrapping_sub(1), to], 3)
+            ([to.plus(1 << 31), to.minus(1), to], 3)
         };
         Some(Self { steps, len })
     }
 
     /// The serial after each step, in order. Each is ahead of the one before it, the first ahead
     /// of C, and the last is N.
-    pub fn steps(&self) -> &[u32] {
+    pub fn steps(&self) -> &[Serial] {
         self.steps.get(..self.len).unwrap_or_default()
     }
 }
@@ -140,8 +142,8 @@ impl MovePlan {
 /// One step of a journal move: the serial before it, the serial after it, and its change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MoveStep {
-    pub before: u32,
-    pub after: u32,
+    pub before: Serial,
+    pub after: Serial,
     pub change: crate::Change,
 }
 
@@ -151,7 +153,7 @@ impl crate::Zone {
     /// lifetime and every other field kept. Nothing else of the zone changes, so a replay of the
     /// steps moves the serial alone.
     pub fn serial_steps(&self, plan: &MovePlan) -> Vec<MoveStep> {
-        let soa_at = |serial: u32| {
+        let soa_at = |serial: Serial| {
             dns_proto::Record::new(
                 self.apex.clone(),
                 dns_proto::Class::IN,
@@ -201,7 +203,7 @@ impl crate::Applied {
     pub fn with_serial(
         self,
         before: &crate::Zone,
-        serial: u32,
+        serial: Serial,
     ) -> Result<Self, crate::UpdateError> {
         if serial == self.zone.soa.serial {
             return Ok(self);
@@ -210,10 +212,10 @@ impl crate::Applied {
             name: before.apex.clone(),
             rtype: dns_proto::RecordType::SOA,
         };
-        if !is_ahead(serial, before.soa.serial) {
+        if !serial.is_ahead_of(before.soa.serial) {
             return Err(refused());
         }
-        let soa_of = |zone: &crate::Zone, serial: u32| {
+        let soa_of = |zone: &crate::Zone, serial: Serial| {
             dns_proto::Record::new(
                 zone.apex.clone(),
                 dns_proto::Class::IN,
@@ -259,21 +261,21 @@ pub enum WitnessError {
     /// is damaged. It is no absent row either: an absent row lets the candidate start a new
     /// history, and this one holds a history that the server cannot trust.
     #[error("the witness holds serial {serial}, at or past 2^31 from its first serial {first}")]
-    PastBound { first: u32, serial: u32 },
+    PastBound { first: Serial, serial: Serial },
 }
 
 /// Whether `serial` lies inside the bound from `first`: the distance from `first` to `serial`,
 /// modulo 2^32, is less than 2^31. `first` itself is inside.
-pub fn is_inside_bound(serial: u32, first: u32) -> bool {
-    serial.wrapping_sub(first) < 1 << 31
+pub fn is_inside_bound(serial: Serial, first: Serial) -> bool {
+    serial.distance_from(first) < 1 << 31
 }
 
 /// Whether a thaw from the frozen head `head` moves past the serial `witness` of the row in one
 /// step: `witness` plus 1 lies ahead of `head` by RFC 1982 order, which holds where `witness` lies
 /// less than 2^31 - 1 ahead of `head`, modulo 2^32. A `witness` behind `head` fails it too, because
 /// a thaw from `head` cannot reach `witness` plus 1.
-pub fn thaws_past(head: u32, witness: u32) -> bool {
-    witness.wrapping_sub(head) < (1 << 31) - 1
+pub fn thaws_past(head: Serial, witness: Serial) -> bool {
+    witness.distance_from(head) < (1 << 31) - 1
 }
 
 /// Whether some serial lies one frame ahead of the frozen head `head` and ahead of the serial
@@ -282,8 +284,8 @@ pub fn thaws_past(head: u32, witness: u32) -> bool {
 /// 2^31 - 1, 2^31 or 2^31 + 1: below, W plus 1 is one step from H, and above, H plus 1 is one step
 /// past W. Where it does not hold, only a move of more than one frame reaches past the row: a thaw
 /// with the server stopped, and the `SerialMove` of the next start.
-pub fn thaw_reaches(head: u32, witness: u32) -> bool {
-    !matches!(witness.wrapping_sub(head), 0x7fff_ffff..=0x8000_0001)
+pub fn thaw_reaches(head: Serial, witness: Serial) -> bool {
+    !matches!(witness.distance_from(head), 0x7fff_ffff..=0x8000_0001)
 }
 
 impl Witnessed {
@@ -294,8 +296,8 @@ impl Witnessed {
     ///
     /// [`WitnessError::PastBound`] where `serial` lies at or past the bound from `first`.
     pub fn new(
-        first: u32,
-        serial: u32,
+        first: Serial,
+        serial: Serial,
         digest: Option<ContentDigest>,
         digest_version: u16,
         state: RowState,
@@ -313,12 +315,12 @@ impl Witnessed {
     }
 
     /// F, the first serial of the history of the apex.
-    pub fn first(&self) -> u32 {
+    pub fn first(&self) -> Serial {
         self.first
     }
 
     /// W, the last serial that the apex served.
-    pub fn serial(&self) -> u32 {
+    pub fn serial(&self) -> Serial {
         self.serial
     }
 
@@ -358,7 +360,7 @@ impl Witnessed {
     pub fn judge(
         row: Option<&Witnessed>,
         history_lost: bool,
-        candidate: (u32, ContentDigest),
+        candidate: (Serial, ContentDigest),
         scheme: SerialScheme,
         now: SystemTime,
     ) -> Judgment {
@@ -384,14 +386,14 @@ impl Witnessed {
             };
             return row.move_past(reason, scheme, now);
         }
-        if is_ahead(serial, row.serial) {
+        if serial.is_ahead_of(row.serial) {
             return if is_inside_bound(serial, row.first) {
                 Judgment::Ahead
             } else {
                 Judgment::Stop(WitnessStop::Bound)
             };
         }
-        let reason = if is_ahead(row.serial, serial) {
+        let reason = if row.serial.is_ahead_of(serial) {
             MoveReason::Behind
         } else {
             MoveReason::Undefined
@@ -412,16 +414,16 @@ impl Witnessed {
     /// [`ThawStop::Exhausted`] where W plus 1 passes the bound, so no serial has room, and
     /// [`ThawStop::OutOfReach`] where serials have room and none of the three is one step ahead of
     /// `head`.
-    pub fn thaw_to(&self, head: u32, wanted: u32) -> Result<u32, ThawStop> {
-        let next = self.serial.wrapping_add(1);
+    pub fn thaw_to(&self, head: Serial, wanted: Serial) -> Result<Serial, ThawStop> {
+        let next = self.serial.plus(1);
         if !is_inside_bound(next, self.first) {
             return Err(ThawStop::Exhausted);
         }
-        [wanted, next, head.wrapping_add(1)]
+        [wanted, next, head.plus(1)]
             .into_iter()
             .find(|&serial| {
-                is_ahead(serial, head)
-                    && is_ahead(serial, self.serial)
+                serial.is_ahead_of(head)
+                    && serial.is_ahead_of(self.serial)
                     && is_inside_bound(serial, self.first)
             })
             .ok_or(ThawStop::OutOfReach)
@@ -435,7 +437,7 @@ impl Witnessed {
         let to = if is_inside_bound(next, self.first) {
             next
         } else {
-            self.serial.wrapping_add(1)
+            self.serial.plus(1)
         };
         if is_inside_bound(to, self.first) {
             Judgment::MovePast { to, reason }
@@ -462,7 +464,14 @@ mod tests {
     }
 
     fn served(first: u32, serial: u32) -> Witnessed {
-        Witnessed::new(first, serial, Some(digest(1)), 1, RowState::Served).unwrap()
+        Witnessed::new(
+            Serial::new(first),
+            Serial::new(serial),
+            Some(digest(1)),
+            1,
+            RowState::Served,
+        )
+        .unwrap()
     }
 
     /// The serial of a thaw past a row, written by hand. With F = H = 1000: a wanted serial ahead
@@ -474,7 +483,9 @@ mod tests {
     #[test]
     fn a_thaw_moves_one_frame_past_its_row_or_says_why_not() {
         let thaw = |first: u32, serial: u32, head: u32, wanted: u32| {
-            served(first, serial).thaw_to(head, wanted)
+            served(first, serial)
+                .thaw_to(Serial::new(head), Serial::new(wanted))
+                .map(Serial::value)
         };
         assert_eq!(thaw(1000, 1000, 1000, 1005), Ok(1005));
         assert_eq!(
@@ -533,12 +544,21 @@ mod tests {
                 1 => row_serial.wrapping_add(near).wrapping_sub(2),
                 _ => head.wrapping_add(HALF).wrapping_add(near).wrapping_sub(3),
             };
-            let room = is_inside_bound(row_serial.wrapping_add(1), first);
-            match row.thaw_to(head, wanted) {
+            let room = is_inside_bound(Serial::new(row_serial.wrapping_add(1)), Serial::new(first));
+            match row.thaw_to(Serial::new(head), Serial::new(wanted)) {
                 Ok(serial) => {
-                    assert!(is_ahead(serial, head), "{row:?} {head} {wanted} {serial}");
-                    assert!(is_ahead(serial, row_serial), "{row:?} {head} {wanted}");
-                    assert!(is_inside_bound(serial, first), "{row:?} {head} {wanted}");
+                    assert!(
+                        serial.is_ahead_of(Serial::new(head)),
+                        "{row:?} {head} {wanted} {serial}"
+                    );
+                    assert!(
+                        serial.is_ahead_of(Serial::new(row_serial)),
+                        "{row:?} {head} {wanted}"
+                    );
+                    assert!(
+                        is_inside_bound(serial, Serial::new(first)),
+                        "{row:?} {head} {wanted}"
+                    );
                     counts[0] += 1;
                 }
                 Err(ThawStop::Exhausted) => {
@@ -546,7 +566,10 @@ mod tests {
                     counts[1] += 1;
                 }
                 Err(ThawStop::OutOfReach) => {
-                    assert!(room && !thaws_past(head, row_serial), "{row:?} {head}");
+                    assert!(
+                        room && !thaws_past(Serial::new(head), Serial::new(row_serial)),
+                        "{row:?} {head}"
+                    );
                     counts[2] += 1;
                 }
             }
@@ -560,8 +583,14 @@ mod tests {
     #[test]
     fn a_thaw_moves_past_a_row_less_than_2_pow_31_minus_1_ahead_of_its_head() {
         for head in [0_u32, 5, 4_294_967_290] {
-            assert!(thaws_past(head, head), "{head}");
-            assert!(thaws_past(head, head.wrapping_add(2_147_483_646)), "{head}");
+            assert!(thaws_past(Serial::new(head), Serial::new(head)), "{head}");
+            assert!(
+                thaws_past(
+                    Serial::new(head),
+                    Serial::new(head.wrapping_add(2_147_483_646))
+                ),
+                "{head}"
+            );
             for refused in [
                 2_147_483_647_u32,
                 2_147_483_648,
@@ -569,12 +598,15 @@ mod tests {
                 4_294_967_295,
             ] {
                 assert!(
-                    !thaws_past(head, head.wrapping_add(refused)),
+                    !thaws_past(Serial::new(head), Serial::new(head.wrapping_add(refused))),
                     "{head} + {refused}"
                 );
             }
         }
-        assert!(thaws_past(4_294_967_290, 3), "across the wrap");
+        assert!(
+            thaws_past(Serial::new(4_294_967_290), Serial::new(3)),
+            "across the wrap"
+        );
     }
 
     /// The judgment of candidate `serial` with digest 1 against `row`, by `increment`.
@@ -582,30 +614,42 @@ mod tests {
         Witnessed::judge(
             Some(row),
             false,
-            (serial, digest(1)),
+            (Serial::new(serial), digest(1)),
             SerialScheme::Increment,
             at(0),
         )
     }
 
     fn moved(to: u32, reason: MoveReason) -> Judgment {
-        Judgment::MovePast { to, reason }
+        Judgment::MovePast {
+            to: Serial::new(to),
+            reason,
+        }
     }
 
     #[test]
     fn a_row_past_the_bound_from_its_first_serial_is_no_witness() {
         let row = |first, serial| Witnessed::new(first, serial, None, 1, RowState::Served);
-        assert_eq!(row(0, HALF - 1).map(|row| row.serial()), Ok(HALF - 1));
-        let past = |first, serial| Err(WitnessError::PastBound { first, serial });
-        assert_eq!(row(0, HALF), past(0, HALF));
-        assert_eq!(row(0, u32::MAX), past(0, u32::MAX));
         assert_eq!(
-            row(4_294_967_286, 5).map(|row| row.first()),
+            row(Serial::new(0), Serial::new(HALF - 1)).map(|row| row.serial().value()),
+            Ok(HALF - 1)
+        );
+        let past = |first, serial| Err(WitnessError::PastBound { first, serial });
+        assert_eq!(
+            row(Serial::new(0), Serial::new(HALF)),
+            past(Serial::new(0), Serial::new(HALF))
+        );
+        assert_eq!(
+            row(Serial::new(0), Serial::new(u32::MAX)),
+            past(Serial::new(0), Serial::new(u32::MAX))
+        );
+        assert_eq!(
+            row(Serial::new(4_294_967_286), Serial::new(5)).map(|row| row.first().value()),
             Ok(4_294_967_286)
         );
         assert_eq!(
-            row(4_294_967_286, 2_147_483_638),
-            past(4_294_967_286, 2_147_483_638)
+            row(Serial::new(4_294_967_286), Serial::new(2_147_483_638)),
+            past(Serial::new(4_294_967_286), Serial::new(2_147_483_638))
         );
     }
 
@@ -617,7 +661,7 @@ mod tests {
                 Witnessed::judge(
                     None,
                     lost,
-                    (serial, digest(1)),
+                    (Serial::new(serial), digest(1)),
                     SerialScheme::Increment,
                     at(0),
                 )
@@ -634,7 +678,14 @@ mod tests {
     /// A fenced row stops each candidate. The control: a served row of the same serials does not.
     #[test]
     fn a_fenced_row_stops_every_candidate() {
-        let fenced = Witnessed::new(100, 200, Some(digest(1)), 1, RowState::Fenced).unwrap();
+        let fenced = Witnessed::new(
+            Serial::new(100),
+            Serial::new(200),
+            Some(digest(1)),
+            1,
+            RowState::Fenced,
+        )
+        .unwrap();
         for serial in [200, 201, 150] {
             assert_eq!(judged(&fenced, serial), Judgment::Stop(WitnessStop::Fenced));
             assert!(!matches!(
@@ -645,7 +696,7 @@ mod tests {
         let lost = Witnessed::judge(
             Some(&fenced),
             true,
-            (200, digest(1)),
+            (Serial::new(200), digest(1)),
             SerialScheme::Increment,
             at(0),
         );
@@ -661,12 +712,19 @@ mod tests {
         let other = Witnessed::judge(
             Some(&row),
             false,
-            (200, digest(2)),
+            (Serial::new(200), digest(2)),
             SerialScheme::Increment,
             at(0),
         );
         assert_eq!(other, moved(201, MoveReason::SameSerialOtherRecords));
-        let raised = Witnessed::new(100, 200, None, 1, RowState::Served).unwrap();
+        let raised = Witnessed::new(
+            Serial::new(100),
+            Serial::new(200),
+            None,
+            1,
+            RowState::Served,
+        )
+        .unwrap();
         assert_eq!(
             judged(&raised, 200),
             moved(201, MoveReason::SameSerialOtherRecords)
@@ -675,8 +733,14 @@ mod tests {
         // do not compare, so each moves with the reason of the version.
         for version in [0, 2] {
             for octet in [1, 2] {
-                let row = Witnessed::new(100, 200, Some(digest(octet)), version, RowState::Served)
-                    .unwrap();
+                let row = Witnessed::new(
+                    Serial::new(100),
+                    Serial::new(200),
+                    Some(digest(octet)),
+                    version,
+                    RowState::Served,
+                )
+                .unwrap();
                 assert_eq!(
                     judged(&row, 200),
                     moved(201, MoveReason::DigestVersion),
@@ -747,7 +811,7 @@ mod tests {
         let same = Witnessed::judge(
             Some(&other),
             false,
-            (HALF - 1, digest(2)),
+            (Serial::new(HALF - 1), digest(2)),
             SerialScheme::Increment,
             at(0),
         );
@@ -764,14 +828,14 @@ mod tests {
             Witnessed::judge(
                 Some(&row),
                 false,
-                (first, digest(1)),
+                (Serial::new(first), digest(1)),
                 SerialScheme::UnixTime,
                 at(seconds),
             )
         };
         let past = u64::from(first) + u64::from(HALF) + 50;
         assert!(
-            is_ahead(past as u32, first + 100),
+            Serial::new(past as u32).is_ahead_of(Serial::new(first + 100)),
             "the clock is ahead of W"
         );
         assert_eq!(judge(past), moved(first + 101, MoveReason::Behind));
@@ -809,8 +873,8 @@ mod tests {
             let row_serial = first.wrapping_add(offset);
             let version = (draw() % 2) as u16 + 1;
             let row = Witnessed::new(
-                first,
-                row_serial,
+                Serial::new(first),
+                Serial::new(row_serial),
                 Some(digest(1)),
                 version,
                 RowState::Served,
@@ -827,7 +891,7 @@ mod tests {
                 3 => first.wrapping_add(HALF).wrapping_add(near).wrapping_sub(3),
                 _ => row_serial,
             };
-            let candidate = (serial, digest((draw() % 2) as u8 + 1));
+            let candidate = (Serial::new(serial), digest((draw() % 2) as u8 + 1));
             let seconds = match draw() % 2 {
                 0 => draw() % (1 << 40),
                 _ => u64::from(first) + u64::from(HALF) + draw() % 8 - 4,
@@ -835,21 +899,36 @@ mod tests {
             let scheme = schemes[(draw() % 3) as usize];
             match Witnessed::judge(Some(&row), false, candidate, scheme, at(seconds)) {
                 Judgment::MovePast { to, reason } => {
-                    assert!(is_ahead(to, row_serial), "{row:?} {serial} to {to}");
-                    assert!(is_inside_bound(to, first), "{row:?} {serial} to {to}");
+                    assert!(
+                        to.is_ahead_of(Serial::new(row_serial)),
+                        "{row:?} {serial} to {to}"
+                    );
+                    assert!(
+                        is_inside_bound(to, Serial::new(first)),
+                        "{row:?} {serial} to {to}"
+                    );
                     reasons[reason as usize] += 1;
                 }
                 Judgment::Ahead => {
-                    assert!(is_ahead(serial, row_serial) && is_inside_bound(serial, first));
+                    let serial = Serial::new(serial);
+                    assert!(
+                        serial.is_ahead_of(Serial::new(row_serial))
+                            && is_inside_bound(serial, Serial::new(first))
+                    );
                 }
                 Judgment::Same => assert_eq!(serial, row_serial),
                 Judgment::Stop(stop) => {
                     // A stop of the bound only where the candidate passes it, or where W plus 1
                     // does: never where a move had room.
                     assert_eq!(stop, WitnessStop::Bound);
-                    let past = is_ahead(serial, row_serial) && !is_inside_bound(serial, first);
+                    let serial = Serial::new(serial);
+                    let past = serial.is_ahead_of(Serial::new(row_serial))
+                        && !is_inside_bound(serial, Serial::new(first));
                     assert!(
-                        past || !is_inside_bound(row_serial.wrapping_add(1), first),
+                        past || !is_inside_bound(
+                            Serial::new(row_serial.wrapping_add(1)),
+                            Serial::new(first)
+                        ),
                         "{row:?} {serial} stops"
                     );
                 }
@@ -860,10 +939,10 @@ mod tests {
 
     /// Whether `steps` move a journal from `c` to `n`: at least one step, each ahead of the one
     /// before it, the first ahead of `c`, and the last at `n`.
-    fn replays(c: u32, n: u32, steps: &[u32]) -> bool {
-        let mut before = c;
+    fn replays(c: u32, n: u32, steps: &[Serial]) -> bool {
+        let mut before = Serial::new(c);
         for step in steps {
-            if !is_ahead(*step, before) {
+            if !step.is_ahead_of(before) {
                 return false;
             }
             before = *step;
@@ -872,7 +951,8 @@ mod tests {
     }
 
     fn planned(c: u32, to: u32) -> Vec<u32> {
-        MovePlan::new(c, to).unwrap().steps().to_vec()
+        let plan = MovePlan::new(Serial::new(c), Serial::new(to)).unwrap();
+        plan.steps().iter().map(|step| step.value()).collect()
     }
 
     /// The steps of a plan, written by hand. One step where N is ahead of C, the wrap and a step of
@@ -883,7 +963,7 @@ mod tests {
     fn a_plan_takes_one_two_or_three_steps() {
         assert_eq!(planned(10, 20), [20]);
         assert_eq!(planned(u32::MAX, 5), [5]);
-        assert_eq!(MovePlan::new(7, 7), None);
+        assert_eq!(MovePlan::new(Serial::new(7), Serial::new(7)), None);
         assert_eq!(planned(0, 2_147_483_647), [2_147_483_647]);
         assert_eq!(planned(0, 2_147_483_648), [2_147_483_647, 2_147_483_648]);
         assert_eq!(planned(0, 4_294_967_294), [2_147_483_647, 4_294_967_294]);
@@ -946,9 +1026,12 @@ mod tests {
     #[test]
     fn the_steps_of_a_move_change_the_serial_of_the_zone_alone() {
         let zone = home(1);
-        let plan = MovePlan::new(1, 0).unwrap();
+        let plan = MovePlan::new(Serial::new(1), Serial::new(0)).unwrap();
         let steps = zone.serial_steps(&plan);
-        let serials: Vec<(u32, u32)> = steps.iter().map(|step| (step.before, step.after)).collect();
+        let serials: Vec<(u32, u32)> = steps
+            .iter()
+            .map(|step| (step.before.value(), step.after.value()))
+            .collect();
         assert_eq!(
             serials,
             [
@@ -1011,16 +1094,20 @@ mod tests {
                 4 => c.wrapping_add(HALF - 1 - near),
                 _ => c.wrapping_sub(HALF - 1 - near),
             };
-            let Some(plan) = MovePlan::new(c, n) else {
+            let Some(plan) = MovePlan::new(Serial::new(c), Serial::new(n)) else {
                 assert_eq!(c, n);
                 continue;
             };
             let steps = plan.steps();
             assert!(replays(c, n, steps), "{c} to {n}: {steps:?}");
-            assert_eq!(steps.len() == 1, is_ahead(n, c), "{c} to {n}: {steps:?}");
+            assert_eq!(
+                steps.len() == 1,
+                Serial::new(n).is_ahead_of(Serial::new(c)),
+                "{c} to {n}: {steps:?}"
+            );
             counts[steps.len() - 1] += 1;
             for step in &steps[..steps.len() - 1] {
-                assert!(behind(*step, n), "{c} to {n}: {steps:?}");
+                assert!(behind(step.value(), n), "{c} to {n}: {steps:?}");
             }
             if steps.len() == 2 {
                 short_fails += usize::from(!behind(c.wrapping_add(1), n));
@@ -1041,7 +1128,7 @@ mod tests {
             dns_proto::Class::IN,
             dns_proto::Ttl::new(ttl).unwrap(),
             dns_proto::RData::Soa(dns_proto::Soa {
-                serial,
+                serial: Serial::new(serial),
                 refresh,
                 ..home(serial).soa().clone()
             }),
@@ -1109,7 +1196,7 @@ mod tests {
             ..crate::Change::default()
         };
         let moved = applied(&before, change.clone())
-            .with_serial(&before, 15)
+            .with_serial(&before, Serial::new(15))
             .unwrap();
         assert_eq!(moved.zone.soa().serial, 15);
         let file = crate::Zone::read(
@@ -1128,7 +1215,7 @@ mod tests {
         assert_eq!(replayed(&before, &moved).digest(), moved.zone.digest());
         let update = applied(&before, change.clone());
         let digest = update.zone.digest();
-        let unmoved = update.with_serial(&before, 11).unwrap();
+        let unmoved = update.with_serial(&before, Serial::new(11)).unwrap();
         assert_eq!(unmoved.change, change);
         assert_eq!(unmoved.zone.digest(), digest);
     }
@@ -1147,7 +1234,7 @@ mod tests {
                 ..crate::Change::default()
             },
         );
-        let moved = update.with_serial(&before, 20).unwrap();
+        let moved = update.with_serial(&before, Serial::new(20)).unwrap();
         assert_eq!(moved.change.added, [soa_record(20, 1200, 7200)]);
         assert_eq!(moved.zone.soa().refresh, 7200);
         assert_eq!(before.soa().refresh, 3600);
@@ -1164,7 +1251,7 @@ mod tests {
             zone: before.clone(),
             change: crate::Change::default(),
         };
-        let moved = unchanged.with_serial(&before, 11).unwrap();
+        let moved = unchanged.with_serial(&before, Serial::new(11)).unwrap();
         assert_eq!(moved.change.removed, [soa_record(10, 900, 3600)]);
         assert_eq!(moved.change.added, [soa_record(11, 900, 3600)]);
         assert_eq!(moved.zone.digest(), home(11).digest());
@@ -1187,7 +1274,7 @@ mod tests {
             )
         };
         for serial in [9, 10 + HALF] {
-            match update().with_serial(&before, serial) {
+            match update().with_serial(&before, Serial::new(serial)) {
                 Err(crate::UpdateError::Unreplayable { name, rtype }) => {
                     assert_eq!(name, dns_proto::Name::from_text("home.arpa").unwrap());
                     assert_eq!(rtype, dns_proto::RecordType::SOA);
@@ -1195,7 +1282,9 @@ mod tests {
                 other => panic!("{serial}: {other:?}"),
             }
         }
-        let last = update().with_serial(&before, 10 + HALF - 1).unwrap();
+        let last = update()
+            .with_serial(&before, Serial::new(10 + HALF - 1))
+            .unwrap();
         assert_eq!(last.zone.soa().serial, 10 + HALF - 1);
     }
 
@@ -1214,7 +1303,7 @@ mod tests {
             },
         );
         assert_eq!(update.zone.turned_off(), [a_record("www", 80)]);
-        let moved = update.with_serial(&before, 13).unwrap();
+        let moved = update.with_serial(&before, Serial::new(13)).unwrap();
         assert_eq!(moved.change.off_added, [a_record("www", 80)]);
         assert_eq!(moved.zone.turned_off(), [a_record("www", 80)]);
         assert_eq!(moved.zone.soa().serial, 13);
@@ -1232,18 +1321,18 @@ mod tests {
         let soa = |serial| soa_record(serial, 900, 3600);
         let changes = [
             crate::Change {
-                removed: vec![soa(c)],
-                added: vec![soa(c.wrapping_add(1)), a_record("nas", 5)],
+                removed: vec![soa(c.value())],
+                added: vec![soa(c.plus(1).value()), a_record("nas", 5)],
                 ..crate::Change::default()
             },
             crate::Change {
-                removed: vec![soa(c), a_record("www", 80)],
-                added: vec![soa(c.wrapping_add(1))],
+                removed: vec![soa(c.value()), a_record("www", 80)],
+                added: vec![soa(c.plus(1).value())],
                 ..crate::Change::default()
             },
             crate::Change {
-                removed: vec![soa(c)],
-                added: vec![soa_record(c.wrapping_add(3), 1200, 7200)],
+                removed: vec![soa(c.value())],
+                added: vec![soa_record(c.plus(3).value(), 1200, 7200)],
                 ..crate::Change::default()
             },
         ];
@@ -1258,21 +1347,21 @@ mod tests {
         for _ in 0..600 {
             let near = (draw() % 4) as u32;
             let target = match draw() % 4 {
-                0 => (draw() >> 32) as u32,
-                1 => c.wrapping_add(near),
-                2 => c.wrapping_add(HALF - 2).wrapping_add(near),
-                _ => c.wrapping_sub(near),
+                0 => Serial::new((draw() >> 32) as u32),
+                1 => c.plus(near),
+                2 => c.plus(HALF - 2).plus(near),
+                _ => c.minus(near),
             };
             for change in &changes {
                 match applied(&before, change.clone()).with_serial(&before, target) {
                     Ok(moved) => {
-                        assert!(is_ahead(target, c), "{target}");
+                        assert!(target.is_ahead_of(c), "{target}");
                         assert_eq!(moved.zone.soa().serial, target);
                         assert_eq!(replayed(&before, &moved).digest(), moved.zone.digest());
                         counts[0] += 1;
                     }
                     Err(_) => {
-                        assert!(!is_ahead(target, c), "{target}");
+                        assert!(!target.is_ahead_of(c), "{target}");
                         counts[1] += 1;
                     }
                 }
@@ -1289,7 +1378,7 @@ mod tests {
     fn a_thaw_reaches_past_the_row_in_one_frame_after_a_reset_exactly_where_it_says() {
         let after_reset = |head: u32, witness: u32| {
             served(witness, witness)
-                .thaw_to(head, witness.wrapping_add(1))
+                .thaw_to(Serial::new(head), Serial::new(witness.wrapping_add(1)))
                 .is_ok()
         };
         for head in [0_u32, 7, HALF, 4_294_967_290] {
@@ -1303,7 +1392,11 @@ mod tests {
                 (u32::MAX, true),
             ] {
                 let witness = head.wrapping_add(distance);
-                assert_eq!(thaw_reaches(head, witness), reaches, "{head} {distance}");
+                assert_eq!(
+                    thaw_reaches(Serial::new(head), Serial::new(witness)),
+                    reaches,
+                    "{head} {distance}"
+                );
                 assert_eq!(after_reset(head, witness), reaches, "{head} {distance}");
             }
         }
@@ -1322,7 +1415,7 @@ mod tests {
             };
             let witness = head.wrapping_add(distance);
             assert_eq!(
-                thaw_reaches(head, witness),
+                thaw_reaches(Serial::new(head), Serial::new(witness)),
                 after_reset(head, witness),
                 "{head} {witness}"
             );

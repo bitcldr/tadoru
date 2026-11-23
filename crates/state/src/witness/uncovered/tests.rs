@@ -1,6 +1,7 @@
 use crate::ControlStore;
 use crate::witness::tests::{NOW, apex, audited, by_hand, served, store};
 use crate::witness::{SerialWitness, WitnessWrite};
+use dns_proto::Serial;
 
 /// The uncovered apexes of `store`.
 fn marks(store: &SerialWitness) -> Vec<Vec<u8>> {
@@ -184,7 +185,7 @@ fn a_copy_of_schema_4_over_an_identical_row_leaves_it_of_unknown_past() {
         .unwrap();
         let expected = match restored {
             true => crate::witness::OldSerials::EVERY,
-            false => crate::witness::OldSerials::new(1, 5),
+            false => crate::witness::OldSerials::new(Serial::new(1), Serial::new(5)),
         };
         assert_eq!(
             local.read_all().unwrap().quarantine[0].old,

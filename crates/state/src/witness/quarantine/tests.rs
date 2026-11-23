@@ -1,3 +1,4 @@
+use dns_proto::Serial;
 use rusqlite::params;
 
 use super::*;
@@ -277,7 +278,7 @@ fn a_command_writes_the_quarantine_row_of_each_apex_that_it_changes() {
         until: NOW + i64::from(EXPIRE),
         max_expire: Some(EXPIRE),
         command: id,
-        old: OldSerials::new(5, 6),
+        old: OldSerials::new(Serial::new(5), Serial::new(6)),
     };
     assert_eq!(quarantine(&store), std::slice::from_ref(&held));
 
@@ -340,7 +341,7 @@ fn a_command_writes_the_quarantine_row_of_each_apex_that_it_changes() {
             until: NOW + 1 + i64::from(EXPIRE),
             max_expire: Some(EXPIRE),
             command: gone,
-            old: OldSerials::one(1),
+            old: OldSerials::one(Serial::new(1)),
         }),
         "a reset with no zone writes the quarantine row, which outlives the witness row: {:?}",
         read.quarantine
@@ -494,7 +495,7 @@ fn accept_and_raise_keep_the_largest_expire() {
     command_at(&store, &[raise(6, Some(EXPIRE))], NOW).unwrap();
     command_at(&store, &[accept(7, None)], NOW).unwrap();
     assert_eq!(
-        (home(&store).serial, home(&store).max_expire),
+        (home(&store).serial.value(), home(&store).max_expire),
         (7, Some(EXPIRE))
     );
     let read = quarantine(&store);
@@ -879,17 +880,23 @@ fn a_reset_of_a_covered_row_takes_its_serials_with_the_arc_that_stands() {
     let (_dir, store) = store();
     serve_to(&store, "home.arpa", 100, 200);
     command_at(&store, &[reset("home.arpa")], NOW).unwrap();
-    assert_eq!(old_of(&store, "home.arpa"), Some(OldSerials::new(100, 200)));
+    assert_eq!(
+        old_of(&store, "home.arpa"),
+        Some(OldSerials::new(Serial::new(100), Serial::new(200)))
+    );
     serve_to(&store, "home.arpa", 200, 300);
     command_at(&store, &[reset("home.arpa")], NOW).unwrap();
     assert_eq!(
         old_of(&store, "home.arpa"),
-        Some(OldSerials::new(100, 300)),
+        Some(OldSerials::new(Serial::new(100), Serial::new(300))),
         "the second reset holds both histories"
     );
     serve_to(&store, "home.arpa", 300, 400);
     command_at(&store, &[forget("home.arpa")], NOW).unwrap();
-    assert_eq!(old_of(&store, "home.arpa"), Some(OldSerials::new(100, 400)));
+    assert_eq!(
+        old_of(&store, "home.arpa"),
+        Some(OldSerials::new(Serial::new(100), Serial::new(400)))
+    );
     assert!(!uncovered(&store, "home.arpa"));
 }
 
@@ -919,7 +926,10 @@ fn a_reset_of_a_row_that_is_not_covered_writes_every_serial() {
     for name in ["kept.test", "open.test", "fenced.test"] {
         command_at(&store, &[reset(name)], NOW).unwrap();
     }
-    assert_eq!(old_of(&store, "kept.test"), Some(OldSerials::new(10, 20)));
+    assert_eq!(
+        old_of(&store, "kept.test"),
+        Some(OldSerials::new(Serial::new(10), Serial::new(20)))
+    );
     assert_eq!(old_of(&store, "open.test"), Some(OldSerials::EVERY));
     assert_eq!(old_of(&store, "fenced.test"), Some(OldSerials::EVERY));
     assert!(
@@ -947,7 +957,10 @@ fn accept_and_raise_write_every_serial() {
     for name in ["a.test", "r.test"] {
         serve_to(&store, name, 10, 20);
         command_at(&store, &[reset(name)], NOW).unwrap();
-        assert_eq!(old_of(&store, name), Some(OldSerials::new(10, 20)));
+        assert_eq!(
+            old_of(&store, name),
+            Some(OldSerials::new(Serial::new(10), Serial::new(20)))
+        );
     }
     let accept = WitnessWrite::Accept {
         row: served("a.test", 20, 30),
@@ -998,19 +1011,30 @@ fn a_statement_of_raise_writes_its_arc() {
             "s.test",
             10,
             40,
-            Some(OldSerials::new(15, 40)),
+            Some(OldSerials::new(Serial::new(15), Serial::new(40))),
         )],
         NOW,
     )
     .unwrap();
-    assert_eq!(old_of(&store, "s.test"), Some(OldSerials::new(15, 40)));
+    assert_eq!(
+        old_of(&store, "s.test"),
+        Some(OldSerials::new(Serial::new(15), Serial::new(40)))
+    );
     command_at(
         &store,
-        &[raise_stating("new.test", 7, 7, Some(OldSerials::new(1, 5)))],
+        &[raise_stating(
+            "new.test",
+            7,
+            7,
+            Some(OldSerials::new(Serial::new(1), Serial::new(5))),
+        )],
         NOW,
     )
     .unwrap();
-    assert_eq!(old_of(&store, "new.test"), Some(OldSerials::new(1, 5)));
+    assert_eq!(
+        old_of(&store, "new.test"),
+        Some(OldSerials::new(Serial::new(1), Serial::new(5)))
+    );
 }
 
 /// A statement that leaves out an end of a standing arc that some serial passes is refused: that
@@ -1022,14 +1046,17 @@ fn a_statement_holds_the_ends_of_a_known_standing_arc() {
     let (_dir, store) = store();
     serve_to(&store, "s.test", 10, 20);
     command_at(&store, &[reset("s.test")], NOW).unwrap();
-    assert_eq!(old_of(&store, "s.test"), Some(OldSerials::new(10, 20)));
+    assert_eq!(
+        old_of(&store, "s.test"),
+        Some(OldSerials::new(Serial::new(10), Serial::new(20)))
+    );
     match command_at(
         &store,
         &[raise_stating(
             "s.test",
             20,
             40,
-            Some(OldSerials::new(15, 40)),
+            Some(OldSerials::new(Serial::new(15), Serial::new(40))),
         )],
         NOW,
     ) {
@@ -1038,19 +1065,25 @@ fn a_statement_holds_the_ends_of_a_known_standing_arc() {
         }
         other => panic!("not refused: {other:?}"),
     }
-    assert_eq!(old_of(&store, "s.test"), Some(OldSerials::new(10, 20)));
+    assert_eq!(
+        old_of(&store, "s.test"),
+        Some(OldSerials::new(Serial::new(10), Serial::new(20)))
+    );
     command_at(
         &store,
         &[raise_stating(
             "s.test",
             20,
             40,
-            Some(OldSerials::new(5, 40)),
+            Some(OldSerials::new(Serial::new(5), Serial::new(40))),
         )],
         NOW,
     )
     .unwrap();
-    assert_eq!(old_of(&store, "s.test"), Some(OldSerials::new(5, 40)));
+    assert_eq!(
+        old_of(&store, "s.test"),
+        Some(OldSerials::new(Serial::new(5), Serial::new(40)))
+    );
 
     serve_to(&store, "e.test", 10, 20);
     command_at(&store, &[raise("e.test", 10, 30)], NOW).unwrap();
@@ -1060,12 +1093,15 @@ fn a_statement_holds_the_ends_of_a_known_standing_arc() {
             "e.test",
             10,
             40,
-            Some(OldSerials::new(25, 40)),
+            Some(OldSerials::new(Serial::new(25), Serial::new(40))),
         )],
         NOW,
     )
     .unwrap();
-    assert_eq!(old_of(&store, "e.test"), Some(OldSerials::new(25, 40)));
+    assert_eq!(
+        old_of(&store, "e.test"),
+        Some(OldSerials::new(Serial::new(25), Serial::new(40)))
+    );
 }
 
 /// A statement of `raise` that spans 2^31 - 1 steps or more is refused, because no serial is ahead
@@ -1088,10 +1124,13 @@ fn a_statement_of_raise_holds_the_last_serial_and_can_be_passed() {
     };
     let half = 1_u32 << 31;
     for span in [half - 1, half, u32::MAX] {
-        let problem = refused(OldSerials::new(20, 20_u32.wrapping_add(span)));
+        let problem = refused(OldSerials::new(
+            Serial::new(20),
+            Serial::new(20_u32.wrapping_add(span)),
+        ));
         assert!(problem.contains("no serial is ahead"), "{problem}");
     }
-    let problem = refused(OldSerials::new(21, 25));
+    let problem = refused(OldSerials::new(Serial::new(21), Serial::new(25)));
     assert!(problem.contains("last serial of the row"), "{problem}");
     assert_eq!(quarantine(&store), [], "nothing written");
     assert_eq!(home(&store).serial, 20);
@@ -1102,13 +1141,19 @@ fn a_statement_of_raise_holds_the_last_serial_and_can_be_passed() {
             "home.arpa",
             10,
             30,
-            Some(OldSerials::new(20, 20 + (half - 2))),
+            Some(OldSerials::new(
+                Serial::new(20),
+                Serial::new(20 + (half - 2)),
+            )),
         )],
         NOW,
     )
     .unwrap();
     assert_eq!(
         old_of(&store, "home.arpa"),
-        Some(OldSerials::new(20, 20 + (half - 2)))
+        Some(OldSerials::new(
+            Serial::new(20),
+            Serial::new(20 + (half - 2))
+        ))
     );
 }

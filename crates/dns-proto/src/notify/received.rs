@@ -22,7 +22,7 @@
 use crate::message::MAX_MESSAGE_LEN;
 use crate::notify::{NotifyError, stray_bits};
 use crate::{
-    Class, Edns, Message, MessageKind, Name, Opcode, ProtoError, RData, Rcode, RecordType,
+    Class, Edns, Message, MessageKind, Name, Opcode, ProtoError, RData, Rcode, RecordType, Serial,
 };
 
 /// A NOTIFY request that this server got: its ID, its apex, the serial of its hint, its OPT record,
@@ -31,7 +31,7 @@ use crate::{
 pub struct Received {
     id: u16,
     apex: Name<'static>,
-    serial: Option<u32>,
+    serial: Option<Serial>,
     edns: Option<Edns<'static>>,
     signed: bool,
 }
@@ -96,7 +96,7 @@ impl Received {
     /// The serial of the SOA in the answer section, where it holds exactly one SOA of class IN at
     /// the apex.
     /// An unsecure hint (RFC 1996 section 3.7): it never changes data or timers (section 3.8).
-    pub fn serial(&self) -> Option<u32> {
+    pub fn serial(&self) -> Option<Serial> {
         self.serial
     }
 

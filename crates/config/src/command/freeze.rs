@@ -1222,7 +1222,7 @@ mod tests {
             // A freeze that stands names the thaw first, and no other way.
             let frozen = Frozen {
                 sequence: 3,
-                serial: 7,
+                serial: dns_proto::Serial::new(7),
                 since: 100,
             };
             let refusal = at_files_refusal(&zone, reason, Some(frozen));

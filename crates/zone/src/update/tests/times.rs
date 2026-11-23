@@ -3,6 +3,8 @@
 
 use std::num::NonZeroU64;
 
+use dns_proto::Serial;
+
 use super::*;
 use crate::{Add, Edit, Item, Lists, Sent, SetTtl};
 
@@ -130,7 +132,7 @@ fn a_change_that_keeps_the_records_keeps_the_times() {
         zone.clone().with_enabled(false).with_enabled(true),
         zone.clone().with_frozen(Some(crate::journal::Frozen {
             sequence: 1,
-            serial: 1,
+            serial: Serial::new(1),
             since: 1,
         })),
         zone.clone()
@@ -639,14 +641,21 @@ fn the_bound_after_a_change_moves_by_its_lines_and_marks() {
         .clone();
     let mut next = soa.clone();
     if let RData::Soa(numbers) = &mut next.rdata {
-        numbers.serial = 2;
+        numbers.serial = Serial::new(2);
     }
     let again = Change {
         removed: vec![soa, record("www", 60, 80)],
         added: vec![next, record("www", 60, 80)],
         ..Change::default()
     };
-    let frame = crate::journal::Transaction::change(1, (1, 2), 1, [0; 16], &again).unwrap();
+    let frame = crate::journal::Transaction::change(
+        1,
+        (Serial::new(1), Serial::new(2)),
+        1,
+        [0; 16],
+        &again,
+    )
+    .unwrap();
     rows.push((
         "a removal and an add as written",
         zone.replay(&frame).unwrap(),
@@ -842,7 +851,14 @@ fn a_change_takes_times_for_its_adds_and_its_frame_only_for_new_records() {
     let given = |record: &Record<'static>| Times::new(vec![(record.clone(), day_1)]).unwrap();
     let taken = change.clone().with_times(given(&www)).unwrap();
     assert_eq!(taken.times().as_slice(), [(www.clone(), day_1)]);
-    let frame = crate::journal::Transaction::change(1, (1, 2), 1, [0; 16], &taken).unwrap();
+    let frame = crate::journal::Transaction::change(
+        1,
+        (Serial::new(1), Serial::new(2)),
+        1,
+        [0; 16],
+        &taken,
+    )
+    .unwrap();
     let www_time = frame
         .added
         .iter()
@@ -880,7 +896,7 @@ fn a_change_takes_times_for_its_adds_and_its_frame_only_for_new_records() {
         })
     };
     assert_eq!(
-        crate::journal::Transaction::change(1, (1, 2), 1, [0; 16], &on),
+        crate::journal::Transaction::change(1, (Serial::new(1), Serial::new(2)), 1, [0; 16], &on),
         unwritten("old")
     );
     // A time set in the crate past `with_times`, on a record that the change does not add.
@@ -892,7 +908,13 @@ fn a_change_takes_times_for_its_adds_and_its_frame_only_for_new_records() {
         a(81),
     ));
     assert_eq!(
-        crate::journal::Transaction::change(1, (1, 2), 1, [0; 16], &unmatched),
+        crate::journal::Transaction::change(
+            1,
+            (Serial::new(1), Serial::new(2)),
+            1,
+            [0; 16],
+            &unmatched
+        ),
         unwritten("web")
     );
 }

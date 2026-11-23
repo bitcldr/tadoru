@@ -1,6 +1,7 @@
 //! What an operator sees: the line and the metric of one move
 //! and of one stop, the health report of a stop, and the warning of a history near its end.
 
+use dns_proto::Serial;
 use metrics_exporter_prometheus::PrometheusBuilder;
 
 use super::generation::{records_at, replaced, running};
@@ -86,7 +87,7 @@ fn a_move_logs_its_line_and_counts_its_reason() {
         );
     });
     let (to, _) = served(&live, "lab-test");
-    assert!(zone::is_ahead(to, 2), "{to}");
+    assert!(Serial::new(to).is_ahead_of(Serial::new(2)), "{to}");
     let lines = lines_of(&logs, MOVED);
     assert_eq!(lines.len(), 1, "{logs}");
     holds_fields(
@@ -251,7 +252,7 @@ fn a_write_that_fails_after_its_commit_warns_once_for_the_row_that_it_left() {
     fail(false);
     let logs = refused("before", NOW + 10);
     assert!(lines_of(&logs, ARC).is_empty(), "{logs}");
-    assert_eq!(serial(), Some(1));
+    assert_eq!(serial(), Some(Serial::new(1)));
 
     fail(true);
     let logs = refused("after", NOW + 20);
@@ -260,7 +261,7 @@ fn a_write_that_fails_after_its_commit_warns_once_for_the_row_that_it_left() {
     holds_fields(&lines[0], &[&format!("serial={}", line + 1)]);
     assert_eq!(
         serial(),
-        Some(line + 1),
+        Some(Serial::new(line + 1)),
         "the row of the failed write is on the disk"
     );
 
@@ -295,7 +296,7 @@ fn a_move_whose_row_fails_after_its_commit_reads_the_rows_back() {
     drop(manager);
     let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
     let mut held = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
-    held.first = first;
+    held.first = Serial::new(first);
     store.write_row_as_is(&held).unwrap();
     drop(store);
     offline(&dir, NOW + 100, |manager| {
@@ -324,7 +325,10 @@ fn a_move_whose_row_fails_after_its_commit_reads_the_rows_back() {
         &["serial=2", &format!("left={}", (1_u32 << 28) - 1)],
     );
     let apex = dns_proto::Name::from_text("lab.test").unwrap();
-    assert_eq!(manager.witness_serials(&apex), Some((first, 2)));
+    assert_eq!(
+        manager.witness_serials(&apex),
+        Some((Serial::new(first), Serial::new(2)))
+    );
     assert!(
         stop_in(&live, "lab-test").unwrap().is_some(),
         "the stop stays"
@@ -333,7 +337,7 @@ fn a_move_whose_row_fails_after_its_commit_reads_the_rows_back() {
     drop(manager);
     assert_eq!(
         row(&rows_of(&dir), "lab.test").map(|row| (row.first, row.serial)),
-        Some((first, 2))
+        Some((Serial::new(first), Serial::new(2)))
     );
 }
 
@@ -404,8 +408,14 @@ fn each_reason_of_a_stop_reads_as_its_word() {
         problem: String::from("the disk"),
     };
     let reasons: Vec<(String, &str)> = vec![
-        (past_bound_reason(zone.apex(), 1, 1 << 31), STOP_BOUND),
-        (spent_reason(zone.apex(), 1, 5), STOP_BOUND),
+        (
+            past_bound_reason(zone.apex(), Serial::new(1), Serial::new(1 << 31)),
+            STOP_BOUND,
+        ),
+        (
+            spent_reason(zone.apex(), Serial::new(1), Serial::new(5)),
+            STOP_BOUND,
+        ),
         (unread_reason(&unread), STOP_WAITS),
         (
             super::super::gate::stop_text(zone, None, zone::WitnessStop::Bound),
@@ -419,8 +429,14 @@ fn each_reason_of_a_stop_reads_as_its_word() {
             super::super::gate::stop_text(zone, None, zone::WitnessStop::HistoryLost),
             STOP_HISTORY_LOST,
         ),
-        (move_reason(zone, 5, false).to_string(), STOP_WAITS),
-        (move_reason(zone, 5, true).to_string(), STOP_WAITS),
+        (
+            move_reason(zone, Serial::new(5), false).to_string(),
+            STOP_WAITS,
+        ),
+        (
+            move_reason(zone, Serial::new(5), true).to_string(),
+            STOP_WAITS,
+        ),
     ];
     for (reason, word) in reasons {
         assert_eq!(stop_word(&reason), Some(word), "{reason}");
@@ -459,8 +475,11 @@ fn a_stop_reads_as_the_word_of_its_reason() {
 /// none past it, across the wrap of the serial space.
 #[test]
 fn what_is_left_counts_to_the_bound() {
-    assert_eq!(arc_left(0, 0), (1 << 31) - 1);
-    assert_eq!(arc_left(5, 5 + (1 << 31) - 1), 0);
-    assert_eq!(arc_left(5, 5 + (1 << 31)), 0);
-    assert_eq!(arc_left(u32::MAX, 9), (1 << 31) - 11);
+    assert_eq!(arc_left(Serial::new(0), Serial::new(0)), (1 << 31) - 1);
+    assert_eq!(arc_left(Serial::new(5), Serial::new(5 + (1 << 31) - 1)), 0);
+    assert_eq!(arc_left(Serial::new(5), Serial::new(5 + (1 << 31))), 0);
+    assert_eq!(
+        arc_left(Serial::new(u32::MAX), Serial::new(9)),
+        (1 << 31) - 11
+    );
 }

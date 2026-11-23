@@ -3814,7 +3814,7 @@ mod dnssec_transports {
                 RData::Soa(dns_proto::Soa {
                     mname: name("ns1.example"),
                     rname: name("hostmaster.example"),
-                    serial: 1,
+                    serial: dns_proto::Serial::new(1),
                     refresh: 3_600,
                     retry: 600,
                     expire: 86_400,

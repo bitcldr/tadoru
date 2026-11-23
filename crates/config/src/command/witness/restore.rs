@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use dns_proto::Serial;
 use state::{
     ControlStore, MergeKind, MergedRow, SerialWitness, SettledCommand, StoreError, WitnessContent,
     WitnessFound, WitnessHere, WitnessMerge,
@@ -226,7 +227,7 @@ pub struct WitnessPreflight {
     /// Each row after the restore that reads, by its apex in lowercased wire form.
     pub rows: BTreeMap<Vec<u8>, RestoredRow>,
     /// Each row after the restore past the bound, by its apex: its first serial and its serial.
-    pub past_bound: BTreeMap<Vec<u8>, (u32, u32)>,
+    pub past_bound: BTreeMap<Vec<u8>, (Serial, Serial)>,
     /// Whether it ran on scratch copies of the stores, as a dry run does
     /// ([`WitnessRestore::dry_run`]), so its settles are what the run would settle.
     pub dry_run: bool,
@@ -870,11 +871,11 @@ fn merge_lines(merge: &WitnessMerge, preview: bool) -> Vec<String> {
 /// the zone is done. Else Z lies at or behind `copy`, less than 2^30 + 2 behind `copy + 1`, so a
 /// second reset and a raise to `copy + 1` have room, and the last start serves a serial ahead of
 /// `copy` and less than 2^31 past it.
-fn past_copy_way_out(apex: &str, witness: u32, copy: u32) -> String {
-    let past = copy.wrapping_add(1);
+fn past_copy_way_out(apex: &str, witness: Serial, copy: Serial) -> String {
+    let past = copy.plus(1);
     let reset = format!("`tadoru zone witness reset {apex}`");
-    let raise = |serial: u32| format!("`tadoru zone witness raise {apex} {serial}`");
-    match copy.wrapping_sub(witness) < (1 << 31) - 2 {
+    let raise = |serial: Serial| format!("`tadoru zone witness raise {apex} {serial}`");
+    match copy.distance_from(witness) < (1 << 31) - 2 {
         true => format!(
             "with the server stopped, run {reset}, then {}, and start the server",
             raise(past)
@@ -883,7 +884,7 @@ fn past_copy_way_out(apex: &str, witness: u32, copy: u32) -> String {
             "with the server stopped, run {reset}, then {}, and start the server until the zone \
              serves. Where it then serves a serial ahead of {copy}, that is all. Else stop it, run \
              {reset} again and {}, and start the server",
-            raise(witness.wrapping_add(1 << 30)),
+            raise(witness.plus(1 << 30)),
             raise(past)
         ),
     }
@@ -932,7 +933,11 @@ pub fn restore_settle_line(settled: &SettledCommand) -> String {
 pub enum RestoreOutcome {
     /// The serial of the zone moves from `from` to `to`, past the serial `past` that this node
     /// served.
-    Moves { from: u32, to: u32, past: u32 },
+    Moves {
+        from: Serial,
+        to: Serial,
+        past: Serial,
+    },
     /// The zone serves nothing, for the reason with its way out. A row with the mark of a spent
     /// history stops its zone so, with the way out of the reset.
     Stops(String),

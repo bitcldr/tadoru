@@ -40,7 +40,7 @@ fn ixfr_bare(serial: u32) -> Message<'static> {
 fn the_soa(message: &Message<'_>) -> u32 {
     match message.answers.as_slice() {
         [record] => match &record.rdata {
-            RData::Soa(soa) => soa.serial,
+            RData::Soa(soa) => soa.serial.value(),
             other => panic!("not an SOA: {other:?}"),
         },
         other => panic!("not one record: {other:?}"),
@@ -281,8 +281,8 @@ async fn over_udp_inside_the_whole_zone_time_every_ixfr_goes_to_tcp() {
             crate::Ixfr::Incremental,
         );
         let before = reads();
-        for serial in [at, at + 5, at - 1] {
-            let answer = over_udp(&service, &ixfr(serial), CLIENT).await;
+        for serial in [at, at.plus(5), at.minus(1)] {
+            let answer = over_udp(&service, &ixfr(serial.value()), CLIENT).await;
             assert_eq!(answer.rcode(), Rcode::NOERROR);
             assert_eq!(answer.flags.truncated(), quarantined, "{serial}");
             match quarantined {

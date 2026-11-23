@@ -7,6 +7,7 @@
 use super::aging_chains::{
     address, checkpointed_text, files, frames_of, host, renumbered, update_of,
 };
+use dns_proto::Serial;
 // The writer of a journal by hand is a hook of a build with debug assertions alone.
 #[cfg(debug_assertions)]
 use super::aging_chains::rewrite;
@@ -70,8 +71,8 @@ fn alone(
     Transaction {
         kind: Kind::Change,
         sequence,
-        serial_before: serial,
-        serial_after: serial,
+        serial_before: Serial::new(serial),
+        serial_after: Serial::new(serial),
         time: 220,
         command: [u8::try_from(sequence).unwrap(); 16],
         removed: Vec::new(),

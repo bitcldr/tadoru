@@ -1,4 +1,5 @@
 use super::*;
+use dns_proto::Serial;
 
 use crate::edit::EditList;
 
@@ -509,7 +510,7 @@ fn a_change_that_a_start_would_refuse_does_not_replay() {
             .unwrap()
             .clone();
         if let dns_proto::RData::Soa(fields) = &mut soa.rdata {
-            fields.serial = serial;
+            fields.serial = Serial::new(serial);
         }
         soa
     };
@@ -757,7 +758,7 @@ fn every_order_of_one_request_gives_one_change_that_replays() {
         changed += 1;
         assert_eq!(
             applied.zone.soa().serial,
-            before.soa().serial.wrapping_add(1),
+            before.soa().serial.plus(1),
             "seed {seed}"
         );
         let transaction = Transaction::change(

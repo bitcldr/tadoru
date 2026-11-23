@@ -430,7 +430,7 @@ fn read(text: &str, keyed: bool) -> Option<Zone> {
 }
 
 /// The frame of a change, as the journal writes it.
-fn frame(change: &Change, serials: (u32, u32)) -> (Transaction, Vec<u8>) {
+fn frame(change: &Change, serials: (dns_proto::Serial, dns_proto::Serial)) -> (Transaction, Vec<u8>) {
     let transaction =
         Transaction::change(1, serials, 0, [0; 16], change).expect("a sweep makes a frame");
     let mut bytes = Vec::new();

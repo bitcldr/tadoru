@@ -10,6 +10,7 @@ use crate::command::{
     JournalCommandError, NextStart, STOP_BOUND, STOP_FENCED, STOP_HISTORY_LOST, Stated,
     StatementDecision, StatementMade,
 };
+use dns_proto::Serial;
 
 /// The time of a statement in these tests.
 const AT: i64 = NOW + 80;
@@ -85,7 +86,7 @@ fn a_statement_that_it_is_not_frozen_lets_the_next_start_serve() {
 #[test]
 fn a_statement_that_it_is_frozen_appends_one_freeze_frame() {
     let dir = in_doubt();
-    let made = make(&dir, Stated::FrozenAt(2), "frozen").unwrap();
+    let made = make(&dir, Stated::FrozenAt(Serial::new(2)), "frozen").unwrap();
     assert_eq!(made.next, NextStart::ServesFrozen);
     let bytes = std::fs::read(example_journal(&dir)).unwrap();
     let reading = zone::journal::read(&bytes).unwrap();
@@ -94,7 +95,7 @@ fn a_statement_that_it_is_frozen_appends_one_freeze_frame() {
     };
     let id = crate::command::tests::id("frozen");
     assert_eq!(frame.kind, zone::journal::Kind::Freeze);
-    assert_eq!((frame.sequence, frame.serial_after), (1, 2));
+    assert_eq!((frame.sequence, frame.serial_after), (1, Serial::new(2)));
     assert_eq!(frame.command, crate::command::updates::command_digest(&id));
     let control = ControlStore::open(&state_root(&dir)).unwrap();
     assert_eq!(
@@ -142,7 +143,7 @@ fn a_statement_over_a_freeze_that_stands_writes_no_frame_and_takes_no_place() {
         if let Some(stop) = stop {
             stop_next_statement(stop);
         }
-        let made = make(&dir, Stated::FrozenAt(2), "stated");
+        let made = make(&dir, Stated::FrozenAt(Serial::new(2)), "stated");
         let control = ControlStore::open(&state_root(&dir)).unwrap();
         let id = crate::command::tests::id("stated");
         let row = control.get(&id).unwrap();
@@ -189,11 +190,16 @@ fn a_statement_reports_each_stop_that_remains() {
     ahead_by_five(&dir);
     assert_eq!(
         make(&dir, Stated::NotFrozen, "ahead").unwrap().next,
-        NextStart::ServesPast { served: 7 }
+        NextStart::ServesPast {
+            served: Serial::new(7)
+        }
     );
     let dir = in_doubt();
     ahead_by_five(&dir);
-    let NextStart::Stopped(stops) = make(&dir, Stated::FrozenAt(2), "frozen").unwrap().next else {
+    let NextStart::Stopped(stops) = make(&dir, Stated::FrozenAt(Serial::new(2)), "frozen")
+        .unwrap()
+        .next
+    else {
         panic!("stopped");
     };
     assert!(stops[0].contains("frozen. Run `tadoru zone thaw example-test --serial-bump`"));
@@ -305,7 +311,7 @@ fn a_statement_that_it_is_not_frozen_names_an_edit_that_waits() {
     for (edited, stated) in [
         (true, Stated::NotFrozen),
         (false, Stated::NotFrozen),
-        (true, Stated::FrozenAt(2)),
+        (true, Stated::FrozenAt(Serial::new(2))),
     ] {
         let dir = in_doubt();
         if edited {

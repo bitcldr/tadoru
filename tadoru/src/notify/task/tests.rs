@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 
+use dns_proto::Serial;
 use dns_proto::notify::Received;
 use dns_proto::{IpNet, Name};
 use tokio::net::UdpSocket;
@@ -75,7 +76,7 @@ impl Secondary {
                 last = Some(request.serial());
                 let _ = seen.send(Got {
                     apex: request.apex().to_string(),
-                    serial: request.serial(),
+                    serial: request.serial().map(Serial::value),
                     from,
                 });
                 let flags = match plan[round.min(plan.len() - 1)] {

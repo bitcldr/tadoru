@@ -179,7 +179,7 @@ mod tests {
         let soa = dns_proto::Soa {
             mname: dns_proto::Name::from_text("dc1.corp.example").unwrap(),
             rname: dns_proto::Name::from_text("admin.corp.example").unwrap(),
-            serial: 1,
+            serial: dns_proto::Serial::new(1),
             refresh: 3600,
             retry: 600,
             expire: 86_400,

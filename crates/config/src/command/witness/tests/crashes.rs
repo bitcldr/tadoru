@@ -7,6 +7,7 @@ use super::super::serial_move::{CRASH, MoveCrash};
 use super::waits::{add_lab, edit_lab, lab_transactions, waiting};
 use super::*;
 use crate::command::updates::tests::{add, command};
+use dns_proto::Serial;
 
 /// The serial that `lab.test` serves, the transactions of its journal and the states of the moves
 /// in the ledger, after a start of `dir` at `now` and a run of the queue, with the wall clock
@@ -108,8 +109,8 @@ fn waiting_at(
     drop(manager);
     let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
     let mut held = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
-    held.first = row_at;
-    held.serial = row_at;
+    held.first = Serial::new(row_at);
+    held.serial = Serial::new(row_at);
     store.write_row_as_is(&held).unwrap();
     drop(store);
     let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |manager| {
@@ -129,7 +130,7 @@ type Setup = fn() -> (tempfile::TempDir, ConfigManager, Arc<Live>);
 /// The first serial and the serial of the row of `lab.test` in `dir`.
 fn lab_row(dir: &tempfile::TempDir) -> (u32, u32) {
     row(&rows_of(dir), "lab.test")
-        .map(|row| (row.first, row.serial))
+        .map(|row| (row.first.value(), row.serial.value()))
         .unwrap()
 }
 
@@ -445,7 +446,7 @@ fn an_owed_result_holds_the_move_until_it_settles() {
         let mut ahead = row(&store.read_all().unwrap(), "example.test")
             .unwrap()
             .clone();
-        ahead.serial += 5;
+        ahead.serial = ahead.serial.plus(5);
         store
             .record(&[state::WitnessWrite::Import(ahead.clone())])
             .unwrap();
@@ -494,7 +495,7 @@ fn an_owed_result_holds_the_move_until_it_settles() {
             "{moved:?}"
         );
         assert!(!stopped(&live));
-        assert_eq!(served(&live, "example-test").0, ahead.serial + 1);
+        assert_eq!(served(&live, "example-test").0, ahead.serial.plus(1));
     }
 }
 
@@ -537,7 +538,7 @@ fn owing_example_cut(cut: bool) -> (tempfile::TempDir, ConfigManager, Arc<Live>,
     let mut ahead = row(&store.read_all().unwrap(), "example.test")
         .unwrap()
         .clone();
-    ahead.serial += 5;
+    ahead.serial = ahead.serial.plus(5);
     store
         .record(&[state::WitnessWrite::Import(ahead.clone())])
         .unwrap();
@@ -545,7 +546,7 @@ fn owing_example_cut(cut: bool) -> (tempfile::TempDir, ConfigManager, Arc<Live>,
     let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
     replayed.unwrap();
     manager.owe_refused_change_for_tests(&super::waits::example(), "k-owed");
-    (dir, manager, live, ahead.serial + 1)
+    (dir, manager, live, ahead.serial.plus(1).value())
 }
 
 /// The wake of a move that waited for an owed result publishes the reason of the move again, which

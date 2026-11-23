@@ -5,6 +5,7 @@
 
 use super::waits::{add_lab, edit_lab, example_waiting, lab, lab_transactions, waiting};
 use super::*;
+use dns_proto::Serial;
 
 /// The wall clock of the moves of a test of three steps.
 #[cfg(debug_assertions)]
@@ -24,8 +25,8 @@ fn a_static_zone_gets_its_first_journal_from_its_move() {
         [(
             zone::ZoneId::new("lab-test").unwrap(),
             MoveOutcome::Moved {
-                from: 1,
-                to: 2,
+                from: Serial::new(1),
+                to: Serial::new(2),
                 steps: 1
             }
         )]
@@ -44,7 +45,7 @@ fn a_static_zone_gets_its_first_journal_from_its_move() {
     drop(manager);
     let rows = rows_of(&dir);
     let lab = row(&rows, "lab.test").unwrap();
-    assert_eq!((lab.first, lab.serial), (1, 2));
+    assert_eq!((lab.first, lab.serial), (Serial::new(1), Serial::new(2)));
 }
 
 /// A move of three steps, where the candidate is one past its target: the row holds F = W = K -
@@ -62,8 +63,8 @@ fn a_move_of_three_steps_serves_its_target_alone() {
     drop(manager);
     let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
     let mut held = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
-    held.first = 4_147_483_649;
-    held.serial = 4_147_483_649;
+    held.first = Serial::new(4_147_483_649);
+    held.serial = Serial::new(4_147_483_649);
     store.write_row_as_is(&held).unwrap();
     drop(store);
     let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |manager| {
@@ -74,8 +75,8 @@ fn a_move_of_three_steps_serves_its_target_alone() {
     assert_eq!(
         moved[0].1,
         MoveOutcome::Moved {
-            from: 2_000_000_001,
-            to: 2_000_000_000,
+            from: Serial::new(2_000_000_001),
+            to: Serial::new(2_000_000_000),
             steps: 3
         }
     );
@@ -117,8 +118,8 @@ fn a_move_of_three_steps_times_its_soa_alone() {
     drop(manager);
     let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
     let mut held = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
-    held.first = 4_147_483_649;
-    held.serial = 4_147_483_649;
+    held.first = Serial::new(4_147_483_649);
+    held.serial = Serial::new(4_147_483_649);
     store.write_row_as_is(&held).unwrap();
     drop(store);
     let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |manager| {
@@ -229,7 +230,7 @@ fn a_failed_write_of_the_row_after_the_append_stops_the_zone_until_a_start() {
     drop(manager);
     assert_eq!(
         row(&rows_of(&dir), "lab.test").map(|row| row.serial),
-        Some(1)
+        Some(Serial::new(1))
     );
 
     let (manager, live, _witness, replayed) = started(&dir, NOW + 200, |_| {});
@@ -240,7 +241,7 @@ fn a_failed_write_of_the_row_after_the_append_stops_the_zone_until_a_start() {
     drop(manager);
     assert_eq!(
         row(&rows_of(&dir), "lab.test").map(|row| row.serial),
-        Some(2)
+        Some(Serial::new(2))
     );
     assert_eq!(lab_transactions(&dir), [(1, 2)]);
 }
@@ -258,8 +259,8 @@ fn wide_move() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     drop(manager);
     let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
     let mut held = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
-    held.first = 2_147_483_647;
-    held.serial = 2_147_483_647;
+    held.first = Serial::new(2_147_483_647);
+    held.serial = Serial::new(2_147_483_647);
     store.write_row_as_is(&held).unwrap();
     drop(store);
     let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
@@ -300,8 +301,8 @@ fn a_move_whose_serial_grows_is_held_to_the_room_of_its_change() {
                 assert_eq!(
                     moved[0].1,
                     MoveOutcome::Moved {
-                        from: 0,
-                        to: 2_147_483_648,
+                        from: Serial::new(0),
+                        to: Serial::new(2_147_483_648),
                         steps: 2
                     }
                 );
@@ -399,8 +400,8 @@ fn a_generation_that_serves_a_waiting_zone_ends_its_wait() {
                 assert_eq!(
                     moved[0].1,
                     MoveOutcome::Moved {
-                        from: 1,
-                        to: 2,
+                        from: Serial::new(1),
+                        to: Serial::new(2),
                         steps: 1
                     },
                     "{between}"
@@ -474,7 +475,12 @@ fn a_plain_thaw_with_an_edit_ahead_of_the_row_ends_the_wait() {
                 .unwrap()
                 .serial
         };
-        let serial = if ahead { witness + 3 } else { witness - 1 };
+        let serial = if ahead {
+            witness.plus(3)
+        } else {
+            witness.minus(1)
+        }
+        .value();
         std::fs::write(
             dir.path().join("config/zones/example-test/records.zone"),
             super::generation::records_at("example.test", serial, 9),
@@ -485,7 +491,7 @@ fn a_plain_thaw_with_an_edit_ahead_of_the_row_ends_the_wait() {
             true => {
                 thawed.unwrap();
                 assert_eq!(stop_in(&live, "example-test"), Some(None));
-                assert_eq!(served(&live, "example-test").0, witness + 3);
+                assert_eq!(served(&live, "example-test").0, witness.plus(3));
                 assert!(manager.witness_wait_of(&super::waits::example()).is_none());
                 assert_eq!(manager.run_serial_moves(NOW + 150), []);
             }

@@ -18,7 +18,7 @@ fn soa_at(owner: &str, serial: u32) -> Record<'static> {
         RData::Soa(Soa {
             mname: name("ns.jain.ad.jp."),
             rname: name("mohta.jain.ad.jp."),
-            serial,
+            serial: crate::Serial::new(serial),
             refresh: 600,
             retry: 600,
             expire: 3_600_000,
@@ -71,7 +71,10 @@ fn records_come_in_the_order_of_rfc_1995() {
     assert_eq!(difference.records().cloned().collect::<Vec<_>>(), expected);
     assert_eq!(difference.wire_len(), 249);
     assert_eq!(
-        (difference.older_serial(), difference.newer_serial()),
+        (
+            difference.older_serial().value(),
+            difference.newer_serial().value()
+        ),
         (1, 2)
     );
     let second = Difference::new(

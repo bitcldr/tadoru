@@ -7,6 +7,7 @@ use super::generation::records_at;
 use super::thaws::{frames_of, freeze, thaw};
 use super::*;
 use crate::command::witness::MoveOutcome;
+use dns_proto::Serial;
 
 /// A start over `dir` at `now` in the order of the binary: the witness, the recovery, the
 /// adoption, the pass of the start over the configuration root, the replay and its publish, then
@@ -69,7 +70,7 @@ fn kept(dir: &tempfile::TempDir, manager: &ConfigManager, live: &Live) -> Kept {
         .map(|zone| {
             (
                 zone.id().to_string(),
-                zone.soa().serial,
+                zone.soa().serial.value(),
                 zone.stopped().is_some(),
             )
         })
@@ -168,7 +169,7 @@ fn a_start_with_nothing_changed_writes_no_row_no_frame_and_no_revision() {
     );
     assert_eq!(
         row(&rows_of(&dir), "lab.test").map(|row| (row.first, row.serial)),
-        Some((5, 6))
+        Some((Serial::new(5), Serial::new(6)))
     );
     assert_eq!(after.2, first.2 + 1, "one revision for the edit");
     assert_eq!(
@@ -207,7 +208,7 @@ fn a_dynamic_zone_2_pow_31_from_its_row_moves_at_its_start_in_two_steps() {
         let mut held = row(&store.read_all().unwrap(), "example.test")
             .unwrap()
             .clone();
-        (held.first, held.serial) = (at, at);
+        (held.first, held.serial) = (Serial::new(at), Serial::new(at));
         store.write_row_as_is(&held).unwrap();
         drop(store);
         let frames = frames_of(&dir, "example-test").len();
@@ -219,8 +220,8 @@ fn a_dynamic_zone_2_pow_31_from_its_row_moves_at_its_start_in_two_steps() {
                     vec![(
                         zone::ZoneId::new("example-test").unwrap(),
                         MoveOutcome::Moved {
-                            from: 2,
-                            to: 2_147_483_651,
+                            from: Serial::new(2),
+                            to: Serial::new(2_147_483_651),
                             steps: 2
                         }
                     )]
@@ -235,7 +236,7 @@ fn a_dynamic_zone_2_pow_31_from_its_row_moves_at_its_start_in_two_steps() {
                 assert_eq!(frames_of(&dir, "example-test").len(), frames);
                 assert_eq!(
                     row(&rows_of(&dir), "example.test").map(|row| (row.first, row.serial)),
-                    Some((at, 2))
+                    Some((Serial::new(at), Serial::new(2)))
                 );
             }
         }

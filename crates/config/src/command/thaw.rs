@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
+use dns_proto::Serial;
 use tadoru_core::ChangeOrigin;
 
 use super::updates::{Head, ZoneRecord};
@@ -365,9 +366,9 @@ impl ConfigManager {
             tracing::warn!(
                 zone = %zone,
                 apex = %candidate.apex(),
-                from = candidate.soa().serial,
-                to,
-                witness,
+                from = candidate.soa().serial.value(),
+                to = to.value(),
+                witness = witness.value(),
                 reason = super::witness::reason_word(reason),
                 "moved the serial of a zone past the serial it served"
             );
@@ -476,7 +477,7 @@ impl ConfigManager {
         &self,
         zone: &zone::ZoneId,
         edited: &crate::generation::FileSet,
-        (at_freeze, frozen): (&zone::Zone, u32),
+        (at_freeze, frozen): (&zone::Zone, Serial),
         (revision, now): (u64, i64),
     ) -> Result<Option<String>, CommandError> {
         let root = &self.roots.config.path;
@@ -485,8 +486,7 @@ impl ConfigManager {
             return Ok(None);
         }
         let (read, document) = crate::zones::document_of(root, zone, &parts)?;
-        if crate::zones::same_records(&read, at_freeze) || zone::is_ahead(read.soa().serial, frozen)
-        {
+        if crate::zones::same_records(&read, at_freeze) || read.soa().serial.is_ahead_of(frozen) {
             return Ok(None);
         }
         let scheme = self.thaw_scheme(&read, revision)?;
@@ -527,7 +527,7 @@ impl ConfigManager {
         &self,
         zone: &zone::ZoneId,
         edited: &crate::generation::FileSet,
-        (at_freeze, frozen): (&zone::Zone, u32),
+        (at_freeze, frozen): (&zone::Zone, Serial),
         (revision, now): (u64, i64),
     ) -> (ThawJudged, Option<zone::Zone>) {
         let root = &self.roots.config.path;
@@ -555,7 +555,7 @@ impl ConfigManager {
         &self,
         zone: &zone::ZoneId,
         edited: &crate::generation::FileSet,
-        serial: u32,
+        serial: Serial,
     ) -> Result<Option<String>, CommandError> {
         let root = &self.roots.config.path;
         let parts = crate::zones::parts_in_set(root, edited, zone)?;
@@ -574,7 +574,7 @@ impl ConfigManager {
         zone: &zone::ZoneId,
         read: &zone::Zone,
         document: &zone::Document,
-        serial: u32,
+        serial: Serial,
     ) -> Result<Option<String>, CommandError> {
         serial_moved(read, document, serial).map_err(|zone::Rewrite::Canonical| {
             // A `records.zone` that ends in a backslash that escapes nothing takes no serial in
@@ -622,7 +622,7 @@ impl ConfigManager {
         &self,
         zone: &zone::ZoneId,
         files: &crate::generation::FileSet,
-        serial: u32,
+        serial: Serial,
         replaced: [u8; 32],
     ) -> Result<(), CommandError> {
         let root = &self.roots.config.path;
@@ -668,7 +668,7 @@ impl ConfigManager {
         zone: &zone::ZoneId,
         edited: &crate::generation::FileSet,
         at_freeze: &zone::Zone,
-        frozen: u32,
+        frozen: Serial,
     ) -> Result<zone::Zone, CommandError> {
         let root = &self.roots.config.path;
         let parts = crate::zones::parts_in_set(root, edited, zone)?;
@@ -689,7 +689,7 @@ impl ConfigManager {
             ));
         }
         let serial = thawed.soa().serial;
-        if !crate::zones::same_records(&thawed, at_freeze) && !zone::is_ahead(serial, frozen) {
+        if !crate::zones::same_records(&thawed, at_freeze) && !serial.is_ahead_of(frozen) {
             return Err(refused(
                 self,
                 zone,
@@ -1360,7 +1360,7 @@ fn fail_next_thaw_append_for_tests() {}
 pub(super) fn serial_moved(
     read: &zone::Zone,
     document: &zone::Document,
-    serial: u32,
+    serial: Serial,
 ) -> Result<Option<String>, zone::Rewrite> {
     let Some(old) = read
         .holds()
@@ -1384,7 +1384,7 @@ pub(super) fn serial_moved(
 fn behind_problem(
     zone: &zone::ZoneId,
     candidate: Option<&zone::Zone>,
-    (to, witness, cause, head): (u32, Option<u32>, ThawCause, u32),
+    (to, witness, cause, head): (Serial, Option<Serial>, ThawCause, Serial),
 ) -> String {
     let serial = candidate.map_or(head, |candidate| candidate.soa().serial);
     let apex = candidate.map_or_else(String::new, |candidate| candidate.apex().to_string());
@@ -1424,7 +1424,7 @@ fn thaw_stop_problem(
     zone: &zone::ZoneId,
     candidate: Option<&zone::Zone>,
     stop: zone::ThawStop,
-    (first, witness, head): (u32, u32, u32),
+    (first, witness, head): (Serial, Serial, Serial),
 ) -> String {
     let apex = candidate.map_or_else(String::new, |candidate| candidate.apex().to_string());
     let stopped_thaw = format!(
@@ -1484,8 +1484,8 @@ mod tests {
         let thaw = ThawRecord {
             zone: "example-test".into(),
             sequence: 2,
-            serial_before: 1,
-            serial_after: 2,
+            serial_before: Serial::new(1),
+            serial_after: Serial::new(2),
             time: 1_000,
             command: [3; 16],
             bumped_from: None,
@@ -1502,7 +1502,7 @@ mod tests {
             }
             .write(&mut bytes);
             if base == 0 {
-                let freeze = zone::journal::Transaction::freeze(1, 1, 900, [2; 16]);
+                let freeze = zone::journal::Transaction::freeze(1, Serial::new(1), 900, [2; 16]);
                 freeze.write(&mut bytes).unwrap();
                 thawed.write(&mut bytes).unwrap();
             }

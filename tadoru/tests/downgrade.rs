@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use dns_proto::Serial;
+
 /// This build.
 const NEW: &str = env!("CARGO_BIN_EXE_tadoru");
 
@@ -481,7 +483,7 @@ fn counts(added: u32, removed: u32) -> state::RecordOutcomes {
             in_effect: 1,
             skipped: 0,
         },
-        2,
+        Serial::new(2),
     )
 }
 

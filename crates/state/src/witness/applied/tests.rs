@@ -1,3 +1,4 @@
+use dns_proto::Serial;
 use rusqlite::params;
 
 use super::*;
@@ -406,7 +407,13 @@ fn the_fingerprint_follows_what_each_row_says() {
         digest_version: version,
         state,
     };
-    let base_side = side(10, 20, Some(1), 1, WitnessState::Served);
+    let base_side = side(
+        Serial::new(10),
+        Serial::new(20),
+        Some(1),
+        1,
+        WitnessState::Served,
+    );
     let intent = |kind, name: &str, old: Option<WitnessContent>| WitnessIntent {
         version: IntentVersion::Two,
         kind,
@@ -422,12 +429,48 @@ fn the_fingerprint_follows_what_each_row_says() {
     let base = intent(WitnessCommandKind::Accept, "home.arpa", Some(base_side));
     assert_eq!(base.fingerprint(), base.clone().fingerprint());
     let olds = [
-        side(11, 20, Some(1), 1, WitnessState::Served),
-        side(10, 21, Some(1), 1, WitnessState::Served),
-        side(10, 20, Some(2), 1, WitnessState::Served),
-        side(10, 20, Some(1), 2, WitnessState::Served),
-        side(10, 20, None, 1, WitnessState::Served),
-        side(10, 20, Some(1), 1, WitnessState::Fenced),
+        side(
+            Serial::new(11),
+            Serial::new(20),
+            Some(1),
+            1,
+            WitnessState::Served,
+        ),
+        side(
+            Serial::new(10),
+            Serial::new(21),
+            Some(1),
+            1,
+            WitnessState::Served,
+        ),
+        side(
+            Serial::new(10),
+            Serial::new(20),
+            Some(2),
+            1,
+            WitnessState::Served,
+        ),
+        side(
+            Serial::new(10),
+            Serial::new(20),
+            Some(1),
+            2,
+            WitnessState::Served,
+        ),
+        side(
+            Serial::new(10),
+            Serial::new(20),
+            None,
+            1,
+            WitnessState::Served,
+        ),
+        side(
+            Serial::new(10),
+            Serial::new(20),
+            Some(1),
+            1,
+            WitnessState::Fenced,
+        ),
     ];
     let mut changed: Vec<WitnessIntent> = olds
         .into_iter()

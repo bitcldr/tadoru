@@ -2643,7 +2643,13 @@ mod tests {
                 assert_eq!(soa.mname.to_string(), "ns1.example.com.");
                 assert_eq!(soa.rname.to_string(), "root.example.com.");
                 assert_eq!(
-                    (soa.serial, soa.refresh, soa.retry, soa.expire, soa.minimum),
+                    (
+                        soa.serial.value(),
+                        soa.refresh,
+                        soa.retry,
+                        soa.expire,
+                        soa.minimum
+                    ),
                     (7, 8, 9, 10, 11)
                 );
             }

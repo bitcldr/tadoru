@@ -13,6 +13,7 @@ mod witness;
 
 use std::path::Path;
 
+use dns_proto::Serial;
 use witness::*;
 
 /// The apex of the second zone of these tests, as it goes on the wire.
@@ -141,8 +142,8 @@ fn lab_row_at(dir: &Path, serial: u32) {
         .into_iter()
         .find(|row| row.apex == APEX)
         .expect("the row of lab.test");
-    row.first = 7;
-    row.serial = serial;
+    row.first = Serial::new(7);
+    row.serial = Serial::new(serial);
     store.write_row_as_is(&row).expect("the row is written");
 }
 

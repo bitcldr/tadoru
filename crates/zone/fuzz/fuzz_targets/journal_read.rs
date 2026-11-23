@@ -340,11 +340,11 @@ fn built(rest: &[u8]) -> (Header, Vec<Transaction>) {
         transactions.push(Transaction {
             kind,
             sequence,
-            serial_before,
+            serial_before: dns_proto::Serial::new(serial_before),
             serial_after: if kind == Kind::Freeze {
-                serial_before
+                dns_proto::Serial::new(serial_before)
             } else {
-                serial_after
+                dns_proto::Serial::new(serial_after)
             },
             time,
             command,
@@ -393,7 +393,7 @@ fn order(transactions: &[Transaction], base: u64) -> Result<Option<(u64, u32, u6
             (_, None) => {}
         }
     }
-    Ok(frozen.map(|freeze| (freeze.sequence, freeze.serial_before, freeze.time)))
+    Ok(frozen.map(|freeze| (freeze.sequence, freeze.serial_before.value(), freeze.time)))
 }
 
 /// The state of the marks of `data`, as its outline says it, held to [`order`] over its reading
@@ -421,7 +421,7 @@ fn check_marks(data: &[u8], read: &Reading) {
     let said = outlined.state().map(|freezing| {
         freezing
             .frozen()
-            .map(|frozen| (frozen.sequence, frozen.serial, frozen.since))
+            .map(|frozen| (frozen.sequence, frozen.serial.value(), frozen.since))
     });
     assert_eq!(
         said,

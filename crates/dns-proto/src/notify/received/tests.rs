@@ -91,7 +91,7 @@ fn a_conforming_request_reads() {
     let read = Received::read(&with_flags(0x2400)).unwrap();
     assert_eq!(read.id(), 0x1234);
     assert!(read.apex().eq_exact(&name("example.com.")));
-    assert_eq!(read.serial(), Some(7));
+    assert_eq!(read.serial(), Some(crate::Serial::new(7)));
     assert_eq!(read.edns(), None);
     assert!(!read.signed());
 }
@@ -133,7 +133,7 @@ fn ad_and_cd_are_read_as_zero() {
     for flags in [0x2420, 0x2410, 0x2430] {
         assert_eq!(
             Received::read(&with_flags(flags)).map(|read| read.serial()),
-            Ok(Some(7)),
+            Ok(Some(crate::Serial::new(7))),
             "{flags:#06x}"
         );
     }
@@ -215,7 +215,10 @@ fn the_hint_is_one_soa_at_the_apex_in_any_case() {
         &[],
         &[],
     );
-    assert_eq!(Received::read(&upper).unwrap().serial(), Some(9));
+    assert_eq!(
+        Received::read(&upper).unwrap().serial(),
+        Some(crate::Serial::new(9))
+    );
 }
 
 /// Step 6: an SOA of class CH at the apex gives no hint, and the request reads. Its control, the
@@ -228,7 +231,10 @@ fn the_hint_is_an_soa_of_class_in() {
     let read = Received::read(&request(0x2400, &[ASKED], &[chaos], &[], &[])).unwrap();
     assert_eq!(read.serial(), None);
     let control = request(0x2400, &[ASKED], &[soa(APEX, 9)], &[], &[]);
-    assert_eq!(Received::read(&control).unwrap().serial(), Some(9));
+    assert_eq!(
+        Received::read(&control).unwrap().serial(),
+        Some(crate::Serial::new(9))
+    );
 }
 
 /// Step 6: two SOA records, an A record, an A record beside the SOA, and an SOA at another name
@@ -255,7 +261,10 @@ fn any_other_answer_section_gives_no_hint() {
 fn authority_records_are_not_read() {
     let authorities = [soa(APEX, 9), address(APEX)];
     let hinted = request(0x2400, &[ASKED], &[soa(APEX, 7)], &authorities, &[]);
-    assert_eq!(Received::read(&hinted).unwrap().serial(), Some(7));
+    assert_eq!(
+        Received::read(&hinted).unwrap().serial(),
+        Some(crate::Serial::new(7))
+    );
     let bare = request(0x2400, &[ASKED], &[], &authorities, &[]);
     assert_eq!(Received::read(&bare).unwrap().serial(), None);
 }
@@ -268,7 +277,7 @@ fn an_opt_record_reads_and_a_tsig_record_marks_the_request_signed() {
     let read = Received::read(&both).unwrap();
     assert_eq!(read.edns().map(|edns| edns.payload_size), Some(1232));
     assert!(read.signed());
-    assert_eq!(read.serial(), Some(7));
+    assert_eq!(read.serial(), Some(crate::Serial::new(7)));
 
     let alone = request(0x2400, &[ASKED], &[], &[], &[tsig()]);
     assert!(Received::read(&alone).unwrap().signed());
@@ -288,7 +297,7 @@ fn a_request_of_notify_reads_back() {
         RData::Soa(Soa {
             mname: name("ns.example.com."),
             rname: name("admin.example.com."),
-            serial: 2_026_110_101,
+            serial: crate::Serial::new(2_026_110_101),
             refresh: 3600,
             retry: 900,
             expire: 604_800,
@@ -298,7 +307,7 @@ fn a_request_of_notify_reads_back() {
     let read = Received::read(Notify::new(0x4321, &apex, Some(&record), 0).wire()).unwrap();
     assert_eq!(read.id(), 0x4321);
     assert!(read.apex().eq_exact(&apex));
-    assert_eq!(read.serial(), Some(2_026_110_101));
+    assert_eq!(read.serial(), Some(crate::Serial::new(2_026_110_101)));
     assert!(!read.signed());
 
     let read = Received::read(Notify::new(0x4321, &apex, None, 0).wire()).unwrap();

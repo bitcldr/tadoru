@@ -29,7 +29,7 @@ use std::hint::black_box;
 use std::net::Ipv4Addr;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use dns_proto::{Class, Name, RData, Record, RecordType, Ttl, UnknownRdata};
+use dns_proto::{Class, Name, RData, Record, RecordType, Serial, Ttl, UnknownRdata};
 use zone::ZoneId;
 use zone::journal::{Added, Addition, Frames, Header, JournalId, Kind, Removal, Removed};
 use zone::journal::{Transaction, outline, read};
@@ -58,8 +58,8 @@ fn change(
     Transaction {
         kind: Kind::Change,
         sequence,
-        serial_before: 7,
-        serial_after: 8,
+        serial_before: Serial::new(7),
+        serial_after: Serial::new(8),
         time: 1_791_374_400,
         command: [5; 16],
         removed: removed

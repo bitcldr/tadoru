@@ -6,6 +6,7 @@
 use super::generation::{kept_frozen_journal, records_at, running, seat_row, zone_files};
 use super::thaws::{frames_of, freeze, raise_row, thaw};
 use super::*;
+use dns_proto::Serial;
 
 /// The frozen head of `new-test` in every case of this file.
 const H: u32 = 1000;
@@ -63,7 +64,10 @@ fn thawed_stopped_then_started(dir: &tempfile::TempDir, id: &str, witness: u32, 
     let (manager, live, _moved) = super::start::a_start(dir, now + 10);
     assert_eq!(stop_in(&live, id), Some(None));
     let serial = served(&live, id).0;
-    assert!(zone::is_ahead(serial, witness), "{serial} {witness}");
+    assert!(
+        Serial::new(serial).is_ahead_of(Serial::new(witness)),
+        "{serial} {witness}"
+    );
     let kinds: Vec<zone::journal::Kind> = frames_of(dir, id).iter().map(|frame| frame.0).collect();
     assert_eq!(
         kinds[..2],
@@ -133,7 +137,7 @@ fn a_thaw_with_a_spent_history_lands_after_a_reset() {
     let (manager, live, _witness, replayed) = started(&dir, NOW + 40, |_| {});
     replayed.unwrap();
     thaw(&manager, "lab-test", NOW + 50, true).unwrap();
-    assert!(zone::is_ahead(served(&live, "lab-test").0, (1 << 31) - 1));
+    assert!(Serial::new(served(&live, "lab-test").0).is_ahead_of(Serial::new((1 << 31) - 1)));
 }
 
 /// `Exhausted` where W lies 2^31 - 1 ahead of H, with F = H, which a crash of a bump to the last
@@ -222,11 +226,17 @@ fn a_thaw_behind_a_row_far_from_its_first_serial_takes_two_rounds() {
             };
             let first = witness.wrapping_sub(gap);
             store
-                .record(&[state::WitnessWrite::Serve(row(first, first))])
+                .record(&[state::WitnessWrite::Serve(row(
+                    Serial::new(first),
+                    Serial::new(first),
+                ))])
                 .unwrap();
             if gap > 0 {
                 store
-                    .record(&[state::WitnessWrite::Serve(row(first, witness))])
+                    .record(&[state::WitnessWrite::Serve(row(
+                        Serial::new(first),
+                        Serial::new(witness),
+                    ))])
                     .unwrap();
             }
         }
@@ -265,8 +275,8 @@ fn row_by_hand(dir: &tempfile::TempDir, apex: &str, (first, witness): (u32, u32)
         .write_row_as_is(&WitnessRow {
             spent_at: None,
             apex: wire(apex),
-            first,
-            serial: witness,
+            first: Serial::new(first),
+            serial: Serial::new(witness),
             digest: Some([7; 32]),
             digest_version: zone::ContentDigest::VERSION,
             state: match fenced {
@@ -314,8 +324,8 @@ fn a_frozen_zone_behind_a_fenced_row_gets_a_way_out_that_lands() {
         let raised = refused_with(stopped(&dir).raise_witness(
             "lab.test",
             match spent {
-                true => 5,
-                false => (1 << 31) - 1,
+                true => Serial::new(5),
+                false => Serial::new((1 << 31) - 1),
             },
             None,
             None,
@@ -345,13 +355,20 @@ fn a_frozen_zone_behind_a_fenced_row_gets_a_way_out_that_lands() {
                     "{why}"
                 );
                 stopped(&dir)
-                    .raise_witness("lab.test", 101, None, None, "uid:1000", NOW + 20)
+                    .raise_witness(
+                        "lab.test",
+                        Serial::new(101),
+                        None,
+                        None,
+                        "uid:1000",
+                        NOW + 20,
+                    )
                     .unwrap();
                 let (manager, live, _witness, replayed) = started(&dir, NOW + 30, |_| {});
                 replayed.unwrap();
                 thaw(&manager, "lab-test", NOW + 40, true).unwrap();
                 assert_eq!(stop_in(&live, "lab-test"), Some(None));
-                assert!(zone::is_ahead(served(&live, "lab-test").0, 101));
+                assert!(Serial::new(served(&live, "lab-test").0).is_ahead_of(Serial::new(101)));
             }
         }
     }
@@ -371,8 +388,14 @@ fn a_raise_with_no_room_names_the_reset() {
             false => (1 << 31) - 2,
         };
         row_by_hand(&dir, "lab.test", (0, witness), false);
-        let done =
-            stopped(&dir).raise_witness("lab.test", witness + 1, None, None, "uid:1000", NOW);
+        let done = stopped(&dir).raise_witness(
+            "lab.test",
+            Serial::new(witness + 1),
+            None,
+            None,
+            "uid:1000",
+            NOW,
+        );
         if room {
             done.unwrap();
             continue;
@@ -386,7 +409,14 @@ fn a_raise_with_no_room_names_the_reset() {
             .reset_witness("lab.test", "uid:1000", NOW + 10)
             .unwrap();
         stopped(&dir)
-            .raise_witness("lab.test", witness + 1, None, None, "uid:1000", NOW + 20)
+            .raise_witness(
+                "lab.test",
+                Serial::new(witness + 1),
+                None,
+                None,
+                "uid:1000",
+                NOW + 20,
+            )
             .unwrap();
     }
 }
@@ -399,27 +429,35 @@ fn a_raise_with_no_room_names_the_reset() {
 #[test]
 fn the_room_of_a_raise_is_exactly_the_serials_that_it_takes() {
     let takes = |first: u32, witness: u32, head: Option<u32>, serial: u32| {
-        zone::is_ahead(serial, witness)
-            && zone::is_inside_bound(serial.wrapping_add(1), first)
-            && head.is_none_or(|head| zone::thaws_past(head, serial))
+        Serial::new(serial).is_ahead_of(Serial::new(witness))
+            && zone::is_inside_bound(Serial::new(serial.wrapping_add(1)), Serial::new(first))
+            && head.is_none_or(|head| zone::thaws_past(Serial::new(head), Serial::new(serial)))
     };
     let within =
         |(low, high): (u32, u32), serial: u32| serial.wrapping_sub(low) <= high.wrapping_sub(low);
     let hold = |first: u32, witness: u32, head: Option<u32>, serial: u32| {
-        let room = crate::command::witness::command::raise_room(first, witness, head);
+        let room = crate::command::witness::command::raise_room(
+            Serial::new(first),
+            Serial::new(witness),
+            head.map(Serial::new),
+        );
         assert_eq!(
-            room.is_some_and(|room| within(room, serial)),
+            room.is_some_and(|(low, high)| within((low.value(), high.value()), serial)),
             takes(first, witness, head, serial),
             "{first} {witness} {head:?} {serial} {room:?}"
         );
         if let Some((low, high)) = room {
-            assert!(takes(first, witness, head, low), "{room:?}");
-            assert!(takes(first, witness, head, high), "{room:?}");
+            assert!(takes(first, witness, head, low.value()), "{room:?}");
+            assert!(takes(first, witness, head, high.value()), "{room:?}");
         }
     };
     // W eight behind H, across the wrap: the room begins at H.
-    let room = crate::command::witness::command::raise_room(u32::MAX - 4, u32::MAX - 4, Some(3));
-    assert_eq!(room.map(|room| room.0), Some(3));
+    let room = crate::command::witness::command::raise_room(
+        Serial::new(u32::MAX - 4),
+        Serial::new(u32::MAX - 4),
+        Some(Serial::new(3)),
+    );
+    assert_eq!(room.map(|room| room.0), Some(Serial::new(3)));
     let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
     let mut draw = || {
         state ^= state << 13;
@@ -463,13 +501,13 @@ fn a_raise_past_a_row_behind_the_head_across_the_wrap_lands() {
         drop(manager);
         row_by_hand(&dir, "lab.test", (witness, witness), false);
         stopped(&dir)
-            .raise_witness("lab.test", 4, None, None, "uid:1000", NOW + 10)
+            .raise_witness("lab.test", Serial::new(4), None, None, "uid:1000", NOW + 10)
             .unwrap();
         let (manager, live, _witness, replayed) = started(&dir, NOW + 20, |_| {});
         replayed.unwrap();
         thaw(&manager, "lab-test", NOW + 30, true).unwrap();
         assert_eq!(stop_in(&live, "lab-test"), Some(None));
-        assert!(zone::is_ahead(served(&live, "lab-test").0, 4));
+        assert!(Serial::new(served(&live, "lab-test").0).is_ahead_of(Serial::new(4)));
     }
 }
 

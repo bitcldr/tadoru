@@ -22,7 +22,7 @@ use crate::compress::NameOffsets;
 use crate::dnssec::{Algorithm, DigestType, Dnskey, DnskeyFlags, Ds, Rrsig};
 use crate::name::label_kind;
 use crate::nsec::{Nsec, Nsec3, Nsec3Hash, Nsec3Param, TypeBitmap};
-use crate::{Name, ProtoError, RecordType, ServiceBinding};
+use crate::{Name, ProtoError, RecordType, Serial, ServiceBinding};
 
 /// A resource record's payload, parsed for the types we know and preserved
 /// verbatim for the types we do not.
@@ -325,9 +325,9 @@ pub struct Soa<'a> {
     pub mname: Name<'a>,
     /// Mailbox of the person responsible, with the at sign written as a dot.
     pub rname: Name<'a>,
-    /// Version of the zone. Secondaries compare this to decide whether to transfer (RFC 1982
-    /// defines how to compare it).
-    pub serial: u32,
+    /// Version of the zone. Secondaries compare this to decide whether to transfer, by the order
+    /// of RFC 1982 that [`Serial`] holds.
+    pub serial: Serial,
     /// How often a secondary checks for a new serial, in seconds.
     pub refresh: u32,
     /// How long a secondary waits after a failed check, in seconds.
@@ -676,7 +676,7 @@ impl<'a> RData<'a> {
             RecordType::SOA => Self::Soa(Soa {
                 mname: reader.name()?,
                 rname: reader.name()?,
-                serial: reader.u32()?,
+                serial: Serial::new(reader.u32()?),
                 refresh: reader.u32()?,
                 retry: reader.u32()?,
                 expire: reader.u32()?,
@@ -1182,7 +1182,13 @@ impl<'a> RData<'a> {
             Self::Soa(soa) => {
                 soa.mname.write_compressed(out, offsets);
                 soa.rname.write_compressed(out, offsets);
-                for field in [soa.serial, soa.refresh, soa.retry, soa.expire, soa.minimum] {
+                for field in [
+                    soa.serial.value(),
+                    soa.refresh,
+                    soa.retry,
+                    soa.expire,
+                    soa.minimum,
+                ] {
                     out.extend_from_slice(&field.to_be_bytes());
                 }
             }
@@ -2626,7 +2632,7 @@ mod tests {
                 RData::Soa(Soa {
                     mname: name("ns.example"),
                     rname: name("admin.example"),
-                    serial: 7,
+                    serial: crate::Serial::new(7),
                     refresh: 3600,
                     retry: 900,
                     expire: 604_800,

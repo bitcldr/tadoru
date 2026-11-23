@@ -269,13 +269,13 @@ impl Reconciler {
                 // after it either.
                 Held::Frozen(frozen) if self.manager.runs_as_stub_now(zone) => tracing::info!(
                     %zone,
-                    serial = frozen.serial,
+                    serial = frozen.serial.value(),
                     "{}",
                     STUB_WAITS
                 ),
                 Held::Frozen(frozen) => tracing::info!(
                     %zone,
-                    serial = frozen.serial,
+                    serial = frozen.serial.value(),
                     "the zone is frozen, and the files of the zone wait for its thaw"
                 ),
                 Held::Unread(why) => tracing::warn!(
@@ -3637,7 +3637,12 @@ mod tests {
             }),
             ("damaged", &|journal, _| {
                 let mut bytes = std::fs::read(journal).unwrap();
-                let mut damaged = frame(zone::journal::Transaction::freeze(9, 1, 0, [0; 16]));
+                let mut damaged = frame(zone::journal::Transaction::freeze(
+                    9,
+                    dns_proto::Serial::new(1),
+                    0,
+                    [0; 16],
+                ));
                 let last = damaged.len() - 1;
                 damaged[last] ^= 1;
                 bytes.extend_from_slice(&damaged);

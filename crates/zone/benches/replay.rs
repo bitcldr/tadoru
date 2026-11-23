@@ -38,7 +38,7 @@ use std::hint::black_box;
 use std::net::Ipv4Addr;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use dns_proto::{Name, RData, Record, RecordType};
+use dns_proto::{Name, RData, Record, RecordType, Serial};
 use zone::journal::Transaction;
 use zone::{Change, Zone, ZoneId};
 
@@ -102,7 +102,7 @@ fn journal(zone: &Zone, length: usize) -> Vec<Transaction> {
     let soa_at = |serial: u32| {
         let mut soa = soa.clone();
         if let RData::Soa(fields) = &mut soa.rdata {
-            fields.serial = serial;
+            fields.serial = Serial::new(serial);
         }
         soa
     };
@@ -124,8 +124,14 @@ fn journal(zone: &Zone, length: usize) -> Vec<Transaction> {
             change.removed = vec![soa_at(serial), host(at, false)];
             change.added = vec![soa_at(serial + 1), host(at, true)];
             let sequence = u64::try_from(at).expect("a sequence") + 1;
-            Transaction::change(sequence, (serial, serial + 1), 1, [0; 16], &change)
-                .expect("a frame that writes")
+            Transaction::change(
+                sequence,
+                (Serial::new(serial), Serial::new(serial + 1)),
+                1,
+                [0; 16],
+                &change,
+            )
+            .expect("a frame that writes")
         })
         .collect()
 }

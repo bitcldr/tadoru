@@ -32,6 +32,7 @@ pub mod projected;
 pub mod raw;
 pub mod roots;
 pub mod rules;
+pub mod serial_number;
 pub mod server;
 pub mod telemetry;
 pub mod toml_text;

@@ -579,7 +579,7 @@ pub(crate) fn watch(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod tests {
     use super::*;
-    use dns_proto::{Class, Message, Name, RData, Rcode, Record, RecordType, Ttl};
+    use dns_proto::{Class, Message, Name, RData, Rcode, Record, RecordType, Serial, Ttl};
 
     fn name(text: &str) -> Name<'static> {
         Name::from_text(text).unwrap()
@@ -681,7 +681,7 @@ pub(crate) mod tests {
         dns_proto::Soa {
             mname: name("dc1.corp.example"),
             rname: name("admin.corp.example"),
-            serial: 1,
+            serial: Serial::new(1),
             refresh: 3600,
             retry: 600,
             expire: 86_400,

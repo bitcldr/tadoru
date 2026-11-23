@@ -3,6 +3,7 @@
 //! `command/witness/tests/sweeps.rs`, beside the serial witness that they count from.
 
 use super::*;
+use dns_proto::Serial;
 
 fn id() -> zone::ZoneId {
     zone::ZoneId::new("example-test").unwrap()
@@ -28,7 +29,7 @@ fn soa(serial: u32) -> dns_proto::Record<'static> {
         dns_proto::RData::Soa(dns_proto::Soa {
             mname: name("ns.example.test"),
             rname: name("admin.example.test"),
-            serial,
+            serial: Serial::new(serial),
             refresh: 3_600,
             retry: 600,
             expire: 604_800,

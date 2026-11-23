@@ -1,3 +1,4 @@
+use dns_proto::Serial;
 use tadoru_core::CommandId;
 
 use super::super::super::{ControlStore, JournalPlace};
@@ -27,7 +28,7 @@ fn outcomes(acted: bool) -> RecordOutcomes {
         list: RecordList::Add,
         acted,
     };
-    RecordOutcomes::new(vec![line], 2026102301).unwrap()
+    RecordOutcomes::new(vec![line], Serial::new(2026102301)).unwrap()
 }
 
 fn body(text: &str) -> AnswerBody {

@@ -498,7 +498,7 @@ mod tests {
             list: RecordList::Add,
             acted: true,
         };
-        RecordOutcomes::new(vec![line], 2026102101).unwrap()
+        RecordOutcomes::new(vec![line], dns_proto::Serial::new(2026102101)).unwrap()
     }
 
     /// Start a pending record change of the key of `octet` at `now`, at the place of `journal`.
@@ -1214,7 +1214,7 @@ mod tests {
                             list: RecordList::Add,
                             acted: false,
                         }],
-                        1,
+                        dns_proto::Serial::new(1),
                     )
                     .unwrap(),
                     version: RecordsVersion::new([5; 16]),
@@ -1546,7 +1546,9 @@ mod tests {
             in_effect: 5,
             skipped: 1,
         };
-        let counted = |added, removed| RecordOutcomes::counted(counts(added, removed), 7);
+        let counted = |added, removed| {
+            RecordOutcomes::counted(counts(added, removed), dns_proto::Serial::new(7))
+        };
         let start = |request: &RecordRequest<'_>, start: RecordStart| {
             store.start_record_change(request, &WIDE, &crate::JournalBases::new(4), 100, |_| start)
         };

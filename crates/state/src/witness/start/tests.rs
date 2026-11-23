@@ -1,6 +1,7 @@
 use super::*;
 use crate::witness::tests::{apex, by_hand, served};
 use crate::witness::{MAX_QUARANTINE_ROWS, MAX_WITNESS_ROWS, WitnessWrite};
+use dns_proto::Serial;
 
 const NOW: i64 = 1_791_374_400;
 
@@ -262,7 +263,7 @@ fn a_row_written_as_is_can_lie_past_the_bound() {
     let dir = tempfile::tempdir().unwrap();
     let (store, _) = SerialWitness::open(dir.path()).unwrap();
     let mut past = served("home.arpa", 1, 1);
-    past.serial = 1 + (1 << 31);
+    past.serial = Serial::new(1 + (1 << 31));
     store.write_row_as_is(&past).unwrap();
     let read = store.read_all().unwrap();
     assert!(read.rows.is_empty());
@@ -706,7 +707,10 @@ fn a_file_of_the_fifth_migration_holds_every_old_serial() {
         .find(|row| row.apex == apex("lab.arpa"));
     assert_eq!(
         lab.map(|row| row.old),
-        Some(crate::witness::OldSerials::new(40, 41))
+        Some(crate::witness::OldSerials::new(
+            Serial::new(40),
+            Serial::new(41)
+        ))
     );
 }
 

@@ -6,6 +6,8 @@
 
 use std::num::NonZeroU64;
 
+use dns_proto::Serial;
+
 use super::*;
 use zone::journal::{Added, Addition};
 
@@ -112,8 +114,8 @@ fn alone(
     Transaction {
         kind: Kind::Change,
         sequence,
-        serial_before: serial,
-        serial_after: serial,
+        serial_before: Serial::new(serial),
+        serial_after: Serial::new(serial),
         time: 220,
         command: [u8::try_from(sequence).unwrap(); 16],
         removed: Vec::new(),
@@ -136,15 +138,15 @@ pub(super) fn renumbered(
     frame.sequence = sequence;
     for removed in &mut frame.removed {
         if let dns_proto::RData::Soa(soa) = &mut removed.record.rdata {
-            soa.serial = before;
+            soa.serial = Serial::new(before);
         }
     }
     for added in &mut frame.added {
         if let dns_proto::RData::Soa(soa) = &mut added.record.rdata {
-            soa.serial = after;
+            soa.serial = Serial::new(after);
         }
     }
-    (frame.serial_before, frame.serial_after) = (before, after);
+    (frame.serial_before, frame.serial_after) = (Serial::new(before), Serial::new(after));
     frame
 }
 
@@ -462,7 +464,7 @@ fn soa_at(serial: u32) -> dns_proto::Record<'static> {
         .unwrap()
         .clone();
     if let dns_proto::RData::Soa(fields) = &mut soa.rdata {
-        fields.serial = serial;
+        fields.serial = Serial::new(serial);
     }
     soa
 }
@@ -498,7 +500,7 @@ fn journal_of(changes: &[zone::Change]) -> tempfile::TempDir {
             change.added.insert(0, soa_at(at + 1));
             Transaction::change(
                 u64::from(at),
-                (at, at + 1),
+                (Serial::new(at), Serial::new(at + 1)),
                 220,
                 [u8::try_from(at).unwrap(); 16],
                 &change,

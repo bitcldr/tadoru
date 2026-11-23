@@ -21,6 +21,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+use dns_proto::Serial;
 use dns_proto::transfer::{
     Difference, Limits, Mode, Pack, Reader, Step, TRANSFER_MESSAGE, TransferError, Transferred,
 };
@@ -205,7 +206,7 @@ fn zone(random: &mut Random, count: usize) -> (Record<'static>, Vec<Record<'stat
         RData::Soa(Soa {
             mname: name(&format!("ns.{apex}")),
             rname: name(&format!("admin.{apex}")),
-            serial: random.below(1 << 31) as u32,
+            serial: Serial::new(random.below(1 << 31) as u32),
             refresh: 3600,
             retry: 600,
             expire: 86400,
@@ -328,7 +329,7 @@ fn random_zones_go_through_the_writer_and_back_through_the_reader() {
             (Mode::Axfr, RecordType::AXFR),
             (
                 Mode::Ixfr {
-                    serial: serial.wrapping_sub(1),
+                    serial: serial.minus(1),
                     datagram: false,
                 },
                 RecordType::IXFR,
@@ -419,7 +420,7 @@ fn version(random: &mut Random, apex: &str, serial: u32) -> Record<'static> {
         RData::Soa(Soa {
             mname: name(&format!("{mname}.{apex}")),
             rname: name(&format!("admin.{apex}")),
-            serial,
+            serial: Serial::new(serial),
             refresh: 3600,
             retry: 600,
             expire: 86400,
@@ -529,7 +530,7 @@ fn random_differences_go_through_the_writer_and_back_through_the_reader() {
         let apex = soa.name.clone();
         let records = incremental_stream(&soa, &differences);
         let tcp = Mode::Ixfr {
-            serial: client,
+            serial: Serial::new(client),
             datagram: false,
         };
         for aim in [512, TRANSFER_MESSAGE] {
@@ -543,7 +544,7 @@ fn random_differences_go_through_the_writer_and_back_through_the_reader() {
             );
             if aim == TRANSFER_MESSAGE && messages.len() == 1 {
                 let udp = Mode::Ixfr {
-                    serial: client,
+                    serial: Serial::new(client),
                     datagram: true,
                 };
                 let got = read(&apex, udp, &messages);
@@ -597,7 +598,7 @@ fn hand_broken_incremental_streams_fail() {
     };
     let apex = soa.name.clone();
     let mode = Mode::Ixfr {
-        serial: client,
+        serial: Serial::new(client),
         datagram: false,
     };
     let read_records = |records: &[Record<'static>]| {

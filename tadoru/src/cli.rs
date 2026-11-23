@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use config::list_import::{self, Pattern};
 use config::{ConfigManager, Owner, Payload, Roots};
+use dns_proto::Serial;
 
 pub use dig::{DigArgs, dig};
 pub use rewrite::{RewriteStore, rewrite};
@@ -507,6 +508,7 @@ fn old_serials(text: &str) -> Result<state::OldSerials, String> {
         .ok_or_else(|| format!("{text} is no range of serials: write it as A..B"))?;
     let serial = |part: &str| {
         part.parse::<u32>()
+            .map(Serial::new)
             .map_err(|_| format!("{part} is no serial from 0 to 4294967295"))
     };
     Ok(state::OldSerials::new(serial(first)?, serial(last)?))
@@ -781,7 +783,7 @@ pub fn zone(
         } => (
             "journal settle-freeze",
             // The flags first, so neither and both refuse before anything is read.
-            config::stated_from_flags(not_frozen, frozen_at)
+            config::stated_from_flags(not_frozen, frozen_at.map(Serial::new))
                 .and_then(|stated| {
                     roots().and_then(|roots| witness::settle_freeze(&roots, &zone, stated))
                 })
@@ -2996,7 +2998,7 @@ fn frozen_preview(
     let say = |report: &mut dyn std::io::Write, line: &str| {
         writeln!(report, "{line}").map_err(|error| format!("the preview failed: {error}"))
     };
-    let serials: Vec<(zone::ZoneId, u32)> = journals
+    let serials: Vec<(zone::ZoneId, Serial)> = journals
         .into_iter()
         .filter(|(zone, _)| !refused.contains(zone))
         .map(|(zone, journal)| {
@@ -3005,7 +3007,7 @@ fn frozen_preview(
             (zone, freeze.serial)
         })
         .collect();
-    let unjudged = |zone: &zone::ZoneId, serial: u32| {
+    let unjudged = |zone: &zone::ZoneId, serial: Serial| {
         format!(
             "zone {zone} is frozen at serial {serial} by its journal here. With --yes, the \
              refusal above stops this restore before it judges that journal. Once that refusal \
@@ -3083,7 +3085,7 @@ fn frozen_preview(
 /// before this, for its trace of a journal ([`stub_lines`]), so the restored revision drops it, or
 /// holds it as it is where `restored` says that it holds the zone. A thaw takes no stub, so the
 /// way out of a refusal is its deletion, and the restore of such a stub goes on.
-fn held_stub(zone: &zone::ZoneId, serial: u32, restored: bool) -> String {
+fn held_stub(zone: &zone::ZoneId, serial: Serial, restored: bool) -> String {
     let what = format!(
         "warning: zone {zone} is a stub zone over a journal that ends in the freeze at serial \
          {serial}"
@@ -3235,7 +3237,7 @@ fn stubs_preview(
 /// revision, so it stops the zone where `restored` says that revision holds it. Else no start reads
 /// the journal, which stays, until a zone is made again at that id, and the check of that
 /// generation stops it.
-fn damaged(zone: &zone::ZoneId, serial: u32, restored: bool) -> String {
+fn damaged(zone: &zone::ZoneId, serial: Serial, restored: bool) -> String {
     match restored {
         true => format!(
             "warning: the journal of zone {zone} ends in the freeze at serial {serial} before a \
@@ -3254,7 +3256,7 @@ fn damaged(zone: &zone::ZoneId, serial: u32, restored: bool) -> String {
 /// restore reads the journal of each zone of the restored revision, so where `restored` says that
 /// revision holds it, the start serves it frozen or stops it ([`frozen_after`]). Else the journal
 /// stays for a zone made again at that id.
-fn orphan(zone: &zone::ZoneId, serial: u32, restored: bool) -> String {
+fn orphan(zone: &zone::ZoneId, serial: Serial, restored: bool) -> String {
     match restored {
         true => format!(
             "warning: the journal of zone {zone} ends in the freeze at serial {serial}, and the \
@@ -3289,7 +3291,12 @@ fn frozen_after(zone: &zone::ZoneId, served: &str) -> String {
 /// revision with no such thaw: the start after the restore finds the journal frozen, as for an
 /// orphan. Whether the restore puts back that revision is the answer of that check, and not the
 /// number of the revision, which repeats.
-fn waiting(zone: &zone::ZoneId, serial: u32, running: Option<u64>, restored: &Restored) -> String {
+fn waiting(
+    zone: &zone::ZoneId,
+    serial: Serial,
+    running: Option<u64>,
+    restored: &Restored,
+) -> String {
     let waits = format!("warning: a thaw of zone {zone} from the freeze at serial {serial}");
     match (running, restored.zones.contains(zone)) {
         (running, true) => format!(
@@ -15203,8 +15210,8 @@ mod tests {
             loop {
                 record.moves.push(config::generation::MoveRecord {
                     zone: format!("z{}", serial % 5),
-                    serial_before: serial,
-                    serial_after: serial + 1,
+                    serial_before: Serial::new(serial),
+                    serial_after: Serial::new(serial + 1),
                     replaced: [u8::MAX; 32],
                 });
                 if record.to_bytes().unwrap().len() > state::MAX_GENERATION_BYTES - 1_000 {
@@ -16293,7 +16300,10 @@ mod tests {
         let bytes = std::fs::read(&journal).unwrap();
         let reading = zone::journal::outline(&bytes).unwrap();
         let freezing = reading.state().unwrap();
-        assert_eq!(freezing.frozen().map(|frozen| frozen.serial), Some(1));
+        assert_eq!(
+            freezing.frozen().map(|frozen| frozen.serial),
+            Some(Serial::new(1))
+        );
         let control = state::ControlStore::open(&roots.state.path).unwrap();
         let audit = control.audit(0, 10).unwrap();
         let rows: Vec<_> = audit
@@ -16373,7 +16383,10 @@ mod tests {
         let reading = zone::journal::read(&std::fs::read(&journal).unwrap()).unwrap();
         let thaw = &reading.transactions.last().unwrap().0;
         assert_eq!(thaw.kind, zone::journal::Kind::Thaw);
-        assert_eq!((thaw.serial_before, thaw.serial_after), (1, 2));
+        assert_eq!(
+            (thaw.serial_before, thaw.serial_after),
+            (Serial::new(1), Serial::new(2))
+        );
         let generation = config::Generations::new(&roots.state.path);
         let current = generation.current().unwrap().unwrap();
         let written = std::fs::read_to_string(

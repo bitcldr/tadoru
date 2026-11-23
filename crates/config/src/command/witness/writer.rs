@@ -8,6 +8,7 @@
 //! change that keeps that serial changes the times of aging alone, which the digest leaves out: it
 //! serves no new content, so it is `Same`, and writes no row.
 
+use dns_proto::Serial;
 use state::{WitnessRow, WitnessWrite};
 use zone::MoveReason;
 
@@ -68,9 +69,9 @@ pub(in crate::command) enum Written {
 pub(in crate::command) struct Moved {
     pub(in crate::command) apex: dns_proto::Name<'static>,
     /// The serial of the zone before the change.
-    pub(in crate::command) from: u32,
+    pub(in crate::command) from: Serial,
     /// The serial of the row that the change moved past.
-    pub(in crate::command) witness: u32,
+    pub(in crate::command) witness: Serial,
     pub(in crate::command) reason: MoveReason,
 }
 
@@ -212,7 +213,7 @@ impl ConfigManager {
                     let reloaded = held.reload();
                     tracing::error!(
                         zone = %id,
-                        serial = zone.soa().serial,
+                        serial = zone.soa().serial.value(),
                         %error,
                         read_back = reloaded.is_ok(),
                         "a write of the serial witness failed, so the change of a zone is refused"
@@ -245,7 +246,7 @@ impl ConfigManager {
         &self,
         before: &zone::Zone,
         stop: zone::ThawStop,
-        (first, witness): (u32, u32),
+        (first, witness): (Serial, Serial),
     ) -> String {
         let (id, apex, serial) = (before.id(), before.apex(), before.soa().serial);
         match stop {
@@ -291,7 +292,7 @@ impl ConfigManager {
         drop(witness);
         tracing::error!(
             zone = %id,
-            serial = row.serial,
+            serial = row.serial.value(),
             %error,
             read_back = reloaded.is_ok(),
             "a write of the serial witness failed, so the change of a zone is refused"
@@ -305,13 +306,13 @@ impl ConfigManager {
 
 /// The line of the log of the change of zone `id` whose serial moved to `to`, as `moved` says.
 /// It comes once the change is published.
-pub(in crate::command) fn log_moved(id: &zone::ZoneId, moved: &Moved, to: u32) {
+pub(in crate::command) fn log_moved(id: &zone::ZoneId, moved: &Moved, to: Serial) {
     tracing::warn!(
         zone = %id,
         apex = %moved.apex,
-        from = moved.from,
-        to,
-        witness = moved.witness,
+        from = moved.from.value(),
+        to = to.value(),
+        witness = moved.witness.value(),
         reason = super::gate::reason_word(moved.reason),
         "moved the serial of a zone past the serial it served"
     );

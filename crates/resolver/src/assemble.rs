@@ -854,7 +854,7 @@ mod tests {
             RData::Soa(dns_proto::Soa {
                 mname: name(b"\x03ns1\x05other\x03com\x00"),
                 rname: name(b"\x04root\x05other\x03com\x00"),
-                serial: 1,
+                serial: dns_proto::Serial::new(1),
                 refresh: 7_200,
                 retry: 3_600,
                 expire: 604_800,
@@ -1767,7 +1767,7 @@ mod tests {
             let rdata = RData::Soa(Soa {
                 mname: text(&format!("ns.{zone}")),
                 rname: text(&format!("admin.{zone}")),
-                serial: 1,
+                serial: dns_proto::Serial::new(1),
                 refresh: 3600,
                 retry: 600,
                 expire: 86_400,

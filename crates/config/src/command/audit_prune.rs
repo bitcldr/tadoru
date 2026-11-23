@@ -532,7 +532,7 @@ mod tests {
                             list: state::RecordList::Add,
                             acted: true,
                         }],
-                        1,
+                        dns_proto::Serial::new(1),
                     )
                     .unwrap(),
                 }

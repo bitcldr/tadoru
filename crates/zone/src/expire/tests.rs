@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::ZoneId;
-use dns_proto::Name;
+use dns_proto::{Name, Serial};
 use std::time::{Duration, SystemTime};
 
 /// 2026-10-01T00:00:00Z and 2026-10-02T00:00:00Z, the old and the fresh mark of these tests.
@@ -349,8 +349,14 @@ fn a_sweep_writes_the_soa_as_held_and_moves_its_serial_once() {
     );
     assert_eq!(after.soa().serial, 2_000_000_000);
     assert_eq!(owners(change), ["note.home.arpa."]);
-    let frame =
-        crate::journal::Transaction::change(1, (1, 2_000_000_000), 0, [0; 16], change).unwrap();
+    let frame = crate::journal::Transaction::change(
+        1,
+        (Serial::new(1), Serial::new(2_000_000_000)),
+        0,
+        [0; 16],
+        change,
+    )
+    .unwrap();
     assert_eq!(&zone.replay(&frame).unwrap(), after);
     assert_eq!(
         change.text_bound_after(&zone, zone.text_bound()),
@@ -628,7 +634,7 @@ fn a_zone_that_no_sweep_takes_is_refused() {
     );
     let frozen = old.clone().with_frozen(Some(crate::journal::Frozen {
         sequence: 1,
-        serial: 1,
+        serial: Serial::new(1),
         since: 0,
     }));
     assert_eq!(refused(&frozen), NotSwept::Frozen);
@@ -656,10 +662,16 @@ fn a_sweep_gives_one_change_for_one_text() {
         let swept = sweep(&zone(text), later());
         let (change, _) = removes(&swept);
         let mut bytes = Vec::new();
-        crate::journal::Transaction::change(1, (1, 2), 0, [0; 16], change)
-            .unwrap()
-            .write(&mut bytes)
-            .unwrap();
+        crate::journal::Transaction::change(
+            1,
+            (Serial::new(1), Serial::new(2)),
+            0,
+            [0; 16],
+            change,
+        )
+        .unwrap()
+        .write(&mut bytes)
+        .unwrap();
         (change.clone(), swept.kept, bytes)
     };
     let one = frame(&forward);
@@ -697,7 +709,7 @@ fn near_one_mib(extra: usize) -> Zone {
 /// The frame of `change` as the journal writes it.
 fn frame_octets(change: &Change) -> usize {
     let mut bytes = Vec::new();
-    crate::journal::Transaction::change(1, (1, 2), 0, [0; 16], change)
+    crate::journal::Transaction::change(1, (Serial::new(1), Serial::new(2)), 0, [0; 16], change)
         .unwrap()
         .write(&mut bytes)
         .unwrap();

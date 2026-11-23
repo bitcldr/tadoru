@@ -1,6 +1,7 @@
 //! The serve gate at the start.
 
 use super::*;
+use dns_proto::Serial;
 use state::WitnessWrite;
 
 /// The records of `lab.test` at `serial`, with the host `ns` at `192.0.2.<host>`.
@@ -37,7 +38,7 @@ fn seeded() -> tempfile::TempDir {
     drop(manager);
     assert_eq!(
         row(&rows_of(&dir), "lab.test").map(|row| (row.first, row.serial)),
-        Some((1, 1))
+        Some((Serial::new(1), Serial::new(1)))
     );
     dir
 }
@@ -102,7 +103,7 @@ fn an_ahead_zone_writes_its_row_and_a_failed_write_refuses_the_start() {
     let moved = row(&rows, "lab.test").unwrap();
     assert_eq!(
         (moved.first, moved.serial, moved.digest),
-        (1, 5, Some(digest))
+        (Serial::new(1), Serial::new(5), Some(digest))
     );
 }
 
@@ -125,7 +126,7 @@ fn a_candidate_past_the_bound_stops_its_zone() {
         drop(manager);
         assert_eq!(
             row(&rows_of(&dir), "lab.test").map(|row| (row.first, row.serial)),
-            Some((1, 1 << 30))
+            Some((Serial::new(1), Serial::new(1 << 30)))
         );
         offline(&dir, NOW + 100, |manager| {
             edit(manager, serial, 9, NOW + 100)
@@ -162,11 +163,11 @@ fn a_candidate_past_the_bound_stops_its_zone() {
                         .iter()
                         .any(|(id, _)| id.as_str() == "lab-test")
                 );
-                assert_eq!(held, Some(1 << 30));
+                assert_eq!(held, Some(Serial::new(1 << 30)));
             }
             false => {
                 assert_eq!(stop, None);
-                assert_eq!(held, Some(serial));
+                assert_eq!(held, Some(Serial::new(serial)));
             }
         }
     }
@@ -191,7 +192,7 @@ fn a_frozen_zone_behind_its_row_waits_for_the_bump() {
         }
         let (store, _) = SerialWitness::open(&state_root(&dir)).unwrap();
         let mut ahead = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
-        ahead.serial = 6;
+        ahead.serial = Serial::new(6);
         store.record(&[WitnessWrite::Import(ahead)]).unwrap();
         drop(store);
         let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
@@ -318,7 +319,7 @@ fn the_prune_of_a_journal_leaves_a_waiting_zone_held() {
             let mut ahead = row(&store.read_all().unwrap(), "example.test")
                 .unwrap()
                 .clone();
-            ahead.serial += 5;
+            ahead.serial = ahead.serial.plus(5);
             store.record(&[WitnessWrite::Import(ahead)]).unwrap();
         }
         let (manager, _live, _witness, replayed) = started(&dir, NOW + 100, |_| {});

@@ -5,6 +5,7 @@
 //! the apex of the edited zone, and the serve gate of its generation then judges that serial
 //! `Same` or `Ahead`.
 
+use dns_proto::Serial;
 use zone::{Judgment, MoveReason, ThawStop, WitnessStop, Witnessed};
 
 use super::super::ConfigManager;
@@ -17,7 +18,7 @@ pub(in crate::command) enum ThawCause {
     /// The judgment moves the candidate past the row, for this reason.
     Row(MoveReason),
     /// The candidate is at or past the bound from the first serial `first` of the row.
-    Bound { first: u32 },
+    Bound { first: Serial },
     /// The row passes the candidate, and only the rule without the witness needs a serial ahead of
     /// H.
     Head,
@@ -38,16 +39,16 @@ pub(in crate::command) enum ThawJudged {
     /// The thaw must write `to`: ahead of H in one step, and ahead of the row at `witness` inside
     /// the bound where the apex has a row, for `cause`.
     Move {
-        to: u32,
-        witness: Option<u32>,
+        to: Serial,
+        witness: Option<Serial>,
         cause: ThawCause,
     },
     /// No serial serves in one frame from H, for `stop`, with the first serial and the serial of
     /// the row.
     Stopped {
         stop: ThawStop,
-        first: u32,
-        witness: u32,
+        first: Serial,
+        witness: Serial,
     },
 }
 
@@ -60,7 +61,7 @@ impl ConfigManager {
         &self,
         candidate: &zone::Zone,
         same_as_freeze: bool,
-        head: u32,
+        head: Serial,
         scheme: zone::SerialScheme,
         now: i64,
     ) -> ThawJudged {
@@ -94,7 +95,7 @@ impl ConfigManager {
             at,
         );
         // The rule without the witness: a change of the records moves the serial ahead of H.
-        let ahead_of_head = same_as_freeze || zone::is_ahead(serial, head);
+        let ahead_of_head = same_as_freeze || serial.is_ahead_of(head);
         let (wanted, cause) = match judged {
             Judgment::Same | Judgment::Ahead if ahead_of_head => return ThawJudged::AsWritten,
             Judgment::Same | Judgment::Ahead => (scheme.next(head, at), ThawCause::Head),
@@ -125,9 +126,9 @@ impl ConfigManager {
             },
             // No row: the first serial of the apex is the one that the thaw writes.
             None => ThawJudged::Move {
-                to: match zone::is_ahead(wanted, head) {
+                to: match wanted.is_ahead_of(head) {
                     true => wanted,
-                    false => head.wrapping_add(1),
+                    false => head.plus(1),
                 },
                 witness: None,
                 cause,

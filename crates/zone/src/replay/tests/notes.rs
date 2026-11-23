@@ -5,6 +5,8 @@
 
 use std::num::NonZeroU64;
 
+use dns_proto::Serial;
+
 use super::*;
 use crate::journal::{Header, JournalId, Noted};
 use crate::{Expiry, Notes, RecordComment};
@@ -366,8 +368,8 @@ fn a_frame_of_times_or_notes_alone_keeps_its_serial() {
 
     let not_ahead = ReplayError::SerialNotAhead {
         sequence: 1,
-        before: 1,
-        after: 1,
+        before: Serial::new(1),
+        after: Serial::new(1),
     };
     let mut removal = equal(&zone, Vec::new(), vec![www_note()]);
     removal.removed.push(Removed {

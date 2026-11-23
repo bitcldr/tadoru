@@ -134,7 +134,7 @@ fn across_two_first_serials_a_copy_mark_comes_only_at_the_last_serial() {
     assert_eq!(marks_of_merge(&local, &copy), [None, Some(NOW)]);
     let merged: Vec<(u32, u32, WitnessState)> = rows(&local)
         .iter()
-        .map(|row| (row.first, row.serial, row.state))
+        .map(|row| (row.first.value(), row.serial.value(), row.state))
         .collect();
     assert_eq!(
         merged,

@@ -7,6 +7,7 @@ use super::statement_steps::make;
 use super::statements::in_doubt;
 use super::*;
 use crate::command::{Stated, stated_from_flags, statement_finished_line};
+use dns_proto::Serial;
 
 /// The message of neither flag and of both.
 const FLAGS: &str = "state one of --not-frozen or --frozen-at <serial>";
@@ -16,9 +17,15 @@ const FLAGS: &str = "state one of --not-frozen or --frozen-at <serial>";
 #[test]
 fn the_flags_give_one_statement_or_the_message() {
     assert_eq!(stated_from_flags(true, None), Ok(Stated::NotFrozen));
-    assert_eq!(stated_from_flags(false, Some(7)), Ok(Stated::FrozenAt(7)));
+    assert_eq!(
+        stated_from_flags(false, Some(Serial::new(7))),
+        Ok(Stated::FrozenAt(Serial::new(7)))
+    );
     assert_eq!(stated_from_flags(false, None), Err(String::from(FLAGS)));
-    assert_eq!(stated_from_flags(true, Some(7)), Err(String::from(FLAGS)));
+    assert_eq!(
+        stated_from_flags(true, Some(Serial::new(7))),
+        Err(String::from(FLAGS))
+    );
 }
 
 /// A statement prints what it stated with its command, the journal that it binds with the serial
@@ -43,7 +50,9 @@ fn a_statement_prints_what_it_stated_and_what_the_next_start_does() {
     assert_eq!(lines[2], "zone example-test serves again at the next start");
 
     let dir = in_doubt();
-    let lines = make(&dir, Stated::FrozenAt(2), "frozen").unwrap().lines();
+    let lines = make(&dir, Stated::FrozenAt(Serial::new(2)), "frozen")
+        .unwrap()
+        .lines();
     assert_eq!(
         lines[0],
         "stated that zone example-test is frozen at serial 2 as command frozen"
@@ -95,7 +104,7 @@ fn a_run_that_finished_an_earlier_statement_says_so() {
         statement_finished_line(
             &id,
             &crate::command::tests::id("earlier"),
-            Stated::FrozenAt(9)
+            Stated::FrozenAt(Serial::new(9))
         ),
         "an earlier run stated that zone example-test is frozen at serial 9 as command earlier, \
          and this run settled it, so the freeze state of the zone is certain now. Start the server"

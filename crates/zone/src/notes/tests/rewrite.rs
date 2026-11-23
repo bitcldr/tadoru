@@ -1,6 +1,7 @@
 //! The notes of a record written into the line that holds it: `Document::apply` sets, changes and
 //! clears a comment and a mark of an expiry time in place, and keeps the rest of the line.
 
+use dns_proto::Serial;
 use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 
 use crate::journal::{Noted, Transaction};
@@ -509,7 +510,7 @@ fn a_soa_written_anew_keeps_its_comment() {
     let before = zone.soa_record().unwrap().clone();
     let mut after = before.clone();
     if let RData::Soa(soa) = &mut after.rdata {
-        soa.serial = 2;
+        soa.serial = Serial::new(2);
     }
     let moved = Change {
         removed: vec![before],

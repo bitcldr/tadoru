@@ -904,7 +904,7 @@ mod tests {
             .iter()
             .find(|zone| zone.id().as_str() == "home-arpa")
             .unwrap();
-        (zone.soa().serial, zone.stopped().is_some())
+        (zone.soa().serial.value(), zone.stopped().is_some())
     }
 
     /// Each tick of the checkpoints runs the moves of the serial witness that wait. `home.arpa`
@@ -927,7 +927,7 @@ mod tests {
             .into_iter()
             .find(|row| row.zone_id.as_deref() == Some("home-arpa"))
             .unwrap();
-        ahead.serial = 6;
+        ahead.serial = dns_proto::Serial::new(6);
         store.record(&[state::WitnessWrite::Import(ahead)]).unwrap();
         drop(store);
         let (manager, live) = started_with_witness(&dir, 300);

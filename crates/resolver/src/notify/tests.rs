@@ -32,7 +32,7 @@ fn soa(serial: u32) -> Record<'static> {
         RData::Soa(Soa {
             mname: name("ns1.example.test."),
             rname: name("hostmaster.example.test."),
-            serial,
+            serial: dns_proto::Serial::new(serial),
             refresh: 3600,
             retry: 900,
             expire: 604_800,
@@ -135,7 +135,7 @@ async fn a_reply_to_the_second_send_ends_the_round() {
     assert_eq!(heard[0].wire, heard[1].wire);
     assert_eq!(heard[0].request.id(), heard[1].request.id());
     assert_eq!(heard[0].request.apex(), &apex());
-    assert_eq!(heard[0].request.serial(), Some(7));
+    assert_eq!(heard[0].request.serial(), Some(dns_proto::Serial::new(7)));
 }
 
 /// No reply gives `Unanswered` after one send for each wait, and never a seventh.

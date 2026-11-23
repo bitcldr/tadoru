@@ -1,6 +1,6 @@
 use super::*;
 
-use dns_proto::{Class, RData};
+use dns_proto::{Class, RData, Serial};
 
 use crate::ZoneId;
 use crate::edit::{Add, Lists, Sent, SetTtl};
@@ -1193,10 +1193,16 @@ fn a_frame_of_exactly_the_cap_fits() {
         panic!("unchanged");
     };
     let mut frame = Vec::new();
-    Transaction::change(0, (1, 2), 0, [0; 16], &applied.change)
-        .unwrap()
-        .write(&mut frame)
-        .unwrap();
+    Transaction::change(
+        0,
+        (Serial::new(1), Serial::new(2)),
+        0,
+        [0; 16],
+        &applied.change,
+    )
+    .unwrap()
+    .write(&mut frame)
+    .unwrap();
     let left = MAX_CHANGE_OCTETS - frame.len();
     let last = sizes.len() - 1;
     sizes[last] += left;

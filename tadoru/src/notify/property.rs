@@ -12,6 +12,8 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+use dns_proto::Serial;
+
 use super::*;
 
 /// xorshift64, from fixed seeds, so that a failure repeats.
@@ -135,7 +137,7 @@ impl Model {
                 let sender = Sender {
                     zone: ZoneId::new(&format!("z{n}")).unwrap(),
                     apex: Name::from_text(&format!("z{n}.test.")).unwrap(),
-                    serial: 1,
+                    serial: Serial::new(1),
                     refresh: Duration::from_secs(*random.pick(REFRESHES)),
                     targets,
                 };
@@ -174,14 +176,16 @@ impl Model {
 
     /// The serial that the zone of `aim` serves now, where it still names the target.
     fn serves(&self, aim: &Aim) -> Option<u32> {
-        self.zones
+        (self
+            .zones
             .iter()
             .find(|(sender, on)| {
                 *on && sender.zone == aim.zone
                     && sender.apex == aim.apex
                     && sender.targets.contains(&aim.target)
             })
-            .map(|(sender, _)| sender.serial)
+            .map(|(sender, _)| sender.serial))
+        .map(Serial::value)
     }
 
     /// One random change of the zones, the transfers or nothing, then the read of the plan.
@@ -190,7 +194,7 @@ impl Model {
         let at = random.below(ZONES.into()) as usize;
         let mut publish = true;
         match random.below(20) {
-            0..=7 => self.zones[at].0.serial += 1,
+            0..=7 => self.zones[at].0.serial = self.zones[at].0.serial.plus(1),
             8..=9 => {}
             10..=11 => {
                 let target = random.target();
@@ -368,7 +372,7 @@ impl Model {
     fn started(&mut self, start: &Start, transfers: TransferPlaces) {
         let now = self.now;
         let aim = &start.aim;
-        if self.serves(aim) != Some(start.serial) {
+        if self.serves(aim) != Some(start.serial.value()) {
             self.fail(format!(
                 "{aim:?} started {} it does not serve",
                 start.serial
@@ -433,17 +437,17 @@ impl Model {
             aim.clone(),
             Flying {
                 round: start.round,
-                serial: start.serial,
+                serial: start.serial.value(),
                 until: now + length,
                 end,
             },
         );
-        self.last.insert(aim.clone(), start.serial);
+        self.last.insert(aim.clone(), start.serial.value());
     }
 
     fn dropped(&mut self, dropped: &Dropped) {
         let aim = &dropped.aim;
-        if self.serves(aim) != Some(dropped.serial) {
+        if self.serves(aim) != Some(dropped.serial.value()) {
             self.fail(format!(
                 "{aim:?} dropped {} it does not serve",
                 dropped.serial
@@ -456,7 +460,7 @@ impl Model {
             Some(_) => {}
             None => self.fail(format!("{aim:?} dropped a serial it had sent")),
         }
-        self.last.insert(aim.clone(), dropped.serial);
+        self.last.insert(aim.clone(), dropped.serial.value());
     }
 
     /// Each round of the model is in flight in the plan, at its serial, with the serial of its
@@ -475,7 +479,7 @@ impl Model {
                     }),
                 ) => {
                     let zone = self.serves(aim);
-                    let wanted = (zone != Some(serial)).then_some(zone).flatten();
+                    let wanted = (zone != Some(serial.value())).then_some(zone).flatten();
                     if round != flying.round || serial != flying.serial || behind != wanted {
                         faults.push(format!("{aim:?}: {view:?}, behind {wanted:?}"));
                     }

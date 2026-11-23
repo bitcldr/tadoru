@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use dns_proto::Serial;
+
 use super::super::{ControlStore, JournalPlace};
 use super::audit::{
     AUDIT_COUNT, JournalBases, JournalSpan, PINNED_DAMAGED, PINNED_PENDING, PINNED_PLACES,
@@ -64,7 +66,7 @@ fn outcomes(acted: bool) -> RecordOutcomes {
         list: RecordList::Add,
         acted,
     };
-    RecordOutcomes::new(vec![line], 1).unwrap()
+    RecordOutcomes::new(vec![line], Serial::new(1)).unwrap()
 }
 
 fn pending(journal: u8, sequence: u64) -> RecordStart {

@@ -3,6 +3,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use dns_proto::Serial;
+
 use super::*;
 use crate::command::lists::DifferenceLists;
 use crate::command::lists::tests::{
@@ -70,7 +72,7 @@ fn example_row_at(dir: &tempfile::TempDir, first: u32, serial: u32) {
     let mut held = row(&store.read_all().unwrap(), "example.test")
         .unwrap()
         .clone();
-    (held.first, held.serial) = (first, serial);
+    (held.first, held.serial) = (Serial::new(first), Serial::new(serial));
     store.write_row_as_is(&held).unwrap();
 }
 
@@ -93,7 +95,7 @@ fn since(live: &Live, serial: u32) -> bool {
     snapshot
         .zones
         .differences(held)
-        .and_then(|list| list.since(serial))
+        .and_then(|list| list.since(Serial::new(serial)))
         .is_some()
 }
 
@@ -133,8 +135,8 @@ fn a_serial_move_starts_the_list_empty_with_the_reason_move() {
     assert_eq!(
         moved[0].1,
         MoveOutcome::Moved {
-            from: 3,
-            to: 9,
+            from: Serial::new(3),
+            to: Serial::new(9),
             steps: 1
         }
     );
@@ -169,8 +171,8 @@ fn a_serial_move_through_a_served_serial_gives_no_difference_from_it() {
     assert_eq!(
         moved[0].1,
         MoveOutcome::Moved {
-            from: 3,
-            to: N,
+            from: Serial::new(3),
+            to: Serial::new(N),
             steps: 2
         }
     );

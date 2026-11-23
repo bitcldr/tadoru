@@ -13,6 +13,7 @@
 //! hold and no stop of the clock lands between the limit and the commit of the sweep. The locks go
 //! in one order: the applier, then the clock.
 
+use dns_proto::Serial;
 use tadoru_core::Clock;
 
 use crate::zone_clock::{ClockGone, HoldEnd};
@@ -40,8 +41,8 @@ pub enum ExpiryOutcome {
     /// `bound` due records are past what one frame can hold.
     Removed {
         removed: usize,
-        from: u32,
-        to: u32,
+        from: Serial,
+        to: Serial,
         left: usize,
         bound: usize,
         finished: SweepFinished,

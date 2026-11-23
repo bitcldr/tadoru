@@ -8,6 +8,7 @@
 //! table of its own, because a `reset` of an apex with no zone deletes the witness row, and a zone
 //! made again at the apex must still wait.
 
+use dns_proto::Serial;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use super::{OldSerials, QuarantineContent, apex_text, hex};
@@ -149,7 +150,9 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QuarantineRow, S
         let value: i64 = row
             .get(column)
             .map_err(|error| unreadable(&error.to_string()))?;
-        u32::try_from(value).map_err(|_| unreadable("an old serial out of range"))
+        u32::try_from(value)
+            .map(Serial::new)
+            .map_err(|_| unreadable("an old serial out of range"))
     };
     let built = (|| {
         Ok(QuarantineRow {
@@ -235,8 +238,8 @@ pub(super) fn write(
                 until,
                 max_expire,
                 command.as_slice(),
-                old_serials.first(),
-                old_serials.last(),
+                old_serials.first().value(),
+                old_serials.last().value(),
             ],
         )
         .map_err(|error| StoreError::failed("writing a row of the quarantine", &error))?;
@@ -341,8 +344,8 @@ pub(super) fn union(
                     merged.until,
                     merged.max_expire,
                     merged.command.as_slice(),
-                    merged.old.first(),
-                    merged.old.last(),
+                    merged.old.first().value(),
+                    merged.old.last().value(),
                 ],
             )
             .map_err(|error| StoreError::failed("merging a row of the quarantine", &error))?;

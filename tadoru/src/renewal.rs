@@ -733,7 +733,7 @@ mod tests {
             .zones
             .iter()
             .find(|zone| zone.id().as_str() == "example-test");
-        zone.unwrap().soa().serial
+        zone.unwrap().soa().serial.value()
     }
 
     /// A line that a stopped order left after its add is swept: the sweep removes the record and

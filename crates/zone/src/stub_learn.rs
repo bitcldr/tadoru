@@ -416,7 +416,7 @@ mod tests {
         RData::Soa(Soa {
             mname: name("dc1.corp.example"),
             rname: name("admin.corp.example"),
-            serial: 7,
+            serial: dns_proto::Serial::new(7),
             refresh: 30,
             retry: 600,
             expire: 604_800,

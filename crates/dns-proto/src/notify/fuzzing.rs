@@ -18,6 +18,7 @@ use crate::message::MAX_MESSAGE_LEN;
 use crate::notify::{NOTIFY_LIMIT, Notify, NotifyError, Received};
 use crate::{
     Class, Header, Message, Name, Opcode, ProtoError, Question, RData, Rcode, Record, RecordType,
+    Serial,
 };
 
 /// The ID of the fixed request that a reply answers: "NT".
@@ -93,7 +94,7 @@ pub fn notify_read_for_fuzzing(data: &[u8]) -> Result<(), String> {
 
 /// What `Received::read` must give: the serial of the hint, or the error, by the order of the
 /// checks.
-fn model_request(data: &[u8]) -> Result<Option<u32>, NotifyError> {
+fn model_request(data: &[u8]) -> Result<Option<Serial>, NotifyError> {
     if data.len() > MAX_MESSAGE_LEN {
         return Err(NotifyError::Malformed(ProtoError::MessageTooLong {
             len: data.len(),
@@ -119,7 +120,7 @@ fn model_request(data: &[u8]) -> Result<Option<u32>, NotifyError> {
     else {
         return Err(NotifyError::Question);
     };
-    let at_apex: Vec<u32> = message
+    let at_apex: Vec<Serial> = message
         .answers
         .iter()
         .filter(|record| record.name == question.name && record.class == Class::IN)

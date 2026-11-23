@@ -4,6 +4,8 @@
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
+use dns_proto::Serial;
+
 use super::commands::raised_by_hand;
 use super::commands::stopped;
 use super::restores::{copy_of, ledger, served_node, served_row};
@@ -76,7 +78,7 @@ fn node(here: Here) -> tempfile::TempDir {
             let mut held = row(&store.read_all().unwrap(), "example.test")
                 .unwrap()
                 .clone();
-            held.serial = 9;
+            held.serial = Serial::new(9);
             store.write_row_as_is(&held).unwrap();
             let names = ["serials.sqlite", "serials.sqlite-wal", "serials.sqlite-shm"];
             let crashed: Vec<Vec<u8>> = names
@@ -328,8 +330,8 @@ fn the_restore_holds_the_witness_only_where_a_store_stands() {
 fn the_preview_names_each_rule_of_the_merge() {
     use state::{MergeKind, MergedRow, WitnessContent, WitnessFile, WitnessMerge};
     let content = |first: u32, serial: u32, state: WitnessState| WitnessContent {
-        first,
-        serial,
+        first: Serial::new(first),
+        serial: Serial::new(serial),
         digest: None,
         digest_version: 1,
         state,
@@ -582,16 +584,23 @@ fn the_way_out_of_a_copy_past_the_bound_serves_the_zone_for_each_scheme() {
             let mut serial = None;
             if two {
                 stopped(&dir)
-                    .raise_witness("example.test.", middle, None, None, "uid:1000", NOW + 21)
+                    .raise_witness(
+                        "example.test.",
+                        Serial::new(middle),
+                        None,
+                        None,
+                        "uid:1000",
+                        NOW + 21,
+                    )
                     .unwrap();
                 let first = start_serves(&dir, first_start, || NOW + 30);
                 // The case of a clock one past the copy: that start already serves ahead of it.
                 assert_eq!(
-                    zone::is_ahead(first, copied),
+                    Serial::new(first).is_ahead_of(Serial::new(copied)),
                     gap == (1 << 31) - 2,
                     "{case}: {first}"
                 );
-                if zone::is_ahead(first, copied) {
+                if Serial::new(first).is_ahead_of(Serial::new(copied)) {
                     serial = Some(first);
                 } else {
                     stopped(&dir)
@@ -603,12 +612,22 @@ fn the_way_out_of_a_copy_past_the_bound_serves_the_zone_for_each_scheme() {
                 Some(serial) => serial,
                 None => {
                     stopped(&dir)
-                        .raise_witness("example.test.", past, None, None, "uid:1000", NOW + 41)
+                        .raise_witness(
+                            "example.test.",
+                            Serial::new(past),
+                            None,
+                            None,
+                            "uid:1000",
+                            NOW + 41,
+                        )
                         .unwrap();
                     start_serves(&dir, last_start, || NOW + 100)
                 }
             };
-            assert!(zone::is_ahead(serial, copied), "{case}: {serial}");
+            assert!(
+                Serial::new(serial).is_ahead_of(Serial::new(copied)),
+                "{case}: {serial}"
+            );
         }
     }
 }

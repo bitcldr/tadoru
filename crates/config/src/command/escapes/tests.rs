@@ -549,7 +549,7 @@ fn a_thaw_that_writes_such_a_file_is_refused() {
         other => panic!("a freeze is made: {other:?}"),
     };
     let at = |extra: &str| {
-        let serial = frozen.serial + 1;
+        let serial = frozen.serial.plus(1);
         format!(
             "$TTL 300\n\
              @  IN SOA ns.example.test. admin.example.test. ( {serial} 3600 600 604800 300 )\n\
@@ -880,9 +880,13 @@ fn a_thaw_refuses_a_backslash_before_a_crlf_line_end_with_the_bump_or_without() 
     };
     for (name, serial, how) in [
         ("thaw-1", frozen.serial, crate::ThawSerial::Bump),
-        ("thaw-2", frozen.serial + 1, crate::ThawSerial::AsWritten),
+        (
+            "thaw-2",
+            frozen.serial.plus(1),
+            crate::ThawSerial::AsWritten,
+        ),
     ] {
-        std::fs::write(&path, at(serial, "note IN TXT a\\\r\n")).unwrap();
+        std::fs::write(&path, at(serial.value(), "note IN TXT a\\\r\n")).unwrap();
         let Err(CommandError::Invalid(error)) = thaw(name, how) else {
             panic!("a refusal of the thaw {name}");
         };
@@ -893,7 +897,7 @@ fn a_thaw_refuses_a_backslash_before_a_crlf_line_end_with_the_bump_or_without() 
             "{name}"
         );
     }
-    std::fs::write(&path, at(frozen.serial, "note IN TXT a\\013\r\n")).unwrap();
+    std::fs::write(&path, at(frozen.serial.value(), "note IN TXT a\\013\r\n")).unwrap();
     thaw("thaw-3", crate::ThawSerial::Bump).expect("the thaw moves the serial");
     let written = std::fs::read_to_string(&path).unwrap();
     assert!(

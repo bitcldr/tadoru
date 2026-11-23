@@ -3,7 +3,7 @@
 
 use crate::journal::{Noted, Transaction};
 use crate::{Change, Expiry, Files, Notes, ReplayError, Zone, ZoneError, ZoneId};
-use dns_proto::{Class, Name, RData, Record, Ttl};
+use dns_proto::{Class, Name, RData, Record, Serial, Ttl};
 
 /// 2027-01-15T08:00:00Z, the time of each mark here.
 const LATER: u64 = 1_800_000_000;
@@ -32,7 +32,7 @@ fn ns(server: &str) -> Record<'static> {
 /// The SOA of the zone of these tests at `serial`.
 fn soa(zone: &Zone, serial: u32) -> Record<'static> {
     let mut soa = zone.soa().clone();
-    soa.serial = serial;
+    soa.serial = Serial::new(serial);
     Record::new(apex(), Class::IN, Ttl::new(300).unwrap(), RData::Soa(soa))
 }
 
@@ -65,7 +65,14 @@ fn frame(
     }
     .with_notes(notes)
     .unwrap();
-    Transaction::change(sequence, (from, to), 1, [7; 16], &change).unwrap()
+    Transaction::change(
+        sequence,
+        (Serial::new(from), Serial::new(to)),
+        1,
+        [7; 16],
+        &change,
+    )
+    .unwrap()
 }
 
 /// The frame of notes alone that gives `ns2` an expiry time, so no NS of the apex is left

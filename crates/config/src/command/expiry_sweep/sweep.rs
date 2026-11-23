@@ -4,6 +4,7 @@
 
 use std::time::{Duration, SystemTime};
 
+use dns_proto::Serial;
 use tadoru_core::{ChangeOrigin, CommandId};
 
 use super::super::record_submit::Barrier;
@@ -377,7 +378,7 @@ fn change_of(id: &zone::ZoneId, sweep: zone::ExpirySweep) -> Result<zone::Applie
 /// encoding is a failure, and a journal at its highest sequence too.
 fn frame_fits(
     id: &zone::ZoneId,
-    (sequence, digest, serials, now): (Option<u64>, [u8; 16], (u32, u32), i64),
+    (sequence, digest, serials, now): (Option<u64>, [u8; 16], (Serial, Serial), i64),
     change: &zone::Change,
     kept: usize,
 ) -> Result<(), ExpiryOutcome> {

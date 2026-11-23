@@ -52,7 +52,12 @@ pub(super) fn lab_transactions(dir: &tempfile::TempDir) -> Vec<(u32, u32)> {
         Ok((_, reading)) => reading
             .transactions
             .iter()
-            .map(|(transaction, _)| (transaction.serial_before, transaction.serial_after))
+            .map(|(transaction, _)| {
+                (
+                    transaction.serial_before.value(),
+                    transaction.serial_after.value(),
+                )
+            })
             .collect(),
         Err(_) => Vec::new(),
     }
@@ -137,7 +142,7 @@ pub(super) fn example_waiting_with(
     let mut ahead = row(&store.read_all().unwrap(), "example.test")
         .unwrap()
         .clone();
-    ahead.serial += 5;
+    ahead.serial = ahead.serial.plus(5);
     store.record(&[state::WitnessWrite::Import(ahead)]).unwrap();
     drop(store);
     let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
@@ -233,20 +238,28 @@ fn a_bump_of_a_stopped_frozen_zone_with_no_edit_serves_again() {
             true => {
                 thawed.unwrap();
                 assert_eq!(stop_in(&live, "example-test"), Some(None));
-                assert_eq!(served(&live, "example-test").0, witness + 1);
+                assert_eq!(served(&live, "example-test").0, witness.plus(1));
                 assert!(manager.witness_wait_of(&example()).is_none());
                 assert_eq!(manager.run_serial_moves(NOW + 150), []);
                 let frames = super::thaws::frames_of(&dir, "example-test");
                 assert_eq!(
                     frames[frames.len() - 2..],
                     [
-                        (zone::journal::Kind::Freeze, witness - 5, witness - 5),
-                        (zone::journal::Kind::Thaw, witness - 5, witness + 1)
+                        (
+                            zone::journal::Kind::Freeze,
+                            witness.minus(5).value(),
+                            witness.minus(5).value()
+                        ),
+                        (
+                            zone::journal::Kind::Thaw,
+                            witness.minus(5).value(),
+                            witness.plus(1).value()
+                        )
                     ]
                 );
                 assert!(
                     super::thaws::root_text(&dir, "example-test")
-                        .contains(&format!("( {} 3600", witness + 1))
+                        .contains(&format!("( {} 3600", witness.plus(1)))
                 );
             }
             false => {
@@ -254,7 +267,7 @@ fn a_bump_of_a_stopped_frozen_zone_with_no_edit_serves_again() {
                 assert!(
                     refusal.contains(&format!(
                         "tadoru zone thaw example-test --serial-bump`, which writes serial {}",
-                        witness + 1
+                        witness.plus(1)
                     )),
                     "{refusal}"
                 );

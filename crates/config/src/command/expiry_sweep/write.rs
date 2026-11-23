@@ -8,6 +8,7 @@
 //! where the row of the witness is written, the zone behind it, which the serve gate moves past. A
 //! crash after the append leaves a frame that the next start replays and finishes the row from.
 
+use dns_proto::Serial;
 use tadoru_core::{CommandId, CommandState};
 
 use super::super::updates::{Append, Bound, Head};
@@ -89,7 +90,7 @@ pub(super) struct Sweep<'a> {
     pub(super) change: &'a zone::Change,
     pub(super) written: &'a Written,
     /// The serial of the zone before and after.
-    pub(super) serials: (u32, u32),
+    pub(super) serials: (Serial, Serial),
     pub(super) bound: Bound,
     pub(super) revision: u64,
     pub(super) zones: zone::Zones,
@@ -261,8 +262,8 @@ impl ConfigManager {
             zone = %id,
             command = %command.id,
             removed,
-            from,
-            to,
+            from = from.value(),
+            to = to.value(),
             left,
             bound,
             "removed the records of a zone at their expiry time"

@@ -1,3 +1,4 @@
+use dns_proto::Serial;
 use rusqlite::params;
 
 use super::super::{ControlStore, Durability, FILE, MIGRATIONS, open};
@@ -24,7 +25,7 @@ fn intent(version: IntentVersion) -> WitnessIntent {
         IntentVersion::One => (None, None, None),
         IntentVersion::Two => (Some(604_800), quarantine(None), None),
         IntentVersion::Three => {
-            let arc = OldSerials::new(10, 39);
+            let arc = OldSerials::new(Serial::new(10), Serial::new(39));
             (Some(604_800), quarantine(Some(arc)), Some(arc))
         }
     };
@@ -34,8 +35,8 @@ fn intent(version: IntentVersion) -> WitnessIntent {
             apex: b"\x04home\x04arpa\x00".to_vec(),
             old: None,
             new: Some(WitnessContent {
-                first: 40,
-                serial: 40,
+                first: Serial::new(40),
+                serial: Serial::new(40),
                 digest: None,
                 digest_version: 1,
                 state: WitnessState::Served,
@@ -340,7 +341,7 @@ fn migration_22_keeps_every_audit_row_and_takes_version_3() {
     assert_eq!(read.intent, three);
     assert_eq!(
         read.intent.rows[0].stated_old,
-        Some(OldSerials::new(10, 39))
+        Some(OldSerials::new(Serial::new(10), Serial::new(39)))
     );
     assert!(
         read.summary.contains("stated old serials 10..39"),

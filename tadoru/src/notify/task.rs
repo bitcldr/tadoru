@@ -12,6 +12,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use dns_proto::Serial;
 use dns_proto::{Rcode, Record, RecordType};
 use metrics::{counter, gauge};
 use pipeline::telemetry::{
@@ -134,7 +135,7 @@ enum Heard {
 struct Flying {
     handle: AbortHandle,
     aim: Aim,
-    serial: u32,
+    serial: Serial,
     /// Why the plan let the round go, because its zone or its target left. The task aborts the
     /// work and keeps the round until its join, which decides what it was: work that ended first
     /// reports its own outcome, and work that the abort stopped is a cancel.
@@ -248,7 +249,7 @@ impl Task {
     }
 
     /// The log line and the counts of a round that ended.
-    fn report(&mut self, aim: &Aim, serial: u32, ran: Ran) {
+    fn report(&mut self, aim: &Aim, serial: Serial, ran: Ran) {
         let (sends, outcome) = match ran {
             Ran::Late => {
                 dropped_line(aim, serial);
@@ -276,6 +277,7 @@ impl Task {
         };
         self.heard.insert(aim.target, heard);
         let (zone, apex, target) = (&aim.zone, &aim.apex, aim.target);
+        let serial = serial.value();
         match (heard, first) {
             (Heard::Answered, true) => tracing::info!(%zone, %apex, serial, %target, sends,
                 "notified a secondary"),
@@ -317,14 +319,14 @@ fn cancelled_line(flying: &Flying) {
         Some(Left::Zone) | None => "the zone no longer sends",
     };
     let aim = &flying.aim;
-    tracing::debug!(zone = %aim.zone, serial = flying.serial, target = %aim.target, reason,
+    tracing::debug!(zone = %aim.zone, serial = flying.serial.value(), target = %aim.target, reason,
         "cancelled a NOTIFY");
     counter!(ROUNDS, "outcome" => "cancelled").increment(1);
 }
 
 /// The line and the count of a serial that no round sends, because it waited past REFRESH.
-fn dropped_line(aim: &Aim, serial: u32) {
-    tracing::debug!(zone = %aim.zone, serial, target = %aim.target,
+fn dropped_line(aim: &Aim, serial: Serial) {
+    tracing::debug!(zone = %aim.zone, serial = serial.value(), target = %aim.target,
         "dropped a NOTIFY past the refresh time");
     counter!(ROUNDS, "outcome" => "dropped").increment(1);
 }

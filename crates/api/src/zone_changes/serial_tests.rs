@@ -2,6 +2,7 @@
 //! serial that a change of its records gives, or the identity of the request as its literal text.
 
 use axum::http::StatusCode;
+use dns_proto::Serial;
 use tadoru_core::Role;
 
 use super::tests::{files_of, post, send, with_defaults};
@@ -25,7 +26,7 @@ fn seconds() -> u32 {
 /// `YYYYMMDD00` of the day in UTC at `at`. The scheme of `zone` gives it, and
 /// [`a_new_zone_takes_the_day_of_its_clock`] holds the route to literal days, midnight included.
 fn today(at: std::time::SystemTime) -> u32 {
-    zone::SerialScheme::Date.next(0, at)
+    (zone::SerialScheme::Date.next(Serial::new(0), at)).value()
 }
 
 /// Whether `serial` is the day of `before` or of `after`, the two ends of a request, so a request

@@ -225,7 +225,7 @@ fn soa_of(zone: &Zone) -> Record<'static> {
 fn next_soa(zone: &Zone) -> Record<'static> {
     let mut soa = soa_of(zone);
     if let dns_proto::RData::Soa(fields) = &mut soa.rdata {
-        fields.serial += 1;
+        fields.serial = fields.serial.plus(1);
     }
     soa
 }
@@ -248,7 +248,7 @@ fn frame(zone: &Zone, removed: Vec<Removed>, added: Vec<Added>) -> Transaction {
         kind: Kind::Change,
         sequence: 1,
         serial_before: serial,
-        serial_after: serial + 1,
+        serial_after: serial.plus(1),
         time: 1_000,
         command: [0; 16],
         removed: all_removed,
@@ -695,15 +695,21 @@ fn drawn_frame(draw: &mut Draw, zone: &Zone, sequence: u64, time: u64) -> Transa
     change.removed.insert(0, soa_of(zone));
     change.added.insert(0, next_soa(zone));
     let Ok(mut transaction) =
-        Transaction::change(sequence, (serial, serial + 1), time, [0; 16], &change)
+        Transaction::change(sequence, (serial, serial.plus(1)), time, [0; 16], &change)
     else {
         // A drawn change that the writer refuses, such as one record twice: a frame of the SOA
         // alone in its place.
         let mut soa_alone = Change::default();
         soa_alone.removed.push(soa_of(zone));
         soa_alone.added.push(next_soa(zone));
-        return Transaction::change(sequence, (serial, serial + 1), time, [0; 16], &soa_alone)
-            .unwrap();
+        return Transaction::change(
+            sequence,
+            (serial, serial.plus(1)),
+            time,
+            [0; 16],
+            &soa_alone,
+        )
+        .unwrap();
     };
     transaction.sequence = sequence;
     transaction

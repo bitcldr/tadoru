@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
+use dns_proto::Serial;
 
 /// [`adopted`] with an archive of it taken before its first start of the witness, so the ledger
 /// of the archive holds no mark that the witness exists and the archive carries no copy. Then the
@@ -143,7 +144,10 @@ fn the_copy_of_an_archive_reaches_the_merge_on_a_new_machine() {
                     .iter()
                     .find(|row| row.apex == b"\x04home\x04arpa\x00")
                     .expect("the row of the archive");
-                assert_eq!((row.serial, row.state), (1, state::WitnessState::Fenced));
+                assert_eq!(
+                    (row.serial, row.state),
+                    (Serial::new(1), state::WitnessState::Fenced)
+                );
             }
             config::WitnessListing::NotMade if !copied => {}
             other => panic!("{copied}: {other:?}"),

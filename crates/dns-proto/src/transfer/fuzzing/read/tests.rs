@@ -19,7 +19,7 @@ fn soa(serial: u32) -> Record<'static> {
     let rdata = RData::Soa(Soa {
         mname: name("ns.example.com."),
         rname: name("admin.example.com."),
-        serial,
+        serial: crate::Serial::new(serial),
         refresh: 3600,
         retry: 600,
         expire: 86400,
@@ -810,7 +810,7 @@ fn check_done_holds_each_incremental_rule() {
     }
     let shifted = Input {
         mode: Mode::Ixfr {
-            serial: 4,
+            serial: crate::Serial::new(4),
             datagram: false,
         },
         ..input

@@ -788,7 +788,7 @@ pub(crate) fn judge(
                     Some(freeze) => {
                         tracing::debug!(
                             zone = %zone.id(),
-                            serial = freeze.serial,
+                            serial = freeze.serial.value(),
                             "an update of a frozen zone is answered REFUSED"
                         );
                         Verdict::Frozen
@@ -2056,7 +2056,7 @@ mod tests {
     fn frozen() -> Arc<Zones> {
         let freeze = zone::journal::Frozen {
             sequence: 1,
-            serial: 1,
+            serial: dns_proto::Serial::new(1),
             since: 0,
         };
         let held = zones().with_frozen(&[(ZoneId::new("example-test").unwrap(), freeze)]);

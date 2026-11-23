@@ -17,6 +17,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use dns_proto::Serial;
 use dns_proto::transfer::{Limits, Mode, Reader, Step, TransferError, Transferred};
 use dns_proto::{
     Class, Edns, Message, Name, Opcode, Question, RData, Rcode, Record, RecordType, Soa, Ttl,
@@ -83,7 +84,7 @@ fn soa_record(serial: u32) -> Record<'static> {
         RData::Soa(Soa {
             mname: name("ns.lab.test."),
             rname: name("admin.lab.test."),
-            serial,
+            serial: Serial::new(serial),
             refresh: 3600,
             retry: 600,
             expire: 604_800,
@@ -160,7 +161,7 @@ fn over_tcp(listen: &str, serial: u32) -> Result<Transferred, TransferError> {
         0x1f01,
         Name::from_text("lab.test.").expect("a name").into_owned(),
         Mode::Ixfr {
-            serial,
+            serial: Serial::new(serial),
             datagram: false,
         },
         Limits {
@@ -196,7 +197,7 @@ fn over_udp(listen: &str, source: Ipv4Addr, serial: u32) -> Message<'static> {
 /// The serial of an SOA record.
 fn serial_of(record: &Record<'_>) -> u32 {
     match &record.rdata {
-        RData::Soa(soa) => soa.serial,
+        RData::Soa(soa) => soa.serial.value(),
         other => panic!("not an SOA record: {other:?}"),
     }
 }
@@ -347,7 +348,7 @@ fn an_update_gives_one_difference_and_a_restart_the_whole_zone() {
     let difference = one_difference(incremental.expect("the IXFR reads"));
     assert_eq!(
         (difference.older_serial(), difference.newer_serial()),
-        (100, 101)
+        (Serial::new(100), Serial::new(101))
     );
     assert!(difference.deleted().is_empty());
     let added: Vec<String> = difference.added().iter().map(ToString::to_string).collect();
@@ -400,7 +401,7 @@ fn an_update_gives_one_difference_and_a_restart_the_whole_zone() {
     let difference = one_difference(next.expect("the IXFR reads"));
     assert_eq!(
         (difference.older_serial(), difference.newer_serial()),
-        (101, 102)
+        (Serial::new(101), Serial::new(102))
     );
     assert_eq!(
         lines_with(
@@ -431,7 +432,7 @@ fn a_hand_edit_while_the_server_runs_gives_one_difference() {
     let difference = one_difference(read.expect("the IXFR reads"));
     assert_eq!(
         (difference.older_serial(), difference.newer_serial()),
-        (100, 101)
+        (Serial::new(100), Serial::new(101))
     );
     let shown = |records: &[Record<'static>]| -> Vec<String> {
         records.iter().map(ToString::to_string).collect()
@@ -569,7 +570,7 @@ fn behind_its_row(reset_it: bool) -> (tempfile::TempDir, String) {
         .find(|row| row.apex == b"\x03lab\x04test\x00")
         .expect("the row of lab.test");
     assert_eq!(row.serial, 101);
-    row.serial = 102;
+    row.serial = Serial::new(102);
     store.write_row_as_is(&row).expect("the row is written");
     (dir, listen)
 }

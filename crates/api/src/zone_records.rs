@@ -20,6 +20,7 @@ use config::command::record_change::RecordSubmission;
 use config::command::record_submit::{
     PANICKED, RecordChangeAnswer, RecordChangeOutcome, RecordRepeat,
 };
+use dns_proto::Serial;
 use serde::Serialize;
 
 use crate::guard::Charge;
@@ -113,7 +114,9 @@ pub struct RecordsChanged {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// The serial of the SOA of the zone after the change.
-    pub serial: u32,
+    #[serde(with = "config::serial_number")]
+    #[schema(value_type = u32)]
+    pub serial: Serial,
     /// One outcome for each line, in the order sent, list by list.
     pub outcomes: RecordOutcomes,
 }

@@ -12,7 +12,7 @@ fn jain(serial: u32) -> Record<'static> {
         RData::Soa(Soa {
             mname: name("NS.JAIN.AD.JP."),
             rname: name("mohta.jain.ad.jp."),
-            serial,
+            serial: crate::Serial::new(serial),
             refresh: 600,
             retry: 600,
             expire: 3_600_000,
@@ -61,7 +61,10 @@ pub(super) fn read_from(
     datagram: bool,
     messages: &[Vec<u8>],
 ) -> Option<Result<Transferred, TransferError>> {
-    let mode = Mode::Ixfr { serial, datagram };
+    let mode = Mode::Ixfr {
+        serial: crate::Serial::new(serial),
+        datagram,
+    };
     let mut reader = Reader::new(ID, name(apex), mode, WIDE);
     for message in messages {
         match reader.read(message) {
@@ -490,7 +493,7 @@ fn the_limit_of_records_counts_each_soa() {
     let read = |records: usize| {
         let limits = Limits { records, ..WIDE };
         let mode = Mode::Ixfr {
-            serial: 5,
+            serial: crate::Serial::new(5),
             datagram: false,
         };
         let reader = Reader::new(ID, name("example.com."), mode, limits);
@@ -518,7 +521,7 @@ fn of_two_faults_in_the_incremental_form_the_earlier_row_wins() {
     );
     let limited = |records: usize, answer: &[Record<'static>]| {
         let mode = Mode::Ixfr {
-            serial: 6,
+            serial: crate::Serial::new(6),
             datagram: false,
         };
         let limits = Limits { records, ..WIDE };

@@ -15,6 +15,8 @@
 
 use std::path::{Path, PathBuf};
 
+use dns_proto::Serial;
+
 #[path = "../../zone/tests/support/peak.rs"]
 mod peak;
 use peak::{MISSED, can_measure, child_step, in_a_child, peak_of, report};
@@ -332,7 +334,7 @@ fn frozen_journal() -> Vec<u8> {
     bytes.extend_from_slice(&0u32.to_be_bytes());
     let checksum = *blake3::hash(&bytes[start..]).as_bytes();
     bytes.extend_from_slice(&checksum);
-    zone::journal::Transaction::freeze(43, 8, 1_791_374_500, [6; 16])
+    zone::journal::Transaction::freeze(43, Serial::new(8), 1_791_374_500, [6; 16])
         .write(&mut bytes)
         .unwrap();
     bytes

@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use dns_proto::Serial;
 use state::{
     AuditState, PastBoundRow, SerialWitness, SettledCommand, WitnessFound, WitnessRow,
     WitnessState, WitnessWrite,
@@ -103,7 +104,7 @@ pub(super) struct Held {
 }
 
 /// The first and the last serial of each row of the witness, by its apex in lowercased wire form.
-pub(super) type Serials = BTreeMap<Vec<u8>, (u32, u32)>;
+pub(super) type Serials = BTreeMap<Vec<u8>, (Serial, Serial)>;
 
 /// Why the start of the witness failed, by the stage that failed. Each message says what the
 /// start left behind, so an operator knows where the history stands.
@@ -172,7 +173,11 @@ fn apex_of(zone: &zone::Zone) -> Vec<u8> {
 /// The reason of the stop of a zone at `name` whose row lies at or past the bound: its first
 /// serial `first` and its serial `serial`. The start and the answer of a statement of a freeze
 /// state share it.
-pub(super) fn past_bound_reason(name: &dns_proto::Name<'_>, first: u32, serial: u32) -> String {
+pub(super) fn past_bound_reason(
+    name: &dns_proto::Name<'_>,
+    first: Serial,
+    serial: Serial,
+) -> String {
     format!(
         "{STOP_BOUND}: the serial witness holds serial {serial} for {name}, at or past 2^31 from \
          its first serial {first}, so the zone serves nothing. Stop the server, and run `tadoru \
@@ -184,7 +189,7 @@ pub(super) fn past_bound_reason(name: &dns_proto::Name<'_>, first: u32, serial: 
 /// a journal writer found no next serial past `serial` inside 2^31 from the first
 /// serial `first`. The start, a generation, the answer of a statement and the preview of a restore
 /// give it, with the way out.
-pub(super) fn spent_reason(name: &dns_proto::Name<'_>, first: u32, serial: u32) -> String {
+pub(super) fn spent_reason(name: &dns_proto::Name<'_>, first: Serial, serial: Serial) -> String {
     format!(
         "{STOP_BOUND}: the serial witness marks the history of {name} spent at serial {serial}, \
          from its first serial {first}: a change found no next serial inside 2^31 from the first \
@@ -256,8 +261,8 @@ const ARC_WARNING: u32 = 1 << 28;
 
 /// How many serials lie past `serial` inside 2^31 from `first`: 0 at the last serial of the
 /// history, and 0 for a serial past it.
-fn arc_left(first: u32, serial: u32) -> u32 {
-    ((1_u32 << 31) - 1).saturating_sub(serial.wrapping_sub(first))
+fn arc_left(first: Serial, serial: Serial) -> u32 {
+    ((1_u32 << 31) - 1).saturating_sub(serial.distance_from(first))
 }
 
 /// The warning of a spent arc where `new`, the row that replaces `old`, has fewer than
@@ -279,12 +284,12 @@ fn warn_if_short(old: Option<&WitnessRow>, new: &WitnessRow) {
 
 /// The warning that the history of `apex`, served by zone `zone`, has fewer than
 /// [`ARC_WARNING`] serials left past `serial` inside 2^31 from `first`.
-fn log_arc(zone: &str, apex: &str, first: u32, serial: u32) {
+fn log_arc(zone: &str, apex: &str, first: Serial, serial: Serial) {
     tracing::warn!(
         zone = %zone,
         apex = %apex,
-        first,
-        serial,
+        first = first.value(),
+        serial = serial.value(),
         left = arc_left(first, serial),
         "a zone has used most of its serial space"
     );
@@ -604,7 +609,7 @@ impl ConfigManager {
                 .filter_map(|zone| {
                     let row = held.rows.get(&apex_of(zone))?;
                     row.spent_at?;
-                    let room = zone::is_inside_bound(row.serial.wrapping_add(1), row.first);
+                    let room = zone::is_inside_bound(row.serial.plus(1), row.first);
                     Some((gate::BoundLine::new(zone, row.first, row.serial), room))
                 })
                 .collect()
@@ -614,8 +619,8 @@ impl ConfigManager {
                 tracing::warn!(
                     zone = %line.zone,
                     apex = %line.apex,
-                    first = line.first,
-                    serial = line.serial,
+                    first = line.first.value(),
+                    serial = line.serial.value(),
                     "the serial witness marks the history of an apex spent, and its row has room, \
                      so the zone stops until a reset all the same"
                 );
@@ -629,7 +634,7 @@ impl ConfigManager {
     /// bound or with the mark of a spent history gets the line of the bound instead
     /// ([`ConfigManager::log_spent_at_start`]).
     pub(super) fn log_arc_at_start(&self, zones: &zone::Zones) {
-        let lines: Vec<(String, String, u32, u32)> = {
+        let lines: Vec<(String, String, Serial, Serial)> = {
             let held = self.witness_lock();
             let Some(held) = held.as_ref() else {
                 return;
@@ -815,7 +820,7 @@ impl ConfigManager {
     pub(super) fn witness_row_serials(
         &self,
         apex: &dns_proto::Name<'_>,
-    ) -> Option<Option<(u32, u32)>> {
+    ) -> Option<Option<(Serial, Serial)>> {
         let key = apex.wire().to_ascii_lowercase();
         let witness = self.witness_lock();
         let held = witness.as_ref()?;
@@ -832,7 +837,7 @@ impl ConfigManager {
     /// fenced row and a row past the bound give theirs too. It reads the copy that each change of
     /// the rows stores, and takes no lock: a writer holds the lock of the witness through its
     /// sync, which a reader must not wait for.
-    pub fn witness_serials(&self, apex: &dns_proto::Name<'_>) -> Option<(u32, u32)> {
+    pub fn witness_serials(&self, apex: &dns_proto::Name<'_>) -> Option<(Serial, Serial)> {
         let key = apex.wire().to_ascii_lowercase();
         self.witness_serials.load().as_ref()?.get(&key).copied()
     }

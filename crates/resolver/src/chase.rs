@@ -2102,7 +2102,7 @@ mod tests {
             RData::Soa(Soa {
                 mname: name("ns1.example"),
                 rname: name("hostmaster.example"),
-                serial: 1,
+                serial: dns_proto::Serial::new(1),
                 refresh: 3_600,
                 retry: 600,
                 expire: 86_400,
@@ -4650,7 +4650,7 @@ mod tests {
             // An SOA that its signature does not cover makes the denial Bogus, opt-out or not.
             let mut changed = denial;
             if let RData::Soa(data) = &mut changed.authorities[0].rdata {
-                data.serial = 2;
+                data.serial = dns_proto::Serial::new(2);
             }
             let (verdict, _) = world.judge(&changed, Speaker::Zone(name("example")));
             assert_eq!(

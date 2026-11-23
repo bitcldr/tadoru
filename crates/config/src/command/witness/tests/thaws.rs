@@ -5,6 +5,7 @@ use super::generation::{
     kept_frozen_journal, manager_rows, records_at, running, seat_row, zone_files,
 };
 use super::*;
+use dns_proto::Serial;
 
 /// The kind of each frame of the journal of zone `id`, with its serials before and after, in order.
 pub(super) fn frames_of(dir: &tempfile::TempDir, id: &str) -> Vec<(zone::journal::Kind, u32, u32)> {
@@ -16,7 +17,13 @@ pub(super) fn frames_of(dir: &tempfile::TempDir, id: &str) -> Vec<(zone::journal
         .unwrap()
         .frames
         .iter()
-        .map(|frame| (frame.kind, frame.serial_before, frame.serial_after))
+        .map(|frame| {
+            (
+                frame.kind,
+                frame.serial_before.value(),
+                frame.serial_after.value(),
+            )
+        })
         .collect()
 }
 
@@ -57,7 +64,7 @@ pub(super) fn raise_row(manager: &ConfigManager, apex: &str, serial: u32) {
     let mut witness = manager.witness_lock();
     let held = witness.as_mut().unwrap();
     let mut row = held.rows.get(&wire(apex)).unwrap().clone();
-    row.serial = serial;
+    row.serial = Serial::new(serial);
     held.store
         .record(&[state::WitnessWrite::Import(row.clone())])
         .unwrap();
@@ -126,7 +133,7 @@ fn a_bump_moves_past_the_row_with_no_change_of_records() {
                 assert_eq!(served(&live, "lab-test").0, 6);
                 assert_eq!(
                     row(&manager_rows(&manager), "lab.test").map(|row| row.serial),
-                    Some(6)
+                    Some(Serial::new(6))
                 );
                 assert!(root_text(&dir, "lab-test").contains("(6 3600"));
                 assert_eq!(
@@ -221,7 +228,7 @@ fn a_thaw_with_no_room_or_no_reach_names_its_way_out() {
     );
     assert_eq!(
         row(&manager_rows(&manager), "new.test").map(|row| (row.first, row.serial)),
-        Some((1100, 2_147_484_647))
+        Some((Serial::new(1100), Serial::new(2_147_484_647)))
     );
 }
 
@@ -323,7 +330,10 @@ fn a_thaw_that_turns_its_zone_off_is_not_judged() {
     assert_eq!(frames_of(&dir, "lab-test").len(), 1);
     let rows = manager_rows(&manager);
     let fenced = row(&rows, "other.test").unwrap();
-    assert_eq!((fenced.serial, fenced.state), (50, WitnessState::Fenced));
+    assert_eq!(
+        (fenced.serial, fenced.state),
+        (Serial::new(50), WitnessState::Fenced)
+    );
 }
 
 /// A plain thaw of an edit at or past the bound from the first serial names the first serial and
@@ -391,8 +401,8 @@ fn a_thaw_sent_around_the_command_is_refused_by_the_gate() {
         let thaw = crate::generation::ThawRecord {
             zone: id.as_str().to_owned(),
             sequence: u64::try_from(frames.len()).unwrap() + 1,
-            serial_before: head,
-            serial_after: head,
+            serial_before: Serial::new(head),
+            serial_after: Serial::new(head),
             time: u64::try_from(NOW + 120).unwrap(),
             command: crate::command::updates::command_digest(&command_id),
             bumped_from: None,
@@ -459,7 +469,7 @@ fn a_frozen_zone_raised_to_2_pow_31_minus_2_thaws_in_one_frame() {
                 assert_eq!(served(&live, "lab-test").0, to);
                 assert_eq!(
                     row(&rows_of(&dir), "lab.test").map(|row| (row.first, row.serial)),
-                    Some((H, to))
+                    Some((Serial::new(H), Serial::new(to)))
                 );
                 assert_eq!(
                     frames_of(&dir, "lab-test"),
@@ -632,7 +642,7 @@ fn a_bump_that_crashes_serves_its_serial_at_the_next_start() {
         assert_eq!(served(&live, "lab-test").0, 6, "{at:?}");
         assert_eq!(
             row(&rows_of(&dir), "lab.test").map(|row| row.serial),
-            Some(6),
+            Some(Serial::new(6)),
             "{at:?}"
         );
         assert_eq!(
@@ -670,7 +680,7 @@ fn a_bump_that_crashes_serves_its_serial_at_the_next_start() {
     assert!(stop_in(&live, "lab-test").unwrap().is_some());
     assert_eq!(
         row(&manager_rows(&manager), "lab.test").map(|row| row.serial),
-        Some(6)
+        Some(Serial::new(6))
     );
     thaw(&manager, "lab-test", NOW + 120, true).unwrap();
     assert_eq!(stop_in(&live, "lab-test"), Some(None));
@@ -706,7 +716,7 @@ fn a_bump_that_crashes_serves_its_serial_at_the_next_start() {
     replayed.unwrap();
     assert_eq!(
         row(&manager_rows(&manager), "lab.test").map(|row| row.serial),
-        Some(H + (1 << 31) - 1)
+        Some(Serial::new(H + (1 << 31) - 1))
     );
     let refusal = thaw(&manager, "lab-test", NOW + 120, true)
         .unwrap_err()

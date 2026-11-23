@@ -4,6 +4,8 @@
 
 use std::collections::BTreeMap;
 
+use dns_proto::Serial;
+
 use super::freeze::seeded_pair;
 use super::start::a_start;
 use super::thaws::freeze;
@@ -48,8 +50,8 @@ fn preflight_of(rows: &[(&str, u32)]) -> WitnessPreflight {
                 wire(apex),
                 RestoredRow {
                     content: state::WitnessContent {
-                        first: 0,
-                        serial: *serial,
+                        first: Serial::new(0),
+                        serial: Serial::new(*serial),
                         digest: None,
                         digest_version: 1,
                         state: state::WitnessState::Served,
@@ -100,7 +102,9 @@ fn checked(
 /// A preflight whose only row of `apex` lies past the bound, at `serial` from the first serial 0.
 fn past_bound_of(apex: &str, serial: u32) -> WitnessPreflight {
     let mut preflight = preflight_of(&[]);
-    preflight.past_bound.insert(wire(apex), (0, serial));
+    preflight
+        .past_bound
+        .insert(wire(apex), (Serial::new(0), Serial::new(serial)));
     preflight
 }
 
@@ -139,7 +143,7 @@ fn a_frozen_journal_past_the_reach_of_a_thaw_refuses_the_restore() {
         };
         assert_eq!(
             (zone.as_str(), *head, *serial, *cut),
-            ("lab-test", HEAD, FAR, damaged)
+            ("lab-test", Serial::new(HEAD), Serial::new(FAR), damaged)
         );
         let text = far[0].to_string();
         match damaged {

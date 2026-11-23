@@ -102,7 +102,7 @@ fn zones_of(frozen: bool) -> Arc<zone::Zones> {
                 let id = zone::ZoneId::new("home-arpa").expect("an id this target writes");
                 let freeze = zone::journal::Frozen {
                     sequence: 1,
-                    serial: 1,
+                    serial: dns_proto::Serial::new(1),
                     since: 0,
                 };
                 Arc::new(zones().with_frozen(&[(id, freeze)]))

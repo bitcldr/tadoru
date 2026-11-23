@@ -20,6 +20,7 @@ use super::stub_patch::{
     submitted,
 };
 use super::*;
+use dns_proto::Serial;
 
 /// The generator of the steps: a linear congruential one, so a failing seed runs again.
 struct Random(u64);
@@ -124,7 +125,7 @@ fn frozen_journal(manager: &ConfigManager) {
     };
     let mut bytes = Vec::new();
     header.write(&mut bytes);
-    zone::journal::Transaction::freeze(1, 1, 0, [0; 16])
+    zone::journal::Transaction::freeze(1, Serial::new(1), 0, [0; 16])
         .write(&mut bytes)
         .unwrap();
     let path = manager.journal_path(&example_test());

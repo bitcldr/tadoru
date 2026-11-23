@@ -1,6 +1,7 @@
 //! The lines that the commands of `tadoru zone witness` print,
 //! and the exit status of `accept`.
 
+use dns_proto::Serial;
 use state::{PastBoundRow, QuarantineRow, SettledCommand, WitnessFile, WitnessRows};
 
 use super::commands::{listed, lost_pair, stopped};
@@ -65,8 +66,8 @@ fn each_case_of_list_gives_its_words() {
     };
     let served = WitnessRow {
         apex: wire("home.arpa"),
-        first: 1,
-        serial: 106,
+        first: Serial::new(1),
+        serial: Serial::new(106),
         digest: Some([7; 32]),
         digest_version: 1,
         state: WitnessState::Served,
@@ -77,8 +78,8 @@ fn each_case_of_list_gives_its_words() {
     };
     let fenced = WitnessRow {
         apex: wire("lab.test"),
-        first: 40,
-        serial: 2_147_483_687,
+        first: Serial::new(40),
+        serial: Serial::new(2_147_483_687),
         digest: None,
         state: WitnessState::Fenced,
         zone_id: None,
@@ -92,8 +93,8 @@ fn each_case_of_list_gives_its_words() {
             rows: vec![served, fenced],
             past_bound: vec![PastBoundRow {
                 apex: wire("old.test"),
-                first: 0,
-                serial: 1 << 31,
+                first: Serial::new(0),
+                serial: Serial::new(1 << 31),
             }],
             quarantine: vec![QuarantineRow {
                 apex: wire("gone.test"),
@@ -173,7 +174,10 @@ fn the_line_of_a_quarantine_row_names_what_passes_its_arc() {
     let raise = "`tadoru zone witness raise` with `--old-serials` names the serials that its \
                  secondaries can hold and it serves past them, since";
     for span in [half - 1, half] {
-        let words = line(state::OldSerials::new(5, 5_u32.wrapping_add(span)));
+        let words = line(state::OldSerials::new(
+            Serial::new(5),
+            Serial::new(5_u32.wrapping_add(span)),
+        ));
         assert_eq!(
             words,
             format!(
@@ -188,7 +192,10 @@ fn the_line_of_a_quarantine_row_names_what_passes_its_arc() {
         format!("{raise} the serials of its old history are not known")
     );
     assert_eq!(
-        line(state::OldSerials::new(5, 5 + half - 2)),
+        line(state::OldSerials::new(
+            Serial::new(5),
+            Serial::new(5 + half - 2)
+        )),
         format!(
             "it serves serial {}, the one serial ahead of every serial from 5 to {}",
             5 + half - 1,
@@ -196,14 +203,14 @@ fn the_line_of_a_quarantine_row_names_what_passes_its_arc() {
         )
     );
     assert_eq!(
-        line(state::OldSerials::one(200)),
+        line(state::OldSerials::one(Serial::new(200))),
         format!(
             "it serves a serial from 201 to {}, ahead of 200",
             200 + half - 1
         )
     );
     assert_eq!(
-        line(state::OldSerials::new(100, 110)),
+        line(state::OldSerials::new(Serial::new(100), Serial::new(110))),
         format!(
             "it serves a serial from 111 to {}, ahead of every serial from 100 to 110",
             100 + half - 1
@@ -222,7 +229,14 @@ fn a_raise_prints_its_row_and_list_gives_it_after() {
     replayed.unwrap();
     drop(manager);
     let done = stopped(&dir)
-        .raise_witness("example.test", 9, Some(3600), None, "uid:1000", NOW + 10)
+        .raise_witness(
+            "example.test",
+            Serial::new(9),
+            Some(3600),
+            None,
+            "uid:1000",
+            NOW + 10,
+        )
         .unwrap();
     let lines = done.lines();
     let command: String = done.command.iter().map(|o| format!("{o:02x}")).collect();
@@ -276,15 +290,15 @@ fn a_reset_prints_what_a_secondary_needs_with_a_zone_and_without() {
             store
                 .record(&[state::WitnessWrite::Serve(WitnessRow {
                     apex: wire("gone.test"),
-                    first: 40,
-                    serial,
+                    first: Serial::new(40),
+                    serial: Serial::new(serial),
                     ..template.clone()
                 })])
                 .unwrap();
         }
         store
             .record(&[state::WitnessWrite::Serve(WitnessRow {
-                serial: 5,
+                serial: Serial::new(5),
                 digest: Some([3; 32]),
                 ..template
             })])
@@ -335,7 +349,14 @@ fn a_command_that_made_the_witness_again_says_so_first() {
             std::fs::remove_file(state_root(&dir).join("serials.sqlite")).unwrap();
         }
         let lines = stopped(&dir)
-            .raise_witness("example.test", 9, None, None, "uid:1000", NOW + 10)
+            .raise_witness(
+                "example.test",
+                Serial::new(9),
+                None,
+                None,
+                "uid:1000",
+                NOW + 10,
+            )
             .unwrap()
             .lines();
         let first = lines[0].as_str();
@@ -395,7 +416,14 @@ fn accept_exits_1_where_it_left_a_zone_out_and_0_otherwise() {
     );
     // The raise lifts it, and an accept then finds none stopped.
     stopped(&dir)
-        .raise_witness("example.test", 5, None, None, "uid:1000", NOW + 30)
+        .raise_witness(
+            "example.test",
+            Serial::new(5),
+            None,
+            None,
+            "uid:1000",
+            NOW + 30,
+        )
         .unwrap();
     let before = audit_rows(&dir);
     let none = stopped(&dir)
@@ -485,7 +513,14 @@ fn no_line_holds_only_while_transfers_are_open() {
     replayed.unwrap();
     drop(manager);
     let mut lines = stopped(&dir)
-        .raise_witness("example.test", 9, None, None, "uid:1000", NOW + 10)
+        .raise_witness(
+            "example.test",
+            Serial::new(9),
+            None,
+            None,
+            "uid:1000",
+            NOW + 10,
+        )
         .unwrap()
         .lines();
     lines.extend(

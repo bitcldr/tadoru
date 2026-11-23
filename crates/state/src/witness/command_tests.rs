@@ -2,6 +2,7 @@
 
 use super::tests::{EXPIRE, audited, refusal, row, served, store};
 use super::*;
+use dns_proto::Serial;
 
 const HALF: u32 = 1 << 31;
 
@@ -149,11 +150,18 @@ fn a_frozen_zone_keeps_w_one_step_ahead_of_its_head() {
     let (_dir, store) = store();
     audited(
         &store,
-        &[raise(raised(head, head), FreezeHead::FrozenAt(head))],
+        &[raise(
+            raised(head, head),
+            FreezeHead::FrozenAt(Serial::new(head)),
+        )],
     )
     .unwrap();
-    let past = [HALF - 1, HALF, HALF + 1]
-        .map(|ahead| raise(raised(head, head + ahead), FreezeHead::FrozenAt(head)));
+    let past = [HALF - 1, HALF, HALF + 1].map(|ahead| {
+        raise(
+            raised(head, head + ahead),
+            FreezeHead::FrozenAt(Serial::new(head)),
+        )
+    });
     for problem in refusals(&store, past.to_vec()) {
         assert!(problem.contains("thaw"), "{problem}");
         assert!(!problem.contains("reset"), "{problem}");
@@ -162,7 +170,7 @@ fn a_frozen_zone_keeps_w_one_step_ahead_of_its_head() {
         &store,
         &[raise(
             raised(head, head + HALF - 2),
-            FreezeHead::FrozenAt(head),
+            FreezeHead::FrozenAt(Serial::new(head)),
         )],
     )
     .unwrap();
@@ -171,7 +179,7 @@ fn a_frozen_zone_keeps_w_one_step_ahead_of_its_head() {
     // A serial just ahead of H passes the bound from H, so the rule of a new row decides.
     let ahead = accept(
         served("home.arpa", head + 5, head + 5),
-        FreezeHead::FrozenAt(head),
+        FreezeHead::FrozenAt(Serial::new(head)),
     );
     let problems = refusals(&store, vec![ahead]);
     assert!(
@@ -183,14 +191,14 @@ fn a_frozen_zone_keeps_w_one_step_ahead_of_its_head() {
         &store,
         &[accept(
             served("home.arpa", head, head),
-            FreezeHead::FrozenAt(head),
+            FreezeHead::FrozenAt(Serial::new(head)),
         )],
     )
     .unwrap();
     let far = served("home.arpa", head, head + HALF - 1);
     let problems = refusals(
         &store,
-        vec![accept(far.clone(), FreezeHead::FrozenAt(head))],
+        vec![accept(far.clone(), FreezeHead::FrozenAt(Serial::new(head)))],
     );
     assert!(problems[0].contains("thaw"), "{}", problems[0]);
     audited(&store, &[accept(far, FreezeHead::NotFrozen)]).unwrap();
@@ -227,19 +235,25 @@ fn the_bound_from_h_holds_behind_h_for_a_new_row_and_for_an_unknown_head() {
         &store,
         vec![raise(
             raised(head - 10, head - 1),
-            FreezeHead::FrozenAt(head),
+            FreezeHead::FrozenAt(Serial::new(head)),
         )],
     );
     assert!(behind[0].contains("thaw"), "{}", behind[0]);
     audited(
         &store,
-        &[raise(raised(head - 10, head), FreezeHead::FrozenAt(head))],
+        &[raise(
+            raised(head - 10, head),
+            FreezeHead::FrozenAt(Serial::new(head)),
+        )],
     )
     .unwrap();
 
     let (_dir, store) = self::store();
     let far = raised(head + HALF - 1, head + HALF - 1);
-    let refused = refusals(&store, vec![raise(far.clone(), FreezeHead::FrozenAt(head))]);
+    let refused = refusals(
+        &store,
+        vec![raise(far.clone(), FreezeHead::FrozenAt(Serial::new(head)))],
+    );
     assert!(refused[0].contains("thaw"), "{}", refused[0]);
     audited(&store, &[raise(far, FreezeHead::NotFrozen)]).unwrap();
 
@@ -258,7 +272,7 @@ fn the_bound_from_h_holds_behind_h_for_a_new_row_and_for_an_unknown_head() {
         &store,
         &[accept(
             served("home.arpa", head, head),
-            FreezeHead::FrozenAt(head),
+            FreezeHead::FrozenAt(Serial::new(head)),
         )],
     )
     .unwrap();
