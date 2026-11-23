@@ -312,6 +312,9 @@ jobs:
           - crate: http3-quic
             targets: >-
               frame_read head_read
+          - crate: core
+            targets: >-
+              presented_parse
           # The binary `tadoru` has its own fuzz workspace, `tadoru/fuzz/`, and `dir` says where.
           - crate: tadoru
             dir: tadoru
