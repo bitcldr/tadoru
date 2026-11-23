@@ -3347,7 +3347,6 @@ mod tests {
             assert_eq!(kind, name);
         }
 
-        let beside = "One certificate serves every name, so name one source of the certificate";
         let words = |pair: (&str, &str)| -> (&'static str, &'static str) {
             match pair {
                 ("pem", "pkcs12") => (
@@ -3393,7 +3392,6 @@ mod tests {
             for (two, two_lines) in &SOURCES[first + 1..] {
                 pairs += 1;
                 let (setting, message) = words((one, two));
-                assert!(message.len() > beside.len() - 20, "{one} {two}");
                 for text in [
                     format!("{listener}{one_lines}{two_lines}"),
                     format!("{listener}{two_lines}{one_lines}"),

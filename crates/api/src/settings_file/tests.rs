@@ -680,9 +680,23 @@ async fn a_damaged_file_or_a_gone_generation_is_a_500_and_not_empty() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_blocking_reads_answer_as_the_direct_ones() {
     for file in OPTIONAL {
-        for case in ["there", "absent", "damaged"] {
+        for case in ["there", "filled", "absent", "damaged"] {
+            // A file with a client in it, so a read that gives the default for any bytes differs.
+            if case == "filled" && file.path() != config::clients::FILE {
+                continue;
+            }
             let served = fixture();
-            if case != "there" {
+            if case == "filled" {
+                let content = "[[client]]\nname = \"laptop\"\naddresses = [\"192.0.2.7\"]\n";
+                submit(
+                    &served.manager,
+                    "filled-clients",
+                    config::Payload::ReplaceFile {
+                        path: PathBuf::from(file.path()),
+                        content: String::from(content),
+                    },
+                );
+            } else if !matches!(case, "there") {
                 delete(&served.manager, file);
             }
             let revision = running(&served.manager);
@@ -710,7 +724,7 @@ async fn the_blocking_reads_answer_as_the_direct_ones() {
                     assert_eq!(direct, blocking);
                     assert!(direct.is_empty(), "{file:?}");
                 }
-                ("there", Ok(direct), Ok(blocking)) => {
+                ("there" | "filled", Ok(direct), Ok(blocking)) => {
                     assert_eq!(direct, blocking);
                     assert_eq!(
                         String::from_utf8(direct).ok(),
@@ -728,11 +742,15 @@ async fn the_blocking_reads_answer_as_the_direct_ones() {
                         assert_eq!(direct.status(), blocking.status());
                         assert_eq!(blocking.status(), StatusCode::INTERNAL_SERVER_ERROR);
                     }
-                    (_, Ok(direct), Ok(blocking)) => {
-                        assert_eq!(
-                            serde_json::to_value(&direct).unwrap(),
-                            serde_json::to_value(&blocking).unwrap()
-                        );
+                    (case, Ok(direct), Ok(blocking)) => {
+                        let value = |file: &config::raw::Clients| serde_json::to_value(file);
+                        assert_eq!(value(&direct).unwrap(), value(&blocking).unwrap());
+                        // The file as the parse of its text, and the empty file where it is
+                        // absent, so a read that gives the default for any bytes fails.
+                        let text = text_of(&served.manager, file).unwrap_or_default();
+                        let parsed: config::raw::Clients = toml::from_str(&text).unwrap();
+                        assert_eq!(case == "filled", parsed.client.is_some(), "{case}");
+                        assert_eq!(value(&blocking).unwrap(), value(&parsed).unwrap(), "{case}");
                     }
                     _ => panic!("the two reads of the clients file differ in {case}"),
                 }
