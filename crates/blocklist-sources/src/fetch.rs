@@ -60,6 +60,10 @@ use tadoru_core::{Destination, PeerName, ProxyKind, RequestKind, Route, Routes, 
 use tokio::time::Instant;
 
 mod reach;
+#[cfg(any(test, fuzzing))]
+mod redirect_fuzzing;
+#[cfg(fuzzing)]
+pub use redirect_fuzzing::redirect_for_fuzzing;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::pki_types::ServerName;
 

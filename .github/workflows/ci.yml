@@ -259,7 +259,7 @@ jobs:
       # One crate failing is worth knowing about on its own, so let the rest
       # finish.
       fail-fast: false
-      # No `max-parallel`: all 14 jobs queue at once. The self-hosted runner runs one job at a
+      # No `max-parallel`: all the jobs queue at once. The self-hosted runner runs one job at a
       # time anyway. A job of the night that comes in should then wait behind all of them, not
       # between two of them. GitHub does not say in which order it gives waiting jobs to a runner,
       # so this is not measured.
@@ -315,6 +315,9 @@ jobs:
           - crate: core
             targets: >-
               presented_parse
+          - crate: blocklist-sources
+            targets: >-
+              redirect_beside
           # The binary `tadoru` has its own fuzz workspace, `tadoru/fuzz/`, and `dir` says where.
           - crate: tadoru
             dir: tadoru

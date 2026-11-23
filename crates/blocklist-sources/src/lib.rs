@@ -25,3 +25,7 @@ pub use refresh::{
     RevisionFiles, SourceRefresh, SourceRefreshed, keep_current, load,
 };
 pub use store::{ATTEMPTS, DIRECTORY, Held, recorded, stored, stored_with_body};
+
+/// The entry of the fuzz target of the redirect, which only a build of `cargo fuzz` has.
+#[cfg(fuzzing)]
+pub use fetch::redirect_for_fuzzing;

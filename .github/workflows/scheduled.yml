@@ -23,10 +23,11 @@ name: Scheduled checks
 # say how long it takes.
 #
 # The times on runner01 are estimates: the lists about 10 minutes, the forwarders 8, the root tests
-# 45, the smoke fuzz 14 jobs of 4 to 8 minutes where the cache holds the build, the rotation 4 jobs
-# of 45 to 90 (not measured: each can build three fuzz workspaces cold). On Sunday the harness 15, the comparison 20, the bound 10 and the lookups 10. Most
-# nights the builds of the fuzz start cold, because nightly moves each day, so the smoke fuzz can
-# take longer. A night takes about 4 hours from 03:00 UTC, and Sunday about 5.
+# 45, the smoke fuzz one job for each crate with a fuzz workspace, 4 to 8 minutes each where the
+# cache holds the build, the rotation 4 jobs of 45 to 90 (not measured: each can build three fuzz
+# workspaces cold). On Sunday the harness 15, the comparison 20, the bound 10 and the lookups 10.
+# Most nights the builds of the fuzz start cold, because nightly moves each day, so the smoke fuzz can
+# take longer. A night takes about 5 hours from 03:00 UTC, and Sunday about 6.
 on:
   schedule:
     # Monday to Saturday: the daily suites.
@@ -450,6 +451,9 @@ jobs:
           - crate: core
             targets: >-
               presented_parse
+          - crate: blocklist-sources
+            targets: >-
+              redirect_beside
           # The binary `tadoru` has its own fuzz workspace, `tadoru/fuzz/`, and `dir` says where.
           - crate: tadoru
             dir: tadoru
@@ -654,7 +658,7 @@ jobs:
         crates/api:settings_body crates/api:dns_client_reply crates/api:secret_body
         crates/api:client_header
         crates/http3-quic:frame_read crates/http3-quic:head_read
-        crates/core:presented_parse
+        crates/core:presented_parse crates/blocklist-sources:redirect_beside
         tadoru:feed_page
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
