@@ -33,6 +33,7 @@ The pages of the server are in `server/`.
 | [Backup and restore](server/backup.md)       | Backup, restore, and what a restore replaces                    |
 | [The databases](server/databases.md)         | What each SQLite file holds, its tables, and what a backup does |
 | [Troubleshooting](server/troubleshooting.md) | Find a problem by its symptom, and what to do about it          |
+| [Glossary](server/glossary.md)               | The words that this manual uses in its own way                  |
 
 These pages are for whoever builds, measures or changes the server:
 

@@ -5,7 +5,7 @@ and then exits. Most of them work whether or not a server is running. Some need 
 `health`, `cache show`, the `blocking` commands, `secret list`, and the `zone` commands `list`, `records`, `change`, `create`, `delete`, `enable` and `disable`,
 which work on the zones of the running server. A `config`
 command that changes something goes through the server's socket where a server answers, and
-takes the state root's lock where none does. The `accounts` commands let the database order
+takes the [state root](glossary.md#state-root)'s lock where none does. The `accounts` commands let the database order
 the writers, and a backup copies a live state root. `config validate` asks a running server to
 check `server.toml`, `node.toml`, `blocking.toml` and `clients.toml`, and reads a file on its own
 where no server answers. `config show` asks nothing and reads on its own. `blocklist import`
@@ -23,7 +23,7 @@ tadoru [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
 | Flag                | Sets                                             |
 | ------------------- | ------------------------------------------------ |
 | `--data-dir DIR`    | Both storage roots: `DIR/config` and `DIR/state` |
-| `--config-dir DIR`  | The config root, holding the text you edit       |
+| `--config-dir DIR`  | The [config root](glossary.md#config-root), holding the text you edit       |
 | `--state-dir DIR`   | The state root, holding what the server manages  |
 | `--runtime-dir DIR` | Where the API socket goes                        |
 
@@ -42,7 +42,7 @@ one command's own.
 | `config validate`   | Works. The server checks the file, and it takes no lock         |
 | `config show`       | Works. It reads the running configuration                       |
 | `config apply`      | Works. The change goes to the server over its socket            |
-| `config edit`       | Works. The same way, and it sends the revision back             |
+| `config edit`       | Works. The same way, and it sends the [revision](glossary.md#revision) back             |
 | `config rollback`   | Works. The same way                                             |
 | `config recover-pending` | Refused. It needs the state root to itself                 |
 | `accounts ...`      | Works. All five, reads and writes alike. Refused while a restore runs, and after one that stopped half-way |
@@ -66,7 +66,7 @@ one command's own.
 | `zone import`       | Works. The server imports the master file. `--merge` needs the server running |
 | `zone freeze`       | Works. The server waits for the updates of the zone, then freezes it |
 | `zone thaw`         | Works. The server reads the edit and thaws the zone             |
-| `zone clock resume` | Works. The server resumes its zone clock                        |
+| `zone clock resume` | Works. The server resumes its [zone clock](glossary.md#zone-clock)                        |
 | `zone journal remake` | Refused. It writes the journal that the server holds         |
 | `zone journal cut`  | Refused. It writes the journal that the server holds            |
 | `zone journal settle-freeze` | Refused. It writes the journal and `control.sqlite`, which the server holds |
@@ -91,7 +91,7 @@ lock too. `acme rotate-account-key` writes the account key, which the
 running server writes too. `zone journal
 remake`, `zone journal cut` and `zone journal settle-freeze` write the journal of a zone and
 `control.sqlite`, which the server holds. The four commands of `zone witness` read or write the
-serial witness, `serials.sqlite`, which the server writes at each change of a zone. Each of those
+[serial witness](glossary.md#serial-witness), `serials.sqlite`, which the server writes at each change of a zone. Each of those
 five also refuses while the mark of a restore that did not finish stands, as `zone export` does,
 and writes nothing. `zone checkpoint`, `zone freeze` and `zone thaw` write them too. While the server runs, they
 go to it over the socket, which does the checkpoint, the freeze or the thaw itself.
@@ -533,7 +533,7 @@ tries at most four times, the first included, a second or more apart. A wait pas
 for an answer counts as a lost answer. It waits what `Retry-After` asks for, up to 10 seconds, and
 stops where the server asks for more. A try after one that landed gets the answer of that one, so
 one run makes one revision. The line then says that a try whose answer was lost made it, and
-gives no count, because the server keeps none. The server keeps the key in its ledger, in its state
+gives no count, because the server keeps none. The server keeps the key in its [ledger](glossary.md#ledger), in its state
 root, so this holds across a restart of the same server over the same roots. A server over other
 roots at the same socket never saw the first try, and takes the import as a new one.
 
@@ -1625,7 +1625,7 @@ listener stops with it.
 says what to do for each state.
 
 The line also says what holds a record past its expiry time in a zone with `record_expiry`: the
-zone clock, the clock gate, and the count of the zones whose last removal a check refused or that
+zone clock, the [clock gate](glossary.md#clock-gate), and the count of the zones whose last removal a check refused or that
 failed. A failed write of `aging.clock` comes with what to change before the resume:
 
 ```
@@ -1894,7 +1894,7 @@ same rows, and the run lists the stores that it rewrote and the stores that it d
 second run is safe, and rewrites every store again. [Troubleshooting](troubleshooting.md#tadoru-rewrite-refuses)
 has each refusal.
 
-The query log is rewritten only in the state root. Where `telemetry.place` names the runtime root,
+The query log is rewritten only in the state root. Where `telemetry.place` names the [runtime root](glossary.md#runtime-root),
 the query log is in memory, and a rewrite that chooses it refuses before it writes anything: the
 files of the query log in the state root are then the old copy of a change, and stay as they are.
 Where `telemetry.place` does not read, the rewrite refuses the query log too. Run it with `--only`

@@ -120,7 +120,7 @@ Change what the words name, then click "Review and save" again.
 ### When another change came first
 
 Somebody can change `blocking.toml` while you edit the page. Your save then gets the newer
-revision, and your changes stay.
+[revision](../server/glossary.md#revision), and your changes stay.
 
 - If the other change did not touch a list that you changed, the review says "Another change came
   first". Click "Save changes" again.

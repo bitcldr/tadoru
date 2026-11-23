@@ -86,7 +86,7 @@ tadoru: ./data/config/server.toml, setting latency_alpha: 500 hundredths is outs
 ```
 
 On a first start that stops the server, which is the right answer before anything is
-running. Once a revision is current, a refused edit is a refused revision instead. The last
+running. Once a [revision](glossary.md#revision) is current, a refused edit is a refused revision instead. The last
 good configuration keeps serving, and the refusal goes in the audit trail. The watcher
 repeats the refusal every half minute until the file is fixed. A bad hand edit never takes
 DNS down.
@@ -106,7 +106,7 @@ reason=/etc/tadoru/node.toml, setting record_expiry: refused by the rule expiry-
 ```
 
 A refusal that names no setting, no line and no rule says `the file could not be used`. A refusal that the
-ledger answered says `refused before, as the ledger says`. For the reason, run
+[ledger](glossary.md#ledger) answered says `refused before, as the ledger says`. For the reason, run
 `tadoru config validate <file>`, or read the revision in the audit trail.
 
 ### Hourly counts that do not fit the room of the query log
@@ -179,7 +179,7 @@ refused, and the running configuration keeps serving:
 | Where                     | What you see                                                                                       |
 | ------------------------- | -------------------------------------------------------------------------------------------------- |
 | The write path            | A revision that says `failed`. Its refusal names the file, `content` for the text of the file or the setting for its value. A TOML error gives the line and the column. A value of the wrong shape, such as a list that must hold tables, names the setting and the shape it needs. Over the API it is a `422` |
-| `tadoru blocklist import` | With no server: `tadoru blocklist: blocking.toml: TOML parse error at line 1, column 2`, before any revision. With a server, the import reads `blocking.toml` of the revision that runs, so a broken file in the config root does not refuse it, and the watcher refuses that edit on its own. The file stays as it is |
+| `tadoru blocklist import` | With no server: `tadoru blocklist: blocking.toml: TOML parse error at line 1, column 2`, before any revision. With a server, the import reads `blocking.toml` of the revision that runs, so a broken file in the [config root](glossary.md#config-root) does not refuse it, and the watcher refuses that edit on its own. The file stays as it is |
 
 Fix the line that the message names, and check the file with `tadoru config validate <file>`.
 
@@ -478,7 +478,7 @@ curl -s --unix-socket ./data/run/api.sock http://localhost/api/health | jq .bloc
 
 `ok` is false while any source is serving no rules, and `empty` names each one with the state of
 its last pass and the numbers it was refused with. The same record is in
-`blocklists/attempts.toml` in the state root. It carries the checksum of the body that was refused
+`blocklists/attempts.toml` in the [state root](glossary.md#state-root). It carries the checksum of the body that was refused
 where this server read the whole body, and a read that stopped at the size limit has none.
 [Blocking](blocking.md) says which setting changes each of these numbers.
 
@@ -1112,7 +1112,7 @@ and the `zones` list of the health route names each zone with the reason.
 | State       | The zone answers           | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | ----------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `off`       | No name                    | `zone.toml` sets `enabled = false`. A name of the zone goes to the zone above it, a `[[forward]]`, a zone that this server holds itself, or the upstream. Set `enabled = true` to serve it again                                                                                                                                                                                                                                                                                |
-| `stopped`   | SERVFAIL                   | For example, the journal is lost, is damaged, does not read, ends short of what the server recorded, holds other updates than the ones that the server wrote, or holds an update that does not apply to the files. Or `the marks of the journal are out of order`: an update after a freeze, two freezes, or a thaw with no freeze before it. Or the updates break a rule with the rest of the configuration, such as a `[[forward]]` under a delegation that an update removed. Or the serial witness stops it, as [A zone that the serial witness stops](#a-zone-that-the-serial-witness-stops) says |
+| `stopped`   | SERVFAIL                   | For example, the journal is lost, is damaged, does not read, ends short of what the server recorded, holds other updates than the ones that the server wrote, or holds an update that does not apply to the files. Or `the marks of the journal are out of order`: an update after a freeze, two freezes, or a thaw with no freeze before it. Or the updates break a rule with the rest of the configuration, such as a `[[forward]]` under a delegation that an update removed. Or the [serial witness](glossary.md#serial-witness) stops it, as [A zone that the serial witness stops](#a-zone-that-the-serial-witness-stops) says |
 | `at_files`  | From its files             | Nothing says which updates of the journal the files hold, for example after a rollback or an edit of the records. Or the journal is missing, the files hold every update that the server knows, and the next update makes the journal again. Or an update could not make the missing journal again. Or `control.sqlite` cannot be read, so nothing says whether the zone had a journal                                                                                          |
 | `unsettled` | With or without the update | An update did not finish: its write to the journal, or the change of the answers after it. The answers can hold that update or not, and come from the files after a later change of the configuration                                                                                                                                                                                                                                                                           |
 | `frozen`    | As before                  | `tadoru zone freeze` or `POST /api/zones/{id}/freeze` froze it, so you can edit its files. It answers REFUSED to an update until its thaw. After a day, the entry carries a `note`, because a freeze that was forgotten refuses every update of a DHCP server. Run `tadoru zone thaw`                                                                                                                                                                                           |
@@ -1945,7 +1945,7 @@ zone, and a cut is refused for it.
 
 ## A zone clock that holds
 
-The zone clock is the clock that the expiry sweep of a record reads. While it holds, no record
+The [zone clock](glossary.md#zone-clock) is the clock that the expiry sweep of a record reads. While it holds, no record
 expires, and `dns_zone_clock_held` reads 1. A record past its expiry time then stays in the zone.
 Each of these holds it, with a warning in the log:
 
@@ -2004,7 +2004,7 @@ disk, then resume.
 A record of a zone with `record_expiry` leaves at its expiry time, as
 [When a record leaves](zones.md#when-a-record-leaves) says, unless something holds it. `GET /api/zones/{id}` says what holds it in `expiry.blocked`
 ([What blocks a removal](zones.md#what-blocks-a-removal)). `tadoru health` names the zone clock, the
-clock gate and the zones whose removal was refused or failed:
+[clock gate](glossary.md#clock-gate) and the zones whose removal was refused or failed:
 
 ```
 ok, revision 12, zone clock held until the resume, 1 zone with a refused expiry sweep
@@ -3038,7 +3038,7 @@ tadoru: the configuration files were not adopted, so nothing was started: ./data
 - Name the two certificate files, or `acme_names`, the same as for DNS over TLS.
 - Name each address that serves the API. A wildcard reaches every network of the machine, also
   one that you did not mean.
-- Give the door a port that no other TCP listener of this server uses, 8453 by default.
+- Give the [door](glossary.md#door) a port that no other TCP listener of this server uses, 8453 by default.
 - A binary built without the console refuses an address in `console_listen`. Use a binary built
   with it, or serve the API alone on `api_listen`.
 
@@ -4273,7 +4273,7 @@ server answers DNS with each of them but the last, which stops the start.
 
 | The line | What it means | What to do |
 | --- | --- | --- |
-| `telemetry.place does not read, so where an older copy of the query log is cannot be known, and nothing is deleted. The directories are those of this user in the runtime root` | The file is damaged, of a later version, or cannot be read, and `reason` says which. The server never writes over it, and the line comes at each start while it stays. `directories` names each directory `telemetry-<id>` of the runtime root that the user of the server owns, or says `none` | Stop the server, delete `telemetry.place`, and start the server. The start writes it again with a new id. A directory that `directories` names holds a copy of the query log that a server kept in memory. Delete it too, with the server stopped: read its id in the damaged file where the file still shows one, and where two servers share the runtime root, delete only the directory of this one |
+| `telemetry.place does not read, so where an older copy of the query log is cannot be known, and nothing is deleted. The directories are those of this user in the runtime root` | The file is damaged, of a later version, or cannot be read, and `reason` says which. The server never writes over it, and the line comes at each start while it stays. `directories` names each directory `telemetry-<id>` of the [runtime root](glossary.md#runtime-root) that the user of the server owns, or says `none` | Stop the server, delete `telemetry.place`, and start the server. The start writes it again with a new id. A directory that `directories` names holds a copy of the query log that a server kept in memory. Delete it too, with the server stopped: read its id in the damaged file where the file still shows one, and where two servers share the runtime root, delete only the directory of this one |
 | `telemetry.place was written for another state root, or by a development build, so this start leaves the query log in memory that it names as it is, and gives this state root its own with a new id. The directory can be the store of another server, such as the one whose state root this one was copied from: check that no server uses it before you delete it` | `telemetry.place` names a query log in memory, or the old copy of one, and the device and inode of the state root that it records are not those of this state root. That comes from a copy of a state root, from a state root moved to another file system or mounted again in this boot, from a state root on OverlayFS, such as the layer of a container, whose directory can take a new inode at a mount, or from a file of a store in memory that a development build wrote before this check. No release kept the query log in memory before it. `directory` is the store of that record in the runtime root. The server never takes, reports or touches it. It keeps its own query log at a new id: in memory that log starts empty. Where `telemetry.place could not be written` comes too, the log is off at this start, also on the disk: the file on the disk still names that store, or does until the sync that failed is done, and the next start tries again | Where this state root is a copy, `directory` is the store of its original: leave it. Otherwise it holds rows of this server from before, which no server takes again. Before you delete it, check that no process holds its files, for example with `fuser -v` on each file in it, and delete it only then. A reboot empties it too. Until it goes, it keeps its room on the mount, so on a mount sized for one store the new store finds too little room, and telemetry stays off |
 | `this start cannot tell whether telemetry.place is the record of this state root, so it writes nothing. The query log on the disk runs in the state root, and one in memory is off` | The server could not read the device and the inode of its state root, which tie `telemetry.place` to it, and `reason` says why, such as a refusal of the system. The file is not damaged. On the disk the health gives `old_copy` as not known, and in memory `telemetry.off.reason` is `place_unrecorded` | Fix what `reason` names, such as the mode or the owner of the state root or of a directory above it, and start the server again. Do not delete `telemetry.place`: the next start that reads the state root takes it as before |
 | `telemetry.place was written for another state root, so this state root takes a new id. Nothing is deleted` | As the line above, where no store of that record is in the runtime root of this start, or where it went with a reboot. It also comes after a reboot that gave the disk of the state root another device number. The query log on the disk keeps its rows: only its id changes | Nothing |

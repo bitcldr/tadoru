@@ -1,6 +1,6 @@
 # The databases
 
-The server keeps its state in six SQLite files in the state root. This page names each
+The server keeps its state in six SQLite files in the [state root](glossary.md#state-root). This page names each
 file, says what it is for, and lists the tables in it: what one row holds, why the table exists, and how long a row
 stays. Read it to know what a backup carries, what a delete costs, and where a piece of data lives.
 
@@ -22,7 +22,7 @@ schema than its own.
 | File                  | What it is for                                              | `tadoru backup`                 | `tadoru restore`                     | Secret | Journal and sync | Delete zeroes                  |
 | --------------------- | ----------------------------------------------------------- | ------------------------------- | ------------------------------------ | ------ | ---------------- | ------------------------------ |
 | `owner.sqlite`        | The lock that says which process owns the state root        | No                              | Does not touch it                    | No     | Rollback journal | Holds no data                  |
-| `control.sqlite`      | The history of changes and the audit of the serial witness  | Yes                             | Replaces it with the copy            | No     | WAL, `FULL`      | Cells in pages still in use    |
+| `control.sqlite`      | The history of changes and the audit of the [serial witness](glossary.md#serial-witness)  | Yes                             | Replaces it with the copy            | No     | WAL, `FULL`      | Cells in pages still in use    |
 | `serials.sqlite`      | The serial witness of the zones of this node                | A copy, in `witness-copy/`      | Merges the copy into the file        | No     | WAL, `FULL`      | Cells in pages still in use    |
 | `record_times.sqlite` | When each record of a zone last changed on this node        | No                              | Deletes it and its side files        | No     | WAL, `NORMAL`    | Cells in pages still in use    |
 | `auth.sqlite`         | The accounts, the API tokens and the sessions               | Yes                             | Replaces it with the copy            | Yes    | WAL, `FULL`      | Cells and the pages it frees   |
@@ -70,8 +70,8 @@ If you delete it, nothing is lost. The next start makes it again.
 
 ## `control.sqlite`
 
-This file is the ledger of the server. It records every command that changed something, in the order it ran, with the
-configuration revision it made. It also holds the marks that let a start tell a journal that was lost from one that was
+This file is the [ledger](glossary.md#ledger) of the server. It records every command that changed something, in the order it ran, with the
+configuration [revision](glossary.md#revision) it made. It also holds the marks that let a start tell a journal that was lost from one that was
 never made. Dynamic updates, ACME (Automatic Certificate Management Environment, [RFC 8555](https://datatracker.ietf.org/doc/html/rfc8555)) and the serial witness write to it too.
 
 A backup copies it, and a restore replaces it whole. If you delete it, the history goes and a restore is the way back.

@@ -140,7 +140,7 @@ never in `node.toml`, and no route gives it back.
    sudo install -o root -g tadoru -m 0640 server.p12 /etc/tadoru/tls/server.p12
    ```
 
-2. Set the password before you name the file. A revision whose file the password does not open
+2. Set the password before you name the file. A [revision](glossary.md#revision) whose file the password does not open
    is refused. The command asks for the value with the echo off, so it stays out of the shell
    history, and it goes to the running server over the socket:
 
@@ -181,8 +181,8 @@ tls_self_signed = true
 ```
 
 The certificate names `tls_server_name` where it is set, `localhost`, and each address of the
-encrypted listeners and of the doors of the console and the API. It signs itself, with a key of
-ECDSA P-256, and lasts 397 days. It lives in `pki/self-signed/` of the state root, which a backup
+encrypted listeners and of the [door](glossary.md#door)s of the console and the API. It signs itself, with a key of
+ECDSA P-256, and lasts 397 days. It lives in `pki/self-signed/` of the [state root](glossary.md#state-root), which a backup
 carries and a backup with no passphrase refuses.
 
 The server makes a new one, with the same key, in three cases:

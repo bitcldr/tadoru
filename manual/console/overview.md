@@ -105,8 +105,8 @@ later. Set up a time client on the machine, or wait for the end of "Clock wait a
 a new certificate waits, such as after a save while a backup held the store, the server tries again
 every minute. For the other causes, it tries again at its check every hour. "Expires in" means that
 no renewal ran, because the server renews 30 days before the end. Read the log of the server and the
-output of `tadoru health`, make sure that `pki/self-signed/` of the state root is in place, or
-restart the server. The state root is the directory that holds the revisions, the databases and the
+output of `tadoru health`, make sure that `pki/self-signed/` of the [state root](../server/glossary.md#state-root) is in place, or
+restart the server. The state root is the directory that holds the [revision](../server/glossary.md#revision)s, the databases and the
 secrets of the server. The server manual lists each cause in
 [A self-signed certificate that does not serve](../server/troubleshooting.md#a-self-signed-certificate-that-does-not-serve).
 

@@ -33,8 +33,8 @@ refuses. A `url` goes through the outbound proxy where `outbound_proxy_for` name
 `blocklists`, which it does by default, and never direct where the proxy fails
 ([Configuration](configuration.md#requests-through-a-proxy)). A `path` is a file inside the config
 root, for the names you keep yourself. Its name
-cannot be one that the config root skips, such as `.local-list`, `names.tmp` or `notes~`, because
-no revision holds such a file. [Troubleshooting](troubleshooting.md#a-blocklist-this-server-will-not-take)
+cannot be one that the [config root](glossary.md#config-root) skips, such as `.local-list`, `names.tmp` or `notes~`, because
+no [revision](glossary.md#revision) holds such a file. [Troubleshooting](troubleshooting.md#a-blocklist-this-server-will-not-take)
 says what to do with one. A file under
 `blocklists/` of the config root can hold 16 MiB, about 600,000 names, and a file at another place
 4 MiB. Every revision and every backup holds the file. The kept revisions can share one copy of a
@@ -115,7 +115,7 @@ tried again in half a minute.
 A source whose `url` you change is read at once, whatever its interval says. So is one whose
 `action`, `subtree` or `exceptions` you change, because those decide what the compiled list holds.
 
-What each source last did is written down. `blocklists/attempts.toml` in the state root holds one
+What each source last did is written down. `blocklists/attempts.toml` in the [state root](glossary.md#state-root) holds one
 record per source: when this server last asked, what happened, when it last worked, the numbers a
 gate refused it with, and the body it refused. A source that keeps failing is stale from the last
 time it worked rather than from the last time it was asked.

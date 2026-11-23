@@ -115,7 +115,7 @@ the repository. `rustup` installs that version and `cargo` uses it, so you do no
 binary is static apart from the system C library, and SQLite is built in. For the console, you
 also need `just` and `mise`, and Node and pnpm at the versions of `mise.toml`, and the network, because the
 build downloads the packages of the console. [Build and test from source](building.md) says how to
-get the tools. A server built without the console refuses a revision
+get the tools. A server built without the console refuses a [revision](glossary.md#revision)
 that sets `console_listen`.
 
 The repository is private for now, so the clone needs a login, such as `gh auth login` or a token
@@ -179,8 +179,8 @@ The image runs as user 65532, which is why you own the directory to that number 
 mount keeps the host directory's owner. A directory the container cannot write stops the first
 start at `/data/config/bootstrap.toml: Permission denied (os error 13)`.
 
-One directory holds everything you keep: `data/config` is the config root and `data/state` is
-the state root. The management socket is not in there, because a socket is not something to keep.
+One directory holds everything you keep: `data/config` is the [config root](glossary.md#config-root) and `data/state` is
+the [state root](glossary.md#state-root). The management socket is not in there, because a socket is not something to keep.
 
 `--restart unless-stopped` is what brings the server back after a reboot. Without it a power cut
 leaves the container stopped, and nothing says so until somebody asks a name.
@@ -306,7 +306,7 @@ is up and a server that answers are not the same thing.
 ### The query log in memory
 
 With `telemetry_storage = "memory"` in `node.toml`, the query log and the statistics live on a
-tmpfs at the runtime root, `/run/tadoru`, and a reboot empties them ([Configuration](configuration.md#the-query-log-in-memory)).
+tmpfs at the [runtime root](glossary.md#runtime-root), `/run/tadoru`, and a reboot empties them ([Configuration](configuration.md#the-query-log-in-memory)).
 The unit keeps `/run/tadoru` from a stop to the next start (`RuntimeDirectoryPreserve=yes`), so a
 restart, or a stop and a start, keeps the store. A start takes over the socket that a stopped
 server left there.
@@ -435,7 +435,7 @@ sudo cat /var/lib/tadoru/setup-token   # the systemd unit
 
 The first start of a new build can bring each database under the state root up to the schema of
 that build. The log shows a `migrating` line before each step and a `migrated` line after it. On
-a large ledger, this start takes longer. On the test machine, a `control.sqlite` of 1,000,000
+a large [ledger](glossary.md#ledger), this start takes longer. On the test machine, a `control.sqlite` of 1,000,000
 commands took about 7 s with the file already in memory, and about 10 s where it came from a
 build before the prune of the ledger. A first start reads the whole file from
 disk, so on slow storage, such as an SD card, it can take many times longer. Wait for the
@@ -445,7 +445,7 @@ transaction. If the server stops during a step, the step undoes itself, and the 
 it again. If a step fails, the server does not start, and [Troubleshooting](troubleshooting.md)
 says what the message means.
 
-The server deletes old commands of dynamic updates, of ACME, of aging, of serial witness moves and
+The server deletes old commands of dynamic updates, of ACME, of aging, of [serial witness](glossary.md#serial-witness) moves and
 of expiry sweeps from `control.sqlite`.
 It deletes none in the first 7 days and 1 hour after each start, so the ledger stops growing only
 on a server that runs that long. After an upgrade, the first start stamps up to 1,000 finished

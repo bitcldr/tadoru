@@ -1,7 +1,7 @@
 # Configuration
 
 Every setting lives in a TOML file you can edit, and every change becomes a numbered
-revision with an audit trail. There are two ways to make a change and they are the same
+[revision](glossary.md#revision) with an audit trail. There are two ways to make a change and they are the same
 way underneath. You edit a file, and the watcher turns your edit into a revision. Or you
 call the API, and it writes the file for you.
 
@@ -60,11 +60,11 @@ because every setting in it is about this machine's own network.
 | `clock_synchronized_file` | `"/run/systemd/timesync/synchronized"` | An absolute path, or empty | The file that says a time client set the clock |
 | `log_level`         | `"info"`             | `"error"`, `"warn"`, `"info"`, `"debug"`, `"trace"` | How much the server logs. A new value takes effect at once. `TADORU_LOG` wins where it is set |
 | `log_format`        | `"text"`             | `"text"`, `"json"` | How the server writes a log line. A new value takes effect at once. `TADORU_LOG_FORMAT` wins where it is set |
-| `log_file_days`     | `0`                  | 0 to 365 days      | How many days of log files to keep in `logs/` of the state root, one file for each day. `0` writes no file. A new value takes effect at once, and a lower one deletes the older files at once. [Logs and metrics](observability.md) says what the file holds |
+| `log_file_days`     | `0`                  | 0 to 365 days      | How many days of log files to keep in `logs/` of the [state root](glossary.md#state-root), one file for each day. `0` writes no file. A new value takes effect at once, and a lower one deletes the older files at once. [Logs and metrics](observability.md) says what the file holds |
 | `log_file_mib`      | `256`                | 16 to 65536 MiB    | The most room that the log files take in all. Past it, the server deletes the oldest file other than that of the day. A new value takes effect at once |
 | `log_local_time`    | `false`              | `true`, `false`    | Write the time of each log line in the time zone of the machine, with its offset, such as `2026-11-06T17:02:03.123456+01:00`, in place of UTC with a `Z`. The day of a log file follows the same zone. A new value takes effect at once. A change of the zone of the machine shows after a restart. A machine with no zone gives UTC with a warning. [Logs and metrics](observability.md) says more |
 | `log_resolution_errors` | `true`           | `true`, `false`    | Keep the four log lines that report a fault of one resolution: three about an alias chain, and one about a reply that changed the case of the question. `false` drops them, and the lines about the server itself stay. A new value takes effect at once. `TADORU_LOG` wins where it is set. [Logs and metrics](observability.md) names the lines |
-| `telemetry_storage` | `"disk"`             | `"disk"`, `"memory"` | Where the query log and the statistics live: in the state root, or on a tmpfs at the runtime root that a reboot empties ([The query log in memory](#the-query-log-in-memory)). A change waits for a restart |
+| `telemetry_storage` | `"disk"`             | `"disk"`, `"memory"` | Where the query log and the statistics live: in the state root, or on a tmpfs at the [runtime root](glossary.md#runtime-root) that a reboot empties ([The query log in memory](#the-query-log-in-memory)). A change waits for a restart |
 | `telemetry_memory_mib` | `64`              | 16 to 4096 MiB     | The room that a query log in memory may take on its tmpfs. A change waits for a restart. With `"disk"` it does nothing |
 
 `log_level` and `log_format` follow the rules of [Logs and metrics](observability.md). The file names one
@@ -118,7 +118,7 @@ with no device takes no query that arrives in a VRF, unless `net.ipv4.udp_l3mdev
   can share one, as before, such as `tls_listen` and `quic_listen`.
 - A device needs Linux 5.7 or later ([Install](install.md#a-listener-on-a-device)).
 - `console_listen`, `api_listen`, `metrics_listen` and `acme_http_listen` take no device. Nor do
-  the queries that this server sends: forwarders and the walk keep the routing of the host. An
+  the queries that this server sends: forwarders and [the walk](glossary.md#walk) keep the routing of the host. An
   address of both `http_listen` and `acme_http_listen` is one socket, with the device of its entry
   of `http_listen`. It keeps that device while it is served, also after it leaves `http_listen`.
 
@@ -148,7 +148,7 @@ restart.
 ### The doors of the API
 
 The management API always answers on its socket in the runtime directory. `console_listen` and
-`api_listen` add doors on the network, each with TLS. `console_listen` serves the web console and
+`api_listen` add [door](glossary.md#door)s on the network, each with TLS. `console_listen` serves the web console and
 the API on one address, and `api_listen` serves the API alone, for a script on another host. Both
 are empty by default, and an empty list binds no port.
 
@@ -2131,7 +2131,7 @@ refused the whole transfer. A zone that holds an ANAME is never transferred: no 
 ANAME.
 
 The server warns of each of these as a revision starts to run, and refuses nothing. Each warning is
-one line at the level `warn`, with `path` set to the file to change, from the config root:
+one line at the level `warn`, with `path` set to the file to change, from the [config root](glossary.md#config-root):
 `server.toml` or `zones/<zone-id>/zone.toml` for the rules, and `zones/<zone-id>/records.zone` for
 a record, also where a file that it includes holds the record.
 
@@ -2883,7 +2883,7 @@ there with no lifetime takes the most specific key: `ns_ttl` here, then `ns_ttl`
 record: the time at which the record is to leave the zone. Without it, the mark is the text of a
 comment. It is a key of a primary whose records are one file, so a stub and a zone that `$INCLUDE`
 splits refuse it. A change that turns it on is refused where the zone holds an expiry time at or
-before the time of the change. It is refused too while the clock gate does not trust the clock. A
+before the time of the change. It is refused too while the [clock gate](glossary.md#clock-gate) does not trust the clock. A
 change that turns it off is refused while the zone holds an expiry time. The server reads the zone
 for both with the changes of its journal. A rollback to a revision without the key is taken, and
 clears every expiry time. A mark of its files stays as the text of a comment, which a later turn

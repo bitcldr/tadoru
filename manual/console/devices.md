@@ -30,7 +30,7 @@ A click on a tab does not add a step to the history of the browser, so Back leav
 
 Your changes on both tabs go into one save. A tab that holds changes that you did not save shows a
 pencil next to its count. A tab with a row that the server refused shows a red mark, and a tab whose
-list waits for you to pick a revision shows a question mark. So a change on the other tab is never
+list waits for you to pick a [revision](../server/glossary.md#revision) shows a question mark. So a change on the other tab is never
 out of sight. A screen reader reads the mark as "Has changes", "Has an error" or "Has a conflict".
 
 ## The devices table

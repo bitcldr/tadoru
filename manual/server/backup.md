@@ -1,6 +1,6 @@
 # Backup and restore
 
-One archive holds the state root: the generation store, the databases, the secrets, and a
+One archive holds the [state root](glossary.md#state-root): the generation store, the databases, the secrets, and a
 manifest with a checksum for every file.
 
 `tadoru backup` works whether or not the server is running. A restore needs it stopped,
@@ -38,8 +38,8 @@ The backup needs free space while it runs:
   - for each database that it copies, the size of its file and of its `-wal` file together, because
     pages that are only in the `-wal` file go into the copy too. The databases are
     `control.sqlite`, `auth.sqlite`, the query log `telemetry.sqlite` where the archive carries it,
-    and the serial witness `serials.sqlite`;
-  - the size of each revision of the configuration that it carries, at most the `generations`
+    and the [serial witness](glossary.md#serial-witness) `serials.sqlite`;
+  - the size of each [revision](glossary.md#revision) of the configuration that it carries, at most the `generations`
     directory of the state root;
   - with a passphrase, the size of the secrets, which it stages sealed, and the size of the copy of
     `auth.sqlite` once more, its file and its `-wal` file together, for its sealed copy beside the
@@ -89,7 +89,7 @@ the revision and says to run the backup again.
 Both archives restore, and both give a server that starts. The difference is how far back
 a rollback can reach afterwards.
 
-An older build could write a revision that records a file under a name that the config root
+An older build could write a revision that records a file under a name that the [config root](glossary.md#config-root)
 skips, such as `.notes`. A backup, with the server running or stopped, carries that revision with
 its history, and says on a line of its own that a rollback to it is refused, with the words of
 that refusal. A restore of the archive does not change that:
@@ -188,7 +188,7 @@ A state root with no `serials.sqlite` gives an archive with no copy.
 
 The query log is left out unless `--include-telemetry` asks for it. It is the one an
 operator sometimes wants and never needs. A backup carries the query log only from the state root:
-where `telemetry.place` names the runtime root, the query log is in memory, and the archive carries
+where `telemetry.place` names the [runtime root](glossary.md#runtime-root), the query log is in memory, and the archive carries
 none, and the backup says so. The files of the query log in the state root are then an old copy,
 which no archive carries as the log. Where `telemetry.place` does not read, the place is not known:
 on the disk the log still runs in the state root, and no backup carries it until the file is reset.
@@ -400,7 +400,7 @@ or a remake and `tadoru zone journal settle-freeze`. Each refusal names the zone
 anything is replaced. A frozen journal inside the reach of a thaw gives a warning, and the restore
 goes on. The warning says whether the restored revision holds the zone of the journal. If it does,
 the start after the restore reads the journal. A damaged journal stops the zone. A whole one serves
-the zone frozen where the restored ledger holds the history of that journal, as in an archive taken
+the zone frozen where the restored [ledger](glossary.md#ledger) holds the history of that journal, as in an archive taken
 after the freeze. Else the start stops the zone until `tadoru zone journal settle-freeze` states its
 freeze. If the restored revision does not hold the zone, the journal stays, for a zone made again at
 that id. A thaw that waits for the next start belongs to the running revision, which the restore
@@ -656,7 +656,7 @@ hold them. A note that the journal took after the last checkpoint is not in the 
 loses it, as it loses an update after the last checkpoint. Run `tadoru zone checkpoint
 <zone-id>` before a backup to carry the notes of the journal too.
 
-A restore keeps the `aging.clock` of the state root that it writes, the file of the zone clock, and
+A restore keeps the `aging.clock` of the state root that it writes, the file of the [zone clock](glossary.md#zone-clock), and
 puts none of the archive in its place. So a restore onto a state root with no such file, such as a
 new machine, starts with none. Where a zone has `record_expiry`, the server then holds the zone
 clock until `tadoru zone clock resume`, and no record expires until then. A restore over a state

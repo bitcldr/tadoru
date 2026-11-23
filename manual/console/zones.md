@@ -271,7 +271,7 @@ is a short message that tells a secondary server that the zone changed, so that 
 version at once. Click the title of the panel to read both meanings. Every role reads the panel. An
 operator and an admin change both settings with "Edit"
 ([Change the transfers of a zone](#change-the-transfers-of-a-zone)). On the server, they are in the
-file `zones/<zone-id>/zone.toml` of the config root, the directory that holds the settings files of
+file `zones/<zone-id>/zone.toml` of the [config root](../server/glossary.md#config-root), the directory that holds the settings files of
 the server.
 
 The panel has four rows. Each of the first two rows starts with where its value comes from:
@@ -357,7 +357,7 @@ review. The server cannot
 check a change of `zone.toml` before the save, so the review says nothing about a check. Click
 "Save changes":
 
-- The save works. The panel closes with the toast "Transfers of home.arpa saved as revision
+- The save works. The panel closes with the toast "Transfers of home.arpa saved as [revision](../server/glossary.md#revision)
   45", with "Show in History".
 - Another change came first. The form stays and says "Another change came first. The review now
   compares your values with revision 46." A setting that you did not change takes the value of

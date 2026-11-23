@@ -39,7 +39,7 @@ files   IN CNAME nas
 ```
 
 Save both files. Write both before you save either, because a directory with one of the two
-files is a refused revision. The server notices the change and applies it, usually at once. If
+files is a refused [revision](glossary.md#revision). The server notices the change and applies it, usually at once. If
 the file notification is lost, a check every 30 seconds finds the change instead.
 Then `dig @127.0.0.1 -p 5300 nas.home.arpa A +short` answers `192.168.1.10`, with no restart.
 [Configuration](configuration.md) has the keys of `zone.toml` with their ranges, and the
@@ -408,7 +408,7 @@ A client on the recursion list that sets the recursion bit gets the answer inste
 the answer for a name of no zone. A `[[forward]]` at or below the delegation sends the question to
 its own destination, and so does one above the whole zone, such as `in-addr.arpa` above a zone for
 `168.192.in-addr.arpa`. A forward inside the zone but above the delegation is refused, because the
-zone answers those names. Without one, the question goes to the forwarders, or to the walk
+zone answers those names. Without one, the question goes to the forwarders, or to [the walk](glossary.md#walk)
 from the root. The forwarders and the root cannot see a server inside your network. So a
 delegation to such a server needs a `[[forward]]` for its name, or the clients that ask with
 recursion get no answer. [Configuration](configuration.md) has the forward.
@@ -701,7 +701,7 @@ The query log holds a row for each update, with `kind` set to `update`
 ### The journal
 
 Each update that changes a zone is one transaction in the file `zones/<zone-id>/updates.jnl` in the
-state root. The server writes it to the disk before it answers NOERROR, so a crash a moment later
+[state root](glossary.md#state-root). The server writes it to the disk before it answers NOERROR, so a crash a moment later
 loses nothing. The journal is not text for you to edit. The server prunes it: once the checkpoints
 leave many transactions behind that no kept revision needs, it drops them, and writes the rest to
 `updates.jnl.prune` before it renames that file over the journal. A backup archive carries no journal
@@ -771,7 +771,7 @@ A zone without an update rule takes a hand edit at once. Where a change through 
 challenge waits for its checkpoint, the hand edit is refused for those five minutes, or until you
 freeze the zone. A crash can do the same: where the server stopped after it wrote the serial
 witness of a change and before the change itself, the next start moves the serial of the zone past
-the serial witness with an entry in the journal of the zone, and a hand edit is then refused until
+the [serial witness](glossary.md#serial-witness) with an entry in the journal of the zone, and a hand edit is then refused until
 its checkpoint, five minutes after it. An edit that changes the records and keeps the serial, or writes a serial behind
 one that the zone served, is taken, and its serial moves past the serial that the zone served, as
 [The serial](#the-serial) says.
@@ -1286,7 +1286,7 @@ The key holds these rules:
   Where the change is taken, a warning names the first five records whose mark is now an expiry
   time, and how many there are.
 - A change that turns the key on is refused too while the clock of this machine is wrong or not
-  yet set by a time client, as the clock gate says. A clock far behind takes a past time for a
+  yet set by a time client, as the [clock gate](glossary.md#clock-gate) says. A clock far behind takes a past time for a
   time that is to come. Turn the key on once the clock is set.
 - A change that turns the key off is refused while a record of the zone holds an expiry time, in
   its files or in its journal. Clear the times first. One hand edit can delete the marks and the
@@ -1336,8 +1336,8 @@ of either moves the version of the records and their entity tag.
 ### When a record leaves
 
 The server removes each record at its expiry time, served or turned off, through the journal of
-its zone, so a zone transfer, IXFR and NOTIFY follow the removal. The ledger holds each removal
-as a command of the origin `expiry`. The time comes from the zone clock of the server, which a
+its zone, so a zone transfer, IXFR and NOTIFY follow the removal. The [ledger](glossary.md#ledger) holds each removal
+as a command of the origin `expiry`. The time comes from the [zone clock](glossary.md#zone-clock) of the server, which a
 step of the wall clock or a restart cannot move
 ([A zone clock that holds](troubleshooting.md#a-zone-clock-that-holds)).
 
@@ -1556,7 +1556,7 @@ starts with `xn--`. The route writes each name in its presentation form, in the 
 request. `DELETE /api/zones/{id}` deletes a stub in one revision: its `zone.toml`, and its
 `records.zone` where it is a static stub. The `stub.zone` of a learned stub then goes, as it goes
 when a stub leaves the configuration. Over the socket, the server's own uid and root make and
-delete a stub with no account, as they make and delete a primary. On a TCP door, an account with the role `operator` or `admin` is needed. `tadoru zone
+delete a stub with no account, as they make and delete a primary. On a TCP [door](glossary.md#door), an account with the role `operator` or `admin` is needed. `tadoru zone
 create` makes primary zones alone. [The API](api.md) has the request, and
 [Troubleshooting](troubleshooting.md) has its refusals.
 

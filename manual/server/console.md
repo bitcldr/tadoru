@@ -18,7 +18,7 @@ tls_self_signed = true
 
 Then follow these steps:
 
-1. Use a binary built with the console. A binary built without it refuses this revision.
+1. Use a binary built with the console. A binary built without it refuses this [revision](glossary.md#revision).
 2. Save the revision. The server starts to serve the address with no restart.
 3. Open `https://192.168.1.2:5343/` in a browser. It warns about the certificate, because the server signed it itself.
 4. Compare the SHA-256 fingerprint that the browser shows with the one that `tadoru health` gives over the socket. Then
@@ -29,7 +29,7 @@ Then follow these steps:
 [Encrypted DNS](encrypted-dns.md#a-certificate-that-the-server-makes) says when the server makes a new certificate, and
 the browser warns again. To get a certificate that a browser trusts at once, name `tls_certificate_file` and
 `tls_private_key_file` in place of `tls_self_signed`, or use `acme_names`. [The web console](#the-web-console) below
-gives the rules of the door, the proxy and HTTP/3.
+gives the rules of the [door](glossary.md#door), the proxy and HTTP/3.
 
 ## Turn on `api_listen`
 

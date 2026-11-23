@@ -8,8 +8,8 @@ chose.
 
 The setup token is a one-time secret. When the server starts with no account, it writes the token.
 
-- The file is `setup-token` in the state root of the server, for example `./data/state/setup-token`.
-  The state root is the directory that holds the revisions, the databases and the secrets of the
+- The file is `setup-token` in the [state root](../server/glossary.md#state-root) of the server, for example `./data/state/setup-token`.
+  The state root is the directory that holds the [revision](../server/glossary.md#revision)s, the databases and the secrets of the
   server.
 - Only the user that runs the server can read the file.
 - The token works once. When you use the token, the server deletes the file.

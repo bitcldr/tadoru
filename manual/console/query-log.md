@@ -300,7 +300,7 @@ An operator or an admin sees one more button under the path. A viewer does not.
 The button opens the form of a name of the Rules page ([The Rules](rules.md)), with the name filled
 in. It opens in a panel of its own, and the path hides while the form is open. On a phone, the form
 rises from the bottom. You can change the name and add a note. "Add to allowed names" or "Add to
-blocked names" saves the name at once, with no review. A toast names the list and the new revision.
+blocked names" saves the name at once, with no review. A toast names the list and the new [revision](../server/glossary.md#revision).
 Click "Show in Rules" in the toast to open that list.
 
 The form refuses a name that its list holds already. If the other list holds the name, a line

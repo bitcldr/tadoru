@@ -22,7 +22,7 @@ read again by itself.
 The header gives the name of the page and the file that the page shows. On the right is "Read
 again". Click it to read the file again, for example after somebody changed it on the server.
 
-A revision is one saved version of all the settings files of the server. The number goes up by one
+A [revision](../server/glossary.md#revision) is one saved version of all the settings files of the server. The number goes up by one
 at each change. The running revision is the one that the server uses now. A change of any settings
 file makes a new revision. The header does not show the revision. To see who made each revision and
 what it changed, open the History page ([The History](history.md)).
@@ -987,7 +987,7 @@ The row shows the state of the password:
   file belongs to the server account with mode 0600. The status icon of the overview names the
   cause, and its line opens this row.
 - "Set, but the server cannot read the folder of the secrets.", in red, where `secrets/` or
-  `secrets/node/` of the state root is wrong. The state root is the directory that holds the
+  `secrets/node/` of the [state root](../server/glossary.md#state-root) is wrong. The state root is the directory that holds the
   revisions, the databases and the secrets of the server. Each must belong to the server account
   with mode 0700.
 - "The last change did not end in a known state.", in red. Save the password again.
@@ -1110,7 +1110,7 @@ of the server.
 
 - "Where the query log lives", `disk` by default: where the query log and the statistics live. With
   `disk`, they are files in the state root. With `memory`, they live on a tmpfs, a file system in
-  memory, at the runtime root. The runtime root is the directory that holds the socket of the
+  memory, at the [runtime root](../server/glossary.md#runtime-root). The runtime root is the directory that holds the socket of the
   server, such as `/run/tadoru`. They are then never in a file on a disk. A reboot empties them. A
   stop and a start of the packaged service keep them. The kernel can still move their pages to a
   swap device.

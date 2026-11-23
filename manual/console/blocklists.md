@@ -39,7 +39,7 @@ on, and [Moving Around the Console](the-console.md) says what the top bar shows 
 The table has one row for each list:
 
 - "List": the name of the list in `blocking.toml`, and under it, where the server reads the list
-  from. That is a web address, or a file in the config root of the server. The config root is the
+  from. That is a web address, or a file in the [config root](../server/glossary.md#config-root) of the server. The config root is the
   directory that holds the settings files of the server. A list that allows its names has "Allows
   names" in gray beside its name. A list that blocks has no such word. A list that reads
   `blocklists/` and its own name, such as `blocklists/ours.txt`, has "Uploaded" beside its name.
@@ -281,7 +281,7 @@ lists, it says "The known lists did not load.", with the words of the server and
 
 "A file from this computer" puts a list file of your computer on the server. The server keeps the
 file as `blocklists/` and the name, such as `blocklists/ours.txt`, in its config root. The upload
-saves at once as a new revision, which History lists. It does not wait for "Save changes".
+saves at once as a new [revision](../server/glossary.md#revision), which History lists. It does not wait for "Save changes".
 
 1. Click "Add a list", and pick "A file from this computer" under "Where the list is".
 2. Type a "Name": lower case letters, digits and hyphens, 40 at most. The name of a list that the

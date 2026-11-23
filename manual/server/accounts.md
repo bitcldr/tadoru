@@ -2,7 +2,7 @@
 
 An account is what the management API authenticates. There are three roles, an account is
 not configuration, and there is no account file: the whole of one lives in `auth.sqlite`
-inside the state root. The name, the role, the password verifier, the API tokens and the
+inside the [state root](glossary.md#state-root). The name, the role, the password verifier, the API tokens and the
 sessions have one lifecycle, so they live in one place.
 
 ## The three roles
@@ -17,7 +17,7 @@ There will not be a fourth.
 
 Some routes need no account on the machine itself. That is for a caller on the management socket
 whose user is the one the server runs as, or root. The server takes the operating system's word for who
-connected and treats that caller as an operator. That holds for the configuration and revision
+connected and treats that caller as an operator. That holds for the configuration and [revision](glossary.md#revision)
 routes, the blocking routes, the two cache routes, `GET /api/cache` and `POST /api/cache/flush`,
 and the zone routes: the list, a zone, its records and its export, making, changing and deleting a
 zone, its import, its freeze, its thaw, its checkpoint, and a change of its records. It holds for
@@ -150,7 +150,7 @@ same machine still works in every browser. If you put a TLS proxy in front of `a
 proxy add `Secure` to the cookie, or the browser sends it to any plain HTTP port of the same host
 name. With nginx 1.19.3 or later, that is `proxy_cookie_flags tadoru_session secure;`. With Caddy,
 it is `header_down Set-Cookie "^(tadoru_session=.*)$" "$1; Secure"` inside the `reverse_proxy`
-block. A proxy in front of `api_listen` or `console_listen` needs neither, because a TCP door sets
+block. A proxy in front of `api_listen` or `console_listen` needs neither, because a TCP [door](glossary.md#door) sets
 `Secure` itself.
 
 A session stays on the server that issued it. A restore ends the sessions the archive

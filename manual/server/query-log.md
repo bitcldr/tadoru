@@ -9,7 +9,7 @@ rather than slowing the answers down. The read says how many it dropped inside t
 you asked for.
 
 With `telemetry_storage = "memory"` in `node.toml`, the query log and the statistics live on a
-tmpfs at the runtime root, and no file of them is on a disk. A reboot empties them, and a restart of
+tmpfs at the [runtime root](glossary.md#runtime-root), and no file of them is on a disk. A reboot empties them, and a restart of
 the packaged service keeps them. Its room, `telemetry_memory_mib`, holds the data, the hourly
 counts of `stats_retention_days` among them, and a change of the days that no longer fit turns the
 log off at the next pass of its writer, until a restart. Both settings wait for a restart
@@ -30,7 +30,7 @@ range reports them as dropped. A query log on the disk has no such guard.
 The server opens the query log beside its start, and answers DNS before the log is open. On most
 starts that takes a moment. After an upgrade, the server brings the database up to date first,
 and for a large log that can take minutes. The upgrade to this build copies the log once, and
-needs free space of about twice its size on the disk of the state root, and room for a temporary
+needs free space of about twice its size on the disk of the [state root](glossary.md#state-root), and room for a temporary
 sort that the server does not check. A log that a build between two releases wrote can also need
 its names written in lower case. The server checks the free space for that before it begins, and
 asks for at most about twice the size of the log. The upgrade also builds an index for the sort
@@ -400,7 +400,7 @@ Each hour also says how the questions were answered and how they came:
 
 An hour that an earlier release counted has none of these fields.
 
-The server folds the query log into the hourly counts every five minutes. The fold reads the log
+The server [fold](glossary.md#fold)s the query log into the hourly counts every five minutes. The fold reads the log
 beside the writes, so a busy hour does not make the new rows wait. A redaction, a purge, or a
 change of `store_names` or `store_clients` while a fold reads drops that fold, and the next one
 starts at once, so the counts can wait longer than five minutes while these repeat.

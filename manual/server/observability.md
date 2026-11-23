@@ -18,7 +18,7 @@ The log goes to standard output, so whatever started the server keeps it:
 
 By default the server keeps no log file of its own, and it rotates nothing. Rotation and retention
 belong to the journal or to the container runtime. `log_file_days` in `node.toml` turns on a file
-for each day in the state root, as [The log file](#the-log-file) says. No line holds a password or a private key. The setup token
+for each day in the [state root](glossary.md#state-root), as [The log file](#the-log-file) says. No line holds a password or a private key. The setup token
 of the first start goes to a terminal alone, and never to the journal or to `docker logs`.
 
 Each line is best effort, at every level, at the start, at the stop and for errors. A line first
@@ -37,7 +37,7 @@ take them`. A stop waits, for 2 seconds at most, until standard output took each
 queue when the stop came. A full queue does not keep the stop out. A second signal ends the stop
 half a second after it at most, where that comes first, and then the exit status is 1. Lines that
 still wait then are lost, and no counter counts them. The users and the changes of the
-configuration are not log lines: `auth.sqlite` and the command ledger keep them whatever happens
+configuration are not log lines: `auth.sqlite` and the command [ledger](glossary.md#ledger) keep them whatever happens
 to the log.
 
 Standard error is outside the queue. A panic message and the last error of a start that fails go
@@ -121,7 +121,7 @@ Set `log_file_days` in `node.toml` to a number of days, from 1 to 365, and the s
 log to a file for each day as well: `STATE/logs/tadoru-YYYY-MM-DD.log`. The day is the day in UTC,
 or the day in the time zone of the machine where `log_local_time` is on (see
 [Write the time in the zone of the machine](#write-the-time-in-the-zone-of-the-machine)).
-`log_file_mib`, 256 MiB by default, is the most room that the files take in all. A revision applies
+`log_file_mib`, 256 MiB by default, is the most room that the files take in all. A [revision](glossary.md#revision) applies
 both at once, with no restart.
 
 - The directory is at mode 0700, and each file at mode 0600. A file holds the same lines as
@@ -219,7 +219,7 @@ Where `log_level` is `"trace"`, or `TADORU_LOG` turns on `trace` for `server`, a
 written inside a query carries two more keys, `span` and `spans`, that hold the client and the transport of the query. The span of
 a query exists at `trace` level only, so at other levels these keys are absent.
 The first line of a start is already in the form that `log_format` names. The server reads the
-`node.toml` of the config root before it writes that line. Where that file is missing or does not
+`node.toml` of the [config root](glossary.md#config-root) before it writes that line. Where that file is missing or does not
 read, it reads the file of the configuration that ran last, and then it uses the defaults. A file
 that reads but that the start then refuses gives the first lines its form, and the first revision
 moves the log to the form of the configuration that runs. The log then says that the format
@@ -380,7 +380,7 @@ The targets are the crates of the server:
 | `tadoru`            | The start, the stop, the tasks that run beside the query path, and the metrics endpoint |
 | `server`            | The listeners: UDP, TCP, DNS over TLS, HTTPS and QUIC                  |
 | `pipeline`          | The query path: the cache, blocking, local zones, forwarding and recursion |
-| `resolver`          | Questions to upstreams, the walk from the root, and DNSSEC validation  |
+| `resolver`          | Questions to upstreams, [the walk](glossary.md#walk) from the root, and DNSSEC validation  |
 | `resolution`        | Four lines about a fault of one answer, written by `pipeline` and `resolver`: [Drop the lines about a failed resolution](#drop-the-lines-about-a-failed-resolution) |
 | `cache`             | The answer cache and its snapshot                                      |
 | `config`            | Revisions, the watcher of the config root, and the journals of the zones |
@@ -835,14 +835,14 @@ sum over the lists can count rules that no longer serve. The health line says wh
 | `dns_journal_transactions`        | gauge   | `zone`   | Transactions of the journal of each zone past its base: what the next start replays, and what the limits of a checkpoint count. `zone` is the zone id, the name of its directory under `zones/` |
 | `dns_record_changes_pruned_total` | counter | `kind`   | Rows that the prunes of the record changes deleted: `window` for keys past their 24 hours, `audit` for commands of the audit past their age or its bound |
 | `dns_record_changes_prune_failures_total` | counter | `kind` | Batches of those prunes that failed before they committed, so they deleted nothing: `window` or `audit` |
-| `dns_ledger_rows_pruned_total`    | counter |          | Finished commands of the ledger that its prune deleted: dynamic updates, ACME records, sweeps of aging, serial witness moves and expiry sweeps that made no revision, more than 7 days and 1 hour after a batch stamped them |
+| `dns_ledger_rows_pruned_total`    | counter |          | Finished commands of the ledger that its prune deleted: dynamic updates, ACME records, sweeps of aging, [serial witness](glossary.md#serial-witness) moves and expiry sweeps that made no revision, more than 7 days and 1 hour after a batch stamped them |
 | `dns_ledger_rows_stamped_total`   | counter |          | Finished commands of the ledger that a batch stamped, which starts their 7 days and 1 hour |
 | `dns_ledger_rows_capped_total`    | counter |          | Stamps that an earlier run of the server left ahead of the clock of this one, which a batch brought back to it |
 | `dns_ledger_prune_failures_total` | counter |          | Batches of the prune of the ledger that failed before they committed, so they changed nothing |
 | `dns_ledger_prune_start_hold`     | gauge   |          | The state of the start hold of the prune of the ledger at its last batch: 1 in the first 7 days and 1 hour after a start, while the prune deletes nothing, and 0 after it. Each batch sets it, also a batch that fails |
 | `dns_acme_orders_total`           | counter | `result` | Certificate orders that ended: `issued`, `failed` or `rate_limited` |
 | `dns_acme_next_attempt_seconds`   | gauge   |          | When the next certificate order or renewal check is planned       |
-| `dns_zone_clock_held`             | gauge   |          | 1 while the zone clock is held, and 0 otherwise. No record expires while it holds |
+| `dns_zone_clock_held`             | gauge   |          | 1 while the [zone clock](glossary.md#zone-clock) is held, and 0 otherwise. No record expires while it holds |
 | `dns_records_expired_total`       | counter | `zone`   | Records that expiry sweeps removed from each zone, since the start of the server. `zone` is the zone id |
 | `dns_record_expiry_blocked`       | gauge   | `zone`, `reason` | 1 for the reason that holds a record of the zone past its expiry time, and 0 for a reason that held it before: `gate`, `clock`, `outage`, `state`, `rule`, `cross-file` or `failed` |
 
@@ -950,7 +950,7 @@ writes the witness first. Look at the disk of the state root then.
 These count the addresses of `api_listen` and of `console_listen`. `door` is `api` or `console`.
 The socket `api.sock` counts in none of them. A connection over HTTP/3 of `console_http3` counts in
 `dns_api_connections_open` and `dns_api_tls_handshake_failures_total` under `console`, with the
-reasons `timeout` and `protocol`, and the four metrics of QUIC count the UDP doors alone.
+reasons `timeout` and `protocol`, and the four metrics of QUIC count the UDP [door](glossary.md#door)s alone.
 
 | Metric                                 | Type    | Labels           | What it counts                                              |
 | -------------------------------------- | ------- | ---------------- | ----------------------------------------------------------- |

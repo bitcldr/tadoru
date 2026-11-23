@@ -1,6 +1,6 @@
 # The History
 
-The History page shows every revision of the settings files, newest first. A revision is one saved
+The History page shows every [revision](../server/glossary.md#revision) of the settings files, newest first. A revision is one saved
 version of all the settings files of the server. For each revision, the page shows its time, who
 made it, what changed and whether the server applied it. An operator or an administrator can
 also roll the settings back to an older revision. To open the page, click "History" in the
@@ -31,7 +31,7 @@ The table has one row for each revision:
     message.
   - "Certificate order (ACME)": the server wrote a check record into a zone, to get or renew its
     own certificate.
-  - "Serial witness": the server wrote a new serial into the files of a zone. The serial witness
+  - "[Serial witness](../server/glossary.md#serial-witness)": the server wrote a new serial into the files of a zone. The serial witness
     keeps a record of the serials that each zone served, so that a serial never goes back.
   - Another word: a newer server sent an origin that this console does not know.
 - "What": what changed. See [What changed](#what-changed).

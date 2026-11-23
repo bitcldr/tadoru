@@ -2,6 +2,8 @@
 
 Give a client a name in `clients.toml`, save the file, and the query log says that name beside
 the address. Nothing is named until you do, and every query is the client `default`.
+The console calls a client a device: a device of the console is an entry of `clients.toml`. The
+[Glossary](glossary.md) defines the other words of this manual.
 
 ```toml
 # ./data/config/clients.toml
@@ -177,7 +179,7 @@ Two files name one source, so a rename takes three steps in this order.
 2. Switch the groups in `clients.toml` to the new id.
 3. Delete the old id from `blocking.toml`.
 
-The watcher makes one revision per file it sees change. Delete the old id first, and one
+The watcher makes one [revision](glossary.md#revision) per file it sees change. Delete the old id first, and one
 revision has a group naming an id that is gone, which the server refuses.
 [Troubleshooting](troubleshooting.md) has that refusal and what it prints.
 
