@@ -328,6 +328,8 @@ pub(crate) fn nsec3_hash(name: &Name<'_>, salt: &[u8], iterations: u16) -> Optio
 mod tests {
     use super::*;
 
+    use tadoru_core::Evidence;
+
     fn name(text: &str) -> Name<'static> {
         Name::from_text(text).unwrap()
     }
@@ -422,6 +424,73 @@ mod tests {
             let top = top.map(|found| (found.name, found.cover.opt_out()));
             assert_eq!(top, bottom, "{asked}");
         }
+    }
+
+    /// The closest encloser of `name` in `evidence`, the zone `example`, by its name.
+    fn encloser_in(evidence: &Evidence, asked: &str) -> Result<Name<'static>, Unproven> {
+        let sets: Vec<&RecordSet> = evidence.sets().iter().collect();
+        let chain = Chain::new(&sets, &name("example")).unwrap();
+        chain
+            .closest_encloser(&name(asked), &mut CryptoBudget::default())
+            .map(|found| found.name)
+    }
+
+    /// An encloser whose record is the parent side of a cut (NS set, SOA clear) or a DNAME owner
+    /// denies nothing below it (RFC 6840 section 4.1). `a.example` is a signed delegation of the
+    /// zone of RFC 5155 appendix A. With DNAME set at `x.w.example`, the name below it that the
+    /// appendix proves through it has no proof either.
+    #[test]
+    fn an_encloser_at_a_cut_or_a_dname_is_an_ancestor_delegation() {
+        use crate::denial::tests::rfc_5155_zone_by;
+        let zone = crate::denial::tests_zone(1, 12);
+        assert_eq!(
+            encloser_in(&zone, "b.a.example"),
+            Err(Unproven::AncestorDelegation)
+        );
+        assert_eq!(
+            encloser_in(&zone, "a.c.x.w.example"),
+            Ok(name("x.w.example")),
+            "the control: appendix B.1"
+        );
+        let dname = rfc_5155_zone_by(1, 12, |owner, types| match owner {
+            "b4um86eghhds6nea196smvmlo4ors995" => Some(vec![RecordType::DNAME]),
+            _ => Some(types.to_vec()),
+        });
+        assert_eq!(
+            encloser_in(&dname, "a.c.x.w.example"),
+            Err(Unproven::AncestorDelegation)
+        );
+    }
+
+    /// The next closer name is one label below the encloser (RFC 5155 section 8.3). A reply that
+    /// strips the records of the names between them leaves a cover of a deeper name, and that proves
+    /// no encloser. Here only the record of the apex stays. It matches `example` and covers the hash
+    /// of `c.x.w.example`, and no record speaks for `w.example` or `x.w.example`.
+    #[test]
+    fn a_cover_below_a_gap_proves_no_encloser() {
+        use crate::denial::tests::rfc_5155_zone_by;
+        let apex_alone = rfc_5155_zone_by(1, 12, |owner, types| {
+            (owner == "0p9mhaveqvm6t7vbl5lop2u3t2rp3tom").then(|| types.to_vec())
+        });
+        assert_eq!(apex_alone.sets().len(), 1);
+        assert_eq!(
+            encloser_in(&apex_alone, "a.c.x.w.example"),
+            Err(Unproven::Missing)
+        );
+        // The control: the same cover, with the records of `w.example` and `x.w.example` kept.
+        let no_gap = rfc_5155_zone_by(1, 12, |owner, types| {
+            [
+                "0p9mhaveqvm6t7vbl5lop2u3t2rp3tom",
+                "k8udemvp1j2f7eg6jebps17vp3n8i58h",
+                "b4um86eghhds6nea196smvmlo4ors995",
+            ]
+            .contains(&owner)
+            .then(|| types.to_vec())
+        });
+        assert_eq!(
+            encloser_in(&no_gap, "a.c.x.w.example"),
+            Ok(name("x.w.example"))
+        );
     }
 
     /// The search hashes each ancestor once whatever the memo holds. A full memo makes every hash of

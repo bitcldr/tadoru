@@ -2132,11 +2132,23 @@ mod tests {
         next: &str,
         types: &[RecordType],
     ) -> Record<'static> {
+        nsec3_of(zone, flags, 12, owner, next, types)
+    }
+
+    /// [`nsec3_at`] with `iterations` in place of 12.
+    fn nsec3_of(
+        zone: &str,
+        flags: u8,
+        iterations: u16,
+        owner: &str,
+        next: &str,
+        types: &[RecordType],
+    ) -> Record<'static> {
         let next = Nsec3::hash_from_base32hex(next.as_bytes()).unwrap();
         let data = Nsec3::new(
             Nsec3Hash::SHA1,
             flags,
-            12,
+            iterations,
             vec![0xAA, 0xBB, 0xCC, 0xDD],
             next,
             TypeBitmap::from_types(types),
@@ -5237,6 +5249,173 @@ mod tests {
             panic!("the chase ends")
         };
         assert_eq!(verdict.validation, Validation::Bogus(Fault::SignerOutside));
+    }
+
+    /// A reply to `example DS` that strips the DS set and keeps the root's NSEC of `example`, with
+    /// NS and DS set, proves no unsigned cut: the NSEC says the DS set exists. Nor does it prove
+    /// that `example` holds no DS. So the zone is Bogus, never Insecure.
+    #[test]
+    fn a_stripped_ds_beside_its_nsec_is_bogus() {
+        let mut world = World::new();
+        let mut authority = world.root.sign(vec![soa(".")]);
+        authority.extend(world.root.sign(vec![nsec(
+            "example",
+            ".",
+            &[RecordType::NS, RecordType::DS],
+        )]));
+        world.reply(
+            "example",
+            RecordType::DS,
+            message("example", RecordType::DS, Rcode::NOERROR, vec![], authority),
+        );
+        let (verdict, _) = world.judge(&www(&world), Speaker::Resolver);
+        assert_eq!(verdict.validation, Validation::Bogus(Fault::NsecMissing));
+    }
+
+    /// The hash of `owner` in the parameters of [`nsec3_at`], in base32hex.
+    fn hashed(owner: &str) -> String {
+        const DIGITS: &[u8; 32] = b"0123456789abcdefghijklmnopqrstuv";
+        let hash = crate::nsec3::nsec3_hash(&name(owner), &[0xAA, 0xBB, 0xCC, 0xDD], 12).unwrap();
+        let (mut out, mut buffer, mut bits) = (String::new(), 0u32, 0u32);
+        for byte in hash {
+            buffer = (buffer << 8) | u32::from(byte);
+            bits += 8;
+            while bits >= 5 {
+                bits -= 5;
+                out.push(char::from(DIGITS[((buffer >> bits) & 31) as usize]));
+            }
+        }
+        out
+    }
+
+    /// A chase that does not know the cut `sub.example`, a signed delegation of `example`, asks for
+    /// the DS of `a.sub.example`. The reply replays the opt-out NSEC3 chain of `example`, whose
+    /// record of `sub.example` has NS and DS set, and whose other span covers `a.sub.example`. The
+    /// closest encloser is then the parent side of a cut, which proves nothing below it (RFC 6840
+    /// section 4.1). So the zone is Bogus, not Insecure by opt-out.
+    #[test]
+    fn a_denial_replayed_across_a_cut_the_chase_does_not_know_is_bogus() {
+        let mut world = World::new();
+        let deep = Signed::new("a.sub.example");
+        let mut links = [
+            (
+                hashed("example"),
+                vec![RecordType::SOA, RecordType::NS, RecordType::DNSKEY],
+            ),
+            (hashed("sub.example"), vec![RecordType::NS, RecordType::DS]),
+        ];
+        links.sort_by(|one, other| one.0.cmp(&other.0));
+        let mut authority = world.example.sign(vec![soa("example")]);
+        for (at, (owner, types)) in links.iter().enumerate() {
+            let next = &links[(at + 1) % links.len()].0;
+            authority.extend(world.example.sign(vec![nsec3(1, owner, next, types)]));
+        }
+        world.reply(
+            "a.sub.example",
+            RecordType::DS,
+            message(
+                "a.sub.example",
+                RecordType::DS,
+                Rcode::NOERROR,
+                vec![],
+                authority,
+            ),
+        );
+        world.answer("a.sub.example", RecordType::DNSKEY, deep.key_set());
+        let reply = message(
+            "www.a.sub.example",
+            RecordType::A,
+            Rcode::NOERROR,
+            deep.sign(vec![a("www.a.sub.example")]),
+            vec![],
+        );
+        let (verdict, _) = world.judge(&reply, Speaker::Resolver);
+        assert_eq!(verdict.validation, Validation::Bogus(Fault::NsecMissing));
+    }
+
+    /// A parent whose NSEC3 records take more than 150 iterations makes its child Insecure with
+    /// the reason of the iterations, once one such record passed its signature (RFC 9276 section
+    /// 3.2). No hash runs. The same record with no signature, or with a byte changed under its
+    /// signature, is Bogus: a reply cannot make a signed zone Insecure with a record of its own.
+    #[test]
+    fn a_parent_of_too_many_iterations_makes_the_child_insecure() {
+        let heavy = |next: &str| {
+            nsec3_of(
+                "example",
+                0,
+                200,
+                "0P9MHAVEQVM6T7VBL5LOP2U3T2RP3TOM",
+                next,
+                &[RecordType::SOA, RecordType::NS, RecordType::DNSKEY],
+            )
+        };
+        for case in ["signed", "no signature", "a changed byte"] {
+            let mut world = World::new();
+            let mut authority = world.example.sign(vec![soa("example")]);
+            match case {
+                "signed" => authority.extend(
+                    world
+                        .example
+                        .sign(vec![heavy("0P9MHAVEQVM6T7VBL5LOP2U3T2RP3TON")]),
+                ),
+                "no signature" => authority.push(heavy("0P9MHAVEQVM6T7VBL5LOP2U3T2RP3TON")),
+                _ => {
+                    let mut signed = world
+                        .example
+                        .sign(vec![heavy("0P9MHAVEQVM6T7VBL5LOP2U3T2RP3TON")]);
+                    // The next hash ends in O, not N, under the signature over N.
+                    signed[0] = heavy("0P9MHAVEQVM6T7VBL5LOP2U3T2RP3TOO");
+                    authority.extend(signed);
+                }
+            }
+            world.reply(
+                "leaf.example",
+                RecordType::DS,
+                message(
+                    "leaf.example",
+                    RecordType::DS,
+                    Rcode::NOERROR,
+                    vec![],
+                    authority,
+                ),
+            );
+            world.reply(
+                "www.leaf.example",
+                RecordType::SOA,
+                message(
+                    "www.leaf.example",
+                    RecordType::SOA,
+                    Rcode::NOERROR,
+                    vec![],
+                    vec![soa("leaf.example")],
+                ),
+            );
+            let unsigned = message(
+                "www.leaf.example",
+                RecordType::A,
+                Rcode::NOERROR,
+                vec![a("www.leaf.example")],
+                vec![],
+            );
+            let mut chase = Chase::new(&unsigned, &unsigned.questions[0], Speaker::Resolver);
+            let (Chased::Done(verdict), _) = world.run(&mut chase, None) else {
+                panic!("{case}: the chase ends");
+            };
+            match case {
+                "signed" => {
+                    assert_eq!(
+                        verdict.validation,
+                        Validation::Insecure(Unsigned::Iterations)
+                    );
+                    assert_eq!(chase.budget.hashes(), 0, "no hash runs");
+                }
+                _ => assert!(
+                    matches!(verdict.validation, Validation::Bogus(_)),
+                    "{case}: {:?}",
+                    verdict.validation
+                ),
+            }
+        }
     }
 
     /// A spent crypto budget is this resolution's, so the store keeps no link of it.

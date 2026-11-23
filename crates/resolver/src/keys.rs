@@ -960,6 +960,46 @@ mod candidate_tests {
         assert_eq!(Support::default().unsupported_ds(&addresses), None);
     }
 
+    /// A DS set of a supported and an unsupported algorithm, or digest, is judged by its supported
+    /// DS alone. Where the DNSKEY set lacks the key that DS names, the match is `Unmatched`, which
+    /// is Bogus, never `Unsupported`: the unsupported DS beside it cannot make the zone Insecure.
+    #[test]
+    fn a_mixed_ds_set_needs_its_supported_key() {
+        let support = Support::default();
+        let named = dnskey(257, 3, Algorithm::ED25519, ed25519(3));
+        let other = dnskey(257, 3, Algorithm::ED25519, ed25519(4));
+        let supported = ds_for("example.com", &named, DigestType::SHA256);
+        let ed448 = Ds::new(
+            named.key_tag(),
+            Algorithm::ED448,
+            DigestType::SHA256,
+            vec![0; 32],
+        );
+        let gost = Ds::new(
+            named.key_tag(),
+            Algorithm::ED25519,
+            DigestType::GOST,
+            vec![0; 32],
+        );
+        for beside in [ed448.clone(), gost.clone()] {
+            let mixed = ds_set("example.com", vec![beside.clone(), supported.clone()]);
+            let without = keys("example.com", vec![other.clone()], support);
+            assert_eq!(
+                without.match_ds(&mixed),
+                DsMatch::Unmatched(Unmatched::NoKey),
+                "{beside:?}"
+            );
+            let with = keys("example.com", vec![named.clone()], support);
+            assert!(matches!(with.match_ds(&mixed), DsMatch::Matched(_)));
+        }
+        let alone = keys("example.com", vec![named.clone()], support);
+        assert_eq!(
+            alone.match_ds(&ds_set("example.com", vec![ed448])),
+            DsMatch::Unsupported(UnsupportedWhy::Algorithm(Algorithm::ED448)),
+            "the control: the unsupported DS alone"
+        );
+    }
+
     /// Two keys of one tag and one algorithm, and an anchor equal to one of them: only that one is an
     /// entry key. The tag alone names both.
     #[test]

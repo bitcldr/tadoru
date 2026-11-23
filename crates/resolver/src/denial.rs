@@ -1108,6 +1108,32 @@ pub(crate) mod tests {
         );
     }
 
+    /// An unsigned cut needs the parent's NSEC at the cut with NS set, and DS, SOA and CNAME clear
+    /// (RFC 6840 section 4.4). The DS bit says the cut has a DS set, the SOA bit makes the owner the
+    /// apex of a zone, and a CNAME owner is no cut. Each is a contradiction, so a reply that strips
+    /// the DS set and keeps its NSEC cannot make the child Insecure.
+    #[test]
+    fn an_unsigned_cut_needs_ns_with_ds_soa_and_cname_clear() {
+        use RecordType as T;
+        let cut = name("sub.example.com");
+        let at_the_cut = |types: &[T]| {
+            let set = nsec("sub.example.com", "z.example.com", types, "example.com");
+            Evidence::new(vec![set], vec![]).unwrap()
+        };
+        let proof = |types: &[T]| {
+            plan(
+                Claim::Unsigned { cut: &cut },
+                &at_the_cut(types),
+                &mut CryptoBudget::default(),
+            )
+            .map(|plan| plan.reach)
+        };
+        assert_eq!(proof(&[T::NS]), Ok(Reach::Whole), "NS alone proves the cut");
+        for types in [&[T::NS, T::DS][..], &[T::NS, T::SOA], &[T::NS, T::CNAME]] {
+            assert_eq!(proof(types), Err(Unproven::Contradicted), "{types:?}");
+        }
+    }
+
     /// A denial set of two records is ambiguous, and it is skipped.
     #[test]
     fn a_set_of_two_denials_is_skipped() {
@@ -1441,6 +1467,16 @@ pub(crate) mod tests {
     /// The chain of appendix A: owner hash, next hash, the types, all with opt-out as the RFC signs
     /// them, or with `flags` in their place.
     pub(crate) fn rfc_5155_zone(flags: u8, iterations: u16) -> Evidence {
+        rfc_5155_zone_by(flags, iterations, |_, types| Some(types.to_vec()))
+    }
+
+    /// The chain of appendix A, with the types of each record that `edit` gives for its owner hash
+    /// and its types. `None` leaves that record out, as a reply that strips it does.
+    pub(crate) fn rfc_5155_zone_by(
+        flags: u8,
+        iterations: u16,
+        edit: impl Fn(&str, &[RecordType]) -> Option<Vec<RecordType>>,
+    ) -> Evidence {
         use RecordType as T;
         let chain: [(&str, &str, &[T]); 12] = [
             (
@@ -1506,6 +1542,7 @@ pub(crate) mod tests {
         ];
         let sets = chain
             .iter()
+            .filter_map(|(owner, next, types)| Some((owner, next, edit(owner, types)?)))
             .map(|(owner, next, types)| {
                 let next = Nsec3::hash_from_base32hex(next.as_bytes()).unwrap();
                 let record = Nsec3::new(
@@ -1514,7 +1551,7 @@ pub(crate) mod tests {
                     iterations,
                     vec![0xAA, 0xBB, 0xCC, 0xDD],
                     next,
-                    TypeBitmap::from_types(types),
+                    TypeBitmap::from_types(&types),
                 )
                 .unwrap();
                 signed(
@@ -1648,6 +1685,103 @@ pub(crate) mod tests {
             Err(Unproven::Contradicted),
             "a.example has DS"
         );
+    }
+
+    /// RFC 5155 section 8.6: a NODATA for DS. A match with DS clear proves it, at a name with data
+    /// and at an unsigned delegation, where the parent's record speaks for DS. With no match, a
+    /// closest encloser proof whose cover of the next closer name is opt-out proves it as far as
+    /// opt-out reaches. Without opt-out it proves nothing.
+    #[test]
+    fn rfc_5155_no_data_for_ds() {
+        use RecordType as T;
+        let zone = rfc_5155_zone(1, 12);
+        let ds_at = |owner: &Name<'_>, evidence: &Evidence| {
+            proved(
+                Claim::NoData {
+                    name: owner,
+                    qtype: T::DS,
+                },
+                evidence,
+            )
+        };
+        let ns1 = name("ns1.example");
+        assert_eq!(
+            ds_at(&ns1, &zone).unwrap(),
+            (
+                vec!["2t7b4g4vsa5smi47k61mv5bv1a22bojr".to_string()],
+                Reach::Whole
+            )
+        );
+        // `a.example` made an unsigned delegation: its record has NS set and DS clear.
+        let unsigned = rfc_5155_zone_by(1, 12, |owner, types| match owner {
+            "35mthgpgcu1qg68fab165klnsnk3dpvl" => Some(vec![T::NS]),
+            _ => Some(types.to_vec()),
+        });
+        let a = name("a.example");
+        assert_eq!(
+            ds_at(&a, &unsigned).unwrap(),
+            (
+                vec!["35mthgpgcu1qg68fab165klnsnk3dpvl".to_string()],
+                Reach::Whole
+            )
+        );
+        assert_eq!(ds_at(&a, &zone), Err(Unproven::Contradicted), "DS is set");
+        let c = name("c.example");
+        assert_eq!(
+            ds_at(&c, &zone).unwrap(),
+            (
+                vec![
+                    "0p9mhaveqvm6t7vbl5lop2u3t2rp3tom".to_string(),
+                    "35mthgpgcu1qg68fab165klnsnk3dpvl".to_string()
+                ],
+                Reach::OptOut
+            )
+        );
+        assert_eq!(
+            ds_at(&c, &rfc_5155_zone(0, 12)),
+            Err(Unproven::Missing),
+            "no opt-out, no proof"
+        );
+    }
+
+    /// An NSEC3 match proves an unsigned cut where NS is set, and DS and SOA are clear (RFC 5155
+    /// section 8.9). With the SOA bit the owner is the apex of a zone, no cut, so a reply cannot
+    /// make a signed child Insecure with the child's own apex record. `a.example` is given the
+    /// types under test in place of its NS and DS.
+    #[test]
+    fn rfc_5155_an_unsigned_cut_needs_the_soa_bit_clear() {
+        use RecordType as T;
+        let cut = name("a.example");
+        let proof = |types: &'static [T]| {
+            let zone = rfc_5155_zone_by(1, 12, |owner, bits| match owner {
+                "35mthgpgcu1qg68fab165klnsnk3dpvl" => Some(types.to_vec()),
+                _ => Some(bits.to_vec()),
+            });
+            proved(Claim::Unsigned { cut: &cut }, &zone).map(|(_, reach)| reach)
+        };
+        assert_eq!(proof(&[T::NS]), Ok(Reach::Whole), "the control");
+        assert_eq!(proof(&[T::NS, T::SOA]), Err(Unproven::Contradicted));
+    }
+
+    /// Opt-out proves only that a delegation has no DS. For any other type, a name that no record
+    /// matches, with no wildcard, under an opt-out cover, has no proof: `Missing`, which is Bogus in
+    /// a signed zone, never Insecure.
+    #[test]
+    fn an_opt_out_cover_proves_no_data_for_ds_alone() {
+        let zone = rfc_5155_zone(1, 12);
+        let c = name("c.example");
+        for qtype in [
+            RecordType::A,
+            RecordType::AAAA,
+            RecordType::NS,
+            RecordType::TXT,
+        ] {
+            assert_eq!(
+                proved(Claim::NoData { name: &c, qtype }, &zone),
+                Err(Unproven::Missing),
+                "{qtype:?}"
+            );
+        }
     }
 
     /// Appendix B.4 and B.5: a wildcard answer and a wildcard NODATA for a.z.w.example, from
