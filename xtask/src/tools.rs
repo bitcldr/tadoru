@@ -1,6 +1,6 @@
 //! What the release build runs and with which variables. The tools are the pins of the planned
 //! commit: the channel of `rust-toolchain.toml`, and zig and cargo-zigbuild of
-//! `mise.release.toml`. The helper resolves each through mise, checks the version it reports, and
+//! `mise.toml`. The helper resolves each through mise, checks the version it reports, and
 //! starts the builds with an empty environment and an allowlist, so nothing of the runner but
 //! the places of its files reaches the bytes of a release.
 
@@ -35,7 +35,7 @@ const CONSOLE_VARIABLES: [&str; 10] = [
 /// repository first.
 const SERVER_VARIABLES: [&str; 5] = ["PATH", "HOME", "TMPDIR", "CARGO_HOME", "RUSTUP_HOME"];
 
-/// The key of cargo-zigbuild in `mise.release.toml`.
+/// The key of cargo-zigbuild in `mise.toml`.
 const ZIGBUILD_KEY: &str = "\"aqua:rust-cross/cargo-zigbuild\"";
 
 /// Every call of mise reads the configuration of the checkout alone: no global or system file,
@@ -80,20 +80,19 @@ impl Mise {
     }
 
     /// The variables of the console build: the allowlist and the configuration of the checkout
-    /// alone. Not `MISE_LOCKED`: mise.toml has no lock, and locked mise would take node and pnpm
-    /// from PATH instead.
+    /// alone. Not `MISE_LOCKED`: mise.lock cannot lock Node, which has only its major in
+    /// mise.toml, so locked mise would take node and pnpm from PATH instead.
     pub fn console_vars(&self) -> Vec<(&'static str, OsString)> {
         let mut vars = passed(&CONSOLE_VARIABLES);
         vars.extend(self.vars());
         vars
     }
 
-    /// The path of a tool of `mise.release.toml`, as mise resolves it in `dir`, with the lock of
-    /// mise.release.lock required, whatever `MISE_LOCKFILE` the runner sets.
+    /// The path of a tool of `mise.toml`, as mise resolves it in `dir`, with the lock of
+    /// mise.lock required, whatever `MISE_LOCKFILE` the runner sets.
     fn which(&self, dir: &Path, tool: &str) -> Result<PathBuf, Error> {
         let mut vars = self.console_vars();
         vars.extend([
-            ("MISE_ENV", "release".into()),
             ("MISE_LOCKFILE", "true".into()),
             ("MISE_LOCKED", "true".into()),
         ]);
@@ -139,8 +138,8 @@ impl Server {
         mise: &Mise,
     ) -> Result<Self, Error> {
         let channel = pin(dir, "rust-toolchain.toml", "[toolchain]", "channel")?;
-        let zig_pin = pin(dir, "mise.release.toml", "[tools]", "zig")?;
-        let zigbuild_pin = pin(dir, "mise.release.toml", "[tools]", ZIGBUILD_KEY)?;
+        let zig_pin = pin(dir, "mise.toml", "[tools]", "zig")?;
+        let zigbuild_pin = pin(dir, "mise.toml", "[tools]", ZIGBUILD_KEY)?;
         let zig = mise.which(dir, "zig")?;
         let zigbuild = mise.which(dir, "cargo-zigbuild")?;
         let home =

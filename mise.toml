@@ -1,7 +1,25 @@
 # The tools of the whole repository, the server and the console in console/ alike. Rust comes
 # from rust-toolchain.toml. `pnpm` must stay the version of `packageManager` in
 # console/package.json, which the image build reads through corepack (tadoru/tests/packaging.rs).
+#
+# zig and cargo-zigbuild are the tools of a release build: `cargo xtask release build`
+# cross-compiles the server for Linux against glibc 2.31 with them. cargo-zigbuild 0.24.0 runs its
+# CI against zig 0.17.0, so the two move together. `release build` reads both pins and refuses
+# another version.
+#
+# mise.lock holds the SHA-256 of each download, for linux-x64 and macos-arm64. `just release-build`
+# and the release workflow install with MISE_LOCKED, so mise refuses a download that the lock
+# lacks or that differs from it. Refresh the lock after a change of any pin with
+# `mise lock -p linux-x64,macos-arm64`. The lock holds no entry for Node, which has only its major
+# here, so an install of Node never runs locked.
 [tools]
 just = "1.59.0"
 node = "26"
 pnpm = "12.14.0"
+zig = "0.17.0"
+"aqua:rust-cross/cargo-zigbuild" = "0.24.0"
+
+# mise neither reads nor writes mise.lock by default, so a plain `mise install` leaves the file
+# clean. A step that wants the lock sets MISE_LOCKFILE=true, as the release build does.
+[settings]
+lockfile = false

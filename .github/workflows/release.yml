@@ -343,7 +343,7 @@ jobs:
           export MISE_CONFIG_DIR="$RUNNER_TEMP/release-mise/config"
           export MISE_CEILING_PATHS="$ceiling"
           export RUSTUP_TOOLCHAIN="$CHANNEL"
-          MISE_ENV=release MISE_LOCKFILE=true MISE_LOCKED=true mise install zig aqua:rust-cross/cargo-zigbuild
+          MISE_LOCKFILE=true MISE_LOCKED=true mise install zig aqua:rust-cross/cargo-zigbuild
           mise install
 
       # Steps 1 to 4: the console once, both binaries, readelf of each, the archives, SHA256SUMS

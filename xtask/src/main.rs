@@ -86,8 +86,8 @@ enum Release {
     /// binaries with `cargo zigbuild`, `readelf` of each (the machine, and no GLIBC_ version
     /// above 2.31) and the --version line where this host runs the amd64 binary, and into --out
     /// the two archives, SHA256SUMS, and plan.json byte for byte. It takes zig and cargo-zigbuild
-    /// from `mise which` with MISE_ENV=release and refuses any tool of another version than its
-    /// pin. The builds start with an empty environment and an allowlist of variables.
+    /// from `mise which` with the lock of mise.lock required and refuses any tool of another
+    /// version than its pin. The builds start with an empty environment and an allowlist of variables.
     Build {
         /// The plan.json of the plan job.
         #[arg(long)]

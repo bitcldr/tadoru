@@ -311,7 +311,7 @@ pub enum Error {
     },
 
     #[error(
-        "{program} reports {found:?}, and the release needs {pinned}; run `MISE_ENV=release mise install` and install the channel of rust-toolchain.toml"
+        "{program} reports {found:?}, and the release needs {pinned}; run `mise install` and install the channel of rust-toolchain.toml"
     )]
     ToolVersion {
         program: String,

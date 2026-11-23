@@ -26,7 +26,7 @@ const FAKES: [(&str, &str); 8] = [
     ),
     (
         "bin/mise",
-        "#!/bin/sh\n[ \"$1 $MISE_ENV\" = \"which release\" ] || exit 2\nenv > @ROOT@/mise-env\necho @ROOT@/tools/$2\n",
+        "#!/bin/sh\n[ \"$1\" = which ] || exit 2\nenv > @ROOT@/mise-env\necho @ROOT@/tools/$2\n",
     ),
     (
         "bin/cargo",
@@ -170,8 +170,8 @@ fn setup() -> Setup {
         "[toolchain]\nchannel = \"1.100.0\"\n",
     );
     write(
-        &work.join("mise.release.toml"),
-        "[tools]\nzig = \"0.17.0\"\n\"aqua:rust-cross/cargo-zigbuild\" = \"0.24.0\"\n",
+        &work.join("mise.toml"),
+        "[tools]\njust = \"1.59.0\"\n\nzig = \"0.17.0\"\n\"aqua:rust-cross/cargo-zigbuild\" = \"0.24.0\"\n",
     );
     write(&work.join(".gitignore"), "/target\n/console/out\n");
     write(&work.join("LICENSE"), "the license\n");
@@ -516,16 +516,12 @@ fn the_payload_holds_both_archives_their_sums_and_the_plan_and_comes_out_the_sam
     );
     assert_eq!(lookup(&console, "MISE_CEILING_PATHS"), Some(real(root)));
     let mise = seen(&setup, "mise-env");
-    for (name, value) in [
-        ("MISE_ENV", "release"),
-        ("MISE_LOCKFILE", "true"),
-        ("MISE_LOCKED", "true"),
-    ] {
+    for (name, value) in [("MISE_LOCKFILE", "true"), ("MISE_LOCKED", "true")] {
         assert_eq!(lookup(&mise, name).as_deref(), Some(value), "{name}");
     }
     for (vars, extra) in [
         (&console, &[][..]),
-        (&mise, &["MISE_ENV", "MISE_LOCKFILE", "MISE_LOCKED"][..]),
+        (&mise, &["MISE_LOCKFILE", "MISE_LOCKED"][..]),
     ] {
         for (name, value) in vars {
             assert!(
