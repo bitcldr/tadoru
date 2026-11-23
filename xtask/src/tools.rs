@@ -30,10 +30,19 @@ const CONSOLE_VARIABLES: [&str; 10] = [
 ];
 
 /// What the server build takes from the runner: the programs, the home and temporary
-/// directories, and the stores of cargo and rustup. The rest it gets from the helper. Cargo
-/// still reads its configuration files, so `refuse_cargo_configs` refuses every one outside the
-/// repository first.
-const SERVER_VARIABLES: [&str; 5] = ["PATH", "HOME", "TMPDIR", "CARGO_HOME", "RUSTUP_HOME"];
+/// directories, the stores of cargo and rustup, and the configuration files that the runner
+/// trusts. Where `cargo` on `PATH` is a shim of mise, the shim reads `mise.toml` of the
+/// checkout, and mise refuses that file without `MISE_TRUSTED_CONFIG_PATHS` because it has a
+/// `[settings]` table. The rest it gets from the helper. Cargo still reads its configuration
+/// files, so `refuse_cargo_configs` refuses every one outside the repository first.
+const SERVER_VARIABLES: [&str; 6] = [
+    "PATH",
+    "HOME",
+    "TMPDIR",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "MISE_TRUSTED_CONFIG_PATHS",
+];
 
 /// The key of cargo-zigbuild in `mise.toml`.
 const ZIGBUILD_KEY: &str = "\"aqua:rust-cross/cargo-zigbuild\"";

@@ -391,6 +391,7 @@ fn helper(setup: &Setup, args: &[&std::ffi::OsStr]) -> (bool, String) {
         )
         .env("CARGO_HOME", stores(setup).0)
         .env("RUSTUP_HOME", stores(setup).1)
+        .env("MISE_TRUSTED_CONFIG_PATHS", &setup.work)
         .env("PATH", search)
         .output()
         .expect("the helper starts");
@@ -472,6 +473,11 @@ fn the_payload_holds_both_archives_their_sums_and_the_plan_and_comes_out_the_sam
             format!("{}/tools/zig", real(root)),
         ),
         ("HOME", std::env::var("HOME").unwrap()),
+        // A shim of mise in place of cargo refuses the checkout without it.
+        (
+            "MISE_TRUSTED_CONFIG_PATHS",
+            setup.work.display().to_string(),
+        ),
         (
             "PATH",
             format!(
