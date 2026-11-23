@@ -70,7 +70,7 @@ pub use rcode::Rcode;
 pub use rdata::{MailName, RData, Soa, TxtData, TxtStrings, UnknownRdata};
 pub use record::Record;
 pub use record_type::RecordType;
-pub use serial::is_ahead;
+pub use serial::{Serial, is_ahead};
 pub use svcb::{ServiceBinding, SvcParam, SvcbError};
 #[cfg(fuzzing)]
 pub use transfer::fuzzing::{transfer_pack_for_fuzzing, transfer_read_for_fuzzing};
