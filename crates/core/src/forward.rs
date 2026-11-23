@@ -280,18 +280,32 @@ impl Forwards {
 /// answer it. So `cache` keeps the spans of each route apart, and `pipeline` names the route. A
 /// stub is a route of its own too: a span that the public root proves for `local.` must not answer
 /// NXDOMAIN for `_ldap._tcp.dc._msdcs.corp.local` under a stub of an Active Directory domain.
+///
+/// The store of the spans owns its route (`Via<'static>`). A route names itself for one query by
+/// borrowing its name, so a read copies nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Via {
+pub enum Via<'a> {
     /// The ordinary upstream list, or the recursive walk.
     Upstream,
     /// A `[[forward]]` entry, named by its suffix, at the trust epoch of its route. A forward that
     /// does not validate stays at 0. A span proven at an older epoch, under a chain store the
     /// forward no longer reads, answers nothing.
-    Forward(Name<'static>, u64),
+    Forward(Name<'a>, u64),
     /// The walk of a stub zone, named by its apex, at the trust epoch of its route. Apart from a
     /// forward at the same name, because the two are two routes. A span proven at an older epoch,
     /// under a chain store the stub no longer reads, answers nothing.
-    Stub(Name<'static>, u64),
+    Stub(Name<'a>, u64),
+}
+
+impl Via<'_> {
+    /// The same route, owning its name, as the store of the spans keeps it.
+    pub fn into_owned(self) -> Via<'static> {
+        match self {
+            Self::Upstream => Via::Upstream,
+            Self::Forward(suffix, epoch) => Via::Forward(suffix.into_owned(), epoch),
+            Self::Stub(apex, epoch) => Via::Stub(apex.into_owned(), epoch),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -32,7 +32,7 @@ const LARGEST_SHARE: usize = 16;
 /// What one bucket of a shard's map holds, without its control byte. For the tests of the table
 /// count, which read the floor of the allocation as capacity times this.
 #[cfg(test)]
-pub(crate) const SLOT: usize = size_of::<(Arc<CacheKey>, Held)>();
+pub(crate) const SLOT: usize = size_of::<(Arc<CacheKey<'static>>, Held)>();
 
 /// The control bytes std's table keeps past its last bucket: one group, which is sixteen bytes at
 /// most.
@@ -57,8 +57,8 @@ const SLACK: usize = 8;
 /// records where in the list its key sits so that removing one costs nothing.
 #[derive(Debug)]
 pub(crate) struct Shard {
-    names: HashMap<Arc<CacheKey>, Held>,
-    sample: Vec<Arc<CacheKey>>,
+    names: HashMap<Arc<CacheKey<'static>>, Held>,
+    sample: Vec<Arc<CacheKey<'static>>>,
     /// What the entries account for. The tables are added in [`Shard::accounted_bytes`]: the map
     /// at the buckets `map_slots` gives, and the list and the counting table at their capacity.
     entry_bytes: usize,
@@ -92,7 +92,7 @@ pub(crate) struct Moment {
 /// expiry time and a hash, which are easy to pass in the wrong order and
 /// impossible to notice.
 pub(crate) struct Incoming {
-    pub(crate) key: CacheKey,
+    pub(crate) key: CacheKey<'static>,
     pub(crate) set: RecordSet,
     /// The hash of the name, computed once by the cache and used both to pick
     /// this shard and to find the name's counters in the sketch.
@@ -105,7 +105,7 @@ pub(crate) struct Incoming {
 
 /// A negative answer, and what the shard needs to file it.
 pub(crate) struct Denied {
-    pub(crate) key: CacheKey,
+    pub(crate) key: CacheKey<'static>,
     pub(crate) hash: u64,
     /// `None` denies every type at the name; `Some` denies one of them.
     pub(crate) rtype: Option<RecordType>,
@@ -117,7 +117,7 @@ pub(crate) struct Denied {
 
 /// A question that could not be answered, and what the shard needs to file it.
 pub(crate) struct Failure {
-    pub(crate) key: CacheKey,
+    pub(crate) key: CacheKey<'static>,
     pub(crate) hash: u64,
     pub(crate) rtype: RecordType,
     /// `Failed`, or the whole answer that failed validation.
@@ -129,8 +129,8 @@ pub(crate) struct Failure {
 
 /// What a flush of everything took out of a shard, dropped once the lock is let go.
 pub(crate) struct Cleared {
-    names: HashMap<Arc<CacheKey>, Held>,
-    _sample: Vec<Arc<CacheKey>>,
+    names: HashMap<Arc<CacheKey<'static>>, Held>,
+    _sample: Vec<Arc<CacheKey<'static>>>,
 }
 
 impl Cleared {
@@ -237,14 +237,14 @@ impl Price {
                 + value_bytes
                 + table
                 + size_of::<Held>()
-                + size_of::<Arc<CacheKey>>() * 2,
+                + size_of::<Arc<CacheKey<'static>>>() * 2,
         }
     }
 
     /// The price of `set` stored alone under `key`, as the value it is stored as: what the set
     /// owns and the block of its `Arc`. So the price kept is what the entry measures after the
     /// write.
-    pub(crate) fn of_set(set: &RecordSet, key: &CacheKey) -> Self {
+    pub(crate) fn of_set(set: &RecordSet, key: &CacheKey<'_>) -> Self {
         Self::of(set.shared_heap_size(), key.heap_size(), Shape::Types(1))
     }
 }
@@ -382,7 +382,7 @@ impl Shard {
     /// rule that can only be checked afterwards.
     fn store(
         &mut self,
-        key: CacheKey,
+        key: CacheKey<'static>,
         hash: u64,
         price: Price,
         at: Moment,
@@ -477,24 +477,28 @@ impl Shard {
         true
     }
 
-    pub(crate) fn get(
-        &self,
-        key: &CacheKey,
+    /// The key can borrow, as the key of a lookup does. The map is keyed by owned keys, and it reads
+    /// as a map of keys of the shorter life of the borrowed one, so the borrowed key finds them. That
+    /// view lives no longer than the key, so the entry it gives does not either: each reader here
+    /// ties the life of its key to the life of its answer.
+    pub(crate) fn get<'s>(
+        &'s self,
+        key: &CacheKey<'s>,
         rtype: RecordType,
         now: Instant,
         tick: u64,
-    ) -> Option<&Cached> {
+    ) -> Option<&'s Cached> {
         self.names.get(key)?.entry.get(rtype, now, tick)
     }
 
-    pub(crate) fn get_or_stale(
-        &self,
-        key: &CacheKey,
+    pub(crate) fn get_or_stale<'s>(
+        &'s self,
+        key: &CacheKey<'s>,
         rtype: RecordType,
         now: Instant,
         window: Duration,
         tick: u64,
-    ) -> Option<(&Cached, crate::Freshness)> {
+    ) -> Option<(&'s Cached, crate::Freshness)> {
         self.names
             .get(key)?
             .entry
@@ -547,7 +551,7 @@ impl Shard {
     }
 
     /// Whether the name holds data: an entry of a type or a denial.
-    pub(crate) fn holds_data(&self, key: &CacheKey) -> bool {
+    pub(crate) fn holds_data(&self, key: &CacheKey<'_>) -> bool {
         self.names
             .get(key)
             .is_some_and(|held| held.entry.holds_data())
@@ -558,7 +562,7 @@ impl Shard {
     /// them, because they are newer than the file.
     pub(crate) fn restore(
         &mut self,
-        key: CacheKey,
+        key: CacheKey<'static>,
         hash: u64,
         values: Vec<(
             Option<RecordType>,
@@ -601,8 +605,8 @@ impl Shard {
     /// Remove every name `doomed` picks, and say how many went. Through [`Shard::remove`], the path
     /// eviction takes, so the sample list and the bytes stay in step, and without the eviction
     /// counter, which is for memory pressure alone.
-    pub(crate) fn flush_where(&mut self, doomed: impl Fn(&CacheKey) -> bool) -> usize {
-        let keys: Vec<Arc<CacheKey>> = self
+    pub(crate) fn flush_where(&mut self, doomed: impl Fn(&CacheKey<'_>) -> bool) -> usize {
+        let keys: Vec<Arc<CacheKey<'static>>> = self
             .names
             .keys()
             .filter(|key| doomed(key))
@@ -617,7 +621,7 @@ impl Shard {
     /// Take the denial of the whole name and the DNAME out of each key of `name`, and say how many
     /// keys lost one. A key left with nothing goes whole.
     pub(crate) fn trim_above(&mut self, name: &Name<'_>) -> usize {
-        let keys: Vec<Arc<CacheKey>> = self
+        let keys: Vec<Arc<CacheKey<'static>>> = self
             .names
             .keys()
             .filter(|key| key.name == *name)
@@ -685,7 +689,7 @@ impl Shard {
     }
 
     /// The entry of one key, for a browse.
-    pub(crate) fn entry(&self, key: &CacheKey) -> Option<&NameEntry> {
+    pub(crate) fn entry<'s>(&'s self, key: &CacheKey<'s>) -> Option<&'s NameEntry> {
         self.names.get(key).map(|held| &held.entry)
     }
 
@@ -724,11 +728,20 @@ impl Shard {
     }
 
     /// The entry under `rtype` at a name, live or not, for the prefetch claim.
-    pub(crate) fn entry_of(&self, key: &CacheKey, rtype: RecordType) -> Option<&Cached> {
+    pub(crate) fn entry_of<'s>(
+        &'s self,
+        key: &CacheKey<'s>,
+        rtype: RecordType,
+    ) -> Option<&'s Cached> {
         self.names.get(key)?.entry.typed(rtype)
     }
 
-    pub(crate) fn denial(&self, key: &CacheKey, now: Instant, tick: u64) -> Option<&Cached> {
+    pub(crate) fn denial<'s>(
+        &'s self,
+        key: &CacheKey<'s>,
+        now: Instant,
+        tick: u64,
+    ) -> Option<&'s Cached> {
         self.names.get(key)?.entry.denial(now, tick)
     }
 
@@ -743,7 +756,7 @@ impl Shard {
     /// Whether the name holds anything under `rtype`, live or kept for the stale
     /// window. For the tests of the sweep, which have no reader of stale data yet.
     #[cfg(test)]
-    pub(crate) fn holds(&self, key: &CacheKey, rtype: RecordType) -> bool {
+    pub(crate) fn holds(&self, key: &CacheKey<'_>, rtype: RecordType) -> bool {
         self.names
             .get(key)
             .is_some_and(|held| held.entry.holds(rtype))
@@ -778,7 +791,7 @@ impl Shard {
     /// What the map is counted at: every bucket it holds, with its control byte.
     #[cfg(test)]
     pub(crate) fn counted_map_bytes(&self) -> usize {
-        map_bytes::<Arc<CacheKey>, Held>(self.map_slots.max(self.names.capacity()))
+        map_bytes::<Arc<CacheKey<'static>>, Held>(self.map_slots.max(self.names.capacity()))
     }
 
     /// What the entries account for, without the tables.
@@ -800,14 +813,14 @@ impl Shard {
     /// map has, filled, spare, held in reserve or left as a tombstone, and the
     /// list eviction samples from.
     fn table_bytes(&self) -> usize {
-        map_bytes::<Arc<CacheKey>, Held>(self.map_slots.max(self.names.capacity()))
+        map_bytes::<Arc<CacheKey<'static>>, Held>(self.map_slots.max(self.names.capacity()))
             + self.other_table_bytes()
     }
 
     /// The list eviction samples from and the counting table: what the shard holds beside its
     /// map and its entries.
     fn other_table_bytes(&self) -> usize {
-        self.sample.capacity() * size_of::<Arc<CacheKey>>() + self.asked.heap_size()
+        self.sample.capacity() * size_of::<Arc<CacheKey<'static>>>() + self.asked.heap_size()
     }
 
     /// Whether a newcomer that occupies `cost` fits: its bytes in the budget, and a slot in a map
@@ -842,10 +855,10 @@ impl Shard {
             .entry_bytes
             .saturating_sub(freed)
             .saturating_add(cost)
-            .saturating_add(map_bytes::<Arc<CacheKey>, Held>(grown_slots(
+            .saturating_add(map_bytes::<Arc<CacheKey<'static>>, Held>(grown_slots(
                 self.map_slots,
             )))
-            .saturating_add(list * size_of::<Arc<CacheKey>>())
+            .saturating_add(list * size_of::<Arc<CacheKey<'static>>>())
             .saturating_add(self.asked.heap_size());
         grown <= self.budget
     }
@@ -884,7 +897,7 @@ impl Shard {
     /// that the rule is asked at all: a name already held, or one that fits in the room left, or
     /// one too large to keep, never meets it.
     #[cfg(test)]
-    pub(crate) fn pricing(&self, key: &CacheKey, set: &RecordSet) -> Pricing {
+    pub(crate) fn pricing(&self, key: &CacheKey<'_>, set: &RecordSet) -> Pricing {
         let price = Price::of_set(set, key);
         Pricing {
             held: self.names.contains_key(key),
@@ -944,7 +957,7 @@ impl Shard {
         // afterwards without comparing them would let a name that beat one cold
         // entry take several warm ones with it. Found by review.
         let wanted = self.asked.estimate(hash);
-        let mut chosen: Vec<Arc<CacheKey>> = Vec::new();
+        let mut chosen: Vec<Arc<CacheKey<'static>>> = Vec::new();
         let (mut freed, mut removed) = (0, 0);
         while !self.has_room_after(cost, freed, removed) {
             let Some(victim) = self.coldest_but(tick, &chosen) else {
@@ -968,7 +981,7 @@ impl Shard {
         true
     }
 
-    fn estimate(&self, key: &Arc<CacheKey>) -> u8 {
+    fn estimate(&self, key: &Arc<CacheKey<'static>>) -> u8 {
         self.asked
             .estimate(self.names.get(key).map_or(0, |held| held.hash))
     }
@@ -1050,19 +1063,23 @@ impl Shard {
     /// smaller than eight and the choice slightly worse; it never makes it
     /// wrong, and paying for distinct draws would cost more than the accuracy
     /// is worth.
-    fn coldest(&self, tick: u64) -> Option<Arc<CacheKey>> {
+    fn coldest(&self, tick: u64) -> Option<Arc<CacheKey<'static>>> {
         self.coldest_but(tick, &[])
     }
 
     /// [`Shard::coldest`] among the names that `spared` does not hold, which are those admission
     /// has already chosen to evict. Where every draw lands on one of them, the first name in the
     /// list that is not one is the answer, so a shard with names left still has a victim.
-    fn coldest_but(&self, tick: u64, spared: &[Arc<CacheKey>]) -> Option<Arc<CacheKey>> {
+    fn coldest_but(
+        &self,
+        tick: u64,
+        spared: &[Arc<CacheKey<'static>>],
+    ) -> Option<Arc<CacheKey<'static>>> {
         if self.sample.is_empty() {
             return None;
         }
 
-        let mut worst: Option<((u8, u64), &Arc<CacheKey>)> = None;
+        let mut worst: Option<((u8, u64), &Arc<CacheKey<'static>>)> = None;
         for draw in 0..SAMPLE {
             let index = self.draw(tick, draw) % self.sample.len();
             let key = &self.sample[index];
@@ -1092,7 +1109,7 @@ impl Shard {
 
     /// The victim eviction would pick at `tick`, for a test that has to know it.
     #[cfg(test)]
-    pub(crate) fn coldest_at(&self, tick: u64) -> Option<Arc<CacheKey>> {
+    pub(crate) fn coldest_at(&self, tick: u64) -> Option<Arc<CacheKey<'static>>> {
         self.coldest(tick)
     }
 
@@ -1114,7 +1131,7 @@ impl Shard {
     }
 
     /// Drop a name and give its bytes back.
-    fn remove(&mut self, key: &Arc<CacheKey>) {
+    fn remove(&mut self, key: &Arc<CacheKey<'static>>) {
         let Some(held) = self.names.get(key) else {
             return;
         };
@@ -1129,7 +1146,7 @@ impl Shard {
     /// entry that moved is told where it went. Leaving the list alone would let
     /// it name entries that are gone, and those keys would hold their names in
     /// memory where the accounting cannot see them.
-    fn forget(&mut self, key: &Arc<CacheKey>) {
+    fn forget(&mut self, key: &Arc<CacheKey<'static>>) {
         let Some(held) = self.names.remove(key) else {
             return;
         };

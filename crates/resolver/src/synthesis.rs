@@ -29,7 +29,7 @@ pub fn learn(
     cache: &Cache,
     generation: Generation,
     verdict: &Verdict,
-    via: &Via,
+    via: &Via<'_>,
     arrived: Instant,
 ) {
     if verdict.validation.kept().is_none() {

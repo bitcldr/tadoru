@@ -87,10 +87,10 @@ impl CachedAnswer {
 ///
 /// Where `aggressive` is given, a name the chain ends at can be answered from the spans of proven
 /// denials. See [`from_spans`].
-pub fn assemble(
+pub fn assemble<'p>(
     cache: &Cache,
     question: &Question<'_>,
-    partition: impl Into<Partition>,
+    partition: impl Into<Partition<'p>>,
     prefetch: Option<Prefetch>,
     aggressive: Option<Aggressive<'_>>,
     now: Instant,
@@ -114,10 +114,10 @@ pub fn assemble(
 /// The recursive mode's lookup. The climb starts at the end of the alias chain, because that is the
 /// name that went unanswered, and the aliases that led there stay in the answer. See
 /// [`denial_above`] for the limits.
-pub fn assemble_reaching(
+pub fn assemble_reaching<'p>(
     cache: &Cache,
     question: &Question<'_>,
-    partition: impl Into<Partition>,
+    partition: impl Into<Partition<'p>>,
     delegations: &Delegations,
     prefetch: Option<Prefetch>,
     aggressive: Option<Aggressive<'_>>,
@@ -145,10 +145,10 @@ pub fn assemble_reaching(
 /// denial the walk proved while it lives, and a stale one covers a subtree nobody asked about. And
 /// it reads past a failure, because `Cache::get_or_stale` never answers one. Each link keeps its
 /// own time to live: a fresh alias what is left of it, a stale link the stale answer time to live.
-pub fn assemble_stale(
+pub fn assemble_stale<'p>(
     cache: &Cache,
     question: &Question<'_>,
-    partition: impl Into<Partition>,
+    partition: impl Into<Partition<'p>>,
     wall: u32,
     now: Instant,
 ) -> Option<CachedAnswer> {
@@ -168,7 +168,7 @@ pub fn assemble_stale(
 #[derive(Debug, Clone, Copy)]
 pub struct Aggressive<'a> {
     /// The route the name goes by. A span proven on one route answers nothing on another.
-    pub via: &'a Via,
+    pub via: &'a Via<'a>,
     /// The wall clock in seconds since 1970, as the clock gate trusts it. A span past the
     /// expiration of a signature over it answers nothing.
     pub wall: u32,
@@ -196,22 +196,22 @@ pub struct Due {
 ///
 /// Read where the plain cache misses, for the late counter. One peek at the question's name alone
 /// misses a live alias whose target expired, so the walk follows the chain.
-pub fn due_at(
+pub fn due_at<'p>(
     cache: &Cache,
     question: &Question<'_>,
-    partition: impl Into<Partition>,
+    partition: impl Into<Partition<'p>>,
     rule: Prefetch,
     now: Instant,
 ) -> Option<Due> {
     let partition = partition.into();
-    let mut wanted = question.name.clone().into_owned();
+    let mut wanted = question.name.borrowed();
     let mut due = Due {
         at: None,
         asked: false,
         expired: false,
     };
     let mut first = true;
-    let mut seen: Vec<Name<'static>> = Vec::new();
+    let mut seen: Vec<Name<'_>> = Vec::new();
     let note = |peeked: &cache::Peek, first: bool, due: &mut Due| {
         if first {
             due.asked = peeked.asked;
@@ -230,7 +230,7 @@ pub fn due_at(
         }
     };
     for _ in 0..=MAX_HOPS {
-        let key = CacheKey::within(wanted.clone(), question.qclass, &partition);
+        let key = CacheKey::borrowing(&wanted, question.qclass, &partition);
         if let Some(peeked) = cache.peek(&key, question.qtype, now) {
             note(&peeked, first, &mut due);
             return Some(due);
@@ -276,7 +276,7 @@ enum Read<'a> {
 fn lookup(
     cache: &Cache,
     question: &Question<'_>,
-    partition: &Partition,
+    partition: &Partition<'_>,
     read: Read<'_>,
     now: Instant,
 ) -> Option<CachedAnswer> {
@@ -284,7 +284,9 @@ fn lookup(
     // The proof of each link that a wildcard made, for the authority section. A validator behind
     // this server cannot judge such a link without it.
     let mut proofs: Vec<Record<'static>> = Vec::new();
-    let mut wanted = question.name.clone().into_owned();
+    // Borrowed from the question, and then owned by each alias target in turn, so no hop copies
+    // the name it reads.
+    let mut wanted = question.name.borrowed();
     let mut freshness = Freshness::Fresh;
     // The weakest state of the links read so far, or `None` before the first.
     let mut validation: Option<Validation> = None;
@@ -294,17 +296,17 @@ fn lookup(
         Read::Fresh { prefetch, .. } => prefetch,
         Read::Stale { .. } => None,
     };
-    let mut due: Option<(CacheKey, RecordType, Instant)> = None;
-    let mut note_due = |key: &CacheKey, rtype: RecordType, hit: &cache::Hit| {
+    let mut due: Option<(CacheKey<'static>, RecordType, Instant)> = None;
+    let mut note_due = |key: &CacheKey<'_>, rtype: RecordType, hit: &cache::Hit| {
         if let Some(rule) = rule
             && due.is_none()
             && hit.set().is_some()
             && rule.due(hit.stored, hit.expires_at.saturating_duration_since(now))
         {
-            due = Some((key.clone(), rtype, hit.expires_at));
+            due = Some((key.clone().into_owned(), rtype, hit.expires_at));
         }
     };
-    let get = |key: &CacheKey, rtype: RecordType| match read {
+    let get = |key: &CacheKey<'_>, rtype: RecordType| match read {
         Read::Fresh { .. } => cache.get(key, rtype, now),
         Read::Stale { wall } => cache.get_or_stale(key, rtype, now, wall),
     };
@@ -313,7 +315,7 @@ fn lookup(
     // gets the lookup that answers it. Counting the terminal lookup as a hop
     // would make the limit one shorter than it says.
     for _ in 0..=MAX_HOPS {
-        let key = CacheKey::within(wanted.clone(), question.qclass, partition);
+        let key = CacheKey::borrowing(&wanted, question.qclass, partition);
 
         // Once per name, before either lookup. The admission policy is asking
         // "was this name wanted", and a name is wanted once per query however
@@ -530,10 +532,10 @@ fn expanded(
     cache: &Cache,
     wildcard: &Wildcard,
     question: &Question<'_>,
-    partition: &Partition,
+    partition: &Partition<'_>,
     now: Instant,
 ) -> Option<RecordSet> {
-    let key = CacheKey::within(wildcard.source().clone(), question.qclass, partition);
+    let key = CacheKey::borrowing(wildcard.source(), question.qclass, partition);
     let hit = cache.get(&key, question.qtype, now)?;
     wildcard.answer(hit.set()?, hit.validation, hit.ttl)
 }
@@ -568,7 +570,7 @@ fn denial_above(
     cache: &Cache,
     name: &Name<'_>,
     question: &Question<'_>,
-    partition: &Partition,
+    partition: &Partition<'_>,
     delegations: &Delegations,
     now: Instant,
 ) -> Option<(Vec<Record<'static>>, Validation)> {
@@ -580,7 +582,7 @@ fn denial_above(
         if delegations.is_cut(&at) {
             return None;
         }
-        let key = CacheKey::within(at.clone(), question.qclass, partition);
+        let key = CacheKey::borrowing(&at, question.qclass, partition);
         if cache
             .get(&key, RecordType::DNAME, now)
             .is_some_and(|hit| hit.set().is_some())
@@ -615,8 +617,8 @@ fn denial_above(
 fn from_spans(
     cache: &Cache,
     question: &Question<'_>,
-    name: &Name<'static>,
-    partition: &Partition,
+    name: &Name<'_>,
+    partition: &Partition<'_>,
     reach: Option<&Delegations>,
     aggressive: &Aggressive<'_>,
     now: Instant,
@@ -632,11 +634,11 @@ fn from_spans(
     let mut at: Name<'static> = if question.qtype == RecordType::DS {
         name.parent()?.into_owned()
     } else {
-        name.clone()
+        name.clone().into_owned()
     };
     loop {
         if &at != name {
-            let key = CacheKey::within(at.clone(), question.qclass, partition);
+            let key = CacheKey::borrowing(&at, question.qclass, partition);
             if cache
                 .get(&key, RecordType::DNAME, now)
                 .is_some_and(|hit| hit.set().is_some())
@@ -762,19 +764,22 @@ mod tests {
     /// `www CNAME back` sits in the part of a stub and in the shared part, and each part holds an
     /// address of its own for the target. Each route reads its own address, a target that its part
     /// lacks is a miss rather than the address of the other part, and the stale read takes the part
-    /// too.
+    /// too. A forward at its trust epoch is a third part, read as a route names it for one query,
+    /// through a part that borrows its suffix, so each hop of the chain reads through a borrowed key.
     #[test]
     fn a_chain_is_read_in_the_part_of_its_route() {
         let now = Instant::now();
         let stub =
             tadoru_core::Partition::in_stub(Generation::INITIAL, name(b"\x07example\x03com\x00"));
         let shared = tadoru_core::Partition::from(Generation::INITIAL);
+        let forward = tadoru_core::Partition::in_forward(Generation::INITIAL, name(b"\x03com\x00"))
+            .at_epoch(1);
         let target = b"\x04back\x07example\x03com\x00";
         let set = |record| RecordSet::new(vec![record]).expect("a set");
         // The chain of `www` in each part, with the target there where `targets` names the part.
-        let filled = |targets: &[&tadoru_core::Partition]| {
+        let filled = |targets: &[&tadoru_core::Partition<'_>]| {
             let cache = cache();
-            for (part, last) in [(&stub, 1), (&shared, 2)] {
+            for (part, last) in [(&stub, 1), (&shared, 2), (&forward, 3)] {
                 assert!(cache.insert(
                     part.clone(),
                     set(alias(WWW, target, 300)),
@@ -788,11 +793,11 @@ mod tests {
             }
             cache
         };
-        let read = |cache: &Cache, part: &tadoru_core::Partition| {
+        let read = |cache: &Cache, part: &tadoru_core::Partition<'_>| {
             let found = assemble(
                 cache,
                 &question(WWW, RecordType::A),
-                part.clone(),
+                part.borrowed(),
                 None,
                 None,
                 now,
@@ -800,9 +805,20 @@ mod tests {
             Some(found.records.last()?.rdata.clone())
         };
         let a = |last| RData::A(Ipv4Addr::new(192, 0, 2, last));
-        let both = filled(&[&stub, &shared]);
+        let both = filled(&[&stub, &shared, &forward]);
         assert_eq!(read(&both, &stub), Some(a(1)), "the stub");
         assert_eq!(read(&both, &shared), Some(a(2)), "the shared part");
+        assert_eq!(read(&both, &forward), Some(a(3)), "the forward");
+        assert_eq!(
+            read(&filled(&[&stub, &shared]), &forward),
+            None,
+            "the forward read the target of another part"
+        );
+        assert_eq!(
+            read(&both, &forward.clone().at_epoch(2)),
+            None,
+            "a later epoch of the forward read the old chain"
+        );
         let stale = assemble_stale(
             &both,
             &question(WWW, RecordType::A),

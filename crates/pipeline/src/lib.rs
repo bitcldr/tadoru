@@ -1538,7 +1538,7 @@ impl Policy {
     /// the part of its stub, or of its `[[forward]]`, at the trust epoch of the route,
     /// and the shared part for every other route. A name at or below a cut of a zone of this server
     /// goes on past the cut, as [`Policy::stub_of`] reads it.
-    fn part_of(&self, name: &Name<'_>, qtype: RecordType) -> tadoru_core::Partition {
+    fn part_of(&self, name: &Name<'_>, qtype: RecordType) -> tadoru_core::Partition<'_> {
         let generation = self.cache_generation;
         let question = Question {
             name: name.clone().into_owned(),
@@ -2193,7 +2193,7 @@ impl Policy {
 
     /// The part of the cache of each `[[forward]]`, at its trust epoch: what a snapshot
     /// holds beside the shared part, and where a load files the names of each forward.
-    fn forward_parts(&self) -> Vec<tadoru_core::Partition> {
+    fn forward_parts(&self) -> Vec<tadoru_core::Partition<'_>> {
         self.by_suffix
             .iter()
             .map(|(_, forwarder)| forwarder.partition(self.cache_generation))
@@ -2293,9 +2293,12 @@ impl StubRoute {
     /// The part of the cache of this route under `generation`: the part of its forwarder, at its
     /// trust epoch, or the part of its apex at the trust epoch of the route where it has no servers
     /// to ask, which a refresh that loses the servers moves.
-    fn partition(&self, generation: Generation) -> tadoru_core::Partition {
+    fn partition(&self, generation: Generation) -> tadoru_core::Partition<'_> {
         self.forwarder.as_ref().map_or_else(
-            || tadoru_core::Partition::in_stub(generation, self.apex.clone()).at_epoch(self.epoch),
+            || {
+                tadoru_core::Partition::in_stub(generation, self.apex.borrowed())
+                    .at_epoch(self.epoch)
+            },
             |forwarder| forwarder.partition(generation),
         )
     }
@@ -3246,7 +3249,7 @@ struct ChaseHolds {
 /// tailored answer of one network is no answer for another, so the option is part of the key.
 /// Review found a Bogus target of one network served to the next.
 type HoldKey = (
-    tadoru_core::Partition,
+    tadoru_core::Partition<'static>,
     Name<'static>,
     RecordType,
     Class,
@@ -5152,8 +5155,11 @@ impl DnsService {
                     ttl: denied.ttl,
                     stale: denied.stale,
                     validation: denied.validation,
-                    stub: ds_part.route.stub().cloned(),
-                    forward: ds_part.route.forward().cloned(),
+                    stub: ds_part.route.stub().map(|apex| apex.clone().into_owned()),
+                    forward: ds_part
+                        .route
+                        .forward()
+                        .map(|suffix| suffix.clone().into_owned()),
                 });
             }
             answers.entries.extend(ds);
@@ -5222,7 +5228,11 @@ impl DnsService {
         cached::Survey {
             name: name.clone().into_owned(),
             stub: stub.filter(|_| names).map(|stub| stub.apex.clone()),
-            forward: part.route.forward().filter(|_| names).cloned(),
+            forward: part
+                .route
+                .forward()
+                .filter(|_| names)
+                .map(|suffix| suffix.clone().into_owned()),
             entries: answers.entries,
             does_not_exist: answers.does_not_exist,
             denied_by: denied_by.filter(|_| names),
@@ -7616,7 +7626,7 @@ impl DnsService {
         subnet: Option<dns_proto::ClientSubnet>,
     ) -> Option<Answer<'static>> {
         let key = (
-            forwarder.partition(policy.cache_generation),
+            forwarder.partition(policy.cache_generation).into_owned(),
             question.name.clone().into_owned(),
             question.qtype,
             question.qclass,
@@ -7682,7 +7692,7 @@ impl DnsService {
         });
         let now = Instant::now();
         let key = (
-            forwarder.partition(policy.cache_generation),
+            forwarder.partition(policy.cache_generation).into_owned(),
             question.name.clone().into_owned(),
             question.qtype,
             question.qclass,
@@ -8180,10 +8190,11 @@ impl DnsService {
                     // A client asked for this name in the entry's life, which the late counter of
                     // the prefetch reads. Only here, after a client's hit.
                     if policy.settings.prefetch.is_some() && client.is_some() {
-                        let key = tadoru_core::CacheKey::within(
-                            request.question.name.clone().into_owned(),
+                        let partition = forwarder.partition(policy.cache_generation);
+                        let key = tadoru_core::CacheKey::borrowing(
+                            &request.question.name,
                             request.question.qclass,
-                            &forwarder.partition(policy.cache_generation),
+                            &partition,
                         );
                         self.inner.cache.mark_asked(
                             &key,
@@ -9547,14 +9558,18 @@ impl Forwarder {
     /// route validates, it served the router's set as it was, unchecked. The stub arm stays first,
     /// because the walk of a stub has a suffix of its own. Found by
     /// review.
-    fn partition(&self, generation: Generation) -> tadoru_core::Partition {
+    ///
+    /// The part borrows the name of the route, so a query that names its part copies nothing. A
+    /// store that keeps the part owns a copy ([`tadoru_core::Partition::into_owned`]).
+    fn partition(&self, generation: Generation) -> tadoru_core::Partition<'_> {
         match (&self.walk, &self.suffix) {
             (Some(RouteWalk::Stub(walk)), _) => {
-                tadoru_core::Partition::in_stub(generation, walk.start().apex().clone())
+                tadoru_core::Partition::in_stub(generation, walk.start().apex().borrowed())
                     .at_epoch(self.epoch)
             }
             (None, Some(suffix)) => {
-                tadoru_core::Partition::in_forward(generation, suffix.clone()).at_epoch(self.epoch)
+                tadoru_core::Partition::in_forward(generation, suffix.borrowed())
+                    .at_epoch(self.epoch)
             }
             _ => generation.into(),
         }
@@ -9574,11 +9589,14 @@ impl Forwarder {
     /// answering a name of another.
     /// `Policy::route` picks the destination, so its suffix is the route: the apex of the walk of a
     /// stub, or the suffix of a `[[forward]]`. A stub and a forward at one name are two routes,
-    /// so neither reads the spans of the other.
-    fn via(&self) -> Via {
+    /// so neither reads the spans of the other. It borrows the name of the route, as
+    /// [`Forwarder::partition`] does.
+    fn via(&self) -> Via<'_> {
         match (&self.walk, &self.suffix) {
-            (Some(RouteWalk::Stub(walk)), _) => Via::Stub(walk.start().apex().clone(), self.epoch),
-            (_, Some(suffix)) => Via::Forward(suffix.clone(), self.epoch),
+            (Some(RouteWalk::Stub(walk)), _) => {
+                Via::Stub(walk.start().apex().borrowed(), self.epoch)
+            }
+            (_, Some(suffix)) => Via::Forward(suffix.borrowed(), self.epoch),
             (_, None) => Via::Upstream,
         }
     }
@@ -30050,7 +30068,7 @@ mod tests {
     #[tokio::test]
     async fn a_forwarded_denial_keeps_its_spans_on_its_route() {
         let (local, _, anchor) = signed_denying().await;
-        let spanned = |service: &DnsService, via: &tadoru_core::Via| {
+        let spanned = |service: &DnsService, via: &tadoru_core::Via<'_>| {
             let wall = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap();
@@ -47081,6 +47099,78 @@ mod tests {
             query
         }
 
+        /// The part of the cache and the route of the spans that a route names for one query borrow
+        /// the name of the route, and they are the parts that the cache keeps under owned keys: the
+        /// apex of the walk of a stub, the suffix of a forward at its trust epoch, and the shared part
+        /// of the ordinary route.
+        #[test]
+        fn the_part_and_the_route_of_a_forwarder_borrow_its_name() {
+            let generation = Generation::new(7);
+            let service = DnsService::new().built_with(with_stubs(
+                SocketAddr::from(([127, 0, 0, 1], 9)),
+                vec![stub("corp.example")],
+                Arc::default(),
+            ));
+            let policy = service.inner.policy.load_full();
+            let walk = policy.stubs[0]
+                .forwarder
+                .clone()
+                .expect("the walk of the stub");
+            let Some(RouteWalk::Stub(stub_walk)) = walk.walk.as_ref() else {
+                panic!("the route of a stub walks");
+            };
+            let part = walk.partition(generation);
+            assert_eq!(
+                part.clone().into_owned(),
+                tadoru_core::Partition::in_stub(generation, name("corp.example"))
+                    .at_epoch(walk.epoch)
+            );
+            assert_eq!(policy.stubs[0].partition(generation), part);
+            let apex = stub_walk.start().apex();
+            assert!(std::ptr::eq(
+                part.route.stub().expect("a stub").wire(),
+                apex.wire()
+            ));
+            assert_eq!(
+                walk.via().into_owned(),
+                Via::Stub(name("corp.example"), walk.epoch)
+            );
+
+            let upstream = || {
+                Forwarding::to(vec![Upstream::udp([SocketAddr::from((
+                    [192, 0, 2, 1],
+                    53,
+                ))])])
+            };
+            let forward = Forwarder {
+                suffix: Some(name("home.lan")),
+                epoch: 3,
+                ..forwarder_of(&upstream(), None)
+            };
+            let suffix = forward.suffix.as_ref().expect("a suffix");
+            let part = forward.partition(generation);
+            assert_eq!(
+                part.clone().into_owned(),
+                tadoru_core::Partition::in_forward(generation, name("home.lan")).at_epoch(3)
+            );
+            assert!(std::ptr::eq(
+                part.route.forward().expect("a forward").wire(),
+                suffix.wire()
+            ));
+            let via = forward.via();
+            let Via::Forward(borrowed, 3) = &via else {
+                panic!("the route of the forward at its epoch: {via:?}");
+            };
+            assert!(std::ptr::eq(borrowed.wire(), suffix.wire()));
+
+            let ordinary = forwarder_of(&upstream(), None);
+            assert_eq!(
+                ordinary.partition(generation),
+                tadoru_core::Partition::from(generation)
+            );
+            assert_eq!(ordinary.via(), Via::Upstream);
+        }
+
         fn codes(message: &Message<'_>) -> Vec<u16> {
             message.edns.as_ref().map_or_else(Vec::new, |edns| {
                 edns.extended_errors()
@@ -49907,7 +49997,7 @@ mod tests {
                 let message = answer_from(&service, &nx).await;
                 assert_eq!(message.rcode(), Rcode::NXDOMAIN);
                 assert!(message.flags.authentic_data(), "AD");
-                let spanned = |via: &tadoru_core::Via| {
+                let spanned = |via: &tadoru_core::Via<'_>| {
                     let wall = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap();
@@ -50821,7 +50911,7 @@ mod tests {
                         .iter()
                         .find(|(forward, _)| *forward.suffix() == name("corp.test"))
                         .expect("the forward");
-                    forwarder.partition(policy.cache_generation)
+                    forwarder.partition(policy.cache_generation).into_owned()
                 };
                 assert_eq!(cut.cache_generation(), alpha.cache_generation());
                 assert_ne!(part(&cut), part(&alpha));
@@ -50835,14 +50925,14 @@ mod tests {
             }
 
             /// The part of the cache of the forward of `corp.test` in `service`.
-            fn forward_part(service: &DnsService) -> tadoru_core::Partition {
+            fn forward_part(service: &DnsService) -> tadoru_core::Partition<'static> {
                 let policy = service.inner.policy.load_full();
                 let (_, forwarder) = policy
                     .by_suffix
                     .iter()
                     .find(|(forward, _)| *forward.suffix() == name("corp.test"))
                     .expect("the forward");
-                forwarder.partition(policy.cache_generation)
+                forwarder.partition(policy.cache_generation).into_owned()
             }
 
             /// Two services built apart, each with a validating forward for `corp.test` at the same
@@ -55809,7 +55899,9 @@ mod tests {
             let now = Instant::now();
             let generation = service.cache_generation();
             let apex = name("corp.example");
-            let part = service.inner.policy.load().stubs[0].partition(generation);
+            let part = service.inner.policy.load().stubs[0]
+                .partition(generation)
+                .into_owned();
             let set = tadoru_core::RecordSet::new(vec![record(
                 "corp.example",
                 RData::A(std::net::Ipv4Addr::new(192, 0, 2, 7)),
@@ -55857,7 +55949,9 @@ mod tests {
             let now = Instant::now();
             let generation = service.cache_generation();
             let apex = name("corp.example");
-            let part = service.inner.policy.load().stubs[0].partition(generation);
+            let part = service.inner.policy.load().stubs[0]
+                .partition(generation)
+                .into_owned();
             let set = tadoru_core::RecordSet::new(vec![record(
                 "corp.example",
                 RData::A(std::net::Ipv4Addr::new(192, 0, 2, 7)),
@@ -55932,7 +56026,9 @@ mod tests {
                 Arc::default(),
             ));
             let now = Instant::now();
-            let part = service.inner.policy.load().stubs[0].partition(service.cache_generation());
+            let part = service.inner.policy.load().stubs[0]
+                .partition(service.cache_generation())
+                .into_owned();
             let soa = record(
                 "corp.example",
                 RData::Soa(dns_proto::Soa {
@@ -55994,7 +56090,9 @@ mod tests {
                 .expect("the cut that the walk of the stub starts at");
             assert!(cut.servers.is_empty(), "{cut:?}");
             // A denial above the name sent names an ancestor, which the caller did not send.
-            let part = service.inner.policy.load().stubs[0].partition(service.cache_generation());
+            let part = service.inner.policy.load().stubs[0]
+                .partition(service.cache_generation())
+                .into_owned();
             let soa = record(
                 "corp.example",
                 RData::Soa(dns_proto::Soa {

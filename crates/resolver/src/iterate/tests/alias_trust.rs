@@ -185,7 +185,7 @@ pub(super) fn cache() -> Arc<Cache> {
     ))
 }
 
-pub(super) fn key(owner: &str) -> CacheKey {
+pub(super) fn key(owner: &str) -> CacheKey<'static> {
     CacheKey::new(name(owner), Class::IN, Generation::INITIAL)
 }
 

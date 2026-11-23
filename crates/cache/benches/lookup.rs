@@ -29,13 +29,13 @@ use tadoru_core::{CacheKey, Generation, Kept, RecordSet};
 /// How many names the cache holds. Enough that the loop does not stay on a few cache lines.
 const NAMES: u32 = 10_000;
 
-fn key_of(n: u32) -> CacheKey {
+fn key_of(n: u32) -> CacheKey<'static> {
     let name = Name::from_text(&format!("host{n}.example.test.")).expect("a name");
     CacheKey::new(name, Class::IN, Generation::INITIAL)
 }
 
 /// A cache of `NAMES` names, each with one A record of 300 seconds, and the keys to ask for them.
-fn filled(now: Instant) -> (Cache, Vec<CacheKey>) {
+fn filled(now: Instant) -> (Cache, Vec<CacheKey<'static>>) {
     let cache = Cache::new(TtlLimits::default(), StaleLimits::OFF, Cache::DEFAULT_BYTES);
     let mut keys = Vec::new();
     for n in 0..NAMES {
@@ -54,7 +54,7 @@ fn filled(now: Instant) -> (Cache, Vec<CacheKey>) {
 }
 
 /// What the hit of name `n` must hold: the one record of `filled`, at that name, with its address.
-fn check_set(hit: &cache::Hit, key: &CacheKey, n: usize) {
+fn check_set(hit: &cache::Hit, key: &CacheKey<'_>, n: usize) {
     let set = hit.set().expect("a positive answer");
     assert_eq!(
         set.name(),

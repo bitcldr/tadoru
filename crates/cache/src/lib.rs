@@ -1154,19 +1154,19 @@ pub struct Shown {
 
 impl Shown {
     /// The parts `parts`. A stub or a forward names one part: its generation and its trust epoch.
-    pub fn new(parts: &[Partition]) -> Self {
+    pub fn new(parts: &[Partition<'_>]) -> Self {
         let mut shown = Self::default();
         for part in parts {
             match &part.route {
                 PartRoute::Stub(apex) => {
                     shown
                         .stubs
-                        .insert(apex.clone(), (part.generation, part.epoch));
+                        .insert(apex.clone().into_owned(), (part.generation, part.epoch));
                 }
                 PartRoute::Forward(suffix) => {
                     shown
                         .forwards
-                        .insert(suffix.clone(), (part.generation, part.epoch));
+                        .insert(suffix.clone().into_owned(), (part.generation, part.epoch));
                 }
                 PartRoute::Shared => shown.shared = Some(part.generation),
             }
@@ -1175,7 +1175,7 @@ impl Shown {
     }
 
     /// Whether `key` is of one of the parts.
-    pub(crate) fn holds(&self, key: &CacheKey) -> bool {
+    pub(crate) fn holds(&self, key: &CacheKey<'_>) -> bool {
         match &key.route {
             PartRoute::Shared => key.epoch == 0 && self.shared == Some(key.generation),
             PartRoute::Stub(apex) => self.stubs.get(apex) == Some(&(key.generation, key.epoch)),
@@ -1192,7 +1192,7 @@ impl Shown {
     /// with the shared part at epoch 0, which a forward that does not validate once shared, so the
     /// totals of the shared part counted the spans of an epoch that no lookup reads any more. Found
     /// by review.
-    pub(crate) fn holds_spans(&self, via: &tadoru_core::Via, generation: Generation) -> bool {
+    pub(crate) fn holds_spans(&self, via: &tadoru_core::Via<'_>, generation: Generation) -> bool {
         match via {
             tadoru_core::Via::Stub(apex, epoch) => {
                 self.stubs.get(apex) == Some(&(generation, *epoch))
@@ -1327,7 +1327,7 @@ impl Cache {
     pub fn write_snapshot(
         &self,
         generation: Generation,
-        forwards: &[Partition],
+        forwards: &[Partition<'_>],
         identity: Vec<u8>,
         anchors: Vec<u8>,
         since: Option<Instant>,
@@ -1345,7 +1345,7 @@ impl Cache {
     fn snapshot_of(
         &self,
         generation: Generation,
-        forwards: &[Partition],
+        forwards: &[Partition<'_>],
         identity: Vec<u8>,
         anchors: Vec<u8>,
         since: Option<Instant>,
@@ -1474,7 +1474,7 @@ impl Cache {
         &self,
         snapshot: snapshot::Snapshot,
         generation: Generation,
-        forwards: &[Partition],
+        forwards: &[Partition<'_>],
         mut going: impl FnMut() -> bool,
     ) -> Result<Restored, RestoreRefusal> {
         let now = Instant::now();
@@ -1676,9 +1676,9 @@ impl Cache {
     /// lives [`INDETERMINATE_TTL`] at most.
     ///
     /// `partition` is the generation, and the route of the stub that answered where a stub did.
-    pub fn insert(
+    pub fn insert<'p>(
         &self,
-        partition: impl Into<Partition>,
+        partition: impl Into<Partition<'p>>,
         set: RecordSet,
         kept: Kept,
         now: Instant,
@@ -1743,7 +1743,7 @@ impl Cache {
     ///
     /// A caller that never calls this leaves every name at a count of zero, and
     /// a full cache then admits nothing new.
-    pub fn record(&self, key: &CacheKey) {
+    pub fn record(&self, key: &CacheKey<'_>) {
         let shard = match self.shard_for(key).read() {
             Ok(shard) => shard,
             Err(poisoned) => poisoned.into_inner(),
@@ -1757,7 +1757,7 @@ impl Cache {
     /// down. Reading it says whether a name would survive a full cache, which
     /// is what makes the counting rule in [`Cache::record`] testable and is the
     /// number an operator would want when asking why something was not kept.
-    pub fn times_asked(&self, key: &CacheKey) -> u8 {
+    pub fn times_asked(&self, key: &CacheKey<'_>) -> u8 {
         let shard = match self.shard_for(key).read() {
             Ok(shard) => shard,
             Err(poisoned) => poisoned.into_inner(),
@@ -1780,9 +1780,9 @@ impl Cache {
     /// clamp as it does for [`Cache::insert`].
     ///
     /// A bare denial, with no SOA, is refused: `false`, and nothing is stored.
-    pub fn deny(
+    pub fn deny<'p>(
         &self,
-        partition: impl Into<Partition>,
+        partition: impl Into<Partition<'p>>,
         answer: &NegativeAnswer,
         kept: Kept,
         now: Instant,
@@ -1831,9 +1831,9 @@ impl Cache {
     /// them before it. A reload that lowers the limit or `maximum` drops each bare denial under the
     /// same lock, after it published the new limits ([`Cache::reload`]). So a store that started before the
     /// reload, even one that waits for the lock, cannot keep a bare denial past the limits that run.
-    pub fn insert_bare_denial(
+    pub fn insert_bare_denial<'p>(
         &self,
-        partition: impl Into<Partition>,
+        partition: impl Into<Partition<'p>>,
         answer: &NegativeAnswer,
         kept: Kept,
         now: Instant,
@@ -1894,9 +1894,9 @@ impl Cache {
     /// Stored under the type asked for, because it is that question that could
     /// not be answered. It is not a denial: nothing here says the name does or
     /// does not exist.
-    pub fn fail(
+    pub fn fail<'p>(
         &self,
-        partition: impl Into<Partition>,
+        partition: impl Into<Partition<'p>>,
         name: Name<'static>,
         class: Class,
         rtype: RecordType,
@@ -1923,9 +1923,9 @@ impl Cache {
     /// be cached, and RFC 4035 section 3.2.2 gives the data to a client with CD set. Every other
     /// client meets a failure, as [`Cache::fail`] writes one, and gets SERVFAIL. The lifetime has
     /// the bounds of a failure, and the entry has no stale window.
-    pub fn fail_bogus(
+    pub fn fail_bogus<'p>(
         &self,
-        partition: impl Into<Partition>,
+        partition: impl Into<Partition<'p>>,
         question: &dns_proto::Question<'_>,
         bad: BadAnswer,
         fault: Fault,
@@ -1994,7 +1994,7 @@ impl Cache {
     ///
     /// Counts nothing, neither for admission nor for the metrics. See
     /// [`Cache::record`] for the first and the pipeline for the second.
-    pub fn get(&self, key: &CacheKey, rtype: RecordType, now: Instant) -> Option<Hit> {
+    pub fn get(&self, key: &CacheKey<'_>, rtype: RecordType, now: Instant) -> Option<Hit> {
         let shard = match self.shard_for(key).read() {
             Ok(shard) => shard,
             Err(poisoned) => poisoned.into_inner(),
@@ -2026,7 +2026,7 @@ impl Cache {
     /// Insecure was the other choice, and it is a quiet downgrade of a name that was signed.
     pub fn get_or_stale(
         &self,
-        key: &CacheKey,
+        key: &CacheKey<'_>,
         rtype: RecordType,
         now: Instant,
         wall: u32,
@@ -2068,7 +2068,7 @@ impl Cache {
     /// read lock, as the rest of a hit is.
     pub fn claim(
         &self,
-        key: &CacheKey,
+        key: &CacheKey<'_>,
         rtype: RecordType,
         expires_at: Instant,
         now: Instant,
@@ -2089,7 +2089,7 @@ impl Cache {
     /// the client asked: the type asked for, and an alias there. Not inside `get`, because the walk
     /// and the second reads of a query read through `get` too, and a mark there counted a name as
     /// asked the moment a first query reached it. Found by review.
-    pub fn mark_asked(&self, key: &CacheKey, rtypes: &[RecordType], now: Instant) {
+    pub fn mark_asked(&self, key: &CacheKey<'_>, rtypes: &[RecordType], now: Instant) {
         let shard = match self.shard_for(key).read() {
             Ok(shard) => shard,
             Err(poisoned) => poisoned.into_inner(),
@@ -2111,7 +2111,7 @@ impl Cache {
     /// asked. It answers an entry past its time to live that the cache still holds, because the
     /// late counter reads one. It copies no record set, only the times and the target of an alias,
     /// because it runs on a miss. Found by review.
-    pub fn peek(&self, key: &CacheKey, rtype: RecordType, now: Instant) -> Option<Peek> {
+    pub fn peek(&self, key: &CacheKey<'_>, rtype: RecordType, now: Instant) -> Option<Peek> {
         let shard = match self.shard_for(key).read() {
             Ok(shard) => shard,
             Err(poisoned) => poisoned.into_inner(),
@@ -2150,7 +2150,7 @@ impl Cache {
     /// tree for the time the operator set. A
     /// walk can still meet a live denial above the name on its way down, and a proven span can
     /// still answer a name below: those come from a reply, not from this entry.
-    pub fn denial(&self, key: &CacheKey, now: Instant) -> Option<Hit> {
+    pub fn denial(&self, key: &CacheKey<'_>, now: Instant) -> Option<Hit> {
         let shard = match self.shard_for(key).read() {
             Ok(shard) => shard,
             Err(poisoned) => poisoned.into_inner(),
@@ -2251,7 +2251,7 @@ impl Cache {
     pub fn survey_within(
         &self,
         name: &Name<'_>,
-        part: &Partition,
+        part: &Partition<'_>,
         shown: &Shown,
         now: Instant,
         mut below: Option<&mut tadoru_core::cached::BelowNames>,
@@ -2312,7 +2312,7 @@ impl Cache {
     pub fn read_spans<R>(
         &self,
         apex: &Name<'static>,
-        via: &tadoru_core::Via,
+        via: &tadoru_core::Via<'_>,
         generation: Generation,
         now: Instant,
         wall: u32,
@@ -2399,7 +2399,7 @@ impl Cache {
     pub fn entries_within(
         &self,
         name: &Name<'_>,
-        part: &Partition,
+        part: &Partition<'_>,
         now: Instant,
     ) -> (
         Vec<tadoru_core::cached::Entry>,
@@ -2414,8 +2414,11 @@ impl Cache {
         };
         let (mut entries, denied) = entry;
         for entry in &mut entries {
-            entry.stub = part.route.stub().cloned();
-            entry.forward = part.route.forward().cloned();
+            entry.stub = part.route.stub().map(|apex| apex.clone().into_owned());
+            entry.forward = part
+                .route
+                .forward()
+                .map(|suffix| suffix.clone().into_owned());
         }
         (entries, denied)
     }
@@ -2463,7 +2466,7 @@ impl Cache {
     /// Chosen by the **name** rather than the whole key, because every type for
     /// one name has to be written together. The class and the generation are
     /// part of the key inside the shard, not part of where it lives.
-    fn shard_for(&self, key: &CacheKey) -> &RwLock<Shard> {
+    fn shard_for(&self, key: &CacheKey<'_>) -> &RwLock<Shard> {
         &self.shards[self.shard_index(key)]
     }
 
@@ -2478,7 +2481,7 @@ impl Cache {
         shard.pricing(&key, set)
     }
 
-    fn shard_index(&self, key: &CacheKey) -> usize {
+    fn shard_index(&self, key: &CacheKey<'_>) -> usize {
         // The count is a power of two, so the mask is the modulo.
         (self.hash(key) as usize) & (self.shards.len() - 1)
     }
@@ -2494,7 +2497,7 @@ impl Cache {
     ///
     /// The **name** and nothing else, for the same reason the shard is chosen
     /// by the name: every type at a name is written together.
-    fn hash(&self, key: &CacheKey) -> u64 {
+    fn hash(&self, key: &CacheKey<'_>) -> u64 {
         self.hasher.hash_one(&key.name)
     }
 
@@ -2508,7 +2511,7 @@ impl Cache {
     ///
     /// Mixed rather than hashed again, because the name is the long part and it
     /// has already been hashed.
-    fn counted(&self, key: &CacheKey) -> u64 {
+    fn counted(&self, key: &CacheKey<'_>) -> u64 {
         // The route of a stub or a forward is folded in too, so the count of a private answer does
         // not raise the count of the public one of the same name.
         let stub = match &key.route {
@@ -2538,7 +2541,7 @@ mod tests {
         Name::parse(wire, 0).unwrap().0.into_owned()
     }
 
-    fn key(wire: &[u8]) -> CacheKey {
+    fn key(wire: &[u8]) -> CacheKey<'static> {
         CacheKey::new(name(wire), Class::IN, Generation::INITIAL)
     }
 
@@ -3323,7 +3326,7 @@ mod tests {
     /// What a query does: tell the cache the name was wanted, then look. The
     /// two are separate calls because a name is wanted once however many
     /// lookups the answer takes, which `Cache::record` explains.
-    fn ask(cache: &Cache, key: &CacheKey, rtype: RecordType, now: Instant) -> Option<Hit> {
+    fn ask(cache: &Cache, key: &CacheKey<'_>, rtype: RecordType, now: Instant) -> Option<Hit> {
         cache.record(key);
         cache.get(key, rtype, now)
     }
@@ -3956,7 +3959,7 @@ mod tests {
 
         // Built once. Parsing a name is not what this test measures, and doing
         // it inside the loop below costs more than the cache does.
-        let real: Vec<CacheKey> = (0..REAL).map(|n| key(&host(n))).collect();
+        let real: Vec<CacheKey<'static>> = (0..REAL).map(|n| key(&host(n))).collect();
         for n in 0..REAL {
             let wire = host(n);
             miss_then_insert(&cache, addresses(&wire, 3_600, 2), start);
@@ -7882,11 +7885,11 @@ mod tests {
             name(b"\x07example\x03com\x00")
         }
 
-        fn in_stub(wire: &[u8]) -> CacheKey {
+        fn in_stub(wire: &[u8]) -> CacheKey<'static> {
             CacheKey::in_stub(name(wire), Class::IN, Generation::INITIAL, apex())
         }
 
-        fn stub() -> Partition {
+        fn stub() -> Partition<'static> {
             Partition::in_stub(Generation::INITIAL, apex())
         }
 
@@ -8149,11 +8152,11 @@ mod tests {
             name(EXAMPLE)
         }
 
-        fn forward() -> Partition {
+        fn forward() -> Partition<'static> {
             Partition::in_forward(Generation::INITIAL, suffix())
         }
 
-        fn shared() -> Partition {
+        fn shared() -> Partition<'static> {
             Partition::from(Generation::INITIAL)
         }
 
@@ -8161,6 +8164,78 @@ mod tests {
             let owner = name(wire);
             let first = owner.labels().next().expect("a label");
             tadoru_core::cached::Label::new(first).expect("a label")
+        }
+
+        /// A lookup reads through a key that borrows its name from the query and its route from the
+        /// part that the route names for one query. Each reader finds through it what a write filed
+        /// under an owned key, in another case and in a cache of many shards, so the two keys hash
+        /// to one shard and to one slot. The borrowed key of another part or epoch finds nothing.
+        #[test]
+        fn a_borrowed_key_finds_the_entry_of_an_owned_key() {
+            let cache = Cache::with_shards(
+                16,
+                TtlLimits::default(),
+                StaleLimits::OFF,
+                Cache::DEFAULT_BYTES,
+            );
+            let now = Instant::now();
+            let part = forward().at_epoch(2);
+            let gone = b"\x07missing\x07example\x03com\x00";
+            assert!(cache.insert(
+                part.clone(),
+                addresses(EXAMPLE, 300, 2),
+                Kept::UNCHECKED,
+                now
+            ));
+            assert!(cache.deny(
+                part.clone(),
+                &negative(gone, None, 300),
+                Kept::UNCHECKED,
+                now
+            ));
+            let owned = CacheKey::within(name(EXAMPLE), Class::IN, &part);
+
+            // The names as a query holds them, borrowed from its bytes, in a case of their own.
+            let asked = Name::parse(b"\x07ExAmPlE\x03CoM\x00", 0).unwrap().0;
+            let missing = Name::parse(b"\x07MiSsInG\x07example\x03COM\x00", 0)
+                .unwrap()
+                .0;
+            let route = part.borrowed();
+            let key = CacheKey::borrowing(&asked, Class::IN, &route);
+
+            let hit = cache
+                .get(&key, RecordType::A, now)
+                .expect("the set of the forward");
+            assert_eq!(hit.set().map(RecordSet::count), Some(2));
+            assert!(cache.get_or_stale(&key, RecordType::A, now, 0).is_some());
+            let peeked = cache.peek(&key, RecordType::A, now).expect("the entry");
+            assert!(!peeked.asked);
+            assert!(cache.claim(&key, RecordType::A, peeked.expires_at, now));
+            cache.mark_asked(&key, &[RecordType::A], now);
+            assert!(
+                cache
+                    .peek(&owned, RecordType::A, now)
+                    .expect("the entry")
+                    .asked
+            );
+            let before = cache.times_asked(&owned);
+            cache.record(&key);
+            assert!(
+                cache.times_asked(&owned) > before,
+                "the count of the owned key"
+            );
+            let denial = cache
+                .denial(&CacheKey::borrowing(&missing, Class::IN, &route), now)
+                .expect("the denial of the forward");
+            assert!(matches!(denial.value, Value::NameDoesNotExist(_)));
+
+            for other in [shared(), forward(), forward().at_epoch(1)] {
+                let elsewhere = CacheKey::borrowing(&asked, Class::IN, &other);
+                assert!(
+                    cache.get(&elsewhere, RecordType::A, now).is_none(),
+                    "{other:?}"
+                );
+            }
         }
 
         /// A set of the shared part, a set of a forward and a set of the same forward at a later
@@ -8384,7 +8459,7 @@ mod tests {
         /// A key of a forward counts its suffix in the bytes it owns.
         #[test]
         fn a_key_of_a_forward_counts_its_suffix() {
-            let key_of = |part: &Partition| CacheKey::within(name(EXAMPLE), Class::IN, part);
+            let key_of = |part: &Partition<'_>| CacheKey::within(name(EXAMPLE), Class::IN, part);
             assert_eq!(
                 key_of(&forward()).heap_size(),
                 key_of(&shared()).heap_size() + suffix().wire_len()

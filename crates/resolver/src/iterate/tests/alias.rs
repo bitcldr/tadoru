@@ -38,7 +38,7 @@ fn stops_at_its_alias(query: &Message<'_>) -> Option<Message<'static>> {
     })
 }
 
-fn key(owner: &str) -> CacheKey {
+fn key(owner: &str) -> CacheKey<'static> {
     CacheKey::new(name(owner), Class::IN, Generation::INITIAL)
 }
 

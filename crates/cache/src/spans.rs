@@ -135,7 +135,7 @@ impl Chain {
 /// The spans of one signed zone, proven on one route.
 #[derive(Debug)]
 struct Zone {
-    via: Via,
+    via: Via<'static>,
     /// The generation the spans were proven under. A read under another one misses, and
     /// a fill under a newer one replaces the zone.
     generation: Generation,
@@ -151,7 +151,7 @@ struct Zone {
 }
 
 impl Zone {
-    fn new(via: Via, generation: Generation) -> Self {
+    fn new(via: Via<'static>, generation: Generation) -> Self {
         Self {
             via,
             generation,
@@ -216,7 +216,7 @@ pub struct Fill<'a> {
     /// The zone whose keys checked the proof.
     pub apex: &'a Name<'static>,
     /// The route the proof came by.
-    pub via: &'a Via,
+    pub via: &'a Via<'a>,
     /// The NSEC and NSEC3 sets the proof used, each with its signatures. Any other set, and any
     /// NSEC or NSEC3 set outside the zone, is not kept.
     pub sets: &'a [RecordSet],
@@ -413,12 +413,12 @@ impl Spans {
             Some(at) if zones[at].generation > generation => return,
             Some(at) if zones[at].generation < generation => {
                 self.release(zones[at].bytes);
-                zones[at] = Zone::new(fill.via.clone(), generation);
+                zones[at] = Zone::new(fill.via.clone().into_owned(), generation);
                 at
             }
             Some(at) => at,
             None => {
-                zones.push(Zone::new(fill.via.clone(), generation));
+                zones.push(Zone::new(fill.via.clone().into_owned(), generation));
                 zones.len() - 1
             }
         };
@@ -574,7 +574,7 @@ impl Spans {
     pub(crate) fn read<R>(
         &self,
         apex: &Name<'static>,
-        via: &Via,
+        via: &Via<'_>,
         generation: Generation,
         clocks: Clocks,
         read: impl FnOnce(ZoneSpans<'_>) -> R,
@@ -789,7 +789,7 @@ mod tests {
 
         fn fill_via(
             &self,
-            via: &Via,
+            via: &Via<'_>,
             generation: u64,
             sets: &[RecordSet],
             soa: Option<&RecordSet>,
@@ -1037,7 +1037,7 @@ mod tests {
     /// stub accounts for the name of its route as the zone of a forward does.
     #[test]
     fn a_stub_and_a_forward_at_one_name_keep_two_zones() {
-        let accounted = |via: &Via| {
+        let accounted = |via: &Via<'_>| {
             let store = Store::new(0);
             store.fill_via(via, 1, &[nsec("b.example.", "d.example.", 3600)], None, 1);
             store.spans.accounted_bytes()

@@ -485,6 +485,14 @@ impl<'a> Name<'a> {
             bytes: Cow::Owned(self.bytes.into_owned()),
         }
     }
+
+    /// The same name, borrowing these bytes rather than copying them. A lookup builds its key
+    /// from it, so a name that the cache owns or the packet holds is read without an allocation.
+    pub fn borrowed(&self) -> Name<'_> {
+        Name {
+            bytes: Cow::Borrowed(&self.bytes),
+        }
+    }
 }
 
 /// What a DNAME makes of one name. See [`Name::rewritten`].
@@ -727,6 +735,20 @@ mod tests {
             matches!(name.bytes, Cow::Borrowed(_)),
             "the common case must not allocate"
         );
+    }
+
+    /// A borrowed view of an owned name reads the bytes of that name, case included, and copies
+    /// none of them.
+    #[test]
+    fn a_borrowed_name_reads_the_bytes_it_borrows() {
+        let owned = Name::parse(b"\x07ExAmPlE\x03com\x00", 0)
+            .unwrap()
+            .0
+            .into_owned();
+        let view = owned.borrowed();
+        assert!(matches!(view.bytes, Cow::Borrowed(_)));
+        assert!(std::ptr::eq(view.wire(), owned.wire()));
+        assert!(view.eq_exact(&owned));
     }
 
     #[test]

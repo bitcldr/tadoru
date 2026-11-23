@@ -36,7 +36,7 @@ struct Key {
     qclass: Class,
     /// The part of the cache of the route that answered, as the plain cache keys it, so a new
     /// trust epoch of a stub or a forward leaves its tailored answers unread too.
-    part: Partition,
+    part: Partition<'static>,
     v6: bool,
 }
 
@@ -130,12 +130,12 @@ impl Scoped {
     /// denial and the records of the other sections go to the plain cache, which section 7.4 and
     /// the storage rules ask for.
     #[allow(clippy::too_many_arguments)]
-    pub fn insert(
+    pub fn insert<'p>(
         &self,
         name: &Name<'_>,
         qtype: RecordType,
         qclass: Class,
-        part: impl Into<Partition>,
+        part: impl Into<Partition<'p>>,
         stored: IpNet,
         matches: Match,
         sets: Vec<RecordSet>,
@@ -145,7 +145,7 @@ impl Scoped {
         let Some(shortest) = sets.iter().map(|set| set.ttl().seconds()).min() else {
             return;
         };
-        let part = part.into();
+        let part = part.into().into_owned();
         // The key holds the name of its route too, the suffix of a forward, so the bound counts it.
         // Review found it left out.
         let bytes = sets.iter().map(RecordSet::heap_size).sum::<usize>()
@@ -208,12 +208,12 @@ impl Scoped {
     /// Where `prefetch` is given and the answer is due, the read claims the one prefetch of its life,
     /// under the store's lock, and [`Found::claimed`] says so.
     #[allow(clippy::too_many_arguments)]
-    pub fn get(
+    pub fn get<'p>(
         &self,
         name: &Name<'_>,
         qtype: RecordType,
         qclass: Class,
-        part: impl Into<Partition>,
+        part: impl Into<Partition<'p>>,
         asker: Asker,
         prefetch: Option<Prefetch>,
         now: Instant,
@@ -226,7 +226,7 @@ impl Scoped {
             name: name.clone().into_owned(),
             qtype,
             qclass,
-            part: part.into(),
+            part: part.into().into_owned(),
             v6: asker.address.is_ipv6(),
         };
         let mut held = self.lock();
@@ -293,8 +293,8 @@ impl Scoped {
     pub fn survey(
         &self,
         name: &Name<'_>,
-        part: &Partition,
-        shown: &[Partition],
+        part: &Partition<'_>,
+        shown: &[Partition<'_>],
         now: Instant,
         below: Option<&mut BelowNames>,
     ) -> (Vec<TailoredAnswer>, TailoredTotals) {

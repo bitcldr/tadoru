@@ -1,8 +1,8 @@
 //! The allocations of a cached A answer over UDP under a `[[forward]]`, with the outbound
 //! direction of ECS on and off.
 //!
-//! The part of the cache of a forward holds its suffix, a name, so building the part copies it. A
-//! query with ECS on reads the network-aware store before the plain cache, and an empty store must
+//! The part of the cache of a forward names its suffix. The part and the key of each lookup borrow
+//! that name, so a copy of the suffix shows as one block more. A query with ECS on reads the network-aware store before the plain cache, and an empty store must
 //! cost that query nothing: no lock, no part and no read of the clock. So the two counts are equal.
 //! A copy of the suffix for a store that holds nothing shows as one block more with ECS on. The
 //! count itself is held to `BUDGET` too, so a copy that both paths make shows as well.
@@ -30,8 +30,9 @@ static ALLOCATOR: dhat::Alloc = dhat::Alloc;
 
 /// The allocations that one cached A answer under a forward makes today, with ECS on or off. A
 /// task that lowers the count lowers this number, and no commit raises it without saying why. A
-/// hit shares the record set the cache holds, and copies none of it.
-const BUDGET: u64 = 14;
+/// hit shares the record set the cache holds, and copies none of it. It reads the cache through
+/// keys that borrow the name of the question and the suffix of the forward.
+const BUDGET: u64 = 9;
 
 /// `host.corp.test.` type A, class IN, with the RD bit and no EDNS.
 fn query() -> Vec<u8> {
