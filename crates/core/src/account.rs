@@ -38,6 +38,15 @@ impl Role {
         }
     }
 
+    /// The label with its article, for a sentence such as "ada is an operator".
+    pub const fn with_article(self) -> &'static str {
+        match self {
+            Self::Admin => "an admin",
+            Self::Operator => "an operator",
+            Self::Viewer => "a viewer",
+        }
+    }
+
     /// The role a label names, or `None` for one this build does not know.
     ///
     /// A label that is not one of these is refused rather than treated as the
@@ -155,6 +164,20 @@ mod tests {
         }
         assert_eq!(Role::from_label("root"), None);
         assert_eq!(Role::from_label("Admin"), None);
+    }
+
+    /// Each role reads with the article that its first sound takes, so a refusal says "is an
+    /// operator" and not "is a operator". Break: give every role "a".
+    #[test]
+    fn each_role_takes_its_article() {
+        for role in Role::ALL {
+            let article = if role.label().starts_with(['a', 'e', 'i', 'o', 'u']) {
+                "an"
+            } else {
+                "a"
+            };
+            assert_eq!(role.with_article(), format!("{article} {}", role.label()));
+        }
     }
 
     /// What each role may do, in one place, so a change to the table is a change

@@ -6536,9 +6536,9 @@ async fn set_password(
     let own = account.id == caller.id;
     if !own && !caller.role.may_manage_accounts() {
         return Problem::forbidden(format!(
-            "{} is a {} and setting somebody else's password needs {}",
+            "{} is {} and setting somebody else's password needs {}",
             caller.name,
-            caller.role.label(),
+            caller.role.with_article(),
             Role::Admin.label()
         ))
         .into_response();
@@ -8067,10 +8067,10 @@ pub(crate) fn needs_admin(caller: &auth::Caller, grants: &config::grants::Grants
             "needs-admin",
             "This change needs an admin",
             format!(
-                "{} is a {}, and an admin alone makes this change: {}. An admin makes it, or take \
+                "{} is {}, and an admin alone makes this change: {}. An admin makes it, or take \
                  that out of the change",
                 caller.name,
-                caller.role.label(),
+                caller.role.with_article(),
                 why.join("; and ")
             ),
         )

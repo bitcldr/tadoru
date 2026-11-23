@@ -75,9 +75,9 @@ impl Caller {
             return Ok(());
         }
         Err(Problem::forbidden(format!(
-            "{} is a {} and changing the configuration needs {} or {}",
+            "{} is {} and changing the configuration needs {} or {}",
             self.name,
-            self.role.label(),
+            self.role.with_article(),
             Role::Admin.label(),
             Role::Operator.label()
         )))
@@ -90,9 +90,9 @@ impl Caller {
             return Ok(());
         }
         Err(Problem::forbidden(format!(
-            "{} is a {}, and this needs {} or {}",
+            "{} is {}, and this needs {} or {}",
             self.name,
-            self.role.label(),
+            self.role.with_article(),
             Role::Admin.label(),
             Role::Operator.label()
         )))
@@ -105,9 +105,9 @@ impl Caller {
             return Ok(());
         }
         Err(Problem::forbidden(format!(
-            "{} is a {}, and this needs {}",
+            "{} is {}, and this needs {}",
             self.name,
-            self.role.label(),
+            self.role.with_article(),
             Role::Admin.label()
         )))
     }
@@ -118,9 +118,9 @@ impl Caller {
             return Ok(());
         }
         Err(Problem::forbidden(format!(
-            "{} is a {} and changing a secret of the node needs {}",
+            "{} is {} and changing a secret of the node needs {}",
             self.name,
-            self.role.label(),
+            self.role.with_article(),
             Role::Admin.label()
         )))
     }
@@ -131,9 +131,9 @@ impl Caller {
             return Ok(());
         }
         Err(Problem::forbidden(format!(
-            "{} is a {} and changing who exists needs {}",
+            "{} is {} and changing who exists needs {}",
             self.name,
-            self.role.label(),
+            self.role.with_article(),
             Role::Admin.label()
         )))
     }
