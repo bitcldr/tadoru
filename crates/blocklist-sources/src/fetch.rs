@@ -1027,6 +1027,17 @@ impl Address {
                 format!("{shown} names no host"),
             ));
         }
+        // Brackets hold an IPv6 address and nothing else. A zone (`%lo`) is refused too: a list URL
+        // has no use for one. A host that the brackets hold and that is no address would be
+        // written back in a form that the next read of the URL does not find.
+        if authority.starts_with('[') && host.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(Problem::Unreachable(
+                Unreached::Redirects,
+                format!(
+                    "{shown} has a bracket that holds no IPv6 address, and a zone is not taken"
+                ),
+            ));
+        }
         let port = match port {
             None => Self::HTTPS,
             Some(port) => port.parse().map_err(|_| {
@@ -2423,6 +2434,31 @@ pub(crate) mod tests {
         }
         assert!(Address::of("https://[::1]/l").is_ok());
         assert!(Address::of("https://[::1]:8443/l").is_ok());
+    }
+
+    /// A bracket holds an IPv6 address alone. The fuzz target found `https://[[]/p`, whose host
+    /// `[` was written back without brackets by `authority`, so a redirect beside it gave a URL
+    /// that did not read. Break: drop the check, and the first loop below accepts them.
+    #[test]
+    fn brackets_hold_an_ipv6_address_alone() {
+        for url in [
+            "https://[[]/p",
+            "https://[name]/p",
+            "https://[]/p",
+            "https://[1.2.3.4]/p",
+            "https://[a:b]/p",
+            "https://[evil.example:8080]/p",
+            "https://[::1%lo]/p",
+        ] {
+            assert!(Address::of(url).is_err(), "{url} was accepted");
+        }
+        for url in ["https://[::1]/p", "https://[2001:db8::1]:8443/p"] {
+            let address = Address::of(url).unwrap();
+            assert_eq!(
+                Address::of(&address.beside("q").unwrap()).unwrap().host,
+                address.host
+            );
+        }
     }
 
     /// A relative location replaces the query rather than joining to it.

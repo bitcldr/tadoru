@@ -600,6 +600,21 @@ mod tests {
         assert_eq!(redirect_for_fuzzing(&input), Ok(()));
     }
 
+    /// The second crash was in `Address::of`: an address with a name in brackets, which it read and
+    /// could not write back. It is refused, so no redirect is resolved against it.
+    #[test]
+    fn an_address_with_a_name_in_brackets_is_none_to_resolve_against() {
+        let input = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("fuzz/regressions/redirect_beside/bracketed-name-host"),
+        )
+        .unwrap();
+        let text = String::from_utf8(input).unwrap();
+        let (asked, _) = text.split_once('\n').unwrap();
+        assert!(Address::of(asked).is_err());
+        assert_eq!(redirect_for_fuzzing(text.as_bytes()), Ok(()));
+    }
+
     /// Every file under `regressions/redirect_beside/` holds the checks.
     #[test]
     fn every_regression_holds() {

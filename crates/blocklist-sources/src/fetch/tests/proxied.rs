@@ -520,7 +520,7 @@ async fn the_fixed_forms_of_a_redirect() {
         (
             "https://[fe80::1%25eth0]/l",
             &[],
-            "does not read as a name or an address",
+            "holds no IPv6 address",
             &[],
         ),
     ];
@@ -549,8 +549,7 @@ async fn the_fixed_forms_of_a_redirect() {
         assert_eq!(proxy.sent().connects.len(), 1, "{location}");
     }
 
-    // An address with a zone, direct: the lookup of today, which the fixture cannot answer, and no
-    // socket.
+    // An address with a zone, direct: refused as a URL, so no lookup and no socket.
     let fixture = Lookups::new(&[]);
     let fetcher = Fetcher::with_roots(tokio_rustls::rustls::RootCertStore::empty(), "test")
         .with_net(fixture.net());
@@ -560,10 +559,10 @@ async fn the_fixed_forms_of_a_redirect() {
         &Way::direct(),
     )
     .await
-    .expect_err("no such host")
+    .expect_err("a zone is not taken")
     .to_string();
-    assert!(said.contains("did not resolve"), "{said}");
-    assert_eq!(fixture.asked(), ["fe80::1%25eth0"]);
+    assert!(said.contains("holds no IPv6 address"), "{said}");
+    assert!(fixture.asked().is_empty());
     assert!(fixture.opened().is_empty());
 }
 
