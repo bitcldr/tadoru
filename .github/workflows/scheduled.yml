@@ -23,7 +23,7 @@ name: Scheduled checks
 # say how long it takes.
 #
 # The times on runner01 are estimates: the lists about 10 minutes, the forwarders 8, the root tests
-# 45, the smoke fuzz 14 jobs of 4 to 8 minutes where the cache holds the build, the rotation 3 jobs
+# 45, the smoke fuzz 14 jobs of 4 to 8 minutes where the cache holds the build, the rotation 4 jobs
 # of 45 to 90 (not measured: each can build three fuzz workspaces cold). On Sunday the harness 15, the comparison 20, the bound 10 and the lookups 10. Most
 # nights the builds of the fuzz start cold, because nightly moves each day, so the smoke fuzz can
 # take longer. A night takes about 4 hours from 03:00 UTC, and Sunday about 5.
@@ -592,8 +592,8 @@ jobs:
   # The long fuzz, the search. Each night takes the targets at the places i of the list ROTATION
   # where i mod 7 is the number of the day (Sunday 0), so each target has its turn once a week. The
   # day is the day on which GitHub made the run, not the day on which a job starts. So a run that
-  # waited for the runner past midnight, and the three parts of one run, all take the same night.
-  # The night splits into three parts, one job each, so a job of a release waits for one part at a
+  # waited for the runner past midnight, and the four parts of one run, all take the same night.
+  # The night splits into four parts, one job each, so a job of a release waits for one part at a
   # time, not for the whole rotation. A part runs its targets side by side, 30 minutes each.
   #
   # The corpus of each target stays on the runner, in ~/.cache/tadoru-fuzz-corpus/<target>, so each
@@ -618,7 +618,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4]
     # To read the day of the run from the API of the runs. A private repository needs the scope
     # `actions` for that read.
     permissions:
@@ -687,6 +687,8 @@ jobs:
           FUZZ_SLOT: ${{ inputs.fuzz_slot || 'today' }}
           RUN_DAY: ${{ steps.day.outputs.day }}
           PART: ${{ matrix.part }}
+          # The number of jobs of the matrix, so the matrix and the split cannot drift apart.
+          PARTS: ${{ strategy.job-total }}
         run: |
           set -eo pipefail
           case "$FUZZ_SLOT" in
@@ -706,11 +708,11 @@ jobs:
           done
           mine=()
           for j in "${!tonight[@]}"; do
-            if (( j % 3 == PART - 1 )); then
+            if (( j % PARTS == PART - 1 )); then
               mine+=("${tonight[$j]}")
             fi
           done
-          echo "night $slot, part $PART of 3: ${mine[*]-}"
+          echo "night $slot, part $PART of $PARTS: ${mine[*]-}"
           echo "targets=${mine[*]-}" >> "$GITHUB_OUTPUT"
 
       # A cancel in the swap of a corpus, or a move that failed, can leave the merged corpus in

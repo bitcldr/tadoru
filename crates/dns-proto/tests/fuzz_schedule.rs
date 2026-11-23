@@ -265,6 +265,36 @@ fn step_script(text: &str, name: &str) -> String {
         .join("\n")
 }
 
+/// The number of parts of a night: the jobs of the matrix `part` of the rotation in `scheduled.yml`,
+/// which must be the numbers 1 to N in order. The plan script takes N from the matrix of the
+/// workflow (`strategy.job-total`), so this reads the same list.
+fn parts() -> u8 {
+    let text = workflow("scheduled.yml");
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("part: ["))
+        .unwrap_or_else(|| panic!("scheduled.yml has a matrix `part`"));
+    let numbers: Vec<u8> = line
+        .trim_start_matches("part: [")
+        .trim_end_matches(']')
+        .split(',')
+        .map(|number| {
+            number
+                .trim()
+                .parse()
+                .unwrap_or_else(|error| panic!("a part number: {error}"))
+        })
+        .collect();
+    let count = u8::try_from(numbers.len()).unwrap_or_else(|_| panic!("a few parts"));
+    assert_eq!(
+        numbers,
+        (1..=count).collect::<Vec<_>>(),
+        "the matrix `part` must list 1 to N in order"
+    );
+    count
+}
+
 /// Runs the plan of the rotation for one night and one part, and gives the targets it chose, or
 /// its error. `day` is the day of the run, which the plan reads for the night `today`.
 #[cfg(unix)]
@@ -286,6 +316,7 @@ fn plan(
         .env("FUZZ_SLOT", slot)
         .env("RUN_DAY", day)
         .env("PART", part.to_string())
+        .env("PARTS", parts().to_string())
         .env("GITHUB_OUTPUT", &out)
         .output()
         .unwrap_or_else(|error| panic!("bash starts: {error}"));
@@ -302,7 +333,7 @@ fn plan(
     Ok(line.split_whitespace().map(str::to_owned).collect())
 }
 
-/// The plan of the rotation, run for each night of the week and each of the three parts, gives
+/// The plan of the rotation, run for each night of the week and each part of the matrix, gives
 /// each target of `ROTATION` exactly one turn a week. Each night has a turn for some target, and a
 /// part runs at most three targets side by side. `today` is the night of the day of the run. A
 /// night outside 0 to 6 is refused.
@@ -319,7 +350,7 @@ fn the_rotation_gives_each_target_one_turn_a_week() {
     let mut turns: BTreeMap<String, usize> = BTreeMap::new();
     for slot in 0..7 {
         let mut night = 0;
-        for part in 1..=3 {
+        for part in 1..=parts() {
             let chosen = plan(&script, &list, &slot.to_string(), "", part)
                 .unwrap_or_else(|error| panic!("night {slot}, part {part}: {error}"));
             assert!(chosen.len() <= 3, "night {slot}, part {part}: {chosen:?}");
@@ -347,7 +378,7 @@ fn the_rotation_gives_each_target_one_turn_a_week() {
         "the plan chose a word outside ROTATION"
     );
     // `today` is the day of the run, the same night for each part, whatever the clock says.
-    for part in 1..=3 {
+    for part in 1..=parts() {
         assert_eq!(
             plan(&script, &list, "today", "3", part),
             plan(&script, &list, "3", "", part),
