@@ -1,7 +1,7 @@
 # The Tadoru Manual
 
-This is the manual for running Tadoru. It has two parts. [The server](#the-server) says what the settings mean, what
-the commands do, what the HTTP API answers, and what to do about a refusal. It assumes you have a server to run and
+This is the manual for running Tadoru. It has two parts. [The server](#the-server) says what the settings mean, what the
+commands do, what the HTTP API answers, and what to do about a refusal. It assumes you have a server to run and
 questions about it. [The console](#the-console) is for whoever uses the web console of a Tadoru server. It says what
 each page shows, how to do a task, and what an error means. It assumes that you have a Tadoru server with its console
 turned on.
@@ -14,25 +14,25 @@ trees, two readers, and neither one pretends to be the other.
 
 The pages of the server are in `server/`.
 
-| Page                                                   | Read it for                                                     |
-| ------------------------------------------------------ | --------------------------------------------------------------- |
-| [Install and run](server/install.md)                   | A container, the systemd unit, a checkout, and where files land |
-| [Configuration](server/configuration.md)               | Every setting, its default and its range                        |
-| [The command line](server/cli.md)                      | Every command and flag                                          |
-| [Accounts](server/accounts.md)                         | Roles, the setup token, passwords, tokens and sessions          |
-| [Console and remote API](server/console.md)            | The API over TLS for a script on another host, and a proxy      |
-| [API Reference](server/api.md)                         | Every route, with a call you can run                            |
-| [Blocking](server/blocking.md)                         | Name a blocklist, allow a name, and read the counts             |
-| [Clients](server/clients.md)                           | Name a client, and which entry wins                             |
-| [Local Zones](server/zones.md)                         | Write a zone this server answers itself                         |
-| [The DNS client](server/dns-client.md)                 | Ask any DNS server a question, and copy an answer into a zone   |
-| [DNSSEC](server/dnssec.md)                             | What AD, CD and a failed signature mean to a client             |
-| [Encrypted DNS](server/encrypted-dns.md)               | DNS over TLS and HTTPS, a certificate, and a reverse proxy      |
-| [The query log](server/query-log.md)                   | Reading the query log, privacy and retention                    |
-| [Logs and metrics](server/observability.md)            | Read the log, choose what it holds, and every metric            |
-| [Backup and restore](server/backup.md)                 | Backup, restore, and what a restore replaces                    |
-| [The databases](server/databases.md)                   | What each SQLite file holds, its tables, and what a backup does |
-| [Troubleshooting](server/troubleshooting.md)           | Find a problem by its symptom, and what to do about it          |
+| Page                                         | Read it for                                                     |
+| -------------------------------------------- | --------------------------------------------------------------- |
+| [Install and run](server/install.md)         | A container, the systemd unit, a checkout, and where files land |
+| [Configuration](server/configuration.md)     | Every setting, its default and its range                        |
+| [The command line](server/cli.md)            | Every command and flag                                          |
+| [Accounts](server/accounts.md)               | Roles, the setup token, passwords, tokens and sessions          |
+| [Console and remote API](server/console.md)  | The API over TLS for a script on another host, and a proxy      |
+| [API Reference](server/api.md)               | Every route, with a call you can run                            |
+| [Blocking](server/blocking.md)               | Name a blocklist, allow a name, and read the counts             |
+| [Clients](server/clients.md)                 | Name a client, and which entry wins                             |
+| [Local Zones](server/zones.md)               | Write a zone this server answers itself                         |
+| [The DNS client](server/dns-client.md)       | Ask any DNS server a question, and copy an answer into a zone   |
+| [DNSSEC](server/dnssec.md)                   | What AD, CD and a failed signature mean to a client             |
+| [Encrypted DNS](server/encrypted-dns.md)     | DNS over TLS and HTTPS, a certificate, and a reverse proxy      |
+| [The query log](server/query-log.md)         | Reading the query log, privacy and retention                    |
+| [Logs and metrics](server/observability.md)  | Read the log, choose what it holds, and every metric            |
+| [Backup and restore](server/backup.md)       | Backup, restore, and what a restore replaces                    |
+| [The databases](server/databases.md)         | What each SQLite file holds, its tables, and what a backup does |
+| [Troubleshooting](server/troubleshooting.md) | Find a problem by its symptom, and what to do about it          |
 
 These pages are for whoever builds, measures or changes the server:
 
@@ -47,15 +47,15 @@ Start at [Install and run](server/install.md). It ends where [Configuration](ser
 
 ### What is generated
 
-Some pages of the server are rendered from the code rather than written beside it. `server/api.md` is one. It comes
-from the schema document the server serves at `/api/openapi.json`, and the handlers produce that document themselves.
-If the page here is not what the build renders, a test fails.
+Some pages of the server are rendered from the code rather than written beside it. `server/api.md` is one. It comes from
+the schema document the server serves at `/api/openapi.json`, and the handlers produce that document themselves. If the
+page here is not what the build renders, a test fails.
 
 What that buys is narrow, and worth stating. Every route, parameter, field and status the page lists is one this build
 declares, because the handlers are where the list comes from. The words next to them are the doc comments of those
 handlers, so they are as true as the comments are. Nothing machine-checks a description against what a handler does, and
-nothing proves a handler declared every answer it can give. A script walked every route against its handler once,
-and found 54 answers that were missing.
+nothing proves a handler declared every answer it can give. A script walked every route against its handler once, and
+found 54 answers that were missing.
 
 A generated page says so at the top. Do not edit it by hand, and do not let a formatter touch it. A plain test run fails
 on an edit rather than undoing it, and the fix belongs in the code the page comes from.
@@ -127,8 +127,8 @@ The pages of the console are in `console/`.
 | [Building and Testing the Console from Its Source](console/building.md) | The tools, the checks, the build and the API types                       |
 
 Start at [Setting Up the First Administrator](console/setup.md) on a new server, or at
-[Logging In and Out](console/logging-in.md) on a server that has accounts. A page joins this table in the
-release that adds the part of the console it describes.
+[Logging In and Out](console/logging-in.md) on a server that has accounts. A page joins this table in the release that
+adds the part of the console it describes.
 
 ## Contributing to the console
 
