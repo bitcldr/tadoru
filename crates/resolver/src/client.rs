@@ -151,6 +151,33 @@ impl Exchange {
     }
 }
 
+/// One question to one address, with what the caller decides about the exchange: the transport,
+/// the time it may take, whether the query asks for recursion, and what to do where the server
+/// replies in another case. The caller names each field, so no walk can send a query with the
+/// setting of a forwarder by leaving one out.
+///
+/// What the caller owns for the queries, the allowance or the count of what was sent, is not here:
+/// it is the other argument of [`UpstreamClient::exchange`] and [`UpstreamClient::exchange_counted`].
+#[derive(Debug, Clone, Copy)]
+pub struct Ask<'a> {
+    pub request: &'a Request<'a>,
+    pub protocol: UpstreamProtocol,
+    pub address: &'a UpstreamAddress,
+    pub deadline: Instant,
+    pub recursion: Recursion,
+    pub on_mismatch: OnMismatch,
+}
+
+/// What every leg of an exchange shares: the question, the address and the deadline. The sending
+/// and the case differ from leg to leg (the retry without an OPT record, the steps of the case
+/// sequence), so they stay arguments of their own.
+#[derive(Clone, Copy)]
+struct Leg<'a> {
+    request: &'a Request<'a>,
+    address: &'a UpstreamAddress,
+    deadline: Instant,
+}
+
 /// What one attempt came back with, and whether the query whose reply it holds carried the OPT
 /// record: the stream after a truncated datagram, or the first query. Read when the query was
 /// built, so a mark another request writes while this one waits changes nothing of it.
@@ -1080,12 +1107,14 @@ impl UpstreamClient {
         let protocol = upstream.protocol().label();
         let mut outcome = self
             .exchange_counted(
-                request,
-                upstream.protocol(),
-                address,
-                deadline,
-                Recursion::Desired,
-                OnMismatch::Escalate,
+                Ask {
+                    request,
+                    protocol: upstream.protocol(),
+                    address,
+                    deadline,
+                    recursion: Recursion::Desired,
+                    on_mismatch: OnMismatch::Escalate,
+                },
                 sends,
             )
             .await;
@@ -1149,68 +1178,32 @@ impl UpstreamClient {
     /// No query leaves past `allowance`, which the caller keeps for the address and question.
     ///
     /// [`resolve_until`]: Self::resolve_until
-    #[allow(clippy::too_many_arguments)]
-    pub async fn exchange(
-        &self,
-        request: &Request<'_>,
-        protocol: UpstreamProtocol,
-        address: &UpstreamAddress,
-        deadline: Instant,
-        recursion: Recursion,
-        on_mismatch: OnMismatch,
-        allowance: Allowance,
-    ) -> Exchange {
+    pub async fn exchange(&self, ask: Ask<'_>, allowance: Allowance) -> Exchange {
         let sends = Sends::within(allowance);
-        self.exchange_counted(
-            request,
-            protocol,
-            address,
-            deadline,
-            recursion,
-            on_mismatch,
-            &sends,
-        )
-        .await
+        self.exchange_counted(ask, &sends).await
     }
 
     /// The same, counting each query into `sends` before it leaves, and sending none past the
     /// allowance `sends` holds. For a caller that can drop the exchange before it finishes, which is
     /// the loser of a hedge.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn exchange_counted(
-        &self,
-        request: &Request<'_>,
-        protocol: UpstreamProtocol,
-        address: &UpstreamAddress,
-        deadline: Instant,
-        recursion: Recursion,
-        on_mismatch: OnMismatch,
-        sends: &Sends,
-    ) -> Exchange {
-        self.exchange_steps(
+    pub async fn exchange_counted(&self, ask: Ask<'_>, sends: &Sends) -> Exchange {
+        self.exchange_steps(ask, sends).await.counted(sends)
+    }
+
+    async fn exchange_steps(&self, ask: Ask<'_>, sends: &Sends) -> Exchange {
+        let Ask {
             request,
             protocol,
             address,
             deadline,
             recursion,
             on_mismatch,
-            sends,
-        )
-        .await
-        .counted(sends)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn exchange_steps(
-        &self,
-        request: &Request<'_>,
-        protocol: UpstreamProtocol,
-        address: &UpstreamAddress,
-        deadline: Instant,
-        recursion: Recursion,
-        on_mismatch: OnMismatch,
-        sends: &Sends,
-    ) -> Exchange {
+        } = ask;
+        let leg = Leg {
+            request,
+            address,
+            deadline,
+        };
         let target = address.peer();
         // The sending of the exchange, before any mark. Each leg reads the mark of its own
         // transport from it in `attempt`, so a server that refused the OPT record over one
@@ -1233,10 +1226,8 @@ impl UpstreamClient {
             carried,
         } = self
             .attempt(
-                request,
+                leg,
                 protocol,
-                address,
-                deadline,
                 sending,
                 randomise,
                 sends,
@@ -1259,9 +1250,7 @@ impl UpstreamClient {
             }
             // The case sequence spent up to three, and the retry without an OPT record below would
             // pass the five one exchange may charge.
-            let rest = self
-                .settle(request, address, deadline, sending, marks, stream, sends)
-                .await;
+            let rest = self.settle(leg, sending, marks, stream, sends).await;
             return Exchange::new(
                 spent.queries + rest.queries,
                 refused_by(rest.reply, sending, target),
@@ -1310,16 +1299,7 @@ impl UpstreamClient {
                 ..sending
             };
             let mut retry = self
-                .attempt(
-                    request,
-                    protocol,
-                    address,
-                    deadline,
-                    plain,
-                    randomise,
-                    sends,
-                    BoundStep::Plain,
-                )
+                .attempt(leg, protocol, plain, randomise, sends, BoundStep::Plain)
                 .await
                 .exchange;
             // The bound withheld the retry. The refusal is what the server said, and every caller
@@ -1337,9 +1317,7 @@ impl UpstreamClient {
                 let stream = *stream;
                 self.noticed(marks, request, target, stream);
                 if on_mismatch == OnMismatch::Escalate {
-                    let rest = self
-                        .settle(request, address, deadline, plain, marks, stream, sends)
-                        .await;
+                    let rest = self.settle(leg, plain, marks, stream, sends).await;
                     retry = Exchange::new(retry.queries + rest.queries, rest.reply);
                 }
             }
@@ -1385,18 +1363,18 @@ impl UpstreamClient {
             dnssec: self.dnssec,
             recursion,
         };
+        let leg = Leg {
+            request,
+            address,
+            deadline,
+        };
         let exchange = match &self.case {
-            Some(marks) => {
-                self.settle(request, address, deadline, sending, marks, false, sends)
-                    .await
-            }
+            Some(marks) => self.settle(leg, sending, marks, false, sends).await,
             // Nothing is randomised, so nothing mismatched. One plain query is what is left.
             None => {
                 self.attempt(
-                    request,
+                    leg,
                     UpstreamProtocol::Tcp,
-                    address,
-                    deadline,
                     sending,
                     false,
                     sends,
@@ -1440,17 +1418,17 @@ impl UpstreamClient {
     /// A mismatch over UDP earns a strike only where the TCP query fails. A clean reply over TCP
     /// says the datagram was somebody else's, so it earns nothing. A server that answers no TCP
     /// at all cannot be checked, and that is what a strike is for.
-    #[allow(clippy::too_many_arguments)]
     async fn settle(
         &self,
-        request: &Request<'_>,
-        address: &UpstreamAddress,
-        deadline: Instant,
+        leg: Leg<'_>,
         sending: Sending,
         marks: &CaseMarks,
         proven: bool,
         sends: &Sends,
     ) -> Exchange {
+        let Leg {
+            request, address, ..
+        } = leg;
         let target = address.peer();
         // A server marked already is asked in the caller's case at once.
         let mut proven = proven || !marks.randomises(target, std::time::Instant::now());
@@ -1464,10 +1442,8 @@ impl UpstreamClient {
         if !proven {
             let stream_try = self
                 .attempt(
-                    request,
+                    leg,
                     UpstreamProtocol::Tcp,
-                    address,
-                    deadline,
                     sending,
                     true,
                     sends,
@@ -1494,10 +1470,8 @@ impl UpstreamClient {
         if proven {
             let plain = self
                 .attempt(
-                    request,
+                    leg,
                     UpstreamProtocol::Tcp,
-                    address,
-                    deadline,
                     sending,
                     false,
                     sends,
@@ -1521,18 +1495,18 @@ impl UpstreamClient {
     /// returns, and none leaves past the allowance. `step` names the first query, for the count of
     /// a refusal. A first query the allowance refuses sends nothing and charges nothing. Says
     /// whether the query whose reply it returns carried the OPT record.
-    #[allow(clippy::too_many_arguments)]
     async fn attempt(
         &self,
-        request: &Request<'_>,
+        leg: Leg<'_>,
         protocol: UpstreamProtocol,
-        address: &UpstreamAddress,
-        deadline: Instant,
         sending: Sending,
         randomise: bool,
         sends: &Sends,
         step: BoundStep,
     ) -> Attempted {
+        let Leg {
+            request, address, ..
+        } = leg;
         let bounded = |replied, ceiling| UpstreamError::Bounded {
             address: address.peer().clone(),
             replied,
@@ -1577,9 +1551,7 @@ impl UpstreamClient {
                     payload_size: sends.offer.size_for(size),
                     ..marked
                 };
-                let reply = self
-                    .query_udp(request, address, deadline, datagram, randomise, &mut permit)
-                    .await;
+                let reply = self.query_udp(leg, datagram, randomise, &mut permit).await;
                 permit.done();
                 // A reply longer than one packet of 1500 bytes carries came through the path in
                 // fragments, so its server loses its mark: what arrived counts, not what its OPT
@@ -1666,9 +1638,7 @@ impl UpstreamClient {
                         // exchange, not what the mark of the datagram made of it.
                         let stream =
                             self.marked(sending, request, UpstreamProtocol::Tcp, address.peer());
-                        let reply = self
-                            .query_tcp(request, address, deadline, stream, randomise, &mut permit)
-                            .await;
+                        let reply = self.query_tcp(leg, stream, randomise, &mut permit).await;
                         permit.done();
                         sends.hear(&reply);
                         carrying(Exchange::new(2, reply), stream)
@@ -1681,9 +1651,7 @@ impl UpstreamClient {
                 let before = sends.count();
                 let stream = self.marked(sending, request, protocol, address.peer());
                 let reply = self
-                    .query_tcp_pooled(
-                        request, address, &way, deadline, stream, randomise, sends, step,
-                    )
+                    .query_tcp_pooled(leg, &way, stream, randomise, sends, step)
                     .await;
                 sends.hear(&reply);
                 carrying(Exchange::sent(reply, sends, before), stream)
@@ -1694,9 +1662,7 @@ impl UpstreamClient {
                     Err(ceiling) => return Attempted::unsent(bounded(false, ceiling)),
                 };
                 let stream = self.marked(sending, request, protocol, address.peer());
-                let reply = self
-                    .query_tcp(request, address, deadline, stream, randomise, &mut permit)
-                    .await;
+                let reply = self.query_tcp(leg, stream, randomise, &mut permit).await;
                 permit.done();
                 sends.hear(&reply);
                 carrying(Exchange::of(reply), stream)
@@ -1705,16 +1671,7 @@ impl UpstreamClient {
                 Some(encrypted) => {
                     let before = sends.count();
                     let reply = self
-                        .query_tls(
-                            &encrypted.dot,
-                            request,
-                            address,
-                            &way,
-                            deadline,
-                            sending,
-                            randomise,
-                            sends,
-                        )
+                        .query_tls(&encrypted.dot, leg, &way, sending, randomise, sends)
                         .await;
                     sends.hear(&reply);
                     carrying(Exchange::sent(reply, sends, before), sending)
@@ -1725,16 +1682,7 @@ impl UpstreamClient {
                 Some(encrypted) => {
                     let before = sends.count();
                     let reply = self
-                        .query_https(
-                            &encrypted.doh,
-                            request,
-                            address,
-                            &way,
-                            deadline,
-                            sending,
-                            randomise,
-                            sends,
-                        )
+                        .query_https(&encrypted.doh, leg, &way, sending, randomise, sends)
                         .await;
                     sends.hear(&reply);
                     carrying(Exchange::sent(reply, sends, before), sending)
@@ -1745,15 +1693,7 @@ impl UpstreamClient {
                 Some(encrypted) => {
                     let before = sends.count();
                     let reply = self
-                        .query_quic(
-                            &encrypted.doq,
-                            request,
-                            address,
-                            deadline,
-                            sending,
-                            randomise,
-                            sends,
-                        )
+                        .query_quic(&encrypted.doq, leg, sending, randomise, sends)
                         .await;
                     sends.hear(&reply);
                     carrying(Exchange::sent(reply, sends, before), sending)
@@ -1764,15 +1704,7 @@ impl UpstreamClient {
                 Some(encrypted) => {
                     let before = sends.count();
                     let reply = self
-                        .query_http3(
-                            &encrypted.http3,
-                            request,
-                            address,
-                            deadline,
-                            sending,
-                            randomise,
-                            sends,
-                        )
+                        .query_http3(&encrypted.http3, leg, sending, randomise, sends)
                         .await;
                     sends.hear(&reply);
                     carrying(Exchange::sent(reply, sends, before), sending)
@@ -1784,13 +1716,16 @@ impl UpstreamClient {
 
     async fn query_udp(
         &self,
-        request: &Request<'_>,
-        address: &UpstreamAddress,
-        deadline: Instant,
+        leg: Leg<'_>,
         sending: Sending,
         randomise: bool,
         permit: &mut SendPermit<'_>,
     ) -> Result<(Message<'static>, usize), UpstreamError> {
+        let Leg {
+            request,
+            address,
+            deadline,
+        } = leg;
         let target = address.peer();
         let at = direct(address)?;
         #[cfg(test)]
@@ -1873,13 +1808,16 @@ impl UpstreamClient {
     /// [`Self::query_tcp_pooled`]. Here TCP is the uncommon path of a datagram upstream.
     async fn query_tcp(
         &self,
-        request: &Request<'_>,
-        address: &UpstreamAddress,
-        deadline: Instant,
+        leg: Leg<'_>,
         sending: Sending,
         randomise: bool,
         permit: &mut SendPermit<'_>,
     ) -> Result<Message<'static>, UpstreamError> {
+        let Leg {
+            request,
+            address,
+            deadline,
+        } = leg;
         let target = address.peer();
         let at = direct(address)?;
         #[cfg(test)]
@@ -1954,18 +1892,20 @@ impl UpstreamClient {
     /// connection writes its own ID, and the reply passes the checks of a reply over a stream: the
     /// ID, the question, the case of the name and no TC. The query carries no padding, because
     /// clear text hides nothing. The first query is taken under `step`.
-    #[allow(clippy::too_many_arguments)]
     async fn query_tcp_pooled(
         &self,
-        request: &Request<'_>,
-        address: &UpstreamAddress,
+        leg: Leg<'_>,
         way: &Way,
-        deadline: Instant,
         sending: Sending,
         randomise: bool,
         sends: &Sends,
         step: BoundStep,
     ) -> Result<Message<'static>, UpstreamError> {
+        let Leg {
+            request,
+            address,
+            deadline,
+        } = leg;
         let target = address.peer();
         let outbound = outbound_name(request, randomise);
         let mut body = Vec::new();
@@ -2001,18 +1941,20 @@ impl UpstreamClient {
 
     /// Ask over DNS over TLS, on the pooled connection of `address`. The connection writes its
     /// own ID. `randomise` is false for every encrypted query, which `exchange_counted` decides.
-    #[allow(clippy::too_many_arguments)]
     async fn query_tls(
         &self,
         dot: &Dot,
-        request: &Request<'_>,
-        address: &UpstreamAddress,
+        leg: Leg<'_>,
         way: &Way,
-        deadline: Instant,
         sending: Sending,
         randomise: bool,
         sends: &Sends,
     ) -> Result<Message<'static>, UpstreamError> {
+        let Leg {
+            request,
+            address,
+            deadline,
+        } = leg;
         let target = address.peer();
         let outbound = outbound_name(request, randomise);
         let body = padded_query(&with_name(request, &outbound).to_query(0, sending), target)?;
@@ -2042,18 +1984,20 @@ impl UpstreamClient {
     /// Ask over DNS over HTTPS, on the pooled connection of `address`. The query carries ID 0
     /// (RFC 8484 section 4.1), and the answer loses the value of its `Age` header from each
     /// lifetime. `randomise` is false for every encrypted query, which `exchange_counted` decides.
-    #[allow(clippy::too_many_arguments)]
     async fn query_https(
         &self,
         doh: &Doh,
-        request: &Request<'_>,
-        address: &UpstreamAddress,
+        leg: Leg<'_>,
         way: &Way,
-        deadline: Instant,
         sending: Sending,
         randomise: bool,
         sends: &Sends,
     ) -> Result<Message<'static>, UpstreamError> {
+        let Leg {
+            request,
+            address,
+            deadline,
+        } = leg;
         let target = address.peer();
         let outbound = outbound_name(request, randomise);
         let body = padded_query(&with_name(request, &outbound).to_query(0, sending), target)?;
@@ -2071,17 +2015,19 @@ impl UpstreamClient {
     /// `address`. The query carries ID 0 (RFC 8484 section 4.1), and the answer loses the value of
     /// its `Age` header from each lifetime, as over HTTP/2. `randomise` is false for every
     /// encrypted query, which `exchange_counted` decides.
-    #[allow(clippy::too_many_arguments)]
     async fn query_http3(
         &self,
         http3: &crate::http3::Http3,
-        request: &Request<'_>,
-        address: &UpstreamAddress,
-        deadline: Instant,
+        leg: Leg<'_>,
         sending: Sending,
         randomise: bool,
         sends: &Sends,
     ) -> Result<Message<'static>, UpstreamError> {
+        let Leg {
+            request,
+            address,
+            deadline,
+        } = leg;
         let target = address.peer();
         let outbound = outbound_name(request, randomise);
         let body = padded_query(&with_name(request, &outbound).to_query(0, sending), target)?;
@@ -2098,17 +2044,19 @@ impl UpstreamClient {
     /// Ask over DNS over QUIC, on a stream of the pooled connection of `address`. The query
     /// carries ID 0 (RFC 9250 section 4.2.1). `randomise` is false for every encrypted query,
     /// which `exchange_counted` decides.
-    #[allow(clippy::too_many_arguments)]
     async fn query_quic(
         &self,
         doq: &Doq,
-        request: &Request<'_>,
-        address: &UpstreamAddress,
-        deadline: Instant,
+        leg: Leg<'_>,
         sending: Sending,
         randomise: bool,
         sends: &Sends,
     ) -> Result<Message<'static>, UpstreamError> {
+        let Leg {
+            request,
+            address,
+            deadline,
+        } = leg;
         let target = address.peer();
         let outbound = outbound_name(request, randomise);
         let body = padded_query(&with_name(request, &outbound).to_query(0, sending), target)?;
@@ -3255,12 +3203,14 @@ mod tests {
         let sends = Sends::default();
         let exchange = client
             .exchange_counted(
-                &Request::new(question()),
-                upstream.protocol(),
-                address,
-                Instant::now() + Duration::from_secs(2),
-                recursion,
-                OnMismatch::Escalate,
+                Ask {
+                    request: &Request::new(question()),
+                    protocol: upstream.protocol(),
+                    address,
+                    deadline: Instant::now() + Duration::from_secs(2),
+                    recursion,
+                    on_mismatch: OnMismatch::Escalate,
+                },
                 &sends,
             )
             .await;
@@ -3283,12 +3233,14 @@ mod tests {
         let waited = tokio::time::timeout(
             Duration::from_millis(100),
             client.exchange_counted(
-                &Request::new(question()),
-                UpstreamProtocol::Udp,
-                &address,
-                Instant::now() + Duration::from_secs(2),
-                Recursion::Clear,
-                OnMismatch::Escalate,
+                Ask {
+                    request: &Request::new(question()),
+                    protocol: UpstreamProtocol::Udp,
+                    address: &address,
+                    deadline: Instant::now() + Duration::from_secs(2),
+                    recursion: Recursion::Clear,
+                    on_mismatch: OnMismatch::Escalate,
+                },
                 &sends,
             ),
         )
@@ -3347,12 +3299,14 @@ mod tests {
         let sends = Sends::default();
         let request = Request::new(question());
         let exchange = client.exchange_counted(
-            &request,
-            UpstreamProtocol::Tls,
-            &peer.address,
-            Instant::now() + Duration::from_secs(5),
-            Recursion::Desired,
-            OnMismatch::Escalate,
+            Ask {
+                request: &request,
+                protocol: UpstreamProtocol::Tls,
+                address: &peer.address,
+                deadline: Instant::now() + Duration::from_secs(5),
+                recursion: Recursion::Desired,
+                on_mismatch: OnMismatch::Escalate,
+            },
             &sends,
         );
         let heard = async {
@@ -3396,6 +3350,81 @@ mod tests {
             *asked.lock().unwrap(),
             vec![false],
             "the name server was asked to recurse"
+        );
+    }
+
+    /// Every leg of an exchange with recursion clear leaves with the bit clear: the datagram, the
+    /// stream after a truncated reply, and the two queries asked again without the OPT record where
+    /// the server refused it. Break: build the sending of the retry from `Recursion::Desired`, or
+    /// let `exchange_steps` hand the later legs another value, and one of the four queries has RD
+    /// set.
+    #[tokio::test]
+    async fn every_leg_of_an_exchange_keeps_recursion_clear() {
+        let (datagram, listener) = crate::scripted::one_port().await;
+        let shared = datagram.local_addr().unwrap();
+        // Each query as `(over a stream, has an OPT record, RD set)`, in the order they arrived.
+        let seen: Arc<std::sync::Mutex<Vec<(bool, bool, bool)>>> = Arc::default();
+        let udp_seen = Arc::clone(&seen);
+        tokio::spawn(async move {
+            let mut buffer = vec![0u8; MAX_DATAGRAM];
+            while let Ok((len, from)) = datagram.recv_from(&mut buffer).await {
+                let query = Message::parse(&buffer[..len]).unwrap();
+                udp_seen.lock().unwrap().push((
+                    false,
+                    query.edns.is_some(),
+                    query.flags.recursion_desired(),
+                ));
+                let mut reply = Message::response_to(&query, 512).into_owned();
+                reply.flags = reply.flags.with_truncated(true);
+                let _ = datagram.send_to(&encode(&reply), from).await;
+            }
+        });
+        let tcp_seen = Arc::clone(&seen);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let seen = Arc::clone(&tcp_seen);
+                tokio::spawn(async move {
+                    let mut prefix = [0u8; 2];
+                    if stream.read_exact(&mut prefix).await.is_err() {
+                        return;
+                    }
+                    let mut body = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+                    stream.read_exact(&mut body).await.unwrap();
+                    let query = Message::parse(&body).unwrap();
+                    seen.lock().unwrap().push((
+                        true,
+                        query.edns.is_some(),
+                        query.flags.recursion_desired(),
+                    ));
+                    let mut reply = match query.edns.is_some() {
+                        true => {
+                            let mut reply = Message::response_to(&query, 512).into_owned();
+                            reply.set_rcode(Rcode::FORMERR);
+                            reply
+                        }
+                        false => answer_with(&query, REAL),
+                    };
+                    reply.edns = None;
+                    let bytes = encode(&reply);
+                    let mut framed = u16::try_from(bytes.len()).unwrap().to_be_bytes().to_vec();
+                    framed.extend_from_slice(&bytes);
+                    let _ = stream.write_all(&framed).await;
+                });
+            }
+        });
+
+        let exchange = exchanged(&Upstream::udp([shared]), Recursion::Clear).await;
+
+        assert!(exchange.reply.is_ok(), "the plain stream answered");
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                (false, true, false),
+                (true, true, false),
+                (false, false, false),
+                (true, false, false)
+            ],
+            "the datagram and the stream with the record, then both again without it"
         );
     }
 
@@ -3454,12 +3483,14 @@ mod tests {
         let address = upstream.addresses().first().expect("the fake bound one");
         UpstreamClient::new()
             .exchange_counted(
-                &Request::new(question()),
-                upstream.protocol(),
-                address,
-                Instant::now() + Duration::from_millis(300),
-                Recursion::Desired,
-                OnMismatch::Escalate,
+                Ask {
+                    request: &Request::new(question()),
+                    protocol: upstream.protocol(),
+                    address,
+                    deadline: Instant::now() + Duration::from_millis(300),
+                    recursion: Recursion::Desired,
+                    on_mismatch: OnMismatch::Escalate,
+                },
                 &Sends::default(),
             )
             .await
@@ -4084,6 +4115,57 @@ mod tests {
         assert!(!marks.refuses(&Destination::Address(shared), UpstreamProtocol::Udp, now));
     }
 
+    /// A pooled `tcp://` upstream that a mark says refuses the OPT record gets its first query
+    /// without one, as a datagram upstream does. Break: hand `query_tcp_pooled` the sending that
+    /// the exchange started with, and not what `marked` made of it, and the query carries the
+    /// record, which the server refuses.
+    #[tokio::test]
+    async fn a_pooled_stream_upstream_marked_as_refusing_opt_gets_no_record() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+        let recorder = Arc::clone(&seen);
+        tokio::spawn(async move {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            loop {
+                let mut prefix = [0u8; 2];
+                if stream.read_exact(&mut prefix).await.is_err() {
+                    return;
+                }
+                let mut body = vec![0u8; usize::from(u16::from_be_bytes(prefix))];
+                stream.read_exact(&mut body).await.unwrap();
+                let query = Message::parse(&body).unwrap();
+                recorder.lock().unwrap().push(query.edns.is_some());
+                let mut reply = answer_with(&query, REAL);
+                reply.edns = None;
+                let bytes = encode(&reply);
+                let mut framed = u16::try_from(bytes.len()).unwrap().to_be_bytes().to_vec();
+                framed.extend_from_slice(&bytes);
+                let _ = stream.write_all(&framed).await;
+            }
+        });
+
+        let marks = Arc::new(EdnsMarks::default());
+        marks.mark(
+            &Destination::Address(address),
+            UpstreamProtocol::Tcp,
+            std::time::Instant::now(),
+        );
+        let client = UpstreamClient::new().with_edns_marks(Arc::clone(&marks));
+        client
+            .resolve(&Request::new(question()), &Upstream::tcp([address]))
+            .await
+            .expect("the server answers a query without the record");
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [false],
+            "the first query had a record"
+        );
+    }
+
     /// A mark of the datagram leaves the stream after it its record: the datagram goes without the
     /// OPT record, comes back truncated, and the stream carries one. Break: mark the stream from
     /// what the mark of the datagram made of the sending, as the first version did, and the stream
@@ -4416,12 +4498,14 @@ mod tests {
         async fn asked(client: &UpstreamClient, target: SocketAddr) -> Exchange {
             client
                 .exchange(
-                    &Request::new(question()),
-                    UpstreamProtocol::Udp,
-                    &UpstreamAddress::plain(target),
-                    Instant::now() + Duration::from_secs(2),
-                    Recursion::Clear,
-                    OnMismatch::Escalate,
+                    Ask {
+                        request: &Request::new(question()),
+                        protocol: UpstreamProtocol::Udp,
+                        address: &UpstreamAddress::plain(target),
+                        deadline: Instant::now() + Duration::from_secs(2),
+                        recursion: Recursion::Clear,
+                        on_mismatch: OnMismatch::Escalate,
+                    },
                     Allowance::FULL,
                 )
                 .await

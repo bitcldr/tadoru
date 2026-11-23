@@ -312,12 +312,14 @@ async fn the_exchanges_of_one_budget_share_its_offer() {
         async move {
             client
                 .exchange_counted(
-                    request,
-                    UpstreamProtocol::Udp,
-                    address,
-                    Instant::now() + WAIT,
-                    Recursion::Clear,
-                    OnMismatch::MoveOn,
+                    Ask {
+                        request,
+                        protocol: UpstreamProtocol::Udp,
+                        address,
+                        deadline: Instant::now() + WAIT,
+                        recursion: Recursion::Clear,
+                        on_mismatch: OnMismatch::MoveOn,
+                    },
                     &Sends::within(Allowance::FULL).spending(&budget),
                 )
                 .await

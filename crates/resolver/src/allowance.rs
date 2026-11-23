@@ -470,7 +470,7 @@ mod tests {
 #[allow(clippy::unwrap_used)]
 mod exchange_tests {
     use super::*;
-    use crate::client::{OnMismatch, Sends, UpstreamClient};
+    use crate::client::{Ask, OnMismatch, Sends, UpstreamClient};
     use crate::error::UpstreamError;
     use crate::request::{Recursion, Request};
     use crate::scripted::{Act, Over, Scripted};
@@ -512,12 +512,14 @@ mod exchange_tests {
         let asked = request();
         let address = UpstreamAddress::plain(server.address);
         let asking = client.exchange_counted(
-            &asked,
-            UpstreamProtocol::Udp,
-            &address,
-            tokio::time::Instant::now() + Duration::from_secs(2),
-            Recursion::Clear,
-            OnMismatch::Escalate,
+            Ask {
+                request: &asked,
+                protocol: UpstreamProtocol::Udp,
+                address: &address,
+                deadline: tokio::time::Instant::now() + Duration::from_secs(2),
+                recursion: Recursion::Clear,
+                on_mismatch: OnMismatch::Escalate,
+            },
             &sends,
         );
         let exchange = metrics::with_local_recorder(&recorder, || {
@@ -563,12 +565,14 @@ mod exchange_tests {
         );
         let ask = |protocol, address, sends| {
             client.exchange_counted(
-                &asked,
-                protocol,
-                address,
-                tokio::time::Instant::now() + Duration::from_millis(300),
-                Recursion::Clear,
-                OnMismatch::Escalate,
+                Ask {
+                    request: &asked,
+                    protocol,
+                    address,
+                    deadline: tokio::time::Instant::now() + Duration::from_millis(300),
+                    recursion: Recursion::Clear,
+                    on_mismatch: OnMismatch::Escalate,
+                },
                 sends,
             )
         };
@@ -643,12 +647,14 @@ mod exchange_tests {
         let asked = request();
         let ask = |protocol, address, sends| {
             client.exchange_counted(
-                &asked,
-                protocol,
-                address,
-                tokio::time::Instant::now() + Duration::from_secs(2),
-                Recursion::Clear,
-                OnMismatch::Escalate,
+                Ask {
+                    request: &asked,
+                    protocol,
+                    address,
+                    deadline: tokio::time::Instant::now() + Duration::from_secs(2),
+                    recursion: Recursion::Clear,
+                    on_mismatch: OnMismatch::Escalate,
+                },
                 sends,
             )
         };
@@ -740,12 +746,14 @@ mod exchange_tests {
         )));
         let exchange = client
             .exchange_counted(
-                &request(),
-                UpstreamProtocol::Udp,
-                &address,
-                tokio::time::Instant::now() + Duration::from_secs(1),
-                Recursion::Clear,
-                OnMismatch::Escalate,
+                Ask {
+                    request: &request(),
+                    protocol: UpstreamProtocol::Udp,
+                    address: &address,
+                    deadline: tokio::time::Instant::now() + Duration::from_secs(1),
+                    recursion: Recursion::Clear,
+                    on_mismatch: OnMismatch::Escalate,
+                },
                 &sends,
             )
             .await;

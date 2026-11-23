@@ -166,12 +166,14 @@ async fn probe_one(client: &UpstreamClient, address: SocketAddr, expect: &Expect
     let deadline = tokio::time::Instant::now() + PROBE_DEADLINE;
     let exchange = client
         .exchange(
-            &request,
-            UpstreamProtocol::Udp,
-            &UpstreamAddress::plain(address),
-            deadline,
-            Recursion::Clear,
-            OnMismatch::Escalate,
+            resolver::Ask {
+                request: &request,
+                protocol: UpstreamProtocol::Udp,
+                address: &UpstreamAddress::plain(address),
+                deadline,
+                recursion: Recursion::Clear,
+                on_mismatch: OnMismatch::Escalate,
+            },
             // One question to the server, once.
             resolver::Allowance::FULL,
         )

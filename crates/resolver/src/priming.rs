@@ -19,7 +19,7 @@ use tokio::time::Instant as Deadline;
 use crate::allowance::Allowance;
 use crate::chain::Chain;
 use crate::chase::{Chase, Chased, Speaker, Trust, Validator, Verdict};
-use crate::client::{OnMismatch, Sends};
+use crate::client::{Ask, OnMismatch, Sends};
 use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
 use crate::error::UpstreamError;
@@ -534,13 +534,15 @@ impl Iteration {
             let exchange = self
                 .client
                 .exchange_counted(
-                    &request,
-                    UpstreamProtocol::Udp,
-                    &UpstreamAddress::plain(socket),
-                    deadline.min(now + self.client.timeout()),
-                    Recursion::Clear,
-                    // Another hint answers as well as this one.
-                    OnMismatch::MoveOn,
+                    Ask {
+                        request: &request,
+                        protocol: UpstreamProtocol::Udp,
+                        address: &UpstreamAddress::plain(socket),
+                        deadline: deadline.min(now + self.client.timeout()),
+                        recursion: Recursion::Clear,
+                        // Another hint answers as well as this one.
+                        on_mismatch: OnMismatch::MoveOn,
+                    },
                     // One question to each hint, once.
                     &Sends::within(Allowance::FULL).spending(walk.budget()),
                 )
@@ -770,12 +772,14 @@ impl Iteration {
             let exchange = self
                 .client
                 .exchange_counted(
-                    &request,
-                    UpstreamProtocol::Udp,
-                    &UpstreamAddress::plain(socket),
-                    deadline.min(now + self.client.timeout()),
-                    Recursion::Clear,
-                    OnMismatch::Escalate,
+                    Ask {
+                        request: &request,
+                        protocol: UpstreamProtocol::Udp,
+                        address: &UpstreamAddress::plain(socket),
+                        deadline: deadline.min(now + self.client.timeout()),
+                        recursion: Recursion::Clear,
+                        on_mismatch: OnMismatch::Escalate,
+                    },
                     // Each question of the chase once, to the server that primed.
                     &Sends::within(Allowance::FULL).spending(walk.budget()),
                 )
@@ -868,13 +872,15 @@ impl Iteration {
                 let exchange = self
                     .client
                     .exchange_counted(
-                        &request,
-                        UpstreamProtocol::Udp,
-                        &UpstreamAddress::plain(socket),
-                        deadline.min(now + self.client.timeout()),
-                        Recursion::Clear,
-                        // The server that answered the priming is the only one asked here.
-                        OnMismatch::Escalate,
+                        Ask {
+                            request: &request,
+                            protocol: UpstreamProtocol::Udp,
+                            address: &UpstreamAddress::plain(socket),
+                            deadline: deadline.min(now + self.client.timeout()),
+                            recursion: Recursion::Clear,
+                            // The server that answered the priming is the only one asked here.
+                            on_mismatch: OnMismatch::Escalate,
+                        },
                         &Sends::within(Allowance::FULL.at_most(MOST_CHASED - sent))
                             .spending(walk.budget()),
                     )

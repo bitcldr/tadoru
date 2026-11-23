@@ -129,12 +129,14 @@ async fn ask(
                 .uncut(attempt == whole);
             let exchange = client
                 .exchange_counted(
-                    &request,
-                    resolver::UpstreamProtocol::Udp,
-                    &resolver::UpstreamAddress::plain(primary),
-                    attempt,
-                    resolver::Recursion::Clear,
-                    resolver::client::OnMismatch::Escalate,
+                    resolver::Ask {
+                        request: &request,
+                        protocol: resolver::UpstreamProtocol::Udp,
+                        address: &resolver::UpstreamAddress::plain(primary),
+                        deadline: attempt,
+                        recursion: resolver::Recursion::Clear,
+                        on_mismatch: resolver::client::OnMismatch::Escalate,
+                    },
                     &sends,
                 )
                 .await;

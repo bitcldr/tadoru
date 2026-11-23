@@ -83,7 +83,7 @@ pub use chain::{Above, Chain, ChainReply, Epoch, Heard, KeptBytes, Link, Proved,
 pub use chase::{
     Chase, Chased, DenialSets, Judged, MOST_QUESTIONS, Share, Speaker, Trust, Validator, Verdict,
 };
-pub use client::{Encrypted, Exchange, UpstreamClient};
+pub use client::{Ask, Encrypted, Exchange, UpstreamClient};
 pub use delegation::{Delegation, Known, Signer, Source};
 pub use delegations::Delegations;
 pub use denial::Unproven;

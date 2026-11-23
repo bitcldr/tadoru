@@ -21,7 +21,7 @@ use tokio::time::Instant;
 
 use crate::allowance::{Allowance, BoundStep, Ceiling, Reserved};
 use crate::chase::{Chase, Chased, Judged, Share, Speaker, Trust, Validator, Verdict};
-use crate::client::{Exchange, OnMismatch, Sends, UpstreamClient};
+use crate::client::{Ask, Exchange, OnMismatch, Sends, UpstreamClient};
 use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
 use crate::error::UpstreamError;
@@ -1126,12 +1126,14 @@ impl Iteration {
         let exchange = self
             .client
             .exchange_counted(
-                request,
-                UpstreamProtocol::Udp,
-                &UpstreamAddress::plain(socket),
-                deadline.min(now + self.client.timeout()),
-                Recursion::Clear,
-                OnMismatch::MoveOn,
+                Ask {
+                    request,
+                    protocol: UpstreamProtocol::Udp,
+                    address: &UpstreamAddress::plain(socket),
+                    deadline: deadline.min(now + self.client.timeout()),
+                    recursion: Recursion::Clear,
+                    on_mismatch: OnMismatch::MoveOn,
+                },
                 &Sends::within(Allowance::FULL).spending(walk.budget()),
             )
             .await;
@@ -2125,12 +2127,14 @@ impl Iteration {
                         let exchange = self
                             .client
                             .exchange_counted(
-                                sent,
-                                UpstreamProtocol::Udp,
-                                &UpstreamAddress::plain(socket),
-                                until,
-                                Recursion::Clear,
-                                on_mismatch,
+                                Ask {
+                                    request: sent,
+                                    protocol: UpstreamProtocol::Udp,
+                                    address: &UpstreamAddress::plain(socket),
+                                    deadline: until,
+                                    recursion: Recursion::Clear,
+                                    on_mismatch,
+                                },
                                 // A wait that no deadline of the walk cut is the one whose loss
                                 // marks its server.
                                 &Sends::within(allowance)
@@ -2658,12 +2662,14 @@ impl Iteration {
             let retry = self
                 .client
                 .exchange_counted(
-                    plain,
-                    UpstreamProtocol::Udp,
-                    &UpstreamAddress::plain(self.socket(address)),
-                    until,
-                    Recursion::Clear,
-                    on_mismatch,
+                    Ask {
+                        request: plain,
+                        protocol: UpstreamProtocol::Udp,
+                        address: &UpstreamAddress::plain(self.socket(address)),
+                        deadline: until,
+                        recursion: Recursion::Clear,
+                        on_mismatch,
+                    },
                     &sends,
                 )
                 .await;
@@ -2972,12 +2978,14 @@ impl Iteration {
             let exchange = async move {
                 let exchange = client
                     .exchange_counted(
-                        sent.asking,
-                        UpstreamProtocol::Udp,
-                        &UpstreamAddress::plain(socket),
-                        member_until,
-                        Recursion::Clear,
-                        sent.on_mismatch,
+                        Ask {
+                            request: sent.asking,
+                            protocol: UpstreamProtocol::Udp,
+                            address: &UpstreamAddress::plain(socket),
+                            deadline: member_until,
+                            recursion: Recursion::Clear,
+                            on_mismatch: sent.on_mismatch,
+                        },
                         &counted,
                     )
                     .await;
@@ -5410,6 +5418,85 @@ mod tests {
                 .probe(&name("example"), deadline)
                 .await
                 .is_empty()
+        );
+    }
+
+    /// A name server of the walk is asked with the recursion bit clear, the root and the server
+    /// after a referral alike: it is not being asked to resolve. Break: send one step of the walk
+    /// with `Recursion::Desired`.
+    #[tokio::test]
+    async fn a_walk_asks_each_name_server_with_recursion_clear() {
+        let asked: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+        let (at_root, at_com) = (Arc::clone(&asked), Arc::clone(&asked));
+        let root = FakeServer::serve(Box::new(move |query| {
+            at_root
+                .lock()
+                .unwrap()
+                .push(query.flags.recursion_desired());
+            Some(referral(query, "com", &[("ns.com", Some(ip(2)))]))
+        }))
+        .await;
+        let com = FakeServer::serve(Box::new(move |query| {
+            at_com.lock().unwrap().push(query.flags.recursion_desired());
+            Some(answer(
+                query,
+                vec![a("host.com", Ipv4Addr::new(203, 0, 113, 5))],
+            ))
+        }))
+        .await;
+        let namespace = Namespace::new(&[(ip(1), &root), (ip(2), &com)], Limits::default());
+
+        let reply = namespace.resolve("host.com", RecordType::A).await.unwrap();
+
+        assert_eq!(reply.answers.len(), 1, "the walk reached the answer");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [false, false],
+            "one query at the root and one at the zone, neither with RD"
+        );
+    }
+
+    /// The members of a group that asks two name servers at once carry the recursion bit clear as
+    /// well. Break: send the members of the group with `Recursion::Desired`.
+    #[tokio::test]
+    async fn the_members_of_a_group_ask_with_recursion_clear() {
+        let asked: Arc<std::sync::Mutex<Vec<bool>>> = Arc::default();
+        let root = FakeServer::serve(Box::new(|query| {
+            Some(referral(
+                query,
+                "com",
+                &[("ns1.com", Some(ip(2))), ("ns2.com", Some(ip(3)))],
+            ))
+        }))
+        .await;
+        let mut zone = Vec::new();
+        for _ in 0..2 {
+            let record = Arc::clone(&asked);
+            zone.push(
+                FakeServer::serve(Box::new(move |query| {
+                    record.lock().unwrap().push(query.flags.recursion_desired());
+                    Some(answer(
+                        query,
+                        vec![a("host.com", Ipv4Addr::new(203, 0, 113, 5))],
+                    ))
+                }))
+                .await,
+            );
+        }
+        let mut namespace = Namespace::new(
+            &[(ip(1), &root), (ip(2), &zone[0]), (ip(3), &zone[1])],
+            Limits::default(),
+        );
+        namespace.iteration = namespace.iteration.with_parallel(Parallel::Two);
+
+        let reply = namespace.resolve("host.com", RecordType::A).await.unwrap();
+
+        assert_eq!(reply.answers.len(), 1, "the walk reached the answer");
+        let asked = asked.lock().unwrap();
+        assert!(!asked.is_empty(), "the zone was asked");
+        assert!(
+            asked.iter().all(|desired| !desired),
+            "a member asked with RD: {asked:?}"
         );
     }
 
