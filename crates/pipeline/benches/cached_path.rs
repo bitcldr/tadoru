@@ -16,7 +16,17 @@
 //!
 //! The runtime is one thread, and each query is one `block_on`, which costs a little more than a
 //! task of the real runtime would. The number is for comparing two builds, not for quoting as a
-//! rate of the server. The numbers go in the benchmark record with the commit hash:
+//! rate of the server.
+//!
+//! Two more cases cost what a transport adds. `handle/cached-a-udp-clone` clones the service for
+//! each query and drops the clone after it, as the UDP worker does for each datagram.
+//! `handle/cached-a-udp-4-threads` runs four threads over one shared service, each with a runtime
+//! of its own and a range of client addresses of its own, and each cloning the service for each
+//! query. Each thread builds its runtime before the timed part. Once every thread is ready, the
+//! clock starts, then a second gate lets them all run, and the time runs to the end of the last
+//! one. The four threads run exactly the number of queries that
+//! the bench asks for, so the time of one is the time of four over four cores, where the machine
+//! has them. That is the case where a lock or a count that every query writes shows. The numbers go in the benchmark record with the commit hash:
 //!
 //! ```bash
 //! cargo bench -p pipeline --bench cached_path
@@ -27,8 +37,8 @@
 
 use std::hint::black_box;
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, Barrier};
+use std::time::{Duration, Instant};
 
 use cache::{Cache, StaleLimits, TtlLimits};
 use criterion::{Criterion, criterion_group, criterion_main};
@@ -42,6 +52,8 @@ use tadoru_core::{Kept, Prefetch, RateLimits, RecordSet};
 const NAMES: u32 = 1_000;
 /// How many client addresses the loop cycles through.
 const CLIENTS: u32 = 65_536;
+/// How many threads the case of many threads runs, each over its own quarter of the clients.
+const WORKERS: u32 = 4;
 
 /// The query for `host<n>.example.test.`, type A, class IN, with the RD bit.
 fn query_of(n: u32) -> Vec<u8> {
@@ -169,6 +181,83 @@ fn handle(c: &mut Criterion) {
             black_box(out.len())
         })
     });
+
+    c.bench_function("handle/cached-a-udp-clone", |b| {
+        b.iter(|| {
+            next = next.wrapping_add(1);
+            out.clear();
+            let query = &queries[(next % NAMES) as usize];
+            let future = Box::pin(async {
+                let service = service.clone();
+                service
+                    .handle(query, context(next % CLIENTS), &mut out)
+                    .await
+            });
+            let response = runtime.block_on(future);
+            assert!(matches!(response, Response::Answered));
+            check_answer(query, &out);
+            black_box(out.len())
+        })
+    });
+
+    let queries = Arc::new(queries);
+    c.bench_function("handle/cached-a-udp-4-threads", |b| {
+        b.iter_custom(|iters| on_threads(&service, &queries, iters));
+    });
+}
+
+/// The time that `WORKERS` threads take to answer `iters` queries together, each query through a
+/// clone of `service` of its own, from the moment before the gate that starts them to the end of
+/// the last one.
+fn on_threads(service: &DnsService, queries: &Arc<Vec<Vec<u8>>>, iters: u64) -> Duration {
+    // Two gates: every worker is ready before the clock starts, and none runs a query before it.
+    let ready = Arc::new(Barrier::new(WORKERS as usize + 1));
+    let start = Arc::new(Barrier::new(WORKERS as usize + 1));
+    let workers: Vec<_> = (0..WORKERS)
+        .map(|worker| {
+            // The rest of the division goes to the first workers, so the shares add up to `iters`.
+            let share = iters / u64::from(WORKERS)
+                + u64::from(u64::from(worker) < iters % u64::from(WORKERS));
+            let service = service.clone();
+            let queries = Arc::clone(queries);
+            let ready = Arc::clone(&ready);
+            let start = Arc::clone(&start);
+            std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()
+                    .expect("a runtime");
+                let mut out = Vec::with_capacity(1232);
+                let clients = CLIENTS / WORKERS;
+                ready.wait();
+                start.wait();
+                for n in 0..share {
+                    let n = (n % u64::from(NAMES * clients)) as u32;
+                    out.clear();
+                    let query = &queries[(n % NAMES) as usize];
+                    let client = worker * clients + n % clients;
+                    let future = Box::pin(async {
+                        let service = service.clone();
+                        service.handle(query, context(client), &mut out).await
+                    });
+                    let response = runtime.block_on(future);
+                    assert!(matches!(response, Response::Answered));
+                    check_answer(query, &out);
+                    black_box(out.len());
+                }
+                Instant::now()
+            })
+        })
+        .collect();
+    ready.wait();
+    let began = Instant::now();
+    start.wait();
+    let ended = workers
+        .into_iter()
+        .map(|worker| worker.join().expect("a worker ends"))
+        .max()
+        .unwrap_or(began);
+    ended.saturating_duration_since(began)
 }
 
 criterion_group!(benches, handle);
