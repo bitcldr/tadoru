@@ -2840,13 +2840,14 @@ mod tests {
             ..crate::Settings::default()
         };
         service.reload(1, with(5));
-        assert_eq!(service.rates.window(), five());
+        assert_eq!(service.inner.rates.window(), five());
         let limits = service.settings().rates;
         let now = Instant::now();
         let client = ip("192.0.2.1");
         let answered = (0..5001)
             .filter(|_| {
                 service
+                    .inner
                     .rates
                     .charge_query(client, Transport::Udp, &limits, now)
                     .is_ok()
@@ -2856,24 +2857,30 @@ mod tests {
 
         let clone = service.clone();
         clone.reload(2, crate::Settings::default());
-        assert_eq!(service.rates.window(), Window::ONE_MINUTE, "one table");
+        assert_eq!(
+            service.inner.rates.window(),
+            Window::ONE_MINUTE,
+            "one table"
+        );
         service.reload(3, with(5));
 
         let built = service.clone().built_with(with(3));
-        assert_eq!(built.rates.window(), Window::of_minutes(3));
+        assert_eq!(built.inner.rates.window(), Window::of_minutes(3));
         assert_eq!(
-            service.rates.window(),
+            service.inner.rates.window(),
             five(),
             "the origin keeps its window"
         );
         assert!(
             built
+                .inner
                 .rates
                 .charge_query(client, Transport::Udp, &limits, now)
                 .is_ok()
         );
         assert!(
             service
+                .inner
                 .rates
                 .charge_query(client, Transport::Udp, &limits, now)
                 .is_err(),
@@ -2994,7 +3001,7 @@ mod tests {
     #[test]
     fn a_reload_puts_its_window_and_its_policy_in_force_under_one_guard() {
         let service = crate::DnsService::new();
-        let held = service.rates.read();
+        let held = service.inner.rates.read();
         let (done, finished) = std::sync::mpsc::sync_channel(1);
         let worker = {
             let service = service.clone();
@@ -3024,7 +3031,10 @@ mod tests {
             revision, 0,
             "the policy went in force while a call held the window"
         );
-        assert_eq!((service.revision(), service.rates.window()), (1, five()));
+        assert_eq!(
+            (service.revision(), service.inner.rates.window()),
+            (1, five())
+        );
     }
 
     // The grouping of the clients.
@@ -3960,25 +3970,29 @@ mod tests {
         };
         let apart = grouped(32, 128);
         service.reload(1, with(apart));
-        assert_eq!(service.rates.grouping(), (apart, 1));
-        assert_eq!(service.suppressed.grouping(), apart);
+        assert_eq!(service.inner.rates.grouping(), (apart, 1));
+        assert_eq!(service.inner.suppressed.grouping(), apart);
         service.reload(2, with(apart));
         assert_eq!(
-            service.rates.grouping(),
+            service.inner.rates.grouping(),
             (apart, 1),
             "no change, no regroup"
         );
 
         let other = grouped(16, 48);
         let built = service.clone().built_with(with(other));
-        assert_eq!(built.rates.grouping(), (other, 0));
-        assert_eq!(built.suppressed.grouping(), other);
+        assert_eq!(built.inner.rates.grouping(), (other, 0));
+        assert_eq!(built.inner.suppressed.grouping(), other);
         assert_eq!(
-            service.rates.grouping(),
+            service.inner.rates.grouping(),
             (apart, 1),
             "the origin keeps its table"
         );
-        assert_eq!(service.suppressed.grouping(), apart, "and its suppression");
+        assert_eq!(
+            service.inner.suppressed.grouping(),
+            apart,
+            "and its suppression"
+        );
     }
 
     /// Each live permit, and where the oracle says its counts of now sit.

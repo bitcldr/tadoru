@@ -468,6 +468,7 @@ fn a_flood_of_strangers_fills_only_their_own_table() {
     let house: std::net::IpAddr = "10.0.0.5".parse().expect("an address");
     assert!(
         service
+            .inner
             .rates
             .charge_query(house, Transport::Udp, &rates, now)
             .is_ok()
@@ -476,11 +477,13 @@ fn a_flood_of_strangers_fills_only_their_own_table() {
     let one_table = reflecting().with_rates_table(rate::RateTable::holding(32, 1));
     for n in 0..10_016 {
         let _ = one_table
+            .inner
             .rates
             .charge_query(stranger(n), Transport::Udp, &rates, now);
     }
     assert!(
         one_table
+            .inner
             .rates
             .charge_query(house, Transport::Udp, &rates, now)
             .is_err(),
@@ -510,6 +513,7 @@ fn strangers_of_a_partly_trusted_prefix_spend_their_own_count() {
     let house = std::net::IpAddr::from([192, 0, 2, 10]);
     assert!(
         service
+            .inner
             .rates
             .charge_query(house, Transport::Udp, &rates, now)
             .is_ok(),

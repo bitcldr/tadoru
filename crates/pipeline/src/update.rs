@@ -1305,7 +1305,7 @@ mod tests {
                 .open_to_every_address();
             let settings = crate::Settings {
                 zone_query_from: vec![dns_proto::IpNet::parse(list).unwrap()],
-                ..service.policy.load().settings.clone()
+                ..service.inner.policy.load().settings.clone()
             };
             let service = service.built_with(settings);
             let mut answers = Vec::new();
@@ -1423,7 +1423,7 @@ mod tests {
             let service = DnsService::new().with_zones(zones).open_to_every_address();
             let settings = crate::Settings {
                 zone_query_from: vec![dns_proto::IpNet::parse(list).unwrap()],
-                ..service.policy.load().settings.clone()
+                ..service.inner.policy.load().settings.clone()
             };
             let service = service.built_with(settings);
             let mut out = Vec::new();
@@ -1508,7 +1508,7 @@ mod tests {
             .open_to_every_address();
         let settings = crate::Settings {
             zone_query_from: vec![dns_proto::IpNet::parse("192.0.2.0/24").unwrap()],
-            ..service.policy.load().settings.clone()
+            ..service.inner.policy.load().settings.clone()
         };
         let service = service.built_with(settings);
         let context = |client: &str, transport| QueryContext {

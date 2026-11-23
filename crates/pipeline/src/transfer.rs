@@ -608,7 +608,7 @@ impl DnsService {
     /// revision share. The prefix is the one of [`crate::rate::prefix_of`], and an IPv4 address
     /// in its IPv6 form reads as IPv4, as each client of a transfer does.
     pub fn transfer_places(&self, client: std::net::IpAddr) -> TransferPlaces {
-        self.transfers.places_of(client.to_canonical())
+        self.inner.transfers.places_of(client.to_canonical())
     }
 
     /// The decision on a transfer query, in order: the transport, the shape of the query, then the
@@ -651,7 +651,7 @@ impl DnsService {
         // takes no place and no octet of a transfer.
         let now = std::time::Instant::now();
         if !datagram {
-            self.transfers.start(ctx.client_ip(), now);
+            self.inner.transfers.start(ctx.client_ip(), now);
         }
         // 2. The shape. Neither query holds a record in its answer section, nor an additional
         // record but its OPT record, which the parse lifts out of the section. So a TSIG record is
@@ -755,7 +755,7 @@ impl DnsService {
                 "refused a zone transfer at a limit");
             Decision::answer(Answer::code(Rcode::SERVFAIL))
         };
-        if let Err(limit) = self.transfers.starts_within(requester.address(), now) {
+        if let Err(limit) = self.inner.transfers.starts_within(requester.address(), now) {
             return busy(limit);
         }
         // IXFR, as the maintainer chose on 2026-10-28. Where the serial C of the client equals
@@ -792,7 +792,7 @@ impl DnsService {
         // The place first, for every transfer, so a client that finds every place taken costs no
         // read of a list and no walk of a run. The place then holds the run or the version, each
         // under one hold of the lock of the counts.
-        let place = match self.transfers.place(requester.address(), now) {
+        let place = match self.inner.transfers.place(requester.address(), now) {
             Ok(place) => place,
             Err(limit) => return busy(limit),
         };
@@ -868,7 +868,7 @@ impl DnsService {
         let waited = ctx.received_at.elapsed();
         histogram!(telemetry::QUERY_DURATION, "transport" => transport)
             .record(waited.as_secs_f64());
-        if let Some(log) = &self.queries {
+        if let Some(log) = &self.inner.queries {
             log.record(row_for(
                 request,
                 &response,

@@ -28,7 +28,7 @@ async fn ask(service: &DnsService) -> Answer<'static> {
         qtype: RecordType::A,
         qclass: Class::IN,
     });
-    let policy = service.policy.load_full();
+    let policy = service.inner.policy.load_full();
     let forwarder = policy.forwarder.clone().unwrap();
     forwarder.forward(&request, &policy, None, None, true).await
 }
@@ -92,7 +92,7 @@ async fn the_walk_reads_the_marks_of_the_service() {
     service
         .payload_marks()
         .mark(root_server, std::time::Instant::now(), 1232);
-    let policy = service.policy.load_full();
+    let policy = service.inner.policy.load_full();
     let forwarder = policy.forwarder.clone().expect("the route of the walk");
     let question = Question {
         name: Name::from_text("example").unwrap(),

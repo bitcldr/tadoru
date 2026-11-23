@@ -922,7 +922,7 @@ mod limits {
         held.pop();
         let eleventh = transfer(from(&service, "10.0.10.1").await);
         drop((held, eleventh));
-        assert_eq!(service.transfers.holding(), (0, 0));
+        assert_eq!(service.inner.transfers.holding(), (0, 0));
         let two: Vec<Transfer> = vec![
             transfer(from(&service, "10.9.0.1").await),
             transfer(from(&service, "10.9.0.1").await),
@@ -1116,11 +1116,13 @@ mod limits {
         let now = Instant::now();
         let service = of_example(limits);
         service
+            .inner
             .transfers
             .spend(ip("192.0.2.1"), LIMIT - 65_534, now);
         assert!(busy(&from(&service, "192.0.2.1").await), "65,534 left");
         let service = of_example(limits);
         service
+            .inner
             .transfers
             .spend(ip("192.0.2.1"), LIMIT - 65_535, now);
         let admitted = transfer(from(&service, "192.0.2.1").await);
@@ -1132,7 +1134,7 @@ mod limits {
             "65,535 left gives the first message"
         );
         drop(admitted);
-        service.transfers.spend(ip("192.0.2.1"), 1, now);
+        service.inner.transfers.spend(ip("192.0.2.1"), 1, now);
         assert!(busy(&from(&service, "192.0.2.1").await));
         let zone = Arc::clone(
             service
@@ -1142,9 +1144,10 @@ mod limits {
                 .expect("the zone"),
         );
         let later = now + Duration::from_secs(3600);
-        service.transfers.start(ip("192.0.2.1"), later);
+        service.inner.transfers.start(ip("192.0.2.1"), later);
         assert!(
             service
+                .inner
                 .transfers
                 .admit(ip("192.0.2.1"), &zone, later)
                 .is_ok()
@@ -1176,7 +1179,7 @@ mod limits {
         assert!(busy(&from(&service, "10.0.4.1").await));
         drop(first);
         let third = transfer(from(&service, "10.0.4.1").await);
-        assert_eq!(service.transfers.holding().0, 2);
+        assert_eq!(service.inner.transfers.holding().0, 2);
         drop((second, shared, third));
     }
 
@@ -1242,7 +1245,7 @@ mod limits {
         drop(transfer(
             ask(&service, &to_b, context("10.0.5.1", Transport::Tcp)).await,
         ));
-        assert_eq!(service.transfers.holding(), (0, 0));
+        assert_eq!(service.inner.transfers.holding(), (0, 0));
     }
 
     /// `Zone::footprint` runs only for a version that no transfer holds, after the cheap checks: a
@@ -1258,10 +1261,11 @@ mod limits {
         };
         let service = of_example(limits);
         let held = transfer(from(&service, "192.0.2.1").await);
-        assert_eq!(service.transfers.measured(), 1);
+        assert_eq!(service.inner.transfers.measured(), 1);
         assert!(busy(&from(&service, "192.0.2.1").await), "past its places");
         let shared = transfer(from(&service, "198.51.100.1").await);
         service
+            .inner
             .transfers
             .spend(ip("203.0.113.1"), 1 << 20, Instant::now());
         assert!(
@@ -1270,9 +1274,9 @@ mod limits {
         );
         drop((held, shared));
         assert!(busy(&from(&service, "192.0.2.1").await), "past its starts");
-        assert_eq!(service.transfers.measured(), 1);
+        assert_eq!(service.inner.transfers.measured(), 1);
         drop(transfer(from(&service, "198.51.100.1").await));
-        assert_eq!(service.transfers.measured(), 2);
+        assert_eq!(service.inner.transfers.measured(), 2);
     }
 
     /// A revision resets no count: a client past its starts stays past them after a reload.
@@ -1575,6 +1579,7 @@ mod stream {
                 .sum();
             assert!(sent <= left, "{sent} past {left}");
             let charged = service
+                .inner
                 .transfers
                 .octets_of("192.0.2.1".parse().expect("an address"));
             assert_eq!(charged, u64::try_from(sent).expect("a length"));
@@ -1671,6 +1676,6 @@ mod stream {
             tally.total("dns_transfer_bytes_total"),
             u64::try_from(octets).expect("a length")
         );
-        assert_eq!(service.transfers.holding(), (0, 0));
+        assert_eq!(service.inner.transfers.holding(), (0, 0));
     }
 }

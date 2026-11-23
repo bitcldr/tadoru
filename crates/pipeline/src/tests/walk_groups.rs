@@ -175,7 +175,7 @@ async fn the_fetch_of_the_root_keys_asks_one_server() {
     assert_eq!(tally.heard(".", RecordType::DNSKEY), primed + 1);
 
     let (service, tally, _tasks) = recursing(3, false).await;
-    let policy = service.policy.load_full();
+    let policy = service.inner.policy.load_full();
     let walk = policy.forwarder.clone().expect("a route");
     let request = Request {
         dnssec_ok: true,
@@ -216,7 +216,7 @@ async fn a_prefetch_of_the_walk_asks_one_server() {
         (Trigger::Query { client }, 3),
     ] {
         let (service, tally, _tasks) = recursing(members, false).await;
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let walk = policy.forwarder.clone().expect("a route");
         let request = Request::new(Question {
             name: Name::from_text("www.example").unwrap(),

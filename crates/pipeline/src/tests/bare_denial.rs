@@ -155,7 +155,7 @@ fn soa_of_zone(apex: &str) -> Record<'static> {
 /// The limits of the cache, as the binary sets them at the apply of a revision: a bare denial
 /// lives `bare` seconds at most, and every entry `maximum`.
 fn limit(service: &DnsService, bare: u32, maximum: u32) {
-    service.cache.reload(
+    service.inner.cache.reload(
         TtlLimits {
             minimum: Ttl::ZERO,
             maximum: Ttl::new(maximum).unwrap(),
@@ -190,7 +190,7 @@ fn forwarding(upstream: Upstream, dnssec: Option<Arc<resolver::Validator>>) -> D
 /// What the cache holds at `owner` for a question of `rtype`.
 fn held_at(service: &DnsService, owner: &str, rtype: RecordType) -> Option<cache::Hit> {
     let key = tadoru_core::CacheKey::new(name_of(owner), Class::IN, service.cache_generation());
-    service.cache.get(&key, rtype, Instant::now())
+    service.inner.cache.get(&key, rtype, Instant::now())
 }
 
 /// The bare denial that the cache holds at `owner` for a question of `rtype`: an NXDOMAIN, or a
@@ -213,7 +213,7 @@ async fn ask(service: &DnsService, owner: &str, rtype: RecordType) -> Message<'s
 /// cache and left.
 async fn settled(service: &DnsService) {
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !service.policy.load().asking.is_empty() {
+        while !service.inner.policy.load().asking.is_empty() {
             tokio::task::yield_now().await;
         }
     })
@@ -580,7 +580,7 @@ async fn a_bogus_bare_denial_is_a_failure_for_failure_ttl() {
         2,
         Settings {
             failure_ttl: Ttl::new(45).unwrap(),
-            ..service.policy.load().settings.clone()
+            ..service.inner.policy.load().settings.clone()
         },
     );
     limit(&service, 300, 86_400);

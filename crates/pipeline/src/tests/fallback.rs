@@ -151,7 +151,7 @@ async fn the_chase_of_a_forwarded_answer_offers_what_its_question_offers() {
             ..settings()
         };
         let service = DnsService::new().built_with(settings);
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let started = Instant::now();
         let answer = forwarder.forward(&request, &policy, None, None, true).await;
@@ -264,7 +264,7 @@ async fn the_walk_from_the_root_asks_a_chain_question_at_the_offer_of_the_questi
             walk: Some(WalkBase::Root(walk)),
             ..settings()
         });
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().expect("the route of the walk");
         let offer = resolver::Offer::default();
         if fell_back {

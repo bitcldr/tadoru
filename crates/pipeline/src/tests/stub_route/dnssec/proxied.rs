@@ -174,7 +174,7 @@ fn www_corp() -> Vec<u8> {
 
 /// The forward of `suffix` in force.
 fn forward_of(service: &DnsService, suffix: &str) -> Arc<Forwarder> {
-    let policy = service.policy.load_full();
+    let policy = service.inner.policy.load_full();
     let (_, forwarder) = policy
         .by_suffix
         .iter()

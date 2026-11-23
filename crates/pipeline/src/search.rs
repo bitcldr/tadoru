@@ -121,8 +121,8 @@ impl DnsService {
     /// expired timed disable back to `On`. A search writes nothing. The policy and the compiled
     /// sets are read once, from the pointers that a query reads.
     pub fn search(&self, ask: &SearchAsk) -> Searched {
-        let policy = self.policy.load();
-        let held = self.sources.load();
+        let policy = self.inner.policy.load();
+        let held = self.inner.sources.load();
         let settings = &policy.settings;
         let blocking = &settings.blocking;
 

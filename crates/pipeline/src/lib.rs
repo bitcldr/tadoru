@@ -325,11 +325,20 @@ enum Entry {
 
 /// The pipeline.
 ///
-/// Cheap to clone, so every transport worker holds its own copy. It holds only
-/// settings today. When it gains real state, such as a cache handle or a
-/// configuration snapshot, that state goes behind an `Arc` and this stays cheap.
+/// A clone is one count of one shared value, so each transport worker holds its own clone, and so
+/// does each query that a worker spawns. A clone shares every store with the service it came from:
+/// the cache, the rate tables, the policy that [`DnsService::reload`] swaps, and the rest. A
+/// builder, a `with_` method, gives the service that it returns fields of its own, and leaves the
+/// clones as they were.
 #[derive(Debug, Clone)]
 pub struct DnsService {
+    inner: Arc<Inner>,
+}
+
+/// What a [`DnsService`] holds. Each field is a pointer to something shared, or a small value, so a
+/// builder that changes a field of a shared one copies it cheaply first.
+#[derive(Debug, Clone)]
+struct Inner {
     /// Answers already known, so the same question is not asked upstream twice.
     ///
     /// Shared by every clone, because a cache per transport worker would divide
@@ -367,7 +376,7 @@ pub struct DnsService {
     rates: Arc<rate::RateTable>,
     /// How much each client outside the recursion list has been answered from a zone over plain UDP
     /// in its window. A table of its own, with the bound, the window and the grouping of
-    /// [`DnsService::rates`], so a flood of forged strangers fills, evicts and pins this table
+    /// [`Inner::rates`], so a flood of forged strangers fills, evicts and pins this table
     /// alone, and a client this server resolves for keeps its own count, in a prefix that the
     /// recursion list covers in part too. Only [`DnsService::charge_stranger`] charges it. Shared
     /// by every clone and kept across a reload, as `rates` is.
@@ -4135,7 +4144,7 @@ impl DnsService {
 
     pub fn new() -> Self {
         let settings = Settings::default();
-        Self {
+        let inner = Inner {
             cache: Arc::new(Cache::new(
                 TtlLimits::default(),
                 cache::StaleLimits::OFF,
@@ -4169,6 +4178,9 @@ impl DnsService {
             edns_marks: Arc::default(),
             payload_marks: Arc::default(),
             transfers: Arc::default(),
+        };
+        Self {
+            inner: Arc::new(inner),
         }
     }
 
@@ -4178,19 +4190,20 @@ impl DnsService {
     /// other than the one the marks were made under clears them: the binary builds both clients
     /// from that one setting, and the forwarding client says it.
     fn marking(&self, mut settings: Settings) -> Settings {
-        self.payload_marks
+        self.inner
+            .payload_marks
             .follow(settings.forwarding.resolution.client().payload_size());
         settings.forwarding.resolution = settings
             .forwarding
             .resolution
-            .with_edns_marks(Arc::clone(&self.edns_marks))
-            .with_payload_marks(Arc::clone(&self.payload_marks));
+            .with_edns_marks(Arc::clone(&self.inner.edns_marks))
+            .with_payload_marks(Arc::clone(&self.inner.payload_marks));
         settings.walk = settings.walk.map(|walk| match walk {
             WalkBase::Root(walk) => {
-                WalkBase::Root(walk.with_payload_marks(Arc::clone(&self.payload_marks)))
+                WalkBase::Root(walk.with_payload_marks(Arc::clone(&self.inner.payload_marks)))
             }
             WalkBase::Stubs(walk) => {
-                WalkBase::Stubs(walk.with_payload_marks(Arc::clone(&self.payload_marks)))
+                WalkBase::Stubs(walk.with_payload_marks(Arc::clone(&self.inner.payload_marks)))
             }
         });
         settings
@@ -4200,7 +4213,7 @@ impl DnsService {
     /// share. The refresh of a learned stub, whose client the binary builds, reads and writes them
     /// too.
     pub fn payload_marks(&self) -> Arc<resolver::PayloadMarks> {
-        Arc::clone(&self.payload_marks)
+        Arc::clone(&self.inner.payload_marks)
     }
 
     /// This service, with the stub zones that learn their servers reading them from `learned`,
@@ -4208,7 +4221,7 @@ impl DnsService {
     #[must_use]
     pub fn with_learned_stubs(mut self, learned: Arc<LearnedStubs>) -> Self {
         let settings = self.settings();
-        self.learned = learned;
+        Arc::make_mut(&mut self.inner).learned = learned;
         self.built_with(settings)
     }
 
@@ -4219,14 +4232,14 @@ impl DnsService {
     /// servers is read. The caller keeps it in series
     /// with `reload` and `reload_zones`, as those two are.
     pub fn reload_learned_stubs(&self) {
-        let running = self.policy.load();
-        let epochs = Epochs::of(&self.cache, false);
+        let running = self.inner.policy.load();
+        let epochs = Epochs::of(&self.inner.cache, false);
         let stubs = build_stub_routes(
             &running.settings,
             Some(&running),
             running.forwarder.as_ref(),
-            &self.flushes,
-            &self.learned,
+            &self.inner.flushes,
+            &self.inner.learned,
             &epochs,
         );
         let mut policy = Policy {
@@ -4281,15 +4294,15 @@ impl DnsService {
         // in force comes here, a reload and the publish of an update alike, and the binary runs
         // them in series, so the gauges follow the order of the publishes.
         note_differences(&policy.settings.zones);
-        self.policy.store(Arc::new(policy));
-        self.in_force.store(Arc::new(in_force));
+        self.inner.policy.store(Arc::new(policy));
+        self.inner.in_force.store(Arc::new(in_force));
     }
 
     /// Set the gauges of the lists of differences from the set of zones in force. The binary calls
     /// it once it installs the recorder of the metrics, which can come after the first publish: a
     /// gauge set before that goes nowhere.
     pub fn note_differences(&self) {
-        note_differences(&self.policy.load().settings.zones);
+        note_differences(&self.inner.policy.load().settings.zones);
     }
 
     /// The stub routes of the policy in force, as the query path built them: which stubs are
@@ -4297,7 +4310,7 @@ impl DnsService {
     /// zone routes of the API, which read it and never write it; the binary hands it over behind a
     /// read-only handle.
     pub fn stubs_in_force(&self) -> Arc<ArcSwap<zone::StubsInForce>> {
-        Arc::clone(&self.in_force)
+        Arc::clone(&self.inner.in_force)
     }
 
     /// This service, sending each update that the policy lets in to `channel`, whose other end
@@ -4307,14 +4320,14 @@ impl DnsService {
         mut self,
         channel: tokio::sync::mpsc::UnboundedSender<UpdateRequest>,
     ) -> Self {
-        self.updates = Some(update::Updates::new(channel));
+        Arc::make_mut(&mut self.inner).updates = Some(update::Updates::new(channel));
         self
     }
 
     /// The queue of the updates that this service sends, where it sends any
     /// ([`DnsService::with_updates`]).
     pub fn update_queue(&self) -> Option<UpdateQueue> {
-        self.updates.as_ref().map(update::Updates::queue)
+        self.inner.updates.as_ref().map(update::Updates::queue)
     }
 
     /// The answer for a query a rate limit refuses, or `None` where it may go on.
@@ -4335,6 +4348,7 @@ impl DnsService {
             return None;
         }
         let over = self
+            .inner
             .rates
             .charge_query(
                 client,
@@ -4366,14 +4380,14 @@ impl DnsService {
     /// fills a small one.
     #[cfg(test)]
     fn with_rates_table(mut self, table: rate::RateTable) -> Self {
-        self.rates = Arc::new(table);
+        Arc::make_mut(&mut self.inner).rates = Arc::new(table);
         self
     }
 
     /// This service with `table` as its table of strangers, for a test that fills a small one.
     #[cfg(test)]
     fn with_strangers(mut self, table: rate::RateTable) -> Self {
-        self.strangers = Arc::new(table);
+        Arc::make_mut(&mut self.inner).strangers = Arc::new(table);
         self
     }
 
@@ -4393,7 +4407,7 @@ impl DnsService {
             Some(_) => Transport::Udp,
             None => Transport::Tcp,
         };
-        self.strangers.charge_query(client, bar, rates, now)
+        self.inner.strangers.charge_query(client, bar, rates, now)
     }
 
     /// Admit one TCP connection from `client`, or refuse it, before anything on it is read.
@@ -4405,8 +4419,9 @@ impl DnsService {
     /// the ones outside the access list as well, because a connection holds a slot whatever its
     /// queries are answered.
     pub fn admit_connection(&self, client: std::net::IpAddr) -> Option<rate::Permit> {
-        let policy = self.policy.load();
+        let policy = self.inner.policy.load();
         match self
+            .inner
             .rates
             .open_connection(client, &policy.settings.rates, Instant::now())
         {
@@ -4423,8 +4438,9 @@ impl DnsService {
     /// the client's address. So a forged source address cannot spend the cap of the address it
     /// names.
     pub fn admits_connection(&self, client: std::net::IpAddr) -> bool {
-        let policy = self.policy.load();
-        self.rates
+        let policy = self.inner.policy.load();
+        self.inner
+            .rates
             .admits_connection(client, &policy.settings.rates, Instant::now())
     }
 
@@ -4436,7 +4452,8 @@ impl DnsService {
     /// holds IPv4 ranges in the IPv4 form, so the peer is read in its canonical form.
     pub fn expects_proxy_header(&self, peer: std::net::IpAddr) -> bool {
         let peer = peer.to_canonical();
-        self.policy
+        self.inner
+            .policy
             .load()
             .settings
             .proxy_protocol_from
@@ -4450,7 +4467,7 @@ impl DnsService {
     /// `handle` would answer [`Response::Close`], and then a claim that the policy no longer trusts
     /// has closed the gate. Nothing is parsed and nothing is counted.
     pub fn admit_request(&self, ctx: &QueryContext) -> Option<tokio::time::Instant> {
-        admit_under(ctx, &self.policy.load().settings)
+        admit_under(ctx, &self.inner.policy.load().settings)
     }
 
     /// Admit one connection that the load balancer at `peer` relays for `client`, from one load of
@@ -4465,7 +4482,7 @@ impl DnsService {
         peer: std::net::IpAddr,
         client: std::net::IpAddr,
     ) -> Option<rate::Permit> {
-        let policy = self.policy.load();
+        let policy = self.inner.policy.load();
         let peer = peer.to_canonical();
         if !policy
             .settings
@@ -4476,6 +4493,7 @@ impl DnsService {
             return None;
         }
         match self
+            .inner
             .rates
             .open_connection(client, &policy.settings.rates, Instant::now())
         {
@@ -4493,7 +4511,7 @@ impl DnsService {
     /// that does not ask for one, reads an empty map and blocks nothing.
     #[must_use]
     pub fn with_sources(mut self, sources: Arc<ArcSwap<blocklist::Sources>>) -> Self {
-        self.sources = sources;
+        Arc::make_mut(&mut self.inner).sources = sources;
         self
     }
 
@@ -4503,7 +4521,7 @@ impl DnsService {
     /// that does not ask for one, reads `On` and never turns itself off.
     #[must_use]
     pub fn with_switch(mut self, switch: Arc<ArcSwap<tadoru_core::Switch>>) -> Self {
-        self.switch = switch;
+        Arc::make_mut(&mut self.inner).switch = switch;
         self
     }
 
@@ -4520,18 +4538,18 @@ impl DnsService {
 
     /// The cache this service answers from, for whoever reports its numbers.
     pub fn cache(&self) -> &Arc<Cache> {
-        &self.cache
+        &self.inner.cache
     }
 
     /// The address sets of the ANAME owners, which the flattening task writes.
     pub fn flattened(&self) -> &Arc<flattened::Flattened> {
-        &self.flattened
+        &self.inner.flattened
     }
 
     /// How many flushes ran. The snapshot task reads it before its load, so a flush while the load
     /// waits stops the load, and the file cannot bring back what the flush removed.
     pub fn flushes(&self) -> &tadoru_core::Flushes {
-        &self.flushes
+        &self.inner.flushes
     }
 
     /// What this service keys cache entries under right now.
@@ -4541,7 +4559,7 @@ impl DnsService {
     /// from outside the query path needs it, or they look under a key nothing is
     /// stored at.
     pub fn cache_generation(&self) -> Generation {
-        self.policy.load().cache_generation
+        self.inner.policy.load().cache_generation
     }
 
     /// Ask each validating route whether its answers carry the DNSSEC signatures, and record what
@@ -4560,7 +4578,7 @@ impl DnsService {
     /// authoritative servers themselves, so there is no middle box to strip anything, and it still
     /// counts as a route that validates.
     pub async fn probe_signatures(&self, found: &tadoru_core::Signatures) {
-        let policy = self.policy.load_full();
+        let policy = self.inner.policy.load_full();
         let question = Question {
             name: Name::root(),
             qtype: RecordType::DNSKEY,
@@ -4672,8 +4690,12 @@ impl DnsService {
 
     /// The probe of [`DnsService::probe`], with no count.
     async fn probe_uncounted(&self, suffix: &Name<'static>) -> Probed {
-        let policy = self.policy.load_full();
-        let Some(_running) = self.capacity.start(background_places(&policy.settings)) else {
+        let policy = self.inner.policy.load_full();
+        let Some(_running) = self
+            .inner
+            .capacity
+            .start(background_places(&policy.settings))
+        else {
             return Probed::Skipped;
         };
         let question = Question {
@@ -4691,13 +4713,13 @@ impl DnsService {
         resolver::Chain::flush_all(policy.chain_stores(), &below);
         // A real count of the server's flushes, so the probe's own writes stop where a flush of
         // the cache comes while it runs.
-        let seen = (self.flushes.seen(), &self.flushes);
+        let seen = (self.inner.flushes.seen(), &self.inner.flushes);
         let outcome = match forwarder.probe(validator, &question, &policy, seen).await {
             Some(states) => Probed::of(&states),
             // A reply that holds an alias, which the probe does not follow.
             None => Probed::Failed,
         };
-        let in_force = self.policy.load();
+        let in_force = self.inner.policy.load();
         let moved = in_force
             .probed_route(&question)
             .is_none_or(|(_, _, now)| !trusted.stands_in(&now));
@@ -4742,7 +4764,7 @@ impl DnsService {
     /// in force. The DNS client cuts its lookup before it, so a lookup that no upstream answered in
     /// time reads as a timeout.
     pub fn lookup_deadline(&self) -> Duration {
-        let policy = self.policy.load();
+        let policy = self.inner.policy.load();
         policy
             .settings
             .deadline
@@ -4773,7 +4795,7 @@ impl DnsService {
         target: &Name<'static>,
         qtype: RecordType,
     ) -> Result<Lookup, Forbidden> {
-        let policy = self.policy.load_full();
+        let policy = self.inner.policy.load_full();
         let question = Question {
             name: target.clone(),
             qtype,
@@ -4781,7 +4803,7 @@ impl DnsService {
         };
         let mut request = Message::query(0, Opcode::QUERY, question);
         request.flags = request.flags.with_recursion_desired(true);
-        let held = self.sources.load_full();
+        let held = self.inner.sources.load_full();
         // A group that tests nothing, so no list blocks what the operator wrote as a target.
         let group = Group {
             blocking: false,
@@ -4874,7 +4896,7 @@ impl DnsService {
     /// with the id of its zone, from one read of the policy. So the number is the revision of these
     /// owners. An owner that a deeper zone answers for is never flattened.
     pub fn aname_owners(&self) -> (u64, Vec<(zone::ZoneId, zone::AnameOwner)>) {
-        let policy = self.policy.load_full();
+        let policy = self.inner.policy.load_full();
         (policy.revision, aname_owners_of(&policy.settings.zones))
     }
 
@@ -4884,8 +4906,12 @@ impl DnsService {
     /// own keys, and a set from the cache is one the tracker saw before. It is background work, so
     /// it takes a place only where fewer than half are in use.
     pub async fn root_keys(&self) -> RootKeys {
-        let policy = self.policy.load_full();
-        let Some(_running) = self.capacity.start(background_places(&policy.settings)) else {
+        let policy = self.inner.policy.load_full();
+        let Some(_running) = self
+            .inner
+            .capacity
+            .start(background_places(&policy.settings))
+        else {
             return RootKeys::Skipped;
         };
         if policy.settings.dnssec.is_none() {
@@ -4927,7 +4953,7 @@ impl DnsService {
     fn generation_after(&self, running: &Policy, settings: &Settings) -> Generation {
         match Policy::cache_generation_after(running, settings) == running.cache_generation {
             true => running.cache_generation,
-            false => self.cache.next_generation(running.cache_generation),
+            false => self.inner.cache.next_generation(running.cache_generation),
         }
     }
 
@@ -4944,7 +4970,7 @@ impl DnsService {
     /// ([`renew_chains`]). The store of the binary keeps its links then, because they are links of
     /// the ordinary route, and no zone of this server changes what the public tree says.
     pub fn moves_cache_generation(&self, settings: &Settings) -> bool {
-        let running = self.policy.load_full();
+        let running = self.inner.policy.load_full();
         Policy::cache_generation_after(&running, settings) != running.cache_generation
     }
 
@@ -4963,8 +4989,12 @@ impl DnsService {
     /// answers the old anchors proved under the new anchors. The next snapshot runs at its usual
     /// time.
     pub fn cache_snapshot(&self) -> Option<Vec<u8>> {
-        let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
-        let policy = self.policy.load();
+        let mut names = self
+            .inner
+            .names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let policy = self.inner.policy.load();
         if !policy.settings.store_names {
             return None;
         }
@@ -4972,11 +5002,16 @@ impl DnsService {
             return None;
         };
         let identity = policy.identity().to_bytes();
-        let seen = self.flushes.seen();
+        let seen = self.inner.flushes.seen();
         let forwards = policy.forward_parts();
         let copy = |anchors: Vec<u8>| {
-            self.cache
-                .write_snapshot(policy.cache_generation, &forwards, identity, anchors, since)
+            self.inner.cache.write_snapshot(
+                policy.cache_generation,
+                &forwards,
+                identity,
+                anchors,
+                since,
+            )
         };
         let bytes = match policy.settings.dnssec.as_deref() {
             Some(validator) => validator
@@ -4984,7 +5019,7 @@ impl DnsService {
                 .unchanged(|anchors| copy(anchors.to_bytes()))?,
             None => copy(Vec::new()),
         };
-        if self.flushes.since(seen) {
+        if self.inner.flushes.since(seen) {
             return None;
         }
         Some(bytes)
@@ -4993,7 +5028,8 @@ impl DnsService {
     /// How many times a reload turned `store_names` off in this run. A snapshot task that sees it
     /// move deletes the file, even where the switch is on again by the time it looks.
     pub fn names_turned_off(&self) -> u64 {
-        self.names
+        self.inner
+            .names
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .turned_off
@@ -5011,16 +5047,16 @@ impl DnsService {
         // Before anything goes, so a write the resolutions in flight still make lands before the
         // removal and goes with it. The flush runs until this drops, below, and a resolution that
         // starts in between stores nothing.
-        let running = self.flushes.begin();
-        let policy = self.policy.load();
+        let running = self.inner.flushes.begin();
+        let policy = self.inner.policy.load();
         #[cfg(test)]
         tests::in_flush(tests::InFlush::BeforeRemovals);
         // The cache holds the answers and the spans, and it counts both.
-        let removed = self.cache.flush(flush);
+        let removed = self.inner.cache.flush(flush);
         let flushed = cached::Flushed {
             answers: removed.answers,
             spans: removed.spans,
-            tailored: self.scoped.flush(flush),
+            tailored: self.inner.scoped.flush(flush),
             delegations: policy
                 .delegation_stores()
                 .map(|store| store.flush(flush))
@@ -5073,7 +5109,7 @@ impl DnsService {
     /// With `store_names` off, the apex of the stub and the servers of the cut are left out too,
     /// because they are names the caller did not send.
     pub fn survey(&self, name: &Name<'_>, page: &cached::Page, now: Instant) -> cached::Survey {
-        let policy = self.policy.load();
+        let policy = self.inner.policy.load();
         let settings = &policy.settings;
         let generation = policy.cache_generation;
         let mut counted = cached::BelowNames::new();
@@ -5086,9 +5122,10 @@ impl DnsService {
             .chain(policy.forward_parts())
             .collect();
         let shown = cache::Shown::new(&parts);
-        let mut answers = self
-            .cache
-            .survey_within(name, &part, &shown, now, below.as_deref_mut());
+        let mut answers =
+            self.inner
+                .cache
+                .survey_within(name, &part, &shown, now, below.as_deref_mut());
         // A DS question for the name reads another part where the route of DS differs, as at the
         // apex of a stub. Its entry comes from there, and the DS entry of the part of the name,
         // which no query reads, is left out.
@@ -5096,7 +5133,7 @@ impl DnsService {
             answers
                 .entries
                 .retain(|entry| entry.rtype != RecordType::DS);
-            let (ds, ds_denied) = self.cache.entries_within(name, &ds_part, now);
+            let (ds, ds_denied) = self.inner.cache.entries_within(name, &ds_part, now);
             let mut ds: Vec<cached::Entry> = ds
                 .into_iter()
                 .filter(|entry| entry.rtype == RecordType::DS)
@@ -5118,7 +5155,8 @@ impl DnsService {
             answers.entries.sort_by_key(|entry| entry.rtype.value());
         }
         let (mut tailored, tailored_totals) =
-            self.scoped
+            self.inner
+                .scoped
                 .survey(name, &part, &parts, now, below.as_deref_mut());
         if !settings.store_clients {
             for answer in &mut tailored {
@@ -5197,7 +5235,7 @@ impl DnsService {
                 answers: answers.totals,
                 tailored: tailored_totals,
                 delegations: delegation_totals,
-                spans: self.cache.span_totals_within(&shown),
+                spans: self.inner.cache.span_totals_within(&shown),
             },
         }
     }
@@ -5228,8 +5266,8 @@ impl DnsService {
         bytes: Vec<u8>,
         mut going: impl FnMut() -> bool,
     ) -> Result<CacheRestore, RestoreProblem> {
-        let seen = self.flushes.seen();
-        let policy = self.policy.load();
+        let seen = self.inner.flushes.seen();
+        let policy = self.inner.policy.load();
         let read = cache::snapshot::decode(&bytes);
         drop(bytes);
         let mut read = read.map_err(RestoreProblem::Unreadable)?;
@@ -5268,9 +5306,10 @@ impl DnsService {
         let negative_dropped = before - read.blocks.len();
         let forwards = policy.forward_parts();
         let restored = self
+            .inner
             .cache
             .restore(read, policy.cache_generation, &forwards, || {
-                going() && !self.flushes.since(seen)
+                going() && !self.inner.flushes.since(seen)
             })
             .map_err(|_| RestoreProblem::ClockBehind)?;
         Ok(CacheRestore {
@@ -5312,7 +5351,7 @@ impl DnsService {
     #[cfg(any(test, fuzzing))]
     #[must_use]
     fn with_transfer_limits(mut self, limits: transfer::TransferLimits) -> Self {
-        self.transfers = Arc::new(transfer::Transfers::new(limits));
+        Arc::make_mut(&mut self.inner).transfers = Arc::new(transfer::Transfers::new(limits));
         self
     }
 
@@ -5333,30 +5372,33 @@ impl DnsService {
     /// cache gives anew ([`Epochs`]). A build that finds the cache out of epochs is built apart.
     fn built_as(mut self, settings: Settings, apart: bool) -> Self {
         let settings = self.marking(settings);
-        let running = self.policy.load();
+        let running = self.inner.policy.load();
         // The cache and the names it may keep are shared with the clone, and a fetch under the
         // policy replaced here can still store an answer asked with `store_names` off. So a builder
         // keeps that policy in view as a reload does. Review found a builder between such a fetch
         // and a reload, which let the fetch go unseen.
         let names_epoch = Arc::new(());
-        self.names
+        self.inner
+            .names
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .replaced(&running, &settings, &names_epoch, Instant::now());
         // A map of sets of its own, as it has a policy of its own: a set read under the zones of
-        // the clone is no answer under these.
-        self.flattened = Arc::new(flattened::Flattened::at(running.revision));
+        // the clone is no answer under these. The fields of a clone are copied before the first
+        // change, so the clone keeps its own.
+        Arc::make_mut(&mut self.inner).flattened =
+            Arc::new(flattened::Flattened::at(running.revision));
         let build = |apart: bool| {
             let cache_generation = match apart {
-                true => self.cache.next_generation(running.cache_generation),
+                true => self.inner.cache.next_generation(running.cache_generation),
                 false => self.generation_after(&running, &settings),
             };
-            let epochs = Epochs::of(&self.cache, apart);
+            let epochs = Epochs::of(&self.inner.cache, apart);
             let forwarder = build_ordinary(
                 &settings,
                 None,
-                (&self.cache, cache_generation),
-                &self.flushes,
+                (&self.inner.cache, cache_generation),
+                &self.inner.flushes,
             );
             let mut policy = Policy {
                 revision: running.revision,
@@ -5368,8 +5410,8 @@ impl DnsService {
                     &settings,
                     Some(&running),
                     forwarder.as_ref(),
-                    &self.flushes,
-                    &self.learned,
+                    &self.inner.flushes,
+                    &self.inner.learned,
                     &epochs,
                 ),
                 forwarder,
@@ -5390,27 +5432,28 @@ impl DnsService {
             (_, true) => build(true).0,
             (policy, false) => policy,
         };
-        self.in_force = Arc::new(ArcSwap::from_pointee(stubs_in_force_of(&policy)));
+        let inner = Arc::make_mut(&mut self.inner);
+        inner.in_force = Arc::new(ArcSwap::from_pointee(stubs_in_force_of(&policy)));
         // A table of its own, as the policy is: the window and the grouping of these settings, and
         // no count of the service this was cloned from. The holds of the
         // suppression are its own for the same reason: they carry the grouping.
-        self.rates = Arc::new(rate::RateTable::with_shape(
+        inner.rates = Arc::new(rate::RateTable::with_shape(
             policy.settings.rate_window,
             policy.settings.rate_prefix,
         ));
-        self.strangers = Arc::new(rate::RateTable::with_shape(
+        inner.strangers = Arc::new(rate::RateTable::with_shape(
             policy.settings.rate_window,
             policy.settings.rate_prefix,
         ));
-        self.suppressed = Arc::new(rate::Suppressed::grouped(policy.settings.rate_prefix));
-        self.policy = Arc::new(ArcSwap::from_pointee(policy));
+        inner.suppressed = Arc::new(rate::Suppressed::grouped(policy.settings.rate_prefix));
+        inner.policy = Arc::new(ArcSwap::from_pointee(policy));
         self
     }
 
     /// The settings in force, as a value a caller can change one field of and put in force with
     /// [`DnsService::reload`], as a transport test does to revise a list.
     pub fn settings(&self) -> Settings {
-        self.policy.load().settings.clone()
+        self.inner.policy.load().settings.clone()
     }
 
     /// Whether a line of a resolution that started under `started` may name its question: only
@@ -5418,12 +5461,12 @@ impl DnsService {
     /// written. So a reload that turns names off during a resolution keeps them out of its lines,
     /// and one that turns them on names no question that was asked while they were off.
     fn names_at(&self, started: &Policy) -> bool {
-        started.settings.store_names && self.policy.load().settings.store_names
+        started.settings.store_names && self.inner.policy.load().settings.store_names
     }
 
     /// Which generation the settings in force came from.
     pub fn revision(&self) -> u64 {
-        self.policy.load().revision
+        self.inner.policy.load().revision
     }
 
     /// Put a generation's settings in force, without a restart.
@@ -5444,8 +5487,12 @@ impl DnsService {
     /// gives anew ([`Epochs`]). A build that finds the cache out of epochs is built apart.
     fn reload_as(&self, revision: u64, settings: Settings, apart: bool) {
         let settings = self.marking(settings);
-        let mut names = self.names.lock().unwrap_or_else(PoisonError::into_inner);
-        let running = self.policy.load_full();
+        let mut names = self
+            .inner
+            .names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let running = self.inner.policy.load_full();
         let names_epoch = Arc::new(());
         names.replaced(&running, &settings, &names_epoch, Instant::now());
 
@@ -5470,15 +5517,15 @@ impl DnsService {
         let dropped = dropped_after(&running.settings, &settings);
         let build = |apart: bool| {
             let cache_generation = match apart {
-                true => self.cache.next_generation(running.cache_generation),
+                true => self.inner.cache.next_generation(running.cache_generation),
                 false => self.generation_after(&running, &settings),
             };
-            let epochs = Epochs::of(&self.cache, apart);
+            let epochs = Epochs::of(&self.inner.cache, apart);
             let forwarder = build_ordinary(
                 &settings,
                 unchanged.map(Arc::as_ref),
-                (&self.cache, cache_generation),
-                &self.flushes,
+                (&self.inner.cache, cache_generation),
+                &self.inner.flushes,
             );
             // The same rule per suffix, matched by suffix rather than by place in the file.
             let by_suffix = build_suffix_forwarders(&settings, Some(&running), &epochs);
@@ -5486,8 +5533,8 @@ impl DnsService {
                 &settings,
                 Some(&running),
                 forwarder.as_ref(),
-                &self.flushes,
-                &self.learned,
+                &self.inner.flushes,
+                &self.inner.learned,
                 &epochs,
             );
             let mut policy = Policy {
@@ -5522,17 +5569,22 @@ impl DnsService {
         // new policy meets a set that its rebinding check forbids, that answers for other targets,
         // or whose chain the new policy refuses, and no lookup under the old one writes a set after
         // this.
-        self.flattened.hand_over(revision, &dropped, |owner, set| {
-            policy.keeps_set(owner, set)
-        });
+        self.inner
+            .flattened
+            .hand_over(revision, &dropped, |owner, set| {
+                policy.keeps_set(owner, set)
+            });
         // The window, the grouping and its regroup, the grouping of the suppression and the policy
         // go in force under one write guard of the table, in that order, so a query that loads this
         // policy reads this window and this grouping. The table of strangers takes the same shape
         // inside that guard, so a query that loads this policy reads this shape in both tables. The
         // order of the two guards is always `rates`, then `strangers`.
-        self.rates
-            .set_shape_and(window, grouping, &limits, &self.suppressed, || {
-                self.strangers.set_shape_beside(window, grouping, &limits);
+        self.inner
+            .rates
+            .set_shape_and(window, grouping, &limits, &self.inner.suppressed, || {
+                self.inner
+                    .strangers
+                    .set_shape_beside(window, grouping, &limits);
                 self.put_in_force(policy)
             });
         // Spans answer names they are not stored under, so no lookup under the new generation
@@ -5540,13 +5592,13 @@ impl DnsService {
         // flight under the old generation can still write one zone after this. It is never read,
         // and the bound of the store removes it.
         if cache_generation != running.cache_generation {
-            self.cache.retire_spans(cache_generation);
+            self.inner.cache.retire_spans(cache_generation);
         }
         // `aggressive_nsec` moves no generation, so turning it off empties the store here. A proof
         // in flight can still write one zone after this, and nothing reads it while the setting is
         // off. A later reload that turns it on reads such a zone as it reads any other.
         if !aggressive {
-            self.cache.clear_spans();
+            self.inner.cache.clear_spans();
         }
     }
 
@@ -5577,7 +5629,7 @@ impl DnsService {
         zones: Arc<zone::Zones>,
         designation: Option<designation::Designation>,
     ) {
-        let running = self.policy.load();
+        let running = self.inner.policy.load();
         let mut policy = Policy {
             revision: running.revision,
             settings: Settings {
@@ -5595,7 +5647,7 @@ impl DnsService {
         // An update can add or remove a cut above a validating forward or stub, which sends the DS
         // question at its name to another kind of route. The route then gets a new chain store at
         // the next trust epoch, as a reload gives it, and the rest of the cache stays.
-        let epochs = Epochs::of(&self.cache, false);
+        let epochs = Epochs::of(&self.inner.cache, false);
         let renewed = renew_chains(&mut policy, &running, &epochs);
         if epochs.short() {
             // The cache gave its last epoch: a reload of the same settings builds the routes under
@@ -5621,7 +5673,8 @@ impl DnsService {
         route_stub_servers(&mut policy);
         // An update can add a cut or an alias that makes the chain of a set one that the new
         // zones refuse, so each set is judged again before a query reads them.
-        self.flattened
+        self.inner
+            .flattened
             .judge_again(|owner, set| policy.keeps_set(owner, set));
         self.put_in_force(policy);
     }
@@ -5645,7 +5698,7 @@ impl DnsService {
     /// other's answers.
     #[must_use]
     pub fn with_cache(mut self, cache: Arc<Cache>) -> Self {
-        self.cache = cache;
+        Arc::make_mut(&mut self.inner).cache = cache;
         let settings = self.settings();
         self.built_as(settings, true)
     }
@@ -5693,7 +5746,7 @@ impl DnsService {
     /// which is what a broken telemetry database leaves it doing.
     #[must_use]
     pub fn with_query_log(mut self, log: query_log::QueryLog) -> Self {
-        self.queries = Some(log);
+        Arc::make_mut(&mut self.inner).queries = Some(log);
         self
     }
 
@@ -5752,7 +5805,7 @@ impl DnsService {
         // the other side of a generation change, and the answer would then be built from two
         // configurations. The rate check reading one and the rest another was
         // that bug. Found by review.
-        let policy = self.policy.load_full();
+        let policy = self.inner.policy.load_full();
 
         // The size of an answer over UDP, and the size that its OPT record offers: the setting of
         // the policy that answers, under the cap of the listener, once and before anything reads
@@ -5806,7 +5859,7 @@ impl DnsService {
                         .edns()
                         .is_some_and(|edns| edns.version > Edns::SUPPORTED_VERSION);
                     if let (update::Verdict::Allowed, Some(updates), false) =
-                        (verdict, &self.updates, unspoken)
+                        (verdict, &self.inner.updates, unspoken)
                         && let Some(zone) =
                             zones.covering_in(&read.zone().name, zone::Origin::Operator)
                     {
@@ -5814,7 +5867,7 @@ impl DnsService {
                         // The row and the count for the case where this future drops while it
                         // waits, and the update still applies (`update::Pending`).
                         let pending = update::Pending::new(
-                            self.queries.clone(),
+                            self.inner.queries.clone(),
                             &read,
                             &ctx,
                             &policy.settings,
@@ -5845,7 +5898,7 @@ impl DnsService {
             let rcode = update::write(query, read.as_ref(), verdict, &ctx, out);
             // A row for each update, an update that did not read included, as the query log
             // keeps one for each question.
-            if let Some(log) = &self.queries {
+            if let Some(log) = &self.inner.queries {
                 log.record(update::row(read.as_ref(), out, &ctx, &policy.settings));
             }
             // Every update, one that did not read included, by what the server did with it.
@@ -5895,7 +5948,7 @@ impl DnsService {
         // the question, and the query in the middle is answered by neither. An `Arc` rather than
         // a guard, because the second test runs after an await. Found by
         // review.
-        let held = self.sources.load_full();
+        let held = self.inner.sources.load_full();
 
         // Whether this server does work on this client's behalf, read once for the whole query
         // from the same snapshot as everything else. It decides two
@@ -5980,7 +6033,7 @@ impl DnsService {
                     // Found by review.
                     Err(_) => {
                         if !policy.settings.rates.bypasses(ctx.client_ip()) {
-                            self.suppressed.hold(
+                            self.inner.suppressed.hold(
                                 ctx.client_ip(),
                                 &request.questions[0],
                                 Instant::now(),
@@ -6240,7 +6293,7 @@ impl DnsService {
         // answered query becomes one, and a query this server would not answer at
         // all does not: there is no client waiting to account for.
         if outcome == Response::Answered
-            && let Some(log) = &self.queries
+            && let Some(log) = &self.inner.queries
         {
             // A failure this server built in place of the real answer is a local
             // answer, whatever the answer it replaced came from. Recording the
@@ -6548,7 +6601,7 @@ impl DnsService {
         // A stub that validates holds the failure of its chase across routes, as the chase that
         // `ask_elsewhere` starts does. The count of flushes is read before the
         // walk. A stub that validates nothing answers as before.
-        let seen = self.flushes.seen();
+        let seen = self.inner.flushes.seen();
         let question = Question::clone(&request.questions[0]).into_owned();
         let holds = forwarder.validator.is_some();
         let subnet = outbound_subnet(deciding.subnet, deciding.client(), &policy.settings.subnets);
@@ -6849,6 +6902,7 @@ impl DnsService {
                     }
                     let key = flattened::OwnerKey::new(holder.id().clone(), owner.clone());
                     let Some((set, ttl)) = self
+                        .inner
                         .flattened
                         .get(&key)
                         .and_then(|set| set.ttl_at(Instant::now()).map(|ttl| (set, ttl)))
@@ -7378,7 +7432,7 @@ impl DnsService {
             return answer;
         }
         let inside = [records, held].into_iter().find_map(|records| {
-            alias_inside(question, records, policy, forwarder, &self.flattened)
+            alias_inside(question, records, policy, forwarder, &self.inner.flattened)
                 .map(|(record, target)| (record.name.clone().into_owned(), target.into_owned()))
         });
         let Some((owner, target)) = inside else {
@@ -7472,7 +7526,7 @@ impl DnsService {
         }
 
         // A chase of this question that failed a moment ago holds it.
-        let seen = self.flushes.seen();
+        let seen = self.inner.flushes.seen();
         let chases = forwarder.walk.is_none() && forwarder.validator.is_some();
         // The option that a walk from the root sends for this client, which keys a hold.
         let subnet = outbound_subnet(deciding.subnet, deciding.client(), &policy.settings.subnets);
@@ -7564,10 +7618,10 @@ impl DnsService {
             question.qclass,
             subnet,
         );
-        self.holds.read(
+        self.inner.holds.read(
             &key,
             || policy.trust_epochs(),
-            &self.flushes,
+            &self.inner.flushes,
             Instant::now(),
         )
     }
@@ -7600,7 +7654,7 @@ impl DnsService {
             && chased.costly.is_none()
             && !chased.limited
             && !chased.skipped;
-        if !failed || self.flushes.since(seen) {
+        if !failed || self.inner.flushes.since(seen) {
             return;
         }
         let bogus = fault.map(|fault| {
@@ -7639,11 +7693,11 @@ impl DnsService {
             bogus,
         };
         let stands = |hold: &ChaseHold| {
-            !self.flushes.since(hold.seen)
+            !self.inner.flushes.since(hold.seen)
                 && hold.epochs == epochs
                 && hold.generation == policy.cache_generation
         };
-        if self.holds.hold(key, hold, now, stands) {
+        if self.inner.holds.hold(key, hold, now, stands) {
             counter!(cache::telemetry::FAILURES).increment(1);
         }
     }
@@ -7664,7 +7718,7 @@ impl DnsService {
     /// `Switch::is_off(now)` and not with `switch_off`, which writes an ended timed disable back.
     /// The search calls this, because a search writes nothing.
     fn blocking_off_at(&self, blocking: &Blocking, now: Instant) -> bool {
-        !blocking.enabled || self.switch.load().is_off(now)
+        !blocking.enabled || self.inner.switch.load().is_off(now)
     }
 
     /// Whether the switch is off right now.
@@ -7682,10 +7736,11 @@ impl DnsService {
     /// arrives: a disable on a quiet server left the gauge reading 0 until traffic came. Found
     /// by review.
     fn switch_off(&self, blocking: &Blocking) -> bool {
-        let current = self.switch.load();
+        let current = self.inner.switch.load();
         let off = current.is_off(std::time::Instant::now());
         if !off && matches!(**current, tadoru_core::Switch::OffUntil(_)) {
             let previous = self
+                .inner
                 .switch
                 .compare_and_swap(&current, Arc::new(tadoru_core::Switch::On));
             if Arc::ptr_eq(&previous, &current) {
@@ -8013,7 +8068,7 @@ impl DnsService {
             // Whether anything is worth rendering into strings. A log that is off has nothing to
             // do with them, and a blocked answer is a hot path on a home network. Found by
             // review.
-            self.queries.is_some(),
+            self.inner.queries.is_some(),
             // And whether the rule in particular is, which is a name.
             policy.settings.store_names,
             // The group's answer, which a pattern rule with a `mode` of its own overrides
@@ -8055,7 +8110,7 @@ impl DnsService {
             source: Source::Blocked,
             // Only where a row will carry it, the same as a blocked answer. Nothing in it is a
             // name, so `store_names` has no say: the origin word is the whole row.
-            blocked: self.queries.is_some().then(|| Blocked {
+            blocked: self.inner.queries.is_some().then(|| Blocked {
                 origin: kind.origin(),
                 list: None,
                 rule: None,
@@ -8126,7 +8181,7 @@ impl DnsService {
                             request.question.qclass,
                             &forwarder.partition(policy.cache_generation),
                         );
-                        self.cache.mark_asked(
+                        self.inner.cache.mark_asked(
                             &key,
                             &[request.question.qtype, RecordType::CNAME],
                             Instant::now(),
@@ -8172,6 +8227,7 @@ impl DnsService {
         let suppressible = client.filter(|client| !policy.settings.rates.bypasses(*client));
         if let Some(client) = suppressible
             && self
+                .inner
                 .suppressed
                 .holds(client, &request.question, Instant::now())
         {
@@ -8208,7 +8264,8 @@ impl DnsService {
             && answer.costly.is_some()
             && !answer.spent
         {
-            self.suppressed
+            self.inner
+                .suppressed
                 .hold(client, &request.question, Instant::now());
         }
         answer
@@ -8388,7 +8445,8 @@ impl DnsService {
                             counter!(telemetry::CAPACITY_REFUSED).increment(1);
                         }
                         if !policy.settings.rates.bypasses(client) {
-                            self.suppressed
+                            self.inner
+                                .suppressed
                                 .hold(client, &request.question, Instant::now());
                         }
                     }
@@ -8415,7 +8473,8 @@ impl DnsService {
                     && !fetched.spent
                     && !policy.settings.rates.bypasses(client)
                 {
-                    self.suppressed
+                    self.inner
+                        .suppressed
                         .hold(client, &request.question, Instant::now());
                 }
                 // The resolution of this query failed, so its row shows why.
@@ -8445,7 +8504,7 @@ impl DnsService {
             return;
         };
         let late = resolver::due_at(
-            &self.cache,
+            &self.inner.cache,
             &request.question,
             forwarder.partition(policy.cache_generation),
             rule,
@@ -8469,11 +8528,11 @@ impl DnsService {
         policy: &Policy,
         forwarder: &Forwarder,
     ) -> Option<resolver::CachedAnswer> {
-        if self.cache.stale_limits().window() == Ttl::ZERO {
+        if self.inner.cache.stale_limits().window() == Ttl::ZERO {
             return None;
         }
         resolver::assemble_stale(
-            &self.cache,
+            &self.inner.cache,
             &request.question,
             forwarder.partition(policy.cache_generation),
             wall_seconds(),
@@ -8512,10 +8571,12 @@ impl DnsService {
         let joined = policy.asking.join_admitted(request, || match trigger {
             Trigger::Query { client } | Trigger::Stale { client } => {
                 let running = self
+                    .inner
                     .capacity
                     .start(policy.settings.max_resolutions)
                     .ok_or(Refusal::Capacity)?;
                 let permit = self
+                    .inner
                     .rates
                     .start_resolution(client, &policy.settings.rates, Instant::now())
                     .map_err(Refusal::Limited)?;
@@ -8525,10 +8586,12 @@ impl DnsService {
             // refuses a query somebody waits on.
             Trigger::Prefetch { client } => {
                 let running = self
+                    .inner
                     .capacity
                     .start(background_places(&policy.settings))
                     .ok_or(Refusal::Capacity)?;
                 let permit = self
+                    .inner
                     .rates
                     .start_prefetch(client, &policy.settings.rates, Instant::now())
                     .ok_or(Refusal::Spent)?;
@@ -8537,6 +8600,7 @@ impl DnsService {
             // Half the cap, as for a prefetch, and no client's budget, because no client asked.
             Trigger::Background => {
                 let running = self
+                    .inner
                     .capacity
                     .start(background_places(&policy.settings))
                     .ok_or(Refusal::Capacity)?;
@@ -8598,6 +8662,7 @@ impl DnsService {
                         && !fetched.spent
                     {
                         service
+                            .inner
                             .suppressed
                             .hold(client, &request.question, Instant::now());
                     }
@@ -8638,10 +8703,10 @@ impl DnsService {
         policy.settings.subnets.send()?;
         // An empty store: no lock, and no part, whose suffix of a forward or apex of a stub is a
         // name to copy, and no read of the clock.
-        if self.scoped.is_empty() {
+        if self.inner.scoped.is_empty() {
             return None;
         }
-        let found = self.scoped.get(
+        let found = self.inner.scoped.get(
             &request.question.name,
             request.question.qtype,
             request.question.qclass,
@@ -8766,7 +8831,7 @@ impl DnsService {
         });
         match forwarder.walk.as_ref().map(RouteWalk::delegations) {
             Some(delegations) => resolver::assemble_reaching(
-                &self.cache,
+                &self.inner.cache,
                 &request.question,
                 forwarder.partition(policy.cache_generation),
                 delegations,
@@ -8775,7 +8840,7 @@ impl DnsService {
                 now,
             ),
             None => assemble(
-                &self.cache,
+                &self.inner.cache,
                 &request.question,
                 forwarder.partition(policy.cache_generation),
                 prefetch,
@@ -8809,9 +8874,9 @@ impl DnsService {
     ) -> Answer<'static> {
         // Read before the resolution starts, so a flush while it runs drops what it stores below.
         // The walk reads the same count at its own start.
-        let seen = self.flushes.seen();
+        let seen = self.inner.flushes.seen();
         // The path of the answer, where the query log will store it.
-        let traced = self.queries.is_some() && policy.settings.store_names;
+        let traced = self.inner.queries.is_some() && policy.settings.store_names;
         // A question that a client waits for races two upstreams of a forwarded route where the
         // route asks for it. A prefetch and the work of the server run one at a time, so the extra
         // queries go only to a question that somebody waits for.
@@ -8830,7 +8895,7 @@ impl DnsService {
                     .forward_for(
                         request,
                         &policy,
-                        Some((seen, &self.flushes)),
+                        Some((seen, &self.inner.flushes)),
                         spend,
                         traced,
                         trigger.waited_on(),
@@ -8901,7 +8966,7 @@ impl DnsService {
         // cut or a server the flush removed, and storing it would undo the flush. The clients that
         // asked still get it, and the SCOPE they are told is the same either way.
         // Asked again before each write, so the time between two writes is not a window as well.
-        let unflushed = || !self.flushes.since(seen);
+        let unflushed = || !self.inner.flushes.since(seen);
         // The part of the cache of the route that answered: the route of a stub or a forward keeps
         // its answers apart, so a lookup of another route never reads them, and a new trust epoch
         // of the route leaves them unread.
@@ -8936,7 +9001,7 @@ impl DnsService {
             // signatures of each set, which the rebuild from its records dropped. The state of each
             // set bounds it as it bounds the plain cache, and a Bogus answer is not stored here
             // either.
-            let limits = self.cache.limits();
+            let limits = self.inner.cache.limits();
             let bounded: Option<Vec<RecordSet>> = answer
                 .cacheable
                 .iter()
@@ -8963,7 +9028,7 @@ impl DnsService {
                 && !elsewhere
                 && unflushed()
             {
-                self.scoped.insert(
+                self.inner.scoped.insert(
                     &request.question.name,
                     request.question.qtype,
                     request.question.qclass,
@@ -8993,12 +9058,15 @@ impl DnsService {
                 if let Some(kept) =
                     answer.kept(set.name(), set.class(), Some(set.rtype()), unsigned)
                 {
-                    self.cache
+                    self.inner
+                        .cache
                         .insert(partition.clone(), answer.proved(set), kept, arrived);
                     if kept.validation() == tadoru_core::Validation::Secure
                         && let Some(source) = set.clone().into_source()
                     {
-                        self.cache.insert(partition.clone(), source, kept, arrived);
+                        self.inner
+                            .cache
+                            .insert(partition.clone(), source, kept, arrived);
                     }
                 }
             }
@@ -9014,10 +9082,15 @@ impl DnsService {
             && let Some(kept) = answer.kept(&denial.name, denial.class, denial.rtype, false)
         {
             match denial.denial.soa {
-                Some(_) => self.cache.deny(partition.clone(), denial, kept, arrived),
-                None => self
+                Some(_) => self
+                    .inner
                     .cache
-                    .insert_bare_denial(partition.clone(), denial, kept, arrived),
+                    .deny(partition.clone(), denial, kept, arrived),
+                None => {
+                    self.inner
+                        .cache
+                        .insert_bare_denial(partition.clone(), denial, kept, arrived)
+                }
             };
         }
         // The NSEC and NSEC3 sets that proved a denial answer later names of their zone. The chase
@@ -9031,7 +9104,13 @@ impl DnsService {
             && unflushed()
         {
             let via = forwarder.via();
-            resolver::learn(&self.cache, policy.cache_generation, verdict, &via, arrived);
+            resolver::learn(
+                &self.inner.cache,
+                policy.cache_generation,
+                verdict,
+                &via,
+                arrived,
+            );
         }
         // Only when the **whole** resolution failed, which is what the
         // forwarder reports: every upstream tried, or the deadline spent. A
@@ -9071,7 +9150,7 @@ impl DnsService {
             };
             if let Some(lifetime) = lifetime
                 && unflushed()
-                && self.cache.fail_bogus(
+                && self.inner.cache.fail_bogus(
                     partition.clone(),
                     &request.question,
                     bad,
@@ -9096,7 +9175,7 @@ impl DnsService {
         };
         if let Some(lifetime) = lifetime
             && unflushed()
-            && self.cache.fail(
+            && self.inner.cache.fail(
                 partition,
                 request.question.name.clone().into_owned(),
                 request.question.qclass,
@@ -9140,7 +9219,7 @@ impl DnsService {
         (seen, spend): (tadoru_core::Seen, Option<&Spend>),
         traced: bool,
     ) -> (Answer<'static>, Rebound) {
-        let seen = Some((seen, &self.flushes));
+        let seen = Some((seen, &self.inner.flushes));
         let own;
         let spend = match spend {
             Some(spend) => spend,
@@ -9388,7 +9467,7 @@ impl DnsService {
             &answer.records,
             policy,
             forwarder,
-            &self.flattened,
+            &self.inner.flattened,
         ) {
             if rebinding.allows(&request.question.name) {
                 return Rebound::Allowed;
@@ -15744,7 +15823,7 @@ mod tests {
         );
         let half = background_places(&service.settings());
         let _held: Vec<_> = (0..half)
-            .map(|_| service.capacity.start(usize::MAX).unwrap())
+            .map(|_| service.inner.capacity.start(usize::MAX).unwrap())
             .collect();
         for target in ["lb.example.net", "out.example.test"] {
             assert_eq!(
@@ -16856,7 +16935,7 @@ mod tests {
         gate.notify_one();
         let cached = query_for(&wire_of("cached.example.com"), RecordType::A);
         answer_from(&service, &cached).await;
-        let before = service.policy.load_full();
+        let before = service.inner.policy.load_full();
         let blank = |settings: Settings| {
             format!(
                 "{:?}",
@@ -16911,7 +16990,7 @@ mod tests {
         answer_from(&service, &lab).await;
         assert_eq!(routed.load(Ordering::Relaxed), 1, "the forward");
 
-        let after = service.policy.load_full();
+        let after = service.inner.policy.load_full();
         assert_eq!(
             (service.revision(), after.cache_generation),
             (5, before.cache_generation)
@@ -18062,7 +18141,7 @@ mod tests {
                 zones: stopping(stopped),
                 ..settings()
             });
-            let policy = service.policy.load_full();
+            let policy = service.inner.policy.load_full();
             let answer = Answer {
                 source: Source::Cache,
                 ..Answer::authoritative(vec![alias("host.old.example.com", "host.example.test")])
@@ -18093,7 +18172,7 @@ mod tests {
                 zones: stopping(stopped),
                 ..settings()
             });
-            let policy = service.policy.load_full();
+            let policy = service.inner.policy.load_full();
             let answer = Answer {
                 source: Source::Forwarded,
                 ..Answer::authoritative(vec![
@@ -18153,7 +18232,7 @@ mod tests {
                     zones: stopping(stopped),
                     ..settings()
                 });
-                let policy = service.policy.load_full();
+                let policy = service.inner.policy.load_full();
                 let answer = Answer {
                     held: Some(Box::new(tadoru_core::BadAnswer {
                         rcode: Rcode::NOERROR,
@@ -20079,7 +20158,7 @@ mod tests {
     /// and a test that carried one of them across a reload lost the
     /// other one quietly.
     fn settings_of(service: &DnsService) -> Settings {
-        service.policy.load().settings.clone()
+        service.inner.policy.load().settings.clone()
     }
 
     /// A name a source blocks answers with the null address, and so does a name under it.
@@ -21213,7 +21292,7 @@ mod tests {
     /// The switch is left as it is.
     fn set_enabled(service: &DnsService, enabled: bool) {
         let running = settings_of(service);
-        let revision = service.policy.load().revision + 1;
+        let revision = service.inner.policy.load().revision + 1;
         service.reload(
             revision,
             Settings {
@@ -24305,8 +24384,8 @@ mod tests {
         ] {
             let (upstream, _) = answering_upstream(Vec::new()).await;
             let service = cloaking(block, &[], upstream);
-            let policy = service.policy.load_full();
-            let held = service.sources.load_full();
+            let policy = service.inner.policy.load_full();
+            let held = service.inner.sources.load_full();
             let group = policy.settings.group_of(tadoru_core::ClientId::default());
             for records in [long_chain(17), forked.clone(), crowded.clone()] {
                 let answer = service.cloaked(
@@ -24601,6 +24680,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         service
+            .inner
             .sources
             .store(cloaking_sources(&["tracker.adtech.test"], &[]));
 
@@ -24663,8 +24743,8 @@ mod tests {
     async fn a_failure_carrying_an_alias_is_not_blocked() {
         let (upstream, _) = answering_upstream(cloaked_chain()).await;
         let service = cloaking(&["tracker.adtech.test"], &[], upstream);
-        let policy = service.policy.load_full();
-        let held = service.sources.load_full();
+        let policy = service.inner.policy.load_full();
+        let held = service.inner.sources.load_full();
         let group = policy.settings.group_of(tadoru_core::ClientId::default());
         let wire = cloaked_query();
         let request = Message::parse(&wire).expect("a query this test wrote");
@@ -25108,7 +25188,7 @@ mod tests {
         };
         let mut answer = Answer::code(Rcode::NOERROR);
         answer.records = records;
-        let policy = service.policy.load();
+        let policy = service.inner.policy.load();
         let (kept, guard) = crate::capture::logging(tracing::Level::WARN);
         let refused = service.cloaked(
             &question,
@@ -25863,7 +25943,7 @@ mod tests {
         });
         let (service, asked) =
             signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let before = Instant::now();
         let answer = forwarder.forward(&request, &policy, None, None, true).await;
@@ -25886,7 +25966,7 @@ mod tests {
             signed
         })
         .await;
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let answer = forwarder.forward(&request, &policy, None, None, true).await;
         assert_eq!(
@@ -26179,7 +26259,7 @@ mod tests {
             let (fast, fast_asked) = scripted_after(table(), Duration::from_millis(10), None).await;
             let (slow, slow_asked) = scripted_after(table(), Duration::from_millis(80), None).await;
             let service = racing(vec![fast, slow], Concurrency::Two, None);
-            let policy = service.policy.load_full();
+            let policy = service.inner.policy.load_full();
             let forwarder = policy.forwarder.clone().unwrap();
             let answer = service
                 .fetch(
@@ -26206,7 +26286,7 @@ mod tests {
     /// fastest sampled one.
     fn racing_with(upstreams: &[Upstream], sampled: &[bool], settings: Settings) -> DnsService {
         let service = DnsService::new().built_with(settings);
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         for (n, upstream) in upstreams.iter().enumerate() {
             if !sampled[n] {
@@ -26228,7 +26308,7 @@ mod tests {
     /// Give the upstream at `n` of `service` a slow sample, so the chase of a candidate asks the
     /// others first whatever the load of the machine does to their samples.
     fn slowed(service: DnsService, upstreams: &[Upstream], n: usize) -> DnsService {
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let socket = socket_at(&upstreams[n].addresses()[0]);
         for _ in 0..8 {
@@ -26490,7 +26570,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let telemetry = query_log(dir.path());
             let service = service.with_query_log(telemetry.log.clone());
-            let policy = service.policy.load_full();
+            let policy = service.inner.policy.load_full();
             let forwarder = policy.forwarder.clone().unwrap();
             let answer = service
                 .fetch(
@@ -26619,7 +26699,7 @@ mod tests {
         )
         .with_query_log(telemetry.log.clone());
         let service = slowed(service, &upstreams, 1);
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let releasing = async {
             let asked = tokio::time::timeout(Duration::from_secs(5), came.notified()).await;
@@ -26747,7 +26827,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = query_log(dir.path());
         let service = service.with_query_log(telemetry.log.clone());
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let request = Request::new(Question {
             name: name_of(www),
@@ -26833,7 +26913,7 @@ mod tests {
                 },
             )
             .with_query_log(telemetry.log.clone());
-            let policy = service.policy.load_full();
+            let policy = service.inner.policy.load_full();
             let forwarder = policy.forwarder.clone().unwrap();
             service
                 .fetch(
@@ -27058,7 +27138,7 @@ mod tests {
     /// Whether the cache of `service` holds a failure entry of `request` on the ordinary route,
     /// which is what a recheck entry is.
     fn holds_failure(service: &DnsService, request: &Request<'_>) -> bool {
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         service
             .look(request, &policy, &forwarder, None)
@@ -27167,9 +27247,10 @@ mod tests {
         let stale =
             cache::StaleLimits::new(Ttl::new(60).unwrap(), Ttl::new(30).unwrap()).expect("limits");
         service
+            .inner
             .cache
             .reload(TtlLimits::default(), stale, Cache::DEFAULT_BYTES);
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let client = std::net::IpAddr::from([192, 0, 2, 1]);
         let request = www_request();
@@ -27261,9 +27342,10 @@ mod tests {
         let stale =
             cache::StaleLimits::new(Ttl::new(60).unwrap(), Ttl::new(30).unwrap()).expect("limits");
         service
+            .inner
             .cache
             .reload(TtlLimits::default(), stale, Cache::DEFAULT_BYTES);
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let fetch = |request: Request<'static>, bypass: bool, spend: Option<Spend>| {
             let (service, policy, forwarder) =
@@ -27293,7 +27375,7 @@ mod tests {
 
         let (service, silence, _) = pair().await;
         silence();
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let bypassed = service
             .fetch(
@@ -27339,7 +27421,7 @@ mod tests {
     /// The reply of the upstream of `service` to `request`, as the resolution of its forwarder
     /// takes it, before any judgement.
     async fn upstream_reply(service: &DnsService, request: &Request<'_>) -> Message<'static> {
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         forwarder
             .resolution
@@ -27372,7 +27454,7 @@ mod tests {
         });
         let (service, _) =
             signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let judge = |reply: Message<'static>,
                      arrived: Instant,
@@ -27490,7 +27572,7 @@ mod tests {
             signed
         })
         .await;
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let reply = upstream_reply(&service, &request).await;
         let bogus = forwarder
@@ -27576,7 +27658,7 @@ mod tests {
         });
         let (service, asked) =
             signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let answer = forwarder.forward(&request, &policy, None, None, true).await;
         assert_eq!(answer.validation(), tadoru_core::Validation::Secure);
@@ -27615,7 +27697,7 @@ mod tests {
         });
         let (service, asked) =
             signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let (first, second) = tokio::join!(
             forwarder.forward(&request, &policy, None, None, true),
@@ -28018,7 +28100,7 @@ mod tests {
 
     /// The link of `example` in the store of the ordinary route.
     fn example_link(service: &DnsService) -> Option<resolver::Link> {
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let chain = &policy.settings.dnssec.as_ref().unwrap().chain;
         chain
             .get(&Name::from_text("example").unwrap(), Instant::now())
@@ -28150,7 +28232,7 @@ mod tests {
             qtype: RecordType::A,
             qclass: Class::IN,
         });
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let ds = Question {
             name: Name::from_text("example").unwrap(),
@@ -28161,7 +28243,7 @@ mod tests {
         let first = forwarder.forward(
             &request,
             &policy,
-            Some((service.flushes.seen(), &service.flushes)),
+            Some((service.inner.flushes.seen(), &service.inner.flushes)),
             None,
             true,
         );
@@ -28175,7 +28257,7 @@ mod tests {
             let second = forwarder.forward(
                 &request,
                 &policy,
-                Some((service.flushes.seen(), &service.flushes)),
+                Some((service.inner.flushes.seen(), &service.inner.flushes)),
                 None,
                 true,
             );
@@ -28226,7 +28308,7 @@ mod tests {
             qtype: RecordType::A,
             qclass: Class::IN,
         });
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let ds = Question {
             name: Name::from_text("example").unwrap(),
@@ -28240,7 +28322,7 @@ mod tests {
                 .forward(
                     &request,
                     &policy,
-                    Some((service.flushes.seen(), &service.flushes)),
+                    Some((service.inner.flushes.seen(), &service.inner.flushes)),
                     None,
                     true,
                 )
@@ -28303,7 +28385,7 @@ mod tests {
     async fn a_probe_leaves_the_chase_holds() {
         let (service, _, _, _, _, _, _) = flushed_forwarding(1).await;
         let now = Instant::now();
-        let before = service.flushes.seen();
+        let before = service.inner.flushes.seen();
         let generation = Generation::new(1);
         let key = (
             tadoru_core::Partition::from(generation),
@@ -28319,14 +28401,18 @@ mod tests {
             generation,
             bogus: None,
         };
-        assert!(service.holds.hold(key.clone(), hold, now, |_| true));
+        assert!(service.inner.holds.hold(key.clone(), hold, now, |_| true));
         let suffix = Name::from_text("example").unwrap();
         let _ = service.probe(&suffix).await;
-        assert!(!service.flushes.since(before), "the count of flushes stood");
+        assert!(
+            !service.inner.flushes.since(before),
+            "the count of flushes stood"
+        );
         let read = || {
             service
+                .inner
                 .holds
-                .read(&key, Vec::new, &service.flushes, Instant::now())
+                .read(&key, Vec::new, &service.inner.flushes, Instant::now())
         };
         assert!(read().is_some(), "the hold of before the probe stands");
         service.flush(&cached::Flush::Name(
@@ -28429,10 +28515,15 @@ mod tests {
         /// A forward of `www.example A` through the policy in force, counted under the flushes
         /// of now where `counted`.
         async fn forward(&self, counted: bool) -> Answer<'static> {
-            let policy = self.service.policy.load_full();
+            let policy = self.service.inner.policy.load_full();
             let forwarder = policy.forwarder.clone().unwrap();
             let request = Request::new(chain_question("www.example", RecordType::A));
-            let seen = counted.then(|| (self.service.flushes.seen(), &self.service.flushes));
+            let seen = counted.then(|| {
+                (
+                    self.service.inner.flushes.seen(),
+                    &self.service.inner.flushes,
+                )
+            });
             forwarder.forward(&request, &policy, seen, None, true).await
         }
 
@@ -28792,7 +28883,7 @@ mod tests {
         });
         let (service, asked) =
             signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let question = |name: &str, qtype| Question {
             name: Name::from_text(name).unwrap(),
@@ -28869,7 +28960,7 @@ mod tests {
             ..settings()
         };
         let service = DnsService::new().built_with(settings);
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let request = Request::new(Question {
             name: Name::from_text("www.example").unwrap(),
@@ -28904,9 +28995,9 @@ mod tests {
             true => service.clone().with_query_log(telemetry.log.clone()),
             false => service.clone(),
         };
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let request = Message::parse(query).unwrap().into_owned();
-        let held = service.sources.load_full();
+        let held = service.inner.sources.load_full();
         let group = Group {
             blocking: false,
             cname_blocking: false,
@@ -29004,7 +29095,7 @@ mod tests {
                 ..settings()
             };
             let service = DnsService::new().built_with(settings);
-            let policy = service.policy.load_full();
+            let policy = service.inner.policy.load_full();
             let forwarder = policy.forwarder.clone().unwrap();
             let request = Request::new(Question {
                 name: Name::from_text("www.example").unwrap(),
@@ -29039,7 +29130,7 @@ mod tests {
             forwarding: Forwarding::to(vec![upstream]),
             ..settings()
         });
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let spend = Spend::until(tokio::time::Instant::now() + Duration::from_secs(2));
         spend.follow();
@@ -29368,7 +29459,7 @@ mod tests {
                 dnssec: Some(validating(root.anchor())),
                 ..settings()
             });
-            let policy = service.policy.load_full();
+            let policy = service.inner.policy.load_full();
             let forwarder = policy.forwarder.clone().unwrap();
             let request = Request::new(Question {
                 name: Name::from_text("www.example").unwrap(),
@@ -29465,7 +29556,7 @@ mod tests {
             Upstream::udp([refusing]),
             Upstream::udp([silent_at]),
         ]));
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let answer = forwarder.forward(&request, &policy, None, None, true).await;
         assert_eq!(answer.rcode, Rcode::REFUSED);
@@ -29474,7 +29565,7 @@ mod tests {
         assert_eq!(last, silent_at, "the silent upstream was asked after");
 
         let service = DnsService::new().built_with(fast(vec![Upstream::udp([silent_at])]));
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.clone().unwrap();
         let answer = forwarder.forward(&request, &policy, None, None, true).await;
         assert_eq!(answer.upstream, None);
@@ -29956,7 +30047,7 @@ mod tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap();
             let wall = u32::try_from(wall.as_secs()).unwrap();
-            service.cache.read_spans(
+            service.inner.cache.read_spans(
                 &name_of("example"),
                 via,
                 service.cache_generation(),
@@ -30155,14 +30246,14 @@ mod tests {
         let service = DnsService::new().built_with(with(true));
         let nx = query_for(b"\x02nx\x07example\x00", RecordType::A);
         assert_eq!(answer_from(&service, &nx).await.rcode(), Rcode::NXDOMAIN);
-        assert_eq!(service.cache.span_zones(), 1);
+        assert_eq!(service.inner.cache.span_zones(), 1);
         let generation = service.cache_generation();
 
         let off = with(false);
         assert!(!service.moves_cache_generation(&off));
         service.reload(2, off);
         assert_eq!(service.cache_generation(), generation);
-        assert_eq!(service.cache.span_zones(), 0, "the store is empty");
+        assert_eq!(service.inner.cache.span_zones(), 0, "the store is empty");
         let before = asked.lock().unwrap().len();
         assert_eq!(answer_from(&service, &nx).await.rcode(), Rcode::NXDOMAIN);
         assert_eq!(
@@ -30177,7 +30268,7 @@ mod tests {
             asked.lock().unwrap().len() > before,
             "the name went upstream"
         );
-        assert_eq!(service.cache.span_zones(), 0, "no span was written");
+        assert_eq!(service.inner.cache.span_zones(), 0, "no span was written");
     }
 
     /// With `aggressive_nsec` off, a span in the store answers nothing. A proof in flight across
@@ -30295,9 +30386,9 @@ mod tests {
         );
 
         let service = probed_route(Some(root.key_set()), Some(validating(root.anchor()))).await;
-        let half = background_places(&service.policy.load().settings);
+        let half = background_places(&service.inner.policy.load().settings);
         let _held: Vec<_> = (0..half)
-            .map(|_| service.capacity.start(usize::MAX).unwrap())
+            .map(|_| service.inner.capacity.start(usize::MAX).unwrap())
             .collect();
         assert_eq!(
             service.root_keys().await,
@@ -30375,7 +30466,7 @@ mod tests {
             2,
             Settings {
                 dnssec: Some(validating(root.anchor())),
-                ..service.policy.load().settings.clone()
+                ..service.inner.policy.load().settings.clone()
             },
         );
         let found = tadoru_core::Signatures::default();
@@ -30461,7 +30552,7 @@ mod tests {
         let at = |service: &DnsService, owner: &str| {
             let key =
                 tadoru_core::CacheKey::new(name_of(owner), Class::IN, service.cache_generation());
-            service.cache.get(&key, RecordType::A, Instant::now())
+            service.inner.cache.get(&key, RecordType::A, Instant::now())
         };
         let query = query_for(b"\x03www\x07example\x00", RecordType::A);
 
@@ -30521,6 +30612,7 @@ mod tests {
             signed_forwarding(|example| example.sign(vec![a_record("www.example")])).await;
         answer_from(&service, &query).await;
         let hit = service
+            .inner
             .cache
             .get(&key(&service), RecordType::A, Instant::now())
             .expect("the answer is stored");
@@ -30542,6 +30634,7 @@ mod tests {
         answer_from(&service, &query).await;
         // Held whole as the failure of its question, which a client with CD set reads.
         let held = service
+            .inner
             .cache
             .get(&key(&service), RecordType::A, Instant::now())
             .expect("the failure entry");
@@ -30840,7 +30933,7 @@ mod tests {
             ),
             ..settings()
         });
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let undecided = Validation::Indeterminate(Undecided::Clock);
         // The same entry in the store of tailored answers, which reads the same rule.
         let name = Name::from_text("www.example").unwrap();
@@ -30851,7 +30944,7 @@ mod tests {
             RData::A([192, 0, 2, 1].into()),
         )])
         .unwrap();
-        service.scoped.insert(
+        service.inner.scoped.insert(
             &name,
             RecordType::A,
             Class::IN,
@@ -30909,7 +31002,7 @@ mod tests {
 
         // With validation off, nothing made such an entry, and a stored one still answers.
         let plain = DnsService::new().built_with(settings());
-        assert!(plain.decided(undecided, &plain.policy.load_full()));
+        assert!(plain.decided(undecided, &plain.inner.policy.load_full()));
     }
 
     /// The writer's table: a Secure answer sets AD for a client that set DO or AD, and for no
@@ -30997,7 +31090,7 @@ mod tests {
             ..settings()
         };
         let service = DnsService::new().built_with(settings.clone());
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let question = |name: &str, qtype| Question {
             name: Name::from_text(name).unwrap(),
             qtype,
@@ -31050,7 +31143,7 @@ mod tests {
             forwards: nested,
             ..settings.clone()
         });
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         assert!(
             policy.by_suffix[1].1.validator.is_none(),
             "a validating forward inside an insecure one"
@@ -31073,7 +31166,7 @@ mod tests {
             forwards: deeper,
             ..settings.clone()
         });
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let deep = policy
             .by_suffix
             .iter()
@@ -31179,7 +31272,7 @@ mod tests {
             )],
             Vec::new(),
         );
-        let policy = service.policy.load();
+        let policy = service.inner.policy.load();
         let upstreams = &policy.by_suffix[0].1.upstreams;
         let seen: Vec<(resolver::UpstreamProtocol, SocketAddr, Option<String>)> = upstreams
             .iter()
@@ -31742,6 +31835,7 @@ mod tests {
             let stale = cache::StaleLimits::new(Ttl::new(60).unwrap(), Ttl::new(30).unwrap())
                 .expect("limits");
             service
+                .inner
                 .cache
                 .reload(TtlLimits::default(), stale, Cache::DEFAULT_BYTES);
             let inside = query_for(&wire_of("x.home.lan"), RecordType::A);
@@ -32334,7 +32428,7 @@ mod tests {
             Vec::new(),
         );
         assert!(
-            service.policy.load().settings.rebinding.is_on(),
+            service.inner.policy.load().settings.rebinding.is_on(),
             "the setting itself is on, which is the default"
         );
 
@@ -32754,7 +32848,7 @@ mod tests {
         // The field the log line names. This reads the value rather than the line, because
         // capturing a `tracing` event needs a subscriber this crate's tests do not install. A
         // forwarder with no suffix would log the ordinary upstream list going down instead.
-        let policy = service.policy.load();
+        let policy = service.inner.policy.load();
         let name = Name::from_text("tablet.home.lan").expect("a name");
         let (_, forwarder) = policy.forward_for(&name).expect("the suffix covers it");
         assert_eq!(
@@ -32780,7 +32874,7 @@ mod tests {
             ],
             Vec::new(),
         );
-        let policy = service.policy.load();
+        let policy = service.inner.policy.load();
         assert_eq!(policy.by_suffix.len(), 2);
         assert!(
             !Arc::ptr_eq(&policy.by_suffix[0].1.health, &policy.by_suffix[1].1.health),
@@ -32808,7 +32902,7 @@ mod tests {
         let (kept, _keep) = fake_router([198, 51, 100, 42]).await;
         let (added, _keep) = fake_router([198, 51, 100, 43]).await;
         let service = forwarding_suffixes(zoned(), vec![forward_to("home.lan", kept)], Vec::new());
-        let before = Arc::clone(&service.policy.load().by_suffix[0].1.health);
+        let before = Arc::clone(&service.inner.policy.load().by_suffix[0].1.health);
         // The history is a real table rather than an empty one, or this test would hold two empty
         // values to each other and pass however the matching went. Review asked for that.
         assert_eq!(before.len(), 1, "one destination, one slot");
@@ -32823,7 +32917,7 @@ mod tests {
             ..settings_of(&service)
         };
         service.reload(2, settings);
-        let policy = service.policy.load();
+        let policy = service.inner.policy.load();
         assert_eq!(policy.by_suffix.len(), 2);
         assert!(
             Arc::ptr_eq(&policy.by_suffix[1].1.health, &before),
@@ -32920,7 +33014,7 @@ mod tests {
             vec![forward_over_tls("corp.example", "dns.corp.example")],
             Vec::new(),
         );
-        let before = Arc::clone(&service.policy.load().by_suffix[0].1.health);
+        let before = Arc::clone(&service.inner.policy.load().by_suffix[0].1.health);
         assert_eq!(before.len(), 1, "one address, one slot");
         let reload = |generation: u64, name: &str| {
             service.reload(
@@ -32936,12 +33030,12 @@ mod tests {
         };
         reload(2, "dns.corp.example");
         assert!(
-            Arc::ptr_eq(&service.policy.load().by_suffix[0].1.health, &before),
+            Arc::ptr_eq(&service.inner.policy.load().by_suffix[0].1.health, &before),
             "the same forward kept its measurements"
         );
         reload(3, "other.corp.example");
         assert!(
-            !Arc::ptr_eq(&service.policy.load().by_suffix[0].1.health, &before),
+            !Arc::ptr_eq(&service.inner.policy.load().by_suffix[0].1.health, &before),
             "another certificate name is another resolver, with no history"
         );
     }
@@ -33050,7 +33144,7 @@ mod tests {
             Vec::new(),
         );
 
-        let policy = service.policy.load();
+        let policy = service.inner.policy.load();
         let name = Name::from_text("www.broken.example").expect("a name");
         let (forward, _) = policy.forward_for(&name).expect("the suffix covers it");
         assert_eq!(forward.dnssec().as_str(), "insecure");
@@ -33566,7 +33660,13 @@ mod tests {
                 &mut out,
             )
             .await;
-        let before = service.policy.load().forwarder.clone().expect("forwarding");
+        let before = service
+            .inner
+            .policy
+            .load()
+            .forwarder
+            .clone()
+            .expect("forwarding");
         let measured = before
             .health
             .smoothed(0)
@@ -33582,7 +33682,13 @@ mod tests {
             },
         );
         service.reload(2, settings);
-        let kept = service.policy.load().forwarder.clone().expect("forwarding");
+        let kept = service
+            .inner
+            .policy
+            .load()
+            .forwarder
+            .clone()
+            .expect("forwarding");
         assert!(
             Arc::ptr_eq(&before.health, &kept.health),
             "a changed retry count threw away what had been measured"
@@ -33601,7 +33707,13 @@ mod tests {
             },
         );
         service.reload(2, settings);
-        let other = service.policy.load().forwarder.clone().expect("forwarding");
+        let other = service
+            .inner
+            .policy
+            .load()
+            .forwarder
+            .clone()
+            .expect("forwarding");
         assert!(
             !Arc::ptr_eq(&kept.health, &other.health),
             "rests learned under another deadline were kept"
@@ -33616,7 +33728,13 @@ mod tests {
             resolver::RetryPolicy::default(),
         );
         service.reload(3, settings);
-        let fresh = service.policy.load().forwarder.clone().expect("forwarding");
+        let fresh = service
+            .inner
+            .policy
+            .load()
+            .forwarder
+            .clone()
+            .expect("forwarding");
         assert!(
             !Arc::ptr_eq(&kept.health, &fresh.health),
             "measurements taken against another timeout were kept"
@@ -33628,7 +33746,13 @@ mod tests {
         let mut settings = service.settings();
         settings.forwarding = Forwarding::to(vec![upstream, other]);
         service.reload(4, settings);
-        let changed = service.policy.load().forwarder.clone().expect("forwarding");
+        let changed = service
+            .inner
+            .policy
+            .load()
+            .forwarder
+            .clone()
+            .expect("forwarding");
         assert!(
             !Arc::ptr_eq(&fresh.health, &changed.health),
             "a new upstream inherited a history that was not about it"
@@ -33758,7 +33882,7 @@ mod tests {
     fn forwarding_to_nowhere_is_not_forwarding() {
         let empty = Forwarding::to(Vec::new());
         let service = service().with_forwarding(empty);
-        assert!(service.policy.load().forwarder.is_none());
+        assert!(service.inner.policy.load().forwarder.is_none());
     }
 
     /// The other way a resolution fails: the resolver itself reports an error
@@ -34154,7 +34278,7 @@ mod tests {
         service: &Arc<DnsService>,
         query: &[u8],
     ) -> (Message<'static>, Message<'static>) {
-        let flights = Arc::clone(&service.policy.load().asking);
+        let flights = Arc::clone(&service.inner.policy.load().asking);
         let (sent, at_the_send) = tokio::sync::oneshot::channel();
         let (release, held) = std::sync::mpsc::channel::<()>();
         flights.after_send(move || {
@@ -34392,6 +34516,148 @@ mod tests {
             asked.load(Ordering::Relaxed),
             1,
             "the clones cached separately"
+        );
+    }
+
+    /// A clone of the service is one count of the value that the clones share, and no store of it
+    /// counts one more holder.
+    #[test]
+    fn a_clone_of_the_service_is_one_count() {
+        let service = service();
+        let stores = |service: &DnsService| {
+            (
+                Arc::strong_count(&service.inner.cache),
+                Arc::strong_count(&service.inner.rates),
+                Arc::strong_count(&service.inner.policy),
+                Arc::strong_count(&service.inner.scoped),
+            )
+        };
+        let before = stores(&service);
+        assert_eq!(Arc::strong_count(&service.inner), 1);
+        let clone = service.clone();
+        assert_eq!(Arc::strong_count(&service.inner), 2);
+        assert!(Arc::ptr_eq(&service.inner, &clone.inner));
+        assert_eq!(stores(&service), before, "a store counted the clone");
+        drop(clone);
+        assert_eq!(Arc::strong_count(&service.inner), 1);
+    }
+
+    /// A reload through any clone reaches every clone: a clone made before it, and a clone of that
+    /// clone, read the revision, the settings and the zones it put in force.
+    #[tokio::test]
+    async fn a_reload_is_seen_by_every_clone() {
+        let first = service();
+        let second = first.clone();
+        let third = second.clone();
+        let nas = query_for(b"\x03nas\x07example\x04test\x00", RecordType::A);
+        let mut out = Vec::new();
+        first.handle(&nas, context(Transport::Udp), &mut out).await;
+        let before = Message::parse(&out).unwrap().into_owned();
+        assert!(before.answers.is_empty(), "no zone yet");
+
+        third.reload(
+            7,
+            Settings {
+                deadline: Duration::from_millis(1_234),
+                ..zoned_settings()
+            },
+        );
+        for (clone, which) in [(&first, "first"), (&second, "second"), (&third, "third")] {
+            assert_eq!(clone.revision(), 7, "{which}");
+            assert_eq!(
+                clone.settings().deadline,
+                Duration::from_millis(1_234),
+                "{which}"
+            );
+        }
+        out.clear();
+        first.handle(&nas, context(Transport::Udp), &mut out).await;
+        let after = Message::parse(&out).unwrap().into_owned();
+        assert_eq!(after.rcode(), Rcode::NOERROR);
+        assert_eq!(after.answers.len(), 1, "the zone of the reload answered");
+    }
+
+    /// Two clones share the cache and the rate table: what one cached, the other reads, and what
+    /// one client asked through either counts against one limit.
+    #[tokio::test]
+    async fn two_clones_share_the_cache_and_the_rate_table() {
+        let (upstream, asked) = counting_upstream([203, 0, 113, 42]).await;
+        let service = DnsService::new()
+            .built_with(Settings {
+                rates: tadoru_core::RateLimits::new(3, Vec::new()),
+                ..settings()
+            })
+            .with_upstreams(vec![upstream]);
+        let (one, other) = (service.clone(), service.clone());
+        let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+        let mut out = Vec::new();
+        let answered = |response: Response| response == Response::Answered;
+        assert!(answered(
+            one.handle(&query, context(Transport::Udp), &mut out).await
+        ));
+        assert!(answered(
+            other
+                .handle(&query, context(Transport::Udp), &mut out)
+                .await
+        ));
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            1,
+            "the second clone read the cache"
+        );
+        assert!(answered(
+            other
+                .handle(&query, context(Transport::Udp), &mut out)
+                .await
+        ));
+        assert_eq!(
+            one.handle(&query, context(Transport::Udp), &mut out).await,
+            Response::Drop,
+            "the fourth query of one client, across two clones, is past the limit"
+        );
+    }
+
+    /// A builder on a clone changes the service it returns and leaves the one it was cloned from as
+    /// it was: its settings, the reach of its reloads, and the counts of its rate table.
+    #[tokio::test]
+    async fn a_builder_on_a_clone_leaves_the_original_alone() {
+        let original = DnsService::new().built_with(Settings {
+            rates: tadoru_core::RateLimits::new(1, Vec::new()),
+            ..zoned_settings()
+        });
+        let deadline = original.settings().deadline;
+        let built = original.clone().with_deadline(Duration::from_millis(777));
+        assert_eq!(built.settings().deadline, Duration::from_millis(777));
+        assert_eq!(original.settings().deadline, deadline, "the original moved");
+        assert!(!Arc::ptr_eq(&original.inner, &built.inner));
+
+        original.reload(9, settings_of(&original));
+        assert_eq!(original.revision(), 9);
+        assert_ne!(
+            built.revision(),
+            9,
+            "a reload of the original reached the built one"
+        );
+
+        let nas = query_for(b"\x03nas\x07example\x04test\x00", RecordType::A);
+        let mut out = Vec::new();
+        assert_eq!(
+            original
+                .handle(&nas, context(Transport::Udp), &mut out)
+                .await,
+            Response::Answered
+        );
+        assert_eq!(
+            original
+                .handle(&nas, context(Transport::Udp), &mut out)
+                .await,
+            Response::Drop,
+            "the original is past its limit"
+        );
+        assert_eq!(
+            built.handle(&nas, context(Transport::Udp), &mut out).await,
+            Response::Answered,
+            "the built one counts on a table of its own"
         );
     }
 
@@ -37676,7 +37942,7 @@ mod tests {
     async fn the_rebinding_check_reads_every_record_of_a_chain_it_cannot_walk() {
         let (upstream, _) = answering_upstream(Vec::new()).await;
         let service = housed(tadoru_core::Rebinding::default(), upstream);
-        let policy = service.policy.load_full();
+        let policy = service.inner.policy.load_full();
         let forwarder = policy.forwarder.as_ref().expect("the ordinary route");
         let private = address_of("off.example.net", [192, 168, 1, 5]);
         let mut long = long_chain(17);
@@ -39575,7 +39841,7 @@ mod tests {
             let service = capped(upstream, 1);
             let (warm, _) = ask(&service, &named("warm.example.com"), Transport::Udp).await;
             assert_eq!(warm, Response::Answered);
-            assert_eq!(service.capacity.running(), 0);
+            assert_eq!(service.inner.capacity.running(), 0);
 
             let first = service.clone();
             let running = tokio::spawn(async move {
@@ -39588,7 +39854,7 @@ mod tests {
             });
             tokio::time::sleep(Duration::from_millis(100)).await;
             assert_eq!(
-                service.capacity.running(),
+                service.inner.capacity.running(),
                 1,
                 "the gauge's count while it runs"
             );
@@ -39610,7 +39876,7 @@ mod tests {
                 Rcode::NOERROR,
                 "a waiter starts none either"
             );
-            assert_eq!(service.capacity.running(), 0);
+            assert_eq!(service.inner.capacity.running(), 0);
             let (_, out) = ask(&service, &named("next.example.com"), Transport::Udp).await;
             assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::NOERROR);
         }
@@ -39628,7 +39894,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
             query.abort();
             tokio::time::sleep(Duration::from_millis(400)).await;
-            assert_eq!(service.capacity.running(), 0);
+            assert_eq!(service.inner.capacity.running(), 0);
         }
 
         /// A reload keeps the count. A client over its limit stays over under a new generation.
@@ -40293,7 +40559,7 @@ mod tests {
         #[tokio::test]
         async fn a_chain_question_cut_at_the_deadline_keeps_its_timeout() {
             let service = recursing(primed_but_silent_root().await);
-            let policy = service.policy.load_full();
+            let policy = service.inner.policy.load_full();
             let forwarder = policy.forwarder.clone().expect("the route of the walk");
             let question = Question {
                 name: name("example"),
@@ -40354,6 +40620,7 @@ mod tests {
             };
             let service = unprimed();
             let forwarder = service
+                .inner
                 .policy
                 .load_full()
                 .forwarder
@@ -40605,7 +40872,7 @@ mod tests {
         async fn a_walked_answer_carries_the_time_it_arrived() {
             let (root, _) = fake_root().await;
             let service = recursing(root);
-            let policy = service.policy.load_full();
+            let policy = service.inner.policy.load_full();
             let forwarder = policy
                 .forwarder
                 .clone()
@@ -40959,7 +41226,7 @@ mod tests {
             let request = Message::parse(&wire).expect("a query this test wrote");
             let question = &request.questions[0];
             let held = |client: &str| {
-                service.suppressed.holds(
+                service.inner.suppressed.holds(
                     client.parse().expect("an address"),
                     question,
                     Instant::now(),
@@ -41184,7 +41451,7 @@ mod tests {
                 RData::A([192, 0, 2, 1].into()),
             )])
             .unwrap();
-            service.scoped.insert(
+            service.inner.scoped.insert(
                 &owner,
                 RecordType::A,
                 Class::IN,
@@ -41195,7 +41462,7 @@ mod tests {
                 tadoru_core::Validation::Unchecked,
                 Instant::now(),
             );
-            let locked = service.scoped.locks();
+            let locked = service.inner.scoped.locks();
             for _ in 0..2 {
                 let reply = answer_as(&service, &query("www.example.test"), "198.51.100.7").await;
                 assert_eq!(
@@ -41205,7 +41472,11 @@ mod tests {
                 );
             }
             assert_eq!(asked.load(Ordering::SeqCst), 1, "a miss and then a hit");
-            assert_eq!(service.scoped.locks(), locked, "a query took the lock");
+            assert_eq!(
+                service.inner.scoped.locks(),
+                locked,
+                "a query took the lock"
+            );
         }
 
         /// With the outbound direction on and nothing tailored stored, a query takes no lock of the
@@ -41228,8 +41499,11 @@ mod tests {
                 assert_eq!(reply.rcode(), Rcode::NOERROR);
             }
             assert_eq!(asked.load(Ordering::SeqCst), 1, "a miss and then a hit");
-            assert!(service.scoped.is_empty(), "the answer was for everybody");
-            assert_eq!(service.scoped.locks(), 0, "a query took the lock");
+            assert!(
+                service.inner.scoped.is_empty(),
+                "the answer was for everybody"
+            );
+            assert_eq!(service.inner.scoped.locks(), 0, "a query took the lock");
         }
 
         /// Under a `[[forward]]`, whose part holds its suffix, a query with the outbound direction
@@ -41266,8 +41540,11 @@ mod tests {
                 );
             }
             assert_eq!(asked.load(Ordering::SeqCst), 1, "a miss and then a hit");
-            assert!(service.scoped.is_empty(), "the answer was for everybody");
-            assert_eq!(service.scoped.locks(), 0, "a query took the lock");
+            assert!(
+                service.inner.scoped.is_empty(),
+                "the answer was for everybody"
+            );
+            assert_eq!(service.inner.scoped.locks(), 0, "a query took the lock");
         }
 
         /// An answer stored for a subnet is read by the next query from that subnet, through the
@@ -41278,14 +41555,14 @@ mod tests {
             let first = answer_as(&service, &query("www.example.test"), "93.184.216.34").await;
             assert_eq!(first.rcode(), Rcode::NOERROR);
             assert_eq!(asked.load(Ordering::SeqCst), 1);
-            assert_eq!(service.scoped.len(), 1, "stored for the subnet");
-            let locked = service.scoped.locks();
+            assert_eq!(service.inner.scoped.len(), 1, "stored for the subnet");
+            let locked = service.inner.scoped.locks();
 
             let next = answer_as(&service, &query("www.example.test"), "93.184.216.99").await;
             assert_eq!(next.rcode(), Rcode::NOERROR);
             assert_eq!(asked.load(Ordering::SeqCst), 1, "the subnet read the store");
             assert!(
-                service.scoped.locks() > locked,
+                service.inner.scoped.locks() > locked,
                 "the read went through the store"
             );
 
@@ -41638,7 +41915,7 @@ mod tests {
         async fn a_tailored_answer_is_held_to_the_ttl_limits() {
             for (limits, expected) in [((0, 60), 60), ((600, 86_400), 600)] {
                 let (service, asked) = tailoring_service(16, "192.0.2.0/24").await;
-                service.cache.reload(
+                service.inner.cache.reload(
                     TtlLimits {
                         minimum: Ttl::new(limits.0).unwrap(),
                         maximum: Ttl::new(limits.1).unwrap(),
@@ -41999,6 +42276,7 @@ mod tests {
                 false => cache::StaleLimits::OFF,
             };
             service
+                .inner
                 .cache
                 .reload(TtlLimits::default(), stale, Cache::DEFAULT_BYTES);
             service
@@ -42102,13 +42380,16 @@ mod tests {
                 Some(([192, 0, 2, 7].into(), 30)),
                 "the stale answer after the wait"
             );
-            assert!(service.cache.is_empty(), "the flush left the stale entry");
+            assert!(
+                service.inner.cache.is_empty(),
+                "the flush left the stale entry"
+            );
 
             release.notify_one();
             // The refresh answers now, after the flush, and must store nothing.
             tokio::time::sleep(Duration::from_millis(200)).await;
             assert!(
-                service.cache.is_empty(),
+                service.inner.cache.is_empty(),
                 "the refresh stored after the flush"
             );
         }
@@ -42128,11 +42409,13 @@ mod tests {
             );
             let now = Instant::now();
             let peeked = service
+                .inner
                 .cache
                 .peek(&key, RecordType::A, now)
                 .expect("the entry");
             assert!(
                 service
+                    .inner
                     .cache
                     .claim(&key, RecordType::A, peeked.expires_at, now)
             );
@@ -42301,6 +42584,7 @@ mod tests {
             });
             let on = cache::StaleLimits::new(Ttl::new(60).unwrap(), Ttl::new(30).unwrap()).unwrap();
             service
+                .inner
                 .cache
                 .reload(TtlLimits::default(), on, Cache::DEFAULT_BYTES);
             assert_eq!(ask(&service).await.rcode(), Rcode::NOERROR);
@@ -42366,7 +42650,7 @@ mod tests {
             assert_eq!(asked.load(Ordering::SeqCst), before, "nothing was asked");
 
             // The probe at the end of the rest answers, here by hand.
-            let forwarder = Arc::clone(service.policy.load().forwarder.as_ref().unwrap());
+            let forwarder = Arc::clone(service.inner.policy.load().forwarder.as_ref().unwrap());
             let socket = socket_at(&forwarder.upstreams[0].addresses()[0]);
             forwarder.health.heard(
                 0,
@@ -43012,7 +43296,7 @@ mod tests {
                 ..forwarding_to(upstream_at(53))
             };
             let links = |service: &DnsService| {
-                let policy = service.policy.load_full();
+                let policy = service.inner.policy.load_full();
                 Arc::clone(&policy.by_suffix[0].1.validator.as_ref().unwrap().chain)
             };
             let insecure = under(resolver::Sha1::Insecure);
@@ -43030,7 +43314,7 @@ mod tests {
             assert!(Arc::ptr_eq(&links(&service), &first), "the same word");
             let renewed = under(resolver::Sha1::Insecure);
             assert_eq!(
-                Policy::cache_generation_after(&service.policy.load_full(), &renewed),
+                Policy::cache_generation_after(&service.inner.policy.load_full(), &renewed),
                 before,
                 "a new validator with the same word"
             );
@@ -43364,7 +43648,7 @@ mod tests {
         #[test]
         fn a_held_off_policy_keeps_every_answer_out() {
             let service = DnsService::new();
-            let off = service.policy.load_full();
+            let off = service.inner.policy.load_full();
             let mut names = NamesKept::default();
             names.off.push(Arc::downgrade(&off.names_epoch));
             let first = Instant::now();
@@ -43417,14 +43701,14 @@ mod tests {
                 denial: tadoru_core::Denial::new(soa.clone()),
                 ttl: Ttl::new(300).unwrap(),
             };
-            assert!(first.cache.deny(
+            assert!(first.inner.cache.deny(
                 generation,
                 &denial("gone.example.com", None),
                 tadoru_core::Kept::UNCHECKED,
                 now
             ));
             // A NODATA and a positive answer, which the restore keeps. Found by review.
-            assert!(first.cache.deny(
+            assert!(first.inner.cache.deny(
                 generation,
                 &denial("www.example.com", Some(RecordType::MX)),
                 tadoru_core::Kept::UNCHECKED,
@@ -43439,6 +43723,7 @@ mod tests {
             .unwrap();
             assert!(
                 first
+                    .inner
                     .cache
                     .insert(generation, set, tadoru_core::Kept::UNCHECKED, now)
             );
@@ -43458,8 +43743,14 @@ mod tests {
                 second.cache_generation(),
             );
             let later = Instant::now();
-            assert!(second.cache.get(&key, RecordType::A, later).is_some());
-            assert!(second.cache.get(&key, RecordType::MX, later).is_some());
+            assert!(second.inner.cache.get(&key, RecordType::A, later).is_some());
+            assert!(
+                second
+                    .inner
+                    .cache
+                    .get(&key, RecordType::MX, later)
+                    .is_some()
+            );
         }
 
         /// A reload that moves the generation during a restore leaves the restored names under the
@@ -43498,7 +43789,7 @@ mod tests {
                 .expect("the same configuration");
             assert_eq!(restored.restored.filed, 0, "{restored:?}");
             assert_eq!(restored.restored.flushed, 2, "{restored:?}");
-            assert!(second.cache.is_empty());
+            assert!(second.inner.cache.is_empty());
         }
 
         #[tokio::test]
@@ -43565,7 +43856,7 @@ mod tests {
             let service = DnsService::new().built_with(settings);
             let now = Instant::now();
             for text in names {
-                assert!(service.cache.insert(
+                assert!(service.inner.cache.insert(
                     service.cache_generation(),
                     addresses_at(text),
                     tadoru_core::Kept::UNCHECKED,
@@ -43576,7 +43867,7 @@ mod tests {
         }
 
         fn tailor(service: &DnsService, text: &str) {
-            service.scoped.insert(
+            service.inner.scoped.insert(
                 &at(text),
                 RecordType::A,
                 Class::IN,
@@ -43702,7 +43993,7 @@ mod tests {
                     denial: tadoru_core::Denial::new(soa),
                     ttl: Ttl::new(300).unwrap(),
                 };
-                assert!(service.cache.deny(
+                assert!(service.inner.cache.deny(
                     service.cache_generation(),
                     &denied,
                     tadoru_core::Kept::UNCHECKED,
@@ -43745,7 +44036,7 @@ mod tests {
             let out = asking.await.unwrap();
             assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::NOERROR);
             assert!(
-                service.cache.is_empty(),
+                service.inner.cache.is_empty(),
                 "the answer was stored after the flush"
             );
 
@@ -43754,7 +44045,7 @@ mod tests {
                 .handle(&query, context(Transport::Udp), &mut out)
                 .await;
             assert!(
-                !service.cache.is_empty(),
+                !service.inner.cache.is_empty(),
                 "a resolution after the flush stores"
             );
             assert_eq!(asked.load(Ordering::Relaxed), 2);
@@ -44698,7 +44989,7 @@ mod tests {
         #[test]
         fn a_stale_answer_carries_its_validation_code_first() {
             let service = service();
-            let policy = service.policy.load_full();
+            let policy = service.inner.policy.load_full();
             let answer = stale_read(tadoru_core::Validation::Insecure(
                 tadoru_core::Unsigned::Algorithm,
             ));
@@ -44714,7 +45005,7 @@ mod tests {
         #[test]
         fn a_stale_secure_answer_sets_ad() {
             let service = service();
-            let policy = service.policy.load_full();
+            let policy = service.inner.policy.load_full();
             let answer = stale_read(tadoru_core::Validation::Secure);
             let question = question_of(&answer);
             let asked = Asked {
@@ -44733,7 +45024,7 @@ mod tests {
         #[test]
         fn a_secure_yxdomain_sets_ad_and_a_servfail_does_not() {
             let service = service();
-            let policy = service.policy.load_full();
+            let policy = service.inner.policy.load_full();
             let dname = Record::new(
                 Name::from_text("example").expect("a name"),
                 Class::IN,
@@ -44784,7 +45075,7 @@ mod tests {
         #[test]
         fn a_judged_answer_keeps_the_proof_the_chase_used() {
             let service = service();
-            let policy = service.policy.load_full();
+            let policy = service.inner.policy.load_full();
             let secure = tadoru_core::Validation::Secure;
             let unused = Record {
                 name: Name::from_text("a.example").unwrap(),
@@ -44860,7 +45151,7 @@ mod tests {
         async fn a_verdict_the_gate_did_not_act_on_says_nothing_of_the_clock() {
             use tadoru_core::{Undecided, Validation};
             let (service, _) = unconfirmed_clock().await;
-            let policy = service.policy.load_full();
+            let policy = service.inner.policy.load_full();
             let mut answer = Answer::authoritative(vec![a_record("www.example")]);
             answer.source = Source::Forwarded;
             answer.authoritative = false;
@@ -44923,7 +45214,7 @@ mod tests {
                 zones: zoned(),
                 ..settings()
             });
-            service.policy.load_full()
+            service.inner.policy.load_full()
         }
 
         /// A forwarded answer in the state `validation`, with these sets judged, as a cache read
@@ -46802,7 +47093,7 @@ mod tests {
                 vec![stub("corp.example")],
                 Arc::default(),
             ));
-            let policy = service.policy.load_full();
+            let policy = service.inner.policy.load_full();
             let forwarder = policy.stubs[0]
                 .forwarder
                 .clone()
@@ -47053,7 +47344,7 @@ mod tests {
             let settings = with_stubs(server, vec![stub("corp.example")], Arc::default());
             let service = DnsService::new().built_with(settings.clone());
             let store = |service: &DnsService| {
-                let policy = service.policy.load();
+                let policy = service.inner.policy.load();
                 let forwarder = policy.stubs[0].forwarder.clone().expect("a walk");
                 match &forwarder.walk {
                     Some(RouteWalk::Stub(walk)) => Arc::clone(walk.delegations()),
@@ -47689,7 +47980,7 @@ mod tests {
                     Arc::default(),
                 ));
             let route = |service: &DnsService| {
-                let policy = service.policy.load();
+                let policy = service.inner.policy.load();
                 let forwarder = policy.stubs[0].forwarder.clone().expect("a walk");
                 let store = match &forwarder.walk {
                     Some(RouteWalk::Stub(walk)) => Arc::clone(walk.delegations()),
@@ -47733,7 +48024,7 @@ mod tests {
                     vec![learning_stub(server)],
                     Arc::default(),
                 ));
-            let epoch = |service: &DnsService| service.policy.load().stubs[0].epoch;
+            let epoch = |service: &DnsService| service.inner.policy.load().stubs[0].epoch;
             let start = epoch(&service);
             let sibling = service.clone().built_with(service.settings());
             assert_eq!(epoch(&sibling), start, "a builder keeps the epoch");
@@ -47770,7 +48061,7 @@ mod tests {
                 Arc::default(),
             ));
             let part = |service: &DnsService| {
-                let policy = service.policy.load();
+                let policy = service.inner.policy.load();
                 (policy.cache_generation, policy.stubs[0].epoch)
             };
             assert_eq!(
@@ -47821,7 +48112,7 @@ mod tests {
                     Arc::default(),
                 ));
             let generation = service.cache_generation();
-            assert_eq!(service.cache.next_epoch(u64::MAX - 1), Some(u64::MAX));
+            assert_eq!(service.inner.cache.next_epoch(u64::MAX - 1), Some(u64::MAX));
             learned.put(
                 corp(),
                 learned_at(std::net::Ipv4Addr::new(192, 0, 2, 54), now),
@@ -47829,7 +48120,7 @@ mod tests {
             service.reload_learned_stubs();
             assert_ne!(service.cache_generation(), generation);
             assert_eq!(
-                service.cache.next_epoch(0),
+                service.inner.cache.next_epoch(0),
                 None,
                 "an epoch given past the last"
             );
@@ -47852,8 +48143,8 @@ mod tests {
                     vec![learning_stub(server)],
                     Arc::default(),
                 ));
-            let epoch = |service: &DnsService| service.policy.load().stubs[0].epoch;
-            let asking = |service: &DnsService| Arc::clone(&service.policy.load().asking);
+            let epoch = |service: &DnsService| service.inner.policy.load().stubs[0].epoch;
+            let asking = |service: &DnsService| Arc::clone(&service.inner.policy.load().asking);
             let www = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
             assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
             let first = epoch(&service);
@@ -47867,7 +48158,7 @@ mod tests {
             );
             learned.remove(&corp());
             service.reload_learned_stubs();
-            assert!(service.policy.load().stubs[0].forwarder.is_none());
+            assert!(service.inner.policy.load().stubs[0].forwarder.is_none());
             assert_eq!(epoch(&service), first + 1);
             // With no servers the part of the stub is at the new epoch, so the browse shows the
             // answer of the epoch before as older, and not at the name. Review found it shown.
@@ -48592,7 +48883,7 @@ mod tests {
                     let service =
                         three_servers(&root, &public, &dcs, resolver::Parallel::Three, Vec::new())
                             .await;
-                    let policy = service.policy.load_full();
+                    let policy = service.inner.policy.load_full();
                     let stub = policy.stubs[0].forwarder.clone().expect("a route");
                     let members = match trigger.waited_on() {
                         true => 3,
@@ -48653,7 +48944,7 @@ mod tests {
                         vec![forward],
                     )
                     .await;
-                    let policy = service.policy.load_full();
+                    let policy = service.inner.policy.load_full();
                     let forwarder = Arc::clone(&policy.by_suffix[0].1);
                     let members = match trigger.waited_on() {
                         true => 3,
@@ -49159,7 +49450,7 @@ mod tests {
                     true,
                 )]);
                 let service = DnsService::new().built_with(settings);
-                let policy = service.policy.load_full();
+                let policy = service.inner.policy.load_full();
                 assert!(policy.by_suffix[0].1.validator.is_none(), "the forward");
                 let query = query_with_dnssec_ok(b"\x03www\x03lab\x04corp\x00", RecordType::A);
                 let message = answer_from(&service, &query).await;
@@ -49338,7 +49629,7 @@ mod tests {
                 let service = DnsService::new()
                     .with_learned_stubs(held)
                     .built_with(nested);
-                let policy = service.policy.load_full();
+                let policy = service.inner.policy.load_full();
                 let forwarder = Forwarder {
                     validator: policy.settings.dnssec.clone(),
                     ..forwarder_of(&policy.settings.forwarding, None)
@@ -49613,7 +49904,7 @@ mod tests {
                     let wall = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap();
-                    service.cache.read_spans(
+                    service.inner.cache.read_spans(
                         &name("corp"),
                         via,
                         service.cache_generation(),
@@ -49842,7 +50133,7 @@ mod tests {
 
             /// The chain store of the forward at `suffix`, where it validates.
             fn forward_links(service: &DnsService, suffix: &str) -> Option<Arc<resolver::Chain>> {
-                let policy = service.policy.load_full();
+                let policy = service.inner.policy.load_full();
                 let (_, forwarder) = policy
                     .by_suffix
                     .iter()
@@ -49852,7 +50143,7 @@ mod tests {
 
             /// The trust epoch of the forward at `suffix`.
             fn forward_epoch_of(service: &DnsService, suffix: &str) -> u64 {
-                let policy = service.policy.load_full();
+                let policy = service.inner.policy.load_full();
                 let (_, forwarder) = policy
                     .by_suffix
                     .iter()
@@ -49874,7 +50165,7 @@ mod tests {
                 )])
                 .expect("a set");
                 let generation = service.cache_generation();
-                assert!(service.cache.insert(
+                assert!(service.inner.cache.insert(
                     generation,
                     set,
                     tadoru_core::Kept::UNCHECKED,
@@ -49887,6 +50178,7 @@ mod tests {
                         service.cache_generation(),
                     );
                     service
+                        .inner
                         .cache
                         .get(&key, RecordType::A, Instant::now())
                         .is_some()
@@ -49895,7 +50187,7 @@ mod tests {
 
             /// The chain store of the stub at `apex`.
             fn stub_links(service: &DnsService, apex: &str) -> Arc<resolver::Chain> {
-                let policy = service.policy.load_full();
+                let policy = service.inner.policy.load_full();
                 let stub = policy
                     .stubs
                     .iter()
@@ -50046,7 +50338,7 @@ mod tests {
             #[tokio::test]
             async fn a_resolution_of_the_old_policy_after_the_reload_is_not_read() {
                 let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
-                let old = service.policy.load_full();
+                let old = service.inner.policy.load_full();
                 let forwarder = Arc::clone(&old.by_suffix[0].1);
                 service.reload(
                     2,
@@ -50252,6 +50544,7 @@ mod tests {
                 let stale = cache::StaleLimits::new(Ttl::new(60).unwrap(), Ttl::new(30).unwrap())
                     .expect("limits");
                 service
+                    .inner
                     .cache
                     .reload(TtlLimits::default(), stale, Cache::DEFAULT_BYTES);
                 let short = Record::new(
@@ -50515,7 +50808,7 @@ mod tests {
                 settings.forwarding.latency_alpha += 10;
                 let alpha = service.clone().built_with(settings);
                 let part = |service: &DnsService| {
-                    let policy = service.policy.load_full();
+                    let policy = service.inner.policy.load_full();
                     let (_, forwarder) = policy
                         .by_suffix
                         .iter()
@@ -50536,7 +50829,7 @@ mod tests {
 
             /// The part of the cache of the forward of `corp.test` in `service`.
             fn forward_part(service: &DnsService) -> tadoru_core::Partition {
-                let policy = service.policy.load_full();
+                let policy = service.inner.policy.load_full();
                 let (_, forwarder) = policy
                     .by_suffix
                     .iter()
@@ -50585,7 +50878,7 @@ mod tests {
             async fn a_cache_with_no_epoch_left_moves_the_generation() {
                 let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
                 let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
-                assert_eq!(service.cache.next_epoch(u64::MAX - 1), Some(u64::MAX));
+                assert_eq!(service.inner.cache.next_epoch(u64::MAX - 1), Some(u64::MAX));
                 let generation = service.cache_generation();
                 let cut = service.clone().with_zones(cut_over_corp());
                 let mut settings = service.settings();
@@ -50610,7 +50903,7 @@ mod tests {
                 service.reload_zones(cut_over_corp(), None);
                 assert_ne!(service.cache_generation(), reloaded);
                 assert_eq!(
-                    service.cache.next_epoch(0),
+                    service.inner.cache.next_epoch(0),
                     None,
                     "an epoch given past the last"
                 );
@@ -50965,7 +51258,7 @@ mod tests {
             #[tokio::test]
             async fn a_route_below_a_cut_follows_the_route_of_the_child() {
                 let (lab, _, held, id, moved, service) = inside_learned_stub(true, true).await;
-                let above = service.policy.load_full().routes_above();
+                let above = service.inner.policy.load_full().routes_above();
                 assert!(
                     above.contains(&(
                         "lab.corp.test.".to_owned(),
@@ -50987,7 +51280,7 @@ mod tests {
 
                 let (lab, _, held, id, moved, service) = inside_learned_stub(false, true).await;
                 let epoch = |service: &DnsService| {
-                    let policy = service.policy.load_full();
+                    let policy = service.inner.policy.load_full();
                     let stub = policy
                         .stubs
                         .iter()
@@ -51183,7 +51476,7 @@ mod tests {
             }
 
             fn epoch_of(service: &DnsService) -> u64 {
-                service.policy.load().stubs[0]
+                service.inner.policy.load().stubs[0]
                     .forwarder
                     .as_ref()
                     .expect("a route")
@@ -51209,7 +51502,10 @@ mod tests {
                 let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
                 let message = answer_as(&service, &www, "93.184.216.34").await;
                 assert!(message.flags.authentic_data());
-                assert!(service.scoped.is_empty(), "a tailored answer of a stub");
+                assert!(
+                    service.inner.scoped.is_empty(),
+                    "a tailored answer of a stub"
+                );
                 assert_eq!(dc.heard("www.corp.test", RecordType::A), 1);
                 service.reload(2, with_test_zone(service.settings(), true));
                 let message = answer_as(&service, &www, "93.184.216.34").await;
@@ -51232,7 +51528,7 @@ mod tests {
                 })
                 .await;
                 dc.scoped.store(true, Ordering::SeqCst);
-                let policy = service.policy.load_full();
+                let policy = service.inner.policy.load_full();
                 // DO and CD set, as the route sets them where it validates.
                 let with_subnet = |text: &str| resolver::Request {
                     dnssec_ok: true,
@@ -51260,10 +51556,13 @@ mod tests {
                     )
                     .await;
                 assert!(!fetched.failed, "the stub answered");
-                assert!(service.scoped.is_empty(), "a tailored answer of a stub");
+                assert!(
+                    service.inner.scoped.is_empty(),
+                    "a tailored answer of a stub"
+                );
                 let (control, _) =
                     super::super::recursing::tailoring_service(24, "10.0.0.0/8").await;
-                let policy = control.policy.load_full();
+                let policy = control.inner.policy.load_full();
                 let root = policy.forwarder.clone().expect("a route");
                 let request = with_subnet("www.example.test");
                 control
@@ -51276,7 +51575,10 @@ mod tests {
                         None,
                     )
                     .await;
-                assert!(!control.scoped.is_empty(), "the control stored nothing");
+                assert!(
+                    !control.inner.scoped.is_empty(),
+                    "the control stored nothing"
+                );
             }
 
             /// A builder keeps the trust epoch of each stub, so after a reload that moved it the
@@ -51557,7 +51859,7 @@ mod tests {
                     0,
                     "the target asked"
                 );
-                let policy = service.policy.load_full();
+                let policy = service.inner.policy.load_full();
                 let ordinary = &policy.settings.dnssec.as_ref().unwrap().chain;
                 assert!(
                     ordinary.get(&name("example"), Instant::now()).is_some(),
@@ -51577,7 +51879,7 @@ mod tests {
                 assert_eq!(service.probe(&name("corp")).await, Probed::Broken);
                 dc.put(corp.key_set());
                 assert_eq!(service.probe(&name("corp")).await, Probed::Fixed);
-                let policy = service.policy.load_full();
+                let policy = service.inner.policy.load_full();
                 let ordinary = &policy.settings.dnssec.as_ref().unwrap().chain;
                 assert!(ordinary.get(&name("corp"), Instant::now()).is_none());
             }
@@ -51853,7 +52155,7 @@ mod tests {
                     stubs: Arc::new(stubs),
                     ..settings
                 });
-                let epoch = |service: &DnsService| service.policy.load_full().stubs[0].epoch;
+                let epoch = |service: &DnsService| service.inner.policy.load_full().stubs[0].epoch;
                 let before = epoch(&service);
                 assert_eq!(service.probe(&name("corp")).await, Probed::Fixed);
                 // A new set of zones that holds the same address gives the same route of the
@@ -51972,7 +52274,7 @@ mod tests {
                     qclass: Class::IN,
                 };
                 let trust = |service: &DnsService| {
-                    let policy = service.policy.load_full();
+                    let policy = service.inner.policy.load_full();
                     let (_, _, trust) = policy.probed_route(&question).expect("a route to probe");
                     trust
                 };
@@ -52038,7 +52340,7 @@ mod tests {
                     stubs: stubs(["ns.lab.test", "ns2.lab.test"]),
                     ..settings
                 });
-                let epoch = |service: &DnsService| service.policy.load_full().stubs[0].epoch;
+                let epoch = |service: &DnsService| service.inner.policy.load_full().stubs[0].epoch;
                 let before = epoch(&service);
                 let probed = probe_across(&service, &one, "corp", |service| {
                     service.reload(
@@ -52175,7 +52477,7 @@ mod tests {
                 );
                 let service = DnsService::new().built_with(first);
                 let office = |service: &DnsService| {
-                    let policy = service.policy.load_full();
+                    let policy = service.inner.policy.load_full();
                     let stub = policy.stubs.iter().find(|stub| stub.apex == name("office"));
                     stub.expect("the stub").epoch
                 };
@@ -52595,8 +52897,8 @@ mod tests {
                     let zones = zone::Zones::new(vec![www], zone::Served::Upstream).expect("zones");
                     // The zones change and the questions in flight stay, as a publish of the
                     // zones keeps them where no route above a forward moves.
-                    let running = service.policy.load_full();
-                    service.policy.store(Arc::new(Policy {
+                    let running = service.inner.policy.load_full();
+                    service.inner.policy.store(Arc::new(Policy {
                         revision: running.revision,
                         settings: Settings {
                             zones: Arc::new(zones),
@@ -52651,7 +52953,7 @@ mod tests {
                         forwards: tadoru_core::Forwards::of(vec![forward]),
                         ..settings
                     });
-                    let policy = service.policy.load_full();
+                    let policy = service.inner.policy.load_full();
                     let in_class = |class: Class, owner: &str, rdata: RData<'static>| {
                         Record::new(name(owner), class, Ttl::new(300).unwrap(), rdata)
                     };
@@ -52954,7 +53256,7 @@ mod tests {
                 /// Every upstream of `service`'s forward rests, after three silences and a probe
                 /// that heard nothing.
                 fn rest_the_forward(service: &DnsService) {
-                    let policy = service.policy.load();
+                    let policy = service.inner.policy.load();
                     let forward = &policy.by_suffix[0].1;
                     let socket = socket_at(&forward.upstreams[0].addresses()[0]);
                     let health = &forward.health;
@@ -53001,7 +53303,7 @@ mod tests {
 
                     let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
                     assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::SERVFAIL);
-                    let policy = service.policy.load();
+                    let policy = service.inner.policy.load();
                     let forward = &policy.by_suffix[0].1;
                     let socket = socket_at(&forward.upstreams[0].addresses()[0]);
                     forward.health.heard(
@@ -53197,7 +53499,7 @@ mod tests {
                 async fn a_hold_of_one_network_is_not_read_by_another() {
                     let (root, public, dc) = alias_alone();
                     let service = forward_over(&root, &public, &dc).await;
-                    let policy = service.policy.load_full();
+                    let policy = service.inner.policy.load_full();
                     let forwarder = Arc::clone(policy.forwarder.as_ref().expect("forwarders"));
                     let question = Question {
                         name: name("alias.example"),
@@ -53209,7 +53511,7 @@ mod tests {
                     };
                     let (near, far) = (network("93.184.216.0"), network("94.1.1.0"));
                     let failed = chain_failure();
-                    let seen = service.flushes.seen();
+                    let seen = service.inner.flushes.seen();
                     service.hold_failed_chase(
                         &forwarder,
                         &question,
@@ -53340,7 +53642,7 @@ mod tests {
                     );
                     let service = service.built_with(settings);
                     dc.silent.store(true, Ordering::SeqCst);
-                    let policy = service.policy.load_full();
+                    let policy = service.inner.policy.load_full();
                     let forwarder = Arc::clone(&policy.by_suffix[0].1);
                     let spend = Spend::until(tokio::time::Instant::now() + Duration::from_secs(10));
                     spend.follow();
@@ -53439,6 +53741,7 @@ mod tests {
                         cache::StaleLimits::new(Ttl::new(60).unwrap(), Ttl::new(30).unwrap())
                             .expect("limits");
                     service
+                        .inner
                         .cache
                         .reload(TtlLimits::default(), stale, Cache::DEFAULT_BYTES);
                     let short = Record::new(
@@ -53489,7 +53792,7 @@ mod tests {
                     );
                     let service = service.built_with(settings);
                     dc.silent.store(true, Ordering::SeqCst);
-                    let policy = service.policy.load_full();
+                    let policy = service.inner.policy.load_full();
                     let forwarder = Arc::clone(&policy.by_suffix[0].1);
                     let request = |text: &str| Request {
                         dnssec_ok: true,
@@ -53655,7 +53958,10 @@ mod tests {
                     for client in ["192.0.2.10", "198.51.100.10"] {
                         let client = client.parse().expect("an address");
                         assert!(
-                            !service.suppressed.holds(client, &target, Instant::now()),
+                            !service
+                                .inner
+                                .suppressed
+                                .holds(client, &target, Instant::now()),
                             "{client} held off"
                         );
                     }
@@ -53704,7 +54010,7 @@ mod tests {
                         tokio::spawn(async move { answer_as(&service, &alias, "192.0.2.10").await })
                     };
                     arrived.notified().await;
-                    let flights = Arc::clone(&service.policy.load().asking);
+                    let flights = Arc::clone(&service.inner.policy.load().asking);
                     flights.after_send(|| {
                         tokio::task::block_in_place(|| {
                             std::thread::sleep(Duration::from_millis(300));
@@ -53807,7 +54113,7 @@ mod tests {
                         forwards: tadoru_core::Forwards::of(vec![forward]),
                         ..settings
                     });
-                    let policy = service.policy.load_full();
+                    let policy = service.inner.policy.load_full();
                     // The names, and whether each is of another route than the ordinary one.
                     let pool = [
                         ("o1.example", false),
@@ -54043,7 +54349,7 @@ mod tests {
         fn stores(
             service: &DnsService,
         ) -> (Arc<resolver::Delegations>, Arc<resolver::Delegations>) {
-            let policy = service.policy.load();
+            let policy = service.inner.policy.load();
             let public = match &policy.forwarder.as_ref().expect("the ordinary route").walk {
                 Some(RouteWalk::Root(walk)) => Arc::clone(walk.delegations()),
                 other => panic!("{other:?}"),
@@ -54799,7 +55105,7 @@ mod tests {
             };
             let service = DnsService::new().built_with(settings(&first));
             let held = |service: &DnsService| {
-                let policy = service.policy.load_full();
+                let policy = service.inner.policy.load_full();
                 let forwarder = Arc::clone(policy.stubs[0].forwarder.as_ref().expect("a route"));
                 let chain = Arc::clone(&forwarder.validator.as_ref().expect("validates").chain);
                 let Some(RouteWalk::Stub(walk)) = &forwarder.walk else {
@@ -55408,7 +55714,7 @@ mod tests {
                 "the second query was not walked"
             );
             assert!(
-                service.scoped.is_empty(),
+                service.inner.scoped.is_empty(),
                 "the scoped store took the answer"
             );
         }
@@ -55496,7 +55802,7 @@ mod tests {
             let now = Instant::now();
             let generation = service.cache_generation();
             let apex = name("corp.example");
-            let part = service.policy.load().stubs[0].partition(generation);
+            let part = service.inner.policy.load().stubs[0].partition(generation);
             let set = tadoru_core::RecordSet::new(vec![record(
                 "corp.example",
                 RData::A(std::net::Ipv4Addr::new(192, 0, 2, 7)),
@@ -55504,10 +55810,11 @@ mod tests {
             .unwrap();
             assert!(
                 service
+                    .inner
                     .cache
                     .insert(part, set, tadoru_core::Kept::UNCHECKED, now)
             );
-            assert!(service.cache.fail(
+            assert!(service.inner.cache.fail(
                 generation,
                 apex.clone(),
                 Class::IN,
@@ -55543,7 +55850,7 @@ mod tests {
             let now = Instant::now();
             let generation = service.cache_generation();
             let apex = name("corp.example");
-            let part = service.policy.load().stubs[0].partition(generation);
+            let part = service.inner.policy.load().stubs[0].partition(generation);
             let set = tadoru_core::RecordSet::new(vec![record(
                 "corp.example",
                 RData::A(std::net::Ipv4Addr::new(192, 0, 2, 7)),
@@ -55551,6 +55858,7 @@ mod tests {
             .unwrap();
             assert!(
                 service
+                    .inner
                     .cache
                     .insert(part, set, tadoru_core::Kept::UNCHECKED, now)
             );
@@ -55566,7 +55874,7 @@ mod tests {
                     minimum: 300,
                 }),
             );
-            assert!(service.cache.deny(
+            assert!(service.inner.cache.deny(
                 generation,
                 &NegativeAnswer {
                     name: apex.clone(),
@@ -55617,7 +55925,7 @@ mod tests {
                 Arc::default(),
             ));
             let now = Instant::now();
-            let part = service.policy.load().stubs[0].partition(service.cache_generation());
+            let part = service.inner.policy.load().stubs[0].partition(service.cache_generation());
             let soa = record(
                 "corp.example",
                 RData::Soa(dns_proto::Soa {
@@ -55637,7 +55945,7 @@ mod tests {
                 denial: tadoru_core::Denial::new(soa.clone()),
                 ttl: Ttl::new(300).unwrap(),
             };
-            assert!(service.cache.deny(
+            assert!(service.inner.cache.deny(
                 part.clone(),
                 &deny("corp.example"),
                 tadoru_core::Kept::UNCHECKED,
@@ -55646,7 +55954,7 @@ mod tests {
             let page = cached::Page::new(100, None).unwrap();
             let below_apex = service.survey(&name("a.mid.corp.example"), &page, now);
             assert_eq!(below_apex.denied_by, None, "a denial at the apex");
-            assert!(service.cache.deny(
+            assert!(service.inner.cache.deny(
                 part,
                 &deny("mid.corp.example"),
                 tadoru_core::Kept::UNCHECKED,
@@ -55679,7 +55987,7 @@ mod tests {
                 .expect("the cut that the walk of the stub starts at");
             assert!(cut.servers.is_empty(), "{cut:?}");
             // A denial above the name sent names an ancestor, which the caller did not send.
-            let part = service.policy.load().stubs[0].partition(service.cache_generation());
+            let part = service.inner.policy.load().stubs[0].partition(service.cache_generation());
             let soa = record(
                 "corp.example",
                 RData::Soa(dns_proto::Soa {
@@ -55692,7 +56000,7 @@ mod tests {
                     minimum: 300,
                 }),
             );
-            assert!(service.cache.deny(
+            assert!(service.inner.cache.deny(
                 part,
                 &NegativeAnswer {
                     name: name("mid.corp.example"),
@@ -55803,7 +56111,7 @@ mod tests {
                         "{case}"
                     );
                     let cut = || {
-                        let policy = service.policy.load_full();
+                        let policy = service.inner.policy.load_full();
                         let Some(RouteWalk::Stub(walk)) =
                             &policy.stubs[0].forwarder.as_ref().expect("a route").walk
                         else {
@@ -55869,7 +56177,7 @@ mod tests {
                 let now = Instant::now();
                 // The store of the walk the stubs are made from holds the same cut too, which the
                 // totals count once.
-                let policy = service.policy.load_full();
+                let policy = service.inner.policy.load_full();
                 let mut stores = policy.delegation_stores();
                 let (root, of_stub) = (stores.next().unwrap(), stores.next().unwrap());
                 let learned = of_stub
@@ -55906,7 +56214,7 @@ mod tests {
                     settings.walk = Some(WalkBase::Root(base));
                 }
                 let service = DnsService::new().built_with(settings);
-                let policy = service.policy.load_full();
+                let policy = service.inner.policy.load_full();
                 assert_eq!(policy.delegation_stores().count(), 2, "{recursive}");
             }
         }
@@ -55982,7 +56290,7 @@ mod tests {
                 service.flush(&tadoru_core::cached::Flush::All);
                 release.notify_one();
                 let _ = asking.await.expect("the question ended");
-                let policy = service.policy.load_full();
+                let policy = service.inner.policy.load_full();
                 let Some(RouteWalk::Stub(walk)) =
                     &policy.stubs[0].forwarder.as_ref().expect("a route").walk
                 else {
