@@ -673,6 +673,74 @@ async fn a_damaged_file_or_a_gone_generation_is_a_500_and_not_empty() {
     }
 }
 
+/// The answer of a file read on a blocking thread is the answer of the same read on the calling
+/// thread, for each case: the file there, the file absent, and the file damaged. For the clients
+/// file, the parsed file and the 500 of a file that is gone. The control: each answer is the one
+/// that the case should give, so two equal wrong answers fail too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_blocking_reads_answer_as_the_direct_ones() {
+    for file in OPTIONAL {
+        for case in ["there", "absent", "damaged"] {
+            let served = fixture();
+            if case != "there" {
+                delete(&served.manager, file);
+            }
+            let revision = running(&served.manager);
+            if case == "damaged" {
+                std::fs::remove_dir_all(served.manager.generations().directory(revision)).unwrap();
+            }
+            let direct = crate::routes::running_bytes_of(&served.manager, file, revision);
+            let blocking = crate::routes::running_bytes(&served.state, file, revision).await;
+            let status = |read: &Result<Vec<u8>, Response>| match read {
+                Ok(_) => StatusCode::OK,
+                Err(problem) => problem.status(),
+            };
+            assert_eq!(status(&direct), status(&blocking), "{file:?} {case}");
+            match (case, direct, blocking) {
+                ("damaged", Err(direct), Err(blocking)) => {
+                    assert_eq!(direct.status(), StatusCode::INTERNAL_SERVER_ERROR);
+                    let body = |response: Response| async {
+                        axum::body::to_bytes(response.into_body(), 1 << 20)
+                            .await
+                            .unwrap()
+                    };
+                    assert_eq!(body(direct).await, body(blocking).await, "{file:?}");
+                }
+                ("absent", Ok(direct), Ok(blocking)) => {
+                    assert_eq!(direct, blocking);
+                    assert!(direct.is_empty(), "{file:?}");
+                }
+                ("there", Ok(direct), Ok(blocking)) => {
+                    assert_eq!(direct, blocking);
+                    assert_eq!(
+                        String::from_utf8(direct).ok(),
+                        text_of(&served.manager, file),
+                        "{file:?}"
+                    );
+                }
+                (case, direct, _) => panic!("{file:?} {case}: {:?}", direct.map(|v| v.len())),
+            }
+            if file.path() == config::clients::FILE {
+                let direct = crate::routes::clients_file_on(&served.manager, revision);
+                let blocking = crate::routes::clients_file_at(&served.state, revision).await;
+                match (case, direct, blocking) {
+                    ("damaged", Err(direct), Err(blocking)) => {
+                        assert_eq!(direct.status(), blocking.status());
+                        assert_eq!(blocking.status(), StatusCode::INTERNAL_SERVER_ERROR);
+                    }
+                    (_, Ok(direct), Ok(blocking)) => {
+                        assert_eq!(
+                            serde_json::to_value(&direct).unwrap(),
+                            serde_json::to_value(&blocking).unwrap()
+                        );
+                    }
+                    _ => panic!("the two reads of the clients file differ in {case}"),
+                }
+            }
+        }
+    }
+}
+
 /// The text and the tag of a read are of the revision it names. With `live` on a newer revision,
 /// the read of the older one gives the text and the tag of the older one. The control: the read of
 /// the revision that runs gives the newer of both.

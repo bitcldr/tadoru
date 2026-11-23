@@ -2386,7 +2386,7 @@ pub(crate) async fn file_text_at(
     file: SettingsFile,
     revision: u64,
 ) -> axum::response::Response {
-    match running_bytes(state, file, revision) {
+    match running_bytes(state, file, revision).await {
         // The same entity tag a JSON read carries, so a caller that edits this text can
         // send it back as `If-Match` and have the write refused when the revision moved.
         Ok(contents) => {
@@ -2422,18 +2422,38 @@ fn text_of(contents: Vec<u8>) -> String {
 ///
 /// An absent `blocking.toml` or `clients.toml` in a generation that is there is the empty file.
 /// Every other absent file is 404, and a file that does not read is a 500 with the way out.
-fn running_bytes(
+///
+/// The read of the file and of its record is blocking work, so it runs on a blocking thread and
+/// does not hold a worker of the runtime.
+pub(crate) async fn running_bytes(
     state: &ApiState,
     file: SettingsFile,
     revision: u64,
 ) -> Result<Vec<u8>, axum::response::Response> {
+    let config = std::sync::Arc::clone(&state.config);
+    match tokio::task::spawn_blocking(move || running_bytes_of(&config, file, revision)).await {
+        Ok(read) => read,
+        Err(error) => Err(Problem::storage(
+            "The configuration could not be read",
+            crate::problem::ended(&error),
+        )
+        .into_response()),
+    }
+}
+
+/// [`running_bytes`] on the thread that calls it.
+pub(crate) fn running_bytes_of(
+    config: &config::ConfigManager,
+    file: SettingsFile,
+    revision: u64,
+) -> Result<Vec<u8>, axum::response::Response> {
     let name = file.path();
-    let read = match state.config.file_of(revision, std::path::Path::new(name)) {
+    let read = match config.file_of(revision, std::path::Path::new(name)) {
         // An absent file is empty only in a generation that is there. Without its directory, the
         // file is gone with the rest of the revision, and that is damage. Review found the empty
         // answer hiding it.
         Ok(None) if file.optional() => {
-            let directory = state.config.generations().directory(revision);
+            let directory = config.generations().directory(revision);
             match std::fs::symlink_metadata(&directory) {
                 Ok(metadata) if metadata.is_dir() => Ok(Some(Vec::new())),
                 Ok(_) => Err(String::from(": its generation is not a directory.")),
@@ -2483,11 +2503,29 @@ fn unreadable(name: &str, revision: u64, problem: &str) -> axum::response::Respo
 ///
 /// An absent file is the empty file, with no key. A file that does not read as `raw::Clients` is
 /// damage, as one that does not match its record is: the generation was checked as that type.
-fn clients_file_at(
+///
+/// The read and the parse run on a blocking thread, as the read of [`running_bytes`] does.
+pub(crate) async fn clients_file_at(
     state: &ApiState,
     revision: u64,
 ) -> Result<config::raw::Clients, axum::response::Response> {
-    let contents = running_bytes(state, SettingsFile::Clients, revision)?;
+    let config = std::sync::Arc::clone(&state.config);
+    match tokio::task::spawn_blocking(move || clients_file_on(&config, revision)).await {
+        Ok(read) => read,
+        Err(error) => Err(Problem::storage(
+            "The configuration could not be read",
+            crate::problem::ended(&error),
+        )
+        .into_response()),
+    }
+}
+
+/// [`clients_file_at`] on the thread that calls it.
+pub(crate) fn clients_file_on(
+    config: &config::ConfigManager,
+    revision: u64,
+) -> Result<config::raw::Clients, axum::response::Response> {
+    let contents = running_bytes_of(config, SettingsFile::Clients, revision)?;
     clients_file_of(&contents).map_err(|error| {
         tracing::error!(%error, file = config::clients::FILE, revision, "a running file does not read");
         unreadable(
@@ -4722,7 +4760,7 @@ async fn clients(
     // The file as it was written, because a checked group holds compiled entries and not the
     // names. A file that cannot be read is a 500 rather than an answer without it, which a form
     // would save as no clients.
-    let file = match clients_file_at(&state, snapshot.revision) {
+    let file = match clients_file_at(&state, snapshot.revision).await {
         Ok(file) => file,
         Err(problem) => return problem,
     };
