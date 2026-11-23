@@ -477,6 +477,46 @@ fn a_pinned_snapshot_stops_the_writer_at_the_room_and_its_end_lets_it_go_on() {
     assert_eq!(count_rows(&store.connection), before + 1);
 }
 
+/// In memory a pass of the prune does not wait for a fold that reads, whatever the writer passes:
+/// there the room comes first. The data is over its size by less than the margin of a fold, and
+/// the pass removes rows. The writer of a store in memory never passes that a fold reads; this
+/// shows the check of the pass itself. A test through the writer cannot show it: in memory a fold
+/// that holds the log holds the whole prune, by the older rule. Break: no check of the memory, in
+/// the writer and in the pass, and the pass waits.
+#[test]
+fn in_memory_a_pass_does_not_wait_for_a_fold() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let store = Driven::new(&roots, 30);
+    let mut turns = store.turns();
+    let mut at = now_millis();
+    turns.rows(longs(&mut at, 400));
+    room::checkpoint_now(&store.connection, store.path());
+    let before = count_rows(&store.connection);
+    let data = data_bytes(&store.connection);
+    let over = 16 * 1024;
+    let lower = Retention {
+        max_bytes: data - over,
+        ..retention(30)
+    };
+    assert!(
+        over < prune::fold_margin(lower.max_bytes),
+        "control: within the margin"
+    );
+    store.limits.set(lower);
+
+    let mut pruning = prune::Pruning::new();
+    pruning.run_with(
+        &store.connection,
+        store.limits.for_a_pass(),
+        store.path(),
+        None,
+        true,
+    );
+    assert!(!pruning.deferred(), "the pass in memory waited for a fold");
+    assert!(count_rows(&store.connection) < before, "no row went");
+}
+
 /// A held directory of a store in memory, and a writer's connection to its file, with no writer
 /// thread, so a test drives the sink on its own thread.
 fn placed(roots: &Roots) -> (mount::Placed, Connection) {

@@ -962,6 +962,7 @@ fn in_memory_a_reader_ends_the_catch_up_after_its_chunk() {
         &mut prune::Upkeep {
             deadline: &deadline,
             catch_up: Some(0),
+            ease_to: None,
             give_backs: &mut prune::GiveBacks::default(),
         },
     );

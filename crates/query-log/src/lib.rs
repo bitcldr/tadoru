@@ -52,6 +52,8 @@ mod admit_tests;
 mod budget_tests;
 #[cfg(test)]
 mod count_tests;
+#[cfg(test)]
+mod defer_tests;
 mod filter;
 #[cfg(all(test, target_os = "linux"))]
 mod fold_room_tests;
@@ -3094,7 +3096,10 @@ fn close_pass(
     let pruned = due && sink.may_give_room_back(path);
     timing.lap(upkeep::Part::Other);
     if pruned {
-        pruning.run_with(connection, bounds, path, folding.held_log());
+        // On the disk, a fold that reads makes the prune by size wait within a margin, so the
+        // deletes do not cancel it with their own log. In memory the room comes first.
+        let fold_reads = folding.reads_on_its_snapshot() && sink.memory.is_none();
+        pruning.run_with(connection, bounds, path, folding.held_log(), fold_reads);
     }
     timing.lap(upkeep::Part::Prune);
     // A test that asked for a prune hears of the pass that ran it. In memory a pass that had
@@ -4860,6 +4865,7 @@ fn prune_beside(
         &mut prune::Upkeep {
             deadline: &upkeep::Deadline::none(path),
             catch_up: None,
+            ease_to: None,
             give_backs: &mut prune::GiveBacks::default(),
         },
     )
@@ -4975,6 +4981,7 @@ fn prune_within(
     let mut spent = false;
     let mut failed = false;
     let catch_up_to = upkeep.catch_up.map(|data| data.max(retention.max_bytes));
+    let ease_to = upkeep.ease_to.map(|data| data.max(retention.max_bytes));
     loop {
         let now = counted(connection);
         // The catch-up passes the budget and the cap of `PRUNE_ROWS`: the data must not end the
@@ -4982,9 +4989,12 @@ fn prune_within(
         // A delete that fails, no row left, and in memory a reader that holds the log end it
         // first (`may_run`).
         let catching_up = catch_up_to.is_some_and(|to| now > to);
+        // After a wait for a fold, the data comes back to where it was: past the budget, but
+        // within the cap of `PRUNE_ROWS`, so by one cap of rows a turn at most.
+        let easing = ease_to.is_some_and(|to| now > to);
         if now <= retention.max_bytes
             || (removed_total >= PRUNE_ROWS && !catching_up)
-            || !(deadline.may_go() || catching_up)
+            || !(deadline.may_go() || catching_up || easing)
             || !admit::steps::may_run(connection, path)
         {
             break;

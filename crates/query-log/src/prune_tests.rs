@@ -65,9 +65,11 @@ fn pruned(connection: &Connection, limits: &Limits, path: &Path) -> Option<Prune
         true,
         &mut Recount::new(),
         None,
+        false,
         &mut super::prune::Upkeep {
             deadline: &super::upkeep::Deadline::none(path),
             catch_up: None,
+            ease_to: None,
             give_backs: &mut super::prune::GiveBacks::default(),
         },
     )

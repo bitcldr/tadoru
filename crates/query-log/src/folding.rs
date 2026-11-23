@@ -58,7 +58,7 @@ pub(super) const GROWTH_FLOOR: u64 = 16 * 1024 * 1024;
 pub(super) const GROWTH_FLOOR: u64 = 64 * 1024;
 
 /// How long a pass may hold its snapshot.
-const TIME_CAP: Duration = Duration::from_secs(10 * 60);
+pub(super) const TIME_CAP: Duration = Duration::from_secs(10 * 60);
 
 /// How long the stop of the writer waits for the thread of a pass to end after its cancel. The
 /// tests wait 1 s, so a test of a thread that ends later is short.
@@ -791,6 +791,17 @@ impl Folding {
     #[cfg(test)]
     pub(super) const fn reading(&self) -> bool {
         matches!(self.state, State::Reading(_))
+    }
+
+    /// Whether a pass still reads on its snapshot: it runs on its own thread, is not cancelled,
+    /// has not answered and its thread has not ended. [`Self::bound`] takes an answer that came,
+    /// so after it a pass that read to its end does not count. The writer reads this for the
+    /// prune by size, before the turn of the fold publishes the pass and starts the next one.
+    pub(super) fn reads_on_its_snapshot(&self) -> bool {
+        match &self.state {
+            State::Reading(running) => running.answered.is_none() && !running.thread.is_finished(),
+            State::Idle | State::Cancelling(_) => false,
+        }
     }
 
     /// Make the next pass due, as if its interval had gone by.

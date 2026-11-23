@@ -59,6 +59,22 @@ pub(super) enum Pruned {
     /// Still over the size, and a delete failed. The next pass tries at its minute, rather than at
     /// once on every turn of the writer.
     Failed,
+    /// Over the size by less than the margin of a fold, while a fold reads on its snapshot on the
+    /// disk, so the rows waited to give way by size: each delete would grow the log that the
+    /// snapshot holds, and cancel the fold. The next pass follows at once, at every turn of the
+    /// writer, so each turn reads the margin again, and the prune runs at the first turn after the
+    /// fold answers, ends or is cancelled. The reference of the catch-up rises to the data of the
+    /// pass, so that prune does not remove what the wait let in at once. It comes back to the
+    /// reference from before the wait past the budget of a pass, but within its cap of rows, so by
+    /// one cap a turn at most. The waits end after the time cap of a fold in all, until the data is
+    /// under its size.
+    Deferred,
+}
+
+/// The margin by which the data can pass `max_bytes` while a fold reads on its snapshot, on the
+/// disk: the allowance of a fold, a sixteenth of the size and 16 MiB at least.
+pub(super) fn fold_margin(max_bytes: u64) -> u64 {
+    super::folding::GROWTH_FLOOR.max(max_bytes / 16)
 }
 
 /// What a prune of the rows did: what it left, whether it ran a `VACUUM`, and the data that it
@@ -80,6 +96,10 @@ pub(super) struct Swept {
 pub(super) struct Upkeep<'a> {
     pub(super) deadline: &'a Deadline,
     pub(super) catch_up: Option<u64>,
+    /// After a wait for a fold, the data to come back to: the reference of the catch-up before
+    /// the wait, or the size where it had none. While the data is over it, the prune by size goes
+    /// past the budget of the pass, up to its cap of rows.
+    pub(super) ease_to: Option<u64>,
     pub(super) give_backs: &'a mut GiveBacks,
 }
 
@@ -176,8 +196,10 @@ pub(super) struct Passed {
 /// rows give way once the prune by age had grown the write-ahead log. `may_try_lists` is false
 /// while a failed measure or cut waits its minute. Then the rows give way by size without a
 /// measure, as after a failure. `recount` measures the lists where their count is not known. `held`
-/// is the log that a fold holds. `upkeep` is the budget of the pass and what it carries from the
-/// last (`prune_within`).
+/// is the log that a fold holds. `fold_reads` says that a fold reads on its snapshot, on the disk:
+/// the rows then give way by size only where the data is over the size by more than
+/// [`fold_margin`]. `upkeep` is the budget of the pass and what it carries from the last
+/// (`prune_within`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn pass(
     connection: &Connection,
@@ -187,6 +209,7 @@ pub(super) fn pass(
     may_try_lists: bool,
     recount: &mut Recount,
     held: Option<HeldLog>,
+    fold_reads: bool,
     upkeep: &mut Upkeep<'_>,
 ) -> Option<Passed> {
     let retention = bounds?;
@@ -235,6 +258,20 @@ pub(super) fn pass(
         }
     };
 
+    // While a fold reads on its snapshot, on the disk, the rows wait to give way by size where the
+    // data is over its size by no more than the margin of a fold: each delete writes a frame for each
+    // page that it touches, into the log that the snapshot holds, and cancels the fold past its
+    // allowance. Past the margin the size comes first, and the prune runs as ever.
+    let deferred = rows_may_go && fold_reads && !super::admit::steps::in_memory() && {
+        let data = super::data_bytes(connection);
+        data > retention.max_bytes
+            && data
+                <= retention
+                    .max_bytes
+                    .saturating_add(fold_margin(retention.max_bytes))
+    };
+    let rows_may_go = rows_may_go && !deferred;
+
     // By age the rows go as ever. By size they wait for the next measure where they may not go, and
     // go a little sooner where a publication of the fold waits for room.
     let swept = prune_within(
@@ -261,7 +298,13 @@ pub(super) fn pass(
         recount.give_up();
         lists = Known::Unmeasured;
     }
-    let pruned = if rows_may_go {
+    // The prune by age can take the data under its size in the same pass. Then nothing waited, and
+    // the pass ends under its size, so a later wait starts a timer of its own.
+    let pruned = if deferred && swept.data > retention.max_bytes {
+        Pruned::Deferred
+    } else if deferred {
+        Pruned::Under
+    } else if rows_may_go {
         swept.pruned
     } else if counting {
         Pruned::Counting
@@ -306,6 +349,15 @@ pub(super) struct Pruning {
     give_backs: GiveBacks,
     /// What the last pass removed, for the line of a slow turn.
     removed: upkeep::Removed,
+    /// The last pass waited for a fold that reads (`Pruned::Deferred`).
+    deferred: bool,
+    /// Since when the passes wait for folds that read, while the data stays over its size. A chain
+    /// of folds can read for longer than the time cap of one, so the waits end after that cap in
+    /// all, until the data is under its size again.
+    deferred_since: Option<Instant>,
+    /// After a wait, the data to come back to ([`Upkeep::ease_to`]), until the data is at or
+    /// under it.
+    ease_to: Option<u64>,
 }
 
 impl Pruning {
@@ -322,6 +374,9 @@ impl Pruning {
             age_left: false,
             give_backs: GiveBacks::default(),
             removed: upkeep::Removed::default(),
+            deferred: false,
+            deferred_since: None,
+            ease_to: None,
         }
     }
 
@@ -400,6 +455,44 @@ impl Pruning {
         self.run_beside(connection, limits, path, None);
     }
 
+    /// Whether the last pass waited for a fold that reads (`Pruned::Deferred`), for the tests.
+    #[cfg(test)]
+    pub(super) const fn deferred(&self) -> bool {
+        self.deferred
+    }
+
+    /// This pruning, with the reference of the catch-up of a last pass that ended over its size at
+    /// `data`, for the tests.
+    #[cfg(test)]
+    pub(super) const fn catching_up_to(mut self, data: u64) -> Self {
+        self.catch_up = Some(data);
+        self
+    }
+
+    /// The reference of the catch-up, for the tests.
+    #[cfg(test)]
+    pub(super) const fn catch_up(&self) -> Option<u64> {
+        self.catch_up
+    }
+
+    /// Since when the passes wait for folds, for the tests.
+    #[cfg(test)]
+    pub(super) const fn deferred_since(&self) -> Option<Instant> {
+        self.deferred_since
+    }
+
+    /// The data to come back to after a wait, for the tests.
+    #[cfg(test)]
+    pub(super) const fn ease_to(&self) -> Option<u64> {
+        self.ease_to
+    }
+
+    /// The waits for folds as if they began `ago`, for the tests of their cap.
+    #[cfg(test)]
+    pub(super) fn waiting_since(&mut self, ago: std::time::Duration) {
+        self.deferred_since = Instant::now().checked_sub(ago);
+    }
+
     /// [`Self::run`] beside the log that the snapshot of a fold holds, for a test that prunes by
     /// hand.
     #[cfg(test)]
@@ -410,22 +503,32 @@ impl Pruning {
         path: &Path,
         held: Option<HeldLog>,
     ) {
-        self.run_with(connection, limits.for_a_pass(), path, held);
+        self.run_with(connection, limits.for_a_pass(), path, held, false);
     }
 
     /// [`Self::run_beside`] with the bounds of the pass that the writer read once, for its check
     /// of the counts and for this prune. `None` while no generation gave any.
+    ///
+    /// `fold_reads` says that a fold reads on its snapshot, on the disk ([`pass`]).
     pub(super) fn run_with(
         &mut self,
         connection: &Connection,
         bounds: Option<Retention>,
         path: &Path,
         held: Option<HeldLog>,
+        fold_reads: bool,
     ) {
         let may_try_lists = self.lists_retry.is_none_or(|retry| Instant::now() >= retry);
+        // The waits for folds end after the time cap of a fold in all, so a chain of folds does
+        // not hold the data over its size for longer.
+        let fold_reads = fold_reads
+            && self
+                .deferred_since
+                .is_none_or(|since| since.elapsed() < super::folding::TIME_CAP);
         // The upkeep waits for no lock of another writer, and has its budget.
         let _no_wait = NoWait::on(connection);
         let deadline = Deadline::after(upkeep::UPKEEP_BUDGET, path);
+        let before = self.catch_up;
         let passed = pass(
             connection,
             bounds,
@@ -434,9 +537,11 @@ impl Pruning {
             may_try_lists,
             &mut self.recount,
             held,
+            fold_reads,
             &mut Upkeep {
                 deadline: &deadline,
                 catch_up: self.catch_up,
+                ease_to: self.ease_to,
                 give_backs: &mut self.give_backs,
             },
         );
@@ -448,6 +553,13 @@ impl Pruning {
                 ),
                 Pruned::Under | Pruned::Spent => None,
                 Pruned::Failed | Pruned::Lists | Pruned::Counting => self.catch_up,
+                // The data that the wait let in is the new reference, so the first pass after the
+                // wait does not remove it in one catch-up of the whole margin. `ease_to` brings
+                // the data back to where it was, by one cap of rows a turn at most.
+                Pruned::Deferred => Some(
+                    self.catch_up
+                        .map_or(passed.data, |kept| kept.max(passed.data)),
+                ),
             };
         }
         self.age_left = passed.is_some_and(|passed| passed.age_left);
@@ -470,7 +582,46 @@ impl Pruning {
                 self.lists_retry = None;
             }
         }
-        self.over = matches!(pruned, Some(Pruned::Over | Pruned::Lists));
+        // A deferred pass is due again at the next turn, so each turn reads the margin, and the
+        // first turn after the fold ends prunes.
+        self.over = matches!(
+            pruned,
+            Some(Pruned::Over | Pruned::Lists | Pruned::Deferred)
+        );
+        let deferred = pruned == Some(Pruned::Deferred);
+        if deferred
+            && !self.deferred
+            && let Some(passed) = passed
+        {
+            tracing::info!(target: TARGET,
+                data_bytes = passed.data,
+                max_bytes = passed.max_bytes,
+                margin_bytes = fold_margin(passed.max_bytes),
+                "the prune by size waits while a fold of the query log reads, because the data \
+                 is over its size by less than the margin of a fold"
+            );
+        }
+        self.deferred = deferred;
+        match pruned {
+            Some(Pruned::Deferred) => {
+                self.deferred_since.get_or_insert_with(Instant::now);
+                // The data to come back to after the wait: the reference from before its first
+                // pass, which the raise above does not touch, or the size. A wait that begins while
+                // the data still comes back from an earlier one keeps the earlier, lower one.
+                self.ease_to.get_or_insert(before.unwrap_or(0));
+            }
+            Some(Pruned::Under | Pruned::Spent) => {
+                self.deferred_since = None;
+                self.ease_to = None;
+            }
+            _ => {}
+        }
+        if let (Some(to), Some(passed)) = (self.ease_to, passed)
+            && pruned != Some(Pruned::Deferred)
+            && passed.data <= to.max(passed.max_bytes)
+        {
+            self.ease_to = None;
+        }
         match pruned {
             Some(Pruned::Spent) if !self.spent => {
                 self.spent = true;

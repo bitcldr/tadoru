@@ -405,10 +405,13 @@ beside the writes, so a busy hour does not make the new rows wait. A redaction, 
 change of `store_names` or `store_clients` while a fold reads drops that fold, and the next one
 starts at once, so the counts can wait longer than five minutes while these repeat.
 
-While a fold reads, the file can be over `retention_mib` by a sixteenth of it (16 MiB at least): the
-write-ahead log grows with the new rows, and no row is removed to make room for it. A fold that
-grows the write-ahead log past that much, or that reads for 10 minutes, stops, and the next one
-waits five minutes. The file comes back under its size when the fold has stopped. At the default `retention_mib`, a high rate of queries for a long time stops the folds of a
+While a fold reads, the file can be over `retention_mib` by about two sixteenths of it (32 MiB at
+least, about 64 MiB at the default size): on the disk the data by the margin of the prune below,
+and the write-ahead log by the allowance of the fold, a sixteenth of `retention_mib` and 16 MiB at
+least. The write-ahead log grows with the new rows, and no row is removed to make room for it. A
+fold that grows the write-ahead log past its allowance, or that reads for 10 minutes, stops, and the next one
+waits five minutes. The file comes back under its size when the fold has stopped and the prune has
+removed what came in meanwhile. At the default `retention_mib`, a high rate of queries for a long time stops the folds of a
 busy hour late in the hour, and the counts of that hour wait until the rate falls. On the machine
 where it was measured, an estimate that counts the log of the new rows alone gives about 1,800
 queries a second. At such a rate the file fills within the hour, and old rows give way to new ones,
@@ -719,6 +722,23 @@ Where old rows are left past `retention_days`, the next prune follows at once. A
 by its data is the exception: once a prune ends over the size, the next one removes at least what
 came in since, even past the 100 ms, so the data does not keep growing past its size. On a disk
 that deletes slower than queries come, rows can then drop as `queue_full`.
+
+On the disk, the prune by size waits while a fold of the hourly counts reads, where the data is
+over its size by no more than the margin of a fold: a sixteenth of `retention_mib`, and 16 MiB at
+least. Each delete of the prune grows the write-ahead log that the fold holds, so without the wait
+the fold stopped at its allowance and the hourly counts fell behind. The wait ends when the fold
+has read to its end, stops or is cancelled, and the next turn of the writer prunes, before the next
+fold starts. After the wait the data comes back to where it was before it, a little at a time:
+each pass then goes past its budget of 100 ms, but removes 20,000 rows at most. On a disk that deletes slower than queries come, these turns
+hold the writer, and rows can drop as `queue_full`, as in the catch-up above. So the data falls by
+up to 20,000 rows a turn, less the rows that come in, and is back at its size within a few turns,
+also where queries come faster than the budget alone removes them. The waits end after 10 minutes
+in all, until the data is under its size again, so a chain of folds after a long backlog does not
+hold the size for longer. A wait also ends where the prune by age takes the data under its size. Meanwhile the
+data can pass `retention_mib` by the margin, plus the rows of one turn of the writer, and the
+write-ahead log by the allowance of the fold. Past the margin the prune does not wait. The log says
+`the prune by size waits while a fold of the query log reads` once at each such wait. A log in
+memory does not wait: there the room comes first.
 
 A measure of the writer on one test machine (16 cores, a network disk) gives these rates. The
 file was near the default `retention_mib`, and its hourly counts were behind. On the disk, rows
