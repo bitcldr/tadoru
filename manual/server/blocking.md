@@ -515,6 +515,13 @@ curl -s --unix-socket ./data/run/api.sock http://localhost/api/health | jq .bloc
 pass said. This part of the answer needs no credentials, the same as the rest of that page, so a
 monitoring system can read it.
 
+A list whose last pass reached no body also has `unreached`, the kind of that failure. It is one of
+the 11 words that `last_attempt.unreached` gives in `GET /api/blocking/sources`: `inside`,
+`redirected_inside`, `forbidden`, `unresolved`, `unconnected`, `proxy`, `status`, `redirects`,
+`answer`, `file` or `defect`. Every role reads it. The field is absent where the list has no failed
+attempt with a kind. The `problem` text keeps its rule: an admin and a caller on the socket read the
+full text, and every other role reads the words of the kind.
+
 A source whose compiled list is on disk is serving from the first query after a start, so it is not
 in `empty` while the first pass runs. A source with nothing on disk yet is, and so is one whose
 `subtree` or `exceptions` you just changed, because the list it serves is compiled from those and

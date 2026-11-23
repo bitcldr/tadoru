@@ -5357,6 +5357,7 @@ One source that is serving nothing, and why.
 | `id` | string | yes | The id the configuration gave it. |
 | `problem` | string | no | Why: a gate's refusal with its numbers, or what could not be reached. What could not be reached is the text, with addresses and ports, for an admin and for a caller on the socket with no credential, and the words of its kind, with no address, for every other caller. Absent where the last pass worked, which is a source that holds nothing to serve. |
 | `state` | [`AttemptState`](#schema-attemptstate) | no | What the last pass over it ended as: `read`, `unchanged`, `recompiled`, `refused`, `unreachable` or `failed`. Absent where no pass has run under the settings this source names now, which is a source somebody just added and one whose settings just changed. |
+| `unreached` | [`UnreachedKind`](#schema-unreachedkind) | no | Why the last pass reached no body, by kind, for every role, as `LastAttempt.unreached` of `GET /api/blocking/sources` gives it: the same 11 words. Absent where the list has no failed attempt with a kind, which is a list the last pass read, one a gate refused, a list nobody has read yet, and a record of a build before the kinds. |
 
 <a id="schema-entrykind"></a>
 

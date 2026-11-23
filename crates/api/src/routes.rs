@@ -886,6 +886,13 @@ pub struct EmptySource {
     /// Absent where the last pass worked, which is a source that holds nothing to serve.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
+    /// Why the last pass reached no body, by kind, for every role, as `LastAttempt.unreached` of
+    /// `GET /api/blocking/sources` gives it: the same 11 words. Absent where the list has no failed
+    /// attempt with a kind, which is a list the last pass read, one a gate refused, a list nobody has
+    /// read yet, and a record of a build before the kinds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub unreached: Option<UnreachedKind>,
 }
 
 /// A change the server refused.
@@ -1311,6 +1318,7 @@ fn blocking_health(
             id: String::from(source.id().as_str()),
             state: last.map(|attempt| AttemptState::from(attempt.state)),
             problem: last.and_then(|attempt| problem_of(attempt, sees)),
+            unreached: last.and_then(|attempt| attempt.unreached.map(UnreachedKind::from)),
         });
     }
     BlockingHealth {
@@ -9443,6 +9451,70 @@ mod tests {
         };
         let health = blocking_health(&blocking, changed.sources(), Sees::Full);
         assert_eq!(health.empty[0].state, Some(AttemptState::Refused));
+    }
+
+    /// An empty list names the kind of its last failed attempt in the health, for every role, while
+    /// the text of the problem keeps its role rule. A list with no failed attempt has no kind.
+    /// Break: drop `unreached` from `EmptySource` or from `blocking_health`.
+    #[test]
+    fn an_empty_list_names_the_kind_it_was_not_reached_for() {
+        use blocklist::gate::Refusal;
+        use blocklist::record::{Attempt, Records, Unreached};
+
+        let file = config::blocking::Blocking::from_text(
+            "[[source]]\nid = \"house\"\nurl = \"https://lists.example.com/a\"\n\
+             [[source]]\nid = \"gate\"\nurl = \"https://lists.example.com/b\"\n",
+            std::path::Path::new("/etc/tadoru/blocking.toml"),
+        )
+        .expect("a checked file");
+        let sources = file.sources();
+        let mut records = Records::new();
+        let mut inside = Attempt::unreachable(
+            sources[0].id().clone(),
+            1000,
+            String::from("10.0.0.1:443 is inside this network"),
+        );
+        inside.unreached = Some(Unreached::Inside);
+        inside.inputs = Some(sources[0].inputs());
+        records.insert(sources[0].id().clone(), inside);
+        let mut refused = Attempt::refused(
+            sources[1].id().clone(),
+            1000,
+            Refusal::TooFew {
+                rules: 3,
+                floor: 100,
+                action: blocklist::Action::Block,
+            },
+            None,
+        );
+        refused.inputs = Some(sources[1].inputs());
+        records.insert(sources[1].id().clone(), refused);
+        let blocking = Blocking {
+            held: std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(blocklist::Sources::empty())),
+            records: std::sync::Arc::new(arc_swap::ArcSwap::from_pointee(records)),
+            refreshing: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            refresher: None,
+        };
+
+        let full = blocking_health(&blocking, sources, Sees::Full);
+        assert_eq!(full.empty[0].unreached, Some(UnreachedKind::Inside));
+        assert_eq!(
+            full.empty[0].problem.as_deref(),
+            Some("10.0.0.1:443 is inside this network")
+        );
+        assert_eq!(
+            full.empty[1].unreached, None,
+            "a gate's refusal has no kind"
+        );
+
+        let coarse = blocking_health(&blocking, sources, Sees::Coarse);
+        assert_eq!(coarse.empty[0].unreached, Some(UnreachedKind::Inside));
+        let problem = coarse.empty[0].problem.as_deref().expect("the words");
+        assert!(!problem.contains("10.0.0.1"), "{problem}");
+
+        let json = serde_json::to_value(&coarse).expect("serializes");
+        assert_eq!(json["empty"][0]["unreached"], "inside");
+        assert!(json["empty"][1].get("unreached").is_none());
     }
 
     /// A working allow source is `ok` in the health, and its row counts its allow rules and says
