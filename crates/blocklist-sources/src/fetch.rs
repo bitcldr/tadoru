@@ -1040,7 +1040,12 @@ impl Address {
         Ok(Self {
             host: String::from(host),
             port,
-            target: String::from(if target.is_empty() { "/" } else { target }),
+            // A request target in origin-form starts with a slash, so a URL with a query or a
+            // fragment and no path asks for `/?x=1`, and one with neither asks for `/`.
+            target: match target.starts_with('/') {
+                true => String::from(target),
+                false => format!("/{target}"),
+            },
         })
     }
 
@@ -1062,44 +1067,156 @@ impl Address {
         }
     }
 
-    /// One `location` header, as an absolute URL.
+    /// One `location` header, as an absolute URL, resolved against this address as RFC 3986
+    /// section 5.2 says, in its strict form.
     ///
-    /// A relative location is resolved against this address, which is what a redirect inside
-    /// one site looks like. It stays https either way, because this only ever holds an https
-    /// address to begin with.
+    /// A reference with a scheme is its own URL, and one that starts with `//` takes the scheme
+    /// `https`. Any other keeps the host and the port of this address: an empty reference is this
+    /// document, a query alone keeps the path, a path that starts with a slash replaces the path,
+    /// and any other path is merged with the directory of this one. The dot segments of the result
+    /// are removed, and its fragment is the fragment of the reference, so one that the base had
+    /// does not stay. The scheme of this address is `https`, because `Address::of` takes no other.
     fn beside(&self, location: &str) -> Result<String, Problem> {
-        let location = location.trim();
-        // A scheme, if there is one, is what comes before the first colon and holds only the
-        // bytes a scheme holds (RFC 3986 section 3.1). Looking for `://` anywhere read
-        // `?next=https://elsewhere` as an absolute URL. Found by review.
-        if has_a_scheme(location) {
-            return Ok(String::from(location));
+        let reference = Reference::of(location.trim());
+        if reference.scheme.is_some() || reference.authority.is_some() {
+            // Its own URL, with the scheme `https` where it names none (a network path).
+            return Ok(unsplit(
+                reference.scheme.unwrap_or("https"),
+                reference.authority,
+                &remove_dot_segments(reference.path),
+                reference.query,
+                reference.fragment,
+            ));
         }
-        if location.starts_with("//") {
-            return Ok(format!("https:{location}"));
-        }
-        if location.starts_with('/') {
-            return Ok(format!("https://{}{location}", self.authority()));
-        }
-        // The path this address asked for, without its own query or fragment, because a
-        // relative location replaces both (RFC 3986 section 5.3).
-        let path = self.target.split(['?', '#']).next().unwrap_or(&self.target);
-        // A location that is only a query keeps the whole path. Joining it to the directory
-        // instead turned `?v=2` into a request for the directory. Found by review.
-        if location.starts_with('?') {
-            return Ok(format!("https://{}{path}{location}", self.authority()));
-        }
-        // A fragment names the same resource, and a fragment is not part of a request. So the
-        // target is unchanged, query and all. Dropping the query was the first fix's mistake.
-        if location.starts_with('#') {
-            return Ok(format!("https://{}{}", self.authority(), self.target));
-        }
-        let base = match path.rfind('/') {
-            Some(at) => &path[..=at],
-            None => "/",
+        // The target of this address has no fragment of weight here: the result takes the
+        // fragment of the reference alone.
+        let document = self.target.split('#').next().unwrap_or(&self.target);
+        let (base_path, base_query) = match document.split_once('?') {
+            Some((path, query)) => (path, Some(query)),
+            None => (document, None),
         };
-        Ok(format!("https://{}{base}{location}", self.authority()))
+        let (path, query) = if reference.path.is_empty() {
+            (String::from(base_path), reference.query.or(base_query))
+        } else if reference.path.starts_with('/') {
+            (remove_dot_segments(reference.path), reference.query)
+        } else {
+            // The directory of the base path, which holds its last slash.
+            let directory = &base_path[..=base_path.rfind('/').unwrap_or(0)];
+            let merged = format!("{directory}{}", reference.path);
+            (remove_dot_segments(&merged), reference.query)
+        };
+        Ok(unsplit(
+            "https",
+            Some(&self.authority()),
+            &path,
+            query,
+            reference.fragment,
+        ))
     }
+}
+
+/// A URI reference in its five parts (RFC 3986 section 3), each as written.
+struct Reference<'a> {
+    scheme: Option<&'a str>,
+    authority: Option<&'a str>,
+    path: &'a str,
+    query: Option<&'a str>,
+    fragment: Option<&'a str>,
+}
+
+impl<'a> Reference<'a> {
+    fn of(text: &'a str) -> Self {
+        let (text, fragment) = match text.split_once('#') {
+            Some((before, fragment)) => (before, Some(fragment)),
+            None => (text, None),
+        };
+        let (text, query) = match text.split_once('?') {
+            Some((before, query)) => (before, Some(query)),
+            None => (text, None),
+        };
+        let (scheme, text) = match has_a_scheme(text) {
+            true => text
+                .split_once(':')
+                .map_or((None, text), |(scheme, rest)| (Some(scheme), rest)),
+            false => (None, text),
+        };
+        let (authority, path) = match text.strip_prefix("//") {
+            Some(rest) => match rest.find('/') {
+                Some(at) => (Some(&rest[..at]), &rest[at..]),
+                None => (Some(rest), ""),
+            },
+            None => (None, text),
+        };
+        Self {
+            scheme,
+            authority,
+            path,
+            query,
+            fragment,
+        }
+    }
+}
+
+/// The five parts written as one URI (RFC 3986 section 5.3).
+fn unsplit(
+    scheme: &str,
+    authority: Option<&str>,
+    path: &str,
+    query: Option<&str>,
+    fragment: Option<&str>,
+) -> String {
+    let mut out = format!("{scheme}:");
+    if let Some(authority) = authority {
+        out.push_str("//");
+        out.push_str(authority);
+    }
+    out.push_str(path);
+    if let Some(query) = query {
+        out.push('?');
+        out.push_str(query);
+    }
+    if let Some(fragment) = fragment {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    out
+}
+
+/// RFC 3986 section 5.2.4: the segments `.` and `..` of a path taken out, a step at a time.
+fn remove_dot_segments(path: &str) -> String {
+    let mut input = path;
+    let mut output = String::new();
+    // The last segment of the output goes, with the slash in front of it.
+    fn pop(output: &mut String) {
+        output.truncate(output.rfind('/').unwrap_or(0));
+    }
+    while !input.is_empty() {
+        if let Some(rest) = input
+            .strip_prefix("../")
+            .or_else(|| input.strip_prefix("./"))
+        {
+            input = rest;
+        } else if input.starts_with("/./") {
+            input = &input[2..];
+        } else if input == "/." {
+            input = "/";
+        } else if input.starts_with("/../") {
+            input = &input[3..];
+            pop(&mut output);
+        } else if input == "/.." {
+            input = "/";
+            pop(&mut output);
+        } else if input == "." || input == ".." {
+            input = "";
+        } else {
+            // The first segment, with the slash in front of it, up to the next slash.
+            let from = usize::from(input.starts_with('/'));
+            let end = input[from..].find('/').map_or(input.len(), |at| at + from);
+            output.push_str(&input[..end]);
+            input = &input[end..];
+        }
+    }
+    output
 }
 
 /// The category of a failed TLS handshake, in this crate's own words. The `Display` of a `rustls`
@@ -1725,6 +1842,37 @@ pub(crate) mod tests {
         assert_eq!(seen[1].target, "/moved.txt");
     }
 
+    /// A list URL with a query and no path asks for `/?v=1`, and a redirect to such a URL does too.
+    /// Break: let `Address::of` keep `?v=1` as the whole target, and the request cannot be built.
+    #[tokio::test]
+    async fn a_url_with_a_query_and_no_path_is_fetched() {
+        let origin = Origin::start(vec![
+            Canned::ok(b"ads.example.com\n"),
+            Canned::status(302).with("location", "/moved?v=2"),
+            Canned::status(302).with("location", "?v=3"),
+            Canned::ok(b"ads.example.com\n"),
+        ])
+        .await;
+
+        let fetcher = origin.fetcher();
+        let direct = fetcher
+            .fetch(&origin.asking("?v=1"), &Way::direct())
+            .await
+            .expect("a body");
+        assert!(matches!(direct, Fetched::Body { .. }));
+        let after_redirect = fetcher
+            .fetch(&origin.asking("?v=1"), &Way::direct())
+            .await
+            .expect("a body");
+        assert!(matches!(after_redirect, Fetched::Body { .. }));
+        let targets: Vec<String> = origin
+            .requests()
+            .into_iter()
+            .map(|seen| seen.target)
+            .collect();
+        assert_eq!(targets, ["/?v=1", "/?v=1", "/moved?v=2", "/moved?v=3"]);
+    }
+
     /// A redirect to another host in this network ends the fetch.
     ///
     /// The first URL is the operator's own, so a list on a machine in the house is fetched. A
@@ -2290,12 +2438,11 @@ pub(crate) mod tests {
             "https://example.com/lists/next.txt",
             "a relative path is joined to the directory and not to the query"
         );
-        // A fragment names the same resource, query and all. The first version of this test
-        // asserted that the query was dropped, which review was right to call out: the test
-        // was holding the code to a bug.
+        // A fragment alone keeps the path and the query, and it is the fragment of the result
+        // (RFC 3986 section 5.4.1), the one of the base left behind.
         assert_eq!(
             address.beside("#part").unwrap(),
-            "https://example.com/lists/pro.txt?v=1"
+            "https://example.com/lists/pro.txt?v=1#part"
         );
 
         // A query that holds a scheme is still a query. Looking for `://` anywhere made this
