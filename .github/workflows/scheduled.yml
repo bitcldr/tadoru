@@ -443,7 +443,7 @@ jobs:
               list_import pkcs12_read pkcs12_inside
           - crate: api
             targets: >-
-              settings_body dns_client_reply secret_body
+              settings_body dns_client_reply secret_body client_header
           - crate: http3-quic
             targets: >-
               frame_read head_read
@@ -649,6 +649,7 @@ jobs:
         crates/config:setting_write crates/config:blocking_read crates/config:clients_read
         crates/config:list_import crates/config:pkcs12_read crates/config:pkcs12_inside
         crates/api:settings_body crates/api:dns_client_reply crates/api:secret_body
+        crates/api:client_header
         crates/http3-quic:frame_read crates/http3-quic:head_read
         tadoru:feed_page
     steps:

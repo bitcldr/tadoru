@@ -209,7 +209,7 @@ pub async fn remote(
 /// The client a proxy named: the last entry of the last field of `name`, one address alone, the
 /// rule of DoH. An entry with a port, a name or brackets does
 /// not count, and neither does the IPv4-compatible form `::192.0.2.1`, which no proxy writes.
-fn named_client(headers: &axum::http::HeaderMap, name: &str) -> Option<std::net::IpAddr> {
+pub fn named_client(headers: &axum::http::HeaderMap, name: &str) -> Option<std::net::IpAddr> {
     let field = headers.get_all(name).iter().next_back()?;
     let entry = field.to_str().ok()?.rsplit(',').next()?.trim();
     let address: std::net::IpAddr = entry.parse().ok()?;
