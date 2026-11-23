@@ -326,7 +326,8 @@ struct Established {
     /// The zone whose proof it rests on.
     parent: Option<Name<'static>>,
     /// What the state that proved it rests on: the parent state that the chase used, with the end
-    /// of its proof, and not the parent link that the store holds at the write.
+    /// of its proof, and not the parent link that the store holds at the write. A state proved
+    /// from the walk's cut ends no later than the cut's DS evidence, too.
     above: Basis,
 }
 
@@ -348,6 +349,14 @@ impl Established {
             above: Basis { ends: None, fence },
             ..Self::alone(Zone::Bogus(Fault::SignerOutside), None)
         }
+    }
+
+    /// The same state, resting also on evidence that ends at `ends`. The walk's cut keeps its DS
+    /// evidence for less than the TTL of the records, where the evidence arrived earlier or its
+    /// signatures end first, so a state proved from it lives no longer than the cut keeps it.
+    fn resting_until(mut self, ends: Instant) -> Self {
+        self.above.ends = Some(self.above.ends.map_or(ends, |held| held.min(ends)));
+        self
     }
 
     /// A state proved from `parent`, whose state the chase holds as `above`.
@@ -1351,11 +1360,11 @@ impl Chase {
             return Ok(found);
         }
         if !self.distrusted.contains(zone)
-            && let Some((signer, evidence)) = cut_evidence(zone, trust, now)
+            && let Some((signer, evidence, ends)) = cut_evidence(zone, trust, now)
         {
             let found = self.by_evidence(zone, evidence, trust, now)?;
             if !matches!(found.zone, Zone::Bogus(_)) {
-                return Ok(found);
+                return Ok(found.resting_until(ends));
             }
             if let Some(cuts) = trust.cuts {
                 cuts.forget_signer(zone, &signer);
@@ -1485,6 +1494,19 @@ impl Chase {
             Zone::Inside(_) => return Ok(Established::across(basis.fence)),
             other => return Ok(Established::under(other, None, parent, basis)),
         };
+        // A DS set of this zone in which no record has a supported algorithm and digest type makes
+        // the zone Insecure once the keys of P check it (RFC 4035 section 5.2, RFC 6840 section
+        // 5.2). The DNSKEY set plays no part, so it is not asked for: an empty or failed DNSKEY
+        // answer cannot turn the zone Bogus or unresolvable. A set of another owner, type or
+        // class takes the path below, where the DS match fails closed.
+        let own = *ds.name() == *zone && ds.rtype() == RecordType::DS && ds.class() == Class::IN;
+        if let Some(why) = own.then(|| trust.support.unsupported_ds(ds)).flatten() {
+            let (state, lives) = match keys.verify(ds, serial_of(trust.wall), &mut self.budget) {
+                Ok(checked) => (Zone::Insecure(unsigned_by(why)), Some(seconds(checked.ttl))),
+                Err(unverified) => (zone_fault(unverified, trust.wall), None),
+            };
+            return Ok(Established::under(state, lives, parent, basis));
+        }
         // The key set is asked for before the DS set is checked, so a chase that goes on after
         // the question checks the DS signature once.
         let set = self.key_set(zone)?;
@@ -1511,10 +1533,7 @@ impl Chase {
                     Err(unverified) => zone_fault(unverified, trust.wall),
                 }
             }
-            DsMatch::Unsupported(UnsupportedWhy::Algorithm(_)) => {
-                Zone::Insecure(Unsigned::Algorithm)
-            }
-            DsMatch::Unsupported(UnsupportedWhy::Digest(_)) => Zone::Insecure(Unsigned::Digest),
+            DsMatch::Unsupported(why) => Zone::Insecure(unsigned_by(why)),
             DsMatch::Unmatched(Unmatched::NotZoneKey) => Zone::Bogus(Fault::NoZoneKey),
             DsMatch::Unmatched(Unmatched::KeySize(bits)) => Zone::Bogus(Fault::KeySize(bits)),
             DsMatch::Unmatched(Unmatched::DigestMismatch) => Zone::Bogus(Fault::DsMismatch),
@@ -1683,22 +1702,37 @@ enum DsEvidence {
 }
 
 /// The DS evidence the walk's cut holds for `zone`, where it holds a live one, with the `Signer`
-/// it came from.
-fn cut_evidence(zone: &Name<'_>, trust: &Trust<'_>, now: Instant) -> Option<(Signer, DsEvidence)> {
+/// it came from and the end of the evidence there.
+fn cut_evidence(
+    zone: &Name<'_>,
+    trust: &Trust<'_>,
+    now: Instant,
+) -> Option<(Signer, DsEvidence, Instant)> {
     let delegation = trust.cuts?.closest(zone, RecordType::NS, now)?;
     if delegation.apex() != zone {
         return None;
     }
     let signer = delegation.signer().clone();
-    let evidence = match &signer {
-        Signer::Signed { ds } => Some(DsEvidence::Ds(ds.value().clone())),
-        Signer::Unsigned { evidence } => Some(DsEvidence::Denial {
-            evidence: evidence.value().clone(),
-            soa: None,
-        }),
+    let (evidence, ends) = match &signer {
+        Signer::Signed { ds } => Some((DsEvidence::Ds(ds.value().clone()), ds.expires_at())),
+        Signer::Unsigned { evidence } => Some((
+            DsEvidence::Denial {
+                evidence: evidence.value().clone(),
+                soa: None,
+            },
+            evidence.expires_at(),
+        )),
         Signer::Unknown => None,
     }?;
-    Some((signer, evidence))
+    Some((signer, evidence, ends))
+}
+
+/// Why a zone is Insecure whose DS set names no key this server can use.
+fn unsigned_by(why: UnsupportedWhy) -> Unsigned {
+    match why {
+        UnsupportedWhy::Algorithm(_) => Unsigned::Algorithm,
+        UnsupportedWhy::Digest(_) => Unsigned::Digest,
+    }
 }
 
 /// A Secure zone with `keys`, for `lives`.
@@ -3713,6 +3747,596 @@ mod tests {
         world.answer("example", RecordType::DS, ds);
         let (verdict, _) = world.judge(&www(&world), Speaker::Resolver);
         assert_eq!(verdict.validation, Validation::Insecure(Unsigned::Digest));
+    }
+
+    /// A DS record of `example` with the tag of its key, `algorithm`, `digest_type` and a digest
+    /// that names no key.
+    fn ds_of(world: &World, algorithm: u8, digest_type: u8) -> Record<'static> {
+        use dns_proto::Algorithm;
+        let ds = Ds::new(
+            world.example.dnskey.key_tag(),
+            Algorithm::new(algorithm),
+            DigestType::new(digest_type),
+            vec![0; 32],
+        );
+        record("example", RData::Ds(ds))
+    }
+
+    /// Ed448 (algorithm 16) with SHA-256: the algorithm is unsupported.
+    const ED448: (u8, u8) = (16, 2);
+    /// Ed25519 (algorithm 15) with digest type 200: the digest is unsupported.
+    const DIGEST_200: (u8, u8) = (15, 200);
+
+    /// What the DNSKEY question of `example` meets.
+    #[derive(Debug, Clone, Copy)]
+    enum KeyAnswer {
+        /// An answer with no DNSKEY set.
+        Empty,
+        /// No reply: the question fails.
+        Failed,
+        /// The key set of `example`, whose key the good DS names.
+        Good,
+        /// A key set of another key, signed by it.
+        Other,
+    }
+
+    impl World {
+        fn keys(&mut self, keys: KeyAnswer) {
+            match keys {
+                KeyAnswer::Empty => self.answer("example", RecordType::DNSKEY, vec![]),
+                KeyAnswer::Failed => {
+                    self.replies.remove(&(name("example"), RecordType::DNSKEY));
+                }
+                KeyAnswer::Good => {}
+                KeyAnswer::Other => {
+                    let other = Signed::new("example").key_set();
+                    self.answer("example", RecordType::DNSKEY, other);
+                }
+            }
+        }
+
+        /// The state of `www.example` (`None` where the chase is unresolvable), and the questions.
+        fn www_state(&self) -> (Option<Validation>, Vec<Question<'static>>) {
+            let reply = www(self);
+            let mut chase = Chase::new(&reply, &reply.questions[0], Speaker::Resolver);
+            match self.run(&mut chase, None) {
+                (Chased::Done(verdict), asked) => (Some(verdict.validation), asked),
+                (Chased::Unresolvable, asked) => (None, asked),
+                (other, _) => panic!("the chase ended with {other:?}"),
+            }
+        }
+
+        fn link_of(&self, apex: &str) -> Option<Link> {
+            self.chain
+                .get(&name(apex), Instant::now())
+                .map(|proved| proved.link().clone())
+        }
+    }
+
+    /// A DS set in which no record has a supported algorithm and digest type makes the zone
+    /// Insecure from the DS set alone (RFC 4035 section 5.2, RFC 6840 section 5.2). The DNSKEY
+    /// question is not asked, so an empty or failed DNSKEY answer cannot turn it Bogus or
+    /// unresolvable. The store keeps the Insecure link. The first record gives the reason.
+    #[test]
+    fn a_ds_set_of_unsupported_records_alone_is_insecure_without_the_key_set() {
+        let cases = [
+            (vec![ED448], Unsigned::Algorithm),
+            (vec![DIGEST_200], Unsigned::Digest),
+            (vec![ED448, DIGEST_200], Unsigned::Algorithm),
+            (vec![DIGEST_200, ED448], Unsigned::Digest),
+        ];
+        for (records, reason) in cases {
+            for keys in [KeyAnswer::Empty, KeyAnswer::Failed, KeyAnswer::Good] {
+                let mut world = World::new();
+                let ds = records
+                    .iter()
+                    .map(|(algorithm, digest)| ds_of(&world, *algorithm, *digest))
+                    .collect();
+                world.answer("example", RecordType::DS, world.root.sign(ds));
+                world.keys(keys);
+                let (state, asked) = world.www_state();
+                let case = format!("{records:?} {keys:?}");
+                assert_eq!(state, Some(Validation::Insecure(reason)), "{case}");
+                assert!(
+                    !asked.contains(&question("example", RecordType::DNSKEY)),
+                    "{case}: {asked:?}"
+                );
+                assert_eq!(
+                    world.link_of("example"),
+                    Some(Link::Insecure(reason)),
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    /// A DS set of unsupported records makes the zone Insecure only once the keys of the parent
+    /// check it. A set with no signature, one whose record changed under its signature, and a
+    /// signed mixed set whose supported record a reply stripped are each Bogus, with no DNSKEY
+    /// question and no Insecure link. A mixed set whose unsupported record was stripped checks its
+    /// signature after the DNSKEY question, as before.
+    #[test]
+    fn an_unsupported_ds_set_is_checked_before_it_makes_the_zone_insecure() {
+        let unsigned = |world: &World| vec![ds_of(world, ED448.0, ED448.1)];
+        // The signature is over Ed448 with SHA-256, and the record says SHA-384.
+        let changed = |world: &World| {
+            let mut signed = world.root.sign(vec![ds_of(world, ED448.0, ED448.1)]);
+            signed[0] = ds_of(world, ED448.0, 4);
+            signed
+        };
+        let without = |world: &World, kept: (u8, u8)| {
+            let dropped = match kept == ED448 {
+                true => world.example.ds(),
+                false => ds_of(world, ED448.0, ED448.1),
+            };
+            let both = vec![ds_of(world, ED448.0, ED448.1), world.example.ds()];
+            let mut signed = world.root.sign(both);
+            signed.retain(|record| record.rdata != dropped.rdata);
+            signed
+        };
+        type Make = Box<dyn Fn(&World) -> Vec<Record<'static>>>;
+        let cases: [(&str, Make, Fault); 3] = [
+            ("no signature", Box::new(unsigned), Fault::RrsigsMissing),
+            ("a changed record", Box::new(changed), Fault::Signature),
+            (
+                "the supported record stripped",
+                Box::new(move |world: &World| without(world, ED448)),
+                Fault::Signature,
+            ),
+        ];
+        for (case, make, fault) in cases {
+            let mut world = World::new();
+            world.answer("example", RecordType::DS, make(&world));
+            world.keys(KeyAnswer::Failed);
+            let (state, asked) = world.www_state();
+            assert_eq!(state, Some(Validation::Bogus(fault)), "{case}");
+            assert!(
+                !asked.contains(&question("example", RecordType::DNSKEY)),
+                "{case}: {asked:?}"
+            );
+            assert!(
+                !matches!(world.link_of("example"), Some(Link::Insecure(_))),
+                "{case}"
+            );
+        }
+        let mut world = World::new();
+        world.answer("example", RecordType::DS, without(&world, (15, 2)));
+        let (state, asked) = world.www_state();
+        assert_eq!(state, Some(Validation::Bogus(Fault::Signature)));
+        assert!(asked.contains(&question("example", RecordType::DNSKEY)));
+    }
+
+    /// A mixed DS set still needs its supported key: beside the good DS of `example`, a DS of an
+    /// unsupported algorithm or an unsupported digest, in either order, changes nothing. A key set
+    /// without the key, an empty one or a failed question stays Bogus or unresolvable, and the good
+    /// key set is Secure. The DNSKEY question is asked in each case.
+    #[test]
+    fn a_mixed_ds_set_still_needs_its_supported_key() {
+        let cases = [
+            (
+                KeyAnswer::Other,
+                Some(Validation::Bogus(Fault::DnskeyMissing)),
+            ),
+            (
+                KeyAnswer::Empty,
+                Some(Validation::Bogus(Fault::DnskeyMissing)),
+            ),
+            (KeyAnswer::Failed, None),
+            (KeyAnswer::Good, Some(Validation::Secure)),
+        ];
+        for unsupported in [ED448, DIGEST_200] {
+            for first in [false, true] {
+                for (keys, expected) in cases {
+                    let mut world = World::new();
+                    let beside = ds_of(&world, unsupported.0, unsupported.1);
+                    let ds = match first {
+                        true => vec![beside, world.example.ds()],
+                        false => vec![world.example.ds(), beside],
+                    };
+                    world.answer("example", RecordType::DS, world.root.sign(ds));
+                    world.keys(keys);
+                    let (state, asked) = world.www_state();
+                    let case = format!("{unsupported:?} first {first} {keys:?}");
+                    assert_eq!(state, expected, "{case}");
+                    assert!(
+                        asked.contains(&question("example", RecordType::DNSKEY)),
+                        "{case}"
+                    );
+                    if expected != Some(Validation::Secure) {
+                        assert!(
+                            !matches!(world.link_of("example"), Some(Link::Insecure(_))),
+                            "{case}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The Insecure link of an unsupported DS set lives no longer than the DS reply, the signature
+    /// over the DS set, and the parent state it rests on. A DNSKEY reply that ends early changes
+    /// nothing, because the chase never asks for it. A DS reply that has run out at the step
+    /// leaves no link. Control: the TTL of the DS set, an hour.
+    #[test]
+    fn an_unsupported_ds_link_lives_by_its_ds_reply_its_signature_and_its_parent() {
+        let now = Instant::now();
+        let after = |seconds: u64| now + Duration::from_secs(seconds);
+        let ds_reply = question("example", RecordType::DS);
+        let root_keys = question(".", RecordType::DNSKEY);
+        let example_keys = question("example", RecordType::DNSKEY);
+        // The question whose reply ends early, when it ends, the end of the signature over the DS
+        // set after `NOW`, and the end of the link.
+        let cases = [
+            (None, 86_400, Some(after(3_600))),
+            (Some((&ds_reply, after(5))), 86_400, Some(after(5))),
+            (Some((&ds_reply, now)), 86_400, None),
+            (Some((&root_keys, after(60))), 86_400, Some(after(60))),
+            (Some((&example_keys, after(5))), 86_400, Some(after(3_600))),
+            (None, 100, Some(after(100))),
+        ];
+        for (early, signature_ends, link_ends) in cases {
+            let mut world = World::new();
+            let ds = vec![ds_of(&world, ED448.0, ED448.1)];
+            let signed = world
+                .root
+                .sign_within(ds, (NOW - 3_600, NOW + signature_ends));
+            world.answer("example", RecordType::DS, signed);
+            let reply = www(&world);
+            let mut chase = Chase::new(&reply, &reply.questions[0], Speaker::Resolver);
+            let lookup = |_: &Name<'_>| &world.chain;
+            let trust = world.trust(&lookup, world.wall);
+            let bound = |asked: &Question<'_>| {
+                let end = match early {
+                    Some((question, end)) if question == asked => end,
+                    _ => after(3_600),
+                };
+                Some(ReplyBound::new(end, &world.chain))
+            };
+            let ended = world.drive(&mut chase, &trust, now, bound, |_| {});
+            let case = format!("{early:?} {signature_ends}");
+            let Chased::Done(verdict) = ended else {
+                panic!("{case}: the chase ended with {ended:?}");
+            };
+            assert_eq!(
+                verdict.validation,
+                Validation::Insecure(Unsigned::Algorithm),
+                "{case}"
+            );
+            assert_eq!(
+                world
+                    .chain
+                    .get(&name("example"), now)
+                    .map(|proved| proved.expires_at()),
+                link_ends,
+                "{case}"
+            );
+        }
+    }
+
+    /// The Insecure link of an unsupported DS set rests on the epoch of its DS reply. The store is
+    /// flushed after the DS reply was heard and before the question for the root's keys, so the
+    /// root's link, heard after the flush, is stored, and the link of `example` is not. The verdict
+    /// stands. Control: no flush, and both links are stored.
+    #[test]
+    fn an_unsupported_ds_link_is_not_stored_after_a_flush_since_its_ds_reply() {
+        let now = Instant::now();
+        let root_keys = question(".", RecordType::DNSKEY);
+        for flushed in [false, true] {
+            let mut world = World::new();
+            let ds = vec![ds_of(&world, ED448.0, ED448.1)];
+            world.answer("example", RecordType::DS, world.root.sign(ds));
+            let reply = www(&world);
+            let mut chase = Chase::new(&reply, &reply.questions[0], Speaker::Resolver);
+            let lookup = |_: &Name<'_>| &world.chain;
+            let trust = world.trust(&lookup, world.wall);
+            let bound = |_: &Question<'_>| Some(ReplyBound::new(now + HOUR, &world.chain));
+            let mut crossed = false;
+            let ended = world.drive(&mut chase, &trust, now, bound, |asked| {
+                if flushed && *asked == root_keys {
+                    world
+                        .chain
+                        .flush(&tadoru_core::cached::Flush::Below(name("elsewhere")));
+                    crossed = true;
+                }
+            });
+            assert_eq!(
+                crossed, flushed,
+                "the root's keys are asked after the DS reply"
+            );
+            let Chased::Done(verdict) = ended else {
+                panic!("{flushed}: the chase ended with {ended:?}");
+            };
+            assert_eq!(
+                verdict.validation,
+                Validation::Insecure(Unsigned::Algorithm),
+                "{flushed}"
+            );
+            assert!(world.chain.get(&Name::root(), now).is_some(), "{flushed}");
+            assert_eq!(
+                world.chain.get(&name("example"), now).is_some(),
+                !flushed,
+                "{flushed}"
+            );
+        }
+    }
+
+    /// The Insecure link of an unsupported DS set rests on the parent state that the chase read,
+    /// not on the parent link that the store holds at the write. The store holds `example` Secure
+    /// for 300 seconds, and the first set of the answer reads it. At the DS question of
+    /// `x.example`, the test puts `example` back for an hour, or flushes the store and then puts
+    /// it back, as the probe of a negative trust anchor does. The link of `x.example` then ends
+    /// with the state read, in 300 seconds, or is not stored after the flush. Control: nothing
+    /// changes at the question, and the link ends in 300 seconds.
+    #[test]
+    fn an_unsupported_ds_link_rests_on_the_parent_state_the_chase_read() {
+        let now = Instant::now();
+        let after = |seconds: u64| now + Duration::from_secs(seconds);
+        for (replaced, flushed, link_ends) in [
+            (false, false, Some(after(300))),
+            (true, false, Some(after(300))),
+            (true, true, None),
+        ] {
+            let mut world = World::new();
+            let deep = Signed::new("x.example");
+            let ds = Ds::new(
+                deep.dnskey.key_tag(),
+                dns_proto::Algorithm::new(ED448.0),
+                DigestType::new(ED448.1),
+                vec![0; 32],
+            );
+            let ds = world.example.sign(vec![record("x.example", RData::Ds(ds))]);
+            world.answer("x.example", RecordType::DS, ds);
+            let world = world;
+            let put = |lives: Duration| {
+                let link = secure_link(&world.example);
+                let under = Above::Anchor;
+                assert!(world.chain.insert(
+                    name("example"),
+                    link,
+                    lives,
+                    under,
+                    Grounds::NONE,
+                    now
+                ));
+            };
+            put(Duration::from_secs(300));
+            let mut answers = world.example.sign(vec![a("a.example")]);
+            answers.extend(deep.sign(vec![a("www.x.example")]));
+            let reply = message("a.example", RecordType::A, Rcode::NOERROR, answers, vec![]);
+            let mut chase = Chase::new(&reply, &reply.questions[0], Speaker::Resolver);
+            let lookup = |_: &Name<'_>| &world.chain;
+            let trust = world.trust(&lookup, world.wall);
+            let barrier = question("x.example", RecordType::DS);
+            let bound = |_: &Question<'_>| Some(ReplyBound::new(now + HOUR, &world.chain));
+            let mut crossed = false;
+            let ended = world.drive(&mut chase, &trust, now, bound, |asked| {
+                if replaced && *asked == barrier {
+                    if flushed {
+                        world
+                            .chain
+                            .flush(&tadoru_core::cached::Flush::Below(name("example")));
+                    }
+                    put(HOUR);
+                    crossed = true;
+                }
+            });
+            let case = format!("replaced {replaced} flushed {flushed}");
+            assert_eq!(crossed, replaced, "{case}: the barrier was crossed");
+            let Chased::Done(verdict) = ended else {
+                panic!("{case}: the chase ended with {ended:?}");
+            };
+            let states: Vec<Validation> = verdict.sets.iter().map(|set| set.validation).collect();
+            assert_eq!(
+                states,
+                [
+                    Validation::Secure,
+                    Validation::Insecure(Unsigned::Algorithm)
+                ],
+                "{case}"
+            );
+            assert_eq!(
+                world
+                    .chain
+                    .get(&name("x.example"), now)
+                    .map(|proved| proved.expires_at()),
+                link_ends,
+                "{case}"
+            );
+        }
+    }
+
+    /// The DNSKEY question of `example` would go to a zone this server holds, but a DS set of
+    /// unsupported records alone asks no DNSKEY question. So the zone reads Insecure by the
+    /// algorithm from the signed DS set of the root, and the store keeps it. Control: the good DS
+    /// set asks the local zone, and reads Insecure as an operator's choice, with no link. A DS
+    /// question that goes to the local zone still reads Insecure as an operator's choice.
+    #[test]
+    fn a_local_route_of_the_key_set_does_not_change_an_unsupported_ds_set() {
+        let mut world = World::new();
+        let ds = vec![ds_of(&world, ED448.0, ED448.1)];
+        world.answer("example", RecordType::DS, world.root.sign(ds));
+        world.local = Some(name("example"));
+        let (state, asked) = world.www_state();
+        assert_eq!(state, Some(Validation::Insecure(Unsigned::Algorithm)));
+        assert!(!asked.contains(&question("example", RecordType::DNSKEY)));
+        assert_eq!(
+            world.link_of("example"),
+            Some(Link::Insecure(Unsigned::Algorithm))
+        );
+
+        let mut world = World::new();
+        world.local = Some(name("example"));
+        let (state, asked) = world.www_state();
+        assert_eq!(state, Some(Validation::Insecure(Unsigned::Operator)));
+        assert!(asked.contains(&question("example", RecordType::DNSKEY)));
+        assert_eq!(world.link_of("example"), None);
+
+        let mut world = World::new();
+        let child = Signed::new("sub.example");
+        let ds = Ds::new(
+            child.dnskey.key_tag(),
+            dns_proto::Algorithm::new(ED448.0),
+            DigestType::new(ED448.1),
+            vec![0; 32],
+        );
+        let ds = world
+            .example
+            .sign(vec![record("sub.example", RData::Ds(ds))]);
+        world.answer("sub.example", RecordType::DS, ds);
+        world.local = Some(name("example"));
+        let reply = message(
+            "www.sub.example",
+            RecordType::A,
+            Rcode::NOERROR,
+            child.sign(vec![a("www.sub.example")]),
+            vec![],
+        );
+        let (verdict, asked) = world.judge(&reply, Speaker::Resolver);
+        assert_eq!(verdict.validation, Validation::Insecure(Unsigned::Operator));
+        assert!(asked.contains(&question("sub.example", RecordType::DS)));
+    }
+
+    /// A DS set of another class than IN is not the DS set the chase asked for. It takes the path
+    /// of a DS set with a usable record: the DNSKEY question, and a DS match that fails closed as
+    /// Bogus. Control: the same records of class IN read Insecure with no DNSKEY question.
+    #[test]
+    fn a_ds_set_of_another_class_takes_the_key_set_path() {
+        let mut world = World::new();
+        let Record { rdata, ttl, .. } = ds_of(&world, ED448.0, ED448.1);
+        let chaos = Record::new(name("example"), Class::CH, ttl, rdata);
+        world.answer("example", RecordType::DS, world.root.sign(vec![chaos]));
+        let (state, asked) = world.www_state();
+        assert_eq!(state, Some(Validation::Bogus(Fault::DnskeyMissing)));
+        assert!(asked.contains(&question("example", RecordType::DNSKEY)));
+    }
+
+    /// A state proved from the walk's cut lives no longer than the cut keeps its DS evidence, though
+    /// the records live an hour. The cut keeps the evidence of `example` for 5 more seconds: a DS
+    /// set of Ed448 alone (Insecure), the good DS set (Secure), or the root's NSEC that proves
+    /// `example` has no DS (Insecure). Each link ends with the evidence, and no DS question is
+    /// asked. Control: the cut keeps the evidence for an hour, and each link ends in an hour.
+    #[test]
+    fn a_state_from_the_cut_ends_with_its_evidence() {
+        let now = Instant::now();
+        let cases = [
+            ("Ed448 alone", Validation::Insecure(Unsigned::Algorithm)),
+            ("the good DS", Validation::Secure),
+            ("a denial", Validation::Insecure(Unsigned::Proved)),
+        ];
+        let mut wrong = Vec::new();
+        for held in [Duration::from_secs(5), HOUR] {
+            for (case, expected) in cases {
+                let world = World::new();
+                let signed = |ds: Record<'static>| {
+                    let reply = message(
+                        "example",
+                        RecordType::DS,
+                        Rcode::NOERROR,
+                        world.root.sign(vec![ds]),
+                        vec![],
+                    );
+                    let set = answer_set(&reply, &name("example"), RecordType::DS).unwrap();
+                    Signer::Signed {
+                        ds: Known::new(set, now + held, Source::Parent),
+                    }
+                };
+                let signer = match case {
+                    "Ed448 alone" => signed(ds_of(&world, ED448.0, ED448.1)),
+                    "the good DS" => signed(world.example.ds()),
+                    _ => {
+                        let nsec = nsec("example", ".", &[RecordType::NS]);
+                        let denial = sets_of(&world.root.sign(vec![nsec]));
+                        let evidence = Evidence::new(denial, vec![]).unwrap();
+                        Signer::Unsigned {
+                            evidence: Known::new(evidence, now + held, Source::Parent),
+                        }
+                    }
+                };
+                let cuts = Delegations::new(1 << 20);
+                let servers =
+                    RecordSet::new(vec![record("example", RData::Ns(name("ns1.example")))])
+                        .unwrap();
+                let address = RecordSet::new(vec![a("ns1.example")]).unwrap();
+                let delegation = Delegation::new(
+                    name("example"),
+                    Known::new(servers, now + HOUR, Source::Parent),
+                    vec![Known::new(address, now + HOUR, Source::Additional)],
+                )
+                .unwrap()
+                .with_signer(signer)
+                .unwrap();
+                assert!(cuts.insert(delegation, &Name::root(), now));
+                let reply = www(&world);
+                let mut chase =
+                    Chase::new(&reply, &reply.questions[0], Speaker::Zone(name("example")));
+                let lookup = |_: &Name<'_>| &world.chain;
+                let trust = Trust {
+                    cuts: Some(&cuts),
+                    ..world.trust(&lookup, world.wall)
+                };
+                let mut asked = Vec::new();
+                let ended = world.drive(
+                    &mut chase,
+                    &trust,
+                    now,
+                    |_| None,
+                    |question| {
+                        asked.push(question.clone());
+                    },
+                );
+                let case = format!("{case}, held {held:?}");
+                let Chased::Done(verdict) = ended else {
+                    panic!("{case}: the chase ended with {ended:?}");
+                };
+                assert_eq!(verdict.validation, expected, "{case}");
+                assert!(
+                    !asked.contains(&question("example", RecordType::DS)),
+                    "{case}: {asked:?}"
+                );
+                let ends = world
+                    .chain
+                    .get(&name("example"), now)
+                    .map(|proved| proved.expires_at());
+                if ends != Some(now + held) {
+                    wrong.push(format!("{case}: ends {:?}", ends.map(|end| end - now)));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The check of an unsupported DS set follows the clock where it fails on the times. A
+    /// signature that ended an hour ago is Bogus on a checked clock. On a clock nobody confirmed it
+    /// is Indeterminate, and the store keeps no link. Neither asks for the DNSKEY set.
+    #[test]
+    fn an_expired_unsupported_ds_set_follows_the_clock() {
+        let serial = SerialTime::from_unix(u64::from(NOW));
+        let cases = [
+            (
+                Wall::Checked(serial),
+                Validation::Bogus(Fault::Expired),
+                Some(Link::Bogus(Fault::Expired)),
+            ),
+            (
+                Wall::Unconfirmed(serial),
+                Validation::Indeterminate(Undecided::Clock),
+                None,
+            ),
+        ];
+        for (wall, expected, link) in cases {
+            let mut world = World::new();
+            world.wall = wall;
+            let ds = vec![ds_of(&world, ED448.0, ED448.1)];
+            let signed = world.root.sign_within(ds, (NOW - 7_200, NOW - 3_600));
+            world.answer("example", RecordType::DS, signed);
+            let (state, asked) = world.www_state();
+            assert_eq!(state, Some(expected), "{wall:?}");
+            assert!(
+                !asked.contains(&question("example", RecordType::DNSKEY)),
+                "{wall:?}: {asked:?}"
+            );
+            assert_eq!(world.link_of("example"), link, "{wall:?}");
+        }
     }
 
     /// A DS that names an RSA key of 768 bits makes the zone Bogus with its own fault, so the

@@ -58,6 +58,26 @@ impl Support {
     pub const fn digest(self, digest: DigestType) -> bool {
         matches!(digest.value(), 1 | 2 | 4)
     }
+
+    /// Why no DS record of `ds` can name a key here, where none can: no record has an algorithm and
+    /// a digest type that this server supports. The first record gives the reason, its algorithm
+    /// where that is unsupported, and its digest type otherwise. Such a set leaves its zone
+    /// Insecure, whatever the DNSKEY set holds (RFC 4035 section 5.2, RFC 6840 section 5.2). `None`
+    /// where one record can name a key, and for a set that holds no DS record.
+    pub(crate) fn unsupported_ds(self, ds: &RecordSet) -> Option<UnsupportedWhy> {
+        let mut records = ds.rdata().iter().filter_map(|rdata| match rdata {
+            RData::Ds(ds) => Some(ds),
+            _ => None,
+        });
+        let first = records.clone().next()?;
+        if records.any(|ds| self.algorithm(ds.algorithm()) && self.digest(ds.digest_type())) {
+            return None;
+        }
+        Some(match self.algorithm(first.algorithm()) {
+            false => UnsupportedWhy::Algorithm(first.algorithm()),
+            true => UnsupportedWhy::Digest(first.digest_type()),
+        })
+    }
 }
 
 /// Why a key cannot verify anything. The key stays in its set with the reason, because the chain
@@ -211,27 +231,20 @@ impl CandidateKeys {
         if ds.rtype() != RecordType::DS || *ds.name() != self.zone || ds.class() != self.class {
             return DsMatch::Unmatched(Unmatched::NoKey);
         }
-        let all: Vec<&Ds<'static>> = ds
+        if let Some(why) = support.unsupported_ds(ds) {
+            return DsMatch::Unsupported(why);
+        }
+        let supported: Vec<&Ds<'static>> = ds
             .rdata()
             .iter()
             .filter_map(|rdata| match rdata {
                 RData::Ds(ds) => Some(ds),
                 _ => None,
             })
-            .collect();
-        let supported: Vec<&Ds<'static>> = all
-            .iter()
-            .copied()
             .filter(|ds| support.algorithm(ds.algorithm()) && support.digest(ds.digest_type()))
             .collect();
         if supported.is_empty() {
-            return match all.first() {
-                Some(ds) if !support.algorithm(ds.algorithm()) => {
-                    DsMatch::Unsupported(UnsupportedWhy::Algorithm(ds.algorithm()))
-                }
-                Some(ds) => DsMatch::Unsupported(UnsupportedWhy::Digest(ds.digest_type())),
-                None => DsMatch::Unmatched(Unmatched::NoKey),
-            };
+            return DsMatch::Unmatched(Unmatched::NoKey);
         }
         let strong = supported
             .iter()
@@ -875,6 +888,76 @@ mod candidate_tests {
             ),),
             DsMatch::Matched(_)
         ));
+    }
+
+    /// The DS rule over random DS sets, against a reading of the rule written apart from
+    /// `Support::unsupported_ds`: a set is unsupported where no record has both an algorithm and a
+    /// digest type that the table supports, and its first record gives the reason. `match_ds`
+    /// answers `Unsupported` for those sets alone, with the same reason. The sets mix supported,
+    /// SHA-1 and unknown algorithms with supported and unknown digest types, under both choices of
+    /// `dnssec_sha1`.
+    #[test]
+    fn the_ds_support_rule_holds_over_random_sets() {
+        use rand::{Rng, SeedableRng};
+        const ALGORITHMS: [u8; 11] = [3, 5, 7, 8, 10, 13, 14, 15, 16, 17, 253];
+        const DIGESTS: [u8; 6] = [0, 1, 2, 3, 4, 200];
+        let mut draw = rand::rngs::StdRng::seed_from_u64(0x0d5_5e75);
+        let key = dnskey(257, 3, Algorithm::ED25519, ed25519(7));
+        let mut seen = [0usize; 2];
+        for _ in 0..5_000 {
+            let sha1 = match draw.random_bool(0.5) {
+                true => Sha1::Validate,
+                false => Sha1::Insecure,
+            };
+            let support = Support::new(sha1);
+            let records: Vec<Ds<'static>> = (0..draw.random_range(1..=4))
+                .map(|_| {
+                    let algorithm = ALGORITHMS[draw.random_range(0..ALGORITHMS.len())];
+                    let digest = DIGESTS[draw.random_range(0..DIGESTS.len())];
+                    Ds::new(
+                        key.key_tag(),
+                        Algorithm::new(algorithm),
+                        DigestType::new(digest),
+                        vec![draw.random(); 32],
+                    )
+                })
+                .collect();
+            let set = ds_set("example.com", records);
+            let algorithm_ok = |ds: &Ds<'_>| match ds.algorithm().value() {
+                5 | 7 => sha1 == Sha1::Validate,
+                value => [8, 10, 13, 14, 15].contains(&value),
+            };
+            let digest_ok = |ds: &Ds<'_>| [1, 2, 4].contains(&ds.digest_type().value());
+            let all: Vec<&Ds<'_>> = set
+                .rdata()
+                .iter()
+                .filter_map(|rdata| match rdata {
+                    RData::Ds(ds) => Some(ds),
+                    _ => None,
+                })
+                .collect();
+            let expected = match all.iter().any(|ds| algorithm_ok(ds) && digest_ok(ds)) {
+                true => None,
+                false if algorithm_ok(all[0]) => Some(UnsupportedWhy::Digest(all[0].digest_type())),
+                false => Some(UnsupportedWhy::Algorithm(all[0].algorithm())),
+            };
+            seen[usize::from(expected.is_some())] += 1;
+            assert_eq!(support.unsupported_ds(&set), expected, "{sha1:?} {set:?}");
+            let matched = keys("example.com", vec![key.clone()], support).match_ds(&set);
+            match expected {
+                Some(why) => assert_eq!(matched, DsMatch::Unsupported(why), "{set:?}"),
+                None => assert!(
+                    !matches!(matched, DsMatch::Unsupported(_)),
+                    "{sha1:?} {set:?}: {matched:?}"
+                ),
+            }
+        }
+        assert!(
+            seen.iter().all(|count| *count > 500),
+            "both kinds drawn: {seen:?}"
+        );
+        let addresses = set("example.com", vec![RData::A([192, 0, 2, 1].into())]);
+        assert_eq!(Support::default().unsupported_ds(&addresses), None);
     }
 
     /// Two keys of one tag and one algorithm, and an anchor equal to one of them: only that one is an
