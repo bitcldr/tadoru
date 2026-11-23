@@ -2,8 +2,8 @@
 //!
 //! One database per concern, each with its own schema, its own durability and
 //! its own writer. A busy or damaged telemetry database must never be able to
-//! stop a DHCP lease from being written, and the way to guarantee that is to
-//! not share a file with it.
+//! stop the history of changes or the accounts from being written, and the way
+//! to guarantee that is to not share a file with it.
 //!
 //! There is no shared `Store` trait. A trait waits for a second real implementation, and these have
 //! nothing in common but the word "store": a trait over them would be the union of unrelated APIs

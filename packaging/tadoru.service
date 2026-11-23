@@ -5,7 +5,7 @@
 # roots among them.
 
 [Unit]
-Description=Tadoru DNS and DHCP server
+Description=Tadoru DNS server
 Documentation=https://github.com/bitcldr/tadoru
 # A listener on a fixed address needs that address to exist. This server refuses a wildcard, so
 # there is no listener that needs no address.

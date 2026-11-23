@@ -8,7 +8,7 @@
     "directory": "console"
   },
   "type": "module",
-  "description": "The web console of Tadoru, a DNS and DHCP server. A single-page app that the server embeds and serves.",
+  "description": "The web console of Tadoru, a DNS server. A single-page app that the server embeds and serves.",
   "license": "Apache-2.0",
   "engines": {
     "node": ">=26"

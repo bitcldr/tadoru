@@ -13679,7 +13679,7 @@
       },
       "Forward": {
         "type": "object",
-        "description": "One `[[forward]]`: a suffix, and where the names inside it go.\n\nIt is how a house gets names for the machines the router knows about. The router holds the\nnames it handed out by DHCP, and this server holds nothing about them until it runs DHCP\nitself.",
+        "description": "One `[[forward]]`: a suffix, and where the names inside it go.\n\nIt is how a house gets names for the machines the router knows about. The router holds the\nnames it handed out, and this server holds nothing about them.",
         "properties": {
           "dnssec": {
             "type": ["string", "null"],

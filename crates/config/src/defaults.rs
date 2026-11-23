@@ -1344,8 +1344,8 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 #:
 #: The first sends every name under home.lan to the router. The second sends the
 #: reverse names of 192.168.1.0/24 there, so a lookup of 192.168.1.42 answers
-#: with the name the router handed out. Until this server runs DHCP itself, the
-#: router is the machine that knows those names.
+#: with the name the router handed out. The router is the machine that knows those
+#: names.
 #:
 #: A query whose name is inside a suffix goes to those addresses and nowhere else.
 #: The longest matching suffix wins, so an entry for 1.168.192.in-addr.arpa and

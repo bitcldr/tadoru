@@ -1,6 +1,6 @@
 # Security Policy
 
-Tadoru is a DNS and DHCP server for a home network. It is in development, and it has no release
+Tadoru is a DNS server for a home network. It is in development, and it has no release
 yet. Report a vulnerability in private, through GitHub, and not in a public issue.
 
 ## Supported versions
@@ -38,7 +38,6 @@ These parts read input from a network or from a person, so a fault in them is a 
 - The upstream clients over TLS, HTTPS and QUIC.
 - The management API: accounts, passwords, sessions and tokens.
 - The blocklists, the zone files and the configuration files that the server reads.
-- The DHCP server, when it lands.
 
 Examples of a vulnerability:
 

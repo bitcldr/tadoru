@@ -1,6 +1,6 @@
 # The databases
 
-The server keeps its state in six SQLite files in the state root, and a seventh comes with DHCP (Dynamic Host Configuration Protocol, [RFC 2131](https://datatracker.ietf.org/doc/html/rfc2131)). This page names each
+The server keeps its state in six SQLite files in the state root. This page names each
 file, says what it is for, and lists the tables in it: what one row holds, why the table exists, and how long a row
 stays. Read it to know what a backup carries, what a delete costs, and where a piece of data lives.
 
@@ -27,7 +27,6 @@ schema than its own.
 | `record_times.sqlite` | When each record of a zone last changed on this node        | No                              | Deletes it and its side files        | No     | WAL, `NORMAL`    | Cells in pages still in use    |
 | `auth.sqlite`         | The accounts, the API tokens and the sessions               | Yes                             | Replaces it with the copy            | Yes    | WAL, `FULL`      | Cells and the pages it frees   |
 | `telemetry.sqlite`    | The query log and the hourly statistics                     | Only with `--include-telemetry` | Replaces it where the archive has it | No     | WAL, `NORMAL`    | Cells in pages still in use    |
-| `leases.sqlite`       | Offers and leases of DHCP. It comes with DHCP and does not exist yet | Not yet | Not yet | No | Not yet | Not yet |
 
 A secret file holds what proves a person. `auth.sqlite` keeps a verifier for each password: an argon2id hash with its
 own salt. It keeps a SHA-256 hash of each token and of each session cookie. The forgery token of a session is in the file
@@ -188,9 +187,3 @@ that does not open leaves DNS running and records nothing.
 | `stats_kept`       | The device and transport counts of one hour as they stood when a redaction of `client` cleared its rows     | A rebuild of the hour after the redaction does not lower the counts                      | `stats_retention_days`                                                                                         |
 | `stats_watermark`  | One row: how far the folding of the log into hourly counts has reached                                      | A restart resumes the folding and does not rebuild it                                    | One row, forever                                                                                               |
 | `stats_lists_pages`| One row: the count of pages that the three top lists take                                                   | Lets the size bound know the share of the lists without reading their pages              | One row, forever                                                                                               |
-
-## `leases.sqlite`
-
-This file comes with DHCP. It will hold offers, leases, declines and the outbox of DNS registrations. The server does
-not make it yet, a backup does not carry it, and this page has no table for it until then. It will use `FULL`, because
-a lost lease can hand one address to two machines.

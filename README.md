@@ -20,7 +20,6 @@ runtime, TLS, QUIC and HTTP.
 - A management API runs on a local socket, and over TLS on the addresses of `api_listen`, with an OpenAPI schema, API
   tokens and three roles.
 - A Prometheus metrics endpoint is built in.
-- DHCP (Dynamic Host Configuration Protocol) is planned.
 
 Tadoru is early. A release is a Linux binary for amd64 and arm64, and an image, but no package yet.
 [Install and run](manual/server/install.md) says where a release is, or how to build it from source.
@@ -49,7 +48,7 @@ The web site is at [tadorudns.com](https://tadorudns.com).
 - Backup and restore, with a checksum for every file and the secrets encrypted under a passphrase.
 - A container image and a systemd unit.
 
-Not built yet: secondary zones, incremental zone transfers, TSIG and DHCP.
+Not built yet: secondary zones, incremental zone transfers and TSIG.
 
 ## Supported RFCs
 

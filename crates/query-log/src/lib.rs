@@ -5,7 +5,7 @@
 //!
 //! The highest-volume writer in the server, holding the data that matters least.
 //! That pair decides everything here. It has its own database so a long dashboard
-//! read cannot stall a DHCP lease write. It uses `synchronous=NORMAL`,
+//! read cannot stall a write of another store. It uses `synchronous=NORMAL`,
 //! because half a second of a query log is not worth what a flush per batch
 //! costs. And the queue in front of it drops rather than waits, because a query
 //! log that applies back pressure to the query path has turned a full disk into a

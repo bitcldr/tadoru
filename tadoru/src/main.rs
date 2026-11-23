@@ -1,4 +1,4 @@
-//! Tadoru: a DNS and DHCP server.
+//! Tadoru: a DNS server.
 //!
 //! This binary stays thin. It reads the bootstrap configuration, wires the crates together, and
 //! runs.
@@ -186,7 +186,7 @@ fn version_line(version: &str, build: Option<&str>) -> String {
     }
 }
 
-/// Tadoru: a DNS and DHCP server.
+/// Tadoru: a DNS server.
 #[derive(Debug, Parser)]
 #[command(version = VERSION.as_str(), about)]
 struct Args {
@@ -4375,6 +4375,27 @@ mod tests {
             Some(build) => format!("tadoru {} ({build})", named_version()),
         };
         assert_eq!(printed.trim_end(), want);
+    }
+
+    /// The help text names a DNS server, and it names no DHCP, which this server does not run.
+    #[test]
+    fn the_help_calls_the_product_a_dns_server() {
+        let command = <Args as clap::CommandFactory>::command();
+        let about = command
+            .get_about()
+            .expect("the help has an about line")
+            .to_string();
+        assert!(about.starts_with("The Tadoru DNS server."), "{about}");
+        let help = command.clone().render_help().to_string();
+        assert!(!help.to_lowercase().contains("dhcp"), "{help}");
+        assert!(
+            !command
+                .clone()
+                .render_long_help()
+                .to_string()
+                .to_lowercase()
+                .contains("dhcp")
+        );
     }
 
     /// The version that this build names: the version of the workspace, written here by hand,

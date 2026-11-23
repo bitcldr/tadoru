@@ -5,10 +5,12 @@ revision with an audit trail. There are two ways to make a change and they are t
 way underneath. You edit a file, and the watcher turns your edit into a revision. Or you
 call the API, and it writes the file for you.
 
-Most changes take effect with no restart. Five wait for the next start: moving the metrics
+Most changes take effect with no restart. Seven wait for the next start: moving the metrics
 endpoint, turning it off, changing `udp_workers` for an address that is already served, a
-longer `clock_grace_minutes`, and a change of the device of an address that is already served in
-one of the six DNS listen lists, its removal too ([A listener on a device](#a-listener-on-a-device)). A new address in `listen` takes the new `udp_workers` at once. With
+longer `clock_grace_minutes`, a new `telemetry_storage`, a new `telemetry_memory_mib` while the
+query log runs in memory, and a change of the device of an address that is already served in
+one of the six DNS listen lists, taking the device off the entry too ([A listener on a device](#a-listener-on-a-device)).
+An address that leaves its list does not wait for a restart. A new address in `listen` takes the new `udp_workers` at once. With
 `udp_workers = 0`, a restart starts one worker per core. So once the machine gains or loses cores,
 an address already served waits for a restart too.
 
@@ -1679,8 +1681,7 @@ forwarder where that is set.
 
 ### Sending some names to a resolver you choose
 
-Your router knows the names it handed out and this server does not, until it runs DHCP
-itself. A `[[forward]]` sends those names to the router, so the house gets names for its
+Your router knows the names it handed out and this server does not. A `[[forward]]` sends those names to the router, so the house gets names for its
 machines instead of addresses.
 
 ```toml

@@ -5475,8 +5475,7 @@ How much a flush removed from each store.
 One `[[forward]]`: a suffix, and where the names inside it go.
 
 It is how a house gets names for the machines the router knows about. The router holds the
-names it handed out by DHCP, and this server holds nothing about them until it runs DHCP
-itself.
+names it handed out, and this server holds nothing about them.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |

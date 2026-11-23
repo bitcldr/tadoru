@@ -1,7 +1,7 @@
 {
   "app": {
     "name": "Tadoru",
-    "description": "The console of a Tadoru DNS and DHCP server",
+    "description": "The console of a Tadoru DNS server",
     "tagline": "<ja>辿る</ja>, to trace a path to its end"
   },
   "login": {

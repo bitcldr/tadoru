@@ -246,9 +246,8 @@ const SECRET_DIRECTORIES: &[&str] = &["secrets", "pki", "cluster"];
 /// `trust-anchors.toml` is left out too, because each machine tracks the root's keys for
 /// itself, and a copy from before a revocation trusts the revoked key again.
 ///
-/// `leases.sqlite` is not here. No DHCP engine writes it yet, and this list grows when one does. A
-/// file nothing writes cannot be backed up wrongly, and a row here for one is a promise this code
-/// cannot keep yet.
+/// A file that no code writes is not here: it cannot be backed up wrongly, and a row here for one
+/// is a promise this code cannot keep.
 const DATABASES: &[(&str, bool)] = &[
     (crate::control::FILE, true),
     (crate::auth::FILE, true),

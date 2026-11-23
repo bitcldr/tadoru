@@ -95,7 +95,7 @@ fn the_page_names_every_store_and_table() {
     let page_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manual/server/databases.md");
     let page = std::fs::read_to_string(&page_path).expect("manual/server/databases.md is there");
 
-    // The files a start makes are the stores of the page, and the page adds `leases.sqlite`.
+    // The files a start makes are the stores of the page, and the page names no other file.
     let made: BTreeSet<String> = std::fs::read_dir(path)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -108,22 +108,18 @@ fn the_page_names_every_store_and_table() {
         .filter(|name| name.ends_with(".sqlite"))
         .map(String::from)
         .collect();
-    let mut headed: BTreeSet<String> = headings.iter().cloned().collect();
+    let headed: BTreeSet<String> = headings.iter().cloned().collect();
     assert_eq!(
         headings.len(),
         headed.len(),
         "a store has two sections on the page"
-    );
-    assert!(
-        headed.remove("leases.sqlite"),
-        "the page has no section for leases.sqlite"
     );
     assert_eq!(
         made, headed,
         "the files a start makes differ from the sections of the page"
     );
 
-    // The overview has one row for each store and for `leases.sqlite`, and for nothing else.
+    // The overview has one row for each store, and for nothing else.
     let overview = section(&page, "## The files");
     let rows: Vec<String> = overview
         .iter()
@@ -133,13 +129,7 @@ fn the_page_names_every_store_and_table() {
         .collect();
     let rowed: BTreeSet<String> = rows.iter().cloned().collect();
     assert_eq!(rows.len(), rowed.len(), "the overview has a store twice");
-    assert_eq!(
-        rowed,
-        made.iter()
-            .cloned()
-            .chain(["leases.sqlite".to_string()])
-            .collect()
-    );
+    assert_eq!(rowed, made);
 
     for file in STORES {
         let made = tables(path, file);
