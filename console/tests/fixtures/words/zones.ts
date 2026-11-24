@@ -81,8 +81,6 @@ export const ZONES_WORDS: readonly (readonly [string, string])[] = [
   ["zones.pages.label", "Pages of records"],
   ["zones.pages.place", "{{first}}–{{last}} of {{total}}"],
   ["zones.pages.placeMore", "{{first}}–{{last}} of {{total}} loaded"],
-  ["zones.pages.previous", "Previous"],
-  ["zones.pages.next", "Next"],
   ["zones.pages.changed_one", "Changes on page"],
   ["zones.pages.changed", "Changes on pages"],
   ["zones.pages.goTo", "Go to page {{page}}"],

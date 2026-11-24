@@ -3016,8 +3016,6 @@
       "label": "Pages of records",
       "place": "{{first}}–{{last}} of {{total}}",
       "placeMore": "{{first}}–{{last}} of {{total}} loaded",
-      "previous": "Previous",
-      "next": "Next",
       "changed_one": "Changes on page",
       "changed": "Changes on pages",
       "goTo": "Go to page {{page}}",

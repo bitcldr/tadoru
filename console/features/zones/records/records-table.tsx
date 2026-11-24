@@ -1,11 +1,10 @@
-import { RiArrowLeftSLine, RiArrowRightSLine } from "@remixicon/react"
 import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
-import { createContext, useContext, useId, useMemo, useRef, useState } from "react"
+import { createContext, useContext, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
-import { ChoiceBox } from "@/components/forms/choice-box"
 import { type ColumnClass, DataTable } from "@/components/tables/data-table"
+import { Pager } from "@/components/tables/pager"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import { Button } from "@/components/ui/button"
 import { type DataField, dataView, durationText } from "@/features/zones/records/data-fields"
@@ -45,9 +44,9 @@ export type RecordsEditing = {
   onUndoReplace: (line: RecordLine) => void
 }
 
-// The records of a zone in a real table, `size` records a page, with
-// "Previous", "Next", the place in the list and the choice of the size under
-// it. The table pages over the records that the page loaded, so the draft
+// The records of a zone in a real table, `size` records a page, with the
+// pager of the core under it: the choice of the size, the place in the list,
+// "Previous" and "Next". The table pages over the records that the page loaded, so the draft
 // sees every loaded line (record-pages.ts). Names, types, TTLs and data use
 // the mono face, and the data shows as labeled fields where its type has
 // them (data-fields.ts). On a phone, each record stacks in two lines. With `editing`, a last column holds the change of a row, "Undo" and
@@ -82,10 +81,9 @@ export function RecordsTable({
   const { t } = useTranslation()
   const box = useRef<HTMLDivElement>(null)
   const table = useRef<HTMLDivElement>(null)
-  const sizeId = useId()
   const [page, setPage] = useState(0)
   const place = pagePlace(page, records.length, size)
-  const moves = pageMoves(place)
+  const { previous, next } = pageMoves(place)
   const lines = useMemo<Line[]>(
     () =>
       records
@@ -106,50 +104,19 @@ export function RecordsTable({
     <div ref={box} className="flex scroll-mt-4 flex-col gap-3">
       <Rows ref={table} lines={lines} apex={apex} editing={editing} readAt={readAt} records={records} />
       {pagerShows(records.length, more) ? (
-        <nav
-          aria-label={t("zones.pages.label")}
-          className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2"
-        >
-          <p aria-live="polite" className="text-muted-foreground text-sm tabular-nums">
-            {textOf(placePhrase(place, more), t)}
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <label htmlFor={sizeId} className="text-muted-foreground text-sm">
-              {t("zones.pages.size")}
-            </label>
-            <ChoiceBox
-              id={sizeId}
-              size="sm"
-              className="mr-2 tabular-nums"
-              value={String(size)}
-              choices={PAGE_SIZES.map((each) => ({ value: String(each), label: String(each) }))}
-              onValueChange={(word) => {
-                const next = Number(word)
-                // The first record of the page stays on screen.
-                setPage(pageOfStart(place.start, next))
-                onSize(next)
-              }}
-            />
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={moves.previous === null}
-              onClick={() => moves.previous !== null && goTo(moves.previous)}
-            >
-              <RiArrowLeftSLine aria-hidden="true" data-icon="inline-start" />
-              {t("zones.pages.previous")}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={moves.next === null}
-              onClick={() => moves.next !== null && goTo(moves.next)}
-            >
-              {t("zones.pages.next")}
-              <RiArrowRightSLine aria-hidden="true" data-icon="inline-end" />
-            </Button>
-          </div>
-        </nav>
+        <Pager<number>
+          words={{ label: t("zones.pages.label"), size: t("zones.pages.size") }}
+          place={textOf(placePhrase(place, more), t)}
+          sizes={PAGE_SIZES}
+          size={size}
+          onSize={(chosen) => {
+            // The first record of the page stays on screen.
+            setPage(pageOfStart(place.start, chosen))
+            onSize(chosen)
+          }}
+          onNewer={previous === null ? null : () => goTo(previous)}
+          onOlder={next === null ? null : () => goTo(next)}
+        />
       ) : null}
       {changed.length > 0 ? (
         <div className="flex flex-wrap items-center gap-2 text-sm">

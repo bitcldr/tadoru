@@ -473,14 +473,15 @@ no filter. On a phone, each record has two lines: the name and the type, then th
 The type, the TTL and the data each have a label. The page does not scroll sideways. The label
 "TTL" of each record opens its description, as the header does on a wider screen.
 
-The table shows 10 records at a time. If the zone has more, a line under the table says where you
-are, such as "11–20 of 230", with "Rows per page" and the buttons "Previous" and "Next". Click
-"Next" to see the next records. If you scrolled down past the top of the table, the page scrolls
-back to it. To see more records at a time, pick 20, 50 or 100 in "Rows per page". The record at
-the top of the table stays on the page that shows. The page keeps the choice until you leave the
+The table shows 10 records at a time. If the zone has more, the pager under the table has "Rows per
+page" at the left. At the right, it says where you are, such as "11–20 of 230", with the buttons
+"Previous" and "Next". On the first page "Previous" is gray, and on the last page "Next" is gray.
+Click "Next" to see the next records. If you scrolled down past the top of the table, the page
+scrolls back to it. To see more records at a time, pick 20, 50 or 100 in "Rows per page". The record
+at the top of the table stays on the page that shows. The page keeps the choice until you leave the
 page.
 
-The server sends at most 1000 records at a time. If the zone has more, the line says "loaded", such
+The server sends at most 1000 records at a time. If the zone has more, the pager says "loaded", such
 as "1–10 of 1000 loaded". The button "Load the next 1000 records" then shows under the table. Click
 it to add the next records, then click "Next" to see them. If the records change while they load,
 the page says "The records changed while they loaded. They are read again from the start." and
