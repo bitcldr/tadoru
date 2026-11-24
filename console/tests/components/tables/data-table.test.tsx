@@ -213,6 +213,29 @@ test("each size gives the header and the cells their padding", () => {
   assert.deepEqual(look(), { headRow: true, head: [true, false, false], cell: [true, false, false] })
 })
 
+// A row of text that can wrap: 36 px high with one line, each cell at the top of the row, and a
+// stacked row of a phone with the same padding.
+test("the size of a row that wraps sets its cells at the top, with the padding of its phone row", () => {
+  const view = render(<Fruits size="wrap" />)
+  const row = () => bodyRows()[0] ?? null
+  const cell = () => within(row() as HTMLElement).getAllByRole("cell")[0] ?? null
+  assert.deepEqual(
+    [has(cell(), "px-3"), has(cell(), "py-2"), has(cell(), "py-2.5"), has(row(), "align-top")],
+    [true, true, false, true],
+  )
+  assert.deepEqual([has(row(), "max-md:py-2"), has(row(), "max-md:py-2.5")], [true, false])
+  assert.equal(has(screen.getAllByRole("row")[0] ?? null, "h-10"), true)
+  // Lines under a row take the place of the padding at the bottom, on a phone too.
+  view.rerender(<Fruits size="wrap" group={() => ({ under: <p>Under.</p> })} />)
+  assert.deepEqual([has(cell(), "pt-2"), has(cell(), "py-2")], [true, false])
+  assert.deepEqual([has(row(), "max-md:pt-2"), has(row(), "max-md:py-2")], [true, false])
+  // The other sizes keep the padding of their phone row, and no row of theirs is at the top.
+  view.rerender(<Fruits />)
+  assert.deepEqual([has(row(), "max-md:py-2.5"), has(row(), "align-top")], [true, false])
+  view.rerender(<Fruits group={() => ({ under: <p>U</p> })} />)
+  assert.deepEqual([has(row(), "max-md:pt-2.5"), has(row(), "max-md:py-2.5")], [true, false])
+})
+
 test("a cell stays mounted when the table draws again with new functions", async () => {
   const user = userEvent.setup()
   const view = render(<Fruits group={() => ({ under: null })} rowClass="a" />)

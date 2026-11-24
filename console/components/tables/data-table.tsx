@@ -16,13 +16,58 @@ export type PhoneLayout = "stack" | "keep"
 // The padding of the header and of the cells. "row": a row of data, 40 px high with one line of
 // text, inside the 36 to 40 px that a row of the console takes, and higher where a cell wraps.
 // "list": a short list in a panel, such as a top list of the overview. "line": a row whose
-// class sets its height, such as a row of a virtual table.
-export type TableSize = "row" | "list" | "line"
+// class sets its height, such as a row of a virtual table. "wrap": a row of text that can wrap,
+// such as a line of a log or the data of a record: 36 px high with one line, and each cell at the
+// top of the row.
+export type TableSize = "row" | "list" | "line" | "wrap"
 
-const SIZE: Readonly<Record<TableSize, { headRow: string; head: string; cell: string; above: string }>> = {
-  row: { headRow: "h-10", head: "px-3 whitespace-nowrap", cell: "px-3 py-2.5", above: "px-3 pt-2.5" },
-  list: { headRow: "", head: "py-1.5", cell: "py-1.5", above: "pt-1.5" },
-  line: { headRow: "h-10", head: "px-3", cell: "px-3", above: "px-3" },
+// The padding of each size. `row` is the class of each row, and `stack` and `stackAbove` are the
+// padding of a stacked row on a phone, which its cells drop: `stackAbove` where lines follow
+// under the row.
+type Size = {
+  headRow: string
+  head: string
+  cell: string
+  above: string
+  row?: string
+  stack: string
+  stackAbove: string
+}
+
+const SIZE: Readonly<Record<TableSize, Size>> = {
+  row: {
+    headRow: "h-10",
+    head: "px-3 whitespace-nowrap",
+    cell: "px-3 py-2.5",
+    above: "px-3 pt-2.5",
+    stack: "max-md:px-3 max-md:py-2.5",
+    stackAbove: "max-md:px-3 max-md:pt-2.5",
+  },
+  list: {
+    headRow: "",
+    head: "py-1.5",
+    cell: "py-1.5",
+    above: "pt-1.5",
+    stack: "max-md:px-3 max-md:py-2.5",
+    stackAbove: "max-md:px-3 max-md:pt-2.5",
+  },
+  line: {
+    headRow: "h-10",
+    head: "px-3",
+    cell: "px-3",
+    above: "px-3",
+    stack: "max-md:px-3 max-md:py-2.5",
+    stackAbove: "max-md:px-3 max-md:pt-2.5",
+  },
+  wrap: {
+    headRow: "h-10",
+    head: "px-3 whitespace-nowrap",
+    cell: "px-3 py-2",
+    above: "px-3 pt-2",
+    row: "align-top",
+    stack: "max-md:px-3 max-md:py-2",
+    stackAbove: "max-md:px-3 max-md:pt-2",
+  },
 }
 
 // What a row holds besides its cells, where each row is a group of its own (a <tbody>).
@@ -122,10 +167,7 @@ export function DataTable<TFeatures extends TableFeatures, TData extends RowData
   const line = (row: Row<TFeatures, TData>, under: boolean, className: string | undefined, children: ReactNode) => (
     <tr
       key={row.id}
-      className={cn(
-        stack && (under ? "max-md:flex max-md:px-3 max-md:pt-2.5" : "max-md:flex max-md:px-3 max-md:py-2.5"),
-        className,
-      )}
+      className={cn(stack && ["max-md:flex", under ? pad.stackAbove : pad.stack], pad.row, className)}
       onClick={onRowClick ? (event) => onRowClick(row, event) : undefined}
     >
       {children}
