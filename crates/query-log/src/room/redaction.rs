@@ -158,7 +158,7 @@ pub(crate) struct Measured {
 /// measure, between two passes, or as the first reload before the fold. So the fold is counted
 /// whatever the switches, known or not, with every list that a rebuild can write.
 pub(crate) fn measure(
-    connection: &Connection,
+    connection: &mut Connection,
     column: Column,
     purge: bool,
     fits: &dyn Fn(&Figure) -> Narrow,
@@ -667,7 +667,7 @@ fn budget() -> std::time::Duration {
 /// The figure from the trees themselves and the waiting hours, or `None` where the measure ran past
 /// its time.
 fn exact(
-    connection: &Connection,
+    connection: &mut Connection,
     shape: &Shape,
     column: Column,
     purge: bool,
@@ -1017,7 +1017,7 @@ pub(crate) struct Room {
 /// just before the answer: the other stores of the disk write meanwhile. A second reading that
 /// fails leaves the first.
 pub(crate) fn room_of(
-    connection: &Connection,
+    connection: &mut Connection,
     path: &Path,
     column: Column,
     purge: bool,

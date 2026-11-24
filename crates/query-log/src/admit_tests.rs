@@ -482,9 +482,9 @@ fn a_pinned_snapshot_stops_the_writer_at_the_room_and_its_end_lets_it_go_on() {
         turns.pass(&mut Vec::new());
     }
     assert_eq!(store.stall(), None, "the stall did not end");
-    let before = count_rows(&store.connection);
+    let before = count_rows(&store.connection.borrow());
     turns.rows(vec![t::row(t::facts(at, 1, 0, Source::Forwarded))]);
-    assert_eq!(count_rows(&store.connection), before + 1);
+    assert_eq!(count_rows(&store.connection.borrow()), before + 1);
 }
 
 /// In memory a pass of the prune does not wait for a fold that reads, whatever the writer passes:
@@ -501,9 +501,9 @@ fn in_memory_a_pass_does_not_wait_for_a_fold() {
     let mut turns = store.turns();
     let mut at = now_millis();
     turns.rows(longs(&mut at, 400));
-    room::checkpoint_now(&store.connection, store.path());
-    let before = count_rows(&store.connection);
-    let data = data_bytes(&store.connection);
+    room::checkpoint_now(&store.connection.borrow(), store.path());
+    let before = count_rows(&store.connection.borrow());
+    let data = data_bytes(&store.connection.borrow());
     let over = 16 * 1024;
     let lower = Retention {
         max_bytes: data - over,
@@ -517,14 +517,17 @@ fn in_memory_a_pass_does_not_wait_for_a_fold() {
 
     let mut pruning = prune::Pruning::new();
     pruning.run_with(
-        &store.connection,
+        &store.connection.borrow(),
         store.limits.for_a_pass(),
         store.path(),
         None,
         true,
     );
     assert!(!pruning.deferred(), "the pass in memory waited for a fold");
-    assert!(count_rows(&store.connection) < before, "no row went");
+    assert!(
+        count_rows(&store.connection.borrow()) < before,
+        "no row went"
+    );
 }
 
 /// A held directory of a store in memory, and a writer's connection to its file, with no writer
@@ -546,12 +549,12 @@ fn placed(roots: &Roots) -> (mount::Placed, Connection) {
 fn sqlite_full_inside_a_batch_rolls_it_back_and_counts_store_full() {
     let roots = roots();
     let _fake = tmpfs(&roots);
-    let (placed, connection) = placed(&roots);
+    let (placed, mut connection) = placed(&roots);
     let file = placed.file.path().to_path_buf();
     let stage = Stage::new(Lifecycle::Ready);
     let (dropped, privacy, live) = (Arc::default(), everything(), Live::default());
     let sink = Sink {
-        connection: &connection,
+        connection: &mut connection,
         dropped: &dropped,
         privacy: &privacy,
         live: &live,
@@ -574,7 +577,8 @@ fn sqlite_full_inside_a_batch_rolls_it_back_and_counts_store_full() {
         *stage.stall.lock().unwrap(),
         Some(admit::Stall::Full(Full::Sqlite))
     );
-    let rows: i64 = connection
+    let rows: i64 = sink
+        .connection
         .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
         .unwrap();
     assert_eq!(rows, 0);
@@ -587,11 +591,11 @@ fn sqlite_full_inside_a_batch_rolls_it_back_and_counts_store_full() {
 
     let dir = tempfile::tempdir().unwrap();
     let disk = dir.path().join(FILE);
-    let connection = writer_at(&disk);
+    let mut connection = writer_at(&disk);
     room::incremental_vacuum(&connection, u64::MAX >> 1).unwrap();
     let tally = Counters::default();
     let sink = Sink {
-        connection: &connection,
+        connection: &mut connection,
         memory: None,
         ..sink
     };
@@ -612,12 +616,12 @@ fn sqlite_full_inside_a_batch_rolls_it_back_and_counts_store_full() {
 fn a_measure_that_fails_writes_nothing_and_names_its_call() {
     let roots = roots();
     let _fake = tmpfs(&roots);
-    let (placed, connection) = placed(&roots);
+    let (placed, mut connection) = placed(&roots);
     let held = placed.file.held().unwrap();
     let stage = Stage::new(Lifecycle::Ready);
     let (dropped, privacy, live) = (Arc::default(), everything(), Live::default());
     let sink = Sink {
-        connection: &connection,
+        connection: &mut connection,
         dropped: &dropped,
         privacy: &privacy,
         live: &live,
@@ -626,7 +630,7 @@ fn a_measure_that_fails_writes_nothing_and_names_its_call() {
         refused: std::cell::Cell::new(false),
     };
     let count = || -> i64 {
-        connection
+        sink.connection
             .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
             .unwrap()
     };
@@ -659,12 +663,12 @@ fn a_measure_that_fails_writes_nothing_and_names_its_call() {
 fn a_mount_with_too_little_free_room_writes_nothing() {
     let roots = roots();
     let _fake = tmpfs(&roots);
-    let (placed, connection) = placed(&roots);
+    let (placed, mut connection) = placed(&roots);
     let held = placed.file.held().unwrap();
     let stage = Stage::new(Lifecycle::Ready);
     let (dropped, privacy, live) = (Arc::default(), everything(), Live::default());
     let sink = Sink {
-        connection: &connection,
+        connection: &mut connection,
         dropped: &dropped,
         privacy: &privacy,
         live: &live,
@@ -679,7 +683,8 @@ fn a_mount_with_too_little_free_room_writes_nothing() {
         *stage.stall.lock().unwrap(),
         Some(admit::Stall::Full(Full::Mount { free })) if free == MIB
     ));
-    let rows: i64 = connection
+    let rows: i64 = sink
+        .connection
         .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
         .unwrap();
     assert_eq!(rows, 0);
@@ -783,12 +788,12 @@ fn count_rows(connection: &Connection) -> i64 {
 fn the_drain_of_a_stop_admits_the_rows_before_each_work() {
     let roots = roots();
     let _fake = tmpfs(&roots);
-    let (placed, connection) = placed(&roots);
+    let (placed, mut connection) = placed(&roots);
     let held = placed.file.held().unwrap();
     let stage = Stage::new(Lifecycle::Ready);
     let (dropped, privacy, live) = (Arc::default(), everything(), Live::default());
-    let sink = Sink {
-        connection: &connection,
+    let mut sink = Sink {
+        connection: &mut connection,
         dropped: &dropped,
         privacy: &privacy,
         live: &live,
@@ -817,14 +822,14 @@ fn the_drain_of_a_stop_admits_the_rows_before_each_work() {
     drop(rows);
     let path = placed.file.path().to_path_buf();
     drain(
-        &sink,
+        &mut sink,
         &waiting,
         &mut scrub::Scrub::owed_at_start(),
         &mut folding::Folding::of(placed.file.clone(), Arc::new(Limits::new(retention(30)))),
         &path,
     );
     hook::untake(held.path());
-    assert_eq!(count_rows(&connection), 0);
+    assert_eq!(count_rows(sink.connection), 0);
     // The fold has nothing to publish once the rows before it were lost; where it has, its room
     // decides.
     assert!(
@@ -877,9 +882,9 @@ fn a_checkpoint_that_fails_stops_the_writer_within_the_room_and_its_end_lets_it_
         turns.pass(&mut Vec::new());
     }
     assert_eq!(store.stall(), None, "the stall did not end");
-    let before = count_rows(&store.connection);
+    let before = count_rows(&store.connection.borrow());
     turns.rows(vec![t::row(t::facts(at, 1, 0, Source::Forwarded))]);
-    assert_eq!(count_rows(&store.connection), before + 1);
+    assert_eq!(count_rows(&store.connection.borrow()), before + 1);
 }
 
 /// A checkpoint that fails, step by step: the give-back after a step moves no page where the
@@ -923,7 +928,9 @@ fn a_step_back_moves_no_page_after_a_failed_checkpoint_or_without_room() {
 /// parts of its writer.
 struct Driven {
     placed: mount::Placed,
-    connection: Connection,
+    /// In a cell: [`Turns`] borrows it mutably for each of its calls, as the writer lends its
+    /// connection to a redaction, and the test reads it between them.
+    connection: std::cell::RefCell<Connection>,
     limits: Arc<Limits>,
     stage: Stage,
     dropped: Arc<Dropped>,
@@ -939,9 +946,9 @@ impl Driven {
     }
 
     /// The store at `placed`, through `connection`, with a `retention_mib` of `mib`.
-    fn of(placed: mount::Placed, connection: Connection, mib: u64) -> Self {
+    fn of(placed: mount::Placed, mut connection: Connection, mib: u64) -> Self {
         let room = placed.file.held().unwrap().room();
-        in_memory(&connection, placed.file.path(), room, None).unwrap();
+        in_memory(&mut connection, placed.file.path(), room, None).unwrap();
         admit::steps::hold(placed.file.held_shared());
         admit::writer::clear_data_aim();
         let limits = Arc::new(Limits::new(retention(mib)));
@@ -949,7 +956,7 @@ impl Driven {
         limits.bound(room);
         Self {
             placed,
-            connection,
+            connection: std::cell::RefCell::new(connection),
             limits,
             stage: Stage::new(Lifecycle::Ready),
             dropped: Arc::default(),
@@ -975,6 +982,7 @@ impl Driven {
     fn lost(&self) -> u64 {
         let written: i64 = self
             .connection
+            .borrow()
             .query_row("SELECT COALESCE(SUM(lost), 0) FROM drops", [], |row| {
                 row.get(0)
             })
@@ -985,6 +993,7 @@ impl Driven {
     /// The rows of the store whose moment is in `from..to`.
     fn kept(&self, from: i64, to: i64) -> u64 {
         self.connection
+            .borrow()
             .query_row(
                 "SELECT count(*) FROM queries WHERE at >= ?1 AND at < ?2",
                 params![from, to],
@@ -1029,7 +1038,9 @@ fn read_only(path: &Path) -> Connection {
 /// The end of each pass is `close_pass`, the function that `write_rows` calls too, so this helper
 /// cannot drift from the order of the writer; only the turn of the fold is left out.
 struct Turns<'a> {
-    sink: Sink<'a>,
+    store: &'a Driven,
+    /// Whether a write of this pass was refused, which the sink of each call carries on.
+    refused: bool,
     limits: &'a Arc<Limits>,
     path: PathBuf,
     room: Room,
@@ -1046,15 +1057,8 @@ impl<'a> Turns<'a> {
         let file = &store.placed.file;
         let held = file.held().unwrap();
         Self {
-            sink: Sink {
-                connection: &store.connection,
-                dropped: &store.dropped,
-                privacy: &store.privacy,
-                live: &store.live,
-                memory: Some(held),
-                stage: &store.stage,
-                refused: std::cell::Cell::new(false),
-            },
+            store,
+            refused: false,
             limits: &store.limits,
             path: file.path().to_path_buf(),
             room: held.room(),
@@ -1083,15 +1087,20 @@ impl<'a> Turns<'a> {
         let mut rows = rows;
         let mut rest = rows.split_off(rows.len() / BATCH * BATCH);
         self.rows(rows);
-        self.sink.write(&mut rest);
         let (done, answer) = std::sync::mpsc::channel();
-        do_work_within(
-            &self.sink,
-            Work::Fold { done },
-            &mut self.scrub,
-            &mut self.folding,
-            &self.path,
-        );
+        {
+            let mut connection = self.store.connection.borrow_mut();
+            let mut sink = sink_of(self.store, &mut connection, self.refused);
+            sink.write(&mut rest);
+            do_work_within(
+                &mut sink,
+                Work::Fold { done },
+                &mut self.scrub,
+                &mut self.folding,
+                &self.path,
+            );
+            self.refused = sink.refused.get();
+        }
         self.pruning.lists_changed();
         answer.try_recv().unwrap()
     }
@@ -1107,13 +1116,15 @@ impl<'a> Turns<'a> {
     /// scrub, the checkpoint of a stall and the rest). Then the files are within the room.
     fn pass(&mut self, batch: &mut Vec<QueryRow>) {
         let path = self.path.as_path();
-        let mut timing = upkeep::Timing::begin(path, self.sink.dropped.lost_to_a_full_queue());
+        let mut connection = self.store.connection.borrow_mut();
+        let sink = sink_of(self.store, &mut connection, self.refused);
+        let mut timing = upkeep::Timing::begin(path, sink.dropped.lost_to_a_full_queue());
         let wrote = batch.len();
         timing.lap(upkeep::Part::Other);
-        self.sink.write(batch);
+        sink.write(batch);
         timing.lap(upkeep::Part::Write);
         let passed = close_pass(
-            &self.sink,
+            &sink,
             self.limits,
             path,
             &mut PassState {
@@ -1126,6 +1137,8 @@ impl<'a> Turns<'a> {
             wrote,
             FoldTurnIn::LeftOut,
         );
+        self.refused = sink.refused.get();
+        drop(connection);
         assert_eq!(passed, Pass::On, "the counts of these tests fit their room");
         let taken = taken_in(&self.runtime);
         assert!(
@@ -1137,13 +1150,29 @@ impl<'a> Turns<'a> {
     /// The stop: what the queue holds is drained through the checks of the sink.
     fn stop(mut self, waiting: &std::sync::mpsc::Receiver<Work>) {
         self.folding.stop();
+        let mut connection = self.store.connection.borrow_mut();
+        let mut sink = sink_of(self.store, &mut connection, self.refused);
         drain(
-            &self.sink,
+            &mut sink,
             waiting,
             &mut self.scrub,
             &mut self.folding,
             &self.path,
         );
+    }
+}
+
+/// The sink of the writer of `store` for one call of [`Turns`], through `connection`, with the
+/// refusal of the pass so far: a pass of these tests spans calls.
+fn sink_of<'s>(store: &'s Driven, connection: &'s mut Connection, refused: bool) -> Sink<'s> {
+    Sink {
+        connection,
+        dropped: &store.dropped,
+        privacy: &store.privacy,
+        live: &store.live,
+        memory: store.placed.file.held(),
+        stage: &store.stage,
+        refused: std::cell::Cell::new(refused),
     }
 }
 
@@ -1169,7 +1198,7 @@ fn the_prune_by_size_keeps_up_with_the_rows_in_memory() {
     let mut at = (now_millis() / HOUR_MS - 2) * HOUR_MS;
     let mut most = 0;
     for turn in 0..80 {
-        let before = count_rows(&store.connection);
+        let before = count_rows(&store.connection.borrow());
         let rows = (0..256)
             .map(|_| {
                 at += 1;
@@ -1186,7 +1215,7 @@ fn the_prune_by_size_keeps_up_with_the_rows_in_memory() {
             .collect();
         let folded = turns.fold(rows);
         assert!(folded.is_ok(), "turn {turn}: {folded:?}");
-        let removed = (before + 256).saturating_sub(count_rows(&store.connection));
+        let removed = (before + 256).saturating_sub(count_rows(&store.connection.borrow()));
         most = most.max(removed);
         assert_eq!(store.stall(), None, "turn {turn}");
         assert!(taken(&roots) <= room.bytes(), "turn {turn}");
@@ -1247,7 +1276,7 @@ fn every_path_that_writes_stays_within_the_room() {
         .is_ok_and(|folded| folded.more)
     {}
     // The lists stand past their share, so the delete of all the hours at once is large.
-    let lists = share::lists_bytes(&store.connection).unwrap();
+    let lists = share::lists_bytes(&store.connection.borrow()).unwrap();
     let share = store.limits.get().share();
     assert!(
         lists > share,
@@ -1306,6 +1335,7 @@ fn every_path_that_writes_stays_within_the_room() {
     );
     let left: i64 = store
         .connection
+        .borrow()
         .query_row(
             "SELECT count(*) FROM stats_domains WHERE hour < ?1",
             [now - HOUR_MS],

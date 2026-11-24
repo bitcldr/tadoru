@@ -23,9 +23,28 @@ pub(super) fn root(log: &Log) -> std::path::PathBuf {
 }
 
 /// A redaction of `column` on the writer connection of `log`, as the writer runs it.
-pub(super) fn redact(log: &Log, column: Column, purge: bool) -> Result<usize, StoreError> {
+pub(super) fn redact(log: &mut Log, column: Column, purge: bool) -> Result<usize, StoreError> {
     redact_column(
-        &log.writer,
+        &mut log.writer,
+        &log.path,
+        column,
+        purge,
+        "test",
+        NOW,
+        &log.privacy,
+    )
+}
+
+/// [`redact`] under a [`scrub::Redacting`] of the writer connection of `log`, as the writer begins
+/// one: `secure_delete = ON` and `synchronous = FULL`, set back after it.
+pub(super) fn redact_redacting(
+    log: &mut Log,
+    column: Column,
+    purge: bool,
+) -> Result<usize, StoreError> {
+    let mut redacting = scrub::Redacting::begin(&mut log.writer)?;
+    redact_column(
+        redacting.connection(),
         &log.path,
         column,
         purge,
@@ -71,11 +90,11 @@ fn watch_the_update() -> Rc<Cell<bool>> {
 /// update starts before the refusal.
 #[test]
 fn a_redaction_without_room_refuses_before_its_update() {
-    let log = filled(300);
+    let mut log = filled(300);
     let carried = carrying(&log, Column::Name);
     let _room = Room::report(&root(&log), Reported::Free(1)).unwrap();
     let started = watch_the_update();
-    let refused = redact(&log, Column::Name, true);
+    let refused = redact(&mut log, Column::Name, true);
     redaction_steps::clear();
     let exact = exact_figure(&log.writer, Column::Name, true);
     assert_eq!(exact.1, Found::Exact);
@@ -101,7 +120,7 @@ fn a_redaction_without_room_refuses_before_its_update() {
 /// Break: compare the quick figure alone, and the redaction with the exact room refuses.
 #[test]
 fn the_exact_figure_decides_to_the_byte() {
-    let log = filled(300);
+    let mut log = filled(300);
     let (exact, _) = exact_figure(&log.writer, Column::Name, false);
     let exact = needed(&exact, true);
     let quick = needed(&quick_figure(&log.writer, Column::Name, false), true);
@@ -109,12 +128,12 @@ fn the_exact_figure_decides_to_the_byte() {
     {
         let _room = Room::report(&root(&log), Reported::Free(exact - 1)).unwrap();
         assert!(matches!(
-            redact(&log, Column::Name, false),
+            redact(&mut log, Column::Name, false),
             Err(StoreError::NoRoomToRedact { .. })
         ));
     }
     let _room = Room::report(&root(&log), Reported::Free(exact)).unwrap();
-    assert_eq!(redact(&log, Column::Name, false).unwrap(), 300);
+    assert_eq!(redact(&mut log, Column::Name, false).unwrap(), 300);
     assert_eq!(carrying(&log, Column::Name), 0);
     assert_eq!(redactions(&log), 1);
 }
@@ -123,12 +142,12 @@ fn the_exact_figure_decides_to_the_byte() {
 /// fit. Break: let the measure run on past its time, and the redaction clears.
 #[test]
 fn a_measure_past_its_time_refuses_with_the_quick_figure() {
-    let log = filled(300);
+    let mut log = filled(300);
     let (exact, _) = exact_figure(&log.writer, Column::Name, false);
     let quick = quick_figure(&log.writer, Column::Name, false);
     let _room = Room::report(&root(&log), Reported::Free(needed(&exact, true))).unwrap();
     BUDGET.with(|budget| budget.set(Some(Duration::ZERO)));
-    let refused = redact(&log, Column::Name, false);
+    let refused = redact(&mut log, Column::Name, false);
     BUDGET.with(|budget| budget.set(None));
     match refused {
         Err(StoreError::NoRoomToRedact { needed: asked, .. }) => {
@@ -139,12 +158,35 @@ fn a_measure_past_its_time_refuses_with_the_quick_figure() {
     assert_eq!(redactions(&log), 0);
 }
 
+/// The time of the exact measure stops a statement that runs past it, not only the steps between
+/// two statements: where no row carries a name any more, the measure reads every row in one
+/// statement, and checks its time nowhere else. Control: in its time, the same measure finds
+/// nothing to clear. Break: measure with no progress handler on the connection, and the statement
+/// runs to its end, past its time.
+#[test]
+fn the_time_of_the_measure_stops_a_statement_that_runs_past_it() {
+    let mut log = filled(2_000);
+    {
+        let _room = Room::report(&root(&log), Reported::Free(u64::MAX)).unwrap();
+        redact(&mut log, Column::Name, false).unwrap();
+    }
+    // A disk with no room at all, so the quick figure does not fit and the exact measure runs.
+    let _room = Room::report(&root(&log), Reported::Free(0)).unwrap();
+    let measured =
+        room::redaction::room_of(&mut log.writer, &log.path, Column::Name, false).unwrap();
+    assert_eq!(measured.measured.found, Found::NothingToClear, "control");
+    BUDGET.with(|budget| budget.set(Some(Duration::ZERO)));
+    let measured = room::redaction::room_of(&mut log.writer, &log.path, Column::Name, false);
+    BUDGET.with(|budget| budget.set(None));
+    assert_eq!(measured.unwrap().measured.found, Found::OutOfTime);
+}
+
 /// The free space is read again just before the decision: room that went while the redaction
 /// measured is room that it does not count. Break: decide on the free space read before the
 /// measure, and the redaction clears.
 #[test]
 fn the_free_space_is_read_again_before_the_decision() {
-    let log = filled(300);
+    let mut log = filled(300);
     let state_root = root(&log);
     let _room = Room::report(&state_root, Reported::Free(u64::MAX)).unwrap();
     let lower: Rc<RefCell<Option<Room>>> = Rc::new(RefCell::new(None));
@@ -154,7 +196,7 @@ fn the_free_space_is_read_again_before_the_decision() {
             *held.borrow_mut() = Some(Room::report(&state_root, Reported::Free(1)).unwrap());
         }
     });
-    let refused = redact(&log, Column::Name, false);
+    let refused = redact(&mut log, Column::Name, false);
     redaction_steps::clear();
     assert!(
         matches!(refused, Err(StoreError::NoRoomToRedact { free: 1, .. })),
@@ -168,10 +210,10 @@ fn the_free_space_is_read_again_before_the_decision() {
 /// trees of a cleared column, and the second redaction refuses.
 #[test]
 fn a_cleared_column_needs_no_room_for_the_table() {
-    let log = filled(300);
+    let mut log = filled(300);
     {
         let _room = Room::report(&root(&log), Reported::Free(u64::MAX)).unwrap();
-        redact(&log, Column::Name, false).unwrap();
+        redact(&mut log, Column::Name, false).unwrap();
     }
     let (figure, found) = exact_figure(&log.writer, Column::Name, false);
     assert_eq!(found, Found::NothingToClear);
@@ -181,7 +223,7 @@ fn a_cleared_column_needs_no_room_for_the_table() {
         "{figure:?}"
     );
     let _room = Room::report(&root(&log), Reported::Free(needed(&figure, true))).unwrap();
-    assert_eq!(redact(&log, Column::Name, false).unwrap(), 0);
+    assert_eq!(redact(&mut log, Column::Name, false).unwrap(), 0);
     assert_eq!(redactions(&log), 2);
 }
 
@@ -189,7 +231,7 @@ fn a_cleared_column_needs_no_room_for_the_table() {
 /// file, clears them. Break: decide on the quick figure alone, and the redaction refuses.
 #[test]
 fn a_redaction_of_few_rows_beside_large_lists_clears() {
-    let log = log();
+    let mut log = log();
     for hour in 1..=40 {
         log.write(&questions(HOUR - hour * HOUR_MS, 120));
     }
@@ -202,7 +244,7 @@ fn a_redaction_of_few_rows_beside_large_lists_clears() {
         .unwrap();
     let (kept, _) = exact_figure(&log.writer, Column::Name, false);
     let _room = Room::report(&root(&log), Reported::Free(needed(&kept, true))).unwrap();
-    assert_eq!(redact(&log, Column::Name, false).unwrap(), 240);
+    assert_eq!(redact(&mut log, Column::Name, false).unwrap(), 240);
 }
 
 /// A redaction of `client` with too little room for the fold of its waiting rows folds nothing,
@@ -210,12 +252,12 @@ fn a_redaction_of_few_rows_beside_large_lists_clears() {
 /// and commit before the check, and the watermark moves.
 #[test]
 fn a_refused_redaction_of_clients_folds_nothing() {
-    let log = filled(100);
+    let mut log = filled(100);
     log.write(&questions(HOUR, 50));
     let watermark = log.watermark();
     let _room = Room::report(&root(&log), Reported::Free(1)).unwrap();
     assert!(matches!(
-        redact(&log, Column::Client, false),
+        redact(&mut log, Column::Client, false),
         Err(StoreError::NoRoomToRedact { .. })
     ));
     assert_eq!(log.watermark(), watermark, "a refused redaction folded");
@@ -229,14 +271,14 @@ fn a_refused_redaction_of_clients_folds_nothing() {
 /// call clears the rows.
 #[test]
 fn a_redaction_of_clients_before_the_switches_refuses() {
-    let log = filled(100);
+    let mut log = filled(100);
     log.write(&questions(HOUR, 50));
     let watermark = log.watermark();
     let unknown = Switches::default();
     let _room = Room::report(&root(&log), Reported::Free(u64::MAX)).unwrap();
     let began = Instant::now();
     let refused = redact_column(
-        &log.writer,
+        &mut log.writer,
         &log.path,
         Column::Client,
         false,
@@ -252,7 +294,7 @@ fn a_redaction_of_clients_before_the_switches_refuses() {
     assert_eq!(carrying(&log, Column::Client), 150);
     assert_eq!(log.watermark(), watermark, "a refused redaction folded");
     assert_eq!(redactions(&log), 0);
-    assert_eq!(redact(&log, Column::Client, false).unwrap(), 150);
+    assert_eq!(redact(&mut log, Column::Client, false).unwrap(), 150);
     assert_eq!(redactions(&log), 1);
 }
 
@@ -261,13 +303,13 @@ fn a_redaction_of_clients_before_the_switches_refuses() {
 /// the log alone, and the first redaction clears.
 #[test]
 fn a_temporary_directory_apart_is_checked_on_its_own() {
-    let log = filled(300);
+    let mut log = filled(300);
     let elsewhere = tempfile::tempdir().unwrap();
     let state_root = root(&log);
     let _room = Room::report(&state_root, Reported::Free(u64::MAX)).unwrap();
     {
         let _apart = TempApart::report(&state_root, elsewhere.path(), Some(0));
-        match redact(&log, Column::Client, false) {
+        match redact(&mut log, Column::Client, false) {
             Err(StoreError::NoTempRoomToRedact {
                 directory, free, ..
             }) => {
@@ -277,7 +319,7 @@ fn a_temporary_directory_apart_is_checked_on_its_own() {
         }
     }
     let _apart = TempApart::report(&state_root, elsewhere.path(), Some(u64::MAX));
-    assert_eq!(redact(&log, Column::Client, false).unwrap(), 300);
+    assert_eq!(redact(&mut log, Column::Client, false).unwrap(), 300);
 }
 
 /// A redaction of `client` where no row carries a client still folds the waiting rows, whose names
@@ -285,7 +327,7 @@ fn a_temporary_directory_apart_is_checked_on_its_own() {
 /// count no temporary files where the `UPDATE` clears nothing, and the redaction clears.
 #[test]
 fn the_sorts_of_the_fold_count_where_nothing_is_cleared() {
-    let log = filled(100);
+    let mut log = filled(100);
     log.privacy.set(crate::Privacy {
         store_names: true,
         store_clients: false,
@@ -302,7 +344,7 @@ fn the_sorts_of_the_fold_count_where_nothing_is_cleared() {
     let _room = Room::report(&state_root, Reported::Free(u64::MAX)).unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
     let _apart = TempApart::report(&state_root, elsewhere.path(), Some(0));
-    match redact(&log, Column::Client, false) {
+    match redact(&mut log, Column::Client, false) {
         Err(StoreError::NoTempRoomToRedact { needed, free, .. }) => {
             assert!(needed > 0);
             assert_eq!(free, 0);
@@ -316,21 +358,21 @@ fn the_sorts_of_the_fold_count_where_nothing_is_cleared() {
 /// the log, and a redaction with the room of the log alone refuses.
 #[test]
 fn an_unread_temporary_disk_is_not_the_disk_of_the_log() {
-    let log = filled(300);
+    let mut log = filled(300);
     let state_root = root(&log);
     let (exact, _) = exact_figure(&log.writer, Column::Client, false);
     assert!(exact.temp > 0);
     let elsewhere = tempfile::tempdir().unwrap();
     let _apart = TempApart::report(&state_root, elsewhere.path(), None);
     let _room = Room::report(&state_root, Reported::Free(needed(&exact, false))).unwrap();
-    assert_eq!(redact(&log, Column::Client, false).unwrap(), 300);
+    assert_eq!(redact(&mut log, Column::Client, false).unwrap(), 300);
 }
 
 /// A second reading of the free space that fails, after a first that is short, decides on the
 /// first: the redaction refuses. Break: run unchecked where the second reading fails, and it clears.
 #[test]
 fn a_failed_second_reading_decides_on_the_first() {
-    let log = filled(300);
+    let mut log = filled(300);
     let state_root = root(&log);
     let _room = Room::report(&state_root, Reported::Free(1)).unwrap();
     let failed: Rc<RefCell<Option<Room>>> = Rc::new(RefCell::new(None));
@@ -340,7 +382,7 @@ fn a_failed_second_reading_decides_on_the_first() {
             *held.borrow_mut() = Some(Room::report(&state_root, Reported::Failed).unwrap());
         }
     });
-    let refused = redact(&log, Column::Name, false);
+    let refused = redact(&mut log, Column::Name, false);
     redaction_steps::clear();
     assert!(
         matches!(refused, Err(StoreError::NoRoomToRedact { free: 1, .. })),
@@ -353,13 +395,14 @@ fn a_failed_second_reading_decides_on_the_first() {
 /// disk is short, and the figure is the exact one.
 #[test]
 fn a_short_temporary_disk_alone_skips_the_exact_measure() {
-    let log = filled(300);
+    let mut log = filled(300);
     let state_root = root(&log);
     let _room = Room::report(&state_root, Reported::Free(u64::MAX)).unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
     let _apart = TempApart::report(&state_root, elsewhere.path(), Some(0));
     log.writer.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let measured = room::redaction::room_of(&log.writer, &log.path, Column::Name, false).unwrap();
+    let measured =
+        room::redaction::room_of(&mut log.writer, &log.path, Column::Name, false).unwrap();
     log.writer.execute_batch("ROLLBACK").unwrap();
     assert_eq!(measured.measured.found, Found::Quick);
     assert!(matches!(
@@ -374,13 +417,13 @@ fn a_short_temporary_disk_alone_skips_the_exact_measure() {
 #[test]
 fn the_fold_comes_after_the_decision() {
     let order = |free: u64| -> Vec<Step> {
-        let log = filled(100);
+        let mut log = filled(100);
         log.write(&questions(HOUR, 20));
         let _room = Room::report(&root(&log), Reported::Free(free)).unwrap();
         let seen: Rc<RefCell<Vec<Step>>> = Rc::new(RefCell::new(Vec::new()));
         let record = Rc::clone(&seen);
         redaction_steps::set(move |step| record.borrow_mut().push(step));
-        let _ = redact(&log, Column::Client, false);
+        let _ = redact(&mut log, Column::Client, false);
         redaction_steps::clear();
         seen.borrow().clone()
     };
@@ -410,14 +453,14 @@ fn a_directory_beside_the_log_is_on_its_disk() {
 /// of the rows, and the frames pass it.
 #[test]
 fn the_fold_frees_the_lists_that_its_hours_hold() {
-    let log = log();
+    let mut log = log();
     for back in 0..3 {
         log.write(&long_named(HOUR - back * HOUR_MS, 1000, 1000));
     }
     log.fold();
     let state_root = root(&log);
     let _room = Room::report(&state_root, Reported::Free(u64::MAX)).unwrap();
-    redact(&log, Column::Name, false).unwrap();
+    redact(&mut log, Column::Name, false).unwrap();
     // Rows with no name wait in the same hours, so the lists of the fold are of `other` alone.
     for back in 0..3 {
         let rows: Vec<QueryRow> = (0..50)
@@ -439,10 +482,7 @@ fn the_fold_frees_the_lists_that_its_hours_hold() {
     room::checkpoint_now(&log.writer, &log.path);
     let (figure, _) = exact_figure(&log.writer, Column::Client, false);
     let wal_before = sizes(&log.path).1;
-    {
-        let _redacting = scrub::Redacting::begin(&log.writer).unwrap();
-        redact(&log, Column::Client, false).unwrap();
-    }
+    redact_redacting(&mut log, Column::Client, false).unwrap();
     let frames = sizes(&log.path).1.saturating_sub(wal_before);
     assert!(frames <= figure.frames(), "{frames} {figure:?}");
 }
@@ -452,7 +492,7 @@ fn the_fold_frees_the_lists_that_its_hours_hold() {
 /// refuses it. Break: count the sorts of the fold from the questions alone, and it clears.
 #[test]
 fn a_backlog_of_updates_counts_its_sort() {
-    let log = filled(50);
+    let mut log = filled(50);
     log.privacy.set(crate::Privacy {
         store_names: true,
         store_clients: false,
@@ -479,7 +519,7 @@ fn a_backlog_of_updates_counts_its_sort() {
     let _apart = TempApart::report(&state_root, elsewhere.path(), Some(0));
     assert!(
         matches!(
-            redact(&log, Column::Client, false),
+            redact(&mut log, Column::Client, false),
             Err(StoreError::NoTempRoomToRedact { free: 0, .. })
         ),
         "a backlog of updates passed a full temporary disk"
@@ -537,7 +577,7 @@ fn the_measure_writes_no_temporary_tree() {
 /// unchecked.
 #[test]
 fn a_failed_first_reading_is_read_again() {
-    let log = filled(300);
+    let mut log = filled(300);
     let state_root = root(&log);
     let _room = Room::report(&state_root, Reported::Failed).unwrap();
     let short: Rc<RefCell<Option<Room>>> = Rc::new(RefCell::new(None));
@@ -547,7 +587,7 @@ fn a_failed_first_reading_is_read_again() {
             *held.borrow_mut() = Some(Room::report(&state_root, Reported::Free(1)).unwrap());
         }
     });
-    let refused = redact(&log, Column::Name, false);
+    let refused = redact(&mut log, Column::Name, false);
     redaction_steps::clear();
     assert!(
         matches!(refused, Err(StoreError::NoRoomToRedact { free: 1, .. })),
@@ -560,13 +600,13 @@ fn a_failed_first_reading_is_read_again() {
 /// unread, and the redaction clears.
 #[test]
 fn an_unread_log_disk_still_checks_the_temporary_disk() {
-    let log = filled(300);
+    let mut log = filled(300);
     let state_root = root(&log);
     let _room = Room::report(&state_root, Reported::Failed).unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
     let _apart = TempApart::report(&state_root, elsewhere.path(), Some(0));
     assert!(matches!(
-        redact(&log, Column::Client, false),
+        redact(&mut log, Column::Client, false),
         Err(StoreError::NoTempRoomToRedact { free: 0, .. })
     ));
 }
@@ -574,9 +614,9 @@ fn an_unread_log_disk_still_checks_the_temporary_disk() {
 /// Where the free space cannot be read, the redaction runs without its check.
 #[test]
 fn an_unread_free_space_lets_the_redaction_run() {
-    let log = filled(100);
+    let mut log = filled(100);
     let _room = Room::report(&root(&log), Reported::Failed).unwrap();
-    assert_eq!(redact(&log, Column::Name, true).unwrap(), 100);
+    assert_eq!(redact(&mut log, Column::Name, true).unwrap(), 100);
 }
 
 /// The sizes of the file and its `-wal`.
@@ -665,7 +705,7 @@ fn peak_of(page_size: u64, way: Way) -> (Peak, Figure) {
     ))
     .unwrap();
     drop(made);
-    let log = super::live_tests::log_in(dir, Live::default());
+    let mut log = super::live_tests::log_in(dir, Live::default());
     log.write(&questions(HOUR - 3 * HOUR_MS, 1500));
     log.fold();
     let (column, purge) = match way {
@@ -713,10 +753,7 @@ fn peak_of(page_size: u64, way: Way) -> (Peak, Figure) {
         most
     });
     let _room = Room::report(&root(&log), Reported::Free(u64::MAX)).unwrap();
-    {
-        let _redacting = scrub::Redacting::begin(&log.writer).unwrap();
-        redact(&log, column, purge).unwrap();
-    }
+    redact_redacting(&mut log, column, purge).unwrap();
     let mut peak = Peak {
         frames: sizes(&log.path).1.saturating_sub(wal_before),
         ..Peak::default()

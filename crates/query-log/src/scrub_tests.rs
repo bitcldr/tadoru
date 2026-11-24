@@ -769,7 +769,7 @@ fn the_answer_comes_before_the_scrub_ends() {
 #[test]
 fn the_guard_sets_the_writer_back() {
     let dir = tempfile::tempdir().unwrap();
-    let connection = writer_at(&dir.path().join(FILE));
+    let mut connection = writer_at(&dir.path().join(FILE));
     let settings = |connection: &Connection| {
         (
             pragma(connection, "secure_delete").unwrap(),
@@ -779,15 +779,15 @@ fn the_guard_sets_the_writer_back() {
     // 2 is `FAST` and 1 is `NORMAL`; 1 is `ON` and 2 is `FULL`.
     assert_eq!(settings(&connection), (2, 1));
     {
-        let _redacting = Redacting::begin(&connection).unwrap();
-        assert_eq!(settings(&connection), (1, 2));
+        let mut redacting = Redacting::begin(&mut connection).unwrap();
+        assert_eq!(settings(redacting.connection()), (1, 2));
     }
     assert_eq!(settings(&connection), (2, 1));
 
     // Inside a transaction SQLite refuses the change of `synchronous`, so the begin fails after it
     // set `ON`, and the drop sets `FAST` back.
     connection.execute_batch("BEGIN").unwrap();
-    assert!(Redacting::begin(&connection).is_err());
+    assert!(Redacting::begin(&mut connection).is_err());
     assert_eq!(pragma(&connection, "secure_delete").unwrap(), 2);
     connection.execute_batch("ROLLBACK").unwrap();
     assert_eq!(settings(&connection), (2, 1));
@@ -796,7 +796,7 @@ fn the_guard_sets_the_writer_back() {
     connection
         .execute_batch("PRAGMA secure_delete = ON; PRAGMA synchronous = FULL;")
         .unwrap();
-    drop(Redacting::begin(&connection).unwrap());
+    drop(Redacting::begin(&mut connection).unwrap());
     assert_eq!(
         settings(&connection),
         (1, 2),
@@ -1029,7 +1029,7 @@ fn any_mix_of_rows_leaves_no_cleared_byte_in_a_free_page_or_the_log() {
         let mut rng = StdRng::seed_from_u64(seed);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE);
-        let connection = writer_at(&path);
+        let mut connection = writer_at(&path);
         let old = now_millis() - 40 * 24 * HOUR_MS;
         let many = rng.random_range(2..400);
         let mut pruned = Vec::new();
@@ -1060,7 +1060,7 @@ fn any_mix_of_rows_leaves_no_cleared_byte_in_a_free_page_or_the_log() {
         let (done, answer) = std::sync::mpsc::channel();
         let mut scrub = Scrub::owed_at_start();
         do_work(
-            &connection,
+            &mut connection,
             Work::Redact {
                 column: Column::Name,
                 purge: true,
@@ -1119,7 +1119,7 @@ fn any_mix_of_rows_leaves_no_cleared_byte_in_a_free_page_or_the_log() {
 fn a_reused_overflow_page_can_keep_a_cleared_name_only_in_a_page_in_use() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE);
-    let connection = writer_at(&path);
+    let mut connection = writer_at(&path);
     let name = marker("clientname", 0);
     let old = now_millis() - 40 * 24 * HOUR_MS;
     write(
@@ -1147,7 +1147,7 @@ fn a_reused_overflow_page_can_keep_a_cleared_name_only_in_a_page_in_use() {
     let (done, answer) = std::sync::mpsc::channel();
     let mut scrub = Scrub::owed_at_start();
     do_work(
-        &connection,
+        &mut connection,
         Work::Redact {
             column: Column::Client,
             purge: true,
@@ -1178,7 +1178,7 @@ fn a_reused_overflow_page_can_keep_a_cleared_name_only_in_a_page_in_use() {
 fn short_rows_pruned_one_in_two_leave_no_name_in_a_free_page_or_the_log() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE);
-    let connection = writer_at(&path);
+    let mut connection = writer_at(&path);
     let old = now_millis() - 40 * 24 * HOUR_MS;
     let rows: Vec<QueryRow> = (0..3000)
         .map(|row| marked(if row % 2 == 1 { old } else { now_millis() }, row, false))
@@ -1201,7 +1201,7 @@ fn short_rows_pruned_one_in_two_leave_no_name_in_a_free_page_or_the_log() {
     let (done, answer) = std::sync::mpsc::channel();
     let mut scrub = Scrub::owed_at_start();
     do_work(
-        &connection,
+        &mut connection,
         Work::Redact {
             column: Column::Name,
             purge: true,
@@ -1404,7 +1404,7 @@ fn a_held_log_takes_no_vacuum_in_a_file_without_auto_vacuum() {
 fn the_gauge_reads_1_from_a_redaction_until_its_scrub_ends() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE);
-    let connection = with_free_pages(&path, 30);
+    let mut connection = with_free_pages(&path, 30);
     let counted = Counted::default();
     let mut scrub = Scrub::owed_at_start();
     metrics::with_local_recorder(&counted, || {
@@ -1423,7 +1423,7 @@ fn the_gauge_reads_1_from_a_redaction_until_its_scrub_ends() {
     let (done, answer) = std::sync::mpsc::channel();
     metrics::with_local_recorder(&counted, || {
         do_work(
-            &connection,
+            &mut connection,
             Work::Redact {
                 column: Column::Name,
                 purge: true,
@@ -1668,7 +1668,7 @@ fn the_cost_of_a_redaction_and_its_scrub() {
         std::fs::create_dir(&place).unwrap();
         let path = place.join(FILE);
         std::fs::copy(&source, &path).unwrap();
-        let connection = writer_at(&path);
+        let mut connection = writer_at(&path);
         if matches!(variant, Variant::RolledBack) {
             connection
                 .execute_batch(
@@ -1690,15 +1690,30 @@ fn the_cost_of_a_redaction_and_its_scrub() {
                 connection
                     .pragma_update(None, "synchronous", "FULL")
                     .unwrap();
-                let answer =
-                    redact_column(&connection, &path, column, true, "alice", 1, &everything());
+                let answer = redact_column(
+                    &mut connection,
+                    &path,
+                    column,
+                    true,
+                    "alice",
+                    1,
+                    &everything(),
+                );
                 connection
                     .pragma_update(None, "synchronous", "NORMAL")
                     .unwrap();
                 answer
             }
-            _ => Redacting::begin(&connection).and_then(|_redacting| {
-                redact_column(&connection, &path, column, true, "alice", 1, &everything())
+            _ => Redacting::begin(&mut connection).and_then(|mut redacting| {
+                redact_column(
+                    redacting.connection(),
+                    &path,
+                    column,
+                    true,
+                    "alice",
+                    1,
+                    &everything(),
+                )
             }),
         };
         let redacted = started.elapsed();

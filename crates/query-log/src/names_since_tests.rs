@@ -163,14 +163,14 @@ fn each_list_answers_the_oldest_hour_of_its_own() {
 /// Break: read the three lists together, and the names answer the hour of the clients.
 #[test]
 fn a_purge_of_names_answers_none_until_a_later_hour_holds_names() {
-    let log = log();
+    let mut log = log();
     log.write(&[
         t::row(blocked(back(3) + 1, Some("ads.example."), 1)),
         t::row(blocked(back(2) + 1, Some("ads.example."), 1)),
     ]);
     log.fold();
     redact_column(
-        &log.writer,
+        &mut log.writer,
         &log.path,
         Column::Name,
         true,
@@ -243,11 +243,11 @@ fn a_live_hour_with_names_off_keeps_its_folded_names() {
 /// folded list of a replaced hour too, and the live read answers the hour.
 #[test]
 fn a_live_list_that_names_nothing_replaces_the_folded_names() {
-    let log = log();
+    let mut log = log();
     log.write(&[t::row(blocked(HOUR + 1, Some("ads.example."), 1))]);
     log.fold();
     redact_column(
-        &log.writer,
+        &mut log.writer,
         &log.path,
         Column::Name,
         false,
@@ -402,14 +402,14 @@ fn an_hour_before_names_since_is_not_missing() {
 /// Break: answer false for every folded hour, and the names and the blocked names miss nothing.
 #[test]
 fn an_hour_that_a_purge_cleared_is_missing() {
-    let log = log();
+    let mut log = log();
     log.write(&[
         t::row(blocked(back(3) + 1, Some("ads.example."), 1)),
         t::row(blocked(back(2) + 1, Some("ads.example."), 1)),
     ]);
     log.fold();
     redact_column(
-        &log.writer,
+        &mut log.writer,
         &log.path,
         Column::Name,
         true,

@@ -318,28 +318,33 @@ fn stays_bytes(connection: &Connection) -> u64 {
 /// transaction. The drop sets back the two settings that the connection had before, on every exit,
 /// so a writer that runs at `ON` for every write keeps it.
 pub(super) struct Redacting<'c> {
-    connection: &'c Connection,
+    connection: &'c mut Connection,
     /// `secure_delete` and `synchronous` before, as SQLite reads them back.
     before: (i64, i64),
 }
 
 impl<'c> Redacting<'c> {
-    pub(super) fn begin(connection: &'c Connection) -> Result<Self, StoreError> {
-        let read = |name: &str| -> Result<i64, StoreError> {
+    pub(super) fn begin(connection: &'c mut Connection) -> Result<Self, StoreError> {
+        let read = |connection: &Connection, name: &str| -> Result<i64, StoreError> {
             connection
                 .query_row(&format!("PRAGMA {name}"), [], |row| row.get(0))
                 .map_err(|error| StoreError::failed("setting up a redaction", &error))
         };
-        let before = (read("secure_delete")?, read("synchronous")?);
+        let before = (
+            read(connection, "secure_delete")?,
+            read(connection, "synchronous")?,
+        );
         // Made before the first change, so a setting that fails half way is set back by the drop.
         let guard = Self { connection, before };
-        let zeroing: i64 = connection
+        let zeroing: i64 = guard
+            .connection
             .query_row("PRAGMA secure_delete = ON", [], |row| row.get(0))
             .map_err(|error| StoreError::failed("zeroing what a redaction frees", &error))?;
-        connection
+        guard
+            .connection
             .pragma_update(None, "synchronous", "FULL")
             .map_err(|error| StoreError::failed("syncing the commit of a redaction", &error))?;
-        let synchronous = read("synchronous")?;
+        let synchronous = read(guard.connection, "synchronous")?;
         // 1 is `ON`, and 2 is `FULL`.
         if zeroing != 1 || synchronous != 2 {
             return Err(StoreError::Failed {
@@ -350,6 +355,12 @@ impl<'c> Redacting<'c> {
             });
         }
         Ok(guard)
+    }
+
+    /// The connection, for the statements of the redaction. It is borrowed mutably, as the
+    /// measure of the room puts a handler on it.
+    pub(super) fn connection(&mut self) -> &mut Connection {
+        self.connection
     }
 }
 

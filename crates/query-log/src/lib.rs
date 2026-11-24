@@ -29,6 +29,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sqlite_base::error;
 use tadoru_core::{ClientName, GroupName, Transport, Validation};
 
+use crate::checks::Checks;
 use crate::row::NameFacts;
 
 pub use crate::error::StoreError;
@@ -60,6 +61,7 @@ pub(crate) mod admit;
 mod admit_tests;
 #[cfg(test)]
 mod budget_tests;
+mod checks;
 #[cfg(test)]
 mod count_tests;
 #[cfg(test)]
@@ -3083,7 +3085,7 @@ fn close_pass(
         scrub,
         slow,
     } = state;
-    let connection = sink.connection;
+    let connection = &*sink.connection;
     let dropped = sink.dropped;
     // Whatever the query path dropped since the last pass, written down once
     // rather than per row: the row that was dropped is gone, and what a reader
@@ -3225,7 +3227,7 @@ enum Ended {
 // argument is a part of the store of its own.
 #[allow(clippy::too_many_arguments)]
 fn write_rows(
-    connection: Connection,
+    mut connection: Connection,
     waiting: &std::sync::mpsc::Receiver<Work>,
     dropped: &Arc<Dropped>,
     retention: &Arc<Limits>,
@@ -3237,8 +3239,8 @@ fn write_rows(
 ) -> Ended {
     let path = file.path();
     admit::steps::hold(file.held_shared());
-    let sink = Sink {
-        connection: &connection,
+    let mut sink = Sink {
+        connection: &mut connection,
         dropped,
         privacy,
         live,
@@ -3308,7 +3310,7 @@ fn write_rows(
                         Work::Redact { .. } => upkeep::Part::Redact,
                         _ => upkeep::Part::Fold,
                     };
-                    do_work_within(&sink, work, &mut scrub, &mut folding, path);
+                    do_work_within(&mut sink, work, &mut scrub, &mut folding, path);
                     timing.lap(part);
                     pruning.lists_changed();
                 }
@@ -3364,7 +3366,7 @@ fn write_rows(
             //
             // The pass that reads ends first, so no thread of this writer outlives it.
             folding.stop();
-            drain(&sink, waiting, &mut scrub, &mut folding, path);
+            drain(&mut sink, waiting, &mut scrub, &mut folding, path);
             return Ended::Stopped;
         }
 
@@ -3592,7 +3594,7 @@ fn open_in_thread(
     };
     // Whether the check right after the open of SQLite refused the file that it found.
     let elsewhere = std::cell::Cell::new(false);
-    let within = |held: &mount::Held, connection: &Connection| {
+    let within = |held: &mount::Held, connection: &mut Connection| {
         held.holds_file().map_err(|problem| {
             elsewhere.set(true);
             StoreError::Unopenable {
@@ -3790,7 +3792,7 @@ fn reset_stopped(stage: &Stage, held: &mount::Held, stopped: reset::Stopped) -> 
 ///   at 4 MiB, which is a quarter of the least room;
 /// - the guard of the memory of its statements, which the writer keeps on its thread.
 fn in_memory(
-    connection: &Connection,
+    connection: &mut Connection,
     path: &Path,
     room: Room,
     watch: Option<&guard::Watch>,
@@ -4064,9 +4066,10 @@ pub(crate) mod written_batches {
 }
 
 /// Where the writer writes its rows: its connection, what it counts, and in memory the held
-/// directory and the stage that keeps why it writes no row (`telemetry::admit`).
+/// directory and the stage that keeps why it writes no row (`telemetry::admit`). The connection is
+/// borrowed mutably, as the measure of a redaction puts a handler on it.
 struct Sink<'a> {
-    connection: &'a Connection,
+    connection: &'a mut Connection,
     dropped: &'a Arc<Dropped>,
     privacy: &'a Switches,
     live: &'a Live,
@@ -4151,29 +4154,17 @@ impl Sink<'_> {
         }
     }
 
-    /// Whether a write that grows the store by `bound` may go now. On the disk it may. In memory
-    /// the measure decides, and keeps why it may not. The error is `Some` for a measure that
-    /// failed, and `None` for a store with no room.
+    /// Whether a write that grows the store by `bound` may go now ([`Checks::admits`]).
     fn admits(&self, bound: u64) -> Result<(), Option<StoreError>> {
-        let Some(held) = self.memory else {
-            return Ok(());
-        };
-        match admit::check(held, self.connection, bound, admit::Kind::Grows) {
-            admit::Admission::Admitted => Ok(()),
-            admit::Admission::Full(full) => {
-                self.refused.set(true);
-                self.stage.stall(Some(admit::Stall::Full(full)));
-                Err(None)
-            }
-            admit::Admission::Unmeasured(unmeasured) => {
-                let error = StoreError::Failed {
-                    operation: "measuring the room of the query log in memory",
-                    problem: unmeasured.to_string(),
-                };
-                self.refused.set(true);
-                self.stage.stall(Some(admit::Stall::Unmeasured(unmeasured)));
-                Err(Some(error))
-            }
+        self.checks().admits(self.connection, bound)
+    }
+
+    /// What the checks of the room read, apart from the connection.
+    fn checks(&self) -> Checks<'_> {
+        Checks {
+            memory: self.memory,
+            stage: self.stage,
+            refused: &self.refused,
         }
     }
 
@@ -4191,48 +4182,6 @@ impl Sink<'_> {
                 admit::reserve(held.room()),
                 admit::Kind::Frees,
             ) == admit::Admission::Admitted
-    }
-
-    /// Whether a store in memory has room for the publication of `folds`, a fold of the writer:
-    /// its bound, with the rows that it deletes, as a write that grows. On the
-    /// disk it has.
-    fn fold_room(&self, connection: &Connection, folds: &[HourFold]) -> Result<(), StoreError> {
-        if self.memory.is_none() {
-            return Ok(());
-        }
-        let bound = fold_bound(connection, folds)?;
-        match self.admits(bound) {
-            // The lower aim for the data stays until the publication commits.
-            Ok(()) => Ok(()),
-            Err(error) => {
-                if let Some(held) = self.memory {
-                    aim_for_a_fold(connection, held, bound);
-                }
-                Err(error.unwrap_or(StoreError::Failed {
-                    operation: "folding the query log",
-                    problem: String::from("the query log in memory has no room for this fold now"),
-                }))
-            }
-        }
-    }
-}
-
-/// In memory, where the room refused a publication of the fold whose bound is `bound`: the data is
-/// held lower by what the room lacked, so the prune frees it, the oldest rows a little sooner, and
-/// the next publication fits. The statistics keep up at every room.
-fn aim_for_a_fold(connection: &Connection, held: &mount::Held, bound: u64) {
-    let Ok(measure) = admit::measure(held, connection) else {
-        return;
-    };
-    let room = held.room();
-    let left = room
-        .bytes()
-        .saturating_sub(admit::reserve(room))
-        .saturating_sub(measure.taken);
-    let lacking = bound.saturating_sub(left);
-    if lacking > 0 {
-        let data = live_bytes(connection, &held.path().join(FILE));
-        admit::writer::aim_data_at(data.saturating_sub(lacking));
     }
 }
 
@@ -4316,7 +4265,7 @@ fn batch_was_full(error: &StoreError) -> bool {
 /// Both move the generation of the fold, so no pass that a thread read before them writes.
 #[cfg(test)]
 fn do_work(
-    connection: &Connection,
+    connection: &mut Connection,
     work: Work,
     privacy: &Switches,
     scrub: &mut scrub::Scrub,
@@ -4331,12 +4280,17 @@ fn do_work(
 /// [`do_work`] with the checks of `sink`: in memory, a fold of the writer is published only where
 /// the store has room for it.
 fn do_work_within(
-    sink: &Sink<'_>,
+    sink: &mut Sink<'_>,
     work: Work,
     scrub: &mut scrub::Scrub,
     folding: &mut folding::Folding,
     path: &Path,
 ) {
+    let checks = Checks {
+        memory: sink.memory,
+        stage: sink.stage,
+        refused: &sink.refused,
+    };
     do_work_checked(
         sink.connection,
         work,
@@ -4344,7 +4298,7 @@ fn do_work_within(
         scrub,
         folding,
         path,
-        &|connection, folds| sink.fold_room(connection, folds),
+        &|connection, folds| checks.fold_room(connection, folds),
     );
 }
 
@@ -4353,7 +4307,7 @@ type FoldRoom<'a> = &'a dyn Fn(&Connection, &[HourFold]) -> Result<(), StoreErro
 
 #[allow(clippy::too_many_arguments)]
 fn do_work_checked(
-    connection: &Connection,
+    connection: &mut Connection,
     work: Work,
     privacy: &Switches,
     scrub: &mut scrub::Scrub,
@@ -4399,10 +4353,16 @@ fn do_work_checked(
         let _ = done.send(Err(StoreError::PrivacyNotRead));
         return;
     }
-    let answer = scrub::Redacting::begin(connection).and_then(|redacting| {
-        let answer = redact_column(connection, path, column, purge, &who, at, privacy);
-        drop(redacting);
-        answer
+    let answer = scrub::Redacting::begin(connection).and_then(|mut redacting| {
+        redact_column(
+            redacting.connection(),
+            path,
+            column,
+            purge,
+            &who,
+            at,
+            privacy,
+        )
     });
     scrub.owe();
     // Before the answer, whether the redaction committed or not, so no read that starts after the
@@ -4497,7 +4457,7 @@ pub(crate) mod redaction_steps {
 
 /// Clear one column in every row that has it, and write down that it happened.
 fn redact_column(
-    connection: &Connection,
+    connection: &mut Connection,
     path: &Path,
     column: Column,
     purge: bool,
@@ -4651,14 +4611,13 @@ fn keep_counts(connection: &Connection, privacy: &Switches) -> Result<(), StoreE
 /// counted as dropped, which is what the counter is for.
 #[allow(clippy::too_many_arguments)]
 fn drain(
-    sink: &Sink<'_>,
+    sink: &mut Sink<'_>,
     waiting: &std::sync::mpsc::Receiver<Work>,
     scrub: &mut scrub::Scrub,
     folding: &mut folding::Folding,
     path: &Path,
 ) {
-    let (connection, dropped, privacy, live) =
-        (sink.connection, sink.dropped, sink.privacy, sink.live);
+    let (dropped, privacy, live) = (sink.dropped, sink.privacy, sink.live);
     for _ in 0..DRAIN_PASSES {
         let mut batch = Vec::with_capacity(BATCH);
         // Counted by what this took off the queue, not by what went into the batch.
@@ -4700,6 +4659,7 @@ fn drain(
             continue;
         }
         let count = batch.len();
+        let connection = &*sink.connection;
         match write_batch(connection, &batch, privacy, live) {
             Ok(()) => {
                 #[cfg(test)]
@@ -6977,7 +6937,7 @@ mod tests {
     fn a_batch_that_fails_at_the_stop_counts_as_write_failed() {
         let tally = Tally::default();
         let dir = tempfile::tempdir().unwrap();
-        let connection = open(&dir.path().join(FILE), Durability::Relaxed, MIGRATIONS).unwrap();
+        let mut connection = open(&dir.path().join(FILE), Durability::Relaxed, MIGRATIONS).unwrap();
         connection.execute_batch("DROP TABLE queries").unwrap();
         let (rows, waiting) = std::sync::mpsc::sync_channel(4);
         for at in [1, 2] {
@@ -6987,8 +6947,8 @@ mod tests {
 
         let (dropped, privacy, live) = (Arc::default(), Switches::default(), Live::default());
         let stage = Stage::new(Lifecycle::Ready);
-        let sink = Sink {
-            connection: &connection,
+        let mut sink = Sink {
+            connection: &mut connection,
             dropped: &dropped,
             privacy: &privacy,
             live: &live,
@@ -6998,7 +6958,7 @@ mod tests {
         };
         metrics::with_local_recorder(&tally, || {
             drain(
-                &sink,
+                &mut sink,
                 &waiting,
                 &mut scrub::Scrub::owed_at_start(),
                 &mut folding::Folding::new(

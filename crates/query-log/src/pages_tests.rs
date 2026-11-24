@@ -138,7 +138,7 @@ enum Step {
 }
 
 /// One random step through the writer's own functions.
-fn step(log: &Log, rng: &mut StdRng, pool: &[String]) -> Step {
+fn step(log: &mut Log, rng: &mut StdRng, pool: &[String]) -> Step {
     let hour = HOUR - rng.random_range(0..HOURS) * HOUR_MS;
     let chosen = match rng.random_range(0..20) {
         0..=6 => Step::Fold,
@@ -194,7 +194,7 @@ fn step(log: &Log, rng: &mut StdRng, pool: &[String]) -> Step {
                 Column::Client
             };
             redact_column(
-                connection,
+                &mut log.writer,
                 &log.path,
                 column,
                 true,
@@ -251,7 +251,7 @@ fn step(log: &Log, rng: &mut StdRng, pool: &[String]) -> Step {
 /// layout that misplaces them fails. Breaks: measure `write_blocked` into a change that is never
 /// recorded; drop `structural` from `tree_pages`; drop the `record` of `purge_lists`.
 fn the_count_follows_every_write(page_size: u64, pointer_maps: bool, seed: u64) {
-    let log = store(page_size, pointer_maps);
+    let mut log = store(page_size, pointer_maps);
     let mut rng = StdRng::seed_from_u64(seed);
     let pool = names(&mut rng, 1500);
     log.write(&rows_in(HOUR - HOUR_MS, 200, &pool, 1));
@@ -262,7 +262,7 @@ fn the_count_follows_every_write(page_size: u64, pointer_maps: bool, seed: u64) 
     let mut maps = 0;
     for round in 0..300 {
         let before = count(&log.writer);
-        let done = step(&log, &mut rng, &pool);
+        let done = step(&mut log, &mut rng, &pool);
         let after = count(&log.writer);
         assert!(after.known, "round {round}: {done:?} forgot the count");
         assert_eq!(
@@ -691,7 +691,7 @@ fn state_of(connection: &Connection) -> (Vec<(i64, String)>, Count, Option<i64>)
 fn a_write_that_fails_after_its_count_keeps_the_old_count() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE);
-    let log = log_in(dir, Live::default());
+    let mut log = log_in(dir, Live::default());
     let mut rng = StdRng::seed_from_u64(11);
     let pool = names(&mut rng, 500);
     log.write(&rows_in(HOUR - 2 * HOUR_MS, 100, &pool, 1));
@@ -711,7 +711,7 @@ fn a_write_that_fails_after_its_count_keeps_the_old_count() {
     aggregate(&log.writer, &log.privacy).unwrap_err();
     assert_eq!(state_of(&log.writer), old, "the fold");
     redact_column(
-        &log.writer,
+        &mut log.writer,
         &log.path,
         Column::Name,
         true,
@@ -734,7 +734,7 @@ fn a_write_that_fails_after_its_count_keeps_the_old_count() {
     assert_ne!(folded.pages, old.1.pages, "control: the fold took pages");
     assert_eq!(folded.pages, dbstat_pages(&log.writer));
     redact_column(
-        &log.writer,
+        &mut log.writer,
         &log.path,
         Column::Name,
         true,

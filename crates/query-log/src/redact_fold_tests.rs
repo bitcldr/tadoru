@@ -6,7 +6,7 @@
 
 use super::gate::{Reported, Room};
 use super::live_tests::{HOUR, Log, asked, log};
-use super::redact_room_tests::{long_named, redact, redactions, root, sizes};
+use super::redact_room_tests::{long_named, redact, redact_redacting, redactions, root, sizes};
 use super::room::redaction::tests::{exact_figure, quick_figure};
 use super::room::redaction::{Figure, needed};
 use super::*;
@@ -82,12 +82,9 @@ fn old_lists(kept: bool) -> Log {
 }
 
 /// The frames that a redaction of `client` writes to the write-ahead log of `log`.
-fn frames_of_a_redaction(log: &Log) -> u64 {
+fn frames_of_a_redaction(log: &mut Log) -> u64 {
     let before = sizes(&log.path).1;
-    {
-        let _redacting = scrub::Redacting::begin(&log.writer).unwrap();
-        redact(log, Column::Client, false).unwrap();
-    }
+    redact_redacting(log, Column::Client, false).unwrap();
     sizes(&log.path).1.saturating_sub(before)
 }
 
@@ -98,19 +95,19 @@ fn frames_of_a_redaction(log: &Log) -> u64 {
 /// switches, and the quick fold holds two pages of counts an hour.
 #[test]
 fn the_quick_fold_frees_the_old_lists_with_both_switches_off() {
-    let log = old_lists(false);
+    let mut log = old_lists(false);
     let frame = pages::number(&log.writer, "page_size").unwrap() + 24;
     let lists = list_pages(&log);
     let quick = quick_figure(&log.writer, Column::Client, false);
     assert!(quick.fold >= lists * frame, "{lists} list pages, {quick:?}");
     let _room = Room::report(&root(&log), Reported::Free(u64::MAX)).unwrap();
-    let frames = frames_of_a_redaction(&log);
+    let frames = frames_of_a_redaction(&mut log);
     assert!(frames <= quick.frames(), "{frames} {quick:?}");
 
-    let control = old_lists(true);
+    let mut control = old_lists(true);
     let quick = quick_figure(&control.writer, Column::Client, false);
     let _room = Room::report(&root(&control), Reported::Free(u64::MAX)).unwrap();
-    let frames = frames_of_a_redaction(&control);
+    let frames = frames_of_a_redaction(&mut control);
     assert!(frames <= quick.frames(), "{frames} {quick:?}");
 }
 
@@ -120,7 +117,7 @@ fn the_quick_fold_frees_the_old_lists_with_both_switches_off() {
 /// redaction clears.
 #[test]
 fn a_fold_of_old_lists_refuses_where_the_disk_holds_less() {
-    let log = old_lists(false);
+    let mut log = old_lists(false);
     let (exact, _) = exact_figure(&log.writer, Column::Client, false);
     let figure = needed(&exact, true);
     let watermark = log.watermark();
@@ -129,7 +126,7 @@ fn a_fold_of_old_lists_refuses_where_the_disk_holds_less() {
         let _room = Room::report(&root(&log), Reported::Free(figure - 1)).unwrap();
         assert!(
             matches!(
-                redact(&log, Column::Client, false),
+                redact(&mut log, Column::Client, false),
                 Err(StoreError::NoRoomToRedact { .. })
             ),
             "a redaction past the room of its fold ran"
@@ -142,7 +139,7 @@ fn a_fold_of_old_lists_refuses_where_the_disk_holds_less() {
     );
     assert_eq!(redactions(&log), 0);
     let _room = Room::report(&root(&log), Reported::Free(figure)).unwrap();
-    assert_eq!(redact(&log, Column::Client, false).unwrap(), 150);
+    assert_eq!(redact(&mut log, Column::Client, false).unwrap(), 150);
 }
 
 /// Fold every row that waits, pass after pass.
@@ -157,7 +154,7 @@ fn fold_all(log: &Log) {
 /// figure is short of them.
 #[test]
 fn the_count_tables_of_empty_hours_count() {
-    let log = log();
+    let mut log = log();
     log.privacy.set(crate::Privacy {
         store_names: false,
         store_clients: false,
@@ -191,7 +188,7 @@ fn the_count_tables_of_empty_hours_count() {
     let quick = quick_figure(&log.writer, Column::Client, false);
     let (exact, _) = exact_figure(&log.writer, Column::Client, false);
     let _room = Room::report(&root(&log), Reported::Free(u64::MAX)).unwrap();
-    let frames = frames_of_a_redaction(&log);
+    let frames = frames_of_a_redaction(&mut log);
     assert!(frames <= exact.frames(), "{frames} {exact:?}");
     assert!(frames <= quick.frames(), "{frames} {quick:?}");
 }
@@ -203,7 +200,7 @@ fn the_count_tables_of_empty_hours_count() {
 /// by three full lists for each rebuild, and the frames pass it.
 #[test]
 fn old_long_lists_count_where_the_quick_figure_decides() {
-    let log = log();
+    let mut log = log();
     for back in 0..2 {
         let hour = HOUR - back * HOUR_MS;
         log.writer
@@ -228,7 +225,7 @@ fn old_long_lists_count_where_the_quick_figure_decides() {
     room::checkpoint_now(&log.writer, &log.path);
     let quick = quick_figure(&log.writer, Column::Client, false);
     let _room = Room::report(&root(&log), Reported::Free(needed(&quick, true))).unwrap();
-    let frames = frames_of_a_redaction(&log);
+    let frames = frames_of_a_redaction(&mut log);
     assert!(frames <= quick.frames(), "{frames} {quick:?}");
 }
 
@@ -265,7 +262,7 @@ fn lists_to_come_back() -> (Log, Figure) {
 /// pass the figure.
 #[test]
 fn a_switch_turned_on_after_the_measure_is_counted() {
-    let (log, exact) = lists_to_come_back();
+    let (mut log, exact) = lists_to_come_back();
     let privacy = Arc::clone(&log.privacy);
     super::redaction_steps::set(move |step| {
         if step == super::redaction_steps::Step::Fold {
@@ -273,7 +270,7 @@ fn a_switch_turned_on_after_the_measure_is_counted() {
         }
     });
     let _room = Room::report(&root(&log), Reported::Free(needed(&exact, true))).unwrap();
-    let frames = frames_of_a_redaction(&log);
+    let frames = frames_of_a_redaction(&mut log);
     super::redaction_steps::clear();
     assert!(frames <= exact.frames(), "{frames} {exact:?}");
 }
@@ -284,7 +281,7 @@ fn a_switch_turned_on_after_the_measure_is_counted() {
 /// frames pass the figure.
 #[test]
 fn a_switch_turned_on_between_passes_is_counted() {
-    let log = log();
+    let mut log = log();
     for hour in 0..48 {
         log.write(&long_named(HOUR - (50 - hour) * HOUR_MS, 800, 1000));
     }
@@ -306,7 +303,7 @@ fn a_switch_turned_on_between_passes_is_counted() {
     let privacy = Arc::clone(&log.privacy);
     super::folding_tests::between_writes::set(move || privacy.set(crate::Privacy::STORE_ALL));
     let _room = Room::report(&root(&log), Reported::Free(needed(&exact, true))).unwrap();
-    let frames = frames_of_a_redaction(&log);
+    let frames = frames_of_a_redaction(&mut log);
     super::folding_tests::between_writes::clear();
     assert!(log.privacy.reading().store_names, "the hook did not run");
     assert!(frames <= exact.frames(), "{frames} {exact:?}");
@@ -321,13 +318,13 @@ fn a_switch_turned_on_between_passes_is_counted() {
 /// `redact_column` that does not pass through it reaches this measure.
 #[test]
 fn the_switches_not_known_still_count_the_fold() {
-    let (log, _) = lists_to_come_back();
+    let (mut log, _) = lists_to_come_back();
     let unknown = Arc::new(Switches::default());
     let (exact, _) = exact_figure(&log.writer, Column::Client, false);
-    let redact_unknown = || {
+    let redact_unknown = |connection: &mut Connection, path: &std::path::Path| {
         redact_column(
-            &log.writer,
-            &log.path,
+            connection,
+            path,
             Column::Client,
             false,
             "test",
@@ -338,7 +335,10 @@ fn the_switches_not_known_still_count_the_fold() {
     {
         let _room = Room::report(&root(&log), Reported::Free(needed(&exact, true) - 1)).unwrap();
         assert!(
-            matches!(redact_unknown(), Err(StoreError::NoRoomToRedact { .. })),
+            matches!(
+                redact_unknown(&mut log.writer, &log.path),
+                Err(StoreError::NoRoomToRedact { .. })
+            ),
             "a redaction before the first reload ran past the room of its fold"
         );
     }
@@ -351,8 +351,8 @@ fn the_switches_not_known_still_count_the_fold() {
     let _room = Room::report(&root(&log), Reported::Free(needed(&exact, true))).unwrap();
     let before = sizes(&log.path).1;
     {
-        let _redacting = scrub::Redacting::begin(&log.writer).unwrap();
-        redact_unknown().unwrap();
+        let mut redacting = scrub::Redacting::begin(&mut log.writer).unwrap();
+        redact_unknown(redacting.connection(), &log.path).unwrap();
     }
     super::redaction_steps::clear();
     let frames = sizes(&log.path).1.saturating_sub(before);
@@ -367,7 +367,7 @@ fn the_switches_not_known_still_count_the_fold() {
 /// their longest key, and the frames pass it.
 #[test]
 fn scattered_lists_of_one_hour_count_in_both_figures() {
-    let log = log();
+    let mut log = log();
     let hours: Vec<i64> = (0..11).map(|back| HOUR - back * HOUR_MS).collect();
     {
         let mut insert = log
@@ -394,7 +394,7 @@ fn scattered_lists_of_one_hour_count_in_both_figures() {
     let quick = quick_figure(&log.writer, Column::Client, false);
     let (exact, _) = exact_figure(&log.writer, Column::Client, false);
     let _room = Room::report(&root(&log), Reported::Free(u64::MAX)).unwrap();
-    let frames = frames_of_a_redaction(&log);
+    let frames = frames_of_a_redaction(&mut log);
     assert!(frames <= exact.frames(), "{frames} {exact:?}");
     assert!(frames <= quick.frames(), "{frames} {quick:?}");
 }
@@ -408,7 +408,7 @@ fn scattered_lists_of_one_hour_count_in_both_figures() {
 /// trees alone are covered here by the lists that each rebuild may write, whatever the switches.
 #[test]
 fn a_fold_into_dense_count_trees_stays_under_its_figure() {
-    let log = log();
+    let mut log = log();
     log.privacy.set(crate::Privacy {
         store_names: false,
         store_clients: false,
@@ -457,7 +457,7 @@ fn a_fold_into_dense_count_trees_stays_under_its_figure() {
     let quick = quick_figure(&log.writer, Column::Client, false);
     let (exact, _) = exact_figure(&log.writer, Column::Client, false);
     let _room = Room::report(&root(&log), Reported::Free(u64::MAX)).unwrap();
-    let frames = frames_of_a_redaction(&log);
+    let frames = frames_of_a_redaction(&mut log);
     assert!(frames <= exact.frames(), "{frames} {exact:?}");
     assert!(frames <= quick.frames(), "{frames} {quick:?}");
 }

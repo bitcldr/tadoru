@@ -109,7 +109,7 @@ fn rows_in_hours(connection: &Connection, privacy: &Switches, hours: i64, names:
 }
 
 fn sink_of<'a>(
-    connection: &'a Connection,
+    connection: &'a mut Connection,
     held: &'a mount::Held,
     parts: &'a (Arc<Dropped>, Switches, Live, Stage),
 ) -> Sink<'a> {
@@ -130,7 +130,7 @@ fn sink_of<'a>(
 #[test]
 fn a_fold_of_the_writer_admits_the_bound_of_what_it_publishes() {
     let roots = roots();
-    let (_fake, placed, connection) = placed(&roots);
+    let (_fake, placed, mut connection) = placed(&roots);
     let held = placed.file.held().unwrap();
     let privacy = everything();
     rows_in_hours(&connection, &privacy, 24, 300);
@@ -157,13 +157,18 @@ fn a_fold_of_the_writer_admits_the_bound_of_what_it_publishes() {
         Live::default(),
         Stage::new(Lifecycle::Ready),
     );
-    let sink = sink_of(&connection, held, &parts);
-    let before = watermark_of(&connection).unwrap();
-    let refused = aggregate_within(&connection, &parts.1, &|c, f| sink.fold_room(c, f));
+    let sink = sink_of(&mut connection, held, &parts);
+    let before = watermark_of(sink.connection).unwrap();
+    let refused = aggregate_within(sink.connection, &parts.1, &|c, f| {
+        sink.checks().fold_room(c, f)
+    });
     assert!(refused.is_err());
-    assert_eq!(watermark_of(&connection).unwrap(), before);
+    assert_eq!(watermark_of(sink.connection).unwrap(), before);
     hook::untake(held.path());
-    let folded = aggregate_within(&connection, &parts.1, &|c, f| sink.fold_room(c, f)).unwrap();
+    let folded = aggregate_within(sink.connection, &parts.1, &|c, f| {
+        sink.checks().fold_room(c, f)
+    })
+    .unwrap();
     assert_eq!(folded.hours, 24);
 }
 
@@ -173,7 +178,7 @@ fn a_fold_of_the_writer_admits_the_bound_of_what_it_publishes() {
 #[test]
 fn the_aim_of_a_refused_fold_stays_until_a_fold_commits() {
     let roots = roots();
-    let (_fake, placed, connection) = placed(&roots);
+    let (_fake, placed, mut connection) = placed(&roots);
     let held = placed.file.held().unwrap();
     let privacy = everything();
     rows_in_hours(&connection, &privacy, 24, 300);
@@ -189,22 +194,35 @@ fn the_aim_of_a_refused_fold_stays_until_a_fold_commits() {
         Live::default(),
         Stage::new(Lifecycle::Ready),
     );
-    let sink = sink_of(&connection, held, &parts);
+    let sink = sink_of(&mut connection, held, &parts);
     admit::writer::clear_data_aim();
-    let before = watermark_of(&connection).unwrap();
-    assert!(aggregate_within(&connection, &parts.1, &|c, f| sink.fold_room(c, f)).is_err());
+    let before = watermark_of(sink.connection).unwrap();
+    assert!(
+        aggregate_within(sink.connection, &parts.1, &|c, f| sink
+            .checks()
+            .fold_room(c, f))
+        .is_err()
+    );
     let aim = admit::writer::data_aim();
     assert!(aim.is_some(), "a refused fold set no aim");
     hook::untake(held.path());
     fail_a_fold::arm();
-    assert!(aggregate_within(&connection, &parts.1, &|c, f| sink.fold_room(c, f)).is_err());
-    assert_eq!(watermark_of(&connection).unwrap(), before);
+    assert!(
+        aggregate_within(sink.connection, &parts.1, &|c, f| sink
+            .checks()
+            .fold_room(c, f))
+        .is_err()
+    );
+    assert_eq!(watermark_of(sink.connection).unwrap(), before);
     assert_eq!(
         admit::writer::data_aim(),
         aim,
         "a fold that did not commit cleared the aim"
     );
-    let folded = aggregate_within(&connection, &parts.1, &|c, f| sink.fold_room(c, f)).unwrap();
+    let folded = aggregate_within(sink.connection, &parts.1, &|c, f| {
+        sink.checks().fold_room(c, f)
+    })
+    .unwrap();
     assert_eq!(folded.hours, 24);
     assert_eq!(admit::writer::data_aim(), None);
 }
@@ -244,7 +262,7 @@ fn a_busy_hour_at_the_bound_of_the_least_room_publishes() {
     let held = placed.file.held().unwrap();
     held.make_file().unwrap();
     let path = placed.file.path().to_path_buf();
-    let connection = crate::open::open_committing_with(
+    let mut connection = crate::open::open_committing_with(
         &path,
         Durability::Relaxed,
         Freed::ZeroedInPlace,
@@ -255,7 +273,7 @@ fn a_busy_hour_at_the_bound_of_the_least_room_publishes() {
         },
     )
     .unwrap();
-    in_memory(&connection, &path, room, None).unwrap();
+    in_memory(&mut connection, &path, room, None).unwrap();
     admit::steps::hold(placed.file.held_shared());
     admit::writer::clear_data_aim();
     let limits = Limits::new(retention());
@@ -268,7 +286,7 @@ fn a_busy_hour_at_the_bound_of_the_least_room_publishes() {
         Live::default(),
         Stage::new(Lifecycle::Ready),
     );
-    let sink = sink_of(&connection, held, &parts);
+    let sink = sink_of(&mut connection, held, &parts);
     // One hour two hours back, so every row of the 200 turns lies in it, and the prune by age
     // takes none.
     let hour = (now_millis() / HOUR_MS - 2) * HOUR_MS;
@@ -294,11 +312,14 @@ fn a_busy_hour_at_the_bound_of_the_least_room_publishes() {
             .collect();
         sink.write(&mut rows);
         if sink.may_give_room_back(&path) {
-            pruning.run_beside(&connection, &limits, &path, None);
+            pruning.run_beside(sink.connection, &limits, &path, None);
         }
-        let folded = aggregate_within(&connection, &parts.1, &|c, f| sink.fold_room(c, f));
+        let folded = aggregate_within(sink.connection, &parts.1, &|c, f| {
+            sink.checks().fold_room(c, f)
+        });
         sink.end_pass();
-        let kept: i64 = connection
+        let kept: i64 = sink
+            .connection
             .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
             .unwrap();
         most = most.max(kept);
@@ -316,7 +337,7 @@ fn a_busy_hour_at_the_bound_of_the_least_room_publishes() {
                 }
             }
         }
-        let taken = admit::measure(held, &connection).unwrap().taken;
+        let taken = admit::measure(held, sink.connection).unwrap().taken;
         assert!(taken <= room.bytes(), "turn {turn}: {taken}");
     }
     admit::steps::hold(None);

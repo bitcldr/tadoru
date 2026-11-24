@@ -13,8 +13,9 @@ use super::*;
 use crate::testing as t;
 
 /// A redaction of `name` on `connection`, as the writer thread runs it, with its answer.
-fn redact_names(connection: &Connection, log_live: &Arc<Live>, privacy: &Switches) {
+fn redact_names(connection: &mut Connection, log_live: &Arc<Live>, privacy: &Switches) {
     let (done, answer) = mpsc::channel();
+    let path = PathBuf::from(connection.path().unwrap_or_default());
     do_work(
         connection,
         Work::Redact {
@@ -31,7 +32,7 @@ fn redact_names(connection: &Connection, log_live: &Arc<Live>, privacy: &Switche
             Path::new(""),
             Arc::new(Limits::new(Retention::default())),
         ),
-        Path::new(connection.path().unwrap_or_default()),
+        &path,
     );
     answer.recv().unwrap().unwrap();
 }
@@ -219,10 +220,11 @@ fn a_count_that_a_redaction_overtakes_is_not_kept() {
 
     let log = log();
     questions(&log, 1, 1);
-    let writer = Connection::open(&log.path).unwrap();
+    // The hook is a `Fn`, and the redaction borrows the connection mutably.
+    let writer = std::cell::RefCell::new(Connection::open(&log.path).unwrap());
     let privacy = Arc::clone(&log.privacy);
     let live = Arc::clone(&log.live);
-    while_counting::set(move || redact_names(&writer, &live, &privacy));
+    while_counting::set(move || redact_names(&mut writer.borrow_mut(), &live, &privacy));
     seen(&log.reader, HOUR, HOUR, NOW);
     while_counting::clear();
     assert_eq!(log.live.epoch(), 1, "control: the redaction voided");
@@ -257,7 +259,7 @@ fn the_writer_voids_before_it_answers() {
     let seen_epoch = Arc::new(AtomicU64::new(u64::MAX));
     let read = Arc::clone(&seen_epoch);
     let writer = std::thread::spawn(move || {
-        let connection = Connection::open(path).unwrap();
+        let mut connection = Connection::open(path).unwrap();
         before_answer::set(move |live| read.store(live.epoch(), Ordering::SeqCst));
         let work = Work::Redact {
             column: Column::Client,
@@ -269,7 +271,7 @@ fn the_writer_voids_before_it_answers() {
         };
         let path = PathBuf::from(connection.path().unwrap_or_default());
         do_work(
-            &connection,
+            &mut connection,
             work,
             &privacy,
             &mut scrub::Scrub::owed_at_start(),

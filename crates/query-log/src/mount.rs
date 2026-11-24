@@ -395,7 +395,7 @@ impl StoreFile {
             Some(_) => self.path.clone(),
             None => crate::open::resolved(&self.path)?,
         };
-        let connection = Connection::open_with_flags(
+        let mut connection = Connection::open_with_flags(
             opened,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
                 | rusqlite::OpenFlags::SQLITE_OPEN_URI
@@ -408,7 +408,7 @@ impl StoreFile {
             .map_err(|error| StoreError::unopenable(&self.path, &error))?;
         if let Some(guard) = self.guard() {
             in_memory(&connection, &self.path)?;
-            guard.watch().install(&connection);
+            guard.watch().install(&mut connection);
         }
         Ok(ReadOnly {
             connection,

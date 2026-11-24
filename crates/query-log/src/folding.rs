@@ -660,7 +660,7 @@ impl Folding {
         self.hours = fit.min(self.hours.saturating_sub(1)).max(1);
         // Where not one hour fits, the prune frees what it lacks first.
         if fit == 0 {
-            super::aim_for_a_fold(connection, held, bound / read_hours);
+            crate::checks::aim_for_a_fold(connection, held, bound / read_hours);
         }
         self.refused_for_room = true;
         Some("the query log in memory has no room for it now")

@@ -97,13 +97,13 @@ fn questions(hour: i64, from: u8, to: u8) -> Vec<QueryRow> {
 }
 
 /// A redaction of the names, with or without the purge of the lists, as the writer runs it.
-fn redact_names(log: &Log, folding: &mut Folding, purge: bool) -> Result<usize, StoreError> {
+fn redact_names(log: &mut Log, folding: &mut Folding, purge: bool) -> Result<usize, StoreError> {
     redact_names_owing(log, folding, purge, &mut scrub::Scrub::owed_at_start())
 }
 
 /// [`redact_names`], which owes its scrub to `scrub`.
 fn redact_names_owing(
-    log: &Log,
+    log: &mut Log,
     folding: &mut Folding,
     purge: bool,
     scrub: &mut scrub::Scrub,
@@ -117,7 +117,14 @@ fn redact_names_owing(
         live: Arc::clone(&log.live),
         done,
     };
-    do_work(&log.writer, work, &log.privacy, scrub, folding, &log.path);
+    do_work(
+        &mut log.writer,
+        work,
+        &log.privacy,
+        scrub,
+        folding,
+        &log.path,
+    );
     answer.recv().unwrap()
 }
 
@@ -296,14 +303,14 @@ fn a_reader_sees_a_publication_whole() {
 /// names of the snapshot again.
 #[test]
 fn a_pass_read_before_a_purge_is_dropped() {
-    let log = log();
+    let mut log = log();
     log.write(&questions(HOUR, 1, 4));
     let held = held::at(&log.path, &[Stop::Pending]);
     let mut folding = Folding::new(&log.path, roomy());
     folding.keep_reading();
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::Pending);
-    assert_eq!(redact_names(&log, &mut folding, true).unwrap(), 4);
+    assert_eq!(redact_names(&mut log, &mut folding, true).unwrap(), 4);
     held.go();
 
     assert_eq!(
@@ -330,7 +337,7 @@ fn a_pass_read_before_a_purge_is_dropped() {
 /// Break: move the generation for a redaction that commits alone, and the pass is written.
 #[test]
 fn a_pass_read_before_a_failed_purge_is_dropped() {
-    let log = log();
+    let mut log = log();
     log.write(&questions(HOUR, 1, 4));
     log.writer
         .execute_batch(
@@ -343,7 +350,7 @@ fn a_pass_read_before_a_failed_purge_is_dropped() {
     folding.keep_reading();
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::Pending);
-    redact_names(&log, &mut folding, true).unwrap_err();
+    redact_names(&mut log, &mut folding, true).unwrap_err();
     held.go();
 
     assert_eq!(
@@ -576,7 +583,7 @@ fn released(folding: &mut Folding, log: &Log) {
 /// progress handler, and the read of the hour ends well.
 #[test]
 fn a_cancel_between_two_statements_ends_the_next_one() {
-    let log = log();
+    let mut log = log();
     let rows: Vec<QueryRow> = (0..20_000)
         .map(|at| {
             t::row(QueryFacts {
@@ -590,7 +597,7 @@ fn a_cancel_between_two_statements_ends_the_next_one() {
     let mut folding = Folding::new(&log.path, roomy());
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::InHour);
-    redact_names(&log, &mut folding, false).unwrap();
+    redact_names(&mut log, &mut folding, false).unwrap();
     assert!(folding.cancelling());
     held.go();
 
@@ -603,13 +610,13 @@ fn a_cancel_between_two_statements_ends_the_next_one() {
 /// transaction. Break: no check after the open, and the thread reads `pending`, where it stops.
 #[test]
 fn a_cancel_during_the_open_takes_no_snapshot() {
-    let log = log();
+    let mut log = log();
     log.write(&questions(HOUR, 1, 4));
     let held = held::at(&log.path, &[Stop::Opened, Stop::Pending]);
     let mut folding = Folding::new(&log.path, roomy());
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::Opened);
-    redact_names(&log, &mut folding, false).unwrap();
+    redact_names(&mut log, &mut folding, false).unwrap();
     held.go();
 
     assert!(!held.ended(), "the thread read past the cancel");
@@ -620,13 +627,13 @@ fn a_cancel_during_the_open_takes_no_snapshot() {
 /// back to no pass at once at the cancel, and a second thread starts while the first is held.
 #[test]
 fn no_second_pass_starts_while_a_cancelled_one_ends() {
-    let log = log();
+    let mut log = log();
     log.write(&questions(HOUR, 1, 4));
     let held = held::at(&log.path, &[Stop::InHour]);
     let mut folding = Folding::new(&log.path, roomy());
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::InHour);
-    redact_names(&log, &mut folding, false).unwrap();
+    redact_names(&mut log, &mut folding, false).unwrap();
     folding.due_now();
     folding.turn(&log.writer, &log.privacy);
     assert!(folding.cancelling());
@@ -882,14 +889,14 @@ fn the_log_warns_when_the_passes_of_one_watermark_keep_being_cancelled() {
 /// ends.
 #[test]
 fn a_second_cancel_keeps_the_thread_of_the_first() {
-    let log = log();
+    let mut log = log();
     log.write(&questions(HOUR, 1, 4));
     let held = held::at(&log.path, &[Stop::InHour]);
     let mut folding = Folding::new(&log.path, roomy());
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::InHour);
-    redact_names(&log, &mut folding, false).unwrap();
-    redact_names(&log, &mut folding, false).unwrap();
+    redact_names(&mut log, &mut folding, false).unwrap();
+    redact_names(&mut log, &mut folding, false).unwrap();
     assert!(folding.cancelling(), "the second cancel lost the thread");
     assert!(
         folding.held_log().is_some(),
@@ -904,13 +911,13 @@ fn a_second_cancel_keeps_the_thread_of_the_first() {
 /// runs.
 #[test]
 fn a_stop_after_a_cancel_waits_for_its_thread() {
-    let log = log();
+    let mut log = log();
     log.write(&questions(HOUR, 1, 4));
     let held = held::cancellable(&log.path, &[Stop::InHour], Duration::from_millis(300));
     let mut folding = Folding::new(&log.path, roomy());
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::InHour);
-    redact_names(&log, &mut folding, false).unwrap();
+    redact_names(&mut log, &mut folding, false).unwrap();
     folding.stop();
     assert!(held.ended_now(), "the stop did not wait for the thread");
 }
@@ -946,14 +953,14 @@ fn a_thread_that_ends_after_the_wait_of_the_stop_outlives_it() {
 /// soon as the cancelled one ended.
 #[test]
 fn no_pass_starts_while_a_scrub_is_owed() {
-    let log = log();
+    let mut log = log();
     log.write(&questions(HOUR, 1, 4));
     let held = held::at(&log.path, &[Stop::InHour]);
     let mut folding = Folding::new(&log.path, roomy());
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::InHour);
     let mut scrub = scrub::Scrub::owed_at_start();
-    redact_names_owing(&log, &mut folding, false, &mut scrub).unwrap();
+    redact_names_owing(&mut log, &mut folding, false, &mut scrub).unwrap();
     held.go();
     for _ in 0..2000 {
         folding.turn_if(&log.writer, &log.privacy, !scrub.holds_the_fold());
@@ -1179,13 +1186,13 @@ fn the_writer_prunes_beside_the_log_of_its_pass() {
 /// interval. Break: leave the schedule of the passes as it was, and a pass starts at once.
 #[test]
 fn a_fold_of_the_writer_counts_as_the_pass_that_is_due() {
-    let log = log();
+    let mut log = log();
     log.write(&questions(HOUR, 1, 4));
     let mut folding = Folding::new(&log.path, roomy());
     let (done, answer) = std::sync::mpsc::channel();
     let mut scrub = scrub::Scrub::owed_at_start();
     do_work(
-        &log.writer,
+        &mut log.writer,
         Work::Fold { done },
         &log.privacy,
         &mut scrub,
@@ -1207,10 +1214,10 @@ fn a_fold_of_the_writer_counts_as_the_pass_that_is_due() {
 /// the other way.
 #[test]
 fn a_fold_of_the_writer_after_a_cancel_sets_when_the_next_pass_is_due() {
-    let fold = |log: &Log, folding: &mut Folding| -> Folded {
+    let fold = |log: &mut Log, folding: &mut Folding| -> Folded {
         let (done, answer) = std::sync::mpsc::channel();
         do_work(
-            &log.writer,
+            &mut log.writer,
             Work::Fold { done },
             &log.privacy,
             &mut scrub::Scrub::owed_at_start(),
@@ -1220,14 +1227,14 @@ fn a_fold_of_the_writer_after_a_cancel_sets_when_the_next_pass_is_due() {
         answer.recv().unwrap().unwrap()
     };
 
-    let log = log();
+    let mut log = log();
     log.write(&questions(HOUR, 1, 4));
     let held = held::at(&log.path, &[Stop::InHour]);
     let mut folding = Folding::new(&log.path, roomy());
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::InHour);
-    redact_names(&log, &mut folding, false).unwrap();
-    assert!(!fold(&log, &mut folding).more);
+    redact_names(&mut log, &mut folding, false).unwrap();
+    assert!(!fold(&mut log, &mut folding).more);
     held.go();
     released(&mut folding, &log);
     assert!(
@@ -1235,7 +1242,7 @@ fn a_fold_of_the_writer_after_a_cancel_sets_when_the_next_pass_is_due() {
         "a pass started after a fold that left nothing"
     );
 
-    let log = super::live_tests::log();
+    let mut log = super::live_tests::log();
     let rows: Vec<QueryRow> = (0..26)
         .map(|hour| asked(HOUR + hour * HOUR_MS, 1, 1, 0, Source::Forwarded))
         .map(t::row)
@@ -1251,7 +1258,7 @@ fn a_fold_of_the_writer_after_a_cancel_sets_when_the_next_pass_is_due() {
     held.reached(Stop::Pending);
     folding.bound(&log.writer);
     assert!(folding.cancelling());
-    assert!(fold(&log, &mut folding).more);
+    assert!(fold(&mut log, &mut folding).more);
     held.go();
     released(&mut folding, &log);
     assert!(

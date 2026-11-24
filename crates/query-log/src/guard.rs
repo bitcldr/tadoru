@@ -123,8 +123,8 @@ impl Watch {
         self.fired.load(Ordering::Relaxed)
     }
 
-    /// Put the guard on `connection` as its progress handler.
-    pub(crate) fn install(&self, connection: &rusqlite::Connection) {
+    /// Put the guard on `connection` as its progress handler, through a mutable borrow.
+    pub(crate) fn install(&self, connection: &mut rusqlite::Connection) {
         let watch = self.clone();
         connection.progress_handler(STEPS, Some(move || watch.passed()));
     }

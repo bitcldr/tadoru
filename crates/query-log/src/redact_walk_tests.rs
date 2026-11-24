@@ -40,7 +40,7 @@ fn in_hour(hour: i64, many: i64) -> Vec<QueryRow> {
 /// quick figure fits the short disk, so the redaction clears.
 #[test]
 fn a_waiting_hour_before_the_first_counts_its_sort() {
-    let log = filled(100);
+    let mut log = filled(100);
     log.write(&in_hour(HOUR, 1));
     log.write(&in_hour(HOUR - 5 * HOUR_MS, 10_001));
     let (exact, _) = exact_figure(&log.writer, Column::Client, false);
@@ -50,14 +50,14 @@ fn a_waiting_hour_before_the_first_counts_its_sort() {
     let watermark = log.watermark();
     {
         let _apart = TempApart::report(&state_root, elsewhere.path(), Some(exact.temp - 1));
-        match redact(&log, Column::Client, false) {
+        match redact(&mut log, Column::Client, false) {
             Err(StoreError::NoTempRoomToRedact { needed, .. }) => assert_eq!(needed, exact.temp),
             other => panic!("{other:?}"),
         }
     }
     assert_eq!(log.watermark(), watermark, "a refused redaction folded");
     let _apart = TempApart::report(&state_root, elsewhere.path(), Some(exact.temp));
-    assert_eq!(redact(&log, Column::Client, false).unwrap(), 10_102);
+    assert_eq!(redact(&mut log, Column::Client, false).unwrap(), 10_102);
 }
 
 /// Two logs with the same rows, whose five waiting rows are in four hours: in one the clock stepped
@@ -252,23 +252,23 @@ fn rows_at_the_ends_of_time_measure_and_fold() {
                 .map(|at| t::row(asked(at, 1, 1, 0, Source::Forwarded))),
         );
     };
-    let log = log();
+    let mut log = log();
     ends(&log);
     let quick = quick_figure(&log.writer, Column::Client, false);
     let (exact, _) = exact_figure(&log.writer, Column::Client, false);
     assert!(quick.fold > 0 && exact.fold > 0, "{quick:?} {exact:?}");
-    let refused = super::live_tests::log();
+    let mut refused = super::live_tests::log();
     ends(&refused);
     {
         let _room =
             Room::report(&root(&refused), Reported::Free(needed(&exact, true) - 1)).unwrap();
         assert!(matches!(
-            redact(&refused, Column::Client, false),
+            redact(&mut refused, Column::Client, false),
             Err(StoreError::NoRoomToRedact { .. })
         ));
     }
     let _room = Room::report(&root(&log), Reported::Free(u64::MAX)).unwrap();
-    assert_eq!(redact(&log, Column::Client, false).unwrap(), 5);
+    assert_eq!(redact(&mut log, Column::Client, false).unwrap(), 5);
     assert_eq!(log.watermark(), Some(5));
     let last = hour_of(i64::MAX - 1);
     assert_eq!(
@@ -319,7 +319,7 @@ fn rows_at_the_ends_of_time_measure_and_fold() {
 /// hours of the shape with `div_euclid`, and the backlog has one hour.
 #[test]
 fn a_walk_past_its_bound_counts_from_the_ends_of_the_log() {
-    let log = log();
+    let mut log = log();
     log.write(
         &(0..10)
             .map(|row| t::row(asked([-3_600_000, -1][row % 2], 1, 1, 0, Source::Forwarded)))
@@ -333,7 +333,7 @@ fn a_walk_past_its_bound_counts_from_the_ends_of_the_log() {
     let backlog = backlog_of(&log.writer);
     let quick = quick_figure(&log.writer, Column::Client, false);
     let _room = Room::report(&root(&log), Reported::Free(needed(&quick, true) - 1)).unwrap();
-    let refused = redact(&log, Column::Client, false);
+    let refused = redact(&mut log, Column::Client, false);
     WALK_ROWS.with(|rows| rows.set(None));
     BUDGET.with(|budget| budget.set(None));
     assert_eq!(
@@ -442,15 +442,16 @@ fn the_walk_reads_no_more_than_its_bound() {
 
 /// The frames that the fold of the waiting rows of `log` commits, alone and with `ON`, under a
 /// cache of 16 pages, and what the file grew by at the checkpoint after it.
-fn fold_alone(log: &Log) -> (u64, u64) {
+fn fold_alone(log: &mut Log) -> (u64, u64) {
     room::checkpoint_now(&log.writer, &log.path);
     let (file, wal) = sizes(&log.path);
     {
-        let _redacting = scrub::Redacting::begin(&log.writer).unwrap();
-        log.writer.execute_batch("PRAGMA cache_size = 16").unwrap();
-        log.writer.execute_batch("BEGIN IMMEDIATE").unwrap();
-        fold_pending(&log.writer, &log.privacy).unwrap();
-        log.writer.execute_batch("COMMIT").unwrap();
+        let mut redacting = scrub::Redacting::begin(&mut log.writer).unwrap();
+        let writer = redacting.connection();
+        writer.execute_batch("PRAGMA cache_size = 16").unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        fold_pending(writer, &log.privacy).unwrap();
+        writer.execute_batch("COMMIT").unwrap();
     }
     let frames = sizes(&log.path).1.saturating_sub(wal);
     room::checkpoint_now(&log.writer, &log.path);
@@ -468,7 +469,7 @@ fn fold_alone(log: &Log) -> (u64, u64) {
 /// pages that the earlier pass freed, so the file shows no extra page for it.
 #[test]
 fn a_fold_that_rebuilds_an_hour_twice_stays_under_its_figure() {
-    let log = log();
+    let mut log = log();
     for hour in 0..25 {
         log.write(&long_named(HOUR - (40 - hour) * HOUR_MS, 200, 1000));
     }
@@ -487,7 +488,7 @@ fn a_fold_that_rebuilds_an_hour_twice_stays_under_its_figure() {
     room::checkpoint_now(&log.writer, &log.path);
     let quick = quick_figure(&log.writer, Column::Client, false);
     let (exact, _) = exact_figure(&log.writer, Column::Client, false);
-    let (frames, growth) = fold_alone(&log);
+    let (frames, growth) = fold_alone(&mut log);
     assert!(growth > 0, "the fold did not grow the file");
     for figure in [quick, exact] {
         let Figure { fold, meta, .. } = figure;
