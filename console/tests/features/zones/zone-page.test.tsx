@@ -7,7 +7,7 @@
 // it loads, show once it is in, and do not show where its read failed.
 import assert from "node:assert/strict"
 
-import { act, screen, waitFor } from "@testing-library/react"
+import { act, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { test } from "vitest"
 
@@ -125,3 +125,37 @@ for (const document of DOCUMENT_READS) {
     }
   })
 }
+
+// A new TTL of www A, then the removal of its one record: no record of the set stays. The page
+// gives the review a line for the set: its words, which end with ":", the set in labeled parts,
+// and then what to do.
+test("a new TTL of a set that loses its last record shows in the review as its words, the set and what to do", async () => {
+  const user = userEvent.setup()
+  playServer()
+  const { queryClient } = renderPage(ZonePage, { route: "zones/$id", at: "/zones/home/" })
+  await documentSettled(queryClient, "loaded")
+  const actions = () => screen.findByRole("button", { name: words("zones.edit.actions", { record: "www A" }) })
+  await user.click(await actions())
+  await user.click(await screen.findByRole("menuitem", { name: words("zones.edit.edit") }))
+  const edit = await screen.findByRole("dialog", { name: words("zones.form.editTitle") })
+  const ttl = within(edit).getByRole("textbox", { name: words("zones.ttl") })
+  await user.clear(ttl)
+  await user.type(ttl, "900")
+  await user.click(within(edit).getByRole("button", { name: words("zones.form.addToChanges") }))
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true, "the drawer is open"))
+  await user.click(await actions())
+  await user.click(await screen.findByRole("menuitem", { name: words("zones.edit.remove") }))
+  await user.click(screen.getByRole("button", { name: words("settings.review") }))
+  const review = await screen.findByRole("dialog", { name: words("zones.edit.reviewTitle", { name: "home.arpa" }) })
+  const lead = within(review).getByText(words("zones.edit.emptySetLead"))
+  assert.deepEqual(
+    [...(lead.parentElement?.children ?? [])].map((part) => part.textContent),
+    [words("zones.edit.emptySetLead"), "Name wwwType A", words("zones.edit.emptySetUndo")],
+  )
+  assert.equal(
+    within(review)
+      .getByRole("button", { name: words("settings.save") })
+      .hasAttribute("disabled"),
+    true,
+  )
+})

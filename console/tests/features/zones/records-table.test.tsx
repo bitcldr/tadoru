@@ -183,3 +183,39 @@ test("Next shows the next page of records", async () => {
     ["host11", "host12"],
   )
 })
+
+// Opens a tip by its button and gives the words of its popup.
+async function tipOf(button: HTMLElement): Promise<string> {
+  await userEvent.setup().click(button)
+  const popup = await screen.findByRole("dialog", { name: button.textContent ?? "" })
+  return String(document.getElementById(popup.getAttribute("aria-describedby") ?? "")?.textContent)
+}
+
+// The head TTL on a wide screen, and the label TTL of each row on a phone, where the head is gone,
+// carry the description of TTL. That description shows only in a popup of a tip.
+test("the head TTL and the label TTL of a phone row open the description of TTL, and only they show it", async () => {
+  render(<Records />)
+  const info = words("zones.ttlInfo")
+  assert.equal(document.body.textContent?.includes(info), false, "the description of TTL shows as text")
+  const head = within(table()).getAllByRole("columnheader")[2] as HTMLElement
+  assert.equal(await tipOf(within(head).getByRole("button", { name: words("zones.ttl") })), info)
+  await userEvent.setup().keyboard("{Escape}")
+  const ttl = cellsOf("192.168.1.10")[2] as HTMLElement
+  assert.equal(await tipOf(within(ttl).getByRole("button", { name: words("zones.ttl") })), info)
+})
+
+test("the type of each record opens its description, and a type with none is text", async () => {
+  render(
+    <Records
+      records={[
+        { record: WWW, off: false },
+        { record: "odd.home.arpa. 300 IN TYPE65000 \\# 0", off: false },
+      ]}
+    />,
+  )
+  const type = cellsOf("192.168.1.10")[1] as HTMLElement
+  assert.equal(await tipOf(within(type).getByRole("button", { name: "A" })), words("queries.path.typeInfo.A"))
+  const odd = cellsOf("TYPE65000")[1] as HTMLElement
+  assert.equal(within(odd).queryAllByRole("button").length, 0)
+  assert.equal(odd.textContent, `${words("zones.type")} TYPE65000`)
+})

@@ -30,40 +30,6 @@ test("every heading and every title of a dialog has the weight 600", () => {
   }
 })
 
-test("the new records, the new TTLs, the review and the line of the record dialog label each part", () => {
-  const newRecords = sourceOf("features/zones/new-records.tsx")
-  // New records, new TTLs, and the names and types to replace.
-  assert.equal(newRecords.match(/<LabeledRecord\s/g)?.length, 3, "new-records.tsx draws a bare record")
-  assert.doesNotMatch(newRecords, />\{edit\.line\}</)
-  assert.doesNotMatch(newRecords, />\s*\{set\}/)
-  const review = sourceOf("features/zones/records-review.tsx")
-  assert.match(
-    review,
-    /<span>\{t\(row\.verb\)\}<\/span>\s*<LabeledRecord record=\{row\.record\} ttlInfo=\{t\("zones\.ttlInfo"\)\} \/>/,
-  )
-  assert.match(
-    review,
-    /<p className=\{className\}>\{note\.text\}<\/p>\s*<LabeledRecord record=\{note\.record\} ttlInfo=\{t\("zones\.ttlInfo"\)\} \/>/,
-  )
-  assert.equal(review.split("<Note ").length - 1, 2, "the review draws a dropped line or an empty set with no labels")
-  // The records that a replace removes, under "These records leave:".
-  assert.match(review, /<li key=\{index\}>\s*<LabeledRecord record=\{record\} ttlInfo=\{t\("zones\.ttlInfo"\)\} \/>/)
-  // The note of an empty set ends with ":" before the record, and its
-  // instruction comes after the record.
-  assert.match(
-    review,
-    /<LabeledRecord record=\{note\.record\} ttlInfo=\{t\("zones\.ttlInfo"\)\} \/>\s*\{note\.after \?/,
-  )
-  const page = sourceOf("features/zones/zone-page.tsx")
-  assert.ok(page.includes('text: t("zones.edit.emptySetLead")'), "the empty set has no short note")
-  assert.ok(page.includes('after: t("zones.edit.emptySetUndo")'), "the empty set has no instruction after it")
-  const dialog = sourceOf("features/zones/record-dialog.tsx")
-  assert.match(
-    dialog,
-    /<p className="text-muted-foreground">\{t\("zones\.fields\.line"\)\}<\/p>\s*<LabeledRecord record=\{preview\} ttlInfo=\{t\("zones\.ttlInfo"\)\} \/>/,
-  )
-})
-
 // A refusal that names no row shows above the table of Blocklists and above
 // the tabs of Rules, with the file and the setting of RefusalLines. A refusal
 // that names a row shows under the row alone, so refusalAbove picks it.
@@ -80,15 +46,5 @@ test("the Blocklists and Rules pages show a refusal that names no row with its f
   assert.match(
     blocklists,
     /<RefusalLines problem=\{above\.problem\} \/>\s*\{aboutDevices\(above\) \? \(\s*<NavLink to="\/devices\/"/,
-  )
-})
-
-// Each new TTL of the zone page says that its number is a TTL, as the
-// review of the records does: LabeledRecord labels it with its tip.
-test("the new TTLs of a zone label their number", () => {
-  const source = sourceOf("features/zones/new-records.tsx")
-  assert.match(
-    source,
-    /<LabeledRecord\s+record=\{\{ \.\.\.shownSet\(entry, apex\), ttl: String\(entry\.ttl\) \}\}\s+ttlInfo=\{t\("zones\.ttlInfo"\)\}/,
   )
 })
