@@ -8,6 +8,7 @@
 //! [`crate::Forwards`].
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 
 use crate::Transport;
 
@@ -191,9 +192,11 @@ impl UrlPath {
 
 /// A host name: 1 to 253 octets of labels of letters, digits and hyphens, in lower case.
 ///
-/// The field is private and [`PeerName::parse`] is the one way to make one.
+/// The field is private and [`PeerName::parse`] is the one way to make one. The text is shared, so
+/// a clone is a count and no copy: the upstream of each answer that a proxy reached by this name
+/// takes one.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct HostName(String);
+pub struct HostName(Arc<str>);
 
 impl HostName {
     /// The name, in lower case and with no trailing dot.
@@ -252,7 +255,7 @@ impl PeerName {
                 && !label.starts_with('-')
                 && !label.ends_with('-')
         });
-        labels_ok.then(|| Self::Host(HostName(name.to_ascii_lowercase())))
+        labels_ok.then(|| Self::Host(HostName(Arc::from(name.to_ascii_lowercase()))))
     }
 }
 
@@ -923,6 +926,17 @@ mod tests {
 
     fn https(path: &str) -> Encryption {
         Encryption::https(path).unwrap()
+    }
+
+    /// A clone of a host name shares its text, so the upstream of an answer that a proxy reached by
+    /// its name is a count and no copy. Breaks: hold a `String` again.
+    #[test]
+    fn a_clone_of_a_host_name_shares_its_text() {
+        let PeerName::Host(name) = host("dns.example") else {
+            panic!("a host name");
+        };
+        assert_eq!(name.clone().as_str().as_ptr(), name.as_str().as_ptr());
+        assert_eq!(name.as_str(), "dns.example");
     }
 
     /// Each transport takes its own port where the entry names none, and a written port wins.

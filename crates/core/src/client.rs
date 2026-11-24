@@ -21,6 +21,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::Arc;
 
 use dns_proto::IpNet;
 
@@ -64,8 +65,11 @@ impl core::fmt::Display for NameProblem {
 /// The same alphabet as a blocklist source id, for one reason: a reader of a log
 /// row meets both, and two spellings of "a name in this server" is one thing
 /// written twice.
+///
+/// The text is shared, so a clone is a count and no copy: a row of the query log takes one for
+/// each query.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ClientName(String);
+pub struct ClientName(Arc<str>);
 
 impl ClientName {
     /// The longest name, in bytes.
@@ -98,17 +102,17 @@ impl ClientName {
                 return Err(NameProblem::Character { byte });
             }
         }
-        Ok(Self(String::from(text)))
+        Ok(Self(Arc::from(text)))
     }
 
     /// The name of the fallback client, which every table holds at index zero.
     pub fn fallback() -> Self {
-        Self(String::from(Self::FALLBACK))
+        Self(Arc::from(Self::FALLBACK))
     }
 
     /// Whether this is the name of the fallback client.
     pub fn is_fallback(&self) -> bool {
-        self.0 == Self::FALLBACK
+        &*self.0 == Self::FALLBACK
     }
 
     pub fn as_str(&self) -> &str {
@@ -190,8 +194,10 @@ impl Default for ClientId {
 /// The alphabet and the length are the client name's, and [`NameProblem`] is shared.
 /// A reader of a log row meets both names, so two spellings of "a name in this
 /// server" would be one thing written twice.
+///
+/// The text is shared, for the reason [`ClientName`] gives.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct GroupName(String);
+pub struct GroupName(Arc<str>);
 
 impl GroupName {
     /// The longest name, in bytes.
@@ -213,12 +219,12 @@ impl GroupName {
 
     /// The name of the default group, which every revision has.
     pub fn default_group() -> Self {
-        Self(String::from(Self::DEFAULT))
+        Self(Arc::from(Self::DEFAULT))
     }
 
     /// Whether this is the name of the default group.
     pub fn is_default(&self) -> bool {
-        self.0 == Self::DEFAULT
+        &*self.0 == Self::DEFAULT
     }
 
     pub fn as_str(&self) -> &str {
@@ -912,6 +918,17 @@ mod tests {
         assert!(name.is_fallback());
         assert_eq!(name, ClientName::fallback());
         assert!(!ClientName::new("kids").expect("a name").is_fallback());
+    }
+
+    /// A clone of a client name or a group name shares its text and copies none of it, so the row
+    /// of a query takes the name for a count. Breaks: hold a `String` again, and the two texts sit
+    /// at two places.
+    #[test]
+    fn a_clone_of_a_name_shares_its_text() {
+        let client = ClientName::new("kids-tablet").expect("a name");
+        assert_eq!(client.clone().as_str().as_ptr(), client.as_str().as_ptr());
+        let group = GroupName::new("kids").expect("a name");
+        assert_eq!(group.clone().as_str().as_ptr(), group.as_str().as_ptr());
     }
 
     #[test]

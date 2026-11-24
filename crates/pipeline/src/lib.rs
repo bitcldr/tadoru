@@ -3553,9 +3553,9 @@ fn traced_answer(answer: Answer<'static>, path: resolver::Path) -> Answer<'stati
 /// The upstream that a path names: the server of its last step of the question that a server
 /// replied to ([`resolver::Path::answered`]), as its address and port, or as the name and port of
 /// an upstream that a proxy reaches by its name.
-fn upstream_of(path: Option<&resolver::Path>) -> Option<String> {
+fn upstream_of(path: Option<&resolver::Path>) -> Option<tadoru_core::Destination> {
     path.and_then(resolver::Path::answered)
-        .map(|step| step.server.to_string())
+        .map(|step| step.server.clone())
 }
 
 /// The upstream of an answer that joins `prefix` and the half `chased` after it. A half whose
@@ -3563,7 +3563,7 @@ fn upstream_of(path: Option<&resolver::Path>) -> Option<String> {
 /// where the answer is this server's failure or its path left steps out. A half that no server
 /// replied to, such as one from the cache or one whose servers stayed silent, leaves the upstream
 /// of `prefix`.
-fn joined_upstream(prefix: &Answer<'_>, chased: &Answer<'_>) -> Option<String> {
+fn joined_upstream(prefix: &Answer<'_>, chased: &Answer<'_>) -> Option<tadoru_core::Destination> {
     match chased.path.as_deref().and_then(resolver::Path::answered) {
         Some(_) => chased.upstream.clone(),
         None => prefix.upstream.clone(),
@@ -3576,7 +3576,7 @@ fn joined_upstream(prefix: &Answer<'_>, chased: &Answer<'_>) -> Option<String> {
 fn ended_in_zone<'a>(
     answer: Answer<'a>,
     before: Option<&resolver::Path>,
-    upstream: Option<String>,
+    upstream: Option<tadoru_core::Destination>,
     authoritative: bool,
     source: Source,
 ) -> Answer<'a> {
@@ -3596,7 +3596,7 @@ fn ended_in_zone<'a>(
 /// step kept is then an earlier server, such as one that only referred the walk on. No upstream
 /// is better than a wrong one. A step left out past the end of the walk, such as a chain question
 /// of the chase of a stub's reply, also leaves the row without one.
-fn upstream_of_walk(path: &resolver::Path) -> Option<String> {
+fn upstream_of_walk(path: &resolver::Path) -> Option<tadoru_core::Destination> {
     match path.left_out() {
         0 => upstream_of(Some(path)),
         _ => None,
@@ -12264,7 +12264,7 @@ struct Outcome {
     /// wrote itself, and for a server with validation off.
     validation: Option<tadoru_core::Validation>,
     /// Which upstream answered, when one did.
-    upstream: Option<String>,
+    upstream: Option<tadoru_core::Destination>,
     /// The exchanges of the resolution that made the answer, where one sent anything.
     path: Option<Arc<resolver::Path>>,
     /// Which rule blocked it, when one did.
@@ -12408,7 +12408,9 @@ fn row_for(
         elapsed_us: u64::try_from(waited.as_micros()).unwrap_or(u64::MAX),
         // The servers of a `[[forward]]` name the suffix that the name is under, so the upstream
         // follows `store_names` as the name does.
-        upstream: upstream.filter(|_| settings.privacy.store_names),
+        upstream: upstream
+            .filter(|_| settings.privacy.store_names)
+            .map(|upstream| upstream.to_string()),
         // The steps name the zones that a walk crossed, and the servers of a `[[forward]]` name a
         // suffix, so the path follows `store_names` too. A forward with names off builds none, and
         // this holds the rule where a path came anyway.
@@ -12484,7 +12486,7 @@ struct Answer<'a> {
     /// not a set of flags: a query has exactly one outcome.
     source: Source,
     /// Which upstream answered, when one did.
-    upstream: Option<String>,
+    upstream: Option<tadoru_core::Destination>,
     /// The exchanges of the resolution that made this answer, for the query log.
     /// Behind an `Arc`, so each waiter
     /// of a coalesced answer shares it for a count. `None` where no resolution sent anything: an
@@ -26794,7 +26796,10 @@ mod tests {
             releasing
         );
         assert_eq!(answer.rcode, Rcode::NOERROR);
-        assert_eq!(answer.upstream, Some(first_at.to_string()));
+        assert_eq!(
+            answer.upstream,
+            Some(tadoru_core::Destination::Address(first_at))
+        );
         let path = answer.path.as_deref().expect("a path");
         let lost: Vec<_> = path
             .steps()
@@ -26918,7 +26923,10 @@ mod tests {
             .await;
         assert_eq!(answer.rcode, Rcode::SERVFAIL);
         assert_eq!(answer.source, Source::Forwarded);
-        assert_eq!(answer.upstream, Some(fast_at.to_string()));
+        assert_eq!(
+            answer.upstream,
+            Some(tadoru_core::Destination::Address(fast_at))
+        );
         assert!(answer.verdict.is_none());
         assert_eq!(refused(), 1, "the refusal that went out");
 
@@ -27038,7 +27046,7 @@ mod tests {
         };
         assert_eq!(
             answer.upstream,
-            Some(carrier.to_string()),
+            Some(tadoru_core::Destination::Address(carrier)),
             "{:?}",
             answer.rcode
         );
@@ -29398,7 +29406,9 @@ mod tests {
         let outcome = || Outcome {
             source: Source::Forwarded,
             validation: None,
-            upstream: Some(String::from("192.0.2.53:53")),
+            upstream: Some(tadoru_core::Destination::Address(
+                "192.0.2.53:53".parse().unwrap(),
+            )),
             path: None,
             blocked: None,
             policy: query_log::PolicyState::default(),
@@ -29558,7 +29568,7 @@ mod tests {
                 }
                 false => {
                     assert_eq!(answer.source, Source::Forwarded);
-                    assert_eq!(answer.upstream, Some(at.to_string()));
+                    assert_eq!(answer.upstream, Some(tadoru_core::Destination::Address(at)));
                 }
             }
         }
@@ -29577,12 +29587,18 @@ mod tests {
         };
         let prefix = || Answer {
             path: single(step_to(1)),
-            upstream: Some(String::from("192.0.2.1:53")),
+            upstream: Some(tadoru_core::Destination::Address(
+                "192.0.2.1:53".parse().unwrap(),
+            )),
             ..Answer::code(Rcode::NOERROR)
         };
         let cached = Answer::code(Rcode::NOERROR);
         assert_eq!(
-            joined_chain(prefix(), cached).upstream.as_deref(),
+            joined_chain(prefix(), cached)
+                .upstream
+                .as_ref()
+                .map(ToString::to_string)
+                .as_deref(),
             Some("192.0.2.1:53")
         );
         let silent = Answer {
@@ -29593,16 +29609,26 @@ mod tests {
             ..Answer::code(Rcode::SERVFAIL)
         };
         assert_eq!(
-            joined_chain(prefix(), silent).upstream.as_deref(),
+            joined_chain(prefix(), silent)
+                .upstream
+                .as_ref()
+                .map(ToString::to_string)
+                .as_deref(),
             Some("192.0.2.1:53")
         );
         let answered = Answer {
             path: single(step_to(3)),
-            upstream: Some(String::from("192.0.2.3:53")),
+            upstream: Some(tadoru_core::Destination::Address(
+                "192.0.2.3:53".parse().unwrap(),
+            )),
             ..Answer::code(Rcode::NOERROR)
         };
         assert_eq!(
-            joined_chain(prefix(), answered).upstream.as_deref(),
+            joined_chain(prefix(), answered)
+                .upstream
+                .as_ref()
+                .map(ToString::to_string)
+                .as_deref(),
             Some("192.0.2.3:53")
         );
     }
@@ -29642,7 +29668,10 @@ mod tests {
         let forwarder = policy.forwarder.clone().unwrap();
         let answer = forwarder.forward(&request, &policy, None, None, true).await;
         assert_eq!(answer.rcode, Rcode::REFUSED);
-        assert_eq!(answer.upstream, Some(refusing.to_string()));
+        assert_eq!(
+            answer.upstream,
+            Some(tadoru_core::Destination::Address(refusing))
+        );
         let last = socket_of(answer.path.as_deref().unwrap().steps().last().unwrap());
         assert_eq!(last, silent_at, "the silent upstream was asked after");
 
@@ -29718,11 +29747,16 @@ mod tests {
         let named = ended_in_zone(
             zone,
             None,
-            Some(String::from("192.0.2.9:53")),
+            Some(tadoru_core::Destination::Address(
+                "192.0.2.9:53".parse().unwrap(),
+            )),
             true,
             Source::Forwarded,
         );
-        assert_eq!(named.upstream.as_deref(), Some("192.0.2.9:53"));
+        assert_eq!(
+            named.upstream.as_ref().map(ToString::to_string).as_deref(),
+            Some("192.0.2.9:53")
+        );
     }
 
     /// A walk that filled its path names no upstream: the step that ended it fell past
@@ -29744,11 +29778,20 @@ mod tests {
         };
         let roomy = walk(resolver::path::MAX_STEPS - 1);
         assert_eq!(roomy.left_out(), 0);
-        assert_eq!(upstream_of_walk(&roomy).as_deref(), Some("192.0.2.2:53"));
+        assert_eq!(
+            upstream_of_walk(&roomy)
+                .as_ref()
+                .map(ToString::to_string)
+                .as_deref(),
+            Some("192.0.2.2:53")
+        );
         let full = walk(resolver::path::MAX_STEPS);
         assert_eq!(full.left_out(), 1);
         assert_eq!(
-            upstream_of(Some(&full)).as_deref(),
+            upstream_of(Some(&full))
+                .as_ref()
+                .map(ToString::to_string)
+                .as_deref(),
             Some("192.0.2.1:53"),
             "the path alone names the referral"
         );
@@ -29771,7 +29814,13 @@ mod tests {
             server: tadoru_core::Destination::Name { host, port: 853 },
             ..step_to(2)
         });
-        assert_eq!(upstream_of(Some(&path)).as_deref(), Some("dns.example:853"));
+        assert_eq!(
+            upstream_of(Some(&path))
+                .as_ref()
+                .map(ToString::to_string)
+                .as_deref(),
+            Some("dns.example:853")
+        );
         let text = path_text::path_json(&path).unwrap();
         assert!(text.contains(r#""server":"dns.example:853""#), "{text}");
         let mut v6 = resolver::Path::new();
@@ -29779,7 +29828,13 @@ mod tests {
             server: tadoru_core::Destination::Address("[2001:db8::1]:853".parse().unwrap()),
             ..step_to(1)
         });
-        assert_eq!(upstream_of(Some(&v6)).as_deref(), Some("[2001:db8::1]:853"));
+        assert_eq!(
+            upstream_of(Some(&v6))
+                .as_ref()
+                .map(ToString::to_string)
+                .as_deref(),
+            Some("[2001:db8::1]:853")
+        );
     }
 
     /// A step to `192.0.2.<last>` for the question, for the tests of a joined path.
@@ -52993,7 +53048,10 @@ mod tests {
                     let (service, _, other_at) = three_routes().await;
                     let answer = answer_inside(&service, &alias_query()).await;
                     assert_eq!(answer.rcode, Rcode::NOERROR);
-                    assert_eq!(answer.upstream, Some(other_at.to_string()));
+                    assert_eq!(
+                        answer.upstream,
+                        Some(tadoru_core::Destination::Address(other_at))
+                    );
 
                     let (service, dc_at, _) = three_routes().await;
                     let warm = query_with_dnssec_ok(b"\x03www\x03two\x04test\x00", RecordType::A);
@@ -53008,7 +53066,10 @@ mod tests {
                         "the third route answered from its cache: {:?}",
                         path.steps()
                     );
-                    assert_eq!(answer.upstream, Some(dc_at.to_string()));
+                    assert_eq!(
+                        answer.upstream,
+                        Some(tadoru_core::Destination::Address(dc_at))
+                    );
                 }
 
                 /// With validation off the same answer is what it was: the alias alone, and the
