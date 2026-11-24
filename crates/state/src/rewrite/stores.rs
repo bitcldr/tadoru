@@ -19,7 +19,7 @@ pub enum Store {
 
 /// The newest schema of the query log. Its migrations are private to the crate `query-log`, so
 /// this is held to them by a test (`rewrite::store_tests`), which fails when a migration is added.
-const TELEMETRY_NEWEST: u32 = 19;
+const TELEMETRY_NEWEST: u32 = 20;
 
 /// The files of the state root named like a store that the rewrite leaves, each for its reason.
 /// `owner.sqlite` is the lock of the root, which the claim holds, and it holds no row. A change

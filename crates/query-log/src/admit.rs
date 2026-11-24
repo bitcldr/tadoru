@@ -28,12 +28,13 @@ const FRAME_HEADER: u64 = 24;
 /// and the parent, as the balance of SQLite moves cells.
 const TOUCHED_PER_TREE: u64 = 5;
 
-/// The trees that a row of `queries` goes into: the table, `queries_by_time`, `_by_client`,
-/// `_by_name` and `_by_duration`.
-const ROW_TREES: u64 = 5;
+/// The trees that a row of `queries` goes into: the table, `queries_by_time` and
+/// `queries_by_duration`. Their keys are numbers, so no key of an index takes a page of overflow.
+const ROW_TREES: u64 = 3;
 
 /// The pages that one batch touches past its rows: page 1, the pointer map, the freelist, the levels
-/// above the parents of five trees, and one row of `drops` with its index.
+/// above the parents of its trees, and one row of `drops` with its index. It counted five trees
+/// before version 20 dropped two, and keeps that bound.
 const BATCH_PAGES: u64 = 30;
 
 /// The new pages of one batch past its rows: a page of the pointer map, and one of `drops`.
@@ -46,16 +47,12 @@ const ROW_OVERHEAD: u64 = 70;
 /// takes pages of overflow of `PAGE - 4` octets each.
 const TABLE_LOCAL: u64 = 4061;
 
-/// The octets of a key that an index page holds in place; a key past it takes a page of overflow.
-const INDEX_LOCAL: u64 = 489;
-
 /// The page of the query log: SQLite's default, which no build changes.
 const PAGE: u64 = 4096;
 
 /// The pages that the deletion of one row touches at most: its leaf and the balance in each of its
-/// five trees, and its key's page of overflow. Its own pages of overflow come on top, which
-/// `secure_delete` writes as zeros.
-const DELETE_PAGES: u64 = ROW_TREES * TOUCHED_PER_TREE + 1;
+/// trees. Its own pages of overflow come on top, which `secure_delete` writes as zeros.
+const DELETE_PAGES: u64 = ROW_TREES * TOUCHED_PER_TREE;
 
 /// The bound of the delete of one row of the prune: its trees and its pages of overflow, at the
 /// limits of a row.
@@ -100,7 +97,8 @@ pub(crate) fn row_bound(row: &QueryRow) -> u64 {
         .flatten()
         .map(|text| text.len() as u64)
         .sum::<u64>()
-        // The address of the client and of the proxy, the labels, and the codes as text.
+        // The address of the client and of the proxy at the length of their text, more than their
+        // bytes, the labels, and the codes as text.
         .saturating_add(2 * 45 + 64)
         .saturating_add(
             row.extended_errors
@@ -112,9 +110,8 @@ pub(crate) fn row_bound(row: &QueryRow) -> u64 {
         true => payload.div_ceil(PAGE - 4),
         false => 0,
     };
-    let key_overflow = u64::from(row.name.as_deref().map_or(0, str::len) as u64 > INDEX_LOCAL);
-    let touched = overflow + ROW_TREES * TOUCHED_PER_TREE + key_overflow;
-    let new = overflow + ROW_TREES + key_overflow;
+    let touched = overflow + ROW_TREES * TOUCHED_PER_TREE;
+    let new = overflow + ROW_TREES;
     touched * frame() + new * PAGE
 }
 

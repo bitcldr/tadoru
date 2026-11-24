@@ -94,6 +94,29 @@ fn upgrade(state_root: &Path) {
     drop(telemetry);
 }
 
+/// Open the file at version 19, the last before the copy of version 20, through the prepare of the
+/// store. The copy of 20 checks a room of its own, so a test of the room of an earlier step gives
+/// its room to the steps up to 19 alone, and opens the newest version after it with the room of
+/// the file system.
+fn upgrade_before_the_copy(state_root: &Path) {
+    let path = state_root.join(FILE);
+    drop(
+        crate::open::open_committing_with(
+            &path,
+            Durability::Relaxed,
+            Freed::ZeroedInPlace,
+            &MIGRATIONS[..19],
+            &Steps {
+                prepare: &|connection, version| {
+                    room::prepare(connection, &path, version, &|| false)
+                },
+                commit: &|commit| commit(),
+            },
+        )
+        .unwrap(),
+    );
+}
+
 /// A connection of the test's own, after the writer is gone.
 fn raw(state_root: &Path) -> Connection {
     Connection::open(state_root.join(FILE)).unwrap()
@@ -183,9 +206,10 @@ fn has_table(connection: &Connection, name: &str) -> bool {
 
 /// An upgraded file and a new one have the same table: `id` first as the primary key, with
 /// `AUTOINCREMENT`, then the columns of version 9, then `client_group`, `path`, `transport` and
-/// `authoritative`, and the three indexes on their columns. A file at 9 and a file at 10 both
-/// upgrade to it. Break: leave `queries_by_client` out of the migration, and its columns read
-/// empty. A second: leave an `ALTER` out of migration 11, 13 or 14, and a column is not there.
+/// `authoritative`, and the two indexes of version 20 on their columns. A file at 9 and a file at
+/// 10 both upgrade to it. Break: leave `queries_by_duration` out of the copy of 20, and its
+/// columns read empty. A second: leave an `ALTER` out of migration 11, 13 or 14, and a column is
+/// not there.
 #[test]
 fn an_upgraded_log_has_the_schema_of_a_new_one() {
     let nine = tempfile::tempdir().unwrap();
@@ -237,8 +261,12 @@ fn an_upgraded_log_has_the_schema_of_a_new_one() {
             .unwrap();
         assert!(sql.contains("AUTOINCREMENT"), "{sql}");
         assert_eq!(indexed(connection, "queries_by_time"), ["at"]);
-        assert_eq!(indexed(connection, "queries_by_client"), ["client", "at"]);
-        assert_eq!(indexed(connection, "queries_by_name"), ["name", "at"]);
+        assert_eq!(
+            indexed(connection, "queries_by_duration"),
+            ["elapsed_us", "at"]
+        );
+        assert!(indexed(connection, "queries_by_client").is_empty());
+        assert!(indexed(connection, "queries_by_name").is_empty());
         assert!(!has_table(connection, "queries_new"));
     }
 }
@@ -322,13 +350,22 @@ fn the_upgrade_keeps_every_column_of_version_9_by_name() {
         // Past `id`, and before `client_group`, `path`, `transport` and `authoritative`, which
         // later migrations add.
         shape(&after[1..after.len() - 4]),
-        shape(&before),
+        // Version 20 keeps each address as its bytes.
+        shape(&before)
+            .into_iter()
+            .map(|(name, kind, not_null, default)| match name.as_str() {
+                "client" | "via" => (name, String::from("BLOB"), not_null, default),
+                _ => (name, kind, not_null, default),
+            })
+            .collect::<Vec<_>>(),
         "each column of version 9 keeps its type, its rule of not null and its default"
     );
     assert_eq!(ids(&connection), [2, 3, 7]);
     for (column, value) in &values {
         let expected = match *column {
             "name" => rusqlite::types::Value::Text(String::from("mixed.example.")),
+            "client" => rusqlite::types::Value::Blob(vec![192, 0, 2, 1]),
+            "via" => rusqlite::types::Value::Blob(vec![192, 0, 2, 9]),
             _ => value.clone(),
         };
         let mut statement = connection
@@ -755,7 +792,7 @@ fn a_log_at_version_10_gains_the_group_and_folds_its_names() {
         .unwrap();
     assert_eq!(sequence, 6);
     let mut statement = connection
-        .prepare("SELECT id FROM queries INDEXED BY queries_by_name WHERE name = ?1 ORDER BY id")
+        .prepare("SELECT id FROM queries WHERE name = ?1 ORDER BY id")
         .unwrap();
     let found: Vec<i64> = statement
         .query_map(["www.example.com."], |row| row.get(0))
@@ -833,7 +870,11 @@ fn short_room_leaves_a_log_at_10_unfolded() {
     }
     assert_eq!(gate::version(dir.path()).unwrap(), 10);
 
-    let _room = Room::report(dir.path(), Reported::Free(asked)).unwrap();
+    {
+        let _room = Room::report(dir.path(), Reported::Free(asked)).unwrap();
+        upgrade_before_the_copy(dir.path());
+    }
+    assert_eq!(gate::version(dir.path()).unwrap(), 19);
     upgrade(dir.path());
     assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
     let folded: Vec<Option<String>> = before
@@ -874,7 +915,11 @@ fn a_log_with_no_name_to_fold_is_not_measured() {
         }
     }
     let copy = needed(nine.path());
-    let _room = Room::report(nine.path(), Reported::Free(copy)).unwrap();
+    {
+        let _room = Room::report(nine.path(), Reported::Free(copy)).unwrap();
+        upgrade_before_the_copy(nine.path());
+    }
+    assert_eq!(gate::version(nine.path()).unwrap(), 19);
     upgrade(nine.path());
     assert_eq!(gate::version(nine.path()).unwrap(), LATEST);
 }
@@ -1096,7 +1141,11 @@ fn the_room_needed_is_enough_and_one_byte_less_is_not() {
             "{refused:?}"
         );
     }
-    let _room = Room::report(dir.path(), Reported::Free(asked)).unwrap();
+    {
+        let _room = Room::report(dir.path(), Reported::Free(asked)).unwrap();
+        upgrade_before_the_copy(dir.path());
+    }
+    assert_eq!(gate::version(dir.path()).unwrap(), 19);
     upgrade(dir.path());
     assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
 }
@@ -1129,7 +1178,11 @@ fn large_statistics_do_not_refuse_a_copy_that_fits() {
     let free = 2 * measured + room::ROOM_MARGIN;
     assert!(2 * whole + room::ROOM_MARGIN > free, "{whole} {measured}");
 
-    let _room = Room::report(dir.path(), Reported::Free(free)).unwrap();
+    {
+        let _room = Room::report(dir.path(), Reported::Free(free)).unwrap();
+        upgrade_before_the_copy(dir.path());
+    }
+    assert_eq!(gate::version(dir.path()).unwrap(), 19);
     upgrade(dir.path());
     assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
 }
@@ -1389,7 +1442,8 @@ fn free_pages(state_root: &Path) -> u64 {
 }
 
 /// The copy gives the free pages of the old table back before the log is ready: no page is free,
-/// and the file is the size it had at version 9, within a tenth. The control, with a stop at the
+/// and the file is no larger than it was at version 9, within a tenth. The copy of version 20
+/// drops the index by name, so it is smaller. The control, with a stop at the
 /// first chunk, is the next test, where the file stays near twice its size. Break: no call of
 /// `give_back` in the open, and half the file is free pages.
 #[test]
@@ -1404,10 +1458,7 @@ fn the_copy_gives_its_space_back() {
     assert!(!mostly_free(&connection));
     drop(connection);
     let after = on_disk(dir.path());
-    assert!(
-        after * 10 <= before * 11 && after * 10 >= before * 9,
-        "{after} for {before}"
-    );
+    assert!(after * 10 <= before * 11, "{after} for {before}");
 }
 
 /// A stop while the log gives back its free pages ends the give-back at its next chunk. The
@@ -1478,7 +1529,8 @@ fn a_reader_held_through_the_give_back_leaves_the_rest_for_the_next_open() {
     at_nine_with_mebibytes(dir.path());
     let before = on_disk(dir.path());
     let path = dir.path().join(FILE);
-    let connection = open(&path, Durability::Relaxed, MIGRATIONS).unwrap();
+    // Up to 19, so the free pages are those of the copy of version 10 alone.
+    let connection = open(&path, Durability::Relaxed, &MIGRATIONS[..19]).unwrap();
     let free = pragma_number(&connection, "freelist_count");
     assert!(free > 2 * room::GIVE_BACK_PAGES, "{free}");
 
@@ -1514,10 +1566,7 @@ fn a_reader_held_through_the_give_back_leaves_the_rest_for_the_next_open() {
     assert_eq!(free_pages(dir.path()), 0);
     assert_eq!(wal_bytes(&path), 0);
     let after = on_disk(dir.path());
-    assert!(
-        after * 10 <= before * 11 && after * 10 >= before * 9,
-        "{after} for {before}"
-    );
+    assert!(after * 10 <= before * 11, "{after} for {before}");
 }
 
 /// A reader that holds the write-ahead log at the checkpoint of the last chunk ends the give-back
@@ -1993,7 +2042,11 @@ fn short_room_leaves_a_log_at_11_without_the_index() {
     }
     assert_eq!(gate::version(dir.path()).unwrap(), 11);
 
-    let _room = Room::report(dir.path(), Reported::Free(asked)).unwrap();
+    {
+        let _room = Room::report(dir.path(), Reported::Free(asked)).unwrap();
+        upgrade_before_the_copy(dir.path());
+    }
+    assert_eq!(gate::version(dir.path()).unwrap(), 19);
     upgrade(dir.path());
     assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
     assert!(has_index(&raw(dir.path()), "queries_by_duration").is_some());
@@ -2025,7 +2078,11 @@ fn the_free_pages_of_the_file_count_toward_the_room_of_the_index() {
     assert_eq!(asked, index_room_of(dir.path(), 1000));
     assert!(asked < room::index_needed(1000, 4096, 0), "{asked}");
 
-    let _room = Room::report(dir.path(), Reported::Free(asked)).unwrap();
+    {
+        let _room = Room::report(dir.path(), Reported::Free(asked)).unwrap();
+        upgrade_before_the_copy(dir.path());
+    }
+    assert_eq!(gate::version(dir.path()).unwrap(), 19);
     upgrade(dir.path());
     assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
 }
@@ -2139,7 +2196,10 @@ fn a_log_at_version_12_gains_the_path_with_no_room_to_spare() {
     at_twelve_with_rows(dir.path(), 1..=50);
     assert!(!has_column(&raw(dir.path()), "queries", "path"));
     {
-        let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+        {
+            let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+            upgrade_before_the_copy(dir.path());
+        }
         let telemetry = opened(dir.path());
         assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
         let rows = telemetry
@@ -2216,7 +2276,10 @@ fn a_log_at_version_13_gains_the_transport_with_no_room_to_spare() {
     assert!(!has_column(&raw(dir.path()), "queries", "transport"));
     assert!(!has_column(&raw(dir.path()), "queries", "authoritative"));
     {
-        let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+        {
+            let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+            upgrade_before_the_copy(dir.path());
+        }
         let telemetry = opened(dir.path());
         assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
         telemetry.log.record(QueryRow {
@@ -2333,7 +2396,10 @@ fn a_log_at_version_14_gains_the_counts_of_an_hour_with_no_room_to_spare() {
     at_fourteen_folded(dir.path());
     assert!(!has_column(&raw(dir.path()), "stats_hourly", "devices"));
     {
-        let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+        {
+            let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+            upgrade_before_the_copy(dir.path());
+        }
         let telemetry = opened(dir.path());
         assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
         let hourly = |telemetry: &Telemetry| {
@@ -2516,7 +2582,10 @@ fn a_log_at_version_15_gains_the_lists_of_an_hour_with_no_room_to_spare() {
         assert!(!has_table(&raw(dir.path()), table), "{table}");
     }
     {
-        let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+        {
+            let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+            upgrade_before_the_copy(dir.path());
+        }
         let telemetry = opened(dir.path());
         assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
         assert!(lists_of(&raw(dir.path()), HOUR).is_empty());
@@ -2676,7 +2745,10 @@ fn a_log_at_version_17_gains_the_bands_of_time_with_no_room_to_spare() {
     at_seventeen_folded(dir.path());
     assert!(!has_column(&raw(dir.path()), "stats_hourly", "bands"));
     {
-        let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+        {
+            let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+            upgrade_before_the_copy(dir.path());
+        }
         let telemetry = opened(dir.path());
         assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
         let old = telemetry
@@ -2784,7 +2856,11 @@ fn a_log_at_version_17_copies_its_tallies_with_the_room_of_the_copy() {
     assert_eq!(gate::version(dir.path()).unwrap(), 17);
     assert_eq!(tallies(&raw(dir.path())), before);
 
-    let _room = Room::report(dir.path(), Reported::Free(asked)).unwrap();
+    {
+        let _room = Room::report(dir.path(), Reported::Free(asked)).unwrap();
+        upgrade_before_the_copy(dir.path());
+    }
+    assert_eq!(gate::version(dir.path()).unwrap(), 19);
     upgrade(dir.path());
     assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
     let connection = raw(dir.path());
@@ -2853,7 +2929,10 @@ fn a_log_at_version_18_gains_the_count_of_http3_with_no_room_to_spare() {
     at_eighteen_folded(dir.path());
     assert!(!has_column(&raw(dir.path()), "stats_hourly", "h3"));
     {
-        let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+        {
+            let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+            upgrade_before_the_copy(dir.path());
+        }
         let telemetry = opened(dir.path());
         assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
         assert_eq!(h3_of(&raw(dir.path()), HOUR), None);
@@ -2960,7 +3039,7 @@ fn a_redaction_over_an_hour_of_version_18_keeps_no_count_of_http3() {
 fn a_log_at_version_19_is_refused_by_a_build_of_18() {
     let dir = tempfile::tempdir().unwrap();
     at_eighteen_folded(dir.path());
-    upgrade(dir.path());
+    upgrade_before_the_copy(dir.path());
     let refused = open(
         &dir.path().join(FILE),
         Durability::Relaxed,

@@ -33,7 +33,7 @@ fn filled_with(dir: &Path, rows: u64, step: i64) -> (PathBuf, u64) {
             "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?2 - 1)
              INSERT INTO queries (at, client, name, qtype, rcode, answers, elapsed_us,
                                   source, kind, transport)
-             SELECT ?1 + i * ?3, '192.0.2.' || (i % 200), NULL, 1, 0, 1, i,
+             SELECT ?1 + i * ?3, unhex(printf('c00002%02x', i % 200)), NULL, 1, 0, 1, i,
                     'forwarded', 'query', 'udp'
              FROM n",
             params![first, i64::try_from(rows).unwrap(), step],
@@ -295,7 +295,7 @@ fn add_rows(connection: &Connection, rows: u64, at: i64) {
             "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?2 - 1)
              INSERT INTO queries (at, client, name, qtype, rcode, answers, elapsed_us,
                                   source, kind, transport)
-             SELECT ?1, '192.0.2.' || (i % 200), NULL, 1, 0, 1, i, 'forwarded', 'query', 'udp'
+             SELECT ?1, unhex(printf('c00002%02x', i % 200)), NULL, 1, 0, 1, i, 'forwarded', 'query', 'udp'
              FROM n",
             params![at, i64::try_from(rows).unwrap()],
         )

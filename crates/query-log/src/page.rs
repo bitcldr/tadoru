@@ -5,7 +5,7 @@ use std::net::IpAddr;
 use rusqlite::OptionalExtension;
 use rusqlite::types::Value;
 
-use super::filter::{Filter, Sql};
+use super::filter::{Filter, Sql, TIME_INDEX};
 use super::{QueryRow, Reader, read_query_row};
 use crate::error::StoreError;
 
@@ -42,7 +42,7 @@ pub enum Cursor {
 /// promise that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sort {
-    /// The time the query arrived, along the index of the filter.
+    /// The time the query arrived, along `queries_by_time`.
     Time,
     /// The time the answer took, along `queries_by_duration`.
     Duration,
@@ -179,12 +179,13 @@ impl Filter {
     ///
     /// | Cursor   | Sort     | No place where                                             |
     /// | -------- | -------- | ---------------------------------------------------------- |
-    /// | none     | time     | the filter is empty, `name` alone or `client` alone        |
+    /// | none     | time     | the filter is empty                                        |
     /// | none     | duration | never                                                      |
     /// | `Before` | either   | never                                                      |
     /// | `After`  | either   | the filter is empty, `from` is 0 or less and `to` the most |
     ///
-    /// The first page along time seeks its range and the key of its index, in both directions. A
+    /// The first page along time seeks its range in `queries_by_time`, in both directions, and
+    /// checks every filter on each row, `name` and `client` too, since no index holds them. A
     /// `Before` comes from the caller, and its ceiling is checked on each row, not sought: a
     /// ceiling far below its place passes over every row above it. The walk by duration seeks no
     /// filter, and a small range is read whole and sorted. The newer walk seeks `id` alone, so it
@@ -256,8 +257,8 @@ impl Reader {
     /// one. An `After` is an `id`, the same in every order: the newer read takes the rows past
     /// it, and only their order on the page follows `order`.
     ///
-    /// A time sort walks the index of the filter. A duration sort reads a range whole and sorts
-    /// it where the index of the filter holds half of [`MAX_EXAMINED`] entries of it or fewer,
+    /// A time sort walks `queries_by_time`. A duration sort reads a range whole and sorts
+    /// it where `queries_by_time` holds half of [`MAX_EXAMINED`] entries of it or fewer,
     /// count included in the bound. A larger range walks `queries_by_duration`, and the range and
     /// every filter apply inside the walk. Its bound counts every entry that it reads, those
     /// outside the range too, so such a range in a larger log can give a page with few rows, or
@@ -416,7 +417,7 @@ impl Reader {
         if let Walk::Older(start) = walk
             && start.order.sort == Sort::Duration
         {
-            let counted = self.counted(range, filter, bound.window)?;
+            let counted = self.counted(range, bound.window)?;
             if counted <= bound.window {
                 return self.window(start, range, filter, limit, counted, bound);
             }
@@ -431,7 +432,7 @@ impl Reader {
             // One entry at least, so a page that the count left no room moves on.
             let step = size.min(bound.most.saturating_sub(examined)).max(1);
             size = size.saturating_mul(2).min(bound.step);
-            let edge = edge(walk, range, filter, step);
+            let edge = edge(walk, range, step);
             let edge = self
                 .connection
                 .prepare_cached(&edge.text)
@@ -485,10 +486,10 @@ impl Reader {
         }
     }
 
-    /// How many entries the index of the filter holds in the range, read from the index alone,
+    /// How many entries `queries_by_time` holds in the range, read from the index alone,
     /// and `window + 1` at most.
-    fn counted(&self, range: Range, filter: &Filter, window: usize) -> Result<usize, StoreError> {
-        let count = window_count(range, filter, window);
+    fn counted(&self, range: Range, window: usize) -> Result<usize, StoreError> {
+        let count = window_count(range, window);
         let counted: i64 = self
             .connection
             .prepare_cached(&count.text)
@@ -553,18 +554,14 @@ impl Reader {
     }
 }
 
-/// The count of a small range: its entries in the index of the filter, read from the index alone,
-/// `window + 1` at most. The window reads the same entries, so the count bounds its read.
-fn window_count(range: Range, filter: &Filter, window: usize) -> Sql {
-    let along = filter.along();
+/// The count of a small range: its entries in `queries_by_time`, read from the index alone,
+/// `window + 1` at most. The window reads the same entries, so the count bounds its read. No index
+/// holds a filter, so the count is of every row of the range.
+fn window_count(range: Range, window: usize) -> Sql {
     let mut sql = Sql::new(&format!(
-        "SELECT COUNT(*) FROM (SELECT 1 FROM queries INDEXED BY {} WHERE at >= ? AND at <= ?",
-        along.index()
+        "SELECT COUNT(*) FROM (SELECT 1 FROM queries INDEXED BY {TIME_INDEX} WHERE at >= ? AND at <= ?"
     ));
     sql.values.extend([range.from, range.to].map(Value::from));
-    if let Some((key, value)) = filter.key(along) {
-        sql.and(key, [value]);
-    }
     sql.push(" LIMIT ?)");
     sql.values.push(Value::from(
         i64::try_from(window).unwrap_or(i64::MAX).saturating_add(1),
@@ -572,12 +569,11 @@ fn window_count(range: Range, filter: &Filter, window: usize) -> Sql {
     sql
 }
 
-/// The rows of a small range past `start` in a duration sort, along the index of the filter,
+/// The rows of a small range past `start` in a duration sort, along `queries_by_time`,
 /// which SQLite sorts by the key, `wanted` at most.
 fn window_rows(start: Position, range: Range, filter: &Filter, wanted: usize) -> Sql {
     let mut sql = Sql::new(&format!(
-        "SELECT {COLUMNS} FROM queries INDEXED BY {} WHERE at >= ? AND at <= ? AND id <= ? AND {}",
-        filter.along().index(),
+        "SELECT {COLUMNS} FROM queries INDEXED BY {TIME_INDEX} WHERE at >= ? AND at <= ? AND id <= ? AND {}",
         past(start)
     ));
     sql.values.extend(
@@ -602,15 +598,14 @@ fn window_rows(start: Position, range: Range, filter: &Filter, wanted: usize) ->
 /// starts, read from the index alone. Rows above the ceiling count, because they are read too.
 ///
 /// The older walk names its index, so its order is the order of the index and no sort runs:
-/// `queries_by_time` holds `(at, id)`, `queries_by_client` `(client, at, id)` and
-/// `queries_by_name` `(name, at, id)`. Its upper end is one comparison of row values on
+/// `queries_by_time` holds `(at, id)`. Its upper end is one comparison of row values on
 /// `(at, id)`, at the smaller of `to` and the position. With two upper ends, SQLite starts the
 /// range at `to`, and a deep page reads every row above its position.
 ///
 /// The newer walk reads the primary key from `after`, and says so: with a range of `at`, SQLite
 /// takes `queries_by_time` and sorts the rows by `id`, which reads every row of the range for a
 /// poll that wants the few written since.
-fn edge(walk: Walk, range: Range, filter: &Filter, step: usize) -> Sql {
+fn edge(walk: Walk, range: Range, step: usize) -> Sql {
     let offset = Value::from(i64::try_from(step.saturating_sub(1)).unwrap_or(i64::MAX));
     match walk {
         Walk::Older(start) if start.order.sort == Sort::Duration => {
@@ -628,31 +623,21 @@ fn edge(walk: Walk, range: Range, filter: &Filter, step: usize) -> Sql {
             sql
         }
         Walk::Older(start) if start.order.direction == Direction::Ascending => {
-            let along = filter.along();
             let mut sql = Sql::new(&format!(
-                "SELECT at, id FROM queries INDEXED BY {} WHERE at <= ?",
-                along.index()
+                "SELECT at, id FROM queries INDEXED BY {TIME_INDEX} WHERE at <= ?"
             ));
             sql.values.push(Value::from(range.to));
             newer_lower(&mut sql, start, range);
-            if let Some((key, value)) = filter.key(along) {
-                sql.and(key, [value]);
-            }
             sql.push(" ORDER BY at, id LIMIT 1 OFFSET ?");
             sql.values.push(offset);
             sql
         }
         Walk::Older(start) => {
-            let along = filter.along();
             let mut sql = Sql::new(&format!(
-                "SELECT at, id FROM queries INDEXED BY {} WHERE at >= ?",
-                along.index()
+                "SELECT at, id FROM queries INDEXED BY {TIME_INDEX} WHERE at >= ?"
             ));
             sql.values.push(Value::from(range.from));
             older_upper(&mut sql, start, range);
-            if let Some((key, value)) = filter.key(along) {
-                sql.and(key, [value]);
-            }
             sql.push(" ORDER BY at DESC, id DESC LIMIT 1 OFFSET ?");
             sql.values.push(offset);
             sql
@@ -707,8 +692,7 @@ fn rows(walk: Walk, edge: Option<Edge>, range: Range, filter: &Filter) -> Sql {
             // The far end is a comparison of row values too, so the step stops at it, and does
             // not pass over the rest of its millisecond.
             let mut sql = Sql::new(&format!(
-                "SELECT {COLUMNS} FROM queries INDEXED BY {} WHERE (at, id) <= (?, {ID})",
-                filter.along().index()
+                "SELECT {COLUMNS} FROM queries INDEXED BY {TIME_INDEX} WHERE (at, id) <= (?, {ID})"
             ));
             sql.values.extend([upper.at, upper.id].map(Value::from));
             newer_lower(&mut sql, start, range);
@@ -725,8 +709,7 @@ fn rows(walk: Walk, edge: Option<Edge>, range: Range, filter: &Filter) -> Sql {
                 id: i64::MIN,
             });
             let mut sql = Sql::new(&format!(
-                "SELECT {COLUMNS} FROM queries INDEXED BY {} WHERE (at, id) >= (?, {ID})",
-                filter.along().index()
+                "SELECT {COLUMNS} FROM queries INDEXED BY {TIME_INDEX} WHERE (at, id) >= (?, {ID})"
             ));
             sql.values.extend([lower.at, lower.id].map(Value::from));
             older_upper(&mut sql, start, range);

@@ -207,8 +207,9 @@ fn the_aim_of_a_refused_fold_stays_until_a_fold_commits() {
 /// of 1,500 names needs more room than the store has left. Each turn does what a pass of the writer
 /// does, in its order: 256 rows, the prune, and the publication of the fold. A refused publication
 /// holds the data lower by what it lacks, the prune frees it, and the next publication fits. The
-/// turns are the same at each run: the rows of one fixed hour, no reader, no timer. Under that load
-/// the last 40 of 130 turns hold no two refusals in a row and at least 15 publications that wrote
+/// turns are the same at each run: the rows of one fixed hour, no reader, no timer. A row of version
+/// 20 takes no entry of an index by name, so 200 turns bring the data to its bound. Under that load
+/// the last 40 of 200 turns hold no two refusals in a row and at least 15 publications that wrote
 /// hours, no row is lost, written down or waiting, and the prune keeps nine tenths of the most
 /// rows. Break: no aim for a refused fold.
 #[test]
@@ -261,12 +262,12 @@ fn a_busy_hour_at_the_bound_of_the_least_room_publishes() {
         Stage::new(Lifecycle::Ready),
     );
     let sink = sink_of(&connection, held, &parts);
-    // One hour two hours back, so every row of the 130 turns lies in it, and the prune by age
+    // One hour two hours back, so every row of the 200 turns lies in it, and the prune by age
     // takes none.
     let hour = (now_millis() / HOUR_MS - 2) * HOUR_MS;
     let (mut refused, mut published, mut most) = (0, 0, 0);
     let (mut run, mut longest) = (0, 0);
-    for turn in 0..130 {
+    for turn in 0..200 {
         let mut rows: Vec<QueryRow> = (0..256)
             .map(|n| QueryRow {
                 name: Some(format!(
@@ -292,7 +293,7 @@ fn a_busy_hour_at_the_bound_of_the_least_room_publishes() {
             .query_row("SELECT count(*) FROM queries", [], |row| row.get(0))
             .unwrap();
         most = most.max(kept);
-        if turn >= 90 {
+        if turn >= 160 {
             match folded {
                 Ok(folded) if folded.hours > 0 => {
                     published += 1;

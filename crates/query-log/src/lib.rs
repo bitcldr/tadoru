@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, params};
-use sqlite_base::{error, open};
+use sqlite_base::error;
 use tadoru_core::{ClientName, Transport};
 
 pub use crate::error::StoreError;
@@ -37,6 +37,7 @@ use crate::open::{Durability, Freed, Migration, Steps, open_committing_with};
 /// `manual/server/observability.md` names.
 const TARGET: &str = "state::telemetry";
 
+mod address;
 pub mod bands;
 #[cfg(test)]
 mod bands_fold_tests;
@@ -62,6 +63,8 @@ mod fold_tests;
 mod folding;
 #[cfg(test)]
 mod folding_tests;
+#[cfg(test)]
+mod form_tests;
 pub(crate) mod guard;
 #[cfg(all(test, target_os = "linux"))]
 mod guard_tests;
@@ -84,6 +87,7 @@ mod measure_tests;
 pub(crate) mod mount;
 #[cfg(all(test, target_os = "linux"))]
 mod mount_tests;
+mod open;
 #[cfg(all(test, target_os = "linux"))]
 mod place_start_tests;
 
@@ -239,6 +243,11 @@ pub(crate) mod gate {
         AfterRecord,
         AfterBounds,
         MoveOff,
+        CopyCopied,
+        CopyDropped,
+        CopyRenamed,
+        CopyIndexed,
+        CopySequenced,
     }
 
     pub(crate) fn reach(_: Point, _: &std::path::Path) {}
@@ -1435,6 +1444,93 @@ const MIGRATIONS: &[Migration] = &[
         ALTER TABLE stats_kept ADD COLUMN h3 INTEGER NOT NULL DEFAULT 0;
     ",
     },
+    Migration {
+        version: 20,
+        statements: "
+        -- A smaller row, and two indexes fewer, so the writer keeps up with more queries on a disk.
+        --
+        -- `client` and `via` hold the bytes of the address, 4 for IPv4 and 16 for IPv6, in place
+        -- of its text. A `STRICT` column cannot change its type in place, so the table is copied
+        -- whole, in the one transaction of this step: the file is at version 19 with the old table,
+        -- or at 20 with the new one, and never between. `packed_address` turns a text into its
+        -- bytes, and a text that does not read as an address into NULL, which a read of it gave
+        -- before too. The open registers it before the step (`open.rs`), and the prepare of this
+        -- step checks the room of the copy (`room.rs`).
+        --
+        -- `queries_by_client` and `queries_by_name` go. Each took every new row on a leaf of its
+        -- own, and the prune took the oldest row off another, so the two cost about as many pages
+        -- as every other tree together. A filter by client or by name reads along the time now, as
+        -- the other filters do. `queries_by_time` and `queries_by_duration` stay: the folds and the
+        -- prunes read the first, and the sort by the time an answer took has no other plan.
+        --
+        -- The sequence first, before the old table and its row of `sqlite_sequence` go: the larger
+        -- of the sequence, the largest identifier and the watermark, as version 10 keeps it. A temp
+        -- table holds it, which goes with the connection and with a rollback.
+        CREATE TEMP TABLE sequence_of_the_copy AS
+            SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'queries'), 0),
+                       COALESCE((SELECT MAX(id) FROM queries), 0),
+                       COALESCE((SELECT folded_rowid FROM stats_watermark WHERE id = 1), 0))
+                AS seq;
+
+        CREATE TABLE queries_new (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            at              INTEGER NOT NULL,
+            client          BLOB,
+            name            TEXT,
+            qtype           INTEGER NOT NULL,
+            rcode           INTEGER NOT NULL,
+            answers         INTEGER NOT NULL,
+            elapsed_us      INTEGER NOT NULL,
+            source          TEXT    NOT NULL,
+            upstream        TEXT,
+            dnssec          TEXT,
+            block_group     TEXT,
+            block_list      TEXT,
+            block_rule      TEXT,
+            block_name      TEXT,
+            chain           TEXT,
+            policy          TEXT    NOT NULL DEFAULT 'applied',
+            client_name     TEXT,
+            block_origin    TEXT,
+            extended_errors TEXT,
+            via             BLOB,
+            kind            TEXT    NOT NULL DEFAULT 'query',
+            client_group    TEXT,
+            path            TEXT,
+            transport       TEXT,
+            authoritative   INTEGER
+        ) STRICT;
+
+        -- Each row keeps its identifier, so the watermark of the folds, the marks of the live read
+        -- and every cursor of a page still name the same rows. Both lists name every column.
+        INSERT INTO queries_new
+            (id, at, client, name, qtype, rcode, answers, elapsed_us, source, upstream, dnssec,
+             block_group, block_list, block_rule, block_name, chain, policy, client_name,
+             block_origin, extended_errors, via, kind, client_group, path, transport,
+             authoritative)
+        SELECT id, at, packed_address(client), name, qtype, rcode, answers, elapsed_us, source,
+               upstream, dnssec, block_group, block_list, block_rule, block_name, chain, policy,
+               client_name, block_origin, extended_errors, packed_address(via), kind,
+               client_group, path, transport, authoritative
+          FROM queries ORDER BY id;
+        SELECT copy_reached('copied');
+
+        DROP TABLE queries;
+        SELECT copy_reached('dropped');
+        ALTER TABLE queries_new RENAME TO queries;
+        SELECT copy_reached('renamed');
+
+        -- After the copy, so SQLite sorts each once.
+        CREATE INDEX queries_by_time ON queries (at);
+        CREATE INDEX queries_by_duration ON queries (elapsed_us, at);
+        SELECT copy_reached('indexed');
+
+        DELETE FROM sqlite_sequence WHERE name IN ('queries', 'queries_new');
+        INSERT INTO sqlite_sequence (name, seq) SELECT 'queries', seq FROM sequence_of_the_copy;
+        DROP TABLE temp.sequence_of_the_copy;
+        SELECT copy_reached('sequenced');
+    ",
+    },
 ];
 
 /// The query log's database.
@@ -2064,14 +2160,6 @@ impl Column {
                  OR client_group IS NOT NULL
                  OR transport IS NOT NULL"
             }
-        }
-    }
-
-    /// The index that holds this column, which its redaction rewrites.
-    pub(crate) const fn index(self) -> &'static str {
-        match self {
-            Self::Name => "queries_by_name",
-            Self::Client => "queries_by_client",
         }
     }
 
@@ -2858,6 +2946,11 @@ impl Reader {
     /// `client` of `None` asks about every client. The limit is the caller's, and
     /// it is what keeps one question from reading a month into memory.
     ///
+    /// No index holds the client, so a read of one client checks the newest [`MAX_EXAMINED`]
+    /// rows of the range at most, along the time, and gives the rows of the client among them.
+    /// An older row of that client is not in the answer. [`Reader::filtered`] walks the whole
+    /// range, a page at a time.
+    ///
     /// The order is by time and then by the row's own identifier, so two rows
     /// written in one millisecond come back in a fixed order rather than in
     /// whichever order the database chose. A caller walking backwards through a
@@ -2888,8 +2981,8 @@ impl Reader {
             .unchecked_transaction()
             .map_err(|error| StoreError::failed("reading the query log", &error))?;
 
-        // Two statements rather than one with a null test, so the client index is
-        // used when there is a client and the time index when there is not.
+        // Two statements rather than one with a null test, so the read of every client stops at
+        // its limit, and the read of one client at the bound of the rows it checks.
         match client {
             Some(address) => {
                 let mut statement = self
@@ -2901,13 +2994,21 @@ impl Reader {
                                 extended_errors, via, kind, client_group, path, transport,
                                 authoritative
                          FROM queries
-                         WHERE client = ?1 AND at >= ?2 AND at <= ?3
+                         WHERE id IN (SELECT id FROM queries WHERE at >= ?2 AND at <= ?3
+                                       ORDER BY at DESC, id DESC LIMIT ?5)
+                           AND client = ?1
                          ORDER BY at DESC, id DESC LIMIT ?4",
                     )
                     .map_err(|error| StoreError::failed("reading the query log", &error))?;
                 let found = statement
                     .query_map(
-                        params![address.to_string(), from, to, limit],
+                        params![
+                            address::Packed::of(address),
+                            from,
+                            to,
+                            limit,
+                            i64::try_from(MAX_EXAMINED).unwrap_or(i64::MAX)
+                        ],
                         read_query_row,
                     )
                     .map_err(|error| StoreError::failed("reading the query log", &error))?;
@@ -4701,11 +4802,10 @@ fn write_batch(
             // has turned off, and this is where it goes. Found by review.
             statement.execute(params![
                 row.at,
-                row.client
-                    .filter(|_| clients)
-                    .map(|address| address.to_string()),
+                // The bytes of the address, which the row holds from version 20.
+                row.client.filter(|_| clients).map(address::Packed::of),
                 // In lower case, as migration 10 wrote the older rows, so a name compares with
-                // `=` on the index.
+                // `=`.
                 row.name.as_deref().filter(|_| names).map(lower_case),
                 row.qtype,
                 row.rcode,
@@ -4745,9 +4845,7 @@ fn write_batch(
                 row.extended_errors.as_deref().map(codes_text),
                 // The relay follows the same switch as the address, because the address of a
                 // load balancer can name one machine as well.
-                row.via
-                    .filter(|_| clients)
-                    .map(|address| address.to_string()),
+                row.via.filter(|_| clients).map(address::Packed::of),
                 // Under neither switch: a kind of request, and neither a machine nor a name.
                 row.kind.label(),
                 // The group of every query follows the address, for the reason `block_group`
@@ -5346,8 +5444,8 @@ fn now_millis() -> i64 {
 /// One row back, or a refusal when it says something this build does not know.
 fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, StoreError>> {
     let at: i64 = row.get(0)?;
-    let client: Option<String> = row.get(1)?;
-    let via: Option<String> = row.get(19)?;
+    let client = address::read(row.get_ref(1)?);
+    let via = address::read(row.get_ref(19)?);
     let label: String = row.get(7)?;
     let Some(source) = Source::from_label(&label) else {
         return Ok(Err(StoreError::unreadable(
@@ -5425,14 +5523,14 @@ fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, 
     };
     Ok(Ok(QueryRow {
         at,
-        // An address a newer build wrote in a shape this one cannot parse is left
+        // An address a newer build wrote in a shape this one cannot read is left
         // out rather than refused: the row is a log line, and losing one field of
         // it beats losing the interval.
-        client: client.and_then(|text| text.parse().ok()),
+        client,
         client_name: row.get(16)?,
         client_group: row.get(21)?,
-        // Left out where it does not parse, for the reason `client` gives.
-        via: via.and_then(|text| text.parse().ok()),
+        // Left out where it does not read, for the reason `client` gives.
+        via,
         name: row.get(2)?,
         qtype: row.get(3)?,
         rcode: row.get(4)?,
@@ -9641,7 +9739,7 @@ pub(crate) fn bucket_of(
                 "SELECT COUNT(DISTINCT CASE
                      WHEN client_name IS NOT NULL AND client_name <> ?3
                          THEN 'n:' || client_name
-                     WHEN client IS NOT NULL THEN 'a:' || client
+                     WHEN client IS NOT NULL THEN 'a:' || hex(client)
                  END)
                  FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'",
                 params![hour, ends, ClientName::FALLBACK],
@@ -9911,17 +10009,25 @@ pub(crate) fn top_of(
         .query_map(
             params![hour, ends, i64::try_from(TOP_PER_HOUR).unwrap_or(i64::MAX)],
             |row| {
-                Ok(Ranked {
-                    key: row.get(0)?,
-                    queries: row.get(1)?,
-                    blocked: row.get(2)?,
-                })
+                // The row holds the bytes of an address, and `stats_clients` its text, which the
+                // routes give. A key that is no address joins the remainder below. Two clients of
+                // one count take their order from the bytes.
+                let key = match which {
+                    Top::Domains => Some(row.get(0)?),
+                    Top::Clients => address::read(row.get_ref(0)?).map(|found| found.to_string()),
+                };
+                let (queries, blocked) = (row.get(1)?, row.get(2)?);
+                Ok(key.map(|key| Ranked {
+                    key,
+                    queries,
+                    blocked,
+                }))
             },
         )
         .map_err(|error| StoreError::failed("reading a top list", &error))?;
     let mut list = Vec::new();
     for row in rows {
-        list.push(row.map_err(|error| StoreError::failed("reading a top list", &error))?);
+        list.extend(row.map_err(|error| StoreError::failed("reading a top list", &error))?);
     }
 
     // A key that reads `other` is the remainder's key, so it joins the remainder rather than

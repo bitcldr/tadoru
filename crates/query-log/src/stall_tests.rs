@@ -236,7 +236,7 @@ fn write_one(connection: &Connection, row: &QueryRow) {
              VALUES (?1, ?2, ?3, 1, 0, 1, 1, 'forwarded', 'query')",
             params![
                 row.at,
-                row.client.map(|client| client.to_string()),
+                row.client.map(address::Packed::of),
                 row.name
             ],
         )

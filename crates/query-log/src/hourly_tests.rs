@@ -242,7 +242,11 @@ fn devices_follow_the_clients_switch() {
         raw.execute(
             "INSERT INTO queries (at, client, qtype, rcode, answers, elapsed_us, source, transport)
              VALUES (?1, ?2, 1, 0, 1, 10, 'forwarded', ?3)",
-            params![at, client, transport],
+            params![
+                at,
+                client.map(|client| address::Packed::of(client.parse().unwrap())),
+                transport
+            ],
         )
         .unwrap();
     };

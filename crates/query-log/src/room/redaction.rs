@@ -1,7 +1,7 @@
 //! The room of a redaction of the query log, measured before its first write.
 //!
-//! A redaction rewrites about the whole table: each page of `queries` and of the index of the
-//! column goes to the write-ahead log once, and with `secure_delete = ON` each page that it frees
+//! A redaction rewrites about the whole table: each page of `queries` goes to the write-ahead log
+//! once, and no index holds a column that it clears, and with `secure_delete = ON` each page that it frees
 //! is zeroed there too. A redaction of `client` also folds the waiting rows first, which rebuilds
 //! the lists of their hours. If the disk fills on the way, SQLite rolls the transaction back and
 //! nothing is lost, but the other state stores share that disk. So the redaction measures what it
@@ -739,22 +739,22 @@ fn measured(
             Found::NothingToClear,
         ));
     }
-    // `dbstat` names the overflow pages of a row with the tree of its table.
+    // `dbstat` names the overflow pages of a row with the tree of its table. No index of `queries`
+    // holds a column that a redaction clears, so the `UPDATE` rewrites the table alone.
     let table = pages_of(tree_bytes(connection, "queries", stopped)?, shape.page_size);
-    let index = pages_of(
-        tree_bytes(connection, column.index(), stopped)?,
-        shape.page_size,
-    );
     Ok((
-        figure(shape, column, purge, table, index, lists, fold),
+        figure(shape, column, purge, table, 0, lists, fold),
         Found::Exact,
     ))
 }
 
 /// The statement that reads the rows of one hour that the fold counts, and their longest keys,
-/// with no sort.
+/// with no sort. A row holds the bytes of its address, and the fold writes its text into
+/// `stats_clients`. So the key of a client is the longest text of its family: 15 bytes for the 4
+/// bytes of IPv4 (`address::V4_TEXT`), and 39 for the 16 of IPv6 (`address::V6_TEXT`).
 pub(crate) const HOUR_KEYS: &str = "SELECT COUNT(*), COALESCE(MAX(length(CAST(name AS BLOB))), 0),
-            COALESCE(MAX(length(CAST(client AS BLOB))), 0)
+            COALESCE(MAX(CASE length(client) WHEN 4 THEN 15 WHEN 16 THEN 39
+                                             ELSE length(client) END), 0)
        FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'";
 
 /// What the fold of the waiting hours writes. It rebuilds an hour from all of its rows: its lists

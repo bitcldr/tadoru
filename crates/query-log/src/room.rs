@@ -40,6 +40,9 @@ pub(super) const INDEX: u32 = 12;
 /// The migration that copies `stats_qtypes` and `stats_rcodes` into tables without a rowid.
 pub(super) const TALLIES: u32 = 18;
 
+/// The migration that copies `queries` again, with each address as its bytes and two indexes fewer.
+pub(super) const COMPACT: u32 = 20;
+
 /// The trees of the two tables that migration 18 copies, as `dbstat` names them.
 const TALLY_TREES: [&str; 4] = [
     "stats_qtypes",
@@ -69,8 +72,16 @@ const FRAME_HEADER: u64 = 24;
 /// rounding.
 pub(super) const ROOM_MARGIN: u64 = 8 * 1024 * 1024;
 
-/// The indexes of `queries` that every build makes, and that the copy makes again.
+/// The indexes of `queries` that every build makes, and that the copy of version 10 makes again.
 const OWN_INDEXES: [&str; 3] = ["queries_by_time", "queries_by_client", "queries_by_name"];
+
+/// The indexes of `queries` at version 19, which the copy of version 20 drops with its table.
+const INDEXES_AT_19: [&str; 4] = [
+    "queries_by_time",
+    "queries_by_client",
+    "queries_by_name",
+    "queries_by_duration",
+];
 
 /// Prepare the step that makes `version`. Every step but the copy and the fold goes on at once.
 ///
@@ -93,7 +104,8 @@ pub(super) fn prepare(
             COPY,
             String::from("the stop gave up on the open, so the copy does not begin"),
         )),
-        COPY => dependents(connection, path).and_then(|()| room(connection, path)),
+        COPY => dependents(connection, path, COPY, &OWN_INDEXES)
+            .and_then(|()| room(connection, path, COPY, &OWN_INDEXES)),
         FOLD if cancelled() => Err(refused(
             path,
             FOLD,
@@ -112,6 +124,13 @@ pub(super) fn prepare(
             String::from("the stop gave up on the open, so the copy of the tallies does not begin"),
         )),
         TALLIES => tallies_room(connection, path),
+        COMPACT if cancelled() => Err(refused(
+            path,
+            COMPACT,
+            String::from("the stop gave up on the open, so the copy does not begin"),
+        )),
+        COMPACT => dependents(connection, path, COMPACT, &INDEXES_AT_19)
+            .and_then(|()| room(connection, path, COMPACT, &INDEXES_AT_19)),
         _ => return Ok(()),
     };
     match checked {
@@ -147,18 +166,25 @@ fn refused(path: &Path, version: u32, problem: String) -> StoreError {
     }
 }
 
-/// Refuse the copy where an object other than the three indexes of every build depends on
-/// `queries`: a trigger or an index on it, a view or a trigger whose text names it, a foreign key
+/// Refuse the copy that makes `version` where an object other than `own`, the indexes of every
+/// build, depends on `queries`: a trigger or an index on it, a view or a trigger whose text names it, a foreign key
 /// to it, or a `queries_new` that is there already. No build makes any of them, so each is a hand
 /// edit. The drop of the copy would remove it without a word, or leave it pointing at a table that
 /// changed. The match on the text is broad, and a refusal names the object.
-fn dependents(connection: &Connection, path: &Path) -> Result<(), StoreError> {
+fn dependents(
+    connection: &Connection,
+    path: &Path,
+    version: u32,
+    own: &[&str],
+) -> Result<(), StoreError> {
+    let marks = vec!["?"; own.len()].join(", ");
     let found: Option<(String, String)> = connection
         .query_row(
-            r#"SELECT type, name FROM sqlite_master
+            &format!(
+                r#"SELECT type, name FROM sqlite_master
                 WHERE tbl_name = 'queries' COLLATE NOCASE
                   AND name <> 'queries' COLLATE NOCASE
-                  AND NOT (type = 'index' AND name COLLATE NOCASE IN (?1, ?2, ?3))
+                  AND NOT (type = 'index' AND name COLLATE NOCASE IN ({marks}))
                UNION ALL
                SELECT type, name FROM sqlite_master
                 WHERE type IN ('view', 'trigger') AND tbl_name <> 'queries' COLLATE NOCASE
@@ -169,15 +195,16 @@ fn dependents(connection: &Connection, path: &Path) -> Result<(), StoreError> {
                 WHERE m.type = 'table' AND f."table" = 'queries' COLLATE NOCASE
                UNION ALL
                SELECT type, name FROM sqlite_master WHERE name = 'queries_new' COLLATE NOCASE
-               LIMIT 1"#,
-            OWN_INDEXES,
+               LIMIT 1"#
+            ),
+            rusqlite::params_from_iter(own),
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(|error| {
             refused(
                 path,
-                COPY,
+                version,
                 format!("listing what depends on queries: {error}"),
             )
         })?;
@@ -185,7 +212,7 @@ fn dependents(connection: &Connection, path: &Path) -> Result<(), StoreError> {
         None => Ok(()),
         Some((kind, name)) => Err(refused(
             path,
-            COPY,
+            version,
             format!(
                 "{kind} {name} depends on the table queries, and the upgrade would drop or change \
                  it. Remove it, and start the server again"
@@ -194,13 +221,19 @@ fn dependents(connection: &Connection, path: &Path) -> Result<(), StoreError> {
     }
 }
 
-/// Refuse the copy where the file system of the database has less free space than it needs.
-fn room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
+/// Refuse the copy that makes `version` where the file system of the database has less free space
+/// than it needs. `own` are the indexes of `queries` before the copy.
+fn room(
+    connection: &Connection,
+    path: &Path,
+    version: u32,
+    own: &[&str],
+) -> Result<(), StoreError> {
     let any: bool = connection
         .query_row("SELECT EXISTS (SELECT 1 FROM queries)", [], |row| {
             row.get(0)
         })
-        .map_err(|error| refused(path, COPY, format!("reading queries: {error}")))?;
+        .map_err(|error| refused(path, version, format!("reading queries: {error}")))?;
     // A table with no row copies in milliseconds. A new file and almost every test end here.
     if !any {
         return Ok(());
@@ -208,26 +241,33 @@ fn room(connection: &Connection, path: &Path) -> Result<(), StoreError> {
 
     // The write-ahead log first, so a log left by a crash in an earlier copy gives its space
     // back before the measure.
-    let Some(free) = measured_free(connection, path, COPY)? else {
+    let Some(free) = measured_free(connection, path, version)? else {
         return Ok(());
     };
 
     // The live pages of the whole file first, a bound that reads no row. The statistics can be
     // large, so where that bound does not fit, the exact size of the table and its indexes.
     let bound = live_bound(
-        pragma(connection, path, COPY, "page_count")?,
-        pragma(connection, path, COPY, "freelist_count")?,
-        pragma(connection, path, COPY, "page_size")?,
+        pragma(connection, path, version, "page_count")?,
+        pragma(connection, path, version, "freelist_count")?,
+        pragma(connection, path, version, "page_size")?,
     );
     let mut needed = bound.map_or(u64::MAX, needed_for);
     if needed > free {
-        needed = needed_for(table_bytes(connection, path)?);
+        needed = needed_for(table_bytes(connection, path, version, own)?);
     }
-    tracing::info!(target: TARGET,
-        needed,
-        free,
-        "the query log copies its rows once, to give each one an identifier"
-    );
+    match version {
+        COPY => tracing::info!(target: TARGET,
+            needed,
+            free,
+            "the query log copies its rows once, to give each one an identifier"
+        ),
+        _ => tracing::info!(target: TARGET,
+            needed,
+            free,
+            "the query log copies its rows once, to keep each address as its bytes"
+        ),
+    }
     if needed > free {
         return Err(StoreError::NoRoom {
             path: path.to_path_buf(),
@@ -514,17 +554,25 @@ fn live_bound(page_count: u64, freelist_count: u64, page_size: u64) -> Option<u6
     Some((page_count - freelist_count).saturating_mul(page_size))
 }
 
-/// The bytes of `queries` and its three indexes. It reads every page of the four trees.
-fn table_bytes(connection: &Connection, path: &Path) -> Result<u64, StoreError> {
+/// The bytes of `queries` and its indexes `own`. It reads every page of those trees.
+fn table_bytes(
+    connection: &Connection,
+    path: &Path,
+    version: u32,
+    own: &[&str],
+) -> Result<u64, StoreError> {
+    let marks = vec!["?"; own.len()].join(", ");
     connection
         .query_row(
-            "SELECT COALESCE(SUM(pgsize), 0) FROM dbstat
-              WHERE aggregate = 1 AND name IN ('queries', ?1, ?2, ?3)",
-            OWN_INDEXES,
+            &format!(
+                "SELECT COALESCE(SUM(pgsize), 0) FROM dbstat
+                  WHERE aggregate = 1 AND name IN ('queries', {marks})"
+            ),
+            rusqlite::params_from_iter(own),
             |row| row.get::<_, i64>(0),
         )
         .map(|bytes| u64::try_from(bytes).unwrap_or(0))
-        .map_err(|error| refused(path, COPY, format!("measuring queries: {error}")))
+        .map_err(|error| refused(path, version, format!("measuring queries: {error}")))
 }
 
 /// The free space of the file system that holds the database, for the service account. A test

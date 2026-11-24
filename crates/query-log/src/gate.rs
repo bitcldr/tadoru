@@ -91,6 +91,17 @@ pub enum Point {
     /// In the move off of a store at a pass, with `Failed` and its reason set under the lock of
     /// the stage, before the stall is cleared and the reports are published.
     MoveOff,
+    /// In the copy of version 20, after its rows went into the new table.
+    CopyCopied,
+    /// In the copy of version 20, after the old table and its indexes went.
+    CopyDropped,
+    /// In the copy of version 20, after the new table took the name `queries`.
+    CopyRenamed,
+    /// In the copy of version 20, after its indexes were made.
+    CopyIndexed,
+    /// In the copy of version 20, after the sequence of the identifiers was written, the last
+    /// statement of the step.
+    CopySequenced,
 }
 
 impl Point {
@@ -113,6 +124,11 @@ impl Point {
             Self::AfterRecord => "after-record",
             Self::AfterBounds => "after-bounds",
             Self::MoveOff => "move-off",
+            Self::CopyCopied => "copy-copied",
+            Self::CopyDropped => "copy-dropped",
+            Self::CopyRenamed => "copy-renamed",
+            Self::CopyIndexed => "copy-indexed",
+            Self::CopySequenced => "copy-sequenced",
         }
     }
 
@@ -136,6 +152,11 @@ impl Point {
             "after-record" => Some(Self::AfterRecord),
             "after-bounds" => Some(Self::AfterBounds),
             "move-off" => Some(Self::MoveOff),
+            "copy-copied" => Some(Self::CopyCopied),
+            "copy-dropped" => Some(Self::CopyDropped),
+            "copy-renamed" => Some(Self::CopyRenamed),
+            "copy-indexed" => Some(Self::CopyIndexed),
+            "copy-sequenced" => Some(Self::CopySequenced),
             _ => None,
         }
     }

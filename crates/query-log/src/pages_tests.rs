@@ -474,18 +474,29 @@ fn a_log_of_migration_16_measures_its_lists_once() {
     let path = dir.path().join(FILE);
     {
         let old = open(&path, Durability::Relaxed, &MIGRATIONS[..16]).unwrap();
-        let privacy = Privacy::default();
-        privacy.set(true, true);
         let mut rng = StdRng::seed_from_u64(16);
         let pool = names(&mut rng, 300);
+        // The rows as the build before wrote them: each address as its text. The writer of this
+        // build writes the bytes, which a table of version 16 does not take.
         for back in 0..4 {
-            write_batch(
-                &old,
-                &rows_in(HOUR - back * HOUR_MS, 300, &pool, 1),
-                &privacy,
-                &Live::default(),
-            )
-            .unwrap();
+            for row in rows_in(HOUR - back * HOUR_MS, 300, &pool, 1) {
+                old.execute(
+                    "INSERT INTO queries (at, client, name, qtype, rcode, answers, elapsed_us,
+                                          source)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        row.at,
+                        row.client.map(|client| client.to_string()),
+                        row.name,
+                        row.qtype,
+                        row.rcode,
+                        row.answers,
+                        i64::try_from(row.elapsed_us).unwrap(),
+                        row.source.label()
+                    ],
+                )
+                .unwrap();
+            }
         }
         // The lists as the build before wrote them, with no count, since there was none.
         let hours: Vec<i64> = (0..4).map(|back| HOUR - back * HOUR_MS).collect();

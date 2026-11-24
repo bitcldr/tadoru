@@ -552,7 +552,8 @@ fn the_lists_give_way_to_their_share_before_the_rows() {
     let (_dir, connection, path) = log();
     let hours: Vec<i64> = (0..160).rev().map(hour_back).collect();
     lists_of(&connection, &hours, 170, 200);
-    named_rows(&connection, 75_000, 200);
+    // No index holds the name, so the rows of about 40 MiB are 120,000 of them.
+    named_rows(&connection, 120_000, 200);
     // The write-ahead log of the inserts out of the measure, so the case is the data alone.
     checkpoint(&connection);
     let before = rows(&connection);

@@ -582,9 +582,12 @@ fn the_move_off_leaves_an_owed_scrub_to_the_next_start() {
             Lifecycle::Ready
         );
         let at = now_ms();
+        // A path past what a page holds, so each row has pages of overflow, which the redaction
+        // of `name` frees: no index holds the name for its entries to free pages.
         for n in 0..300 {
             telemetry.log.record(QueryRow {
                 name: Some(format!("{n:06}-{}.example.", "x".repeat(180))),
+                path: Some("p".repeat(5_000)),
                 ..QueryRow::new(at, 1, 0, Source::Forwarded)
             });
         }

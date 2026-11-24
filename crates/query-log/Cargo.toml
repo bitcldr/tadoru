@@ -21,7 +21,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 # The progress handler of `hooks` lets a fold on a snapshot of its own end inside a statement when
 # the writer cancels it.
-rusqlite = { workspace = true, features = ["hooks"] }
+rusqlite = { workspace = true, features = ["hooks", "functions"] }
 thiserror.workspace = true
 tracing.workspace = true
 rustix.workspace = true

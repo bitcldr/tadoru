@@ -81,7 +81,7 @@ fn insert_rows(
              INSERT INTO queries (at, client, name, qtype, rcode, answers, elapsed_us, source,
                                   kind, transport)
              SELECT ?1 + (i / (?2 / ?5)) * 3600000 + (i % (?2 / ?5)) * 3600000 / (?2 / ?5),
-                    '10.0.' || ((i % ?4) / 250) || '.' || ((i % ?4) % 250),
+                    unhex(printf('0a00%02x%02x', (i % ?4) / 250, (i % ?4) % 250)),
                     'n' || (i * 7919 % ?3) || '.host' || (i % ?6) || '.example.',
                     1 + i % 3, 0, 1, i % 5000,
                     CASE WHEN i % 5 = 0 THEN 'blocked' ELSE 'forwarded' END, 'query', 'udp'

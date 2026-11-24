@@ -44,7 +44,21 @@ upgrade has none of the three lists and no bands of time, until a new row of tha
 upgrade to the bands of time also copies the record types and the response codes of every hour
 once, into a smaller layout. It checks for free space of twice their size first, a few megabytes on
 a home network and up to a few hundred for five years of the busiest hours, and with less it does
-not open the log, as for the copy above. Until it ends, the routes of the log answer 503
+not open the log, as for the copy above.
+
+Last, the upgrade to this build copies the log a second time. Each row then holds the bytes of its
+addresses in place of their text, and the index by client and the index by name go, so each write
+of the log changes 40 to 50 percent fewer pages than before. The copy checks for free space of about
+twice the log first, as the first copy does, and with less it does not open the log. On a test
+machine with a network disk, the first start of a full log of 450 MiB took 42 seconds until the
+log was ready, the give-back of the pages that the copy freed included. Meanwhile 4096 rows wait,
+so a server that answers more than about 100 queries a second loses some of them, and counts them.
+During the copy, the file and its write-ahead log take up to about twice the size of the log, and
+the file comes back below its old size once the free pages go back. A log in memory whose room does not hold the copy starts empty,
+and the health says so under `emptied`. An older build does not open the log once this build has
+copied it: [Going back to an older build](backup.md#going-back-to-an-older-build) says what to do.
+
+Until it ends, the routes of the log answer 503
 `query-log-starting`, and the rows of the queries wait in memory, 4096 of them at most. Past
 that, a row is lost and counted. A crash, or a stop that comes while the log still opens, loses
 the rows that wait. [Troubleshooting](troubleshooting.md) has more, under "The query
@@ -289,8 +303,8 @@ name. `name_contains` combines with `name`, `subtree` and every other filter, an
 `subtree` work as before. A server of an earlier version does not know `name_contains`, and
 answers as if it was not sent. In a URL, `+` is a space, so `name_contains=a+b` is refused.
 `name_contains` uses no index, so each answer can count up to 65 536 rows that it reads and does
-not give. So can each other
-filter but `name` alone and `client` alone, a page sorted by duration with no `after`, a page with
+not give. So can each other filter, `name` and `client` too, a page sorted by duration with no
+`after`, a page with
 `before`, and a read with `after` that sends a filter, a `from` above 0 or a `to` below
 9223372036854775807. A read with `after`, no filter, no `from` above 0 and no lower `to` waits for
 nothing, whatever its `sort`. The server runs two such reads at once, and the others wait in turn.
@@ -542,8 +556,8 @@ When you change the sort, start again without a cursor. `after` works in every o
 the rows written since in the order that the server wrote them, `limit` at a time, and sorts each
 answer in the order that you ask for.
 
-With `sort=duration`, a range of 32 768 rows or fewer gives full answers. With `client` or an
-exact `name`, it counts only the rows of that client or name. With `subtree`, a range of more than
+With `sort=duration`, a range of 32 768 rows or fewer gives full answers. It counts every row of
+the range, with `client` or an exact `name` too, as with the other filters. With `subtree`, a range of more than
 about 21 800 rows can give an answer with fewer rows than `limit`, and `before`. In a larger range, the bound of
 65 536 rows counts the rows outside the range too. So an answer can hold few rows, or none, with
 `before`: send it back to go on.
@@ -610,8 +624,8 @@ The clearing is written down in the query log's own record: when, which column, 
 rows, and who asked. Clearing a column is a thing somebody did, so it is a thing the record
 holds.
 
-A redaction rewrites about the whole log: each page of the rows and of the index of the column
-goes to the write-ahead log once. So it first measures what it can write, and refuses where the
+A redaction rewrites about the whole log: each page of the rows goes to the write-ahead log once.
+No index holds a column that a redaction clears. So it first measures what it can write, and refuses where the
 disk of the state root does not hold that, before it changes anything. The answer is 507 with the
 type `/problems/no-room`, and its detail names what the redaction can write and what is free.
 Nothing is cleared, and no record is written. For a redaction of `name`, the first figure reads only
@@ -627,7 +641,7 @@ the lists of an hour that holds only updates, with the switches on or off. Where
 the read takes longer, it counts every hour of the log, and each waiting row as a rebuild. This read
 holds the writer. It checks its budget after each row, so a slow read of the disk can run past it,
 and a seek in each hour that it found follows it, with no limit of time.
-Where the first figure does not fit, the server measures the rows, the index and the waiting hours
+Where the first figure does not fit, the server measures the rows and the waiting hours
 for 5 seconds at most, which gives a figure about the size of the rows of the log, and uses the
 first figure if the measure does not end in time. The server reads the free space before the
 measure and again before its answer. Where it cannot read the free space of the disk of the state
@@ -755,6 +769,16 @@ it, up to 2048 in one write. A probe gives rough figures for this. It ran on the
 other builds ran beside it, at a load average of 8 to 12, with the file over its size. The log kept
 every row at 500 queries a second. At 1,000 a second it wrote about 690 a second, and dropped the
 rest. A log in memory still takes 256 rows a turn.
+
+The rows of this build hold each address as its bytes, and no index by client or by name. Those two
+indexes took each new row on a page of their own, and the prune took each old row off another, so
+they changed about as many pages as the rest of the file. Probes of the bench of the writer on the
+same machine, at a load average of 15 to 23, with the file over its size and names that repeat as
+real names do: with both indexes, the log wrote 383 of 1,000 queries a second, and without them it
+kept every row, with a fold in the trial. The target of the server is 100,000 cached queries a
+second. On the disk the query log keeps every row only far below that, so on a busy server run it
+in memory with `telemetry_storage = "memory"`. A full measure on a quiet machine gives the highest
+rate that it keeps.
 
 You see the dropped rows in `dns_querylog_dropped_total{reason="queue_full"}`, and a read of a
 range says how many rows it dropped. If that counter grows on a busy server, run the log in memory

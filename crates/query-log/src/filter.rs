@@ -101,52 +101,15 @@ impl NamePart {
     }
 }
 
-/// The index that the walk to older rows reads along, so each answer reads a bounded number of
-/// rows. A name is rarer than an address, so it wins.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Along {
-    Time,
-    Client,
-    Name,
-}
-
-impl Along {
-    pub(super) const fn index(self) -> &'static str {
-        match self {
-            Self::Time => "queries_by_time",
-            Self::Client => "queries_by_client",
-            Self::Name => "queries_by_name",
-        }
-    }
-}
+/// The index that the walk to older rows reads along: the time. No index holds a filter, so the
+/// walk checks every filter on each row that it reads, and the bound of a page bounds that read.
+pub(super) const TIME_INDEX: &str = "queries_by_time";
 
 impl Filter {
-    pub(super) fn along(&self) -> Along {
-        match (&self.name, self.client) {
-            (Some(name), _) if name.zone.is_none() => Along::Name,
-            (_, Some(_)) => Along::Client,
-            _ => Along::Time,
-        }
-    }
-
-    /// The column and the value that `along` keys its index on, for the read of the index alone.
-    pub(super) fn key(&self, along: Along) -> Option<(&'static str, Value)> {
-        match along {
-            Along::Time => None,
-            Along::Client => self
-                .client
-                .map(|client| ("client = ?", Value::Text(client.to_string()))),
-            Along::Name => self
-                .name
-                .as_ref()
-                .map(|name| ("name = ?", Value::Text(name.name.clone()))),
-        }
-    }
-
-    /// Whether a condition of the filter is outside the key of the index that `along` picks, so
-    /// the walk along time checks it on each row that it reads. That is every filter but `name`
-    /// alone and `client` alone: `subtree`, and `name` with `client`, too. Each field is named, so
-    /// a new filter does not build until it is judged here.
+    /// Whether a condition of the filter is outside the key of the index of the walk, so the walk
+    /// along time checks it on each row that it reads. The walk reads `queries_by_time`, so that
+    /// is every filter: `name` and `client` too, whose indexes went to make each write cheaper.
+    /// Each field is named, so a new filter does not build until it is judged here.
     pub(super) fn beyond_key(&self) -> bool {
         let Self {
             name,
@@ -160,9 +123,8 @@ impl Filter {
             group,
             client_name,
         } = self;
-        let subtree = name.as_ref().is_some_and(|name| name.zone.is_some());
-        subtree
-            || (name.is_some() && client.is_some())
+        name.is_some()
+            || client.is_some()
             || name_contains.is_some()
             || qtype.is_some()
             || rcode.is_some()
@@ -195,7 +157,13 @@ impl Filter {
             sql.and("instr(name, ?) > 0", [Value::Text(part.0.clone())]);
         }
         if let Some(client) = self.client {
-            sql.and("client = ?", [Value::Text(client.to_string())]);
+            // The bytes of the address, as the row holds it.
+            sql.and(
+                "client = ?",
+                [Value::Blob(
+                    crate::address::Packed::of(client).bytes().to_vec(),
+                )],
+            );
         }
         if let Some(qtype) = &self.qtype {
             sql.any_of("qtype", qtype.0.iter().map(|&code| Value::from(code)));

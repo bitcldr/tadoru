@@ -1,4 +1,5 @@
 //! What a restore says of the query log of an archive from an older build, at versions 9 to 15.
+//! From version 20 the upgrade copies the log, so an archive of any older version asks for room.
 //! The check runs on the staged copy, as the restore runs it.
 
 use query_log::gate::{self, Reported, Room};
@@ -47,44 +48,54 @@ fn an_archive_at_9_10_or_11_with_no_room_says_what_the_upgrade_needs() {
     }
 }
 
-/// An archive at 12 upgrades with no room in the staging folder at all, and gives no note: the
-/// column of the path that migration 13 adds writes no row. The rows are there after it. Break:
-/// check the room of the index for version 13 too, and the note asks for room.
+/// An archive at `version`, 12 to 14, with no room in the staging folder at all: the steps up to
+/// 19 run, since they write no row, and the copy of version 20 asks for its room. So the note
+/// names the room, and the file is at 19. With room, the same files upgrade to the newest version
+/// and give no note, and the rows are there after it.
+fn no_room_stops_at_the_copy_of_20(version: usize) {
+    let dir = staged_at(version);
+    {
+        let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
+        let note = query_log_warning(dir.path()).unwrap().expect("a note");
+        assert!(
+            note.contains("its upgrade writes much of it"),
+            "{version}: {note}"
+        );
+        assert!(
+            note.contains("and had 0 in the staging directory"),
+            "{version}: {note}"
+        );
+    }
+    assert_eq!(gate::version(dir.path()).unwrap(), 19, "{version}");
+    let _room = Room::report(dir.path(), Reported::Free(u64::MAX)).unwrap();
+    assert_eq!(query_log_warning(dir.path()).unwrap(), None, "{version}");
+    assert!(gate::version(dir.path()).unwrap() > 19);
+    let log = query_log::TelemetryStore::open(dir.path(), query_log::Retention::default()).unwrap();
+    assert_eq!(log.store.reader().unwrap().count().unwrap(), 50);
+}
+
+/// An archive at 12 with no room in the staging folder at all reaches 19: the column of the path
+/// that migration 13 adds writes no row. Only the copy of version 20 asks for room. Break: check the
+/// room of the index for version 13 too, and the file stays at 12.
 #[test]
 fn an_archive_at_12_upgrades_with_no_room() {
-    let dir = staged_at(12);
-    let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
-    assert_eq!(query_log_warning(dir.path()).unwrap(), None);
-    assert!(gate::version(dir.path()).unwrap() > 12);
-    let log = query_log::TelemetryStore::open(dir.path(), query_log::Retention::default()).unwrap();
-    assert_eq!(log.store.reader().unwrap().count().unwrap(), 50);
+    no_room_stops_at_the_copy_of_20(12);
 }
 
-/// An archive at 13 upgrades with no room in the staging folder at all, and gives no note: the
-/// columns of the transport and of the AA bit that migration 14 adds write no row. The rows are
-/// there after it. Break: check the room of the index for version 14 too, and the note asks for
-/// room.
+/// An archive at 13 with no room in the staging folder at all reaches 19: the columns of the
+/// transport and of the AA bit that migration 14 adds write no row. Only the copy of version 20 asks
+/// for room. Break: check the room of the index for version 14 too, and the file stays at 13.
 #[test]
 fn an_archive_at_13_upgrades_with_no_room() {
-    let dir = staged_at(13);
-    let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
-    assert_eq!(query_log_warning(dir.path()).unwrap(), None);
-    assert!(gate::version(dir.path()).unwrap() > 13);
-    let log = query_log::TelemetryStore::open(dir.path(), query_log::Retention::default()).unwrap();
-    assert_eq!(log.store.reader().unwrap().count().unwrap(), 50);
+    no_room_stops_at_the_copy_of_20(13);
 }
 
-/// An archive at 14 upgrades with no room in the staging folder at all, and gives no note:
-/// migration 15 adds the counts of an hour and an empty table, and rewrites no row. The rows are there
-/// after it. Break: check the room of the index for version 15 too, and the note asks for room.
+/// An archive at 14 with no room in the staging folder at all reaches 19: migration 15 adds the
+/// counts of an hour and an empty table, and rewrites no row. Only the copy of version 20 asks for
+/// room. Break: check the room of the index for version 15 too, and the file stays at 14.
 #[test]
 fn an_archive_at_14_upgrades_with_no_room() {
-    let dir = staged_at(14);
-    let _room = Room::report(dir.path(), Reported::Free(0)).unwrap();
-    assert_eq!(query_log_warning(dir.path()).unwrap(), None);
-    assert!(gate::version(dir.path()).unwrap() > 14);
-    let log = query_log::TelemetryStore::open(dir.path(), query_log::Retention::default()).unwrap();
-    assert_eq!(log.store.reader().unwrap().count().unwrap(), 50);
+    no_room_stops_at_the_copy_of_20(14);
 }
 
 /// An archive with no query log gives no note, and the check makes no file. Break: drop the test

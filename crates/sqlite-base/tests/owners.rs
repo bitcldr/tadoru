@@ -159,6 +159,21 @@ const SITES: &[(&str, &str, Role)] = &[
         Role::Owner("telemetry.sqlite"),
     ),
     (
+        "crates/query-log/src/open.rs",
+        "open_committing_with",
+        Role::Owner("telemetry.sqlite"),
+    ),
+    (
+        "crates/query-log/src/open.rs",
+        "open_committing_within",
+        Role::Owner("telemetry.sqlite"),
+    ),
+    (
+        "crates/query-log/src/open.rs",
+        "open",
+        Role::Owner("telemetry.sqlite"),
+    ),
+    (
         "crates/query-log/src/gate.rs",
         "version",
         Role::Owner("telemetry.sqlite"),

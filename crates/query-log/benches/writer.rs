@@ -153,7 +153,9 @@ fn counts(handle: &PrometheusHandle) -> (u64, u64) {
 }
 
 /// One row of the fixed mix: a name of 20 to 40 bytes, an IPv4 or IPv6 client, and a source in the
-/// shares of a home network. `seq` goes into the name, so the watch can read it back.
+/// shares of a home network. `seq` goes into the name, so the watch can read it back. The host comes
+/// first, so the names sort by host as the names of real queries do: the index by name takes each
+/// new row at the end of the rows of its host, among `NAMES` places, and not at its end alone.
 fn row(seq: u64, at: i64) -> QueryRow {
     let source = match seq % 10 {
         0..=4 => Source::Cache,
@@ -171,7 +173,7 @@ fn row(seq: u64, at: i64) -> QueryRow {
     };
     QueryRow {
         client: Some(client),
-        name: Some(format!("r{seq:09}.host{:05}.bench.example.", seq % NAMES)),
+        name: Some(format!("host{:05}.r{seq:09}.bench.example.", seq % NAMES)),
         answers: 1,
         elapsed_us: 300 + seq % 5000,
         ..QueryRow::new(at, 1 + (seq % 3) as u16 * 27, 0, source)
@@ -206,7 +208,7 @@ fn reader(dir: &Path) -> Connection {
 
 /// The sequence number that the bench wrote into `name`.
 fn seq_of(name: &str) -> Option<u64> {
-    name.strip_prefix('r')?.get(..9)?.parse().ok()
+    name.split_once(".r")?.1.get(..9)?.parse().ok()
 }
 
 /// The newest row: its identifier, and its sequence number.

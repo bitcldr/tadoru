@@ -241,7 +241,7 @@ fn a_deep_page_reads_only_its_rows() {
         let range = Range { from: 0, to: 0 };
         let statements = [
             between(start, None, range, &filter).text,
-            edge(start, range, &filter, 1).text,
+            edge(start, range, 1).text,
         ];
         let steps = |cursor: Cursor| {
             log.reader
@@ -313,12 +313,16 @@ fn a_page_reads_a_bounded_number_of_rows() {
         after = newer.after;
     }
 
-    // The one row of `B`, along `queries_by_client`, comes at once, and along time at the end.
+    // The one row of `B` comes at the end of the walk along time, as for every filter: no index
+    // holds the client.
     let client = Filter {
         client: Some(B.parse().unwrap()),
         ..Filter::default()
     };
-    assert_eq!(ids(&page(&client, Cursor::Newest)), [1]);
+    let first = page(&client, Cursor::Newest);
+    assert_eq!((ids(&first), first.before), (vec![], Some(at(151))));
+    let found = page(&client, Cursor::Before(at(51)));
+    assert_eq!((ids(&found), found.before), (vec![1], None));
     let aaaa = Filter {
         qtype: Values::new(vec![28]),
         ..Filter::default()
@@ -367,8 +371,9 @@ fn a_position_whose_row_was_pruned_still_bounds_the_walk() {
 }
 
 /// Each walk reads along its index, with no sort of the rows, and the far end of a step from the
-/// index alone. The older walk seeks both parts of its key, `at` and the rowid, at each end of a
-/// step. Break: drop `NOT INDEXED`, and the newer read takes `queries_by_time` and
+/// index alone. The older walk reads `queries_by_time` for every filter, a client and a name too,
+/// since no index holds either. It seeks both parts of its key, `at` and the rowid, at each end of
+/// a step. Break: a `queries_by_client` in the file and `INDEXED BY` it for a client. Break: drop `NOT INDEXED`, and the newer read takes `queries_by_time` and
 /// sorts the range by `id`. Drop `COLLATE BINARY` from `ID`, and the seek of SQLite 3.50 stops at
 /// `at`.
 #[test]
@@ -405,7 +410,7 @@ fn each_walk_reads_along_its_index() {
         at: 0,
         id: 0,
     });
-    // The index of each older walk, and the key of the filter before `at` in it.
+    // The index of each older walk, and the key of the filter before `at` in it: none, now.
     for (walk, filter, index, key) in [
         (older, Filter::default(), "queries_by_time", ""),
         (
@@ -414,8 +419,8 @@ fn each_walk_reads_along_its_index() {
                 client,
                 ..Filter::default()
             },
-            "queries_by_client",
-            "client=? AND ",
+            "queries_by_time",
+            "",
         ),
         (
             older,
@@ -424,8 +429,8 @@ fn each_walk_reads_along_its_index() {
                 client,
                 ..Filter::default()
             },
-            "queries_by_name",
-            "name=? AND ",
+            "queries_by_time",
+            "",
         ),
         (
             older,
@@ -443,8 +448,8 @@ fn each_walk_reads_along_its_index() {
                 client,
                 ..Filter::default()
             },
-            "queries_by_client",
-            "client=? AND ",
+            "queries_by_time",
+            "",
         ),
         (
             newer,
@@ -470,7 +475,7 @@ fn each_walk_reads_along_its_index() {
         let rows = plan(between(walk, edge_at, range, &filter).text);
         assert!(rows.contains(&rows_along), "{rows}");
         assert!(!rows.contains("TEMP B-TREE"), "{rows}");
-        let edge = plan(edge(walk, range, &filter, 4096).text);
+        let edge = plan(edge(walk, range, 4096).text);
         assert!(edge.contains(&edge_along), "{edge}");
         assert!(!edge.contains("TEMP B-TREE"), "{edge}");
     }
@@ -1038,8 +1043,9 @@ fn each_sorted_walk_reads_along_its_index() {
     };
     for (order, filter, index) in [
         (ORDERS[1], Filter::default(), "queries_by_time"),
-        (ORDERS[1], client.clone(), "queries_by_client"),
-        (ORDERS[1], name.clone(), "queries_by_name"),
+        // No index holds a client or a name, so their walks read along the time.
+        (ORDERS[1], client.clone(), "queries_by_time"),
+        (ORDERS[1], name.clone(), "queries_by_time"),
         (ORDERS[2], name, "queries_by_duration"),
         (ORDERS[2], Filter::default(), "queries_by_duration"),
         (ORDERS[3], client, "queries_by_duration"),
@@ -1053,7 +1059,7 @@ fn each_sorted_walk_reads_along_its_index() {
         for ((duration, time), sql) in [
             ((2, 2), between(walk, far, range, &filter).text),
             ((1, 2), between(walk, None, range, &filter).text),
-            ((1, 1), edge(walk, range, &filter, 64).text),
+            ((1, 1), edge(walk, range, 64).text),
         ] {
             let plan = plan(sql);
             // The rows of a step between two ends seek on both: the position and the far end,
@@ -1069,7 +1075,7 @@ fn each_sorted_walk_reads_along_its_index() {
     }
 }
 
-/// A duration sort reads a range whole where the index of its filter holds `window` entries of it
+/// A duration sort reads a range whole where `queries_by_time` holds `window` entries of it
 /// or fewer, so the first page is full at once. One entry more, and it walks the duration index
 /// from the slowest row, past the 300 slow rows outside the range, with an empty page, and the
 /// count is charged to its bound. Break: count with `<` in place of `<=`, and the first case
@@ -1208,13 +1214,14 @@ fn a_small_range_is_counted_and_read_along_its_index() {
         order: ORDERS[2],
         ..Position::newest_first(0, 0, 0)
     };
-    // Each seeks on the key of its index and both ends of the range, so neither reads past it.
+    // Each seeks both ends of the range in `queries_by_time`, so neither reads past it. No index
+    // holds a client or a name, so their filters read the same entries.
     for (filter, seek) in [
         (Filter::default(), "queries_by_time (at>? AND at<?)"),
-        (client, "queries_by_client (client=? AND at>? AND at<?)"),
-        (name, "queries_by_name (name=? AND at>? AND at<?)"),
+        (client, "queries_by_time (at>? AND at<?)"),
+        (name, "queries_by_time (at>? AND at<?)"),
     ] {
-        let counted = plan(window_count(range, &filter, 16));
+        let counted = plan(window_count(range, 16));
         assert!(
             counted.contains(&format!("SEARCH queries USING COVERING INDEX {seek}")),
             "{counted}"
@@ -1253,7 +1260,7 @@ fn a_walk_switches_between_the_two_reads_and_keeps_its_ceiling() {
             .walked(range, &filter, ORDERS[2], cursor, 2, bound)
             .unwrap()
     };
-    let counted = || log.reader.counted(range, &filter, bound.window).unwrap();
+    let counted = || log.reader.counted(range, bound.window).unwrap();
 
     assert_eq!(counted(), 8, "the first page reads the range whole");
     let first = walk(Cursor::Newest);
@@ -1388,7 +1395,8 @@ const C: &str = "192.0.2.3";
 
 /// Which reads take a place, by the table of `Filter::scans`: each cursor, a `before` with a
 /// ceiling at, below and far above the rows, each sort and direction, each filter, and the ranges
-/// that the newer walk reads on its rows. Breaks: judge `name` with `client` by its name, a
+/// that the newer walk reads on its rows. Breaks: judge `name` alone or `client` alone by an index
+/// that the file no longer holds, judge `name` with `client` by its name, a
 /// duration sort as a time sort, a `before` as the first page, the `after` of `client` as cheap,
 /// or `from` past 0 as no range, and a row fails.
 #[test]
@@ -1400,7 +1408,8 @@ fn which_reads_take_a_place() {
         })
     };
     for (label, filter) in place_filters() {
-        let keyed = matches!(label, "none" | "name" | "client");
+        // No index holds a name or a client, so only the read with no filter reads its index alone.
+        let keyed = label == "none";
         for order in ORDERS {
             for cursor in [
                 Cursor::Newest,
@@ -1524,14 +1533,16 @@ fn reads_with_no_place_do_the_work_of_their_rows() {
         let all = (0, i64::MAX);
         vec![
             ("newest", all, &none, newest, Cursor::Newest, Cost::Free),
-            ("name", all, &some_name, newest, Cursor::Newest, Cost::Free),
+            // No index holds a name or a client: a read of one that the log holds reads about its
+            // own rows along the time, and one that it does not reads up to the bound.
+            ("name", all, &some_name, newest, Cursor::Newest, Cost::Held),
             (
                 "absent name",
                 all,
                 &no_name,
                 newest,
                 Cursor::Newest,
-                Cost::Free,
+                Cost::Grows,
             ),
             (
                 "client",
@@ -1539,7 +1550,7 @@ fn reads_with_no_place_do_the_work_of_their_rows() {
                 &some_client,
                 newest,
                 Cursor::Newest,
-                Cost::Free,
+                Cost::Held,
             ),
             (
                 "absent client",
@@ -1547,7 +1558,7 @@ fn reads_with_no_place_do_the_work_of_their_rows() {
                 &no_client,
                 newest,
                 Cursor::Newest,
-                Cost::Free,
+                Cost::Grows,
             ),
             (
                 "client, oldest first",
@@ -1555,7 +1566,7 @@ fn reads_with_no_place_do_the_work_of_their_rows() {
                 &some_client,
                 oldest,
                 Cursor::Newest,
-                Cost::Free,
+                Cost::Held,
             ),
             ("deep", all, &none, newest, deep(newest, last), Cost::Held),
             (
@@ -1760,13 +1771,14 @@ fn a_deep_page_in_one_millisecond_reads_only_its_rows() {
             |_| true,
             [newest, oldest],
         ),
+        // A client and a name walk the time too: no index holds them.
         (
-            "queries_by_client",
+            "queries_by_time, client",
             client,
             |id| id % 2 == 1,
             [newest, oldest],
         ),
-        ("queries_by_name", name, |_| true, [newest, oldest]),
+        ("queries_by_time, name", name, |_| true, [newest, oldest]),
         (
             "queries_by_duration",
             Filter::default(),

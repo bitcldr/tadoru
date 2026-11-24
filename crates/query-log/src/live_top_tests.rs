@@ -436,7 +436,7 @@ fn the_time_of_one_count() {
                 "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < ?2 - 1)
                  INSERT INTO queries (at, client, name, qtype, rcode, answers, elapsed_us, source,
                                       kind, transport)
-                 SELECT ?1 + i * 3600000 / ?2, '192.0.2.' || (i % 50), 'n' || (i % 2000) || '.example.',
+                 SELECT ?1 + i * 3600000 / ?2, unhex(printf('c00002%02x', i % 50)), 'n' || (i % 2000) || '.example.',
                         1 + i % 3, 0, 1, i % 5000,
                         CASE WHEN i % 5 = 0 THEN 'blocked' ELSE 'forwarded' END, 'query', 'udp'
                  FROM n",

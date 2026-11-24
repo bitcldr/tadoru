@@ -4490,8 +4490,8 @@ Some reads of the query log can answer `429` with the type `/problems/busy` and
 them at once, and the
 others wait in turn for up to a second. These are the reads:
 
-- A read with a filter other than `name` alone or `client` alone, such as `qtype`, `failure`,
-  `subtree` or `name_contains`. `name` with `client` is one of them too.
+- A read with any filter, such as `name`, `client`, `qtype`, `failure`, `subtree` or
+  `name_contains`.
 - A page sorted by duration, with no `after`.
 - A read with `before`: an older page.
 - A read with `after` that sends a filter, a `from` above 0, or a `to` below
@@ -4499,8 +4499,7 @@ others wait in turn for up to a second. These are the reads:
 
 The `429` says that this read got no place within the second. Two such reads ran, perhaps from
 other tabs of the console, and others can have waited before it. Ask again a second later. The
-next try can wait again. A first page with no filter, `name` alone or `client` alone, sorted by
-time, never waits. A console of an earlier version says for each of these `429`s that
+next try can wait again. A first page with no filter, sorted by time, never waits. A console of an earlier version says for each of these `429`s that
 two searches by part of a name run.
 
 The server checks a read of the query log in this order, and answers with the first that fails:

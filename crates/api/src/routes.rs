@@ -5303,7 +5303,7 @@ pub struct Queries {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
-        (status = 429, body = Problem, content_type = "application/problem+json", description = "This read got no place within 1 second (`busy`), with `Retry-After: 1`. Two reads at once hold a place: a read with no cursor that has a filter other than `name` alone or `client` alone, or `sort=duration`; every read with `before`; and a read with `after` that has any filter, a `from` above 0, or a `to` below 9223372036854775807. A read with `after`, no filter, no `from` above 0 and no lower `to` takes no place in either `sort`"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "This read got no place within 1 second (`busy`), with `Retry-After: 1`. Two reads at once hold a place: a read with no cursor that has any filter, or `sort=duration`; every read with `before`; and a read with `after` that has any filter, a `from` above 0, or a `to` below 9223372036854775807. A read with `after`, no filter, no `from` above 0 and no lower `to` takes no place in either `sort`"),
     ),
 )]
 async fn queries(
@@ -16305,11 +16305,17 @@ mod tests {
                 StatusCode::BAD_REQUEST,
                 "/problems/bad-request",
             ),
-            // A read that takes no place does not wait for one.
+            // A read that takes no place does not wait for one: no filter. A `name` alone takes
+            // one now, since no index holds the name.
             (
-                "name=ads.example",
+                "",
                 StatusCode::SERVICE_UNAVAILABLE,
                 "/problems/query-log-starting",
+            ),
+            (
+                "name=ads.example",
+                StatusCode::TOO_MANY_REQUESTS,
+                "/problems/busy",
             ),
         ] {
             let (answered, body) = call(&router, get(&format!("/api/queries?{query}"))).await;
@@ -16325,7 +16331,9 @@ mod tests {
     /// Which reads of `GET /api/queries` take a place, by the table of `Filter::scans`. With
     /// both places held, each read that scans waits `SCANNING_WAIT` and answers 429 `busy` with
     /// `Retry-After: 1`. Each read that takes no place answers 200 meanwhile: nothing frees a
-    /// place, so it took none and waited for none. Breaks: give `qtype` no place, judge a
+    /// place, so it took none and waited for none. No index holds a name or a client, so `name`
+    /// alone and `client` alone take a place too. Breaks: give `qtype` no place, judge `client`
+    /// alone by an index that is gone, judge a
     /// `before` as the first page or an `after` by its filter alone, read `from`
     /// or `to` as no range, or refuse at once, and a row fails.
     #[tokio::test]
@@ -16339,6 +16347,9 @@ mod tests {
                 .unwrap()
         });
         let scans = [
+            "name=two.example",
+            "client=192.0.2.10",
+            "client=192.0.2.10&order=asc",
             "qtype=AAAA",
             "rcode=SERVFAIL",
             "failure=true",
@@ -16379,9 +16390,6 @@ mod tests {
             .collect();
         for query in [
             "",
-            "name=two.example",
-            "client=192.0.2.10",
-            "client=192.0.2.10&order=asc",
             "from=1500&to=2500",
             "after=v1.0",
             "after=v1.0&from=0",

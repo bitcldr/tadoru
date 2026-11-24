@@ -973,7 +973,7 @@ fn the_scrub_of_a_start_ends_before_the_first_pass() {
                 "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 19999)
                  INSERT INTO queries (at, client, name, qtype, rcode, answers, elapsed_us,
                                       source, kind, transport)
-                 SELECT ?1 + i, '192.0.2.1', 'n' || i || '.example.', 1, 0, 1, 100, 'forwarded',
+                 SELECT ?1 + i, unhex('c0000201'), 'n' || i || '.example.', 1, 0, 1, 100, 'forwarded',
                         'query', 'udp'
                  FROM n",
                 [now_millis() - 60_000],
@@ -1092,7 +1092,7 @@ fn the_writer_prunes_beside_the_log_of_its_pass() {
                 "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1999)
                  INSERT INTO queries (at, client, name, qtype, rcode, answers, elapsed_us,
                                       source, kind, transport)
-                 SELECT ?1 + i, '192.0.2.1', 'n' || i || '.example.', 1, 0, 1, 100, 'forwarded',
+                 SELECT ?1 + i, unhex('c0000201'), 'n' || i || '.example.', 1, 0, 1, 100, 'forwarded',
                         'query', 'udp'
                  FROM n",
                 [now_millis() - 60_000],
@@ -1277,7 +1277,7 @@ fn the_writer_cancels_a_pass_past_its_allowance_before_its_prune() {
                 "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 49999)
                  INSERT INTO queries (at, client, name, qtype, rcode, answers, elapsed_us,
                                       source, kind, transport)
-                 SELECT ?1 + i, '10.' || (i * 7 % 250) || '.' || (i * 13 % 250) || '.1',
+                 SELECT ?1 + i, unhex(printf('0a%02x%02x01', i * 7 % 250, i * 13 % 250)),
                         'n' || (i * 7919 % 50000) || '.example.', 1, 0, 1, i * 104729 % 100000,
                         'forwarded', 'query', 'udp'
                  FROM n",
