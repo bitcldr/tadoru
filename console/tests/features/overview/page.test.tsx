@@ -1,7 +1,9 @@
 // The overview, features/overview/page.tsx, as the route / draws it.
 // No panel asks the OpenAPI document whether its route is there. So each panel that a
 // probe held draws its data with the document of the fixture, while the document loads, and after
-// its read failed, as on a server that the console cannot read the contract of.
+// its read failed, as on a server that the console cannot read the contract of. The other tests
+// hold what the page gives its parts: the place of the status icon, the link of the failed
+// queries, and the notes of the reads.
 import assert from "node:assert/strict"
 
 import { screen, waitFor, within } from "@testing-library/react"
@@ -116,3 +118,41 @@ for (const document of DOCUMENT_READS) {
     }
   })
 }
+
+// The status icon sits beside the title of the page. Here the read of the health fails, so the
+// icon is the red question mark.
+test("the status icon of the health sits beside the title of the page", async () => {
+  playServer("loaded")
+  renderPage(Overview, { route: "/", at: "/" })
+  const title = await screen.findByRole("heading", { level: 1, name: words("nav.overview") })
+  const unknown = words("overview.health.label").replace("{{summary}}", words("overview.health.unknown"))
+  const icon = await screen.findByRole("button", { name: unknown })
+  assert.equal(title.nextElementSibling?.contains(icon), true, "the icon is not beside the title")
+})
+
+// The reads that say more of their counts: a failure in each hour, top lists that lost the names
+// of some hours, and response times that can be behind.
+function notedServer() {
+  const failing = { ...hourOf(), failed: 2, failures: 3 }
+  const since = failing.hour
+  return serve((_request, path) => {
+    if (path === "/api/openapi.json") return documentAnswer("loaded")
+    if (path === "/api/stats/hourly") return json([failing])
+    if (path === "/api/stats/latency") return json({ ...LATENCY, behind: true })
+    if (path === "/api/stats/top")
+      return json({ ranks: [{ key: "a.example.", queries: 4, blocked: 0 }], names_since: since, names_missing: true })
+    if (path === "/api/stats/top-blocked") return json({ ...BLOCKED, exact: false, names_since: since })
+    return undefined
+  })
+}
+
+// The link under "How answered" opens the query log over the range of the page, with its Result
+// filter on Failed. The log can hold fewer rows than the line counts.
+test("the link of the failed queries keeps the range and picks the result Failed", async () => {
+  notedServer()
+  renderPage(Overview, { route: "/", at: "/?range=7d" })
+  await drawn(words("overview.donut.answered"), (section) => {
+    const link = within(section).getByRole("link", { name: words("overview.parts.showFailed") })
+    assert.equal(link.getAttribute("href"), "/queries/?range=7d&result=failed")
+  })
+})

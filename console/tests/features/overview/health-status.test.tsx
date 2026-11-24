@@ -1,0 +1,226 @@
+// The status icon of the overview, features/overview/health-status.tsx, rendered: the icon beside
+// the title of the page and its popup. The problems and the words come from pure files, with
+// their tests in health.test.ts and health-status.test.ts. The switch of the top bar is a stand-in
+// that says nothing of blocking, and the links are plain anchors. Each assert compares a text, a
+// number or a boolean, never an element.
+import assert from "node:assert/strict"
+
+import {
+  RiCheckboxCircleLine,
+  RiCloseCircleLine,
+  RiErrorWarningLine,
+  RiQuestionLine,
+  type RemixiconComponentType,
+} from "@remixicon/react"
+import { act, render, screen, waitFor, within } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
+import { useState } from "react"
+import { test, vi } from "vitest"
+
+import type { Retry } from "@/components/feedback/states"
+import { HealthStatus } from "@/features/overview/health-status"
+import type { HealthRead } from "@/features/overview/health"
+import type { Health } from "@/lib/api/health"
+import { formatHourOfDate } from "@/lib/format"
+import type { Problem } from "@/lib/api/problem"
+import type { Panel } from "@/lib/polling/panel"
+
+import { english } from "../../helpers.ts"
+
+vi.mock("@/components/nav/link", () => import("../../page-mocks.tsx"))
+vi.mock("@/contexts/blocking", () => ({ useBlocking: () => ({ current: null, answeredAt: 0 }) }))
+
+const words = (key: string, values: Record<string, unknown> = {}) =>
+  String(english(key)).replace(/\{\{(\w+)[^}]*\}\}/g, (_, name: string) => String(values[name]))
+
+const NOW = Date.UTC(2026, 9, 18, 21, 0, 0)
+const BASE: Health = { live: true, revision: 7, listen: ["0.0.0.0:53"], upstreams: 2, query_log: "ready" }
+const FAILURE: Problem = { type: "about:blank", title: "Internal Server Error", status: 500 }
+const RETRY: Retry = { onRetry: () => undefined, busy: false }
+
+const read = (health: Health, extra: Partial<HealthRead> = {}): Panel<HealthRead> => ({
+  data: { health, readAt: NOW, ...extra },
+  problem: null,
+})
+
+const status = (panel: Panel<HealthRead>) => render(<HealthStatus panel={panel} retry={RETRY} />)
+const button = () => screen.getByRole("button", { name: /^Health of the server: / })
+const popup = () => document.querySelector('[data-slot="popover-content"]')
+
+// The outline of an icon of Remix Icon: the path of its svg, which differs from icon to icon.
+function shapeOf(Icon: RemixiconComponentType): string | null {
+  const { container, unmount } = render(<Icon />)
+  const shape = container.querySelector("path")?.getAttribute("d") ?? null
+  unmount()
+  return shape
+}
+const iconOf = () => button().querySelector("svg")
+
+const LEVELS = [
+  ["normal", BASE, RiCheckboxCircleLine, "text-pine", words("overview.health.normal")],
+  [
+    "degraded",
+    { ...BASE, discovery: { ok: false, local_answer: [], name: "dns.example", sets: [] } },
+    RiErrorWarningLine,
+    "text-ochre",
+    words("overview.health.degraded_one", { count: 1 }),
+  ],
+  [
+    "failing",
+    { ...BASE, dnssec: { ok: false } },
+    RiCloseCircleLine,
+    "text-crimson",
+    words("overview.health.failing_one", { count: 1 }),
+  ],
+] as const
+
+for (const [level, health, Icon, color, summary] of LEVELS) {
+  test(`the ${level} level has an icon of its own shape and its state color, and the button names the summary`, () => {
+    const shape = shapeOf(Icon)
+    status(read(health as Health))
+    assert.equal(button().getAttribute("aria-label"), words("overview.health.label", { summary }))
+    assert.ok(shape !== null, "the icon has no path")
+    assert.equal(iconOf()?.querySelector("path")?.getAttribute("d"), shape)
+    assert.equal(iconOf()?.classList.contains(color), true, color)
+  })
+}
+
+test("a click opens the popup, named by its title, and the popup fits a screen of 360 px", async () => {
+  const user = userEvent.setup()
+  status(read(BASE))
+  await user.click(button())
+  const dialog = await screen.findByRole("dialog", { name: words("overview.health.normal") })
+  assert.equal(within(dialog).getByRole("heading").textContent, words("overview.health.normal"))
+  // A popup taller than the screen, such as one with many problems on a phone, scrolls inside.
+  for (const name of ["w-80", "max-w-(--available-width)", "max-h-(--available-height)", "overflow-y-auto"]) {
+    assert.equal(popup()?.classList.contains(name), true, name)
+  }
+})
+
+for (const key of ["{Enter}", " "]) {
+  test(`${key === " " ? "Space" : "Enter"} opens the popup`, async () => {
+    const user = userEvent.setup()
+    status(read(BASE))
+    button().focus()
+    await user.keyboard(key)
+    await screen.findByRole("dialog", { name: words("overview.health.normal") })
+  })
+}
+
+test("a pointer that rests on the icon opens the popup", async () => {
+  // Fake timers that move with the clock, so the delay of the hover passes with no wait on the
+  // real clock, and the hover of user-event, which waits on timers of its own, still ends.
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+  status(read(BASE))
+  await user.hover(button())
+  await act(() => vi.advanceTimersByTimeAsync(1_000))
+  const open = popup() !== null
+  vi.useRealTimers()
+  assert.equal(open, true, "no popup is open")
+})
+
+// A problem with a page links to it. A problem that names a setting opens the settings page at it,
+// and a problem with no page is plain text. The start of the server comes last.
+test("the popup lists the problems with their links, and since when the server runs", async () => {
+  const user = userEvent.setup()
+  const health: Health = {
+    ...BASE,
+    dnssec: { ok: false },
+    clock: { state: "wrong", floor: 0, grace: false, graced: 0, now: NOW / 1000, refused: 0, witnessed: true },
+    secrets: [{ name: "tls_pkcs12_password", reason: "wrong_mode" }],
+  }
+  status(read(health, { info: { uptime_seconds: 3600 } as HealthRead["info"] }))
+  await user.click(button())
+  const dialog = await screen.findByRole("dialog")
+  const items = within(dialog).getAllByRole("listitem")
+  assert.equal(items.length, 3)
+  const links = within(dialog)
+    .getAllByRole("link")
+    .map((link) => [link.textContent, link.getAttribute("href")])
+  assert.deepEqual(links, [
+    [words("overview.health.dnssec"), "/settings/dns/"],
+    [
+      words("overview.health.secret.wrong_mode", { name: "tls_pkcs12_password" }),
+      "/settings/node/?setting=tls_pkcs12_password",
+    ],
+  ])
+  const clock = items.find((item) => item.textContent?.startsWith(words("overview.health.clock")))
+  assert.ok(clock !== undefined, "the popup does not list the clock")
+  assert.equal(within(clock).queryByRole("link") === null, true, "the clock has a link")
+  // The time of the start is in the zone of the browser, as the formatter of the console gives it.
+  const running = words("overview.running", { since: formatHourOfDate(NOW - 3_600_000) })
+  assert.equal(dialog.lastElementChild?.textContent, running)
+})
+
+// Each problem has a second line, in the muted color under it, that says what it means and what
+// to do. The words of the server, where they come, sit between the two, with a line at their left.
+test("each problem of the popup has its line of help under it, after the words of the server", async () => {
+  const user = userEvent.setup()
+  const health: Health = {
+    ...BASE,
+    certificates: [{ file: "certs/dot.pem", ok: false, state: "reload_failed", problem: "the key does not match" }],
+  }
+  status(read(health))
+  await user.click(button())
+  const item = within(await screen.findByRole("dialog")).getByRole("listitem")
+  const parts = [...item.children].map((part) => part.textContent)
+  assert.deepEqual(parts, [
+    words("overview.health.certificate.reload_failed", { file: "certs/dot.pem" }),
+    "the key does not match",
+    words("overview.health.help.certificate.reload_failed"),
+  ])
+  assert.equal(item.children[1]?.classList.contains("border-l-2"), true, "the words of the server have no line")
+  assert.equal(item.children[2]?.classList.contains("text-muted-foreground"), true, "the help is not muted")
+})
+
+test("before the first read the icon is a gray circle, and a live line says that the health loads", () => {
+  status({ data: null, problem: null })
+  assert.equal(screen.queryByRole("button") === null, true, "the icon is a button before the first read")
+  assert.equal(document.querySelector('[data-slot="skeleton"]')?.classList.contains("rounded-full"), true)
+  assert.equal(screen.getByRole("status").textContent, words("overview.health.loading"))
+})
+
+test("a failed first read is a red question mark, whose popup holds Try again", async () => {
+  const user = userEvent.setup()
+  const shape = shapeOf(RiQuestionLine)
+  status({ data: null, problem: FAILURE })
+  const unknown = words("overview.health.unknown")
+  assert.equal(button().getAttribute("aria-label"), words("overview.health.label", { summary: unknown }))
+  assert.equal(iconOf()?.querySelector("path")?.getAttribute("d"), shape)
+  assert.equal(iconOf()?.classList.contains("text-crimson"), true)
+  await user.click(button())
+  const dialog = await screen.findByRole("dialog", { name: unknown })
+  assert.equal(within(dialog).getAllByRole("button", { name: words("feedback.tryAgain") }).length, 1)
+})
+
+// The live line is the same element in the loading state and after it, so a screen reader hears
+// the change to a failure. After an answer it says nothing.
+test("a screen reader hears a first read that fails, in a polite live line by the icon", () => {
+  const { rerender } = status({ data: null, problem: null })
+  const live = screen.getByRole("status")
+  rerender(<HealthStatus panel={{ data: null, problem: FAILURE }} retry={RETRY} />)
+  assert.equal(screen.getByRole("status") === live, true, "the live line is a new element")
+  assert.equal(live.textContent, words("overview.health.unknown"))
+  assert.equal(live.classList.contains("sr-only"), true)
+  rerender(<HealthStatus panel={read(BASE)} retry={RETRY} />)
+  assert.equal(live.textContent, "")
+})
+
+// After a "Try again" that works, the button of the failure goes, so the focus goes to the title
+// of the popup, which stays open with the answer in it.
+test("after a Try again that works, the focus goes to the title of the open popup", async () => {
+  const user = userEvent.setup()
+  function Retried() {
+    const [panel, setPanel] = useState<Panel<HealthRead>>({ data: null, problem: FAILURE })
+    return <HealthStatus panel={panel} retry={{ onRetry: () => setPanel(read(BASE)), busy: false }} />
+  }
+  render(<Retried />)
+  await user.click(button())
+  const failed = await screen.findByRole("dialog", { name: words("overview.health.unknown") })
+  await user.click(within(failed).getByRole("button", { name: words("feedback.tryAgain") }))
+  const normal = words("overview.health.normal")
+  await screen.findByRole("dialog", { name: normal })
+  await waitFor(() => assert.equal(document.activeElement?.textContent, normal))
+  assert.equal(document.activeElement?.getAttribute("data-slot"), "popover-title")
+})

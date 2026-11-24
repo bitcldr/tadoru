@@ -278,16 +278,18 @@ test("missingPhrase gives the line of the missing queries, with its count, only 
   }
 })
 
-// Tailwind writes a class only where the source holds its whole name, so each swatch of a look
-// is a literal of the source.
+// Tailwind writes a class only where a source of the style sheet holds its whole name, so each
+// swatch of a look is a literal of the pure file that keeps it. No rendered test can hold this:
+// happy-dom draws a class that Tailwind never wrote all the same. So the test reads the two files.
 test("each swatch of a donut is written out in full in the source", () => {
   const source = readFileSync(new URL("../../../features/overview/donuts.ts", import.meta.url), "utf8")
-  for (const look of Object.values(TYPE_LOOKS)) {
-    assert.ok(source.includes(`swatch: "${look.swatch}"`), look.swatch)
-  }
   const series = readFileSync(new URL("../../../features/overview/series.ts", import.meta.url), "utf8")
-  for (const look of Object.values(ANSWER_LOOKS)) {
-    assert.ok(series.includes(`swatch: "${look.swatch}"`), look.swatch)
+  const looks = [TYPE_LOOKS, CODE_LOOKS, TRANSPORT_LOOKS, SOURCE_LOOKS, ANSWER_LOOKS].flatMap((each) =>
+    Object.values<{ swatch: string }>(each),
+  )
+  for (const { swatch } of looks) {
+    const literal = `swatch: "${swatch}"`
+    assert.ok(source.includes(literal) || series.includes(literal), swatch)
   }
 })
 
@@ -430,10 +432,6 @@ test("each transport has its words, its meaning and a neutral shade in the order
   for (const look of Object.values(TRANSPORT_LOOKS)) {
     assert.equal(typeof english(look.meaning.key), "string", look.meaning.key)
     assert.equal(look.swatch, `bg-${look.color.slice(6, -1)}`)
-  }
-  const source = readFileSync(new URL("../../../features/overview/donuts.ts", import.meta.url), "utf8")
-  for (const look of Object.values(TRANSPORT_LOOKS)) {
-    assert.ok(source.includes(`swatch: "${look.swatch}"`), look.swatch)
   }
   assert.equal(
     english("overview.transportParts.missing_one"),
@@ -672,13 +670,9 @@ test("the parts by source keep the looks of the chart for Cached and Blocked, an
     if (key === "cached" || key === "blocked") continue
     assert.ok(!chartColors.has(look.color), key)
   }
-  const source = readFileSync(new URL("../../../features/overview/donuts.ts", import.meta.url), "utf8")
   for (const look of Object.values(SOURCE_LOOKS)) {
     if (typeof look.label !== "string") assert.equal(typeof english(look.label.key), "string", look.label.key)
     assert.equal(typeof english(look.meaning.key), "string", look.meaning.key)
-    assert.ok(
-      source.includes(`swatch: "${look.swatch}"`) || look === SOURCE_LOOKS.cached || look === SOURCE_LOOKS.blocked,
-    )
   }
   assert.equal(english("overview.parts.written.label"), "Written by this server")
 })
