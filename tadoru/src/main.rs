@@ -747,13 +747,121 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
 }
 
 fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::error::Error>> {
+    let roots = storage_roots(args)?;
+    let logged = open_log(&roots)?;
+    // Declared first, so it drops last: each way out of the start gives the queue 2 seconds.
+    let _drained = logged.pipe.drain_at_drop(logging::DRAIN);
+    logged.warnings.say();
+    // A panic of the start for the tests of standard error, after a line that the drain of the
+    // unwind has to write (`tests/log_stuck.rs`).
+    #[cfg(debug_assertions)]
+    if std::env::var_os("TADORU_TEST_PANIC_IN_START").is_some() {
+        tracing::warn!("a test asked the start to panic");
+        panic!("a test asked the start to panic");
+    }
+
+    tracing::info!(
+        config = %roots.config,
+        state = %roots.state,
+        runtime = %roots.runtime,
+        "storage roots"
+    );
+
+    // The signals that mean "stop", from the moment that the log can say what they do. They are
+    // heard on a thread of their own, so a signal from here waits for the step of the start that
+    // runs, and the start looks for it after each step that can take long and stops there, through
+    // the stop of [`stopped_early`]. The steps that write finish: the recovery, the adoption, the
+    // pass over the config root, the replay of the journals, the moves of the serial witness and
+    // the prune each commit on their own, and one cut in the middle is what the recovery of the
+    // next start has to settle. The load of the blocklists writes nothing, so a signal cuts it. A
+    // second signal ends the process at once. The look for the last time is in `run`, before
+    // anything serves.
+    let mut stops = Stops::listen(logged.pipe.clone());
+
+    let _owner = claim_state(&roots)?;
+    let opened = open_node(&roots)?;
+    let mut path = build_query_path();
+    let reloading = build_reload(&roots, &opened, &path, &logged.pipe, logged.log);
+    let manager = open_manager(&roots, &path, &reloading)?;
+    if let Some(signal) = stops.pending() {
+        return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
+    }
+    open_serial_witness(&manager)?;
+    if let Some(signal) = stops.pending() {
+        return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
+    }
+    recover_last_run(&manager, &roots)?;
+    if let Some(signal) = stops.pending() {
+        return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
+    }
+    adopt_files(&manager)?;
+    if let Some(signal) = stops.pending() {
+        return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
+    }
+
+    let manager = Arc::new(manager);
+    reconcile_files(&manager);
+    if let Some(signal) = stops.pending() {
+        return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
+    }
+
+    let held = read_running(&manager, &roots, &reloading, &mut path.telemetry)?;
+    let loaded = load_blocklists(&opened.runtime, &mut stops, &manager, &held, &path.compiled);
+    let loaded = match loaded {
+        Ok(loaded) => loaded,
+        Err(signal) => return stopped_early(&signal, &stops, opened.runtime, path.telemetry),
+    };
+    held_for_tests("TADORU_TEST_HOLD_EARLY");
+    replay_and_serve(&manager, held, &reloading)?;
+    if let Some(signal) = stops.pending() {
+        return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
+    }
+    settle_zones(&manager);
+    if let Some(signal) = stops.pending() {
+        return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
+    }
+    // One batch of each prune of the record changes, after the recovery settled the rows that the
+    // last run left and the replay published the revision whose journals the audit pins, and before
+    // the updates and the timer of the checkpoints start below.
+    let prune_warnings = record_prune::at_start(&manager);
+    start_step("pruned");
+    if let Some(signal) = stops.pending() {
+        return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
+    }
+    watch_learned(&opened.runtime, &path, &reloading);
+
+    if reloading.listeners.serving() == 0 {
+        return Err("no listener was started".into());
+    }
+
+    serve_and_stop(
+        started,
+        opened,
+        path,
+        reloading,
+        manager,
+        loaded,
+        prune_warnings,
+        &roots,
+        &logged.pipe,
+        &mut stops,
+    )
+}
+
+/// Where everything lives, from the flags and `bootstrap.toml`.
+fn storage_roots(args: &Args) -> Result<Roots, Box<dyn std::error::Error>> {
     // Where everything lives, before anything writes anything. `bootstrap.toml`
     // is looked for with the flags and the platform default, and nothing in it
     // can move the directory it is looked for in.
     let root_args = args.roots();
     let bootstrap = Bootstrap::read(&Roots::bootstrap_path(&root_args))?;
     let roots = Roots::resolve(&root_args, &bootstrap);
+    Ok(roots)
+}
 
+/// The log, in the form that `node.toml` asks for, and the warnings that the start says once the
+/// drain of its queue is set.
+fn open_log(roots: &Roots) -> Result<Logged, Box<dyn std::error::Error>> {
     // The log comes up next, in the form that `node.toml` asks for, so the first line is already
     // in it. Reading the file writes nothing, and nothing above logs.
     let (level, level_warning) =
@@ -781,50 +889,66 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // `try_init` and not `set_global_default`: it also installs the bridge for the `log` crate,
     // whose records rustls, notify and mio write.
     tracing_subscriber::util::SubscriberInitExt::try_init(subscriber)?;
-    // Declared first, so it drops last: each way out of the start gives the queue 2 seconds.
-    let _drained = pipe.drain_at_drop(logging::DRAIN);
-    for warning in [level_warning, format_warning].into_iter().flatten() {
-        tracing::warn!("{warning}");
-    }
-    if old_name {
-        tracing::warn!(
-            "RUST_LOG is set, and this server reads {} instead, so RUST_LOG changes nothing",
-            logging::LEVEL_ENV
-        );
-    }
-    // A panic of the start for the tests of standard error, after a line that the drain of the
-    // unwind has to write (`tests/log_stuck.rs`).
-    #[cfg(debug_assertions)]
-    if std::env::var_os("TADORU_TEST_PANIC_IN_START").is_some() {
-        tracing::warn!("a test asked the start to panic");
-        panic!("a test asked the start to panic");
-    }
+    Ok(Logged {
+        log,
+        pipe,
+        warnings: LogWarnings {
+            level: level_warning,
+            format: format_warning,
+            old_name,
+        },
+    })
+}
 
-    tracing::info!(
-        config = %roots.config,
-        state = %roots.state,
-        runtime = %roots.runtime,
-        "storage roots"
-    );
+/// What [`open_log`] made.
+///
+/// The fields are in the reverse order of their making, for the drop order: a struct drops its
+/// fields in the order of their declaration, and the start dropped these values, as its locals,
+/// in the reverse order of their making.
+/// The drop of `pipe` acts: it holds the sender of the queue of the log.
+struct Logged {
+    /// The log, which each commit gives the level and the format of `node.toml`.
+    log: logging::Log,
+    /// The bounded queue of the lines to standard output.
+    pipe: logging::Pipe,
+    /// The warnings about the variables of the log.
+    warnings: LogWarnings,
+}
 
-    // The signals that mean "stop", from the moment that the log can say what they do. They are
-    // heard on a thread of their own, so a signal from here waits for the step of the start that
-    // runs, and the start looks for it after each step that can take long and stops there, through
-    // the stop of [`stopped_early`]. The steps that write finish: the recovery, the adoption, the
-    // pass over the config root, the replay of the journals, the moves of the serial witness and
-    // the prune each commit on their own, and one cut in the middle is what the recovery of the
-    // next start has to settle. The load of the blocklists writes nothing, so a signal cuts it. A
-    // second signal ends the process at once. The look for the last time is in `run`, before
-    // anything serves.
-    let mut stops = Stops::listen(pipe.clone());
+/// The warnings about the variables of the log, said once the log can write them.
+struct LogWarnings {
+    /// The warning about the variable of the level, where its value did not read.
+    level: Option<String>,
+    /// The warning about the variable of the format, where its value did not read.
+    format: Option<String>,
+    /// Whether `RUST_LOG` is set where the variable of this server is not.
+    old_name: bool,
+}
 
+impl LogWarnings {
+    /// Say each warning, in the order of the variables.
+    fn say(self) {
+        for warning in [self.level, self.format].into_iter().flatten() {
+            tracing::warn!("{warning}");
+        }
+        if self.old_name {
+            tracing::warn!(
+                "RUST_LOG is set, and this server reads {} instead, so RUST_LOG changes nothing",
+                logging::LEVEL_ENV
+            );
+        }
+    }
+}
+
+/// The directories, the owner lock and what a rewrite that stopped left, before any store opens.
+fn claim_state(roots: &Roots) -> Result<config::Owner, Box<dyn std::error::Error>> {
     // The directories first, because everything needs them. The default files
     // come after the generation store is open, so that a config file deleted
     // while the server was stopped reaches the reconcile as a deletion rather
     // than being written back before anything sees it.
-    config::make_roots(&roots)?;
+    config::make_roots(roots)?;
 
-    let _owner = owned_and_whole(&roots)?;
+    let owner = owned_and_whole(roots)?;
     // A copy that a rewrite left when it stopped, before any store opens: a copy of `auth.sqlite`
     // holds verifiers, and no store reads it. A failure is said and the start goes on. A
     // publication that a rewrite left unresolved stops the start before any store opens, so no
@@ -872,6 +996,11 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // The lock of the prune of a journal, made by the server alone, as its own user, so a backup
     // and a restore find it with its mode whatever their umask.
     state::prune_lock::PruneLock::make(&roots.state.path)?;
+    Ok(owner)
+}
+
+/// The secrets of the node, the store of the accounts and the runtime, under the owner lock.
+fn open_node(roots: &Roots) -> Result<Opened, Box<dyn std::error::Error>> {
     // The secrets of the node, read under the owner lock and before the first revision applies,
     // with each temporary file of a stopped write removed. An
     // unreadable secret is a warning and an entry of the health, never a stop. The listeners and
@@ -900,13 +1029,43 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         .build()?;
     // The cut of the write-ahead log of `auth.sqlite` at the start, and its retry every minute.
     runtime.spawn(auth_log::watch(Arc::downgrade(&auth), auth_log::EVERY));
+    Ok(Opened {
+        runtime,
+        auth,
+        proxy_ways,
+        secret_book,
+        secret_files,
+    })
+}
 
+/// What [`open_node`] opened under the owner lock: the secrets of the node, the store of the
+/// accounts, and the runtime that every task of the run runs on.
+///
+/// The fields are in the reverse order of their making, for the drop order: a struct drops its
+/// fields in the order of their declaration, and the start dropped these values, as its locals,
+/// in the reverse order of their making.
+/// The drops of `runtime` and `auth` act: the runtime stops, and the store closes.
+struct Opened {
+    /// The runtime of the run.
+    runtime: tokio::runtime::Runtime,
+    /// The store of the accounts.
+    auth: Arc<state::AuthStore>,
+    /// The handles of the outbound proxy, which the secret task takes.
+    proxy_ways: outbound_ways::Ways,
+    /// The secrets that this start read, which the secret task takes.
+    secret_book: Arc<secrets::SecretBook>,
+    /// The files of the secrets, which the secret task takes.
+    secret_files: secrets::Files,
+}
+
+/// What the query path answers with, before any configuration is read.
+fn build_query_path() -> QueryPath {
     // The query log. Its writer thread waits for its place, which the running revision gives below,
     // settles it, opens the database and runs its migrations, so neither a mount nor a long upgrade
     // holds DNS. Until the open ends, rows wait in its queue and the routes of the log answer 503
     // `query-log-starting`. A place or a database that will not do leaves the server answering and
     // the log off, which is the rule: losing the log is not worth losing DNS.
-    let mut telemetry = query_log::TelemetryStore::start_unplaced(Retention::default());
+    let telemetry = query_log::TelemetryStore::start_unplaced(Retention::default());
     let queries = Some(Arc::new(telemetry.store.clone()));
 
     // What the query path answers with, before any configuration is read. The
@@ -934,7 +1093,53 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         .with_updates(update_channel)
         .with_learned_stubs(Arc::clone(&learned_stubs))
         .with_query_log(telemetry.log.clone());
+    QueryPath {
+        service,
+        learned_stubs,
+        update_requests,
+        switch,
+        compiled,
+        cache,
+        queries,
+        telemetry,
+    }
+}
 
+/// What [`build_query_path`] made: the service of the queries and what it shares with the API.
+///
+/// The fields are in the reverse order of their making, for the drop order: a struct drops its
+/// fields in the order of their declaration, and the start dropped these values, as its locals,
+/// in the reverse order of their making.
+/// The drops of `service`, `update_requests` and `telemetry` act: they close channels, and the
+/// query log stops its writer.
+struct QueryPath {
+    /// The service that answers each query.
+    service: DnsService,
+    /// The servers that the stub zones that learn them learned.
+    learned_stubs: Arc<pipeline::LearnedStubs>,
+    /// The end of the channel of RFC 2136 updates that the binary answers.
+    update_requests: tokio::sync::mpsc::UnboundedReceiver<pipeline::UpdateRequest>,
+    /// Whether blocking is on.
+    switch: Arc<arc_swap::ArcSwap<tadoru_core::Switch>>,
+    /// The compiled blocklists.
+    compiled: Arc<arc_swap::ArcSwap<blocklist::Sources>>,
+    /// The cache of the answers.
+    cache: Arc<cache::Cache>,
+    /// The store of the query log.
+    queries: Option<Arc<query_log::TelemetryStore>>,
+    /// The query log and its writer.
+    telemetry: query_log::Telemetry,
+}
+
+/// The running configuration, the clock gate, the trust tasks that wake to the first revision, the
+/// listeners and the reload that each commit runs.
+fn build_reload(
+    roots: &Roots,
+    opened: &Opened,
+    path: &QueryPath,
+    pipe: &logging::Pipe,
+    log: logging::Log,
+) -> Reloading {
     // Where the running configuration is published, what binds a listener before
     // a generation becomes current, and what starts serving it afterwards.
     // All three are installed before the manager applies
@@ -973,11 +1178,11 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     {
         // The witness, watched from here rather than after the listeners, so the first answer of a
         // machine whose time client is quick reads `Synchronized` rather than `Unconfirmed`.
-        let _runtime = runtime.enter();
+        let _runtime = opened.runtime.enter();
         clock::watch(Arc::clone(&clock), Arc::clone(&live));
         // Before the first revision, so the task wakes to it.
         negative::watch(
-            service.clone(),
+            path.service.clone(),
             Arc::clone(&negative),
             Arc::clone(&lifted),
             Arc::clone(&live),
@@ -988,21 +1193,21 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             root_keys,
             Arc::clone(&anchor_report),
             Arc::clone(&trust_anchors),
-            service.clone(),
+            path.service.clone(),
             Arc::clone(&live),
             Arc::clone(&clock),
         );
         aname::watch(
-            service.clone(),
+            path.service.clone(),
             Arc::clone(&live),
             Arc::clone(&aname_report),
         );
     }
     let (listeners, stopping) = listeners::Listeners::new(
         MAX_UDP_PAYLOAD,
-        runtime.handle().clone(),
+        opened.runtime.handle().clone(),
         roots.runtime.path.clone(),
-        Arc::clone(&secret_book),
+        Arc::clone(&opened.secret_book),
     );
     listeners.serve_self_signed(&roots.state.path, Arc::clone(&clock));
     let trust = trust_store::TrustStore::load();
@@ -1014,45 +1219,95 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // The connections of the encrypted forwarders, for the whole run, so a revision that keeps an
     // entry keeps its connection. Their idle sweep is a task, so the runtime must be entered.
     let encrypted = {
-        let _runtime = runtime.enter();
+        let _runtime = opened.runtime.enter();
         trust.clients().map(resolver::Encrypted::new)
     };
     // Off until the first commit applies `update_check`, and on the roots that ACME trusts.
     let updates = release_check(
-        runtime.handle().clone(),
+        opened.runtime.handle().clone(),
         release_check::Feed::github(trust.roots()),
-        &proxy_ways,
+        &opened.proxy_ways,
     );
     let reload = Arc::new(Reload {
-        learned: learned::Start::new(roots.state.path.clone(), Arc::clone(&learned_stubs)),
+        learned: learned::Start::new(roots.state.path.clone(), Arc::clone(&path.learned_stubs)),
         trust,
         listeners: Arc::clone(&listeners),
         config_root: roots.config.path.clone(),
-        service: service.clone(),
-        cache: Arc::clone(&cache),
-        queries: queries.clone(),
+        service: path.service.clone(),
+        cache: Arc::clone(&path.cache),
+        queries: path.queries.clone(),
         walking: std::sync::Mutex::new(Walking {
             clock: Some(Arc::clone(&clock)),
             negative,
             anchors: trust_anchors,
             encrypted,
-            proxy_password: proxy_ways.forwarders().clone(),
+            proxy_password: opened.proxy_ways.forwarders().clone(),
             ..Walking::default()
         }),
         metrics: std::sync::OnceLock::new(),
         clock: Arc::clone(&clock),
         signatures: Arc::clone(&signatures),
-        runtime: runtime.handle().clone(),
+        runtime: opened.runtime.handle().clone(),
         renewal: renewal::Renewal::new(&roots.state.path),
         file: logging::FileSwitch::new(pipe.clone(), roots.state.path.clone()).in_zone(log.zone()),
         log,
         serving: nothing_served(&clock),
         telemetry: std::sync::OnceLock::new(),
-        auth: Some(Arc::clone(&auth)),
-        ways: proxy_ways.clone(),
+        auth: Some(Arc::clone(&opened.auth)),
+        ways: opened.proxy_ways.clone(),
         release_check: Some(updates),
     });
+    Reloading {
+        reload,
+        stopping,
+        listeners,
+        lifted,
+        aname_read,
+        _aname_report: aname_report,
+        anchor_report,
+        signatures,
+        clock,
+        live,
+    }
+}
 
+/// What [`build_reload`] made: the running configuration, the clock gate, the reports of the trust
+/// tasks, the listeners, and the reload that each commit runs.
+///
+/// The fields are in the reverse order of their making, for the drop order: a struct drops its
+/// fields in the order of their declaration, and the start dropped these values, as its locals,
+/// in the reverse order of their making.
+/// The drops of `reload`, `stopping`, `listeners` and `live` act: they close the sockets and the
+/// channels of the run.
+struct Reloading {
+    /// What each commit of a revision runs.
+    reload: Arc<Reload>,
+    /// Why a listener stopped, which `run` reads.
+    stopping: tokio::sync::mpsc::UnboundedReceiver<String>,
+    /// The listeners of the run.
+    listeners: Arc<listeners::Listeners>,
+    /// The entries of the negative trust anchors that a probe lifted.
+    lifted: Arc<arc_swap::ArcSwap<HashSet<tadoru_core::NegativeAnchor>>>,
+    /// Where each ANAME owner stands, as the API reads it.
+    aname_read: api::Published<tadoru_core::AnameReport>,
+    /// Held only so that it drops in the order of today.
+    _aname_report: Arc<arc_swap::ArcSwap<tadoru_core::AnameReport>>,
+    /// What the anchor task last knew.
+    anchor_report: Arc<arc_swap::ArcSwap<tadoru_core::AnchorReport>>,
+    /// Which routes answer without the DNSSEC signatures.
+    signatures: Arc<tadoru_core::Signatures>,
+    /// How far the wall clock is trusted.
+    clock: Arc<tadoru_core::ClockGate>,
+    /// Where the running configuration is published.
+    live: Arc<config::Live>,
+}
+
+/// The config manager, with the hooks of the server, before the serial witness and the recovery.
+fn open_manager(
+    roots: &Roots,
+    path: &QueryPath,
+    reloading: &Reloading,
+) -> Result<config::ConfigManager, Box<dyn std::error::Error>> {
     // Finish what the last run left half done, before anything else writes.
     // A command left staged is activated, which is safe to repeat. A change of
     // records whose transaction is in a journal is finished, one whose
@@ -1061,28 +1316,29 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     //
     // It runs before anything else touches the state root, so the pointer is
     // settled before anything reads it.
-    let manager = with_hooks(config::ConfigManager::open(&roots)?, &reload)
-        .with_live(Arc::clone(&live))
-        .with_commit(Box::new(Served(Arc::clone(&reload))))
+    let manager = with_hooks(config::ConfigManager::open(roots)?, &reloading.reload)
+        .with_live(Arc::clone(&reloading.live))
+        .with_commit(Box::new(Served(Arc::clone(&reloading.reload))))
         // The zones that an update publishes, which reach the query path without a commit of a
         // generation.
         .with_zones_commit(Box::new(ZonesServed {
-            reload: Arc::clone(&reload),
-            live: Arc::clone(&live),
+            reload: Arc::clone(&reloading.reload),
+            live: Arc::clone(&reloading.live),
         }))
         // The queue of updates that the query path let in, which a freeze waits for, at most until
         // the latest deadline of an update in it.
         .with_updates_waiting(Box::new(updates::waiting_on(
-            service.update_queue().unwrap_or_default(),
+            path.service.update_queue().unwrap_or_default(),
             ANSWER_ALLOWANCE,
         )))
-        .with_clock(Arc::clone(&clock))
+        .with_clock(Arc::clone(&reloading.clock))
         // The differences of each zone, which the IXFR answers of the gate read.
         .with_difference_lists(lists_of(IXFR));
-    if let Some(signal) = stops.pending() {
-        return stopped_early(&signal, &stops, runtime, telemetry);
-    }
+    Ok(manager)
+}
 
+/// The serial witness, opened and settled before the recovery.
+fn open_serial_witness(manager: &config::ConfigManager) -> Result<(), Box<dyn std::error::Error>> {
     // The serial witness, before the recovery and before anything publishes a zone: it is made at
     // the first start of this build, made again with the mark of a lost history where it is lost,
     // and each command of `tadoru zone witness` that the last run did not finish is settled.
@@ -1101,10 +1357,14 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         "opened the serial witness"
     );
     start_step("witness");
-    if let Some(signal) = stops.pending() {
-        return stopped_early(&signal, &stops, runtime, telemetry);
-    }
+    Ok(())
+}
 
+/// The defaults of a first boot, and the recovery of the commands that the last run left.
+fn recover_last_run(
+    manager: &config::ConfigManager,
+    roots: &Roots,
+) -> Result<(), Box<dyn std::error::Error>> {
     // Only when there is no configuration yet. Afterwards the generation is
     // what the configuration is, and a missing file is somebody's deletion.
     if manager.generations().current()?.is_none() {
@@ -1123,7 +1383,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         } else {
             refuse_a_lost_pointer(manager.generations(), &roots.state.path)?;
         }
-        let prepared = config::write_missing_defaults(&roots)?;
+        let prepared = config::write_missing_defaults(roots)?;
         if prepared.was_first_boot() {
             tracing::info!(
                 files = prepared.written.len(),
@@ -1158,14 +1418,15 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             "recovered commands the last run did not finish"
         );
     }
-    if let Some(signal) = stops.pending() {
-        return stopped_early(&signal, &stops, runtime, telemetry);
-    }
+    Ok(())
+}
 
+/// The configuration files as the first generation, where there is none yet.
+fn adopt_files(manager: &config::ConfigManager) -> Result<(), Box<dyn std::error::Error>> {
     // A file that the running revision records under a name that the walk skips, which an older
     // build could write: said once, before the adoption and the pass below read by the walk and
     // leave it out.
-    cli::skipped_names_at_start(&manager);
+    cli::skipped_names_at_start(manager);
 
     // The configuration files as they stand become the first generation, if
     // there is not one already. Everything after this compares against a
@@ -1181,17 +1442,17 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             "adopted the configuration files as revision {revision}"
         );
     }
-    if let Some(signal) = stops.pending() {
-        return stopped_early(&signal, &stops, runtime, telemetry);
-    }
+    Ok(())
+}
 
+/// One pass over the config root, so an edit made while the server was stopped is a revision.
+fn reconcile_files(manager: &Arc<config::ConfigManager>) {
     // One pass over the config root before anything reads it, so an edit made
     // while the server was stopped is already a revision by the time the
     // configuration is loaded. Loading first meant a config file deleted while
     // stopped stopped the server before the reconcile could record the
     // deletion. Found by review.
-    let manager = Arc::new(manager);
-    let reconciler = config::watcher::Reconciler::new(Arc::clone(&manager));
+    let reconciler = config::watcher::Reconciler::new(Arc::clone(manager));
     // An edit that a refusal left is judged again here, once for each start, because the refusal
     // can have come from the machine, the build or a stop of the last run.
     match reconciler.reconcile_at_start(unix_time()) {
@@ -1218,10 +1479,16 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         }
     }
     start_step("reconciled");
-    if let Some(signal) = stops.pending() {
-        return stopped_early(&signal, &stops, runtime, telemetry);
-    }
+}
 
+/// The revision that runs, read from its generation, and the place of the query log that it asks
+/// for.
+fn read_running(
+    manager: &config::ConfigManager,
+    roots: &Roots,
+    reloading: &Reloading,
+    telemetry: &mut query_log::Telemetry,
+) -> Result<config::Unserved, Box<dyn std::error::Error>> {
     // No fallback to the defaults here, and that is the point. Once a
     // generation is running, a file that is missing is somebody's deletion:
     // either the pass above judged it, or the pass above failed and nothing has
@@ -1265,28 +1532,45 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // listeners bound and answering, so a query can come first: its row waits in the queue. This
     // comes before the load of the blocklists and the replay and the publish of the running
     // revision below.
-    let asked = telemetry_place::asked(&roots, &held.node, &held.server)?;
-    reload.serve_telemetry(telemetry_place::served(&asked));
+    let asked = telemetry_place::asked(roots, &held.node, &held.server)?;
+    reloading
+        .reload
+        .serve_telemetry(telemetry_place::served(&asked));
     telemetry.writer.place(asked);
+    Ok(held)
+}
+
+/// The blocklists that this server already has, before anything is bound. A signal cuts the load,
+/// and comes back as the error.
+fn load_blocklists(
+    runtime: &tokio::runtime::Runtime,
+    stops: &mut Stops,
+    manager: &Arc<config::ConfigManager>,
+    held: &config::Unserved,
+    compiled: &Arc<arc_swap::ArcSwap<blocklist::Sources>>,
+) -> Result<std::collections::BTreeMap<blocklist::SourceId, i64>, String> {
     // And when the body behind each of them arrived, which a report needs and the record of the
     // last pass cannot say after a restart.
     // A signal cuts it, since it writes nothing.
-    let loaded = runtime.block_on(async {
+    runtime.block_on(async {
         tokio::select! {
             biased;
             signal = stops.asked() => Err(signal),
             loaded = async {
                 held_for_tests_async("TADORU_TEST_HOLD_IN_LOAD").await;
-                blocklist_sources::load(&manager, held.revision, &held.blocking, &compiled).await
+                blocklist_sources::load(manager, held.revision, &held.blocking, compiled).await
             } => Ok(loaded),
         }
-    });
-    let loaded = match loaded {
-        Ok(loaded) => loaded,
-        Err(signal) => return stopped_early(&signal, &stops, runtime, telemetry),
-    };
-    held_for_tests("TADORU_TEST_HOLD_EARLY");
+    })
+}
 
+/// The journal of each zone replayed onto the zone of the generation, and the running revision
+/// bound, committed and published.
+fn replay_and_serve(
+    manager: &config::ConfigManager,
+    held: config::Unserved,
+    reloading: &Reloading,
+) -> Result<(), Box<dyn std::error::Error>> {
     // The journal of each zone, replayed onto the zone of the generation, and the result published:
     // an update is answered once its transaction is in the journal, so a zone served without it
     // loses that update at every restart. A zone
@@ -1302,7 +1586,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         // The snapshot read above rather than a second read of the same revision. Validating a
         // revision compiles every group's pattern rules, so a second read paid for that twice at
         // every start. Found by review.
-        reload.bind_for(&snapshot).map_err(|problem| {
+        reloading.reload.bind_for(&snapshot).map_err(|problem| {
             format!("the configuration that is running cannot be served: {problem}")
         })?;
         // The same order as the write path: bind, commit, publish. A published
@@ -1313,18 +1597,19 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         // The commit and the publish are one critical section, so a writer of
         // something keyed to a revision cannot read the revision before this one
         // while queries are already answered under this one. Found by review.
-        live.publish_after(snapshot, |snapshot| reload.commit(snapshot));
+        reloading
+            .live
+            .publish_after(snapshot, |snapshot| reloading.reload.commit(snapshot));
         Ok::<(), Box<dyn std::error::Error>>(())
     })?;
     for (zone, transactions) in &replayed.replayed {
         tracing::info!(%zone, transactions, "replayed the journal of the zone");
     }
-    if let Some(signal) = stops.pending() {
-        return stopped_early(&signal, &stops, runtime, telemetry);
-    }
-    // One batch of each prune of the record changes, after the recovery settled the rows that the
-    // last run left and the replay published the revision whose journals the audit pins, and before
-    // the updates and the timer of the checkpoints start below.
+    Ok(())
+}
+
+/// The change times of the records, and the moves of the serial witness, right after the publish.
+fn settle_zones(manager: &config::ConfigManager) {
     start_step("published");
     // The change times of the records: the store opens, and each point is judged against the zones
     // that the replay published, before any writer of this process changes a zone. The adoption and
@@ -1353,108 +1638,52 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         );
     }
     start_step("moved");
-    if let Some(signal) = stops.pending() {
-        return stopped_early(&signal, &stops, runtime, telemetry);
-    }
-    let prune_warnings = record_prune::at_start(&manager);
-    start_step("pruned");
-    if let Some(signal) = stops.pending() {
-        return stopped_early(&signal, &stops, runtime, telemetry);
-    }
+}
+
+/// The refresh of the stub zones that learn their servers, once the start published its revision.
+fn watch_learned(runtime: &tokio::runtime::Runtime, path: &QueryPath, reloading: &Reloading) {
     // The refresh of the stub zones that learn their servers, once the start published its
     // revision. Each commit of the start loaded what the stubs kept in `stub.zone`, so a restart
     // does not wait for a primary, and the task follows from the last of them. It gets the client
     // of the walk, with the case marks and the sockets of the run.
-    {
-        let (marks, sockets) = {
-            let walking = reload
-                .walking
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            (Arc::clone(&walking.case_marks), walking.sockets.clone())
-        };
-        let _runtime = runtime.enter();
-        learned::watch(
-            service.clone(),
-            &live,
-            &reload.learned,
-            move |snapshot: &config::Snapshot| {
-                outbound_client(&snapshot.server, &snapshot.node, &sockets, &marks)
-            },
-        );
-    }
-
-    if listeners.serving() == 0 {
-        return Err("no listener was started".into());
-    }
-
-    // A metrics endpoint that was asked for and could not be served is reported and
-    // does not stop the start.
-    //
-    // It used to stop it, on the reasoning that an operator who asked for something
-    // this cannot give should hear about it. Review pointed out what that costs: the
-    // endpoint is installed after the generation is current, so a change that could
-    // not install it leaves a **running** server whose next restart refuses to come
-    // up. A server that will not answer DNS because a reporting port is taken is the
-    // wrong trade, and the log line is the way to hear about it.
-    let snapshot = live.snapshot();
-    if snapshot.node.metrics_listen().is_some() && !reload.serving_metrics() {
-        tracing::error!(
-            metrics = ?snapshot.node.metrics_listen(),
-            "the metrics endpoint could not be served, and this server is answering \
-             DNS without it"
-        );
-    }
-
-    // On its own clock, because reading the size costs a read lock on every
-    // shard and the query path must not pay for reporting.
-    report_cache_size(runtime.handle(), Arc::clone(&cache));
-    report_log_loss(runtime.handle(), pipe.clone());
-    report_journals(runtime.handle(), Arc::clone(&manager));
-
-    // certbot renews the certificate without telling anybody, so a watch reads the metadata of the
-    // files every 30 seconds, and their content where it moved and every hour.
-    listeners::watch_certificates(runtime.handle(), Arc::clone(&listeners), Arc::clone(&live));
-    listeners::watch_self_signed(runtime.handle(), Arc::clone(&listeners), Arc::clone(&live));
-
-    // A socket keeps the index of the device of its bind, so a device made again under its name
-    // leaves the listener on the old one. The watch reads each socket every 10 seconds, and warns.
-    listeners::watch_devices(runtime.handle(), Arc::clone(&listeners));
-
-    // The ACME task, after the first commit, which served what `pki/acme/` holds. It orders while
-    // the source is ACME and no certificate serves, and renews before the end of the one that does.
-    // The probes of the wait of dns-01 count against the sockets of the run, and share the case
-    // marks, as every other client does.
-    let shared = {
-        let walking = reload
+    let (marks, sockets) = {
+        let walking = reloading
+            .reload
             .walking
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        dns01_wait::Shared {
-            marks: Arc::clone(&walking.case_marks),
-            sockets: walking.sockets.clone(),
-        }
+        (Arc::clone(&walking.case_marks), walking.sockets.clone())
     };
-    reload.renewal.spawn(
-        runtime.handle(),
-        &listeners,
-        (&manager, &service, shared),
-        Arc::clone(&live),
-        Arc::clone(&clock),
-        (reload.trust.roots(), reload.ways.acme().clone()),
+    let _runtime = runtime.enter();
+    learned::watch(
+        path.service.clone(),
+        &reloading.live,
+        &reloading.reload.learned,
+        move |snapshot: &config::Snapshot| {
+            outbound_client(&snapshot.server, &snapshot.node, &sockets, &marks)
+        },
     );
+}
 
-    // The cache snapshot, loaded after the first commit and beside live queries, and written on its
-    // own clock. A load that held the listeners back
-    // would put the size of the file on the time to the first answer.
-    let snapshots = snapshots::Snapshots::start(
-        runtime.handle(),
-        service.clone(),
-        Arc::clone(&cache),
-        Arc::clone(&live),
-        Arc::clone(&clock),
-        &roots.state.path,
-    );
+/// The rest of the start once nothing can return early, `run`, and the stop.
+///
+/// It takes by value what the start made, in the order of their making. A function drops its
+/// parameters after its own values, in the reverse order of the list, so they drop as the locals
+/// of the start did.
+#[allow(clippy::too_many_arguments)] // One per value of the start; by value in the order of making.
+fn serve_and_stop(
+    started: api::info::Started,
+    opened: Opened,
+    path: QueryPath,
+    reloading: Reloading,
+    manager: Arc<config::ConfigManager>,
+    loaded: std::collections::BTreeMap<blocklist::SourceId, i64>,
+    prune_warnings: record_prune::Warnings,
+    roots: &Roots,
+    pipe: &logging::Pipe,
+    stops: &mut Stops,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let snapshots = spawn_watches(&opened, &path, &reloading, &manager, roots, pipe);
 
     // From here on an edit to a config file becomes a command, so the promise
     // that these are text files you edit is one the server keeps while it runs
@@ -1464,13 +1693,248 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // The snapshots and the watcher run from here, so a failure from here on goes to the stop below
     // rather than returning past it.
 
+    // The socket of the API, bound here and served by `run`, so that a socket that another server
+    // holds fails the start before the task of NOTIFY sends anything. A token or a socket that
+    // fails goes to the stop below, as a stop of a running server does.
+    let going_on = ready_api(roots, &opened.auth, pipe, &opened.runtime);
+    // What starts once `run` has looked for a stop for the last time, just before the doors and
+    // the socket of the API serve. A start that fails, or that a signal stops, starts none of it.
+    let (stop_checkpoints, checkpoints_stop) = tokio::sync::watch::channel(false);
+    let mut notifying = None;
+    let mut checkpoints = None;
+    // The client of NOTIFY is the one of the walk, with the source addresses of `node.toml` and the
+    // sockets of the run. The lock of the walk can wait for a reconcile of the watcher, so it is
+    // taken here, before the last look for a stop, and `begin` waits on nothing.
+    let notify_client = notify_client_of(&reloading.reload);
+    // Out of `path` first, so the closure below holds it apart from `path` and drops it after
+    // `notify_client`, in the order of its first mention.
+    let update_requests = path.update_requests;
+    let begin = || {
+        // The task of NOTIFY, after the last step of the start that can fail, so a start that
+        // fails sends no datagram. The
+        // witness moved its serials and the prune ran, so its first read names the serials that
+        // the start serves, and plain TCP already streams the transfer that a NOTIFY leads to.
+        // Every publish after this call wakes it, the updates below included.
+        notifying = Some(notify::task::start(
+            path.service.clone(),
+            &reloading.live,
+            notify_client,
+        ));
+        // The command applier's end of the channel of updates. After `replay_and_publish` above,
+        // so no update applies before the zones it reads hold their journals. Updates that
+        // arrived since the listeners started wait in the channel with their deadlines, and one
+        // whose deadline passed is dropped unanswered. A start that does not go on answers none:
+        // the stop drops what waits.
+        start_step("updates");
+        opened
+            .runtime
+            .spawn(updates::answer(Arc::clone(&manager), update_requests));
+        // The timer of the checkpoints beside it. It gives way while the queue of the query path
+        // holds an update, and it stops before the runtime does.
+        start_step("timer");
+        checkpoints = Some(opened.runtime.spawn(updates::checkpoints(
+            Arc::clone(&manager),
+            path.service.update_queue().unwrap_or_default(),
+            checkpoints_stop,
+            prune_warnings,
+        )));
+    };
+
+    let routes = spawn_routes(&opened.runtime, &path.service, &snapshots, &reloading);
+    let secret_tasks = spawn_secrets(
+        &opened.runtime,
+        opened.secret_files,
+        opened.secret_book,
+        opened.proxy_ways,
+        &reloading,
+    );
+
+    let outcome = match going_on {
+        Err(error) => Err(error),
+        Ok(api_socket) => opened.runtime.block_on(run(
+            Parts {
+                live: &reloading.live,
+                manager: &manager,
+                auth: &opened.auth,
+                queries: path.queries.clone(),
+                query_log: Some(path.telemetry.log.clone()),
+                compiled: &path.compiled,
+                switch: &path.switch,
+                loaded,
+                cache: routes.cache_control,
+                search: routes.search_control,
+                dns_client: routes.dns_client_control,
+                signatures: &reloading.signatures,
+                clock: &reloading.clock,
+                lifted: &reloading.lifted,
+                anchors: &reloading.anchor_report,
+                certificates: reloading.listeners.certificate_report(),
+                discovery: reloading.listeners.discovery_report(),
+                secrets: secret_tasks.secret_health,
+                node_secrets: secret_tasks.secret_control,
+                listeners: &reloading.listeners,
+                zones: zone_handles(&path.service, reloading.aname_read),
+                started,
+                update_check: reloading.reload.release_check.as_ref(),
+                serving: Arc::clone(&reloading.reload.serving),
+                logs: pipe.logs(),
+                updates: path.service.update_queue().unwrap_or_default(),
+                lists_password: reloading.reload.ways.lists().clone(),
+            },
+            api_socket,
+            stops,
+            reloading.stopping,
+            begin,
+        )),
+    };
+    // A signal from here on ends the stop where it stands, so a stop that waits on a writer with no
+    // bound can still be ended without SIGKILL.
+    stops.begin_stop();
+    stop_serving(
+        &reloading.reload,
+        &reloading.listeners,
+        notifying,
+        &opened.runtime,
+    );
+
+    // The order here is what makes a stop clean, and it is the reverse of the order
+    // things were started in.
+    stop_snapshots_and_secrets(
+        snapshots,
+        &opened.runtime,
+        secret_tasks.secret_routes,
+        secret_tasks.secret_task,
+    );
+    // The runtime before the writer of the query log, because it owns the tasks that are still
+    // writing: a query being answered puts a row on the query log's queue, and the writer's drain
+    // cannot be the last word while a producer is still running. Then the writer, which flushes
+    // what it holds. Found by review, which pointed out that the writer was stopped while the
+    // listeners were still answering.
+    //
+    stop_writers(
+        &opened.runtime,
+        &stop_checkpoints,
+        checkpoints,
+        watcher,
+        &manager,
+    );
+    stop_runtime(opened.runtime);
+    // Nothing writes the configuration now: the applier is closed, after the timer, the watcher
+    // and the writer that held it. So the revision in force is the last one. A revision that
+    // turned the snapshot off after its task ended still deletes the file.
+    snapshots::settle(&reloading.live, &roots.state.path);
+    // A query log that still opens gets 5 seconds. Past them, the stop leaves its thread to the
+    // exit of the process, and the step of the upgrade that runs then does not commit.
+    drop(path.telemetry);
+    outcome
+}
+
+/// The tasks beside the queries once the start published its revision: the reports, the watches
+/// of the listeners, the ACME task and the cache snapshot, whose handle this gives.
+fn spawn_watches(
+    opened: &Opened,
+    path: &QueryPath,
+    reloading: &Reloading,
+    manager: &Arc<config::ConfigManager>,
+    roots: &Roots,
+    pipe: &logging::Pipe,
+) -> snapshots::Snapshots {
+    // A metrics endpoint that was asked for and could not be served is reported and
+    // does not stop the start.
+    //
+    // It used to stop it, on the reasoning that an operator who asked for something
+    // this cannot give should hear about it. Review pointed out what that costs: the
+    // endpoint is installed after the generation is current, so a change that could
+    // not install it leaves a **running** server whose next restart refuses to come
+    // up. A server that will not answer DNS because a reporting port is taken is the
+    // wrong trade, and the log line is the way to hear about it.
+    let snapshot = reloading.live.snapshot();
+    if snapshot.node.metrics_listen().is_some() && !reloading.reload.serving_metrics() {
+        tracing::error!(
+            metrics = ?snapshot.node.metrics_listen(),
+            "the metrics endpoint could not be served, and this server is answering \
+             DNS without it"
+        );
+    }
+
+    // On its own clock, because reading the size costs a read lock on every
+    // shard and the query path must not pay for reporting.
+    report_cache_size(opened.runtime.handle(), Arc::clone(&path.cache));
+    report_log_loss(opened.runtime.handle(), pipe.clone());
+    report_journals(opened.runtime.handle(), Arc::clone(manager));
+
+    // certbot renews the certificate without telling anybody, so a watch reads the metadata of the
+    // files every 30 seconds, and their content where it moved and every hour.
+    listeners::watch_certificates(
+        opened.runtime.handle(),
+        Arc::clone(&reloading.listeners),
+        Arc::clone(&reloading.live),
+    );
+    listeners::watch_self_signed(
+        opened.runtime.handle(),
+        Arc::clone(&reloading.listeners),
+        Arc::clone(&reloading.live),
+    );
+
+    // A socket keeps the index of the device of its bind, so a device made again under its name
+    // leaves the listener on the old one. The watch reads each socket every 10 seconds, and warns.
+    listeners::watch_devices(opened.runtime.handle(), Arc::clone(&reloading.listeners));
+
+    // The ACME task, after the first commit, which served what `pki/acme/` holds. It orders while
+    // the source is ACME and no certificate serves, and renews before the end of the one that does.
+    // The probes of the wait of dns-01 count against the sockets of the run, and share the case
+    // marks, as every other client does.
+    let shared = {
+        let walking = reloading
+            .reload
+            .walking
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        dns01_wait::Shared {
+            marks: Arc::clone(&walking.case_marks),
+            sockets: walking.sockets.clone(),
+        }
+    };
+    reloading.reload.renewal.spawn(
+        opened.runtime.handle(),
+        &reloading.listeners,
+        (manager, &path.service, shared),
+        Arc::clone(&reloading.live),
+        Arc::clone(&reloading.clock),
+        (
+            reloading.reload.trust.roots(),
+            reloading.reload.ways.acme().clone(),
+        ),
+    );
+
+    // The cache snapshot, loaded after the first commit and beside live queries, and written on its
+    // own clock. A load that held the listeners back
+    // would put the size of the file on the time to the first answer.
+    snapshots::Snapshots::start(
+        opened.runtime.handle(),
+        path.service.clone(),
+        Arc::clone(&path.cache),
+        Arc::clone(&reloading.live),
+        Arc::clone(&reloading.clock),
+        &roots.state.path,
+    )
+}
+
+/// The setup token, where nobody can log in yet, and the socket of the API, bound here and served
+/// by `run`. A failure is the value, which goes to the stop.
+fn ready_api(
+    roots: &Roots,
+    auth: &Arc<state::AuthStore>,
+    pipe: &logging::Pipe,
+    runtime: &tokio::runtime::Runtime,
+) -> Result<api::Listening, Box<dyn std::error::Error>> {
     // The one-time token that creates the first administrator, when there is
     // nobody who can log in. Written to a file at mode 0600 and printed
     // only when this is a terminal: a secret on standard output lives in
     // `journalctl` and in `docker logs` for as long as those are kept. A token that cannot be
     // written fails the start through the stop below.
     let set_up: Result<(), Box<dyn std::error::Error>> =
-        match api::setup::ensure(&roots.state.path, &auth, unix_time()) {
+        match api::setup::ensure(&roots.state.path, auth, unix_time()) {
             Err(error) => Err(error.into()),
             Ok(api::setup::Setup::Written(token)) => {
                 let file = api::setup::path(&roots.state.path);
@@ -1480,7 +1944,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
                      lasts a day and it creates the first administrator"
                 );
                 if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
-                    printed_token(&pipe, &token, &file);
+                    printed_token(pipe, &token, &file);
                 }
                 Ok(())
             }
@@ -1499,64 +1963,42 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
                 if std::io::IsTerminal::is_terminal(&std::io::stdout())
                     && let Some(token) = api::setup::read(&file)
                 {
-                    printed_token(&pipe, &token, &file);
+                    printed_token(pipe, &token, &file);
                 }
                 Ok(())
             }
             Ok(api::setup::Setup::NotNeeded) => Ok(()),
         };
-    // The socket of the API, bound here and served by `run`, so that a socket that another server
-    // holds fails the start before the task of NOTIFY sends anything. A token or a socket that
-    // fails goes to the stop below, as a stop of a running server does.
-    let going_on = set_up.and_then(|()| {
+    set_up.and_then(|()| {
         let api_socket = runtime
             .block_on(api::listening_on(&roots.runtime.path))
             .map_err(|error| format!("the management API failed: {error}"))?;
         held_for_tests("TADORU_TEST_HOLD_AFTER_BIND");
         Ok(api_socket)
-    });
-    // What starts once `run` has looked for a stop for the last time, just before the doors and
-    // the socket of the API serve. A start that fails, or that a signal stops, starts none of it.
-    let (stop_checkpoints, checkpoints_stop) = tokio::sync::watch::channel(false);
-    let mut notifying = None;
-    let mut checkpoints = None;
-    // The client of NOTIFY is the one of the walk, with the source addresses of `node.toml` and the
-    // sockets of the run. The lock of the walk can wait for a reconcile of the watcher, so it is
-    // taken here, before the last look for a stop, and `begin` waits on nothing.
-    walk_held_for_tests(&reload);
-    let notify_client = {
-        marked_for_tests("TADORU_TEST_MARK_WALK");
-        let walking = reload
-            .walking
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        notify::task::clients(walking.sockets.clone(), Arc::clone(&walking.case_marks))
-    };
-    let begin = || {
-        // The task of NOTIFY, after the last step of the start that can fail, so a start that
-        // fails sends no datagram. The
-        // witness moved its serials and the prune ran, so its first read names the serials that
-        // the start serves, and plain TCP already streams the transfer that a NOTIFY leads to.
-        // Every publish after this call wakes it, the updates below included.
-        notifying = Some(notify::task::start(service.clone(), &live, notify_client));
-        // The command applier's end of the channel of updates. After `replay_and_publish` above,
-        // so no update applies before the zones it reads hold their journals. Updates that
-        // arrived since the listeners started wait in the channel with their deadlines, and one
-        // whose deadline passed is dropped unanswered. A start that does not go on answers none:
-        // the stop drops what waits.
-        start_step("updates");
-        runtime.spawn(updates::answer(Arc::clone(&manager), update_requests));
-        // The timer of the checkpoints beside it. It gives way while the queue of the query path
-        // holds an update, and it stops before the runtime does.
-        start_step("timer");
-        checkpoints = Some(runtime.spawn(updates::checkpoints(
-            Arc::clone(&manager),
-            service.update_queue().unwrap_or_default(),
-            checkpoints_stop,
-            prune_warnings,
-        )));
-    };
+    })
+}
 
+/// The client of NOTIFY: the one of the walk, with the source addresses of `node.toml` and the
+/// sockets of the run.
+fn notify_client_of(
+    reload: &Arc<Reload>,
+) -> impl Fn(&config::Snapshot) -> UpstreamClient + Send + 'static {
+    walk_held_for_tests(reload);
+    marked_for_tests("TADORU_TEST_MARK_WALK");
+    let walking = reload
+        .walking
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    notify::task::clients(walking.sockets.clone(), Arc::clone(&walking.case_marks))
+}
+
+/// The three routes that the query path answers: the cache, the blocking search and the DNS client.
+fn spawn_routes(
+    runtime: &tokio::runtime::Runtime,
+    service: &DnsService,
+    snapshots: &snapshots::Snapshots,
+    reloading: &Reloading,
+) -> Routes {
     // The two cache routes, answered on the query path. The flush has the snapshot task delete the
     // file, so it goes through that task's handle.
     let (cache_control, cache_asks) = api::cache::CacheControl::channel();
@@ -1572,20 +2014,21 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // clients of the forwarders, after the rule of the target.
     let (dns_client_control, dns_client_asks) = api::dns_client::DnsClientControl::channel();
     {
-        let sockets = reload
+        let sockets = reloading
+            .reload
             .walking
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .sockets
             .clone();
         let transports = resolver::dns_client::Transports::new(sockets);
-        let transports = match reload.trust.clients() {
+        let transports = match reloading.reload.trust.clients() {
             Some(clients) => transports.with_tls(clients),
             None => transports,
         };
         let asking = dns_client_route::Asking {
-            live: Arc::clone(&live),
-            listeners: listeners.dns_listeners(),
+            live: Arc::clone(&reloading.live),
+            listeners: reloading.listeners.dns_listeners(),
             transports,
         };
         runtime.spawn(dns_client_route::answer(
@@ -1594,6 +2037,37 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
             dns_client_asks,
         ));
     }
+    Routes {
+        dns_client_control,
+        search_control,
+        cache_control,
+    }
+}
+
+/// What [`spawn_routes`] made: the ends of the three routes that `run` gives the API.
+///
+/// The fields are in the reverse order of their making, for the drop order: a struct drops its
+/// fields in the order of their declaration, and the start dropped these values, as its locals,
+/// in the reverse order of their making.
+/// The drop of each field acts: it closes the channel to its task.
+struct Routes {
+    /// The end of the route of the DNS client.
+    dns_client_control: api::dns_client::DnsClientControl,
+    /// The end of the route of the blocking search.
+    search_control: api::search::SearchControl,
+    /// The end of the two cache routes.
+    cache_control: api::cache::CacheControl,
+}
+
+/// The secret task, the one writer of `secrets/node/` while the server runs, and the task of its
+/// routes.
+fn spawn_secrets(
+    runtime: &tokio::runtime::Runtime,
+    secret_files: secrets::Files,
+    secret_book: Arc<secrets::SecretBook>,
+    proxy_ways: outbound_ways::Ways,
+    reloading: &Reloading,
+) -> SecretTasks {
     // The one writer of `secrets/node/` while the server runs. Spawned after the last way out of
     // the start, so each stop below passes its own. The handle lives to the end of the start.
     let (secrets, secret_task, secret_health) = secrets::spawn(
@@ -1602,8 +2076,8 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         secret_book,
         (
             Some(secrets::Certificate {
-                listeners: Arc::clone(&listeners),
-                live: Arc::clone(&live),
+                listeners: Arc::clone(&reloading.listeners),
+                live: Arc::clone(&reloading.live),
             }),
             Some(proxy_ways),
         ),
@@ -1612,48 +2086,38 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // change with its actor and is stopped before the secret task.
     let (secret_control, secret_asks) = api::node_secrets::SecretControl::channel();
     let secret_routes = secrets::routes::spawn(runtime.handle(), secrets, secret_asks);
+    SecretTasks {
+        secret_routes,
+        secret_control,
+        secret_health,
+        secret_task,
+    }
+}
 
-    let outcome = match going_on {
-        Err(error) => Err(error),
-        Ok(api_socket) => runtime.block_on(run(
-            Parts {
-                live: &live,
-                manager: &manager,
-                auth: &auth,
-                queries: queries.clone(),
-                query_log: Some(telemetry.log.clone()),
-                compiled: &compiled,
-                switch: &switch,
-                loaded,
-                cache: cache_control,
-                search: search_control,
-                dns_client: dns_client_control,
-                signatures: &signatures,
-                clock: &clock,
-                lifted: &lifted,
-                anchors: &anchor_report,
-                certificates: listeners.certificate_report(),
-                discovery: listeners.discovery_report(),
-                secrets: secret_health,
-                node_secrets: secret_control,
-                listeners: &listeners,
-                zones: zone_handles(&service, aname_read),
-                started,
-                update_check: reload.release_check.as_ref(),
-                serving: Arc::clone(&reload.serving),
-                logs: pipe.logs(),
-                updates: service.update_queue().unwrap_or_default(),
-                lists_password: reload.ways.lists().clone(),
-            },
-            api_socket,
-            &mut stops,
-            stopping,
-            begin,
-        )),
-    };
-    // A signal from here on ends the stop where it stands, so a stop that waits on a writer with no
-    // bound can still be ended without SIGKILL.
-    stops.begin_stop();
+/// What [`spawn_secrets`] made: the secret task, its health, and the task of its routes.
+///
+/// The fields are in the reverse order of their making, for the drop order: a struct drops its
+/// fields in the order of their declaration, and the start dropped these values, as its locals,
+/// in the reverse order of their making.
+/// The drops of `secret_routes`, `secret_control` and `secret_task` act: they close channels.
+struct SecretTasks {
+    /// The task of the routes of the secrets, stopped before the secret task.
+    secret_routes: secrets::routes::Forwarder,
+    /// The end of the routes of the secrets, which the API takes.
+    secret_control: api::node_secrets::SecretControl,
+    /// The problems of the secrets, for the health report.
+    secret_health: Arc<arc_swap::ArcSwap<Vec<tadoru_core::SecretProblem>>>,
+    /// The stop of the secret task.
+    secret_task: secrets::Stopper,
+}
+
+/// The stop of what serves: the update check, NOTIFY, and the doors of the console.
+fn stop_serving(
+    reload: &Reload,
+    listeners: &listeners::Listeners,
+    notifying: Option<notify::task::Notifier>,
+    runtime: &tokio::runtime::Runtime,
+) {
     // The update check for good, as the stop of `run` closed it already where `run` chose its stop:
     // a run that ended before that, and the commit of a writer that the stop waits for below,
     // start no check. An early stop needs no such step, because it stops the
@@ -1676,13 +2140,19 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // The UDP doors of the console close with `H3_NO_ERROR`, and the close gets a moment to reach
     // their clients, which would else wait for their idle timeout.
     runtime.block_on(listeners.close_doors(listeners::CLOSE_FLUSH));
+}
 
-    // The order here is what makes a stop clean, and it is the reverse of the order
-    // things were started in.
-    //
+/// The stop of the cache snapshot, then of the task of the routes of the secrets and of the secret
+/// task.
+fn stop_snapshots_and_secrets(
+    snapshots: snapshots::Snapshots,
+    runtime: &tokio::runtime::Runtime,
+    secret_routes: secrets::routes::Forwarder,
+    secret_task: secrets::Stopper,
+) {
     // The cache snapshot before all of it, while the listeners still answer, with its own deadline.
     // A write that misses it keeps the previous file.
-    snapshots.stop(&runtime);
+    snapshots.stop(runtime);
     // The secret task before the runtime and the owner lock: it refuses what waits, and the file
     // work of the change in progress ends, so none outlives the lock.
     // The task of its routes first: it answers what waits and joins each change that it took, so
@@ -1695,23 +2165,6 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         "the stop waits for a change of a secret of the node to finish",
         WRITERS_STOPPING,
     ));
-    //
-    // The runtime before the writer of the query log, because it owns the tasks that are still
-    // writing: a query being answered puts a row on the query log's queue, and the writer's drain
-    // cannot be the last word while a producer is still running. Then the writer, which flushes
-    // what it holds. Found by review, which pointed out that the writer was stopped while the
-    // listeners were still answering.
-    //
-    stop_writers(&runtime, &stop_checkpoints, checkpoints, watcher, &manager);
-    stop_runtime(runtime);
-    // Nothing writes the configuration now: the applier is closed, after the timer, the watcher
-    // and the writer that held it. So the revision in force is the last one. A revision that
-    // turned the snapshot off after its task ended still deletes the file.
-    snapshots::settle(&live, &roots.state.path);
-    // A query log that still opens gets 5 seconds. Past them, the stop leaves its thread to the
-    // exit of the process, and the step of the upgrade that runs then does not commit.
-    drop(telemetry);
-    outcome
 }
 
 /// End every writer of the configuration, before the runtime, and in this order.
