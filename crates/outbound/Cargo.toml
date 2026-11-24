@@ -12,7 +12,10 @@ description = "Opens the connections of the requests that the server makes for i
 base64.workspace = true
 tadoru-core.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util"] }
 
 [lints]
 workspace = true

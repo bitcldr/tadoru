@@ -1,10 +1,10 @@
 name: CI
 
 # The gate. A pull request runs on hosted runners: format, clippy, the Rust tests, the console
-# checks and the workflow lint, and no fuzz. A push to main runs the same on the self-hosted runner,
-# and adds the build and replay of each fuzz target and the image from source. `ci passed` is the
-# one status that a release reads. The search of the fuzzers, a minute or 30 of each target, runs at
-# night in scheduled.yml.
+# checks, the workflow lint and the advisories of the dependencies, and no fuzz. A push to main runs
+# the same on the self-hosted runner, and adds the build and replay of each fuzz target and the image
+# from source. `ci passed` is the one status that a release reads. The search of the fuzzers, a minute
+# or 30 of each target, runs at night in scheduled.yml, which reads the advisories each night too.
 on:
   push:
     branches: [main]
@@ -511,6 +511,41 @@ jobs:
           done < <(grep -o '](\([a-z0-9-]*\)/)' cookbook/README.md | sed 's/^](//; s/\/)$//')
           exit "$status"
 
+  # `cargo deny check advisories`, with the rules of deny.toml: it reads the RustSec advisory database
+  # and fails on a crate of Cargo.lock that an advisory names, or that was yanked. It runs on a pull
+  # request, on a push and by hand. A new advisory arrives with no push, so a red run can come on a
+  # commit that changed nothing. Move the pin of cargo-deny in a commit of its own.
+  advisories:
+    name: advisories
+    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The same step as in `check`: the toolchain of rust-toolchain.toml, made the toolchain of every
+      # later step, because the self-hosted runner sets `RUSTUP_TOOLCHAIN`, which wins over the file.
+      - name: Install the toolchain
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$channel" ] || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+          rustup toolchain install "$channel" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+          RUSTUP_TOOLCHAIN=$channel rustc --version | tee /dev/stderr | grep -qF "rustc $channel "
+
+      # `cache-bin: false` for the reason given in `check`.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-bin: false
+          save-if: ${{ github.event_name == 'push' }}
+
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --version 0.22.0 --locked
+
+      - name: cargo deny check advisories
+        run: cargo deny check advisories
+
   # The image of packaging/Dockerfile, built from the source of this commit, as manual/server/install.md
   # builds it. It starts, answers its own health check and one query, and names its commit. It
   # builds only where a change touches a file of the image. `ci passed` needs this job, so a broken
@@ -643,7 +678,7 @@ jobs:
   # waits for. It needs every other job, and names each in ALWAYS or in PUSH_ONLY.
   ci-passed:
     name: ci passed
-    needs: [check, console, fuzz-replay, workflows, image-source]
+    needs: [check, console, fuzz-replay, workflows, advisories, image-source]
     if: always()
     runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
     steps:
@@ -651,7 +686,7 @@ jobs:
       - name: Every job passed
         env:
           EVENT: ${{ github.event_name }}
-          ALWAYS: ${{ needs.check.result }} ${{ needs.console.result }} ${{ needs.workflows.result }}
+          ALWAYS: ${{ needs.check.result }} ${{ needs.console.result }} ${{ needs.workflows.result }} ${{ needs.advisories.result }}
           PUSH_ONLY: ${{ needs.fuzz-replay.result }} ${{ needs.image-source.result }}
         run: |
           echo "every event: $ALWAYS"

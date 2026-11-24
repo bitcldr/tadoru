@@ -9,7 +9,7 @@ description = "The transports. Turns bytes from a socket into calls on the pipel
 # Rule: transport adapters only. All DNS logic lives in `pipeline`.
 [dependencies]
 pipeline.workspace = true
-tokio = { workspace = true, features = ["net", "rt-multi-thread", "io-util", "sync", "time", "macros"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 socket2.workspace = true
 tracing.workspace = true
 metrics.workspace = true
@@ -66,7 +66,7 @@ rcgen.workspace = true
 # For the test zone alone (`testing.rs`). A transport test needs a name that answers with no
 # socket to anywhere else, and a zone is where a name comes from.
 zone.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "io-util", "test-util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 # The tests of a zone transfer read why each one ended from its log line.
 tracing-subscriber.workspace = true
 # The test that the policy of the help page of DoH names the hash of its one style.

@@ -1,0 +1,12 @@
+# The one check that runs: `cargo deny check advisories`, in ci.yml on each push and by hand. It
+# reads the RustSec advisory database and fails on an advisory that names a crate of Cargo.lock.
+# Licenses, bans and sources are not checked here.
+
+[advisories]
+# The current rules of cargo-deny: an advisory of any kind fails the check, and a yanked crate
+# fails it as well.
+version = 2
+yanked = "deny"
+# An advisory that is accepted goes in `ignore`, each with the reason beside it. Nothing is
+# accepted now.
+ignore = []

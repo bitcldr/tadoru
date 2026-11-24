@@ -20,7 +20,7 @@ config.workspace = true
 toml.workspace = true
 # The requests to the authority: HTTP/1.1 through hyper over TLS through rustls with ring. The
 # binary hands over the roots of the trust store, so this crate reads no file.
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 # The connection of each request, direct or through the proxy of the outbound settings.
 outbound.workspace = true
 tokio-rustls.workspace = true
@@ -38,7 +38,7 @@ arc-swap.workspace = true
 
 [dev-dependencies]
 # The paused clock of the test of the removals of many records.
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["io-util", "rt-multi-thread", "test-util"] }
 # The tests that count the warnings of a kept line capture the log.
 tracing-subscriber.workspace = true
 # A file for `openssl` to read in the tests that hand it a request or a certificate.

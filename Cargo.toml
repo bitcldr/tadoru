@@ -11,7 +11,9 @@ repository = "https://github.com/bitcldr/tadoru"
 [workspace.dependencies]
 # Foundation. Protocol logic is always hand-rolled; these are the runtime, TLS, and HTTP building
 # blocks only.
-tokio = { version = "1", features = ["full"] }
+# No features here: a crate that inherits this entry gets them on top of its own, so a list here would
+# make the list of each crate a no-op. Each crate asks for the features that it uses.
+tokio = "1"
 tracing = "0.1"
 log = "0.4"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }

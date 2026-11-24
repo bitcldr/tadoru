@@ -35,7 +35,7 @@ tadoru-core.workspace = true
 config.workspace = true
 metrics.workspace = true
 resolver.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 # `tadoru config` talks to a running server over its socket, because the state root's lock belongs
@@ -107,7 +107,7 @@ api = { workspace = true, features = ["test-support"] }
 # The small budget of the QUIC listeners, for the test of one budget across revisions.
 server = { workspace = true, features = ["test-support"] }
 # A paused clock, for the tests of the plan of the NOTIFY rounds and of its task.
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["io-util", "test-util"] }
 # A record of the `log` crate, for the test that the bridge to `tracing` is installed.
 log.workspace = true
 # The bridge itself, so a test can send a record of the `log` crate through it.

@@ -50,7 +50,7 @@ serde.workspace = true
 thiserror.workspace = true
 # `macros` for the `select!` in the refresh loop, which the workspace's own feature list was
 # hiding. Found by review.
-tokio = { workspace = true, features = ["time", "rt", "net", "macros"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tracing.workspace = true
 # The compiled sets, published with one pointer swap and read without a lock.
 arc-swap.workspace = true
@@ -68,7 +68,7 @@ test-support = []
 rcgen.workspace = true
 tempfile.workspace = true
 # A paused clock, for the test of a guard that comes free after the deadline of its wait.
-tokio = { workspace = true, features = ["test-util"] }
+tokio = { workspace = true, features = ["io-util", "test-util"] }
 # The log of a test, in both forms, to hold that a line quotes no value of a file.
 tracing-subscriber.workspace = true
 

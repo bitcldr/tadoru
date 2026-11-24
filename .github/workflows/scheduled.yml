@@ -1,10 +1,10 @@
 name: Scheduled checks
 
 # The checks that no push causes to fail, and the checks that take too long for the gate: the
-# published blocklists and the public forwarders, the three tests that need root, a minute of fuzz
-# for each target, and the long fuzz as a rotation. Each Sunday adds the benchmark harness, the
-# comparison with BIND, the test at the bound of a config root and the test of the lookups of a
-# named forwarder.
+# advisories of the dependencies, the published blocklists and the public forwarders, the three
+# tests that need root, a minute of fuzz for each target, and the long fuzz as a rotation. Each
+# Sunday adds the benchmark harness, the comparison with BIND, the test at the bound of a config
+# root and the test of the lookups of a named forwarder.
 #
 # Every job runs on the self-hosted runner, so a night costs no hosted minute. The runner runs one
 # job at a time. So the jobs form one chain: each job needs the one before it, and only one job of
@@ -22,7 +22,8 @@ name: Scheduled checks
 # case, a release waits until the night ends. The night starts at 03:00 UTC, and the times below
 # say how long it takes.
 #
-# The times on runner01 are estimates: the lists about 10 minutes, the forwarders 8, the root tests
+# The times on runner01 are estimates: the advisories about 5 minutes (cargo-deny builds cold), the
+# lists about 10 minutes, the forwarders 8, the root tests
 # 45, the smoke fuzz one job for each crate with a fuzz workspace, 4 to 8 minutes each where the
 # cache holds the build, the rotation 4 jobs of 45 to 90 (not measured: each can build three fuzz
 # workspaces cold). On Sunday the harness 15, the comparison 20, the bound 10 and the lookups 10.
@@ -44,6 +45,7 @@ on:
         default: all
         options:
           - all
+          - advisories
           - bench
           - differential
           - blocklists
@@ -82,7 +84,43 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The advisories of the RustSec database over Cargo.lock, as the job `advisories` of `ci.yml` reads
+  # them on each push. A new advisory arrives with no push, so this reads them each night. First of
+  # the chain, because it is the shortest job. The pin of cargo-deny is the one of `ci.yml`.
+  advisories:
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'advisories') }}
+    name: read the advisories
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the tools
+        run: |
+          set -euo pipefail
+          packaging/runner.sh tools git rustup
+          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE"
+
+      # The runner sets `RUSTUP_TOOLCHAIN`, which wins over `rust-toolchain.toml`. So each Rust job
+      # reads the channel from the file, as the jobs of `ci.yml` do.
+      - name: Install the toolchain
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel *= *"\(.*\)"$/\1/p' rust-toolchain.toml)
+          [ -n "$channel" ] || { echo "::error::no channel in rust-toolchain.toml"; exit 1; }
+          rustup toolchain install "$channel" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --version 0.22.0 --locked
+
+      - name: cargo deny check advisories
+        run: cargo deny check advisories
+
   real-lists:
+    needs: advisories
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'blocklists') }}
     name: read the published lists
     runs-on: [self-hosted, Linux, X64]

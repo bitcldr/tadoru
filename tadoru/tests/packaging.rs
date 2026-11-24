@@ -1632,6 +1632,36 @@ fn each_install_of_cargo_fuzz_names_its_version() {
     }
 }
 
+/// Each install of cargo-deny on the runner names an exact version, the same in each file, so the
+/// check of the advisories runs the same tool on a push and at night.
+#[test]
+fn each_install_of_cargo_deny_names_its_version() {
+    let mut seen = Vec::new();
+    for name in ["ci.yml", "scheduled.yml"] {
+        let text = workflow(name);
+        let installs: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.contains("cargo install cargo-deny"))
+            .collect();
+        assert!(!installs.is_empty(), "{name} installs no cargo-deny");
+        for line in installs {
+            let version = line
+                .strip_prefix("run: cargo install cargo-deny --version ")
+                .and_then(|rest| rest.strip_suffix(" --locked"))
+                .unwrap_or_else(|| panic!("{name} installs cargo-deny as `{line}`"));
+            assert!(
+                version.split('.').count() == 3
+                    && version.split('.').all(|part| part.parse::<u32>().is_ok()),
+                "{name} names the version {version}"
+            );
+            seen.push(version.to_string());
+        }
+    }
+    seen.dedup();
+    assert_eq!(seen.len(), 1, "the files name different versions: {seen:?}");
+}
+
 /// Each use of the cache action keeps `~/.cargo/bin` as it is. With the default, the save step of the
 /// action removes the files that were there when it started, which includes `rustup` on a runner that
 /// keeps its home between jobs. The first cache miss then broke every later job of the runner.

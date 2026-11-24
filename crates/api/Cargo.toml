@@ -47,7 +47,7 @@ query-log.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 utoipa.workspace = true
-tokio = { workspace = true, features = ["net", "rt", "macros"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 # The socket of a door, which is IPv6 only before its bind (`IPV6_V6ONLY`).
 socket2.workspace = true
 tower.workspace = true
@@ -82,7 +82,7 @@ h3-quinn.workspace = true
 # The test that keeps the setup token out of the log captures the log and asserts the
 # token is not in it.
 tracing-subscriber.workspace = true
-tokio = { workspace = true, features = ["full", "test-util"] }
+tokio = { workspace = true, features = ["io-util", "rt-multi-thread", "test-util"] }
 # The hooks of `config` that put a view of the zones in place, for the tests of the zone routes.
 config = { workspace = true, features = ["test-support"] }
 # To read a count of a door that a test makes.

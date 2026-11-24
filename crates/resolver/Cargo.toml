@@ -16,7 +16,7 @@ outbound.workspace = true
 arc-swap.workspace = true
 cache.workspace = true
 dns-proto.workspace = true
-tokio = { workspace = true, features = ["net", "rt", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tracing.workspace = true
 metrics.workspace = true
 rand.workspace = true
@@ -74,7 +74,7 @@ rcgen.workspace = true
 hyper = { workspace = true, features = ["server", "http2"] }
 # The HTTP/3 server that the tests of DNS over HTTPS on HTTP/3 ask, as `server` runs it.
 h3-quinn.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 # The benchmark of the cost of one signature check per algorithm.
 criterion.workspace = true
 # To read a counter a test writes, for the budget that counts nothing.

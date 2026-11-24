@@ -22,7 +22,7 @@ blocklist.workspace = true
 # The names this server answers for itself. The zones arrive compiled, so a lookup here is a map
 # read. Pure, for the same reason `blocklist` is: nothing on the request path may open a file.
 zone.workspace = true
-tokio = { workspace = true, features = ["time", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
 metrics.workspace = true
 arc-swap.workspace = true
@@ -52,7 +52,7 @@ tracing-subscriber.workspace = true
 zone = { workspace = true, features = ["test-support"] }
 # The walk's test routing, so a test serves a root on loopback (`crates/resolver/src/iterate.rs`).
 resolver = { workspace = true, features = ["test-routes", "test-signing", "test-flight"] }
-tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "test-util"] }
 # The rows that the tests make, read back as the writer writes them (`query_log::testing`), and the
 # gate that holds the writer of the query log in the count of `tests/allocations_logged.rs`.
 query-log = { workspace = true, features = ["test-support"] }
