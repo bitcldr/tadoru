@@ -8,7 +8,7 @@
 
 use std::time::{Instant, SystemTime};
 
-use cache::{Cache, Freshness};
+use cache::{Cache, ClientRead, Freshness, LookupMode, LookupResult};
 use dns_proto::{Class, Name, Question, RData, Rcode, Record, RecordType, Ttl};
 use tadoru_core::{
     CacheKey, NegativeAnchors, Partition, Prefetch, RecordSet, Validation, Value, Via,
@@ -81,9 +81,11 @@ impl CachedAnswer {
 /// again for the rest. The forward that follows fetches the whole chain, which
 /// is one exchange rather than two.
 ///
-/// Where `prefetch` is given, the walk remembers the first link that is due and claims it where the
-/// whole answer turns out positive. A read on behalf of no
-/// client's question passes `None`.
+/// Where `client` is given, the read is a client's with prefetch on. The walk claims the first link
+/// that is due where the whole answer turns out positive, and it marks the name asked as asked by a
+/// client where the answer stands: it is no failure, and its state is not the one that
+/// `client.dropped` names, which the caller drops. A read on behalf of no client's question passes
+/// `None`.
 ///
 /// Where `aggressive` is given, a name the chain ends at can be answered from the spans of proven
 /// denials. See [`from_spans`].
@@ -91,7 +93,7 @@ pub fn assemble<'p>(
     cache: &Cache,
     question: &Question<'_>,
     partition: impl Into<Partition<'p>>,
-    prefetch: Option<Prefetch>,
+    client: Option<ClientRead>,
     aggressive: Option<Aggressive<'_>>,
     now: Instant,
 ) -> Option<CachedAnswer> {
@@ -101,7 +103,7 @@ pub fn assemble<'p>(
         &partition.into(),
         Read::Fresh {
             reach: None,
-            prefetch,
+            client,
             aggressive,
         },
         now,
@@ -119,7 +121,7 @@ pub fn assemble_reaching<'p>(
     question: &Question<'_>,
     partition: impl Into<Partition<'p>>,
     delegations: &Delegations,
-    prefetch: Option<Prefetch>,
+    client: Option<ClientRead>,
     aggressive: Option<Aggressive<'_>>,
     now: Instant,
 ) -> Option<CachedAnswer> {
@@ -129,7 +131,7 @@ pub fn assemble_reaching<'p>(
         &partition.into(),
         Read::Fresh {
             reach: Some(delegations),
-            prefetch,
+            client,
             aggressive,
         },
         now,
@@ -260,12 +262,13 @@ fn folded(held: Option<Validation>, next: Validation) -> Validation {
 #[derive(Debug, Clone, Copy)]
 enum Read<'a> {
     /// Live data alone, counting each name for admission. Where `reach` is set, a denial of a name
-    /// above answers a name the chain ends at, which is the recursive mode. Where `prefetch` is
-    /// set, the first due link is claimed for a positive answer. Where `aggressive` is set, the
+    /// above answers a name the chain ends at, which is the recursive mode. Where `client` is
+    /// set, the first due link is claimed for a positive answer, and the name asked is marked where
+    /// the answer stands. Where `aggressive` is set, the
     /// spans of proven denials can answer the name the chain ends at.
     Fresh {
         reach: Option<&'a Delegations>,
-        prefetch: Option<Prefetch>,
+        client: Option<ClientRead>,
         aggressive: Option<Aggressive<'a>>,
     },
     /// Live or stale data, counting nothing. `wall` is the time a signature is judged against, so
@@ -290,52 +293,62 @@ fn lookup(
     let mut freshness = Freshness::Fresh;
     // The weakest state of the links read so far, or `None` before the first.
     let mut validation: Option<Validation> = None;
-    // The first link found due, as the key and the type and the expiry that name its entry. Copied
-    // for a due link alone, which is rare, so an ordinary hit allocates nothing new.
-    let rule = match read {
-        Read::Fresh { prefetch, .. } => prefetch,
+    let client = match read {
+        Read::Fresh { client, .. } => client,
         Read::Stale { .. } => None,
     };
+    // The first alias link found due, as the key and the type and the expiry that name its entry.
+    // Copied for a due link alone, which is rare, so an ordinary hit allocates nothing new. A due
+    // answer at the end of the chain is claimed by its own read.
     let mut due: Option<(CacheKey<'static>, RecordType, Instant)> = None;
-    let mut note_due = |key: &CacheKey<'_>, rtype: RecordType, hit: &cache::Hit| {
-        if let Some(rule) = rule
-            && due.is_none()
-            && hit.set().is_some()
-            && rule.due(hit.stored, hit.expires_at.saturating_duration_since(now))
+    // The name asked, where the read of its own name found an alias: that read could not tell yet
+    // whether the answer stands, so the mark of the name waits for the end of the chain. The read
+    // that found the answer at the name asked marked it itself.
+    let mark_first = |answer: CachedAnswer, hop: usize| {
+        if hop > 0
+            && let Some(client) = client
+            && answer.negative() != Some("failed")
+            && Some(answer.validation) != client.dropped
         {
-            due = Some((key.clone().into_owned(), rtype, hit.expires_at));
+            let first = CacheKey::borrowing(&question.name, question.qclass, partition);
+            cache.mark_asked(&first, &[question.qtype, RecordType::CNAME], now);
         }
-    };
-    let get = |key: &CacheKey<'_>, rtype: RecordType| match read {
-        Read::Fresh { .. } => cache.get(key, rtype, now),
-        Read::Stale { wall } => cache.get_or_stale(key, rtype, now, wall),
+        answer
     };
 
     // One more turn than there are hops, so a chain of the full length still
     // gets the lookup that answers it. Counting the terminal lookup as a hop
     // would make the limit one shorter than it says.
-    for _ in 0..=MAX_HOPS {
+    for hop in 0..=MAX_HOPS {
         let key = CacheKey::borrowing(&wanted, question.qclass, partition);
 
-        // Once per name, before either lookup. The admission policy is asking
-        // "was this name wanted", and a name is wanted once per query however
-        // many types are looked up at it. Counting per lookup would make an
-        // uncached name score twice where a cached one scores once, and a
-        // newcomer would then beat a resident it should have lost to.
-        if let Read::Fresh { .. } = read {
-            cache.record(&key);
-        }
+        // One read of the name, which counts it once for admission in a fresh read, before
+        // either type is read. The admission policy is asking "was this name wanted", and a name
+        // is wanted once per query however many types are looked up at it. Counting per lookup
+        // would make an uncached name score twice where a cached one scores once, and a newcomer
+        // would then beat a resident it should have lost to. Only the first due link of a chain is
+        // claimed, so the read claims nothing once a link before it was due.
+        let mode = match (read, client) {
+            (Read::Stale { wall }, _) => LookupMode::Stale { wall },
+            (Read::Fresh { .. }, None) => LookupMode::Fresh,
+            (Read::Fresh { .. }, Some(client)) if hop == 0 => LookupMode::Asked(client),
+            (Read::Fresh { .. }, Some(client)) if due.is_none() => {
+                LookupMode::Claiming(client.prefetch)
+            }
+            (Read::Fresh { .. }, Some(_)) => LookupMode::Fresh,
+        };
 
         // What the cache says about the type that was asked for, at the name
         // the chain has reached. A denial answers here as well as records do:
         // the entry for a name that does not exist stands in for every type.
-        if let Some(hit) = get(&key, question.qtype) {
+        // Otherwise an alias may carry the question onward.
+        let found = cache.lookup(&key, question.qtype, mode, now);
+        if let LookupResult::Answer { hit, claimed } = found {
             if hit.freshness == Freshness::Stale {
                 freshness = Freshness::Stale;
             }
             let validation = folded(validation, hit.validation);
-            note_due(&key, question.qtype, &hit);
-            return Some(match hit.value {
+            let answer = match hit.value {
                 // Claimed only here, where the whole answer is positive. A due alias whose target
                 // is a denial keeps its claim for a later answer that is positive. The hit holds a
                 // count of the set the cache holds, and the records are built from it.
@@ -345,9 +358,12 @@ fn lookup(
                     // out for a client with DO clear.
                     records.extend(set.signature_records(hit.ttl));
                     proofs.extend(set.proof_records(hit.ttl));
-                    let claimed = due.is_some_and(|(key, rtype, expires_at)| {
-                        cache.claim(&key, rtype, expires_at, now)
-                    });
+                    // The read claimed this link where it was the first due one. Where a link
+                    // before it was due, that one takes the claim.
+                    let claimed = match due {
+                        Some((key, rtype, expires_at)) => cache.claim(&key, rtype, expires_at, now),
+                        None => claimed,
+                    };
                     CachedAnswer {
                         rcode: Rcode::NOERROR,
                         records,
@@ -426,13 +442,13 @@ fn lookup(
                     synthesized: false,
                     validation,
                 },
-            });
+            };
+            return Some(mark_first(answer, hop));
         }
 
-        // Otherwise an alias may carry the question onward. A query **for** an
-        // alias was answered above, so anything found here is a link rather
+        // A query **for** an alias was answered above, so an alias found here is a link rather
         // than the answer.
-        let Some(alias) = get(&key, RecordType::CNAME) else {
+        let LookupResult::Alias(alias) = found else {
             // Nothing at the end of the chain. The spans of proven denials can answer, in either
             // mode. Then, in the recursive mode, a denial above it can still answer, and the chain
             // that led here goes with it. Found by review: the first version climbed from the name
@@ -450,16 +466,19 @@ fn lookup(
             });
             match found {
                 Some(Synthesis::Denied(denied)) => {
-                    return Some(CachedAnswer {
-                        rcode: denied.rcode,
-                        records,
-                        authorities: [proof_of(&denied.denial, denied.ttl), proofs].concat(),
-                        freshness,
-                        held: None,
-                        claimed: false,
-                        synthesized: true,
-                        validation: folded(validation, Validation::Secure),
-                    });
+                    return Some(mark_first(
+                        CachedAnswer {
+                            rcode: denied.rcode,
+                            records,
+                            authorities: [proof_of(&denied.denial, denied.ttl), proofs].concat(),
+                            freshness,
+                            held: None,
+                            claimed: false,
+                            synthesized: true,
+                            validation: folded(validation, Validation::Secure),
+                        },
+                        hop,
+                    ));
                 }
                 // A wildcard the answer cache cannot complete gives nothing, as a miss of the
                 // spans does, so the denial above still answers. Found by review.
@@ -468,37 +487,58 @@ fn lookup(
                         records.extend(set.to_records(set.ttl()));
                         records.extend(set.signature_records(set.ttl()));
                         proofs.extend(set.proof_records(set.ttl()));
-                        return Some(CachedAnswer {
-                            rcode: Rcode::NOERROR,
-                            records,
-                            authorities: proofs,
-                            freshness,
-                            held: None,
-                            claimed: false,
-                            synthesized: true,
-                            validation: folded(validation, Validation::Secure),
-                        });
+                        return Some(mark_first(
+                            CachedAnswer {
+                                rcode: Rcode::NOERROR,
+                                records,
+                                authorities: proofs,
+                                freshness,
+                                held: None,
+                                claimed: false,
+                                synthesized: true,
+                                validation: folded(validation, Validation::Secure),
+                            },
+                            hop,
+                        ));
                     }
                 }
                 None => {}
             }
             let (proof, state) = denial_above(cache, &wanted, question, partition, reach?, now)?;
-            return Some(CachedAnswer {
-                rcode: Rcode::NXDOMAIN,
-                records,
-                authorities: [proof, proofs].concat(),
-                freshness,
-                held: None,
-                claimed: false,
-                synthesized: false,
-                validation: folded(validation, state),
-            });
+            return Some(mark_first(
+                CachedAnswer {
+                    rcode: Rcode::NXDOMAIN,
+                    records,
+                    authorities: [proof, proofs].concat(),
+                    freshness,
+                    held: None,
+                    claimed: false,
+                    synthesized: false,
+                    validation: folded(validation, state),
+                },
+                hop,
+            ));
         };
         if alias.freshness == Freshness::Stale {
             freshness = Freshness::Stale;
         }
         validation = Some(folded(validation, alias.validation));
-        note_due(&key, RecordType::CNAME, &alias);
+        // The first due link, remembered so the whole answer can claim it where it turns out
+        // positive. Copied for a due link alone, which is rare.
+        if let Some(client) = client
+            && due.is_none()
+            && alias.set().is_some()
+            && client.prefetch.due(
+                alias.stored,
+                alias.expires_at.saturating_duration_since(now),
+            )
+        {
+            due = Some((
+                key.clone().into_owned(),
+                RecordType::CNAME,
+                alias.expires_at,
+            ));
+        }
         // One alias or none. A name with two of them is a reply the DNS does
         // not allow, and following one of two would answer half a question.
         let signed = alias.set().filter(|set| set.count() == 1)?;
@@ -965,6 +1005,164 @@ mod tests {
         store(&cache, address(EDGE, 8, 20), now);
         let due = due_at(&cache, &unasked, Generation::INITIAL, rule, later).expect("a name");
         assert!(due.expired && !due.asked, "nobody asked for it in its life");
+    }
+
+    /// A client's read with prefetch on, due in the last half of a life, that drops `dropped`.
+    fn client_read(dropped: Option<Validation>) -> Option<ClientRead> {
+        Some(ClientRead {
+            prefetch: Prefetch::new(50, Ttl::new(1).unwrap()).unwrap(),
+            dropped,
+        })
+    }
+
+    fn peeked(cache: &Cache, wire: &[u8], rtype: RecordType, now: Instant) -> cache::Peek {
+        let key = CacheKey::new(name(wire), Class::IN, Generation::INITIAL);
+        cache.peek(&key, rtype, now).expect("held")
+    }
+
+    /// A client's hit marks the name it asked: in the read of the name where it holds the answer,
+    /// and once the chain answers where it holds an alias. A read that is no client's marks
+    /// nothing, and neither does a chain that ends in a failure or one whose state the reader
+    /// drops.
+    /// Break: drop the mark at the end of a chain, or its test of `dropped`.
+    #[test]
+    fn a_client_hit_marks_the_name_asked_and_a_chain_marks_its_first_link() {
+        let cache = cache();
+        let now = Instant::now();
+        let read = |wire: &[u8], client| {
+            assemble(
+                &cache,
+                &question(wire, RecordType::A),
+                Generation::INITIAL,
+                client,
+                None,
+                now,
+            )
+        };
+        store(&cache, address(EDGE, 8, 300), now);
+        read(EDGE, None).expect("the address");
+        assert!(
+            !peeked(&cache, EDGE, RecordType::A, now).asked,
+            "no client's read"
+        );
+        read(EDGE, client_read(None)).expect("the address");
+        assert!(peeked(&cache, EDGE, RecordType::A, now).asked);
+
+        store(&cache, alias(WWW, CDN, 300), now);
+        store(&cache, address(CDN, 7, 300), now);
+        read(WWW, None).expect("the chain");
+        assert!(!peeked(&cache, WWW, RecordType::CNAME, now).asked);
+        read(WWW, client_read(None)).expect("the chain");
+        assert!(
+            peeked(&cache, WWW, RecordType::CNAME, now).asked,
+            "the first link"
+        );
+        assert!(
+            !peeked(&cache, CDN, RecordType::A, now).asked,
+            "not the name asked"
+        );
+
+        let broken = b"\x06broken\x07example\x03com\x00";
+        let failing = b"\x07failing\x05other\x03com\x00";
+        store(&cache, alias(broken, failing, 300), now);
+        assert!(cache.fail(
+            Generation::INITIAL,
+            name(failing),
+            Class::IN,
+            RecordType::A,
+            Ttl::new(5).unwrap(),
+            now
+        ));
+        let answer = read(broken, client_read(None)).expect("the failure");
+        assert_eq!(answer.rcode, Rcode::SERVFAIL);
+        assert!(
+            !peeked(&cache, broken, RecordType::CNAME, now).asked,
+            "a failure"
+        );
+
+        // Both links in the state of the clock gate, so the chain is in it too.
+        let gate = Validation::Indeterminate(tadoru_core::Undecided::Clock);
+        let clock = b"\x05clock\x07example\x03com\x00";
+        let target = b"\x06target\x05other\x03com\x00";
+        for record in [alias(clock, target, 30), address(target, 9, 30)] {
+            let set = RecordSet::new(vec![record]).unwrap();
+            assert!(cache.insert(Generation::INITIAL, set, gate.kept().unwrap(), now));
+        }
+        let answer = read(clock, client_read(Some(gate))).expect("the chain");
+        assert_eq!(answer.validation, gate);
+        assert!(
+            !peeked(&cache, clock, RecordType::CNAME, now).asked,
+            "the reader drops it"
+        );
+        read(clock, client_read(None)).expect("the chain");
+        assert!(
+            peeked(&cache, clock, RecordType::CNAME, now).asked,
+            "a reader that keeps it"
+        );
+    }
+
+    /// The claim of a due entry goes to the first read and to no read after it, for an address the
+    /// name holds, and in a chain for the first link that is due: the alias where it is due, with
+    /// its target due or not, and the target where the alias is not due.
+    /// Break: claim on every read, in the read of the cache or in the claim at the end of a chain;
+    /// let every link after the first claim, with no test of a due link before it; or let no link
+    /// after the first claim.
+    #[test]
+    fn two_assembles_of_a_due_entry_give_one_claim() {
+        let cache = cache();
+        let now = Instant::now();
+        let read = |wire: &[u8], at: Instant| {
+            assemble(
+                &cache,
+                &question(wire, RecordType::A),
+                Generation::INITIAL,
+                client_read(None),
+                None,
+                at,
+            )
+            .expect("an answer")
+            .claimed
+        };
+        store(&cache, address(EDGE, 8, 10), now);
+        store(&cache, alias(WWW, CDN, 10), now);
+        store(&cache, address(CDN, 7, 300), now);
+        // 4 of 10 seconds left: the address and the alias are due, and the target is not.
+        let due = now + Duration::from_secs(6);
+        assert!(read(EDGE, due));
+        assert!(!read(EDGE, due), "one claim in a life");
+        assert!(read(WWW, due));
+        assert!(!read(WWW, due), "one claim in a life of the link");
+        assert!(peeked(&cache, WWW, RecordType::CNAME, due).claimed);
+        assert!(
+            !peeked(&cache, CDN, RecordType::A, due).claimed,
+            "only the first due link"
+        );
+
+        // Both links due: the alias takes the claim, and the target, read after it, takes none.
+        let both = b"\x04both\x07example\x03com\x00";
+        let both_end = b"\x08both-end\x05other\x03com\x00";
+        store(&cache, alias(both, both_end, 10), now);
+        store(&cache, address(both_end, 9, 10), now);
+        assert!(read(both, due));
+        assert!(peeked(&cache, both, RecordType::CNAME, due).claimed);
+        assert!(
+            !peeked(&cache, both_end, RecordType::A, due).claimed,
+            "a link before it was due"
+        );
+        assert!(!read(both, due), "one claim in a life of the link");
+
+        // The alias not due and the target due: the read of the target takes the claim.
+        let late = b"\x04late\x07example\x03com\x00";
+        let late_end = b"\x08late-end\x05other\x03com\x00";
+        store(&cache, alias(late, late_end, 300), now);
+        store(&cache, address(late_end, 9, 10), now);
+        assert!(read(late, due));
+        assert!(!peeked(&cache, late, RecordType::CNAME, due).claimed);
+        assert!(
+            peeked(&cache, late_end, RecordType::A, due).claimed,
+            "the first due link"
+        );
+        assert!(!read(late, due), "one claim in a life of the target");
     }
 
     fn stale_cache() -> Cache {
@@ -1883,7 +2081,10 @@ mod tests {
                 &cache,
                 &question,
                 Generation::INITIAL,
-                Some(rule),
+                Some(cache::ClientRead {
+                    prefetch: rule,
+                    dropped: None,
+                }),
                 aggressive,
                 now,
             );

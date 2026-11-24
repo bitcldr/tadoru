@@ -22,7 +22,8 @@ use cache::{Cache, StaleLimits, TtlLimits};
 use dns_proto::{Class, Name, RData, Record, Ttl};
 use pipeline::{DnsService, PeerAddress, QueryContext, Relays, Response, Transport};
 use tadoru_core::{
-    Dnssec, Forward, Forwarder, Forwards, Kept, Partition, RecordSet, SendBits, SubnetPolicy,
+    Dnssec, Forward, Forwarder, Forwards, Kept, Partition, Prefetch, RecordSet, SendBits,
+    SubnetPolicy,
 };
 
 #[global_allocator]
@@ -59,7 +60,8 @@ fn context() -> QueryContext {
 }
 
 /// A service that sends `corp.test` to a router, with ECS on where `ecs` says, and the answer of
-/// `host.corp.test` in the part of the forward.
+/// `host.corp.test` in the part of the forward. Prefetch is on, as a server runs it, so a hit
+/// also claims and marks what a client's hit claims and marks.
 fn serving(ecs: bool) -> DnsService {
     let cache = Arc::new(Cache::new(
         TtlLimits::default(),
@@ -76,6 +78,7 @@ fn serving(ecs: bool) -> DnsService {
         Dnssec::Insecure { note: None },
         true,
     )]);
+    settings.prefetch = Prefetch::new(10, Ttl::new(10).expect("a ttl"));
     if ecs {
         settings.subnets = SubnetPolicy::new(Some(SendBits { v4: 24, v6: 56 }), false, Vec::new());
     }

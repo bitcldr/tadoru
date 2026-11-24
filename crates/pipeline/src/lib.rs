@@ -8187,21 +8187,9 @@ impl DnsService {
                     {
                         self.prefetch(forwarder, request, policy, client);
                     }
-                    // A client asked for this name in the entry's life, which the late counter of
-                    // the prefetch reads. Only here, after a client's hit.
-                    if policy.settings.prefetch.is_some() && client.is_some() {
-                        let partition = forwarder.partition(policy.cache_generation);
-                        let key = tadoru_core::CacheKey::borrowing(
-                            &request.question.name,
-                            request.question.qclass,
-                            &partition,
-                        );
-                        self.inner.cache.mark_asked(
-                            &key,
-                            &[request.question.qtype, RecordType::CNAME],
-                            Instant::now(),
-                        );
-                    }
+                    // The read marked the name as asked by a client in the entry's life, which
+                    // the late counter of the prefetch reads: a client's read alone, and an
+                    // answer that stands.
                     return read_answer(found, &self.inner.meters);
                 }
                 // A failure holds the question. Stale data behind it answers at once, with no
@@ -8789,25 +8777,47 @@ impl DnsService {
         forwarder: &Forwarder,
         prefetch: Option<tadoru_core::Prefetch>,
     ) -> Option<resolver::CachedAnswer> {
-        let found = self.read(request, policy, forwarder, prefetch);
+        let now = Instant::now();
+        let system_time = std::time::SystemTime::now();
+        // A client's read marks the name it asked where the answer stands, so it reads the verdict
+        // of the clock gate before the read, and the test below reads the same verdict. A read
+        // then never marks an answer that the test drops.
+        let client = prefetch.map(|prefetch| cache::ClientRead {
+            prefetch,
+            dropped: self.dropped(policy, system_time, now),
+        });
+        let found = self.read(request, policy, forwarder, client, now, system_time)?;
         // An entry the clock gate made is a miss once the gate trusts the clock, so the first query
         // after a time client sets it validates again, and no client waits out the 30 seconds with a
         // SERVFAIL.
-        found.filter(|found| self.decided(found.validation, policy))
+        let stands = match client {
+            Some(client) => Some(found.validation) != client.dropped,
+            None => self.decided(found.validation, policy),
+        };
+        stands.then_some(found)
     }
 
     /// Whether a state the cache holds still stands. Every state but the clock's does. A clock the
     /// gate now trusts makes its own entries a miss.
     fn decided(&self, state: tadoru_core::Validation, policy: &Policy) -> bool {
-        if state != tadoru_core::Validation::Indeterminate(tadoru_core::Undecided::Clock) {
-            return true;
-        }
-        policy.settings.dnssec.as_ref().is_none_or(|validator| {
-            validator
-                .clock
-                .clock(std::time::SystemTime::now(), Instant::now())
-                .grace()
-        })
+        state != tadoru_core::Validation::Indeterminate(tadoru_core::Undecided::Clock)
+            || self
+                .dropped(policy, std::time::SystemTime::now(), Instant::now())
+                .is_none()
+    }
+
+    /// The state of a cached answer that no longer stands at this moment: the state the clock gate
+    /// gives its own entries, once the gate trusts the clock. `None` where no state is dropped.
+    fn dropped(
+        &self,
+        policy: &Policy,
+        system_time: std::time::SystemTime,
+        now: Instant,
+    ) -> Option<tadoru_core::Validation> {
+        let validator = policy.settings.dnssec.as_ref()?;
+        (!validator.clock.clock(system_time, now).grace()).then_some(
+            tadoru_core::Validation::Indeterminate(tadoru_core::Undecided::Clock),
+        )
     }
 
     /// The three readers of the cache, by the route.
@@ -8816,7 +8826,9 @@ impl DnsService {
         request: &Request<'_>,
         policy: &Policy,
         forwarder: &Forwarder,
-        prefetch: Option<tadoru_core::Prefetch>,
+        client: Option<cache::ClientRead>,
+        now: Instant,
+        system_time: std::time::SystemTime,
     ) -> Option<resolver::CachedAnswer> {
         // A name the walk answers reads a denial of a name above as well (RFC 8020), stopped at the
         // cuts the walk knows. Only such a name, and not every name of the recursive mode: a name
@@ -8829,8 +8841,6 @@ impl DnsService {
         // clock, the spans of proven denials answer a miss in either mode.
         // A span lives up to three hours. A clock set back past the floor in that time is `Wrong`,
         // and `Wall::checked_seconds` gives it no seconds, so it reads none of the spans.
-        let now = Instant::now();
-        let system_time = std::time::SystemTime::now();
         let via = forwarder.via();
         let negative = forwarder
             .validator
@@ -8852,7 +8862,7 @@ impl DnsService {
                 &request.question,
                 forwarder.partition(policy.cache_generation),
                 delegations,
-                prefetch,
+                client,
                 aggressive,
                 now,
             ),
@@ -8860,7 +8870,7 @@ impl DnsService {
                 &self.inner.cache,
                 &request.question,
                 forwarder.partition(policy.cache_generation),
-                prefetch,
+                client,
                 aggressive,
                 now,
             ),
@@ -14499,6 +14509,8 @@ mod tests {
     #[cfg(debug_assertions)]
     mod declared_network;
     mod fallback;
+    /// What a client's read of the cache counts, claims and marks.
+    mod lookup_counts;
     mod memory;
     /// The lines of `/metrics` that a query writes.
     mod meters;

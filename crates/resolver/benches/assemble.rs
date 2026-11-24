@@ -4,7 +4,8 @@
 //! `a/hit` asks for a name that holds one A record. `alias/hit` asks for a name that holds a CNAME
 //! to a name that holds one A record, so the answer takes two lookups and two sets. Prefetch is on
 //! in both, with the default of the server (10 percent, 10 seconds), because that is what a
-//! server runs. Each case cycles through many names, so the number is not one entry kept hot in
+//! server runs. So each read is a client's, and it also marks the name asked, as a client's hit
+//! does. Each case cycles through many names, so the number is not one entry kept hot in
 //! the processor cache. Each result is checked against the records the fixture holds (owner, class,
 //! data, and for the alias the chain and its end), and the check is inside the timed call, so the
 //! number includes a few comparisons of names. A wrong answer stops the run.
@@ -72,7 +73,12 @@ fn assembling(c: &mut Criterion) {
             now,
         );
     }
-    let prefetch = Prefetch::new(10, Ttl::new(10).expect("a ttl"));
+    // A client's read with prefetch on, on a route that does not validate, so it drops no state.
+    let prefetch =
+        Prefetch::new(10, Ttl::new(10).expect("a ttl")).map(|prefetch| cache::ClientRead {
+            prefetch,
+            dropped: None,
+        });
     let ask = |prefix: &str, n: u32| Question {
         name: name_of(&format!("{prefix}{n}.example.test.")),
         qtype: RecordType::A,

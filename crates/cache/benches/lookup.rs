@@ -9,13 +9,17 @@
 //! is not one entry kept hot in the processor cache.
 //!
 //! Two cases run eight threads over the one cache, each lookup a `Cache::record` and then a
-//! `Cache::get`, as the step of the resolver reads a name. `get/zipf-8-threads` reads a Zipf spread
-//! of the names, where a few take most of the reads, and `get/uniform-8-threads` reads each name as
-//! often as the next. The time is that of one lookup: the time of all of them over their count.
-//! The two show what the shard count costs and gains, so they run under `taskset -c 0-7`, where the
-//! cache counts eight cores, one for each thread.
+//! `Cache::get`, under two read locks. `get/zipf-8-threads` reads a Zipf spread of the names, where
+//! a few take most of the reads, and `get/uniform-8-threads` reads each name as often as the next.
+//! The time is that of one lookup: the time of all of them over their count. The two show what the
+//! shard count costs and gains, so they run under `taskset -c 0-7`, where the cache counts eight
+//! cores, one for each thread.
 //!
-//! `name/hash-*` time the seeded hash of a name that picks the shard, at three lengths.
+//! The `lookup` cases are the same three reads through `Cache::lookup`, as the step of the resolver
+//! reads a name for a client with prefetch on: one read lock that counts the name, reads it, and
+//! claims and marks it. `lookup/hit` runs on one thread, and `lookup/zipf-8-threads` and
+//! `lookup/uniform-8-threads` beside the `get` cases of eight threads. `name/hash-*` time the seeded
+//! hash of a name that picks the shard, at three lengths.
 //!
 //! The numbers go in the benchmark record with the commit hash:
 //!
@@ -32,10 +36,10 @@ use std::net::Ipv4Addr;
 use std::sync::Barrier;
 use std::time::{Duration, Instant};
 
-use cache::{Cache, StaleLimits, TtlLimits};
+use cache::{Cache, ClientRead, Hit, LookupMode, LookupResult, StaleLimits, TtlLimits};
 use criterion::{Criterion, criterion_group, criterion_main};
 use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
-use tadoru_core::{CacheKey, Generation, Kept, RecordSet};
+use tadoru_core::{CacheKey, Generation, Kept, Prefetch, RecordSet};
 
 /// How many names the cache holds. Enough that the loop does not stay on a few cache lines.
 const NAMES: u32 = 10_000;
@@ -120,10 +124,16 @@ fn uniform() -> Vec<usize> {
 }
 
 /// The time that `THREADS` threads take for `iters` lookups together, from the moment before the
-/// gate that starts them to the end of the last one. Each lookup counts the name for admission and
-/// then reads it, as the step of the resolver does, so the counter of the sketch is in the time.
-/// Each thread starts at its own place in `order`.
-fn on_threads(cache: &Cache, keys: &[CacheKey<'static>], order: &[usize], iters: u64) -> Duration {
+/// gate that starts them to the end of the last one. Each lookup is `read`, which counts the name
+/// for admission and reads it, so the counter of the sketch is in the time. Each thread starts at
+/// its own place in `order`.
+fn on_threads(
+    cache: &Cache,
+    keys: &[CacheKey<'static>],
+    order: &[usize],
+    iters: u64,
+    read: impl Fn(&Cache, &CacheKey<'static>, Instant) -> Hit + Sync,
+) -> Duration {
     // Two gates: every thread is ready before the clock starts, and none reads before it.
     let ready = Barrier::new(THREADS + 1);
     let start = Barrier::new(THREADS + 1);
@@ -134,17 +144,14 @@ fn on_threads(cache: &Cache, keys: &[CacheKey<'static>], order: &[usize], iters:
                 // The rest of the division goes to the first threads, so the shares add up.
                 let share =
                     iters / THREADS as u64 + u64::from((thread as u64) < iters % THREADS as u64);
-                let (ready, start) = (&ready, &start);
+                let (ready, start, read) = (&ready, &start, &read);
                 scope.spawn(move || {
                     let offset = thread * (SEQUENCE / THREADS);
                     ready.wait();
                     start.wait();
                     for n in 0..share {
                         let at = order[(offset + n as usize) % SEQUENCE];
-                        cache.record(&keys[at]);
-                        let hit = cache
-                            .get(&keys[at], RecordType::A, now)
-                            .expect("a warm name");
+                        let hit = read(cache, &keys[at], now);
                         check_set(&hit, &keys[at], at);
                         black_box(hit);
                     }
@@ -211,13 +218,51 @@ fn lookups(c: &mut Criterion) {
 
     let zipf = zipf();
     group.bench_function("zipf-8-threads", |b| {
-        b.iter_custom(|iters| on_threads(&cache, &keys, &zipf, iters));
+        b.iter_custom(|iters| on_threads(&cache, &keys, &zipf, iters, recorded));
     });
     let uniform = uniform();
     group.bench_function("uniform-8-threads", |b| {
-        b.iter_custom(|iters| on_threads(&cache, &keys, &uniform, iters));
+        b.iter_custom(|iters| on_threads(&cache, &keys, &uniform, iters, recorded));
     });
     group.finish();
+
+    let mut group = c.benchmark_group("lookup");
+    let mut next = 0;
+    group.bench_function("hit", |b| {
+        b.iter(|| {
+            next = (next + 1) % keys.len();
+            let hit = looked(&cache, &keys[next], now);
+            check_set(&hit, &keys[next], next);
+            black_box(hit)
+        })
+    });
+    group.bench_function("zipf-8-threads", |b| {
+        b.iter_custom(|iters| on_threads(&cache, &keys, &zipf, iters, looked));
+    });
+    group.bench_function("uniform-8-threads", |b| {
+        b.iter_custom(|iters| on_threads(&cache, &keys, &uniform, iters, looked));
+    });
+    group.finish();
+}
+
+/// A lookup of the old path of the resolver: `Cache::record`, then `Cache::get`, two read locks.
+fn recorded(cache: &Cache, key: &CacheKey<'static>, now: Instant) -> Hit {
+    cache.record(key);
+    cache.get(key, RecordType::A, now).expect("a warm name")
+}
+
+/// A lookup of a client with prefetch on at the default of a server: `Cache::lookup`, which
+/// counts the name, reads it, and claims and marks under one read lock. No entry is due, so it
+/// claims nothing, and it marks each name once.
+fn looked(cache: &Cache, key: &CacheKey<'static>, now: Instant) -> Hit {
+    let client = ClientRead {
+        prefetch: Prefetch::new(10, Ttl::new(10).expect("a ttl")).expect("a rule"),
+        dropped: None,
+    };
+    match cache.lookup(key, RecordType::A, LookupMode::Asked(client), now) {
+        LookupResult::Answer { hit, .. } => hit,
+        other => panic!("a warm name, not {other:?}"),
+    }
 }
 
 /// The seeded hash of one name, the hash that picks the shard and the counters of the sketch, at

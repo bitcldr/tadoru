@@ -36,7 +36,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use dns_proto::{Class, Name, RecordType};
 use tadoru_core::{
     BadAnswer, CacheKey, Denial, Fault, Generation, Kept, NegativeAnswer, PartRoute, Partition,
-    RecordSet, Validation, Value,
+    Prefetch, RecordSet, Validation, Value,
 };
 
 use shard::{Denied, Failure, Incoming, Moment, Shard};
@@ -341,6 +341,54 @@ impl Cached {
         // one that arrived, and it is the reader's clock that decides, so this
         // is reachable whenever two threads race rather than only in a test.
         left.min(self.ttl)
+    }
+
+    /// What a fresh read of this entry gives.
+    fn fresh_hit(&self, now: Instant) -> Hit {
+        Hit {
+            value: self.value.clone(),
+            ttl: self.remaining(now),
+            validation: self.validation,
+            freshness: Freshness::Fresh,
+            stored: self.ttl,
+            expires_at: self.expires_at,
+        }
+    }
+
+    /// What a read that takes stale data gives of this entry, which [`NameEntry::get_or_stale`]
+    /// judged `freshness`. A fresh entry gives what is left. A stale one gives the stale answer
+    /// time to live, no longer than its signatures last where it is Secure, and nothing at all
+    /// once they ended.
+    fn stale_hit(
+        &self,
+        freshness: Freshness,
+        stale: StaleLimits,
+        wall: u32,
+        now: Instant,
+    ) -> Option<Hit> {
+        let ttl = match freshness {
+            Freshness::Fresh => self.remaining(now),
+            Freshness::Stale => match signed_left(&self.value, self.validation, wall) {
+                // Past its signatures, so nothing serves it.
+                Some(Ttl::ZERO) => return None,
+                Some(left) => stale.answer().min(left),
+                None => stale.answer(),
+            },
+        };
+        Some(Hit {
+            ttl,
+            freshness,
+            ..self.fresh_hit(now)
+        })
+    }
+
+    /// Take the one claim of this entry's life, where it holds records and `rule` makes it due.
+    /// For an entry that a fresh read just gave under the lock of its shard, so it is live and it
+    /// is the entry read: the two other tests of [`Cache::claim`] hold.
+    fn claim_due(&self, rule: Prefetch, now: Instant) -> bool {
+        matches!(self.value, Value::Positive(_))
+            && rule.due(self.ttl, self.expires_at.saturating_duration_since(now))
+            && !self.claimed.swap(true, Ordering::Relaxed)
     }
 
     fn heap_size(&self) -> usize {
@@ -652,6 +700,20 @@ impl NameEntry {
         self.types.get(&rtype)
     }
 
+    /// Mark the live entries of `rtypes` here as asked for by a client in their life. Each one is
+    /// loaded first and stored only where it is not marked yet, so a popular entry costs no second
+    /// write per hit.
+    fn mark(&self, rtypes: &[RecordType], now: Instant) {
+        for rtype in rtypes {
+            if let Some(entry) = self.typed(*rtype)
+                && entry.is_live(now)
+                && !entry.asked.load(Ordering::Relaxed)
+            {
+                entry.asked.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
     /// The name-wide denial alone, where it is live.
     ///
     /// A failure of one type clears nothing, so a failure and a denial can stand together, and
@@ -919,6 +981,58 @@ impl Hit {
             _ => None,
         }
     }
+}
+
+/// A client's read with prefetch on: the rule of the prefetch, and the state of an entry that the
+/// reader drops after the read.
+///
+/// The pipeline drops an entry that the clock gate made once the gate trusts the clock, and such a
+/// read is a miss. A miss marks nothing, so the read must know the state before it marks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientRead {
+    pub prefetch: Prefetch,
+    /// The state of an answer that the reader drops: `Indeterminate(Clock)` once the clock gate
+    /// trusts the clock, and `None` where it drops nothing.
+    pub dropped: Option<Validation>,
+}
+
+impl ClientRead {
+    /// Whether the answer `hit` stands for the client, so its name is marked as asked: it is no
+    /// failure, and its state is not the one the reader drops.
+    pub fn stands(&self, hit: &Hit) -> bool {
+        !matches!(hit.value, Value::Failed | Value::Bogus(_))
+            && Some(hit.validation) != self.dropped
+    }
+}
+
+/// How one [`Cache::lookup`] reads, and what it does beside the read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookupMode {
+    /// Live data. The name counts once for admission, as [`Cache::record`] counts it.
+    Fresh,
+    /// Live data, counted as `Fresh`. A positive answer of the type asked that this rule makes due
+    /// takes the one claim of its entry's life, as [`Cache::claim`] takes it.
+    Claiming(Prefetch),
+    /// `Claiming` by the rule of the read, at the name a client asked for. An answer that stands
+    /// ([`ClientRead::stands`]) also marks the live entries of the type asked and of CNAME at the
+    /// name as asked, as [`Cache::mark_asked`] marks them.
+    Asked(ClientRead),
+    /// Live or stale data, as [`Cache::get_or_stale`] reads it. `wall` is the time signatures are
+    /// judged against, in seconds since 1970. Counts, claims and marks nothing.
+    Stale { wall: u32 },
+}
+
+/// What one [`Cache::lookup`] found at a name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LookupResult {
+    /// What answers the type asked: its records, a denial or a failure. `claimed` says whether
+    /// this read took the claim of the entry.
+    Answer { hit: Hit, claimed: bool },
+    /// Nothing answers the type, and the name holds this under CNAME, which carries the question
+    /// on where it is one alias.
+    Alias(Hit),
+    /// Nothing at the name, for the type or for CNAME.
+    Nothing,
 }
 
 /// What [`Cache::peek`] finds: the times of an entry, whether it is positive, the target where it
@@ -2041,14 +2155,9 @@ impl Cache {
             Err(poisoned) => poisoned.into_inner(),
         };
 
-        shard.get(key, rtype, now, self.tick(now)).map(|entry| Hit {
-            value: entry.value.clone(),
-            ttl: entry.remaining(now),
-            validation: entry.validation,
-            freshness: Freshness::Fresh,
-            stored: entry.ttl,
-            expires_at: entry.expires_at,
-        })
+        shard
+            .get(key, rtype, now, self.tick(now))
+            .map(|entry| entry.fresh_hit(now))
     }
 
     /// The records of one type at one name, fresh or stale.
@@ -2080,23 +2189,7 @@ impl Cache {
 
         let (entry, freshness) =
             shard.get_or_stale(key, rtype, now, stale.span(), self.tick(now))?;
-        let ttl = match freshness {
-            Freshness::Fresh => entry.remaining(now),
-            Freshness::Stale => match signed_left(&entry.value, entry.validation, wall) {
-                // Past its signatures, so nothing serves it.
-                Some(Ttl::ZERO) => return None,
-                Some(left) => stale.answer().min(left),
-                None => stale.answer(),
-            },
-        };
-        Some(Hit {
-            value: entry.value.clone(),
-            ttl,
-            validation: entry.validation,
-            freshness,
-            stored: entry.ttl,
-            expires_at: entry.expires_at,
-        })
+        entry.stale_hit(freshness, stale, wall, now)
     }
 
     /// Claim the one prefetch of an entry's life, and answer whether this call got it.
@@ -2126,23 +2219,93 @@ impl Cache {
     }
 
     /// Mark the live entries of `rtypes` at a name as asked for by a client in their life.
-    /// The pipeline calls it after a client's hit, for the name
-    /// the client asked: the type asked for, and an alias there. Not inside `get`, because the walk
-    /// and the second reads of a query read through `get` too, and a mark there counted a name as
-    /// asked the moment a first query reached it. Found by review.
+    /// A client's hit marks the name it asked: the type asked for, and an alias there. Where the
+    /// name holds the answer, [`Cache::lookup`] marks it in the read. Where it holds an alias, the
+    /// reader of the chain calls this once the chain gives an answer that stands. Not inside
+    /// `get`, because the walk and the second reads of a query read through `get` too, and a mark
+    /// there counted a name as asked the moment a first query reached it. Found by review.
     pub fn mark_asked(&self, key: &CacheKey<'_>, rtypes: &[RecordType], now: Instant) {
         let shard = match self.shard_for(key).read() {
             Ok(shard) => shard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        for rtype in rtypes {
-            if let Some(entry) = shard.entry_of(key, *rtype)
-                && entry.is_live(now)
-                && !entry.asked.load(Ordering::Relaxed)
-            {
-                entry.asked.store(true, Ordering::Relaxed);
-            }
+        if let Some(entry) = shard.entry(key) {
+            entry.mark(rtypes, now);
         }
+    }
+
+    /// Read one name for one type, and do what the read owes beside it, under one read lock of
+    /// the shard of the name. It is the read of one link of an answer: `record`, then `get` of
+    /// `rtype` and, where nothing answers that type, `get` of CNAME, with the claim of `claim` and
+    /// the mark of `mark_asked` where `mode` asks for them. In the stale mode it reads as
+    /// [`Cache::get_or_stale`] does, for `rtype` and then for CNAME, and counts nothing.
+    ///
+    /// The name is hashed once here, for the shard and for the counters of the sketch. The map of
+    /// the shard hashes the key with its own hasher. The hash is not taken from the caller,
+    /// because a hash of another cache would pick a wrong shard with no error.
+    ///
+    /// The one claim goes to a positive answer of `rtype` that the rule makes due, as
+    /// [`Cache::claim`] gives it. The read holds the lock, so the entry it claims is the entry it
+    /// read. The mark goes to the live entries of `rtype` and of CNAME at the name, as
+    /// [`Cache::mark_asked`] gives it, where the answer stands: it is no failure, and its state is
+    /// not the one the reader drops. An alias answers nothing yet, so it is not marked here, and
+    /// the reader that follows the chain marks the name once the chain gives its answer.
+    pub fn lookup(
+        &self,
+        key: &CacheKey<'_>,
+        rtype: RecordType,
+        mode: LookupMode,
+        now: Instant,
+    ) -> LookupResult {
+        let hash = self.hash(key);
+        // Before the lock, as `get_or_stale` reads them.
+        let stale = match mode {
+            LookupMode::Stale { wall } => Some((self.stale_limits(), wall)),
+            LookupMode::Fresh | LookupMode::Claiming(_) | LookupMode::Asked(_) => None,
+        };
+        let shard = reading(&self.shards[self.index_of(hash)]);
+        // Once per name, before either read, hit or miss, as `record` counts it. A stale read
+        // counts nothing, because the fresh read of the same query counted the name.
+        if stale.is_none() {
+            shard.record(self.counted_from(hash, key));
+        }
+        let tick = self.tick(now);
+        let Some(entry) = shard.entry(key) else {
+            return LookupResult::Nothing;
+        };
+        if let Some((limits, wall)) = stale {
+            let read = |rtype: RecordType| {
+                let (cached, freshness) = entry.get_or_stale(rtype, now, limits.span(), tick)?;
+                cached.stale_hit(freshness, limits, wall, now)
+            };
+            return match read(rtype) {
+                Some(hit) => LookupResult::Answer {
+                    hit,
+                    claimed: false,
+                },
+                None => read(RecordType::CNAME).map_or(LookupResult::Nothing, LookupResult::Alias),
+            };
+        }
+        let Some(cached) = entry.get(rtype, now, tick) else {
+            return entry
+                .get(RecordType::CNAME, now, tick)
+                .map_or(LookupResult::Nothing, |alias| {
+                    LookupResult::Alias(alias.fresh_hit(now))
+                });
+        };
+        let hit = cached.fresh_hit(now);
+        let (rule, client) = match mode {
+            LookupMode::Claiming(rule) => (Some(rule), None),
+            LookupMode::Asked(client) => (Some(client.prefetch), Some(client)),
+            LookupMode::Fresh | LookupMode::Stale { .. } => (None, None),
+        };
+        let claimed = rule.is_some_and(|rule| cached.claim_due(rule, now));
+        if let Some(client) = client
+            && client.stands(&hit)
+        {
+            entry.mark(&[rtype, RecordType::CNAME], now);
+        }
+        LookupResult::Answer { hit, claimed }
     }
 
     /// What the cache holds under one type at one name, live or past its time to live, with the
@@ -2523,8 +2686,12 @@ impl Cache {
     }
 
     fn shard_index(&self, key: &CacheKey<'_>) -> usize {
-        // The count is a power of two, so the mask is the modulo.
-        (self.hash(key) as usize) & (self.shards.len() - 1)
+        self.index_of(self.hash(key))
+    }
+
+    /// The shard of a name of this hash. The count is a power of two, so the mask is the modulo.
+    fn index_of(&self, hash: u64) -> usize {
+        (hash as usize) & (self.shards.len() - 1)
     }
 
     /// The shard every key of `name` lives in, whatever its class and generation.
@@ -2553,6 +2720,11 @@ impl Cache {
     /// Mixed rather than hashed again, because the name is the long part and it
     /// has already been hashed.
     fn counted(&self, key: &CacheKey<'_>) -> u64 {
+        self.counted_from(self.hash(key), key)
+    }
+
+    /// [`Cache::counted`], from the hash of the name that the caller already has.
+    fn counted_from(&self, hash: u64, key: &CacheKey<'_>) -> u64 {
         // The route of a stub or a forward is folded in too, so the count of a private answer does
         // not raise the count of the public one of the same name.
         let stub = match &key.route {
@@ -2562,8 +2734,7 @@ impl Cache {
                 .hash_one((route, key.epoch))
                 .wrapping_mul(0xC2B2_AE3D_27D4_EB4F),
         };
-        self.hash(key)
-            ^ key.generation.value().wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        hash ^ key.generation.value().wrapping_mul(0x9E37_79B9_7F4A_7C15)
             ^ u64::from(key.class.value()).wrapping_mul(0xFF51_AFD7_ED55_8CCD)
             ^ stub
     }
@@ -5351,6 +5522,384 @@ mod tests {
                 .expect("held")
                 .asked,
             "a write starts unasked"
+        );
+    }
+
+    /// The rule of the tests of `lookup`: due in the last half of the life of an entry stored for
+    /// a second or more.
+    fn due_rule() -> Prefetch {
+        Prefetch::new(50, Ttl::new(1).unwrap()).unwrap()
+    }
+
+    /// A client's read that drops `dropped`.
+    fn asked(dropped: Option<Validation>) -> LookupMode {
+        LookupMode::Asked(ClientRead {
+            prefetch: due_rule(),
+            dropped,
+        })
+    }
+
+    fn look(cache: &Cache, wire: &[u8], mode: LookupMode, now: Instant) -> LookupResult {
+        cache.lookup(&key(wire), RecordType::A, mode, now)
+    }
+
+    const WWW: &[u8] = b"\x03www\x07example\x03com\x00";
+    const NONE: &[u8] = b"\x04none\x07example\x03com\x00";
+
+    /// A read counts its name once for admission, whatever it finds and however many types it
+    /// reads there, and a stale read counts nothing.
+    /// Break: record twice in `lookup`, or record in the stale mode.
+    #[test]
+    fn a_lookup_counts_the_name_once_and_a_stale_lookup_not_at_all() {
+        let cache = stale_cache();
+        let now = Instant::now();
+        assert!(cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 10, 1),
+            Kept::UNCHECKED,
+            now
+        ));
+        assert!(cache.insert(Generation::INITIAL, alias(WWW, 10), Kept::UNCHECKED, now));
+        let times = |wire: &[u8]| cache.times_asked(&key(wire));
+        assert_eq!([times(EXAMPLE), times(WWW), times(NONE)], [0, 0, 0]);
+
+        assert!(matches!(
+            look(&cache, EXAMPLE, LookupMode::Fresh, now),
+            LookupResult::Answer { .. }
+        ));
+        assert!(matches!(
+            look(&cache, NONE, LookupMode::Fresh, now),
+            LookupResult::Nothing
+        ));
+        assert!(matches!(
+            look(&cache, WWW, LookupMode::Fresh, now),
+            LookupResult::Alias(_)
+        ));
+        assert_eq!([times(EXAMPLE), times(WWW), times(NONE)], [1, 1, 1]);
+
+        let stale = now + Duration::from_secs(20);
+        let read = look(&cache, EXAMPLE, LookupMode::Stale { wall: WALL }, stale);
+        assert!(matches!(read, LookupResult::Answer { .. }), "{read:?}");
+        assert_eq!(times(EXAMPLE), 1, "a stale read counts nothing");
+        look(&cache, EXAMPLE, LookupMode::Claiming(due_rule()), now);
+        look(&cache, EXAMPLE, asked(None), now);
+        assert_eq!(times(EXAMPLE), 3);
+    }
+
+    /// What a test reads of one read: the variant, the value, the time to live and the freshness.
+    type Shape = (&'static str, &'static str, u32, Freshness);
+
+    /// What one read gives for each thing a name can hold: the type before a failure of it, the
+    /// failure before an alias, the alias where nothing answers the type, and a stale entry for
+    /// the stale read alone. Each row is the variant, the value, the time to live and the
+    /// freshness, written by hand.
+    /// Break: read CNAME before the type in `lookup`.
+    #[test]
+    fn a_lookup_answers_as_get_then_cname_does() {
+        let cache = stale_cache();
+        let now = Instant::now();
+        let at = |label: &str| {
+            let mut wire = vec![label.len() as u8];
+            wire.extend_from_slice(label.as_bytes());
+            wire.extend_from_slice(EXAMPLE);
+            wire
+        };
+        let unchecked = Kept::UNCHECKED;
+        assert!(cache.insert(
+            Generation::INITIAL,
+            addresses(&at("pos"), 10, 1),
+            unchecked,
+            now
+        ));
+        assert!(deny_type(&cache, &at("nodata"), RecordType::A, 60, now));
+        assert!(deny_name(&cache, &at("nx"), 60, now));
+        assert!(fail(&cache, &at("failed"), RecordType::A, 5, now));
+        assert!(fail(&cache, &at("aliasfailed"), RecordType::CNAME, 5, now));
+        assert!(cache.insert(Generation::INITIAL, alias(&at("alias"), 10), unchecked, now));
+        assert!(cache.insert(Generation::INITIAL, alias(&at("both"), 10), unchecked, now));
+        assert!(fail(&cache, &at("both"), RecordType::A, 5, now));
+
+        let shape = |found: LookupResult| -> Shape {
+            let (variant, hit) = match found {
+                LookupResult::Answer { hit, .. } => ("answer", hit),
+                LookupResult::Alias(hit) => ("alias", hit),
+                LookupResult::Nothing => return ("nothing", "", 0, Freshness::Fresh),
+            };
+            let value = match hit.value {
+                Value::Positive(_) => "records",
+                Value::NameDoesNotExist(_) => "nxdomain",
+                Value::NoRecordsOfThisType(_) => "nodata",
+                Value::Failed => "failed",
+                Value::Bogus(_) => "bogus",
+            };
+            (variant, value, hit.ttl.seconds(), hit.freshness)
+        };
+        let fresh = LookupMode::Fresh;
+        let stale = LookupMode::Stale { wall: WALL };
+        let later = now + Duration::from_secs(20);
+        use Freshness::{Fresh, Stale};
+        let rows: [(&str, LookupMode, Instant, Shape); 12] = [
+            ("pos", fresh, now, ("answer", "records", 10, Fresh)),
+            ("nodata", fresh, now, ("answer", "nodata", 60, Fresh)),
+            ("nx", fresh, now, ("answer", "nxdomain", 60, Fresh)),
+            ("failed", fresh, now, ("answer", "failed", 5, Fresh)),
+            ("aliasfailed", fresh, now, ("alias", "failed", 5, Fresh)),
+            ("alias", fresh, now, ("alias", "records", 10, Fresh)),
+            ("both", fresh, now, ("answer", "failed", 5, Fresh)),
+            ("pos", fresh, later, ("nothing", "", 0, Fresh)),
+            ("pos", stale, now, ("answer", "records", 10, Fresh)),
+            ("pos", stale, later, ("answer", "records", 30, Stale)),
+            ("alias", stale, later, ("alias", "records", 30, Stale)),
+            // A stale read never answers with a failure, so it reads past it to the alias.
+            ("both", stale, now, ("alias", "records", 10, Fresh)),
+        ];
+        for (label, mode, when, want) in rows {
+            let found = cache.lookup(&key(&at(label)), RecordType::A, mode, when);
+            assert_eq!(shape(found), want, "{label} {mode:?}");
+        }
+    }
+
+    /// A Secure set inside the stale window whose signature `ends`, read stale at `wall`, beside an
+    /// unsigned alias at the same name when `with_alias`.
+    fn signed_stale(with_alias: bool, ends: u32) -> (Cache, Instant) {
+        let now = Instant::now();
+        let cache = Cache::with_shards(
+            1,
+            TtlLimits::default(),
+            StaleLimits::new(Ttl::new(3_600).unwrap(), Ttl::new(30).unwrap()).unwrap(),
+            Cache::DEFAULT_BYTES,
+        );
+        let rrsig = dns_proto::Rrsig::new(
+            RecordType::A,
+            dns_proto::Algorithm::ED25519,
+            2,
+            300,
+            ends,
+            WALL - 3_600,
+            7,
+            name(EXAMPLE),
+            vec![0; 64],
+        );
+        let signature = Record::new(
+            name(EXAMPLE),
+            Class::IN,
+            Ttl::new(10).unwrap(),
+            RData::Rrsig(rrsig),
+        );
+        let set = addresses(EXAMPLE, 10, 1)
+            .with_signatures(vec![signature])
+            .unwrap();
+        assert!(cache.insert(
+            Generation::INITIAL,
+            set,
+            Validation::Secure.kept().unwrap(),
+            now
+        ));
+        if with_alias {
+            assert!(cache.insert(
+                Generation::INITIAL,
+                alias(EXAMPLE, 10),
+                Kept::UNCHECKED,
+                now
+            ));
+        }
+        (cache, now)
+    }
+
+    /// A stale read of a Secure set past the end of its signature serves nothing of it, so the read
+    /// goes on to an alias at the name, or finds nothing.
+    /// Break: build the stale hit of `lookup` without the test of the signatures.
+    #[test]
+    fn a_stale_lookup_skips_a_set_past_its_signatures() {
+        let ends = WALL + 20;
+        let stale = |cache: &Cache, now: Instant| {
+            let later = now + Duration::from_secs(15);
+            cache.lookup(
+                &key(EXAMPLE),
+                RecordType::A,
+                LookupMode::Stale { wall: ends + 60 },
+                later,
+            )
+        };
+        let (alone, now) = signed_stale(false, ends);
+        assert_eq!(stale(&alone, now), LookupResult::Nothing);
+        let (beside, now) = signed_stale(true, ends);
+        match stale(&beside, now) {
+            LookupResult::Alias(hit) => {
+                assert_eq!(hit.freshness, Freshness::Stale);
+                assert_eq!(hit.ttl.seconds(), 30);
+            }
+            other => panic!("the alias, not {other:?}"),
+        }
+    }
+
+    /// A stale read of a Secure set lives no longer than its signature: 7 seconds left of it, under
+    /// a stale answer time to live of 30.
+    /// Break: build the stale hit of `lookup` without the cap of the signatures.
+    #[test]
+    fn a_stale_lookup_caps_its_ttl_at_the_signatures() {
+        let (cache, now) = signed_stale(false, WALL + 7);
+        let later = now + Duration::from_secs(15);
+        match cache.lookup(
+            &key(EXAMPLE),
+            RecordType::A,
+            LookupMode::Stale { wall: WALL },
+            later,
+        ) {
+            LookupResult::Answer { hit, claimed } => {
+                assert_eq!(hit.ttl.seconds(), 7);
+                assert_eq!(hit.freshness, Freshness::Stale);
+                assert!(!claimed);
+            }
+            other => panic!("the stale set, not {other:?}"),
+        }
+    }
+
+    /// Whether the read claimed.
+    fn claimed(found: LookupResult) -> bool {
+        match found {
+            LookupResult::Answer { claimed, .. } => claimed,
+            other => panic!("an answer, not {other:?}"),
+        }
+    }
+
+    /// The claim of an entry that the rule makes due goes to the first read of it, and to no read
+    /// after. An entry that is not due, a denial, and a read that may not claim take nothing.
+    /// Break: drop the `swap` of the claim, so each read claims.
+    #[test]
+    fn two_lookups_of_a_due_entry_give_one_claim() {
+        let cache = cache();
+        let now = Instant::now();
+        let claiming = LookupMode::Claiming(due_rule());
+        let peeked = |wire: &[u8]| cache.peek(&key(wire), RecordType::A, now).unwrap().claimed;
+        for wire in [EXAMPLE, WWW, NONE] {
+            assert!(cache.insert(
+                Generation::INITIAL,
+                addresses(wire, 10, 1),
+                Kept::UNCHECKED,
+                now
+            ));
+        }
+        // 4 of 10 seconds left, inside the last half.
+        let due = now + Duration::from_secs(6);
+        assert!(claimed(look(&cache, EXAMPLE, claiming, due)));
+        assert!(
+            !claimed(look(&cache, EXAMPLE, claiming, due)),
+            "one claim in a life"
+        );
+        assert!(peeked(EXAMPLE));
+
+        // 9 of 10 seconds left: not due.
+        assert!(!claimed(look(
+            &cache,
+            WWW,
+            claiming,
+            now + Duration::from_secs(1)
+        )));
+        assert!(!peeked(WWW));
+        // Due, and a read that may not claim.
+        assert!(!claimed(look(&cache, NONE, LookupMode::Fresh, due)));
+        assert!(!peeked(NONE));
+        // A due denial.
+        let nx = b"\x02nx\x07example\x03com\x00";
+        assert!(deny_name(&cache, nx, 10, now));
+        assert!(!claimed(look(&cache, nx, claiming, due)));
+    }
+
+    /// Eight threads that read one due entry at one moment take one claim between them.
+    /// Break: drop the test of `claimed` in the claim.
+    #[test]
+    fn threads_that_look_up_one_due_entry_claim_it_once() {
+        let cache = cache();
+        let now = Instant::now();
+        assert!(cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 10, 1),
+            Kept::UNCHECKED,
+            now
+        ));
+        let due = now + Duration::from_secs(6);
+        let gate = std::sync::Barrier::new(8);
+        let claims = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        gate.wait();
+                        claimed(look(&cache, EXAMPLE, LookupMode::Claiming(due_rule()), due))
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .map(|thread| thread.join().unwrap())
+                .filter(|claimed| *claimed)
+                .count()
+        });
+        assert_eq!(claims, 1);
+    }
+
+    /// A client's read marks the entry that answers the type it asked, where the answer stands.
+    /// Another read marks nothing, a failure marks nothing, an answer in the state the reader drops
+    /// marks nothing, and an alias waits for the end of its chain.
+    /// Break: mark on every read, mark a failure, or leave out the test of `dropped`.
+    #[test]
+    fn an_asked_lookup_marks_an_answer_that_stands() {
+        let cache = cache();
+        let now = Instant::now();
+        let marked = |wire: &[u8], rtype| cache.peek(&key(wire), rtype, now).unwrap().asked;
+        assert!(cache.insert(
+            Generation::INITIAL,
+            addresses(EXAMPLE, 10, 1),
+            Kept::UNCHECKED,
+            now
+        ));
+        look(&cache, EXAMPLE, LookupMode::Fresh, now);
+        look(&cache, EXAMPLE, LookupMode::Claiming(due_rule()), now);
+        assert!(
+            !marked(EXAMPLE, RecordType::A),
+            "a read that is no client's"
+        );
+        look(&cache, EXAMPLE, asked(None), now);
+        assert!(marked(EXAMPLE, RecordType::A));
+        // A question for the alias itself is answered by it, and marks it.
+        let link = b"\x04link\x07example\x03com\x00";
+        assert!(cache.insert(Generation::INITIAL, alias(link, 10), Kept::UNCHECKED, now));
+        let read = cache.lookup(&key(link), RecordType::CNAME, asked(None), now);
+        assert!(matches!(read, LookupResult::Answer { .. }), "{read:?}");
+        assert!(marked(link, RecordType::CNAME));
+
+        // A failure of the type answers, and the alias beside it stays unmarked.
+        assert!(cache.insert(Generation::INITIAL, alias(WWW, 10), Kept::UNCHECKED, now));
+        assert!(fail(&cache, WWW, RecordType::A, 5, now));
+        look(&cache, WWW, asked(None), now);
+        assert!(
+            !marked(WWW, RecordType::CNAME),
+            "a failure stands for nobody"
+        );
+
+        // An alias alone: the reader of the chain marks it once the chain answers.
+        assert!(cache.insert(Generation::INITIAL, alias(NONE, 10), Kept::UNCHECKED, now));
+        assert!(matches!(
+            look(&cache, NONE, asked(None), now),
+            LookupResult::Alias(_)
+        ));
+        assert!(!marked(NONE, RecordType::CNAME));
+
+        // An entry of the clock gate, for a reader that drops that state, and for one that keeps it.
+        let gate = Validation::Indeterminate(tadoru_core::Undecided::Clock);
+        let clock = b"\x05clock\x07example\x03com\x00";
+        assert!(cache.insert(
+            Generation::INITIAL,
+            addresses(clock, 10, 1),
+            gate.kept().unwrap(),
+            now
+        ));
+        look(&cache, clock, asked(Some(gate)), now);
+        assert!(!marked(clock, RecordType::A), "the reader drops it");
+        look(&cache, clock, asked(Some(Validation::Secure)), now);
+        assert!(
+            marked(clock, RecordType::A),
+            "a reader that drops another state"
         );
     }
 
