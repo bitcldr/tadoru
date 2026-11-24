@@ -41,6 +41,7 @@ import { Tabs, TabsContent, TabsList } from "@/components/ui/tabs"
 import { useSession } from "@/contexts/session"
 import { useEntryDialog } from "@/hooks/use-entry-dialog"
 import { MENU, UNDO, useFocusTarget } from "@/hooks/use-focus-target"
+import { useKept } from "@/hooks/use-kept"
 import { useListsEdit } from "@/hooks/use-lists-edit"
 import type { DevicePolicy } from "@/lib/api/devices"
 import { settingsQuery } from "@/lib/api/settings"
@@ -246,24 +247,22 @@ export function Devices() {
   }
   // The question keeps its last name while it closes, so its words do not
   // change during the animation.
-  const [asking, setAsking] = useState("")
   const removed = removing && draftOf(state, removing.list).list.find((item) => item.key === removing.key)
-  const removedName = removed ? String(removed.entry.name ?? "") : null
-  if (removedName !== null && removedName !== asking) setAsking(removedName)
+  const asking = useKept(removed ? String(removed.entry.name ?? "") : null) ?? ""
   // The patterns of blocking.toml that name the group of the question
   // (questionPatterns). The question keeps what it shows while it closes.
   const askingGroup = removing?.list === "group" && removing.builtIn !== true
   const blocking = useQuery({ ...settingsQuery("blocking"), enabled: askingGroup })
-  const [about, setAbout] = useState<QuestionPatterns>({ loading: false, patterns: [] })
-  const nextAbout = askingGroup
-    ? questionPatterns(
-        { blocking: blocking.data?.settings ?? null, fetching: blocking.isFetching, failed: blocking.isError },
-        asking,
-      )
-    : about
-  if (nextAbout.loading !== about.loading || nextAbout.patterns.join("\n") !== about.patterns.join("\n")) {
-    setAbout(nextAbout)
-  }
+  const about =
+    useKept(
+      askingGroup
+        ? questionPatterns(
+            { blocking: blocking.data?.settings ?? null, fetching: blocking.isFetching, failed: blocking.isError },
+            asking,
+          )
+        : null,
+      samePatterns,
+    ) ?? NO_PATTERNS
   const { ask } = forms
 
   // "Search lists for this device" writes nothing, so every role sees it. A new or
@@ -388,9 +387,8 @@ export function Devices() {
   }
 
   // The words of the question, which keep the last kind while it closes.
-  const [question, setQuestion] = useState(QUESTIONS.client)
-  const nextQuestion = removing === null ? question : QUESTIONS[removing.builtIn ? "builtIn" : removing.list]
-  if (nextQuestion !== question) setQuestion(nextQuestion)
+  const question =
+    useKept(removing === null ? null : QUESTIONS[removing.builtIn ? "builtIn" : removing.list]) ?? QUESTIONS.client
 
   // A refusal that names no row shows above the tabs (refusalAbove).
   const above = refusalAbove(state)
@@ -675,6 +673,14 @@ export function Devices() {
     </div>
   )
 }
+
+// The patterns of a question that names no group, and the compare of two
+// reads of them: a new read with the same patterns shows the same.
+const NO_PATTERNS: QuestionPatterns = { loading: false, patterns: [] }
+const samePatterns = (a: QuestionPatterns, b: QuestionPatterns) =>
+  a.loading === b.loading &&
+  a.patterns.length === b.patterns.length &&
+  a.patterns.every((name, at) => name === b.patterns[at])
 
 // The keys of the words of each question before a removal.
 const QUESTIONS = {

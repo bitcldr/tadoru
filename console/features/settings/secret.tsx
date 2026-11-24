@@ -23,6 +23,7 @@ import {
   type SecretState,
   type UnreadableWhy,
 } from "@/features/settings/secret-row"
+import { useKept } from "@/hooks/use-kept"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { Problem } from "@/lib/api/problem"
 import { runSecret } from "@/lib/api/secret-change"
@@ -194,8 +195,7 @@ function SecretDrawer({ secret, label, mode, shown, onClose }: DrawerProps) {
   const { t } = useTranslation()
   const [busy, setBusy] = useState(false)
   // The title keeps its words while the drawer slides out.
-  const [last, setLast] = useState(mode)
-  if (mode !== null && mode !== last) setLast(mode)
+  const last = useKept(mode)
   const open = mode !== null
   const title = t(last === "set" ? "settings.secret.formTitleNew" : "settings.secret.formTitle")
   return (

@@ -1,4 +1,3 @@
-import { useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import {
@@ -10,6 +9,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog"
+import { useKept } from "@/hooks/use-kept"
 
 type InUseProps = {
   // The group and the devices that are in it, or null for a closed dialog.
@@ -25,8 +25,7 @@ type InUseProps = {
 export function InUseDialog({ group, onClose, finalFocus }: InUseProps) {
   const { t, i18n } = useTranslation()
   // The dialog keeps its last words while it closes.
-  const [shown, setShown] = useState(group)
-  if (group !== null && group !== shown) setShown(group)
+  const shown = useKept(group)
   const devices = new Intl.ListFormat(i18n.language, { type: "conjunction" }).format(shown?.devices ?? [])
   return (
     <AlertDialog open={group !== null} onOpenChange={(open) => (open ? undefined : onClose())}>

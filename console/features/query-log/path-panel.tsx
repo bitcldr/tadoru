@@ -10,6 +10,7 @@ import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTi
 import { useSession } from "@/contexts/session"
 import { type DevicePolicy, devicesQuery } from "@/lib/api/devices"
 import type { Query } from "@/lib/api/queries"
+import { useKept } from "@/hooks/use-kept"
 import { useNow } from "@/hooks/use-now"
 import { searchHref } from "@/lib/navigation"
 import { cn } from "@/lib/utils"
@@ -56,8 +57,7 @@ export function PathPanel({ row, openedAt, range, sort, onClose, opener }: PathP
   const { t } = useTranslation()
   // The panel keeps the last row while it closes, so its text does not
   // go away during the animation.
-  const [shown, setShown] = useState<Query | null>(row)
-  if (row !== null && row !== shown) setShown(row)
+  const shown = useKept(row)
   // True from the open of the name form until it has slid out.
   const [formShown, setFormShown] = useState(false)
   const hidden = pathHidden(pathView(row !== null, formShown))

@@ -7,6 +7,7 @@ import { Ask } from "@/components/feedback/ask"
 import { EntryMenu, type MenuItem } from "@/components/forms/list-parts"
 import { type WriteNotice, type WriteRefusal, WriteReview } from "@/components/forms/write-review"
 import { NavLink } from "@/components/nav/link"
+import { useKept } from "@/hooks/use-kept"
 import { devicesQuery } from "@/lib/api/devices"
 import type { Problem } from "@/lib/api/problem"
 import { historyHref } from "@/lib/drafts/form"
@@ -60,6 +61,10 @@ type RemoveProps = {
   finalFocus: () => HTMLElement | boolean | null
 }
 
+// Two removals show the same words where they name one source and one action.
+const sameRemoval = (a: { id: string; action: Action }, b: { id: string; action: Action }) =>
+  a.id === b.id && a.action === b.action
+
 // The question before a removal. It reads the groups as it opens, and names
 // each group that names the source, because the server then refuses the
 // save. A failed read of the groups gives no line about groups.
@@ -67,8 +72,7 @@ export function RemoveQuestion({ id, action, onClose, onRemove, finalFocus }: Re
   const { t } = useTranslation()
   // The question keeps its last id and action while it closes, so its words
   // do not change during the animation.
-  const [shown, setShown] = useState({ id: id ?? "", action })
-  if (id !== null && (id !== shown.id || action !== shown.action)) setShown({ id, action })
+  const shown = useKept(id === null ? null : { id, action }, sameRemoval) ?? { id: "", action }
   // Each open reads the groups again (shownGroups).
   const devices = useQuery({ ...devicesQuery(), enabled: id !== null })
   const groups = shownGroups(id, devices)

@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button"
 import { accountChange, roleChoices } from "@/features/accounts/view"
 import { editChange } from "@/features/accounts/reads"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
+import { useKept } from "@/hooks/use-kept"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { AccountRow } from "@/lib/api/accounts"
 import type { Problem } from "@/lib/api/problem"
@@ -31,8 +32,7 @@ export function EditAccountDialog({ account, onClose }: EditProps) {
   const [busy, setBusy] = useState(false)
   // The last account stays while the drawer slides out. Each open starts a
   // new form, because the drawer keys its form by the count of the opens.
-  const [last, setLast] = useState(account)
-  if (account !== null && account !== last) setLast(account)
+  const last = useKept(account)
   const open = account !== null
   return (
     <FormDrawer open={open} title={t("accounts.edit")} onClose={onClose}>

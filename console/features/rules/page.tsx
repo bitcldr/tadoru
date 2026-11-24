@@ -27,6 +27,7 @@ import { useSession } from "@/contexts/session"
 import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { useEntryDialog } from "@/hooks/use-entry-dialog"
 import { type FocusTarget, MENU, useFocusTarget } from "@/hooks/use-focus-target"
+import { useKept } from "@/hooks/use-kept"
 import { useListsEdit } from "@/hooks/use-lists-edit"
 import { formatCount } from "@/lib/format"
 import { exportEntries } from "@/lib/api/rules"
@@ -185,9 +186,7 @@ export function Rules() {
   const removed = removing === null ? null : rowsOf(state, removing.list).find((row) => row.key === removing.key)
   // The question keeps its last name while it closes, so its words do not
   // change during the animation.
-  const [asking, setAsking] = useState("")
-  const removedText = removed && removing ? entryText(removing.list)(removed.entry) : null
-  if (removedText !== null && removedText !== asking) setAsking(removedText)
+  const asking = useKept(removed && removing ? entryText(removing.list)(removed.entry) : null) ?? ""
   const waits = waitingLists(state).length > 0
 
   return (

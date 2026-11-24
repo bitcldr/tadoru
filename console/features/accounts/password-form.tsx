@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button"
 import { type PasswordProblem, passwordProblem } from "@/features/accounts/view"
 import { passwordChange } from "@/features/accounts/reads"
 import { useRefusalFocus } from "@/features/accounts/use-refusal-focus"
+import { useKept } from "@/hooks/use-kept"
 import { useUnmountSignal } from "@/hooks/use-unmount-signal"
 import type { AccountRow } from "@/lib/api/accounts"
 import type { Problem } from "@/lib/api/problem"
@@ -35,8 +36,7 @@ export function PasswordDialog({ account, onClose }: PasswordProps) {
   const [busy, setBusy] = useState(false)
   // The last account stays while the drawer slides out. Each open starts a
   // new form, because the drawer keys its form by the count of the opens.
-  const [last, setLast] = useState(account)
-  if (account !== null && account !== last) setLast(account)
+  const last = useKept(account)
   const open = account !== null
   // The title keeps the name of the last account while the drawer slides out.
   const title = t("accounts.setPasswordOf", { name: last?.name ?? "" })
