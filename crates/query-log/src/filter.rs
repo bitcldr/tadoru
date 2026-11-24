@@ -8,7 +8,7 @@ use std::net::IpAddr;
 use dns_proto::Name;
 use rusqlite::types::Value;
 
-use super::{Kind, Policy, Source};
+use super::{Kind, PolicyState, Source};
 
 /// The most values that one filter takes.
 pub const MAX_VALUES: usize = 16;
@@ -30,7 +30,7 @@ pub struct Filter {
     /// and NXDOMAIN. `Some(false)` for every other row.
     pub failure: Option<bool>,
     pub source: Option<Values<Source>>,
-    pub policy: Option<Values<Policy>>,
+    pub policy: Option<Values<PolicyState>>,
     /// The name of one group, in `client_group`. No row from before migration 11 has one.
     pub group: Option<String>,
     pub client_name: Option<String>,

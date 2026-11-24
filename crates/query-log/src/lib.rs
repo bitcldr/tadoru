@@ -661,7 +661,7 @@ impl Source {
 /// A query nobody blocked and a query the policy never ran for both leave those three columns
 /// empty, and this is the column that tells them apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Policy {
+pub enum PolicyState {
     /// The policy ran. A query it blocked names the list and the rule, and one it did not is
     /// simply a name no rule matched.
     #[default]
@@ -678,7 +678,7 @@ pub enum Policy {
     GroupOff,
 }
 
-impl Policy {
+impl PolicyState {
     /// Every policy, in the order the manual lists them, held as [`Source::ALL`] is.
     pub const ALL: [Self; 4] = [
         Self::Applied,
@@ -715,10 +715,10 @@ impl Policy {
 /// source called `baseline` collides with the word below, and `block_list` already means "which
 /// list matched", so a group name in it makes one column mean two things.
 ///
-/// It is empty for a query nobody blocked. `Policy` says why a blocked row is absent, the same
+/// It is empty for a query nobody blocked. `PolicyState` says why a blocked row is absent, the same
 /// as for `block_list` and `block_rule`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Origin {
+pub enum BlockOrigin {
     /// A blocklist source. `block_list` carries its id.
     Source,
     /// A top-level entry of `blocking.toml`, which every group that tests anything reads.
@@ -738,11 +738,11 @@ pub enum Origin {
     Canary,
     /// A start-up name of Apple Private Relay, refused because the operator asked for that.
     ///
-    /// Empty list and empty rule, for the reason [`Origin::Canary`] gives.
+    /// Empty list and empty rule, for the reason [`BlockOrigin::Canary`] gives.
     PrivateRelay,
 }
 
-impl Origin {
+impl BlockOrigin {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Source => "source",
@@ -815,14 +815,14 @@ pub struct QueryRow {
     /// The DNSSEC validation state.
     pub dnssec: Option<String>,
     /// Why `block_group`, `block_list` and `block_rule` are empty, when they are.
-    pub policy: Policy,
+    pub policy: PolicyState,
     /// Which client group's policy applied.
     pub block_group: Option<String>,
     /// Which kind of rule blocked it, beside the list that holds the rule.
     ///
     /// It names a kind of rule rather than a machine or a name, so neither privacy switch
     /// covers it.
-    pub block_origin: Option<Origin>,
+    pub block_origin: Option<BlockOrigin>,
     pub block_list: Option<String>,
     pub block_rule: Option<String>,
     /// The name that matched, when it is not the one asked for. A blocked answer
@@ -884,7 +884,7 @@ impl QueryRow {
             source,
             upstream: None,
             dnssec: None,
-            policy: Policy::default(),
+            policy: PolicyState::default(),
             block_group: None,
             block_origin: None,
             block_list: None,
@@ -4839,7 +4839,7 @@ fn write_batch(
                 // Under neither switch. It names a kind of rule, and neither the machine that
                 // asked nor the name it asked for. With `store_names` off, `block_rule` is
                 // empty and this still says what matched.
-                row.block_origin.map(Origin::label),
+                row.block_origin.map(BlockOrigin::label),
                 // Under neither switch, like the origin. A code is a number, and neither the
                 // machine that asked nor the name it asked for.
                 row.extended_errors.as_deref().map(codes_text),
@@ -5465,7 +5465,7 @@ fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, 
         )));
     };
     let policy_label: String = row.get(15)?;
-    let Some(policy) = Policy::from_label(&policy_label) else {
+    let Some(policy) = PolicyState::from_label(&policy_label) else {
         return Ok(Err(StoreError::unreadable(
             "queries",
             at.to_string(),
@@ -5477,7 +5477,7 @@ fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, 
     // says an unblocked query where a newer build wrote a kind of rule.
     let origin_label: Option<String> = row.get(17)?;
     let block_origin = match origin_label {
-        Some(label) => match Origin::from_label(&label) {
+        Some(label) => match BlockOrigin::from_label(&label) {
             Some(origin) => Some(origin),
             None => {
                 return Ok(Err(StoreError::unreadable(
@@ -5673,7 +5673,7 @@ mod tests {
         assert_eq!(answered.rows.len(), 1);
         assert_eq!(answered.rows[0].name.as_deref(), Some("example.com"));
         assert_eq!(answered.rows[0].source, Source::Forwarded);
-        assert_eq!(answered.rows[0].policy, Policy::Applied);
+        assert_eq!(answered.rows[0].policy, PolicyState::Applied);
         assert_eq!(answered.dropped_in_range, 0);
     }
 
@@ -5892,14 +5892,14 @@ mod tests {
         let telemetry = opened(dir.path(), Retention::default());
 
         telemetry.log.record(QueryRow {
-            policy: Policy::Bypassed,
+            policy: PolicyState::Bypassed,
             ..row(1_000, "192.0.2.10", "example.com")
         });
         let reader = telemetry.store.reader().unwrap();
         wait_for_rows(&reader, 1);
 
         let answered = reader.between(0, 2_000, None, 10).unwrap();
-        assert_eq!(answered.rows[0].policy, Policy::Bypassed);
+        assert_eq!(answered.rows[0].policy, PolicyState::Bypassed);
     }
 
     /// The question this log exists for: everything one client asked between two
@@ -6473,7 +6473,7 @@ mod tests {
         );
         assert_eq!(
             rows[0].policy,
-            Policy::Applied,
+            PolicyState::Applied,
             "a row with no way to know otherwise reads the default"
         );
     }
@@ -6599,35 +6599,39 @@ mod tests {
         }
     }
 
-    /// Every `Origin` value reads back as itself, and a word this build does not know is
+    /// Every `BlockOrigin` value reads back as itself, and a word this build does not know is
     /// refused rather than read as an unblocked query.
     #[test]
     fn a_block_origin_reads_back_as_itself() {
         // The words themselves, and not only the round trip. Two labels swapped in both
         // directions still round trip, and an operator reads this column as text.
-        assert_eq!(Origin::Source.label(), "source");
-        assert_eq!(Origin::Baseline.label(), "baseline");
-        assert_eq!(Origin::Group.label(), "group");
-        assert_eq!(Origin::Regex.label(), "regex");
-        assert_eq!(Origin::Canary.label(), "canary");
-        assert_eq!(Origin::PrivateRelay.label(), "private-relay");
+        assert_eq!(BlockOrigin::Source.label(), "source");
+        assert_eq!(BlockOrigin::Baseline.label(), "baseline");
+        assert_eq!(BlockOrigin::Group.label(), "group");
+        assert_eq!(BlockOrigin::Regex.label(), "regex");
+        assert_eq!(BlockOrigin::Canary.label(), "canary");
+        assert_eq!(BlockOrigin::PrivateRelay.label(), "private-relay");
         for origin in [
-            Origin::Source,
-            Origin::Baseline,
-            Origin::Group,
-            Origin::Regex,
-            Origin::Canary,
-            Origin::PrivateRelay,
+            BlockOrigin::Source,
+            BlockOrigin::Baseline,
+            BlockOrigin::Group,
+            BlockOrigin::Regex,
+            BlockOrigin::Canary,
+            BlockOrigin::PrivateRelay,
         ] {
-            assert_eq!(Origin::from_label(origin.label()), Some(origin));
+            assert_eq!(BlockOrigin::from_label(origin.label()), Some(origin));
         }
-        assert_eq!(Origin::from_label("cname"), None, "a later feature's word");
-        assert_eq!(Origin::from_label(""), None);
+        assert_eq!(
+            BlockOrigin::from_label("cname"),
+            None,
+            "a later feature's word"
+        );
+        assert_eq!(BlockOrigin::from_label(""), None);
 
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
         telemetry.log.record(QueryRow {
-            block_origin: Some(Origin::Group),
+            block_origin: Some(BlockOrigin::Group),
             block_rule: Some(String::from("*.ads.example.com")),
             client_name: Some(String::from("kids-tablet")),
             ..row(1_000, "192.0.2.10", "ads.example.com")
@@ -6635,7 +6639,7 @@ mod tests {
         let reader = telemetry.store.reader().unwrap();
         wait_for_rows(&reader, 1);
         let rows = reader.between(0, 2_000, None, 10).unwrap().rows;
-        assert_eq!(rows[0].block_origin, Some(Origin::Group));
+        assert_eq!(rows[0].block_origin, Some(BlockOrigin::Group));
         assert_eq!(rows[0].client_name.as_deref(), Some("kids-tablet"));
 
         // A client filter is a second SELECT with its own column list, so it is read as well.
@@ -6646,7 +6650,7 @@ mod tests {
             .unwrap()
             .rows;
         assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].block_origin, Some(Origin::Group));
+        assert_eq!(filtered[0].block_origin, Some(BlockOrigin::Group));
         assert_eq!(filtered[0].client_name.as_deref(), Some("kids-tablet"));
         assert_eq!(filtered[0].block_rule.as_deref(), Some("*.ads.example.com"));
     }
@@ -6758,7 +6762,7 @@ mod tests {
         telemetry.store.privacy.set(false, false);
         telemetry.log.record(QueryRow {
             extended_errors: Some(vec![6, 3, 15]),
-            block_origin: Some(Origin::Source),
+            block_origin: Some(BlockOrigin::Source),
             ..row(1_000, "192.0.2.10", "ads.example.com")
         });
         telemetry.log.record(QueryRow {
@@ -7323,26 +7327,29 @@ mod tests {
         assert_eq!(Column::from_label(""), None);
     }
 
-    /// Every `Policy` value reads back as itself.
+    /// Every `PolicyState` value reads back as itself.
     ///
     /// A value added without its label writes a row this build cannot read afterwards, and the
     /// row becomes `unreadable` rather than a policy nobody recognizes. The match below fails to
-    /// build when somebody adds a variant, so `Policy::ALL` and both matches gain it.
+    /// build when somebody adds a variant, so `PolicyState::ALL` and both matches gain it.
     #[test]
     fn every_policy_survives_its_label() {
-        for policy in Policy::ALL {
-            // A new value stops this match from building, so `Policy::ALL` gains it too.
+        for policy in PolicyState::ALL {
+            // A new value stops this match from building, so `PolicyState::ALL` gains it too.
             match policy {
-                Policy::Applied | Policy::Bypassed | Policy::Disabled | Policy::GroupOff => {}
+                PolicyState::Applied
+                | PolicyState::Bypassed
+                | PolicyState::Disabled
+                | PolicyState::GroupOff => {}
             }
             assert_eq!(
-                Policy::from_label(policy.label()),
+                PolicyState::from_label(policy.label()),
                 Some(policy),
                 "{} did not read back",
                 policy.label()
             );
         }
-        assert_eq!(Policy::from_label("group off"), None);
+        assert_eq!(PolicyState::from_label("group off"), None);
     }
 
     /// A row written after a setting is turned off carries nothing, even when the
@@ -7366,7 +7373,7 @@ mod tests {
             block_rule: Some(String::from(r"\.ads\.example\.com$")),
             block_name: Some(String::from("ads.example.com.")),
             chain: Some(String::from("a.example.test. b.example.test.")),
-            block_origin: Some(Origin::Regex),
+            block_origin: Some(BlockOrigin::Regex),
             ..QueryRow::new(1000, 1, 0, Source::Cache)
         });
         drop(telemetry.writer);
@@ -7389,7 +7396,7 @@ mod tests {
         // The client is a separate switch, and it was left on.
         assert!(rows[0].client.is_some());
         // Under neither switch: it names a kind of rule and no name at all.
-        assert_eq!(rows[0].block_origin, Some(Origin::Regex));
+        assert_eq!(rows[0].block_origin, Some(BlockOrigin::Regex));
     }
 
     /// The group that blocked a query is who asked, so `store_clients` governs it in every
@@ -7472,7 +7479,7 @@ mod tests {
             upstream: Some(String::from("192.0.2.53:53")),
             dnssec: Some(String::from("secure")),
             block_group: Some(String::from("kids-block")),
-            block_origin: Some(Origin::Regex),
+            block_origin: Some(BlockOrigin::Regex),
             block_list: Some(String::from("list")),
             block_rule: Some(String::from("rule")),
             block_name: Some(String::from("Cdn.Example.")),

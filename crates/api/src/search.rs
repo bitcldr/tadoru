@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use blocklist::{Action, Effect};
 use dns_proto::{Name, RecordType};
-use query_log::{Origin, Policy};
+use query_log::{BlockOrigin, PolicyState};
 use serde::{Serialize, Serializer};
 use tadoru_core::ClientName;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
@@ -157,7 +157,7 @@ pub struct Search {
     /// or `group-off`.
     #[serde(serialize_with = "policy_word")]
     #[schema(value_type = String, example = "applied")]
-    pub policy: Policy,
+    pub policy: PolicyState,
     // Private, and set with `by` by `Search::new`, so the two cannot disagree.
     /// What the rules answer, even where `policy` says that they did not run.
     decision: SearchDecision,
@@ -189,7 +189,7 @@ impl Search {
         client: String,
         group: String,
         bypass: SearchBypass,
-        policy: Policy,
+        policy: PolicyState,
         decided: Decided,
         matches: Vec<SearchMatch>,
     ) -> Self {
@@ -258,7 +258,7 @@ pub struct SearchRule {
     /// `private-relay`.
     #[serde(serialize_with = "origin_word")]
     #[schema(value_type = String, example = "source")]
-    pub origin: Origin,
+    pub origin: BlockOrigin,
     /// The source that holds the rule. Absent for an entry of your own, a pattern and a built-in.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -279,7 +279,7 @@ pub struct SearchMatch {
     /// The words of `block_origin`, as in `SearchRule`.
     #[serde(serialize_with = "origin_word")]
     #[schema(value_type = String, example = "source")]
-    pub origin: Origin,
+    pub origin: BlockOrigin,
     /// The source that holds the rule. Absent for an entry of your own, a pattern and a built-in.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -314,11 +314,11 @@ impl SearchMatch {
     }
 }
 
-fn policy_word<S: Serializer>(policy: &Policy, out: S) -> Result<S::Ok, S::Error> {
+fn policy_word<S: Serializer>(policy: &PolicyState, out: S) -> Result<S::Ok, S::Error> {
     out.serialize_str(policy.label())
 }
 
-fn origin_word<S: Serializer>(origin: &Origin, out: S) -> Result<S::Ok, S::Error> {
+fn origin_word<S: Serializer>(origin: &BlockOrigin, out: S) -> Result<S::Ok, S::Error> {
     out.serialize_str(origin.label())
 }
 
@@ -496,7 +496,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn rule(action: Action, origin: Origin, list: Option<&str>, text: Option<&str>) -> SearchRule {
+    fn rule(
+        action: Action,
+        origin: BlockOrigin,
+        list: Option<&str>,
+        text: Option<&str>,
+    ) -> SearchRule {
         SearchRule {
             action,
             origin,
@@ -512,7 +517,7 @@ mod tests {
             String::from("kids"),
             String::from("strict"),
             SearchBypass::NotTested,
-            Policy::GroupOff,
+            PolicyState::GroupOff,
             decided,
             matches,
         )
@@ -525,7 +530,7 @@ mod tests {
     fn a_blocked_answer_has_every_field_in_its_words() {
         let b = rule(
             Action::Block,
-            Origin::Source,
+            BlockOrigin::Source,
             Some("b"),
             Some("*.example.com"),
         );
@@ -536,7 +541,7 @@ mod tests {
                 entry(
                     rule(
                         Action::Allow,
-                        Origin::Source,
+                        BlockOrigin::Source,
                         Some("a"),
                         Some("ads.example.com"),
                     ),
@@ -545,7 +550,7 @@ mod tests {
                 entry(
                     rule(
                         Action::Block,
-                        Origin::Source,
+                        BlockOrigin::Source,
                         Some("a"),
                         Some("*.example.com"),
                     ),
@@ -553,11 +558,11 @@ mod tests {
                 ),
                 entry(b, Effect::Decides),
                 entry(
-                    rule(Action::Block, Origin::Regex, None, Some("^ads\\.")),
+                    rule(Action::Block, BlockOrigin::Regex, None, Some("^ads\\.")),
                     Effect::Unused,
                 ),
                 entry(
-                    rule(Action::Block, Origin::Canary, None, None),
+                    rule(Action::Block, BlockOrigin::Canary, None, None),
                     Effect::Unused,
                 ),
             ],
@@ -586,14 +591,19 @@ mod tests {
     fn an_unlisted_answer_has_no_by() {
         let mut search = found(Decided::Unlisted, Vec::new());
         search.bypass = SearchBypass::NotListed;
-        search.policy = Policy::Applied;
+        search.policy = PolicyState::Applied;
         let value = serde_json::to_value(&search).unwrap();
         assert_eq!(value["decision"], "unlisted");
         assert_eq!(value["bypass"], "not-listed");
         assert_eq!(value["policy"], "applied");
         assert!(value.get("by").is_none(), "{value}");
 
-        let allowed = rule(Action::Allow, Origin::Group, None, Some("ads.example.com"));
+        let allowed = rule(
+            Action::Allow,
+            BlockOrigin::Group,
+            None,
+            Some("ads.example.com"),
+        );
         let search = found(Decided::Allowed(allowed), Vec::new());
         let value = serde_json::to_value(&search).unwrap();
         assert_eq!(value["decision"], "allowed");
@@ -608,7 +618,7 @@ mod tests {
     #[test]
     fn rule_text_is_carried_as_data() {
         let text = "^a\"b\\c</script>\u{7}";
-        let by = rule(Action::Block, Origin::Regex, None, Some(text));
+        let by = rule(Action::Block, BlockOrigin::Regex, None, Some(text));
         let body = serde_json::to_string(&found(Decided::Blocked(by), Vec::new())).unwrap();
         assert!(body.contains(r#"^a\"b\\c</script>\u0007"#), "{body}");
         let read: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -652,10 +662,10 @@ mod tests {
     /// keep the action of the rule in `by`.
     #[test]
     fn the_other_words_and_a_decision_that_names_its_action() {
-        let relay = rule(Action::Allow, Origin::PrivateRelay, None, None);
+        let relay = rule(Action::Allow, BlockOrigin::PrivateRelay, None, None);
         let mut search = found(Decided::Blocked(relay), Vec::new());
         search.bypass = SearchBypass::Listed;
-        search.policy = Policy::Bypassed;
+        search.policy = PolicyState::Bypassed;
         let value = serde_json::to_value(&search).unwrap();
         assert_eq!(value["bypass"], "listed");
         assert_eq!(value["policy"], "bypassed");
@@ -664,12 +674,12 @@ mod tests {
             value["by"],
             json!({"action": "block", "origin": "private-relay"})
         );
-        search.policy = Policy::Disabled;
+        search.policy = PolicyState::Disabled;
         assert_eq!(serde_json::to_value(&search).unwrap()["policy"], "disabled");
 
         let entry = rule(
             Action::Block,
-            Origin::Baseline,
+            BlockOrigin::Baseline,
             None,
             Some("ads.example.com"),
         );
@@ -810,7 +820,7 @@ mod tests {
                         format!("{whom:?}"),
                         String::from("default"),
                         SearchBypass::NotListed,
-                        Policy::Applied,
+                        PolicyState::Applied,
                         Decided::Unlisted,
                         Vec::new(),
                     )),

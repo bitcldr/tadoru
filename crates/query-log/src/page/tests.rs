@@ -1369,7 +1369,7 @@ fn place_filters() -> [(&'static str, Filter); 14] {
         (
             "policy",
             Filter {
-                policy: Values::new(vec![crate::Policy::Bypassed]),
+                policy: Values::new(vec![crate::PolicyState::Bypassed]),
                 ..none.clone()
             },
         ),

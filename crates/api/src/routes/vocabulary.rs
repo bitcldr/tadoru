@@ -300,14 +300,14 @@ impl From<query_log::Source> for super::QuerySource {
     }
 }
 
-impl From<query_log::Policy> for super::QueryPolicy {
-    fn from(policy: query_log::Policy) -> Self {
-        use query_log::Policy;
+impl From<query_log::PolicyState> for super::QueryPolicy {
+    fn from(policy: query_log::PolicyState) -> Self {
+        use query_log::PolicyState;
         match policy {
-            Policy::Applied => Self::Applied,
-            Policy::Bypassed => Self::Bypassed,
-            Policy::Disabled => Self::Disabled,
-            Policy::GroupOff => Self::GroupOff,
+            PolicyState::Applied => Self::Applied,
+            PolicyState::Bypassed => Self::Bypassed,
+            PolicyState::Disabled => Self::Disabled,
+            PolicyState::GroupOff => Self::GroupOff,
         }
     }
 }
@@ -324,16 +324,16 @@ pub enum QueryBlockOrigin {
     PrivateRelay,
 }
 
-impl From<query_log::Origin> for QueryBlockOrigin {
-    fn from(origin: query_log::Origin) -> Self {
-        use query_log::Origin;
+impl From<query_log::BlockOrigin> for QueryBlockOrigin {
+    fn from(origin: query_log::BlockOrigin) -> Self {
+        use query_log::BlockOrigin;
         match origin {
-            Origin::Source => Self::Source,
-            Origin::Baseline => Self::Baseline,
-            Origin::Group => Self::Group,
-            Origin::Regex => Self::Regex,
-            Origin::Canary => Self::Canary,
-            Origin::PrivateRelay => Self::PrivateRelay,
+            BlockOrigin::Source => Self::Source,
+            BlockOrigin::Baseline => Self::Baseline,
+            BlockOrigin::Group => Self::Group,
+            BlockOrigin::Regex => Self::Regex,
+            BlockOrigin::Canary => Self::Canary,
+            BlockOrigin::PrivateRelay => Self::PrivateRelay,
         }
     }
 }
@@ -612,7 +612,7 @@ mod tests {
     /// `every_listed_word_reads_back_to_its_source` holds the first set.
     #[test]
     fn every_listed_word_of_an_account_a_group_and_a_row_reads_back_to_its_source() {
-        use query_log::{Column, Kind, Origin, Policy};
+        use query_log::{BlockOrigin, Column, Kind, PolicyState};
         use tadoru_core::{Blocked, Role};
 
         fn back<T, E: Serialize>(name: &str, read: fn(&str) -> Option<T>, wire: fn(T) -> E) {
@@ -630,12 +630,12 @@ mod tests {
         );
         back(
             "QueryPolicy",
-            Policy::from_label,
+            PolicyState::from_label,
             super::super::QueryPolicy::from,
         );
         back(
             "QueryBlockOrigin",
-            Origin::from_label,
+            BlockOrigin::from_label,
             QueryBlockOrigin::from,
         );
         back("QueryKind", Kind::from_label, QueryKind::from);
@@ -664,7 +664,7 @@ mod tests {
     /// The words of the account, client and query log answers, held as the first set is.
     #[test]
     fn every_word_of_an_account_a_group_and_a_row_is_the_word_of_its_label() {
-        use query_log::{Column, Kind, Origin, Policy};
+        use query_log::{BlockOrigin, Column, Kind, PolicyState};
         use tadoru_core::{Blocked, Role};
 
         let roles = [
@@ -728,24 +728,24 @@ mod tests {
         }
 
         let policies = [
-            (Policy::Applied, "applied"),
-            (Policy::Bypassed, "bypassed"),
-            (Policy::Disabled, "disabled"),
-            (Policy::GroupOff, "group-off"),
+            (PolicyState::Applied, "applied"),
+            (PolicyState::Bypassed, "bypassed"),
+            (PolicyState::Disabled, "disabled"),
+            (PolicyState::GroupOff, "group-off"),
         ];
-        assert_eq!(policies.map(|(policy, _)| policy), Policy::ALL);
+        assert_eq!(policies.map(|(policy, _)| policy), PolicyState::ALL);
         for (policy, literal) in policies {
             assert_eq!(word(super::super::QueryPolicy::from(policy)), literal);
             assert_eq!(policy.label(), literal);
         }
 
         let origins = [
-            (Origin::Source, "source"),
-            (Origin::Baseline, "baseline"),
-            (Origin::Group, "group"),
-            (Origin::Regex, "regex"),
-            (Origin::Canary, "canary"),
-            (Origin::PrivateRelay, "private-relay"),
+            (BlockOrigin::Source, "source"),
+            (BlockOrigin::Baseline, "baseline"),
+            (BlockOrigin::Group, "group"),
+            (BlockOrigin::Regex, "regex"),
+            (BlockOrigin::Canary, "canary"),
+            (BlockOrigin::PrivateRelay, "private-relay"),
         ];
         for (origin, literal) in origins {
             assert_eq!(word(QueryBlockOrigin::from(origin)), literal);

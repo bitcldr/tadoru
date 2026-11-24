@@ -1393,7 +1393,7 @@ pub(crate) mod testing {
                 via: Some(std::net::IpAddr::from([10, 0, 0, 5])),
                 name: Some(name.to_string()),
                 answers: 1,
-                block_origin: blocked.then_some(query_log::Origin::Group),
+                block_origin: blocked.then_some(query_log::BlockOrigin::Group),
                 block_group: blocked.then(|| String::from("kids")),
                 block_rule: blocked.then(|| String::from("*.one.example")),
                 // The two columns a cloaked block adds, so a test about the answer's `chain`

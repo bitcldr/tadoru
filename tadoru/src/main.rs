@@ -6390,7 +6390,7 @@ mod tests {
             }
         };
         let rule = |list: &str| pipeline::SearchRule {
-            origin: query_log::Origin::Source,
+            origin: query_log::BlockOrigin::Source,
             list: Some(list.to_owned()),
             text: Some(String::from("*.ads.example.com")),
         };

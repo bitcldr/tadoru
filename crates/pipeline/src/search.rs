@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use blocklist::{Action, Effect};
 use dns_proto::{Name, RecordType};
-use query_log::{Origin, Policy as Standing};
+use query_log::{BlockOrigin, PolicyState};
 use tadoru_core::{ClientName, GroupName};
 
 use crate::{BuiltIn, DnsService, Group, Hit, Judged, built_in, judged};
@@ -49,7 +49,7 @@ pub struct Search {
     pub group: GroupName,
     pub bypass: Bypass,
     /// What a query gets now, in the words of the query log.
-    pub policy: Standing,
+    pub policy: PolicyState,
     /// What the rules answer, even where `policy` says that they did not run.
     pub decision: Decision,
     /// The rules that cover the name, in the order of the test.
@@ -77,7 +77,7 @@ pub enum Decision {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchRule {
     /// The `block_origin` word.
-    pub origin: Origin,
+    pub origin: BlockOrigin,
     /// The source that holds it, the `block_list` column.
     pub list: Option<String>,
     /// The rule as an operator reads it, the `block_rule` column. `None` for a built-in answer,
@@ -147,13 +147,13 @@ impl DnsService {
         };
         let group = settings.group_of(client);
         let standing = if self.blocking_off_at(blocking, Instant::now()) {
-            Standing::Disabled
+            PolicyState::Disabled
         } else if bypass == Bypass::Listed {
-            Standing::Bypassed
+            PolicyState::Bypassed
         } else if !group.blocking {
-            Standing::GroupOff
+            PolicyState::GroupOff
         } else {
-            Standing::Applied
+            PolicyState::Applied
         };
         let (decision, matches) = tested(&ask.name, ask.qtype, group, blocking, &held);
 

@@ -5,7 +5,7 @@ use rusqlite::{Connection, OpenFlags};
 
 use super::{Filter, MAX_VALUES, NameFilter, NamePart, Values};
 use crate::{
-    Cursor, Kind, Live, Policy, Privacy, QueryRow, Reader, Retention, Source, TelemetryStore,
+    Cursor, Kind, Live, PolicyState, Privacy, QueryRow, Reader, Retention, Source, TelemetryStore,
     write_batch,
 };
 
@@ -83,11 +83,11 @@ fn each_filter_matches_what_it_names_and_nothing_else() {
             client: Some("192.0.2.2".parse().unwrap()),
             client_group: Some("adults".to_string()),
             client_name: Some("laptop".to_string()),
-            policy: Policy::Bypassed,
+            policy: PolicyState::Bypassed,
             ..row(20, 28, 2, Source::Cache)
         },
         QueryRow {
-            policy: Policy::GroupOff,
+            policy: PolicyState::GroupOff,
             ..row(30, 16, 3, Source::Blocked)
         },
     ]);
@@ -106,7 +106,7 @@ fn each_filter_matches_what_it_names_and_nothing_else() {
             vec![2],
         ),
         (
-            with(|f| f.policy = Values::new(vec![Policy::GroupOff, Policy::Applied])),
+            with(|f| f.policy = Values::new(vec![PolicyState::GroupOff, PolicyState::Applied])),
             vec![1, 3],
         ),
         (with(|f| f.group = Some("kids".to_string())), vec![1]),

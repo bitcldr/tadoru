@@ -6022,7 +6022,9 @@ impl DnsService {
         let transferring = transfer::asks_transfer(&request);
         let decided = match transferring {
             true => match self.decide_transfer(&request, &ctx, &policy, entry) {
-                transfer::Decision::Answer(answer) => (Some(*answer), query_log::Policy::Applied),
+                transfer::Decision::Answer(answer) => {
+                    (Some(*answer), query_log::PolicyState::Applied)
+                }
                 transfer::Decision::Transfer(transfer) => {
                     return Streamed::Transfer(
                         self.admitted(transfer, &request, &ctx, &policy, asker),
@@ -6069,7 +6071,7 @@ impl DnsService {
                 // as the names of any other answer are.
                 let answer = with_held(answer, Asked::of(&request));
                 let answer = match applied {
-                    query_log::Policy::Applied if recursion => {
+                    query_log::PolicyState::Applied if recursion => {
                         let option = request.edns.is_some();
                         let question = &request.questions[0];
                         let answer =
@@ -6386,9 +6388,9 @@ impl DnsService {
         asker: Asker<'_>,
         held: &blocklist::Sources,
         recursion: bool,
-    ) -> (Option<Answer<'a>>, query_log::Policy) {
+    ) -> (Option<Answer<'a>>, query_log::PolicyState) {
         if let Some(refusal) = edns_refusal(request) {
-            return (Some(refusal), query_log::Policy::Applied);
+            return (Some(refusal), query_log::PolicyState::Applied);
         }
 
         // Exactly one question. Every major server refuses anything else,
@@ -6396,13 +6398,13 @@ impl DnsService {
         if request.questions.len() != 1 {
             return (
                 Some(Answer::code(Rcode::FORMERR)),
-                query_log::Policy::Applied,
+                query_log::PolicyState::Applied,
             );
         }
         if request.flags.opcode() != Opcode::QUERY {
             return (
                 Some(Answer::code(Rcode::NOTIMP)),
-                query_log::Policy::Applied,
+                query_log::PolicyState::Applied,
             );
         }
 
@@ -6417,7 +6419,7 @@ impl DnsService {
         if question.qclass != Class::IN {
             return (
                 Some(Answer::code(Rcode::NOTIMP)),
-                query_log::Policy::Applied,
+                query_log::PolicyState::Applied,
             );
         }
 
@@ -6429,7 +6431,7 @@ impl DnsService {
         if matches!(question.qtype, RecordType::AXFR | RecordType::IXFR) {
             return (
                 Some(Answer::code(Rcode::REFUSED)),
-                query_log::Policy::Applied,
+                query_log::PolicyState::Applied,
             );
         }
 
@@ -6485,7 +6487,7 @@ impl DnsService {
                     true => refused,
                     false => refused.with_extended(InfoCode::PROHIBITED),
                 };
-                return (Some(refused), query_log::Policy::Applied);
+                return (Some(refused), query_log::PolicyState::Applied);
             }
             // `Applied` because no rule of the blocking policy was skipped for this client:
             // the policy does not apply to them at all, which `manual/server/query-log.md` says this
@@ -6494,7 +6496,7 @@ impl DnsService {
             // server resolves for the client, which is where the lists read the question.
             // Found by review, twice over: the first fix returned `Disabled` here, which
             // contradicted the manual and still ran the test while blocking was on.
-            return (None, query_log::Policy::Applied);
+            return (None, query_log::PolicyState::Applied);
         }
 
         // Every name under `resolver.arpa` takes one branch, and it always answers: the encrypted
@@ -6508,7 +6510,7 @@ impl DnsService {
             // question: the setting and the switch, the bypass subnets and the group come before
             // the lists.
             let standing = if self.blocking_off(&policy.settings.blocking) {
-                query_log::Policy::Disabled
+                query_log::PolicyState::Disabled
             } else if policy
                 .settings
                 .blocking
@@ -6516,11 +6518,11 @@ impl DnsService {
                 .iter()
                 .any(|net| net.contains(ctx.client_ip()))
             {
-                query_log::Policy::Bypassed
+                query_log::PolicyState::Bypassed
             } else if !asker.group.blocking {
-                query_log::Policy::GroupOff
+                query_log::PolicyState::GroupOff
             } else {
-                query_log::Policy::Applied
+                query_log::PolicyState::Applied
             };
             return (
                 self.designated(question, ctx, policy, asker.group, held),
@@ -6532,7 +6534,7 @@ impl DnsService {
         // blocking off means off for everybody, not off for everybody the file does not already
         // name.
         if self.blocking_off(&policy.settings.blocking) {
-            return (None, query_log::Policy::Disabled);
+            return (None, query_log::PolicyState::Disabled);
         }
 
         // The blocking test, after the checks above and before the cache below. Two things
@@ -7801,20 +7803,20 @@ impl DnsService {
         policy: &Arc<Policy>,
         held: &blocklist::Sources,
         option: bool,
-    ) -> (Option<Answer<'a>>, query_log::Policy) {
+    ) -> (Option<Answer<'a>>, query_log::PolicyState) {
         let blocking = &policy.settings.blocking;
         // Bypass first, whatever else the file names: a client in it reads `bypassed` even
         // where no source or entry is configured either, and the list stays short enough
         // that scanning it costs nothing worth saving for that
         // case. Found by review, which is why the order is written down.
         if blocking.bypass.iter().any(|net| net.contains(client)) {
-            return (None, query_log::Policy::Bypassed);
+            return (None, query_log::PolicyState::Bypassed);
         }
         // Then the group, which is the third way to answer without testing anything. Its own
         // value in the log rather than `bypassed`: an operator who turned this group off
         // edits `clients.toml`, and one who wrote the bypass list edits `blocking.toml`.
         if !group.blocking {
-            return (None, query_log::Policy::GroupOff);
+            return (None, query_log::PolicyState::GroupOff);
         }
         // Then the two built-in answers, ahead of the lists and the entries. An allow entry must
         // not answer the canary normally, because such an entry is a rule about advertising and
@@ -7828,23 +7830,23 @@ impl DnsService {
         if let Some(kind) = built_in(&question.name, group) {
             return (
                 Some(self.built_in_answer(kind, group, policy, option)),
-                query_log::Policy::Applied,
+                query_log::PolicyState::Applied,
             );
         }
         // Nothing configured for this group that can block a query of this type, so there is
         // nothing to test.
         if tests_nothing(group, blocking, held, question.qtype) {
-            return (None, query_log::Policy::Applied);
+            return (None, query_log::PolicyState::Applied);
         }
 
         match judged(&question.name, question.qtype, group, blocking, held).blocked() {
             Some(hit) => (
                 Some(self.blocked_answer(question, &hit, group, policy, option)),
-                query_log::Policy::Applied,
+                query_log::PolicyState::Applied,
             ),
             // Allowed by a rule and unlisted are the same answer here: the query goes on the
             // way it would have without any list.
-            None => (None, query_log::Policy::Applied),
+            None => (None, query_log::PolicyState::Applied),
         }
     }
 
@@ -12271,7 +12273,7 @@ struct Outcome {
     blocked: Option<Blocked>,
     /// Why `blocked` is empty, when it is: a name nobody blocked, or a client the policy
     /// never ran for.
-    policy: query_log::Policy,
+    policy: query_log::PolicyState,
     /// The Extended DNS Error codes the client received, in wire order.
     extended_errors: Vec<u16>,
 }
@@ -12593,7 +12595,7 @@ struct Blocked {
     /// Which kind of rule matched, which is the `block_origin` column.
     /// Not an `Option` here: every rule that answers came from
     /// somewhere, and the column is empty only for a query nothing blocked.
-    origin: query_log::Origin,
+    origin: query_log::BlockOrigin,
     /// The source that holds the rule, or `None` for the operator's own entry.
     list: Option<String>,
     /// The rule as this server compiled it, which is `name` or `*.name`. `None` where names are
@@ -12655,11 +12657,11 @@ fn count_blocked(source: &str, group: &Group, policy: &Policy) {
 /// `SourceId` in its variant and depends on nothing, and `state` holds what the column stores
 /// and cannot name a `blocklist` type. So the translation
 /// lives here, where both are in view.
-const fn origin_of(origin: blocklist::Origin<'_>) -> query_log::Origin {
+const fn origin_of(origin: blocklist::Origin<'_>) -> query_log::BlockOrigin {
     match origin {
-        blocklist::Origin::Source(_) => query_log::Origin::Source,
-        blocklist::Origin::Baseline => query_log::Origin::Baseline,
-        blocklist::Origin::Group => query_log::Origin::Group,
+        blocklist::Origin::Source(_) => query_log::BlockOrigin::Source,
+        blocklist::Origin::Baseline => query_log::BlockOrigin::Baseline,
+        blocklist::Origin::Group => query_log::BlockOrigin::Group,
     }
 }
 
@@ -12833,10 +12835,10 @@ enum BuiltIn {
 
 impl BuiltIn {
     /// Which kind of answer this is, which is the `block_origin` column.
-    const fn origin(self) -> query_log::Origin {
+    const fn origin(self) -> query_log::BlockOrigin {
         match self {
-            Self::Canary => query_log::Origin::Canary,
-            Self::PrivateRelay => query_log::Origin::PrivateRelay,
+            Self::Canary => query_log::BlockOrigin::Canary,
+            Self::PrivateRelay => query_log::BlockOrigin::PrivateRelay,
         }
     }
 
@@ -13846,10 +13848,10 @@ impl<'a> Judged<'a> {
 
 impl Hit<'_> {
     /// The kind of rule, which is the `block_origin` column.
-    const fn origin(&self) -> query_log::Origin {
+    const fn origin(&self) -> query_log::BlockOrigin {
         match self {
             Self::Name(matched) => origin_of(matched.origin),
-            Self::Pattern(_) => query_log::Origin::Regex,
+            Self::Pattern(_) => query_log::BlockOrigin::Regex,
         }
     }
 
@@ -19327,7 +19329,7 @@ mod tests {
                         assert_eq!(rows[0].source, query_log::Source::Blocked, "{case}");
                         assert_eq!(
                             rows[0].block_origin,
-                            Some(query_log::Origin::Source),
+                            Some(query_log::BlockOrigin::Source),
                             "{case}"
                         );
                         let (name, chain) = match names {
@@ -20383,7 +20385,7 @@ mod tests {
         assert_eq!(rows[0].source, query_log::Source::Local);
         assert_eq!(rows[0].block_list, None);
         assert_eq!(rows[0].block_rule, None);
-        assert_eq!(rows[0].policy, query_log::Policy::Bypassed);
+        assert_eq!(rows[0].policy, query_log::PolicyState::Bypassed);
     }
 
     /// A bypassed client reads `bypassed` even where the file names no source and no entry at
@@ -20402,7 +20404,7 @@ mod tests {
         .await;
 
         let rows = wait_for_rows(&telemetry.store, 1);
-        assert_eq!(rows[0].policy, query_log::Policy::Bypassed);
+        assert_eq!(rows[0].policy, query_log::PolicyState::Bypassed);
     }
 
     /// The decision that a client is bypassed is made before anything is awaited, so a
@@ -20429,7 +20431,7 @@ mod tests {
         assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::SERVFAIL);
 
         let rows = wait_for_rows(&telemetry.store, 1);
-        assert_eq!(rows[0].policy, query_log::Policy::Bypassed);
+        assert_eq!(rows[0].policy, query_log::PolicyState::Bypassed);
     }
 
     /// `policy` describes the client, not the answer, so it survives a serialization failure
@@ -20454,7 +20456,7 @@ mod tests {
         assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::SERVFAIL);
 
         let rows = wait_for_rows(&telemetry.store, 1);
-        assert_eq!(rows[0].policy, query_log::Policy::Bypassed);
+        assert_eq!(rows[0].policy, query_log::PolicyState::Bypassed);
     }
 
     /// The switch off answers a name a list otherwise blocks as though nothing was configured at
@@ -20490,12 +20492,12 @@ mod tests {
 
         // Newest first, so the second query's row comes back before the first's.
         let rows = wait_for_rows(&telemetry.store, 2);
-        assert_eq!(rows[0].policy, query_log::Policy::Applied);
+        assert_eq!(rows[0].policy, query_log::PolicyState::Applied);
         assert_eq!(rows[0].block_list.as_deref(), Some("ours"));
         // The rule as this server spells it, which is not the line the source held: a domain
         // rule covers the name and everything under it, so the row reads `*.ads.example.com`.
         assert_eq!(rows[0].block_rule.as_deref(), Some("*.ads.example.com"));
-        assert_eq!(rows[1].policy, query_log::Policy::Disabled);
+        assert_eq!(rows[1].policy, query_log::PolicyState::Disabled);
         assert_eq!(rows[1].block_list, None);
         assert_eq!(rows[1].block_rule, None);
     }
@@ -20545,8 +20547,8 @@ mod tests {
 
         // Newest first, so the second query's row comes back before the first's.
         let rows = wait_for_rows(&telemetry.store, 2);
-        assert_eq!(rows[0].policy, query_log::Policy::Applied);
-        assert_eq!(rows[1].policy, query_log::Policy::Disabled);
+        assert_eq!(rows[0].policy, query_log::PolicyState::Applied);
+        assert_eq!(rows[1].policy, query_log::PolicyState::Disabled);
     }
 
     /// The switch is read once per query, before anything is awaited, the same guarantee
@@ -20584,7 +20586,7 @@ mod tests {
         );
 
         let rows = wait_for_rows(&telemetry.store, 1);
-        assert_eq!(rows[0].policy, query_log::Policy::Disabled);
+        assert_eq!(rows[0].policy, query_log::PolicyState::Disabled);
     }
 
     /// The canary domain and the two Private Relay names, in the wire form a query carries them.
@@ -20798,7 +20800,7 @@ mod tests {
 
         let rows = wait_for_rows(&telemetry.store, 1);
         let row = rows.first().expect("one row");
-        assert_eq!(row.policy, query_log::Policy::Disabled);
+        assert_eq!(row.policy, query_log::PolicyState::Disabled);
         assert_eq!(row.block_origin, None, "nothing blocked this query");
     }
 
@@ -21318,9 +21320,9 @@ mod tests {
         assert_eq!(
             policies,
             [
-                query_log::Policy::Bypassed,
-                query_log::Policy::Applied,
-                query_log::Policy::Disabled,
+                query_log::PolicyState::Bypassed,
+                query_log::PolicyState::Applied,
+                query_log::PolicyState::Disabled,
             ]
         );
     }
@@ -21368,10 +21370,10 @@ mod tests {
 
         // Newest first.
         let rows = wait_for_rows(&telemetry.store, 2);
-        assert_eq!(rows[0].policy, query_log::Policy::Disabled);
+        assert_eq!(rows[0].policy, query_log::PolicyState::Disabled);
         assert_eq!(rows[0].block_list, None);
         assert_eq!(rows[0].block_rule, None);
-        assert_eq!(rows[1].policy, query_log::Policy::Applied);
+        assert_eq!(rows[1].policy, query_log::PolicyState::Applied);
         assert_eq!(rows[1].block_list.as_deref(), Some("ours"));
     }
 
@@ -21474,7 +21476,10 @@ mod tests {
         let policies: Vec<_> = rows.iter().map(|row| row.policy).collect();
         assert_eq!(
             policies,
-            [query_log::Policy::Disabled, query_log::Policy::Applied,]
+            [
+                query_log::PolicyState::Disabled,
+                query_log::PolicyState::Applied,
+            ]
         );
     }
 
@@ -21507,9 +21512,9 @@ mod tests {
 
         // Newest first.
         let rows = wait_for_rows(&telemetry.store, 2);
-        assert_eq!(rows[0].policy, query_log::Policy::Disabled);
+        assert_eq!(rows[0].policy, query_log::PolicyState::Disabled);
         assert_eq!(rows[0].block_origin, None, "nothing blocked this query");
-        assert_eq!(rows[1].block_origin, Some(query_log::Origin::Canary));
+        assert_eq!(rows[1].block_origin, Some(query_log::BlockOrigin::Canary));
     }
 
     /// The setting off stops the answer of Private Relay for a group that asked for it: both
@@ -21572,7 +21577,10 @@ mod tests {
         let policies: Vec<_> = rows.iter().map(|row| row.policy).collect();
         assert_eq!(
             policies,
-            [query_log::Policy::Disabled, query_log::Policy::Bypassed,]
+            [
+                query_log::PolicyState::Disabled,
+                query_log::PolicyState::Bypassed,
+            ]
         );
     }
 
@@ -21872,8 +21880,8 @@ mod tests {
                 .unwrap_or_else(|| panic!("no row for {asked}"))
         };
         for (asked, origin) in [
-            ("use-application-dns.net.", query_log::Origin::Canary),
-            ("mask.icloud.com.", query_log::Origin::PrivateRelay),
+            ("use-application-dns.net.", query_log::BlockOrigin::Canary),
+            ("mask.icloud.com.", query_log::BlockOrigin::PrivateRelay),
         ] {
             let row = found(asked);
             assert_eq!(row.block_origin, Some(origin), "{asked}");
@@ -21887,7 +21895,7 @@ mod tests {
             assert_eq!(row.chain, None, "no alias chain led here: {asked}");
             assert_eq!(
                 row.policy,
-                query_log::Policy::Applied,
+                query_log::PolicyState::Applied,
                 "nothing bypassed or disabled this query: {asked}"
             );
         }
@@ -21983,7 +21991,7 @@ mod tests {
         assert_eq!(message.rcode(), Rcode::FORMERR);
 
         let rows = wait_for_rows(&telemetry.store, 1);
-        assert_eq!(rows[0].policy, query_log::Policy::Applied);
+        assert_eq!(rows[0].policy, query_log::PolicyState::Applied);
     }
 
     /// A query the policy ran for, and that no rule matched, has empty block columns for the
@@ -22003,7 +22011,7 @@ mod tests {
 
         let rows = wait_for_rows(&telemetry.store, 1);
         assert_eq!(rows[0].block_list, None);
-        assert_eq!(rows[0].policy, query_log::Policy::Applied);
+        assert_eq!(rows[0].policy, query_log::PolicyState::Applied);
     }
 
     /// Each of the four blocking modes answers its own way.
@@ -22396,7 +22404,7 @@ mod tests {
         );
 
         let rows = wait_for_rows(&telemetry.store, 1);
-        assert_eq!(rows[0].policy, query_log::Policy::GroupOff);
+        assert_eq!(rows[0].policy, query_log::PolicyState::GroupOff);
         assert_eq!(
             rows[0].block_group, None,
             "nothing blocked the name, so no group owns the answer"
@@ -22589,7 +22597,7 @@ mod tests {
         let rows = wait_for_rows(&telemetry.store, 1);
         assert_eq!(
             rows[0].block_origin,
-            Some(query_log::Origin::Regex),
+            Some(query_log::BlockOrigin::Regex),
             "the row does not say a pattern blocked it"
         );
         assert_eq!(rows[0].block_list, None, "a pattern belongs to no list");
@@ -22622,7 +22630,7 @@ mod tests {
         );
         assert!(
             rows.iter()
-                .all(|row| row.block_origin == Some(query_log::Origin::Regex)),
+                .all(|row| row.block_origin == Some(query_log::BlockOrigin::Regex)),
             "the origin is not a name, so it stays"
         );
     }
@@ -22920,7 +22928,7 @@ mod tests {
         let rows = wait_for_rows(&telemetry.store, 1);
         assert_eq!(
             rows[0].block_origin,
-            Some(query_log::Origin::Source),
+            Some(query_log::BlockOrigin::Source),
             "the pattern took a block the list made"
         );
         assert_eq!(rows[0].block_list.as_deref(), Some("strict"));
@@ -23100,7 +23108,7 @@ mod tests {
             }
         };
         let rule = |list: &str| SearchRule {
-            origin: query_log::Origin::Source,
+            origin: query_log::BlockOrigin::Source,
             list: Some(list.to_owned()),
             text: Some(String::from("*.example.test")),
         };
@@ -23257,7 +23265,7 @@ mod tests {
             "a group that tests nothing tested a pattern"
         );
         let rows = wait_for_rows(&telemetry.store, 1);
-        assert_eq!(rows[0].policy, query_log::Policy::GroupOff);
+        assert_eq!(rows[0].policy, query_log::PolicyState::GroupOff);
 
         // The same group with blocking on, and the client in `bypass` instead.
         let running = settings_of(&service);
@@ -23292,7 +23300,7 @@ mod tests {
         let rows = wait_for_rows(&telemetry.store, 2);
         assert_eq!(
             rows.iter()
-                .filter(|row| row.policy == query_log::Policy::Bypassed)
+                .filter(|row| row.policy == query_log::PolicyState::Bypassed)
                 .count(),
             1
         );
@@ -24881,7 +24889,7 @@ mod tests {
         assert_eq!(rows[0].chain, None, "a chain of names was written");
         assert_eq!(
             rows[0].block_origin,
-            Some(query_log::Origin::Source),
+            Some(query_log::BlockOrigin::Source),
             "the column under neither switch went with them"
         );
     }
@@ -29363,7 +29371,7 @@ mod tests {
             upstream: Some(String::from("192.0.2.53:53")),
             path: None,
             blocked: None,
-            policy: query_log::Policy::default(),
+            policy: query_log::PolicyState::default(),
             extended_errors: Vec::new(),
         };
         for (store_names, upstream) in [(true, Some("192.0.2.53:53")), (false, None)] {
@@ -29430,7 +29438,7 @@ mod tests {
                     upstream: None,
                     path: Some(Arc::clone(&path)),
                     blocked: None,
-                    policy: query_log::Policy::default(),
+                    policy: query_log::PolicyState::default(),
                     extended_errors: Vec::new(),
                 },
                 Duration::ZERO,
@@ -35456,7 +35464,7 @@ mod tests {
             .find(|row| row.qtype == RecordType::A.value())
             .expect("the blocked question wrote no row");
         assert_eq!(blocked.source, query_log::Source::Blocked);
-        assert_eq!(blocked.policy, query_log::Policy::Applied);
+        assert_eq!(blocked.policy, query_log::PolicyState::Applied);
         assert_eq!(blocked.block_group.as_deref(), Some("default"));
         assert_eq!(blocked.block_list.as_deref(), Some("ours"));
         assert_eq!(blocked.block_rule.as_deref(), Some("*.ads.example.com"));
@@ -35543,16 +35551,19 @@ mod tests {
 
         assert_eq!(
             found("*.ads.example.com"),
-            (Some(query_log::Origin::Source), Some("strict".to_string()))
+            (
+                Some(query_log::BlockOrigin::Source),
+                Some("strict".to_string())
+            )
         );
         assert_eq!(
             found("*.tracker.example.net"),
-            (Some(query_log::Origin::Baseline), None),
+            (Some(query_log::BlockOrigin::Baseline), None),
             "the baseline entries are nobody's list"
         );
         assert_eq!(
             found("*.own.example.org"),
-            (Some(query_log::Origin::Group), None),
+            (Some(query_log::BlockOrigin::Group), None),
             "a group's own entry is not the source the group names"
         );
         // The caller states the order as well as the word, so a name in two tiers reports the
@@ -35560,7 +35571,7 @@ mod tests {
         // nothing else notices. Found by review.
         assert_eq!(
             found("*.both.example.com"),
-            (Some(query_log::Origin::Group), None),
+            (Some(query_log::BlockOrigin::Group), None),
             "the group tier is asked before the baseline one"
         );
     }
@@ -35602,11 +35613,11 @@ mod tests {
         assert_eq!(row.client, None);
         assert_eq!(row.block_rule, None, "the rule is a name");
         assert_eq!(row.block_group, None, "a group of one machine is a client");
-        assert_eq!(row.policy, query_log::Policy::Applied);
+        assert_eq!(row.policy, query_log::PolicyState::Applied);
         assert_eq!(row.block_list.as_deref(), Some("ours"));
         assert_eq!(
             row.block_origin,
-            Some(query_log::Origin::Source),
+            Some(query_log::BlockOrigin::Source),
             "the column under neither switch went with them"
         );
     }
@@ -56578,7 +56589,7 @@ mod tests {
         }
 
         fn rule_of(
-            origin: query_log::Origin,
+            origin: query_log::BlockOrigin,
             list: Option<&str>,
             text: Option<&str>,
         ) -> SearchRule {
@@ -56598,7 +56609,7 @@ mod tests {
         /// the group, source and pattern names fail.
         #[tokio::test]
         async fn by_agrees_with_the_query_path_for_every_origin() {
-            use query_log::Origin;
+            use query_log::BlockOrigin;
             let dir = tempfile::tempdir().unwrap();
             let telemetry = query_log(dir.path());
             let kids = group("kids");
@@ -56617,30 +56628,30 @@ mod tests {
             let cases = [
                 (
                     "ads.example.com",
-                    Origin::Source,
+                    BlockOrigin::Source,
                     Some("strict"),
                     Some("*.ads.example.com"),
                 ),
                 (
                     "tracker.example.net",
-                    Origin::Baseline,
+                    BlockOrigin::Baseline,
                     None,
                     Some("*.tracker.example.net"),
                 ),
                 (
                     "own.example.org",
-                    Origin::Group,
+                    BlockOrigin::Group,
                     None,
                     Some("*.own.example.org"),
                 ),
                 (
                     "pattern.example.org",
-                    Origin::Regex,
+                    BlockOrigin::Regex,
                     None,
                     Some(r"^pattern\."),
                 ),
-                ("use-application-dns.net", Origin::Canary, None, None),
-                ("mask.icloud.com", Origin::PrivateRelay, None, None),
+                ("use-application-dns.net", BlockOrigin::Canary, None, None),
+                ("mask.icloud.com", BlockOrigin::PrivateRelay, None, None),
             ];
             for (text, ..) in cases {
                 answer_as(
@@ -56699,7 +56710,7 @@ mod tests {
             let search = search_of(&service, "ads.example.com", kids_at());
             assert_eq!(
                 search.policy,
-                query_log::Policy::Applied,
+                query_log::PolicyState::Applied,
                 "the disable ended"
             );
             assert!(matches!(**switch.load(), tadoru_core::Switch::OffUntil(_)));
@@ -56713,7 +56724,7 @@ mod tests {
         /// `blocking_off`, which writes the switch back.
         #[test]
         fn a_search_with_the_setting_off_reads_disabled_and_writes_nothing() {
-            use query_log::Policy;
+            use query_log::PolicyState;
             let switch = Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::OffUntil(
                 std::time::Instant::now(),
             )));
@@ -56726,19 +56737,19 @@ mod tests {
             })
             .with_switch(Arc::clone(&switch));
             let blocked = Decision::Blocked(rule_of(
-                query_log::Origin::Source,
+                query_log::BlockOrigin::Source,
                 Some("strict"),
                 Some("*.ads.example.com"),
             ));
 
             set_enabled(&service, true);
             let on = search_of(&service, "ads.example.com", kids_at());
-            assert_eq!(on.policy, Policy::Applied, "the disable ended");
+            assert_eq!(on.policy, PolicyState::Applied, "the disable ended");
             assert_eq!(on.decision, blocked);
 
             set_enabled(&service, false);
             let off = search_of(&service, "ads.example.com", kids_at());
-            assert_eq!(off.policy, Policy::Disabled, "the setting is off");
+            assert_eq!(off.policy, PolicyState::Disabled, "the setting is off");
             assert_eq!(
                 off.decision, blocked,
                 "the rules answer with the setting off"
@@ -56753,7 +56764,7 @@ mod tests {
         /// Breaks it: read the setting in `search` after the group switch.
         #[test]
         fn a_search_for_a_group_that_is_off_reads_disabled_with_the_setting_off() {
-            use query_log::Policy;
+            use query_log::PolicyState;
             let service = grouped(&["ads.example.com"], &[], |key| {
                 vec![Group {
                     name: group("off"),
@@ -56765,13 +56776,13 @@ mod tests {
 
             set_enabled(&service, true);
             let on = search_of(&service, "ads.example.com", kids_at());
-            assert_eq!(on.policy, Policy::GroupOff);
+            assert_eq!(on.policy, PolicyState::GroupOff);
 
             set_enabled(&service, false);
             let off = search_of(&service, "ads.example.com", kids_at());
             assert_eq!(
                 off.policy,
-                Policy::Disabled,
+                PolicyState::Disabled,
                 "the setting comes before the group"
             );
         }
@@ -56783,7 +56794,7 @@ mod tests {
         /// Breaks it: read the setting in `search` after the bypass subnets.
         #[test]
         fn a_search_for_a_bypassed_address_reads_disabled_with_the_setting_off() {
-            use query_log::Policy;
+            use query_log::PolicyState;
             let service = grouped(&["ads.example.com"], &[], |key| {
                 vec![Group {
                     name: group("kids"),
@@ -56805,13 +56816,16 @@ mod tests {
 
             set_enabled(&service, true);
             let on = search_of(&service, "ads.example.com", kids_at());
-            assert_eq!((on.bypass, on.policy), (Bypass::Listed, Policy::Bypassed));
+            assert_eq!(
+                (on.bypass, on.policy),
+                (Bypass::Listed, PolicyState::Bypassed)
+            );
 
             set_enabled(&service, false);
             let off = search_of(&service, "ads.example.com", kids_at());
             assert_eq!(
                 (off.bypass, off.policy),
-                (Bypass::Listed, Policy::Disabled),
+                (Bypass::Listed, PolicyState::Disabled),
                 "the setting comes before the bypass subnets"
             );
         }
@@ -56824,7 +56838,7 @@ mod tests {
         /// policy, or read the switch after the group.
         #[test]
         fn a_search_by_name_does_not_test_bypass() {
-            use query_log::Policy;
+            use query_log::PolicyState;
             let switch = Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::On));
             let service = grouped(&["ads.example.com"], &[], |key| {
                 vec![
@@ -56855,7 +56869,7 @@ mod tests {
             );
             let named = |name: &str| SearchClient::Name(ClientName::new(name).expect("a name"));
             let blocked = Decision::Blocked(rule_of(
-                query_log::Origin::Source,
+                query_log::BlockOrigin::Source,
                 Some("strict"),
                 Some("*.ads.example.com"),
             ));
@@ -56863,7 +56877,7 @@ mod tests {
             let by_address = search_of(&service, "ads.example.com", kids_at());
             assert_eq!(
                 (by_address.bypass, by_address.policy),
-                (Bypass::Listed, Policy::Bypassed)
+                (Bypass::Listed, PolicyState::Bypassed)
             );
             assert_eq!(
                 by_address.decision, blocked,
@@ -56873,14 +56887,14 @@ mod tests {
             let by_name = search_of(&service, "ads.example.com", named("kids"));
             assert_eq!(
                 (by_name.bypass, by_name.policy),
-                (Bypass::NotTested, Policy::Applied)
+                (Bypass::NotTested, PolicyState::Applied)
             );
             assert_eq!(by_name.decision, blocked);
 
             let off = search_of(&service, "ads.example.com", named("off"));
             assert_eq!(
                 (off.bypass, off.policy),
-                (Bypass::NotTested, Policy::GroupOff)
+                (Bypass::NotTested, PolicyState::GroupOff)
             );
             assert_eq!(
                 off.decision, blocked,
@@ -56889,7 +56903,11 @@ mod tests {
 
             switch.store(Arc::new(tadoru_core::Switch::OffUntilRestart));
             let disabled = search_of(&service, "ads.example.com", named("off"));
-            assert_eq!(disabled.policy, Policy::Disabled, "the switch comes first");
+            assert_eq!(
+                disabled.policy,
+                PolicyState::Disabled,
+                "the switch comes first"
+            );
 
             let ask = SearchAsk {
                 name: name_of("ads.example.com"),
@@ -56957,7 +56975,7 @@ mod tests {
         #[test]
         fn an_allow_pattern_that_decides_leaves_the_block_unused() {
             use blocklist::{Action, Effect};
-            use query_log::Origin;
+            use query_log::BlockOrigin;
             let kids = group("kids");
             let service = grouped(&[], &[], |_| {
                 vec![Group {
@@ -56969,10 +56987,10 @@ mod tests {
             });
             let block = |effect| SearchMatch {
                 action: Action::Block,
-                rule: rule_of(Origin::Group, None, Some("*.ads.test")),
+                rule: rule_of(BlockOrigin::Group, None, Some("*.ads.test")),
                 effect,
             };
-            let allow = rule_of(Origin::Regex, None, Some(r"^ok\."));
+            let allow = rule_of(BlockOrigin::Regex, None, Some(r"^ok\."));
 
             let allowed = search_of(&service, "ok.ads.test", kids_at());
             assert_eq!(allowed.decision, Decision::Allowed(allow.clone()));
@@ -56991,7 +57009,7 @@ mod tests {
             let blocked = search_of(&service, "x.ads.test", kids_at());
             assert_eq!(
                 blocked.decision,
-                Decision::Blocked(rule_of(Origin::Group, None, Some("*.ads.test")))
+                Decision::Blocked(rule_of(BlockOrigin::Group, None, Some("*.ads.test")))
             );
             assert_eq!(blocked.matches, [block(Effect::Decides)]);
         }

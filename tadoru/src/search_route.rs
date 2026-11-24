@@ -107,12 +107,12 @@ mod tests {
 
     use blocklist::Effect;
     use dns_proto::{Name, RecordType};
-    use query_log::{Origin, Policy};
+    use query_log::{BlockOrigin, PolicyState};
     use serde_json::json;
     use tadoru_core::{ClientName, GroupName};
     use tokio::sync::{Semaphore, oneshot};
 
-    fn rule(origin: Origin, list: Option<&str>, text: Option<&str>) -> pipeline::SearchRule {
+    fn rule(origin: BlockOrigin, list: Option<&str>, text: Option<&str>) -> pipeline::SearchRule {
         pipeline::SearchRule {
             origin,
             list: list.map(str::to_owned),
@@ -132,37 +132,37 @@ mod tests {
             client: ClientName::new("kids").unwrap(),
             group: GroupName::new("strict").unwrap(),
             bypass,
-            policy: Policy::Applied,
+            policy: PolicyState::Applied,
             decision,
             matches: vec![
                 entry(
                     Action::Block,
-                    rule(Origin::Canary, None, None),
+                    rule(BlockOrigin::Canary, None, None),
                     Effect::Unused,
                 ),
                 entry(
                     Action::Block,
-                    rule(Origin::PrivateRelay, None, None),
+                    rule(BlockOrigin::PrivateRelay, None, None),
                     Effect::Unused,
                 ),
                 entry(
                     Action::Allow,
-                    rule(Origin::Group, None, Some("ads.example.com")),
+                    rule(BlockOrigin::Group, None, Some("ads.example.com")),
                     Effect::Unused,
                 ),
                 entry(
                     Action::Block,
-                    rule(Origin::Baseline, None, Some("*.example.com")),
+                    rule(BlockOrigin::Baseline, None, Some("*.example.com")),
                     Effect::Cancelled,
                 ),
                 entry(
                     Action::Allow,
-                    rule(Origin::Source, Some("a"), Some("ads.example.com")),
+                    rule(BlockOrigin::Source, Some("a"), Some("ads.example.com")),
                     Effect::Cancels,
                 ),
                 entry(
                     Action::Block,
-                    rule(Origin::Regex, None, Some("^ads\\.")),
+                    rule(BlockOrigin::Regex, None, Some("^ads\\.")),
                     Effect::Decides,
                 ),
             ],
@@ -181,7 +181,7 @@ mod tests {
     /// `NotTested` to `not-listed`.
     #[test]
     fn the_answer_keeps_each_field_of_the_query_path() {
-        let decided = pipeline::Decision::Blocked(rule(Origin::Regex, None, Some("^ads\\.")));
+        let decided = pipeline::Decision::Blocked(rule(BlockOrigin::Regex, None, Some("^ads\\.")));
         assert_eq!(
             json_of(found(decided, pipeline::Bypass::NotTested)),
             json!({
@@ -204,7 +204,7 @@ mod tests {
     /// `Unlisted`, or answer `NoClient` as found.
     #[test]
     fn each_decision_becomes_its_own() {
-        let source = rule(Origin::Source, Some("a"), Some("*.example.com"));
+        let source = rule(BlockOrigin::Source, Some("a"), Some("*.example.com"));
         let allowed = json_of(found(
             pipeline::Decision::Allowed(source),
             pipeline::Bypass::Listed,

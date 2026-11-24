@@ -4,7 +4,7 @@
 //! parameter takes. No text of a request goes further than this: `state` binds each value.
 
 use dns_proto::{Name, Rcode, RecordType};
-use query_log::{Filter, MAX_VALUES, NameFilter, NamePart, Policy, Source, Values};
+use query_log::{Filter, MAX_VALUES, NameFilter, NamePart, PolicyState, Source, Values};
 
 use super::Range;
 use crate::problem::Problem;
@@ -29,7 +29,7 @@ pub(super) fn filter_of(asked: &Range) -> Result<Filter, Problem> {
         Some(Err(_)) => return Err(Problem::bad_request("the client has to be an IP address")),
     };
     let sources = Source::ALL.map(Source::label).join(", ");
-    let policies = Policy::ALL.map(Policy::label).join(", ");
+    let policies = PolicyState::ALL.map(PolicyState::label).join(", ");
     Ok(Filter {
         name,
         name_contains,
@@ -46,7 +46,7 @@ pub(super) fn filter_of(asked: &Range) -> Result<Filter, Problem> {
         policy: values(
             "policy",
             asked.policy.as_deref(),
-            Policy::from_label,
+            PolicyState::from_label,
             &policies,
         )?,
         group: one("group", asked.group.as_deref())?,
@@ -210,7 +210,7 @@ pub enum QuerySource {
 }
 
 /// A word of `policy`: whether the blocking policy ran for a query.
-// Held to `Policy` as `QuerySource` is to `Source`.
+// Held to `PolicyState` as `QuerySource` is to `Source`.
 #[derive(Debug, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum QueryPolicy {
@@ -260,7 +260,7 @@ mod tests {
             filter.source,
             Values::new(vec![Source::Cache, Source::Blocked])
         );
-        assert_eq!(filter.policy, Values::new(vec![Policy::GroupOff]));
+        assert_eq!(filter.policy, Values::new(vec![PolicyState::GroupOff]));
         assert_eq!(filter.group.as_deref(), Some("kids"));
         assert_eq!(filter.client_name.as_deref(), Some("kids-tablet"));
         assert_eq!(filter.client, Some([192, 0, 2, 7].into()));
@@ -486,7 +486,7 @@ mod tests {
         );
         assert_eq!(
             words(QueryPolicy::schema()),
-            serde_json::json!(Policy::ALL.map(Policy::label))
+            serde_json::json!(PolicyState::ALL.map(PolicyState::label))
         );
     }
 

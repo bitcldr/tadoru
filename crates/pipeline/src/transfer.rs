@@ -876,7 +876,7 @@ impl DnsService {
                     upstream: None,
                     path: None,
                     blocked: None,
-                    policy: query_log::Policy::Applied,
+                    policy: query_log::PolicyState::Applied,
                     validation: None,
                     extended_errors: Vec::new(),
                 },
