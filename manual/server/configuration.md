@@ -5,11 +5,16 @@ Every setting lives in a TOML file you can edit, and every change becomes a numb
 way underneath. You edit a file, and the watcher turns your edit into a revision. Or you
 call the API, and it writes the file for you.
 
-Most changes take effect with no restart. Seven wait for the next start: moving the metrics
-endpoint, turning it off, changing `udp_workers` for an address that is already served, a
-longer `clock_grace_minutes`, a new `telemetry_storage`, a new `telemetry_memory_mib` while the
-query log runs in memory, and a change of the device of an address that is already served in
-one of the six DNS listen lists, taking the device off the entry too ([A listener on a device](#a-listener-on-a-device)).
+Most changes take effect with no restart. Seven wait for the next start:
+
+- Moving the metrics endpoint.
+- Turning the metrics endpoint off.
+- Changing `udp_workers` for an address that is already served.
+- A longer `clock_grace_minutes`.
+- A new `telemetry_storage`.
+- A new `telemetry_memory_mib` while the query log runs in memory.
+- A change of the device of an address that is already served in one of the six DNS listen lists, taking the device off the entry too ([A listener on a device](#a-listener-on-a-device)).
+
 An address that leaves its list does not wait for a restart. A new address in `listen` takes the new `udp_workers` at once. With
 `udp_workers = 0`, a restart starts one worker per core. So once the machine gains or loses cores,
 an address already served waits for a restart too.
@@ -46,7 +51,7 @@ because every setting in it is about this machine's own network.
 | `exclude_ports`      | `[]`                 | Ports and ranges   | Source ports no query goes out from, such as a port a VPN uses |
 | `rate_bypass`        | `[]`                 | Up to 64 entries   | Clients no rate limit applies to, such as a monitoring box     |
 | `ecs_trust`          | `[]`                 | Up to 64 entries   | Senders whose client subnet option this server honours         |
-| `proxy_protocol_from` | `[]`                | Up to 64 entries   | Load balancers that must send a PROXY protocol header, on every DNS listener. A list of every public address is refused ([Troubleshooting](troubleshooting.md#a-list-of-proxies-the-server-will-not-take)) |
+| `proxy_protocol_from` | `[]`                | Up to 64 entries   | Load balancers that must send a PROXY protocol header, on every DNS listener. A list of every public address is refused ([A list of proxies the server will not take](troubleshooting.md#a-list-of-proxies-the-server-will-not-take)) |
 | `outbound_addresses` | `[]`                 | Up to 64 addresses | Addresses of this machine that queries go out from             |
 | `outbound_proxy`    | `""`                 | `http://` or `socks5://`, an IP address and a port | The proxy of the requests of the server for itself. A request through it never falls back to direct ([Requests through a proxy](#requests-through-a-proxy)) |
 | `outbound_proxy_for` | `["blocklists", "acme", "updates"]` | Any of `blocklists`, `acme`, `updates`, `forwarders`, each once | Which requests use the proxy |
@@ -68,20 +73,20 @@ because every setting in it is about this machine's own network.
 | `telemetry_memory_mib` | `64`              | 16 to 4096 MiB     | The room that a query log in memory may take on its tmpfs. A change waits for a restart. With `"disk"` it does nothing |
 
 `log_level` and `log_format` follow the rules of [Logs and metrics](observability.md). The file names one
-level for every part of the server, and the HTTP and QUIC libraries stay at `info` where the level is louder. A level for each part, such as `info,resolver=debug`, is a value of
+level for every part of the server. The HTTP and QUIC libraries stay at `info` where the level is louder. A level for each part, such as `info,resolver=debug`, is a value of
 the environment variable `TADORU_LOG` alone. The first line of a start already follows `log_format` of this
 file. It follows `log_level` too, where that level is not quieter than the one of the configuration
 that ran last. [Logs and metrics](observability.md) says why. `TADORU_LOG` and `TADORU_LOG_FORMAT`
 still win where they are set.
 
-An entry is an IP address, with a port after it or left out to default to 5300. Six
+An entry is an IP address. A port follows it, or is left out to default to 5300. Six
 kinds of entry are refused, each for its own reason. A name needs the resolver this file
 configures. A wildcard address answers from an address the query did not arrive on, and a
 client discards that reply. An IPv4 address written as an IPv6 address is refused as well.
 `::ffff:192.168.1.5` is one. The server opens every IPv6 listener as IPv6 only, so it takes no
 IPv4 traffic, and it cannot listen on such an address. Write `192.168.1.5`. Port zero gives every worker a different port, and a client
 knows none of them. The same address twice can be bound once, and the second failure names the
-wrong listener. An empty list is a server that answers nothing.
+wrong listener. An empty list is refused too, because a server that listens nowhere answers nobody. Remove the setting to use the default, or name an address.
 
 ### A listener on a device
 
@@ -106,36 +111,35 @@ with no device takes no query that arrives in a VRF, unless `net.ipv4.udp_l3mdev
   `192.168.1.2` is on `eth0`, and it then answers only the queries for that address that arrive on
   `eth1`. A link-local or a loopback IPv6 address must be on the device itself. Where
   `net.ipv4.ip_nonlocal_bind` or `net.ipv6.ip_nonlocal_bind` is 1, the kernel takes any address.
-- The name of a device is 1 to 15 bytes, with no `/`, no `:`, no `@`, no white space and no
+- The name of a device is 1 to 15 bytes. It has no `/`, no `:`, no `@`, no white space and no
   control character, and it is not `.` or `..`. A character whose UTF-8 holds the byte 0xA0, such
   as `à`, is refused too, because the kernel reads that byte as a space. An alias such as `eth0:1`
   is a label of an address, and not a device.
 - An IPv6 address with a scope, such as `[fe80::1%2]:53`, takes no device, because the scope names
   a device too. Write one of them. `[fe80::1]:53@eth0` binds the link-local address of `eth0`.
-  The two forms are two addresses to the server, so a move of a served address from one form to
+  The server counts the two forms as two addresses. A move of a served address from one form to
   the other takes two revisions: one that removes it, then one that adds it.
 - One address and port is named once in a list, whatever the devices. A TCP list and a UDP list
   can share one, as before, such as `tls_listen` and `quic_listen`.
-- A device needs Linux 5.7 or later ([Install](install.md#a-listener-on-a-device)).
+- A device needs Linux 5.7 or later ([A listener on a device](install.md#a-listener-on-a-device)).
 - `console_listen`, `api_listen`, `metrics_listen` and `acme_http_listen` take no device. Nor do
   the queries that this server sends: forwarders and [the walk](glossary.md#walk) keep the routing of the host. An
   address of both `http_listen` and `acme_http_listen` is one socket, with the device of its entry
   of `http_listen`. It keeps that device while it is served, also after it leaves `http_listen`.
 
-A revision checks each device before it is applied. For a new entry with a device, and for a
-change of the device of an address that is served, its removal too, the server binds a socket of
+A revision checks each device before it is applied. This holds for a new entry with a device, and for a
+change of the device of an address that is served, its removal too. The server binds a socket of
 the entry to its device on port 0, and closes it at once. A device that does not exist, or an
 address that its routing table does not hold, refuses the revision. A dry run checks the same,
 and it does not test that the port is free. The check holds at that moment: a device that goes
-away later still stops the next start. A change that waits for a restart is checked once: a later
-revision that asks for the same device, such as an edit of a zone, is not checked again, so it
+away later still stops the next start. A change that waits for a restart is checked once. A later
+revision that asks for the same device, such as an edit of a zone, is not checked again. So it
 is not refused while that device is down.
 
 A change of the device of an address that is already served waits for a restart. The listener
-keeps its socket and its device, the answer of the change names the list in `waits_for_restart`,
+keeps its socket and its device. The answer of the change names the list in `waits_for_restart`,
 and the log names each address with the device it keeps. A socket cannot take another device
-without `CAP_NET_RAW`, which the service does not hold, and a new socket on the served port would
-collide with the old one.
+without `CAP_NET_RAW`, which the service does not hold. A new socket on the served port would collide with the old one.
 
 `name` is a label for a person, such as `dns1` or `dns1.example.net`, and not an identity: a rename
 changes this setting alone. It takes ASCII letters, digits, `-`, `_` and `.`, and refuses anything
@@ -153,7 +157,7 @@ the API on one address, and `api_listen` serves the API alone, for a script on a
 are empty by default, and an empty list binds no port.
 
 An address in `api_listen` serves the API over TLS 1.3. A caller there gets none of the trust that
-the socket gives its owner, so every route that needs an account wants a token or a session.
+the socket gives its owner. So every route that needs an account wants a token or a session.
 [Console and remote API](console.md) shows how to turn it on and call it. An address in
 `console_listen` serves the web console and the API, with the same rules. Only a binary built with the console serves
 it, and any other build refuses an address there.
@@ -168,20 +172,20 @@ unless it is link-local. A link-local address without a scope, such as one that 
 counts as each scope of that address. An address in either list needs `tls_certificate_file` and `tls_private_key_file`, `tls_pkcs12_file`,
 or `acme_names`.
 
-`console_http3 = true` serves each address of `console_listen` over HTTP/3 too, on the UDP port of
+`console_http3 = true` serves each address of `console_listen` over HTTP/3 too. It uses the UDP port of
 the same address and port, with the same certificate and the same rules as over TCP. It takes no
 0-RTT, so a request is never sent before the handshake proves the client. With `console_listen`
 empty, it binds nothing. `api_listen` takes no HTTP/3. An answer of the door over TCP names the UDP
-door in `Alt-Svc`, for a client that is not a proxy of `api_trust`, where no DNS listener holds the
+door in `Alt-Svc`. It does so for a client that is not a proxy of `api_trust`, where no DNS listener holds the
 same UDP port. Open the UDP port in the firewall as well as the TCP port.
-[Console and remote API](console.md#http3) gives its limits.
+[HTTP/3](console.md#http3) gives its limits.
 
 Older releases wrote `api_listen` as one string. A file with `api_listen = ""` or one address in
 quotes still reads, as an empty list or a list of one.
 
 `api_trust` names the reverse proxies whose `api_client_header` the two doors believe. It takes
-addresses and subnets, up to 16. A list that holds every public address of a family is refused,
-because any machine could then choose the address that its failed logins count under. That is
+addresses and subnets, up to 16. A list that holds every public address of a family is refused.
+Any machine could then choose the address that its failed logins count under. That is
 `0.0.0.0/0`, or every IPv4 address but `224.0.0.0/3` and the private and special ranges, or all
 of `2000::/4`, however the entries write it.
 
@@ -197,24 +201,25 @@ Here the doors believe the header of each machine of `192.168.1.0/28` but `192.1
 counts as a client itself. The limit of 16 counts deny entries too, and the list meets the refusals
 of a recursion list. The refusal of a whole family reads the allow entries alone, with no deny entry
 applied. So `["0.0.0.0/0", "!192.168.0.0/16"]` is refused: it trusts every machine of the internet
-but one range. [Troubleshooting](troubleshooting.md#a-list-of-proxies-the-server-will-not-take)
+but one range. [A list of proxies the server will not take](troubleshooting.md#a-list-of-proxies-the-server-will-not-take)
 gives each message.
 
 That refusal reads every public address. The public IPv4 addresses are all of `0.0.0.0/0` but
 `224.0.0.0/3`, `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`,
 `172.16.0.0/12` and `192.168.0.0/16`. In IPv6 it is `2000::/4`, where the registries allocate. So
-`["2000::/4"]`, `["2000::/3"]`, and a list that holds every public IPv4 address but leaves out a
-range that is not public, such as `["1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/5",
+`["2000::/4"]` and `["2000::/3"]` are refused too. A list is refused as well where it holds every
+public IPv4 address but leaves out a range that is not public. An example is
+`["1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/5",
 "16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2", "128.0.0.0/2", "192.0.0.0/3"]`, which leaves out
-`0.0.0.0/8`, are refused too. A build before this one took such lists. A deny
+`0.0.0.0/8`. A build before this one took such lists. A deny
 entry does not change this refusal. The refusal does not keep a narrower list out:
 `["0.0.0.0/1"]` trusts half of the IPv4 addresses and loads, and so do `["3000::/4"]` and the
 NAT64 prefix `["64:ff9b::/96"]`. Name the reverse proxies alone, by address or by their own
 small subnet.
 
 A build older than this one takes no deny entry here, and refuses `node.toml` at the start. Do not
-just delete the deny entries before you install one: the machine that a deny entry left out would
-then be a trusted proxy, and could choose the address that its failed logins count under. Write
+just delete the deny entries before you install one. The machine that a deny entry left out would
+then be a trusted proxy. It could choose the address that its failed logins count under. Write
 the same set with allow entries alone instead. The example above becomes:
 
 ```toml
@@ -224,7 +229,7 @@ api_trust = ["192.168.1.0/30", "192.168.1.4/31", "192.168.1.7", "192.168.1.8/29"
 Where that takes more than 16 entries, name fewer proxies, or write `[]` to trust none.
 
 The doors count failed logins per address. Behind a proxy that is not in `api_trust`, every user
-has the address of the proxy, so one stranger behind it can lock out every user. With the proxy in
+has the address of the proxy. So one stranger behind it can lock out every user. With the proxy in
 `api_trust`, each request counts under the last address of `api_client_header`, which is the
 address that the proxy saw. A proxy in `api_trust` that sends no such address gets 400. A header
 from any other peer changes nothing. A change to either setting counts from the next request.
@@ -243,22 +248,22 @@ on `listen`, and the read and the write wait to DNS over TLS on `tls_listen` too
 A connection reads the three once, when it is accepted. So a change applies to each new
 connection, and a connection that runs keeps the waits it started with. The idle wait counts
 before the first query too, so a client that connects and sends nothing is closed after it.
-DNS over TLS keeps its own idle wait of 30 seconds, because a phone keeps one connection and asks
-again a few seconds later, and a short wait makes it pay a new handshake each time.
+DNS over TLS keeps its own idle wait of 30 seconds. A phone keeps one connection and asks
+again a few seconds later. A short wait makes it pay a new handshake each time.
 
 The read wait is what closes a client that sends one octet a second to hold a place. A long value
 lets one such client hold a place for longer. The write wait closes a client that asks and stops
 reading: each message of an answer or of a zone transfer must leave within it. It is also the last
 allowance of a connection that closes. A connection that stops trusting its relay waits for the
 latest deadline of the queries it admitted, and then one write wait. A connection whose client
-closed its side waits up to 10 minutes for its answers and its zone transfers, or a later deadline
-of a transfer, and then one write wait. Any other end, such as a read wait that ran out, gives the
+closed its side waits up to 10 minutes for its answers and its zone transfers, or up to a later deadline
+of a transfer. Then it waits one write wait. Any other end, such as a read wait that ran out, gives the
 answers still queued one write wait in all. A zone transfer that ends early waits one write wait
 for room to send its last message.
 
-These keep waits of their own: the PROXY header of a load balancer and the TLS handshake, 10
-seconds each, DNS over HTTPS, and DNS over QUIC and HTTP/3, whose streams keep 10 seconds to read
-and to write.
+These keep waits of their own. The PROXY header of a load balancer and the TLS handshake wait 10
+seconds each. DNS over HTTPS keeps its own wait. DNS over QUIC and HTTP/3 keep 10 seconds to read
+and to write on their streams.
 
 ### The backlog and the UDP buffers
 
@@ -281,12 +286,12 @@ The buffers apply to each UDP worker of `listen`, and to the sockets of `quic_li
 `http3_listen`. A burst of queries larger than the receive buffer is dropped by the kernel, and
 `dns_udp_kernel_drops_total` counts it. The kernel caps each buffer at `net.core.rmem_max` or
 `net.core.wmem_max`. Where it gives less than the setting, the server writes a warning that names
-the sysctl, and the socket keeps the size it got. [Install](install.md#the-buffers-of-the-kernel)
+the sysctl, and the socket keeps the size it got. [The buffers of the kernel](install.md#the-buffers-of-the-kernel)
 says how to raise the caps. `dns_udp_socket_buffer_bytes` shows the size of each buffer.
 
 Remove a buffer setting to give each socket back the default of the kernel. On Linux the kernel
-gives an explicit size another way than its default, so where the default is odd, or more than
-twice the cap of now, the socket gets a size near the default, and the server writes a warning
+gives an explicit size another way than its default. So where the default is odd, or more than
+twice the cap of now, the socket gets a size near the default. The server writes a warning
 with both. A restart gives the default exactly.
 
 ### DNS over TLS
@@ -311,7 +316,7 @@ refused, because one TCP port is plain or encrypted, not both. `metrics_listen`,
 To move an address and port from one of `listen`, `tls_listen`, `https_listen` and `http_listen`
 to another, use two revisions. Remove it from the first list in one revision, and add it to the
 second in the next. In one revision, the old listener still holds the port when the new one binds
-it, so the revision is refused with `cannot listen on ...`.
+it. So the revision is refused with `cannot listen on ...`.
 
 An address in `tls_listen` needs a certificate: both files, or `tls_pkcs12_file`. A revision that
 names one file without the other is refused, and so is one that names an address and no
@@ -337,21 +342,21 @@ or a router exports. It takes the rules of the key file, and holds 64 KiB at mos
 the secret `tls_pkcs12_password` of the node, which `PUT /api/node/secrets/tls_pkcs12_password`
 sets, and which no file of the configuration holds. Where no password is set, the server tries the
 empty one. Set the password first, then name the file: a revision whose file the password does not
-open is refused. [Encrypted DNS](encrypted-dns.md#a-certificate-from-a-pkcs-12-file) shows the
-steps, and [Troubleshooting](troubleshooting.md#a-pkcs-12-file-the-server-will-not-take) each
+open is refused. [A certificate from a PKCS #12 file](encrypted-dns.md#a-certificate-from-a-pkcs-12-file) shows the
+steps, and [A PKCS #12 file the server will not take](troubleshooting.md#a-pkcs-12-file-the-server-will-not-take) each
 refusal. The server reads the file at each revision, at the look every 30 seconds where it changed,
 and every hour. A change of the password reads it again at once.
 
-`tls_self_signed = true` makes the server create a certificate of its own, for a node with no
+`tls_self_signed = true` makes the server create a certificate of its own. It is for a node with no
 other source, such as one on a private network with no name in public DNS. It cannot go with
 either PEM file, `tls_pkcs12_file` or `acme_names`: such a revision is refused on
 `tls_self_signed`. The certificate names `tls_server_name`, `localhost`, and each address of
 `tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `console_listen` and `api_listen`.
 It lasts 397 days, and lives in `pki/self-signed/` of the state root. The server makes it again,
-with the same key, 30 days before its end, at a revision that changes those names, and once the
+with the same key, at three times. The first is 30 days before its end. The second is a revision that changes those names. The third is once the
 clock is trusted after a start with no trusted clock: a time client set it, or the grace window of
 the clock ended. A browser warns at the first visit and
-after each new certificate. [Encrypted DNS](encrypted-dns.md#a-certificate-that-the-server-makes)
+after each new certificate. [A certificate that the server makes](encrypted-dns.md#a-certificate-that-the-server-makes)
 says how to check its fingerprint.
 
 The expiry date is not a rule. A server with an expired certificate serves it, and the client
@@ -369,12 +374,12 @@ revision removes the two files, the expiry gauge keeps its last value until the 
 The health report then lists no certificate.
 
 A revision that changes either file serves the new certificate from the next handshake. The
-server also looks at both files every 30 seconds and reads them where one changed, so a
-certificate that certbot renews serves within about a minute without a revision, if the renewed
-files pass the rules below. A connection that is open keeps its session. A revision that leaves both files as they are keeps the
-TLS sessions, so a phone that reconnects resumes its session rather than starting a new one. A
+server also looks at both files every 30 seconds, and reads them where one changed. A
+certificate that certbot renews then serves within about a minute without a revision, if the renewed
+files pass the rules of the key file and the certificate file. A connection that is open keeps its session. A revision that leaves both files as they are keeps the
+TLS sessions. So a phone that reconnects resumes its session rather than starting a new one. A
 session of DNS over TLS or DNS over HTTPS resumes for 12 hours at most
-([encrypted DNS](encrypted-dns.md)).
+([Resumed sessions](encrypted-dns.md#resumed-sessions)).
 
 | Setting                     | Default                                                                                                              | Range            | What it does                                                 |
 | --------------------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------ |
@@ -434,10 +439,9 @@ The server refuses these values:
   zone of yours. A built-in zone, such as `home.arpa` with no zone of yours, does not count. Nor
   does a zone of yours that a built-in zone answers ahead of, such as `arpa` for a name under
   `resolver.arpa`.
-- With `acme_challenge = "dns-01"`, a zone of the record that the authority cannot read: one turned
-  off, one whose `query_from` does not hold every address, which is the default, and an owner at
-  or below a delegation or
-  below a DNAME. A zone that `$INCLUDE` splits is refused too, because the server cannot write a
+- With `acme_challenge = "dns-01"`, a zone of the record that the authority cannot read. Such a
+  zone is one turned off, or one whose `query_from` does not hold every address, which is the
+  default. So is a zone where the owner is at or below a delegation or below a DNAME. A zone that `$INCLUDE` splits is refused too, because the server cannot write a
   record back into it.
 - With `acme_challenge = "dns-01"`, an owner that holds a record of another type than TXT, turned
   off or not, or an ANAME of its own. TXT records at the owner are fine, because the record joins
@@ -452,8 +456,8 @@ The server refuses these values:
 - With `acme_challenge = "dns-01"` on a server with no forwarders and no recursion, a zone of the
   record with a name server whose address the server cannot find. The server asks each name server
   for the record before it tells the authority. It finds an address as an A or AAAA record in the
-  zone of yours that answers the name, or through a `[[forward]]` for the name where no zone of
-  yours answers it first. Glue below a delegation does not count.
+  zone of yours that answers the name. It can also find one through a `[[forward]]` for the name,
+  where no zone of yours answers it first. Glue below a delegation does not count.
 - More than 100 names. One certificate holds 100 at most.
 - An entry of `acme_dns01_skip` that is not an IP address, or that has a port, or is `0.0.0.0` or
   `::`, or is written twice. More than 16 entries, and a list with another `acme_challenge` than
@@ -507,7 +511,7 @@ address of `http_listen` alone gets 403 the moment it connects, and nothing it s
 address that `acme_http_listen` names too reads the request of such a peer, as below. `doh.sock` is in the runtime directory, beside the socket of the management API. Its file
 mode lets the server's own group connect, so add the proxy's user to that group.
 
-One address can be in `http_listen` and in `acme_http_listen`, such as port 80 of a host where the
+One address can be in `http_listen` and in `acme_http_listen`. An example is port 80 of a host where the
 authority of ACME checks and a reverse proxy sends DoH. One socket then serves both:
 
 - A sender in `http_trust` is the proxy. It gets DoH as on `http_listen`, over HTTP/1.1 or HTTP/2,
@@ -518,13 +522,13 @@ authority of ACME checks and a reverse proxy sends DoH. One socket then serves b
   once the head is read, and the connection closes.
 - The sender is the source that a PROXY header names, where the peer is in `proxy_protocol_from`.
   So a load balancer that is not in `http_trust` makes nobody behind it a proxy. At most 64 of its
-  connections wait for their header at once, apart from the 64 of the challenge, and one whose
-  header names a sender outside `http_trust` takes a place of the challenge then, or is closed.
+  connections wait for their header at once, apart from the 64 of the challenge. A connection whose
+  header names a sender outside `http_trust` then takes a place of the challenge, or is closed.
 
 An address of `acme_http_listen` alone serves the challenge to everybody, reads no PROXY header,
 and counts no client against the limits of connections. A revision that moves an address between
 `http_listen`, `acme_http_listen` and both keeps its socket. A connection keeps what it got at its
-accept, and each request of a proxy reads the revision that answers it, so a proxy whose address
+accept. Each request of a proxy reads the revision that answers it. So a proxy whose address
 leaves `http_listen` gets no answer to its next DoH request.
 
 A proxy names the client in a header, and the server reads the last address of the last
@@ -536,20 +540,21 @@ not held to the cap of connections per client, because it carries the connection
 
 A list whose allow entries together hold every public address of a family is refused, such as
 `["0.0.0.0/0"]`, `["0.0.0.0/1", "128.0.0.0/1"]`, `["::/0"]` or `["2000::/4"]`. Any machine that reaches a DoH
-listener could then name a client of your network, and so get past `encrypted_allow_recursion`,
+listener could then name a client of your network. It would get past `encrypted_allow_recursion`,
 the client rules, the bypass list of blocking and the limits of each client. A deny entry beside
 such a list does not change that. A build before this one took such a list, so a `node.toml` that
 loaded before stops the start after the upgrade.
-[Troubleshooting](troubleshooting.md#a-list-of-proxies-the-server-will-not-take) gives the
+[A list of proxies the server will not take](troubleshooting.md#a-list-of-proxies-the-server-will-not-take) gives the
 message. Name the reverse proxies instead, by address or by their own subnet.
 
 That refusal reads every public address. The public IPv4 addresses are all of `0.0.0.0/0` but
 `224.0.0.0/3`, `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`,
 `172.16.0.0/12` and `192.168.0.0/16`. In IPv6 it is `2000::/4`, where the registries allocate. So
-`["2000::/4"]`, `["2000::/3"]`, and a list that holds every public IPv4 address but leaves out a
-range that is not public, such as `["1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/5",
+`["2000::/4"]` and `["2000::/3"]` are refused too. A list is refused as well where it holds every
+public IPv4 address but leaves out a range that is not public. An example is
+`["1.0.0.0/8", "2.0.0.0/7", "4.0.0.0/6", "8.0.0.0/5",
 "16.0.0.0/4", "32.0.0.0/3", "64.0.0.0/2", "128.0.0.0/2", "192.0.0.0/3"]`, which leaves out
-`0.0.0.0/8`, are refused too. A build before this one took such lists. A deny
+`0.0.0.0/8`. A build before this one took such lists. A deny
 entry does not change this refusal. The refusal does not keep a narrower list out:
 `["0.0.0.0/1"]` trusts half of the IPv4 addresses and loads, and so do `["3000::/4"]` and the
 NAT64 prefix `["64:ff9b::/96"]`. Name the reverse proxies alone, by address or by their own
@@ -564,12 +569,12 @@ http_trust = ["10.0.0.0/29", "!10.0.0.5"]
 ```
 
 Here the server believes the header of each machine of `10.0.0.0/29` but `10.0.0.5`. That machine
-is a client: `http_listen` gives it 403, and `https_listen` and `http3_listen` read no header from
+is a client. `http_listen` gives it 403. `https_listen` and `http3_listen` read no header from
 it and count its connections. The limit of 64 counts deny entries too, and the list meets the
 refusals of a recursion list.
 
 A build older than this one takes no deny entry here, and refuses `node.toml` at the start. Do not
-just delete the deny entries before you install one: the machine that a deny entry left out would
+just delete the deny entries before you install one. The machine that a deny entry left out would
 then be a trusted proxy. It could name any client address, and so get past
 `encrypted_allow_recursion`, the client rules and the limits of each client. Write the same set
 with allow entries alone instead. The example above becomes:
@@ -585,8 +590,8 @@ Where that takes more than 64 entries, name fewer proxies, or write `[]` to trus
 `https://dns.example.net/dns-query` with the default.
 
 The counter `dns_https_responses_total` counts the responses of the HTTP listeners by `status`
-and by `version`, which is `1.1`, `2` or `3`. The answers of the challenge of ACME do not count,
-and the 403 of a sender outside `http_trust` on an address of `acme_http_listen` too does.
+and by `version`, which is `1.1`, `2` or `3`. The answers of the challenge of ACME do not count.
+The 403 of a sender outside `http_trust` on an address of `acme_http_listen` does count.
 A run of 403 or 400 is most often a client or a proxy set up wrong. 403 is a peer outside
 `http_trust`, or one that a deny entry of that list holds, so check the entries that start with
 `!`. 400 is a request the server cannot use, for example a trusted proxy that names no
@@ -598,7 +603,7 @@ request that is not HTTP at all gets its answer from the HTTP library and is not
 ### DNS over QUIC
 
 Five settings turn on DNS over QUIC (DoQ) and DNS over HTTPS on HTTP/3 (DoH3). QUIC runs over UDP
-and carries each query on its own stream, so a lost packet does not hold up every query behind it,
+and carries each query on its own stream. So a lost packet does not hold up every query behind it,
 as it does on TCP. A listener
 starts when the revision that names it is applied, and stops when a revision removes it. A
 connection that is open then gets a close at once. No restart is needed.
@@ -618,7 +623,7 @@ that `listen` holds, and the two cannot share one. An address and port in `tls_l
 `https_listen` can also be in a QUIC list, because those use TCP. Port 853 for both DoT and DoQ is
 the usual setup. An address in either list needs the two certificate files of DNS over TLS. A
 response of `https_listen` names the `http3_listen` port on the same IP address in an Alt-Svc
-header, such as `h3=":443"; ma=86400`, so a browser can move to HTTP/3 by itself.
+header, such as `h3=":443"; ma=86400`. So a browser can move to HTTP/3 by itself.
 
 The three numbers apply to every QUIC listener, including the ones that run when a revision
 changes them. A connection that is open keeps the numbers it started with. The server announces
@@ -640,10 +645,9 @@ it asked, and can move to them. Two settings name what the answer says.
 `tls_server_name` is a host name of two labels or more, such as `dns.example.net`, with no final
 dot. An IP address, a wildcard, and `resolver.arpa` or a name under it are refused. A name here
 needs an address in `tls_listen`, `https_listen`, `quic_listen`, `http3_listen`, `console_listen` or
-`api_listen`, and a revision with a name and none of those is refused. So a node that serves the
-console alone can hold a name. Without a name, with `advertise_encrypted = false`, or with no
-address in the first four lists, the answer names no listener, and every client stays on the
-transport it chose. Such a node reports no problem of discovery in its health, whatever its name.
+`api_listen`. A revision with a name and none of those is refused. So a node that serves the
+console alone can hold a name. Without a name, with `advertise_encrypted = false`, or
+with no address in the first four lists, the answer names no listener. Every client then stays on the transport it chose. Such a node reports no problem of discovery in its health, whatever its name.
 
 ### Which address a query goes out from
 
@@ -672,14 +676,18 @@ line per query that fell back.
 ### Requests through a proxy
 
 Four settings name a proxy for the requests that the server makes for itself, and which requests
-use it. A request through the proxy never falls back to a direct connection: where the proxy fails,
+use it. A request through the proxy never falls back to a direct connection. Where the proxy fails,
 the request fails, and its words name the proxy. The proxy looks up the name of each request, and
-this machine looks up nothing for it. A change of the four settings applies with no restart: at
+this machine looks up nothing for it.
+
+A change of the four settings applies with no restart. It applies at
 the next request of ACME and of a forwarder, and for the lists at their next download. A pass
-over the lists looks at the configuration last just before each download: where a change came in
-by then, the download does not start, and that list is read again after the delay of a retry,
+over the lists looks at the configuration last just before each download. Where a change came in
+by then, the download does not start. That list is read again after the delay of a retry,
 about half a minute. A change after that look does not reach a download that started, which keeps
-the routes it started with. The walk from the root, the stub zones,
+the routes it started with.
+
+The walk from the root, the stub zones,
 NOTIFY, the probes of DNS-01 and the DNS client always go direct.
 
 ```toml
@@ -696,21 +704,21 @@ outbound_proxy_user = "dns"
   never sits in the file. A path, a query and a fragment are refused too. A refusal never repeats
   the value.
 - `outbound_proxy_for` names the requests that use the proxy: `blocklists` for the downloads of the
-  lists, `acme` for the requests of ACME, `updates` for the [update check](#the-update-check), and
+  lists, `acme` for the requests of ACME, `updates` for [The update check](#the-update-check), and
   `forwarders` for the forwarders. Each word goes once, in lower case. An empty list beside a
   proxy is refused, because the proxy would carry nothing.
 
-  The forwarders are left out by default. Many HTTP proxies tunnel to port 443 alone, so a
-  forwarder of DNS over TLS on port 853, or a plain one on port 53, fails through them, and every
-  query with it. Add `forwarders` only where the proxy carries those ports, as a SOCKS5 proxy such
+  The forwarders are left out by default. Many HTTP proxies tunnel to port 443 alone. A
+  forwarder of DNS over TLS on port 853, or a plain one on port 53, then fails through them. So
+  does every query with it. Add `forwarders` only where the proxy carries those ports, as a SOCKS5 proxy such
   as Tor does. Through a proxy, a plain forwarder asks over TCP alone, and a forwarder of QUIC or
   HTTP/3 is refused, because a proxy carries TCP alone.
 - `outbound_proxy_bypass` names what goes direct. A host suffix such as `lan` holds `lan` and every
   name under it, by whole labels, so `nas.lan` goes direct and `plan` does not. An address or a
   subnet holds the addresses in it. A name is never looked up to test it against a subnet. Case, a
-  final dot and the IPv6 form of an IPv4 address make no new entry, so `LAN.` and `lan` are one
-  entry, and the second is refused. A suffix with a leading dot, such as `.lan`, a suffix under
-  `onion`, and a subnet with a bit set past its prefix, such as `10.1.2.3/8`, are refused.
+  final dot and the IPv6 form of an IPv4 address make no new entry. So `LAN.` and `lan` are one
+  entry, and the second is refused. These are refused: a suffix with a leading dot, such as `.lan`;
+  a suffix under `onion`; and a subnet with a bit set past its prefix, such as `10.1.2.3/8`.
 - `outbound_proxy_user` is the user, where the proxy asks for one. It is 1 to 255 bytes, counted
   in bytes, not characters. Through an HTTP proxy, it holds no colon and no control character,
   because Basic authentication cannot carry them. With no proxy, the 1 to 255 bytes alone are
@@ -719,20 +727,20 @@ outbound_proxy_user = "dns"
   and the password with no encryption on the network to the proxy.
 
 An encrypted forwarder that names no addresses, such as `tls://dns.example`, is taken only where
-its route is a SOCKS5 proxy with `forwarders` in `outbound_proxy_for`: the proxy looks the name up.
+its route is a SOCKS5 proxy with `forwarders` in `outbound_proxy_for`. The proxy looks the name up.
 A name under `onion`, such as the hidden resolver of a public resolver, takes that form alone. On any
-other route the entry is refused with "names no addresses", and so is a change of `node.toml` that
-takes the SOCKS5 route away from such an entry ([Troubleshooting](troubleshooting.md)).
+other route the entry is refused with "names no addresses". So is a change of `node.toml` that
+takes the SOCKS5 route away from such an entry ([A forwarder with no addresses after a change of the proxy](troubleshooting.md#a-forwarder-with-no-addresses-after-a-change-of-the-proxy)).
 
-A change of the route of a forwarder, such as another proxy, or a user set or taken away, empties
-the cache of answers, because an answer or a failure that came through one proxy is not one of
-another. The routes of the lists, of ACME and of the update check leave the cache as it is, and so
+A change of the route of a forwarder empties the cache of answers. Such a change is another
+proxy, or a user set or taken away. An answer or a failure that came through one proxy is not one
+of another. The routes of the lists, of ACME and of the update check leave the cache as it is, and so
 do a new password and another user.
 
 ### The update check
 
 With `update_check = true`, the server asks the list of releases of the project on GitHub, about
-once a day, whether a newer release than the one that runs is out. `GET /api/info` then gives the
+once a day. It asks whether a newer release than the one that runs is out. `GET /api/info` then gives the
 field `update` to every role, which the console can show. The server never downloads or
 installs a release: it names one, and you decide. A new value of either setting takes effect at
 once, with no restart.
@@ -742,12 +750,12 @@ update_check = true
 update_prereleases = false
 ```
 
-- The first check comes 1 to 10 minutes after the check turns on, at a random moment, and each
-  next one about a day later, at most 25 hours. After a failure, the next try waits 1 hour, then
+- The first check comes 1 to 10 minutes after the check turns on, at a random moment. Each
+  next one comes about a day later, at most 25 hours. After a failure, the next try waits 1 hour, then
   2, 4, 8, 16 and 24 hours, plus up to a quarter more. Where GitHub names a wait, the check waits
   for the larger of the two, at most 30 hours.
 - A failure keeps what the last good check found, marked `failed` with its `reason`.
-  [Troubleshooting](troubleshooting.md#the-update-check-fails) gives each reason.
+  [The update check fails](troubleshooting.md#the-update-check-fails) gives each reason.
 - A pre-release counts only with `update_prereleases = true`, or where the server runs a
   pre-release itself, such as a build of `main`, `0.1.0-dev.42`.
 - An empty list of releases is a good check that found nothing. Today the check ends with
@@ -763,8 +771,8 @@ What the request tells others:
   `User-Agent`. Nothing else goes: no name of the node, no setting, no token.
 - With `updates` in `outbound_proxy_for`, as by default, and a proxy set, the check goes through
   the proxy and never falls back to direct ([Requests through a proxy](#requests-through-a-proxy)).
-  The one exception is `outbound_proxy_bypass`: an entry that holds `api.github.com`, such as
-  `github.com`, sends the check direct, and then GitHub, the resolver and the network path learn
+  The one exception is `outbound_proxy_bypass`. An entry that holds `api.github.com`, such as
+  `github.com`, sends the check direct. GitHub, the resolver and the network path then learn
   what the next point says. The proxy learns that this node reaches `api.github.com`, and the
   request to it crosses the network in the clear.
 - Direct, the resolver of this machine learns the name `api.github.com`, and the network path sees
@@ -786,7 +794,7 @@ nothing beyond it. A resolver that answers the whole internet is found within ho
 used to send large answers to somebody else's address.
 
 Two kinds of query need this list and one does not. A name this server holds a zone for is
-answered whatever the list says, to a client that `query_from` of the zone holds, because that
+answered whatever the list says, to a client that `query_from` of the zone holds. That
 answer is data on this machine. Over plain UDP, such an answer to a client outside this list counts
 against the rate limits ([How much one client can ask](#how-much-one-client-can-ask)). A name it has
 to ask an upstream about needs the list. So does a name already in the cache, because a
@@ -815,7 +823,7 @@ allow_recursion = [
 ```
 
 A written list replaces the default rather than adding to it, so keep the ranges you still
-want. An entry is an address or a subnet, and a subnet whose address holds a bit outside
+want. An entry is an address or a subnet. A subnet whose address holds a bit outside
 its own prefix is refused: write `192.168.1.0/24` rather than `192.168.1.42/24`. One range
 named twice is refused as well. So is an IPv4 entry written as an IPv6 one, such as
 `::ffff:192.168.1.0/120`. A client of it arrives as an IPv4 address, and the entry matches
@@ -851,7 +859,7 @@ also refuses a list where an entry cannot mean what it says:
   `"10.1.0.0/17"` and `"10.1.128.0/17"`. Removing it changes nothing.
 
 A wrong range is the usual cause of each of them.
-[Troubleshooting](troubleshooting.md#a-recursion-list-the-server-will-not-take) gives each message.
+[A recursion list the server will not take](troubleshooting.md#a-recursion-list-the-server-will-not-take) gives each message.
 
 A build older than this one takes no deny entry. It reads `!10.1.0.0/16` as text that is not an
 address, so it refuses `node.toml` and does not start. Do not just delete the deny entries before
@@ -866,14 +874,14 @@ allow_recursion = [
 ]
 ```
 
-Where that takes more than 64 entries in either list, use fewer allow entries whose ranges all
+Where that takes more than 64 entries in either list, use fewer allow entries. Their ranges must all
 stay inside the set that the list allowed, so that no client gets recursion it did not have. Or
 write `[]` for that list, which resolves for nobody. This holds for `allow_recursion` and
 `encrypted_allow_recursion` alike.
 
 An ANAME whose target a `[[forward]]` or a stub zone answers needs the `query_from` of its zone
 inside this list. That check reads the list with its deny entries applied, so a denied subnet
-inside that `query_from` is a hole, and the ANAME is refused ([Zones](zones.md)).
+inside that `query_from` is a hole, and the ANAME is refused ([Local Zones](zones.md)).
 
 Do not write `0.0.0.0/0` or `::/0`. Each one opens this server to every client on the
 internet, and both together open it to every client of either kind. The server accepts them,
@@ -906,7 +914,7 @@ of time. Such a failure says nothing about the name, so it is not remembered for
 The subnet that asked gets SERVFAIL for that same name and type for one second instead, without
 a new lookup.
 
-A client can also hold `rate_connections` TCP connections open at once, 20 by default, and open five
+A client can also hold `rate_connections` TCP connections open at once, 20 by default. It can open five
 times as many in a minute, times `rate_window_minutes` in its window. The subnet gets eight times
 each. A connection past either is closed before this server reads it. These two count every client,
 the ones outside `allow_recursion` as well, because an open connection costs this server a slot
@@ -914,40 +922,39 @@ whatever it asks.
 
 Each client's window starts at its first query, and lasts `rate_window_minutes`, one minute by
 default. Each limit of a minute holds that many times as much over the window. With 5, a client
-can send 5000 queries in its five minutes, and open 5 × `rate_connections` × 5 connections,
-which is 500 at the default. The whole of a window can come at once: with 60, a client can send
-60000 queries in its first minute and then nothing for an hour. The questions waiting and the
+can send 5000 queries in its five minutes. It can open 5 × `rate_connections` × 5 connections,
+which is 500 at the default. The whole of a window can come at once. With 60, a client can send
+60000 queries in its first minute, and then nothing for an hour. The questions waiting and the
 connections open are counts of now, so the window does not change them.
 
 The count survives a change to the configuration. A change of `rate_window_minutes` applies to every
 client at once. A longer window extends the window that runs, with what the client sent in it. A
 shorter one ends each window that is already older than it. The table of counts holds up to 65536
 clients. Where it has no room for a new one, the server drops the entry of a client that is past its
-window, or under half of every limit, and that client starts a new window at its next query. The
-entry of a client at or over half of a limit is not dropped before its window ends, so with 60 it
+window, or under half of every limit. That client starts a new window at its next query. The
+entry of a client at or over half of a limit is not dropped before its window ends. So with 60 it
 can stay for up to an hour from the start of its window. An entry with a question waiting or a
 connection open is not dropped while they last.
 
 A client outside `allow_recursion` is counted on what your zones answer it over plain UDP. The
-source of a datagram can be forged, and a zone answer goes to the address that the datagram names,
-so without a count your zones send large answers to somebody else for small queries. The count is
-of its own, in a second table of the same size, so strangers who fill it never take the counts of
+source of a datagram can be forged, and a zone answer goes to the address that the datagram names.
+So without a count your zones send large answers to somebody else for small queries. The count is
+of its own, in a second table of the same size. So strangers who fill it never take the counts of
 the clients of your network. It uses the same settings: `rate_udp_queries_per_minute`, or
 `rate_queries_per_minute` where the bar of UDP is 0, `rate_window_minutes`, `rate_prefix` and
 `rate_bypass`. Past the bar, such a client gets an empty answer with the TC bit set and the code of
-the answer it would have got, so a real client asks again over TCP and gets its answer there. An
-answer with no record and no Extended DNS Error in it, such as a bare REFUSED, FORMERR or NOTIMP, is
-not counted, because it is about the size of the query. Where such an answer comes out longer than
+the answer it would have got. So a real client asks again over TCP and gets its answer there. An
+answer with no record and no Extended DNS Error in it, such as a bare REFUSED, FORMERR or NOTIMP, is not counted. It is about the size of the query. Where such an answer comes out longer than
 the query, it is counted. Over TCP, DoT, DoH, DoQ and DoH over HTTP/3 such a client is not counted
-per query: a handshake proves its address, and the caps on connections hold.
+per query. A handshake proves its address, and the caps on connections hold.
 
 This bounds what a forged query can make your server send. It does not remove it. Under the bar, a
-zone answer can still be larger than the query: a long TXT set, a NXDOMAIN with its SOA, or a
+zone answer can still be larger than the query. Examples are a long TXT set, a NXDOMAIN with its SOA, or a
 delegation with its glue. The zones that this build serves itself answer every client, and they
 are counted the same way. Only a client in `rate_bypass`, and a server with both bars at 0, are not
 bounded at all. `query_from` decides who reads your zones at all.
 
-`rate_prefix = "32/128"` makes the subnet the address, so two addresses are never counted together,
+`rate_prefix = "32/128"` makes the subnet the address. So two addresses are never counted together,
 and the SERVFAIL of one second is for the address that asked. Write `"16/48"` to count a larger
 network as one. A change of `rate_prefix` applies at once:
 
@@ -968,7 +975,7 @@ source can be forged, and the answer to a forged source goes to the victim, so y
 lower. A client that proved its address in a TCP or QUIC handshake keeps `rate_queries_per_minute`.
 A query over plain UDP passes while the count of its window is under this bar. A query over TCP, DoT, DoH,
 DoQ or DoH over HTTP/3 passes while the same count is under `rate_queries_per_minute`. So a query
-over TCP spends what UDP can send too: with a UDP bar of 1000, a client that sent 900 queries over
+over TCP spends what UDP can send too. With a UDP bar of 1000, a client that sent 900 queries over
 TCP has 100 left over UDP. The subnet gets eight times each bar. Without the setting, UDP takes the
 value of `rate_queries_per_minute`, and the count is the one of before. Zero turns a bar off for
 its transports:
@@ -981,12 +988,12 @@ its transports:
 | 0                                | 0, or not set                        | Counts nothing                                                 |
 
 Where the table of counts is full, the entry of a client at or over half of the lower bar that is on
-is not dropped before its window ends, whatever transport the new clients use. A refusal under either bar
+is not dropped before its window ends. This holds whatever transport the new clients use. A refusal under either bar
 has `limit="queries"` in the log line and in `dns_rate_limited_total`.
 
 `rate_bypass` in `node.toml` names the clients no limit applies to, such as a monitoring box
 that asks every name every minute. It takes addresses and subnets, up to 64, and refuses what
-`allow_recursion` refuses. Zero in `rate_queries_per_minute` turns its bar off for everybody: a
+`allow_recursion` refuses. Zero in `rate_queries_per_minute` turns its bar off for everybody. A
 query over TCP, DoT, DoH, DoQ or DoH over HTTP/3 is then never refused, and it is still counted
 where the bar of UDP is on. Where `rate_udp_queries_per_minute` is not set, zero turns UDP off too,
 and nothing is counted.
@@ -1007,29 +1014,29 @@ public suffix this server does not know in `ecs_exclude`. Only the recursive mod
 option. A forwarder does not get it.
 
 `ecs_network` names the network that queries carry in place of the address of a client that sent
-no option, one network of each family at most, such as `["192.0.2.0/24", "2001:db8:5::/48"]`.
+no option. It takes one network of each family at most, such as `["192.0.2.0/24", "2001:db8:5::/48"]`.
 Those two are documentation networks, which the check refuses in a real file, so write your own.
-It is for a server whose walk leaves through a network that is not the network of its clients: a
-tunnel, a hosted network, a second line, or a house whose clients are on private addresses. Every
-client of that family that sent no option then sends this network, on a private address or on a
-public one, and every such client shares one cached answer. A client whose option this server
+It is for a server whose walk leaves through a network that is not the network of its clients.
+Examples are a tunnel, a hosted network, a second line, or a house whose clients are on private
+addresses. Every client of that family that sent no option then sends this network, on a private
+address or on a public one. Every such client shares one cached answer. A client whose option this server
 ignores, and a client that sends a SOURCE of 0, still send nothing. A trusted client that names
 its own subnet still sends that subnet. A client of the other family sends as before. The answer to
 a client carries no option, because the client sent none.
 
 The setting costs privacy. Each authoritative server that the walk asks, past the root, the
 top-level domains, the public suffixes and `ecs_exclude`, learns the network, for each question of
-each client of its family, and so can anyone who watches that traffic. Where the walk leaves
+each client of its family. So can anyone who watches that traffic. Where the walk leaves
 through a tunnel, that server learns the network only through the option, so the option tells it
 what the tunnel hides. RFC 7871 section 10 tells a resolver behind NAT not to send its external
 address, and this setting can send it. That departure is on purpose. Leave the setting empty if
 you do not want the servers of each zone to learn where your clients are.
 
 A plain answer does not always come from the declared network. Where the cache has no answer
-tailored to that network, a client reads a plain answer that the cache holds, which a query with no
-option fetched: a query of an ignored option or a SOURCE of 0, or one to a zone in `ecs_exclude`.
-Such an answer was placed for the address that the walk leaves from, such as the end of a tunnel,
-because a server never adds an option that nobody asked for (RFC 7871 section 7.2.1). A tailored
+tailored to that network, a client reads a plain answer that the cache holds. A query with no
+option fetched it: a query of an ignored option or a SOURCE of 0, or one to a zone in `ecs_exclude`.
+Such an answer was placed for the address that the walk leaves from, such as the end of a tunnel.
+A server never adds an option that nobody asked for (RFC 7871 section 7.2.1). A tailored
 answer of the network, once the cache holds one, wins over it.
 
 Each network must route on the internet. The check reads the first address of the network, which
@@ -1047,11 +1054,11 @@ is what the option carries. It refuses each range that the IANA special-purpose 
 
 So `172.0.0.0/8` passes, and `172.16.0.0/12` does not. The same check decides whether a client's
 own address, or a subnet that a trusted sender names, goes out at all. A network is
-no longer than the bits that `ecs_send` sends of its family: with `"24/56"`, a `/25` is refused and
+no longer than the bits that `ecs_send` sends of its family. With `"24/56"`, a `/25` is refused and
 a `/20` goes out as a `/20`. It needs `ecs_send` on. To turn `ecs_send` off, empty `ecs_network`
 first, or in the same change. A change of the network empties the cache of answers, because the
 answers it holds were placed for the old one.
-[Troubleshooting](troubleshooting.md#an-ecs_network-the-server-will-not-take) lists each refusal.
+[An `ecs_network` the server will not take](troubleshooting.md#an-ecs_network-the-server-will-not-take) lists each refusal.
 
 `ecs_accept = "trusted"` makes this server honour the option from a sender in `ecs_trust`, such
 as a resolver in front of this one. The option then also picks the client in `clients.toml`, by
@@ -1067,26 +1074,26 @@ reboot. The kernel can still write the pages of a tmpfs to a swap device, which 
 stop.
 
 The start checks the runtime root first. It must be a tmpfs with a size, not `ramfs`, and not the
-state root, and its free room with the store that it holds already must hold
+state root. Its free room, with the store that it holds already, must hold
 `telemetry_memory_mib`. Where a check fails, DNS answers and the query log is off. The health and
-the log say why, and nothing is written to the disk in its place. [Install](install.md#the-query-log-in-memory)
+the log say why, and nothing is written to the disk in its place. [The query log in memory](install.md#the-query-log-in-memory)
 says how to mount a tmpfs of its own at `/run/tadoru`, and how to give a container one.
 
 `telemetry_memory_mib` is the room that the store takes: its file, its write-ahead log, its
 shared memory and its free pages. The data that the prune keeps takes three quarters of it, the
 smaller of that and `retention_mib`. The hourly counts of `stats_retention_days` take a quarter of
 the data, at 60 KiB a day: 204 days at 64 MiB, and 571 MiB for the default 1826 days. So a change
-of `node.toml` to memory, or to another room, whose days do not fit is refused, and the refusal
+of `node.toml` to memory, or to another room, whose days do not fit is refused. The refusal
 names the room that the days need and the days that fit. A change of `stats_retention_days` in
-`server.toml` is never refused for one node: where its days outgrow the room of a node that runs in
+`server.toml` is never refused for one node. Where its days outgrow the room of a node that runs in
 memory, telemetry on that node turns off at the next pass of the writer, until a restart
-([Troubleshooting](troubleshooting.md#the-query-log-in-memory)).
+([The query log in memory](troubleshooting.md#the-query-log-in-memory)).
 
-Both settings wait for a restart, so the place and the room that run are those of the start, and
+Both settings wait for a restart. So the place and the room that run are those of the start, and
 `waits_for_restart` names a change of either. After a change of `telemetry_storage`, the copy at
 the old place stays, and the server reports it until a person deletes it
-([Troubleshooting](troubleshooting.md#the-place-file-of-the-query-log)). `tadoru backup` carries
-no query log in memory, and `tadoru rewrite` refuses it ([Backup](backup.md)).
+([The place file of the query log](troubleshooting.md#the-place-file-of-the-query-log)). `tadoru backup` carries
+no query log in memory, and `tadoru rewrite` refuses it ([Backup and restore](backup.md)).
 
 ## `server.toml`: how this server resolves
 
@@ -1184,17 +1191,18 @@ forwarders = ["tcp://192.0.2.1", "tcp://[2001:db8::53]:5353"]
   gives `tcp://192.0.2.1` back as `tcp://192.0.2.1:53`.
 - The entry keeps one connection open to its upstream, and several queries wait on it at once,
   as RFC 7766 asks. The connection closes 30 to 35 seconds after its last query. A connection
-  that breaks with a query on it fails that query, or sends it once more on a new connection
-  where the old one had answered a query before that query got in line on it.
+  that breaks with a query on it fails that query. It sends the query once more on a new
+  connection instead, where the old connection had answered a query before that query got in line
+  on it.
 - Each change of the configuration opens new connections, and the connections of the old
   revision close once its last query ends. While both are open, they share the 1024 sockets of
-  the server, so on a server that has used all its sockets, a query can fail until the old
+  the server. So on a server that has used all its sockets, a query can fail until the old
   connections close.
-- A `tcp://` entry counts as one address of the 8, and the same checks as a plain entry refuse a
+- A `tcp://` entry counts as one address of the 8. The same checks as a plain entry refuse a
   wildcard, port zero and a listener of this machine. A list can hold `tcp://` and plain entries
   together. A list that holds `tcp://` and an encrypted entry is refused, as a mixed list is.
 - TCP is not encrypted. The ID, the question and the case of the name of each answer must match
-  its query, but anybody on the path can read the question and write such an answer, as over
+  its query. But anybody on the path can read the question and write such an answer, as over
   UDP.
 
 ### The size of an answer over UDP
@@ -1214,49 +1222,59 @@ forged. A larger value also lets a forged query bring back a larger answer to it
 it only where the clients are known.
 
 `edns_upstream_payload` is the size that this server offers in the OPT record of each query that
-it sends: to a forwarder, to each server of the walk in the recursive mode, and to the name
-servers that the check of a DNS-01 challenge of ACME asks, 1232 bytes by default. A server that has
+it sends, 1232 bytes by default. That covers queries to a forwarder, to each server of the walk in
+the recursive mode, and to the name servers that the check of a DNS-01 challenge of ACME asks. A server that has
 a larger answer cuts it with the TC bit set, and this server asks again over TCP. The networks to
-the clients and to the internet differ, so the two sizes are two settings: a LAN can carry 4096
+the clients and to the internet differ. So the two sizes are two settings: a LAN can carry 4096
 bytes where the path upstream drops fragments. A change applies to the next query, with no
 restart.
 
 Above 1232, an answer from upstream can be fragmented on the way, and a fragment can be forged
 into the answer. On a path that drops fragments, an answer larger than the path carries is lost.
-When a UDP query that offered more than 1232 bytes gets no answer within its timeout, each later
-UDP query of the same client question offers at most 1232 bytes, to that server and to the next,
-and to the servers that the check of its DNSSEC chain asks. A larger answer then comes back cut, and this server asks again over TCP. So the question costs
-one timeout, 2 seconds of its 3, and it still resolves where the rest of the time holds a query
-and a TCP exchange. Where that query waited its whole timeout, and the deadline of the question
-did not cut it short, this server also remembers the server it asked, by its address and port,
-for one minute. Every question in that minute, of every client, offers that server at most 1232
-bytes over UDP from its first query, so it does not wait the timeout again. The memory ends after
-its minute, at a change of this setting, and at a restart. A UDP answer from that server that one
-packet of 1500 bytes cannot carry, more than 1472 bytes from an IPv4 server or more than 1452 from
-an IPv6 one, ends it at once. A reload of other settings keeps it. A chance loss costs up to a minute of queries at 1232 to that
-server: a large answer then needs TCP, and where TCP does not finish inside the deadline, the
-question fails. The memory is about the server, not the path, so a node with several outgoing
-addresses shares it. Where a server is down and is the only address of its zone, with the default waits of 2 seconds
-for one upstream and 3 for a question, the first question waits at the setting, then asks once
-more at 1232, the deadline cuts that wait, and the zone is not marked as failing. With a wait for
-one upstream well under the deadline, the retry runs a whole wait and marks the zone. A second question within the minute asks it at 1232 at once, and
-where that wait runs its whole timeout, the zone is marked as failing, and later questions to it
-fail at once for about a minute. A wait that the deadline cuts never marks a zone. At 1232 or
-less, the zone is marked as failing after one timeout. A path that loses even 1232 bytes gets no
-answer that way: the server does not try 512. Queries over TCP and the encrypted transports keep
-the setting, because a stream is not fragmented, and a setting below 1232 stays as it is. The
-refresh of a stub that learns its servers asks each of its questions up to three
-times, and a try after a lost one offers 1232. Where validation follows an alias that leaves
-for another route from a route that forwards, the part on that route offers 1232 too. A chain out
-of a stub zone or out of a zone of this server starts at the setting on the next route.
-The check of a DNS-01 challenge, which asks one query at a time, starts at the setting.
-`dns_upstream_payload_fallbacks_total` counts each start of the
-fallback, once per question, and `dns_upstream_payload_marks_total` counts each server it
-remembers, once each time. Neither says whether a later query was sent or answered. Raise the value only
-where you know that the path to the upstream carries it.
+
+The server falls back to 1232 after a loss:
+
+- A UDP query that offered more than 1232 bytes gets no answer within its timeout. Each later UDP
+  query of the same client question then offers at most 1232 bytes. This holds for that server, for
+  the next one, and for the servers that the check of its DNSSEC chain asks.
+- A larger answer then comes back cut, and this server asks again over TCP. So the question costs
+  one timeout, 2 seconds of its 3. It still resolves where the rest of the time holds a query and a
+  TCP exchange.
+- Where that query waited its whole timeout, and the deadline of the question did not cut it short,
+  this server also remembers the server it asked for one minute. It keeps the memory by the address
+  and port of that server. Every
+  question in that minute, of every client, offers that server at most 1232 bytes over UDP from its
+  first query. So it does not wait the timeout again.
+- The memory ends after its minute, at a change of this setting, and at a restart. A reload of other
+  settings keeps it. A UDP answer from that server that one packet of 1500 bytes cannot carry ends it
+  at once. That is more than 1472 bytes from an IPv4 server, or more than 1452 from an IPv6 one.
+- A chance loss costs up to a minute of queries at 1232 to that server. A large answer then needs
+  TCP, and where TCP does not finish inside the deadline, the question fails.
+- The memory is about the server, not the path. So a node with several outgoing addresses shares it.
+
+Where a server is down and is the only address of its zone, with the default waits of 2 seconds for
+one upstream and 3 for a question, this holds. The first question waits at the setting, then asks
+once more at 1232. The deadline cuts that wait, and the zone is not marked as failing. With a wait
+for one upstream well under the deadline, the retry runs a whole wait and marks the zone. A second
+question within the minute asks it at 1232 at once. Where that wait runs its whole timeout, the zone
+is marked as failing, and later questions to it fail at once for about a minute. A wait that the
+deadline cuts never marks a zone. At 1232 or less, the zone is marked as failing after one timeout.
+A path that loses even 1232 bytes gets no answer that way: the server does not try 512.
+
+Queries over TCP and the encrypted transports keep the setting, because a stream is not fragmented.
+A setting below 1232 stays as it is. The refresh of a stub that learns its servers asks each of its
+questions up to three times, and a try after a lost one offers 1232. Where validation follows an
+alias that leaves for another route from a route that forwards, the part on that route offers 1232
+too. A chain out of a stub zone or out of a zone of this server starts at the setting on the next
+route. The check of a DNS-01 challenge, which asks one query at a time, starts at the setting.
+
+Two metrics follow the fallback. `dns_upstream_payload_fallbacks_total` counts each start of the
+fallback, once per question. `dns_upstream_payload_marks_total` counts each server it remembers, once
+each time. Neither says whether a later query was sent or answered. Raise the value only where you
+know that the path to the upstream carries it.
 
 A server that does not take EDNS answers FORMERR or NOTIMP with no OPT record. It is asked once more
-with no OPT record only where the query does not need the record: validation off, no DNSSEC OK
+with no OPT record only where the query does not need the record. That means validation off, no DNSSEC OK
 bit and no client subnet option in the query, and a plain UDP or TCP upstream. Otherwise the
 refusal fails that attempt.
 [An upstream that does not take EDNS](troubleshooting.md#an-upstream-that-does-not-take-edns)
@@ -1292,7 +1310,7 @@ certificates.
 Each address is an upstream of its own, so the fastest is preferred, as with plain entries. An
 encrypted query never goes out in plain text. If every encrypted upstream fails, the query fails.
 
-These entries are refused. The refusal names the entry by its place, such as `forwarders[0]`, and shows its scheme and host where the scheme is known:
+These entries are refused. The refusal names the entry by its place, such as `forwarders[0]`. It shows the scheme and the host where the scheme is known:
 
 1. A scheme other than `tcp`, `tls`, `https`, `quic` or `h3`. `tcp://` is plain DNS over TCP,
    above.
@@ -1312,7 +1330,7 @@ These entries are refused. The refusal names the entry by its place, such as `fo
 9. A name under `onion` with addresses, such as `tls://resolver.onion (192.0.2.1)`. A name under
    `onion` is reached through Tor alone, and a list of addresses would go past Tor. A server whose
    running configuration holds one, from an older version, still starts with a warning
-   ([Troubleshooting](troubleshooting.md#a-forwarder-under-onion-with-addresses)).
+   ([A forwarder under onion with addresses](troubleshooting.md#a-forwarder-under-onion-with-addresses)).
 
 A list is refused where it mixes plain and encrypted entries. A plain entry answers whenever the
 encrypted ones fail, so anybody on the path can block port 853 and read every name. Make every
@@ -1320,8 +1338,7 @@ entry encrypted, or every entry plain.
 
 The server checks each certificate against the trust store of the machine, which it reads at
 start. A revision with an encrypted entry, here or in the `to` of a `[[forward]]`, is refused where
-that store holds no certificate. The part on encrypted forwarders in
-[Encrypted DNS](encrypted-dns.md) has the entries of the four large services and the steps for a
+that store holds no certificate. [Encrypted forwarders](encrypted-dns.md#encrypted-forwarders) has the entries of the four large services and the steps for a
 private root.
 
 ### DNSSEC
@@ -1366,7 +1383,7 @@ Raspberry Pi with no clock battery is one. A signature is judged against the clo
 clock that reads 1970 can judge nothing. `clock_grace_names` names the servers a time client
 asks for, and those names answer without validation until the clock is set.
 `clock_grace_minutes` is how long that lasts, and `clock_synchronized_file` is the file
-whose presence says a time client set the clock. `manual/server/install.md` says which file your
+whose presence says a time client set the clock. [The time client](install.md#the-time-client) says which file your
 time client writes.
 
 The server keeps the root's keys current with no setting. About once a day, it asks the root
@@ -1385,9 +1402,9 @@ A `missing` key is one that the last validated set did not hold.
 ### Answering through an outage
 
 When every upstream stops answering, the server keeps answering the names it already knows.
-This covers a query with DNSSEC OK or Checking Disabled too. A query with RD clear gets no old
+Where the route checks signatures, this covers a query with DNSSEC OK or Checking Disabled too. A query with RD clear gets no old
 answer, and neither does an answer tailored to one client network. On a route that does not check
-signatures, a query with DNSSEC OK or Checking Disabled gets no old answer either. An answer
+signatures, such a query skips the cache, so it gets no old answer. An answer
 past its time to live stays in the cache for `stale_ttl`, three days by default. A query for such
 a name waits `stale_max_wait_ms` for a fresh answer. If none comes, the query gets the
 old answer, with a time to live of `stale_answer_ttl`. Where the wait ran out first, the fresh
@@ -1427,11 +1444,11 @@ asks again sends the question upstream again.
 - Each such denial shows in the cache browser with no SOA.
 - A client gets no SOA in the answer, so it reads no time to live of the denial.
 
-A revision that lowers the setting, or sets it to 0, drops each such denial, and a resolution that
+A revision that lowers the setting, or sets it to 0, drops each such denial. A resolution that
 runs across the revision stores nothing past the new value.
 
 The risk: two resolvers that keep such denials and ask each other can pass one back and forth.
-Each keeps it for the setting at most. But each one gets a fresh copy from the other, so the denial
+Each keeps it for the setting at most. But each one gets a fresh copy from the other. So the denial
 can live with no end among them, and a name that comes into being stays denied. The setting bounds
 how long this server keeps one copy, not how long the denial lives among resolvers. Set 0 where this
 server forwards to a resolver that can forward back to it, or where another resolver that keeps
@@ -1480,7 +1497,7 @@ of each answer, with `dnssec_validation`. The upstream must keep the signatures,
 
 Every address above answers plain DNS on port 53, with no encryption. The service you name
 reads every question your house asks, and so can anybody on the path to it. Cloudflare, Google,
-Quad9 and AdGuard also answer over TLS and HTTPS, and AdGuard over QUIC. "Encrypted forwarders"
+Quad9 and AdGuard also answer over TLS and HTTPS, and AdGuard over QUIC. [Encrypted forwarders](#encrypted-forwarders)
 above says how to write those entries.
 
 A filtering upstream blocks a second time, after this server's own lists. Then a name that
@@ -1558,17 +1575,23 @@ network with a translator. An address inside it carries an IPv4 address, whereve
 from. Write this setting for the prefix your own network uses, which nothing can guess.
 
 An entry is an IPv6 prefix of length 32, 40, 48, 56, 64 or 96, which is where the standard puts the
-address. Seven entries are refused. Any other length. The
-`64:ff9b::/96` prefix written at another length. A prefix outside the space a translator can use,
-which leaves the well-known one, `64:ff9b:1::/48`, and your own global addresses. A prefix inside
-`2002::/16` (6to4) or `2001::/23`, which holds Teredo, because their addresses carry an IPv4 address
-of their own. A prefix that sets
-the ninth octet, which the standard keeps clear. The same entry twice. And a prefix that holds one you
-named in `rebind_inside`, because this setting is read first and that entry then does nothing. At most
-4 of them.
+address. Seven entries are refused:
 
-A suffix you send somewhere with `[[forward]]` is not checked at all, and the section on
-those says why.
+- Any other length.
+- The `64:ff9b::/96` prefix written at another length.
+- A prefix outside the space a translator can use, which leaves the well-known one,
+  `64:ff9b:1::/48`, and your own global addresses.
+- A prefix inside `2002::/16` (6to4) or `2001::/23`, which holds Teredo, because their addresses
+  carry an IPv4 address of their own.
+- A prefix that sets the ninth octet, which the standard keeps clear.
+- The same entry twice.
+- A prefix that holds one you named in `rebind_inside`, because this setting is read first and that
+  entry then does nothing.
+
+The list holds at most 4 entries.
+
+A suffix you send somewhere with `[[forward]]` is not checked at all.
+[Sending some names to a resolver you choose](#sending-some-names-to-a-resolver-you-choose) says why.
 
 `local_zones` on is the default, and it stops a query about your own network from reaching the
 internet. The server answers 97 reverse names itself, with nothing in them. They cover the addresses
@@ -1601,7 +1624,7 @@ the built-in one. `localhost` is the exception. A zone of yours at `localhost`, 
 under it, is refused, and loopback addresses do not make it allowed. `tadoru config validate` says
 so before you apply anything. Every program on every client takes that name as itself, and it takes
 every name under it the same way.
-[Troubleshooting](troubleshooting.md) has the refusal a `localhost` zone gets.
+[A zone of yours at `localhost`](troubleshooting.md#a-zone-of-yours-at-localhost) has the refusal a `localhost` zone gets.
 
 ### Walking from the root instead
 
@@ -1649,22 +1672,25 @@ leaves it alone for that zone for `lame_interval_minutes`, and asks the others. 
 server of a zone is lame, the server asks them anyway. The counter `dns_lame_answers_total`
 counts lame answers, and `dns_all_lame_total` counts the times a zone was asked anyway. A
 server that stays silent three times in a row is left alone for a minute and then asked once.
-The counter `dns_throttled_addresses_total` counts those rests. Where the chosen server takes
-three times its own average to reply, the server also asks the next one. The first reply of use
-wins. The counter `dns_hedged_queries_total` counts those second queries, and `hedge = false`
-turns them off. With `recursion_parallel` at 2 or 3, the first exchange with a zone asks up to that
-many addresses of its servers at once instead, for a question that a client waits for, and that
-exchange sends no hedge. Three addresses of one name server can be the three. A query that carries
-part of a client's address goes alone. So with `ecs_send` on, the setting acts on the queries to
-the root, the top-level domains, the public suffixes and the zones of `ecs_exclude`. With
-`ecs_network`, a client of that family that sends no option of its own carries the network too,
-also from a private address. So its queries go alone to a zone that hears the option, as those of
-a client on a public address do. The walk of a
-stub zone takes the setting too, in both modes, and so does the lookup of the address of a name
-server inside a walk. `hedge = false` leaves these groups on. Background work, such as a prefetch,
-the fetch of the root keys and the probe of a negative trust anchor, walks as with 1: no group, and
-its hedge where `hedge` is on, the chain questions of its checks included. The probe still asks
-each server of the zone of its name.
+The counter `dns_throttled_addresses_total` counts those rests.
+
+Where the chosen server takes three times its own average to reply, the server also asks the next
+one. The first reply of use wins. The counter `dns_hedged_queries_total` counts those second
+queries, and `hedge = false` turns them off.
+
+With `recursion_parallel` at 2 or 3, the first exchange with a zone asks up to that many addresses
+of its servers at once instead. This holds for a question that a client waits for. That exchange
+sends no hedge. Three addresses of one name server can be the three. A query that carries part of a
+client's address goes alone. So with `ecs_send` on, the setting acts on the queries to the root,
+the top-level domains, the public suffixes and the zones of `ecs_exclude`. With `ecs_network`, a
+client of that family that sends no option of its own carries the network too, also from a private
+address. So its queries go alone to a zone that hears the option, as those of a client on a public
+address do. The walk of a stub zone takes the setting too, in both modes. So does the lookup of the
+address of a name server inside a walk. `hedge = false` leaves these groups on.
+
+Background work walks as with 1. It has no group, and its hedge applies where `hedge` is on. Such work includes a prefetch, the fetch of the root keys and the probe of a negative trust anchor. The chain
+questions of its checks walk the same way. The probe still asks each server of the zone of its
+name.
 
 `ipv6` decides the family the walk reaches a name server over. `enabled` asks a new server over
 both families at once and then uses the faster. `disabled` never uses IPv6. Use it while a network
@@ -1701,7 +1727,7 @@ names of `192.168.1.0/24` there, so a lookup of `192.168.1.42` answers with the 
 router gave it. Without the second one, that lookup answers with nothing, because
 `local_zones` holds the reverse names of your private ranges.
 
-`rebind_protection = false` is why both examples carry it, and the paragraph below the table
+Both examples carry `rebind_protection = false`. The paragraph below the table
 says what it does.
 
 | Setting             | Default      | Range                    | What it does                                                |
@@ -1738,15 +1764,16 @@ often the ordinary route: `forwarders`, or recursion. Recursion and a plain `for
 the name of the suffix in plain text. For a private suffix with no chain of trust, write
 `dnssec = "insecure"`, which turns validation off for it. Where the server forwards, an encrypted
 `forwarders` list keeps that question encrypted too. Where a zone of yours holds the name above, the
-server asks nobody, and the names of the suffix answer without the AD bit, because your zone is not
-signed. Where a stub or another `[[forward]]` covers it, that route gets the question. For a
-forward that validates, a change of that route empties the cache, because the answers of the
-forward rest on what it proved, and so does a refresh that gives other servers to a stub above the
+server asks nobody. The names of the suffix then answer without the AD bit, because your zone is not
+signed. Where a stub or another `[[forward]]` covers it, that route gets the question.
+
+For a forward that validates, a change of that route empties the cache, because the answers of the
+forward rest on what it proved. So does a refresh that gives other servers to a stub above the
 forward. A forward with `dnssec = "insecure"` proves nothing, so a change above it keeps the
 cache.
 
 A forward beats a reverse name this server answers itself, which is the point of it. A zone
-of your own beats a forward. A zone holds every name below its own name, so a forward for a
+of your own beats a forward. A zone holds every name below its own name. So a forward for a
 zone of yours, or for a name inside one, is refused. A delegation in the zone is the exception,
 because it hands the names at and below it to another server. A forward at or below a delegation
 is allowed, and it answers the clients that ask with recursion. A delegation that a dynamic update
@@ -1770,12 +1797,12 @@ forward does not change that. A signature proves who wrote the alias, not that i
 `rebind_allow` names each question that may follow such an alias, and
 [Troubleshooting](troubleshooting.md) has the refusal.
 
-A public resolver cannot see the names behind your forward, so it can answer such an alias with
+A public resolver cannot see the names behind your forward. So it can answer such an alias with
 nothing at its target, or say that the target does not exist. Where the server validates, it then
 asks the forward for the target itself,
 and the answer holds both. It carries the AD bit only where the alias and the target are both
 signed and proven. With `dnssec_validation = false`, and for an alias that a forward with
-`dnssec = "insecure"` gives, the answer is the alias alone, and the client asks for the target.
+`dnssec = "insecure"` gives, the answer is the alias alone. The client asks for the target.
 
 Leave it on for a forward to a resolver you do not control. The names below a public suffix
 are records somebody else publishes, which is the case the check is for.
@@ -1811,27 +1838,29 @@ The arrays of tables of `blocking.toml` and `clients.toml` go in the whole file 
 about the query log. [The query log](query-log.md) says what they do to the rows you already have.
 
 `retention_mib` counts the data of the log, its pages in use, which is what the prune measures.
-For a log on the disk, the write-ahead log beside the file does not count: a reader can hold it,
+For a log on the disk, the write-ahead log beside the file does not count. A reader can hold it,
 and no delete makes a held log smaller ([The query log](query-log.md) says more). For a log in
 memory, the write-ahead log counts too, because it takes the room of the mount. Free pages that SQLite reuses do not count, so the file on disk can be larger than the
 setting. When the file is mostly free space, the prune gives the space back, about 100 ms at a
 time between batches of rows, until no page is free. A log that an older
-build made without incremental vacuum is rewritten whole with `VACUUM` instead, which needs room
-for a second copy of the file while it runs, and which is not bounded the way a prune pass is. A
-give-back that fails leaves the file as it was, and the next prune tries again. Lowering the
-setting deletes the oldest rows within a minute, and the rows do not come back when you raise it.
+build made without incremental vacuum is rewritten whole with `VACUUM` instead. That needs room
+for a second copy of the file while it runs, and it is not bounded the way a prune pass is. A
+give-back that fails leaves the file as it was, and the next prune tries again.
+
+Lowering the
+setting deletes the oldest rows within a minute. The rows do not come back when you raise it.
 A prune that is running when you change it ends with the old values, and the next one uses the
 new ones.
 
 The hourly counts, at about 60 KiB a day, must fit a quarter of `retention_mib`, so the counts
 never push the rows out. At the default 512 MiB that is 2184 days at most. A file that asks for
 more is refused, with the two numbers that fix it. The lists of the hours, the busiest names and
-clients and the most blocked names, take another quarter at most, and the rows keep the rest.
+clients and the most blocked names, take another quarter at most. The rows keep the rest.
 
 Before you go back to a build without these two settings, remove both from `server.toml`, because
 the older build refuses a key it does not know. It then prunes to its own fixed limits, 512 MiB
 and 400 days of counts, at its first prune. If you want to keep more than that, back up
-`telemetry.sqlite` first, with `tadoru backup --include-telemetry` ([Backup](backup.md)), or
+`telemetry.sqlite` first, with `tadoru backup --include-telemetry` ([Backup and restore](backup.md)), or
 accept the prune.
 
 ### Taking a broken name out of validation
@@ -1905,7 +1934,7 @@ the answer ignores every entry. When every answer validates, the entry ends befo
 and `tadoru health --json` calls it `lifted`. A server that does not answer is left out of the
 check. The entry stays in the file, and a new
 `until` makes it act again. A new note alone does not. A restart forgets that an entry ended
-early, so the entry acts again until the first check, which runs at the start. Turn `probe` off to
+early. So the entry acts again until the first check, which runs at the start. Turn `probe` off to
 keep the entry until its `until` in any case. For example, turn it off where the SOA record
 validates and `www` does not. Turn it off also for a suffix below the apex of its zone. There the
 check reads a proof that no SOA record exists, and that proof does not test the other records.
@@ -1937,11 +1966,15 @@ The `[zones]` table holds the values that a zone of yours gets where nobody wrot
 table, so write it below every setting of the file: a setting written after `[zones]` belongs to
 the table.
 
-Every value of the table acts, with no restart. `serial` moves the serial of a zone on each change
-that the server makes, `query_from` decides who gets answers from your zones, `transfer` decides
-who can transfer them, and `notify` names the secondaries that hear of each change. `default_ttl`
-and `ns_ttl` give the lifetime of a record that `POST /api/zones/{id}/records` adds without one.
-The API uses the rest when it creates a primary zone (`POST /api/zones`): `default_ttl`, `name_server`,
+Every value of the table acts, with no restart:
+
+- `serial` moves the serial of a zone on each change that the server makes.
+- `query_from` decides who gets answers from your zones.
+- `transfer` decides who can transfer them.
+- `notify` names the secondaries that hear of each change.
+- `default_ttl` and `ns_ttl` give the lifetime of a record that `POST /api/zones/{id}/records` adds without one.
+
+The API uses the rest when it creates a primary zone (`POST /api/zones`). `default_ttl`, `name_server`,
 `responsible`, `soa_ttl`, `refresh`, `retry`, `expire` and `minimum` give the SOA record and the NS
 record of the new zone, and `ns_ttl` gives the lifetime of that NS record. `serial` gives its first serial too, unless the request names a scheme of
 its own, as [The serial](zones.md#the-serial) says. A value out of its range is refused.
@@ -1975,26 +2008,29 @@ query_from = ["192.168.1.0/24", "fd00::/8"]
 
 Each time is a number of seconds, and at most 2147483647, the largest lifetime a record can carry
 (RFC 2181). The timers of a SOA are 32-bit numbers, and this table holds them to the same bound by
-choice, so one rule covers every time in it. `refresh` is at least a minute. `expire` is at least `refresh` plus `retry`, because a
+choice. So one rule covers every time in it. `refresh` is at least a minute. `expire` is at least `refresh` plus `retry`, because a
 secondary that stops serving the zone before its next check never gets to check it.
 
-`ns_ttl` is the lifetime of an NS set that the server writes: the NS set of a primary or of a
+`ns_ttl` is the lifetime of an NS set that the server writes. That is the NS set of a primary or of a
 static stub that `POST /api/zones` makes, and a new NS set that `POST /api/zones/{id}/records` adds
 with no lifetime. The addresses of the name server keep `default_ttl`. An NS set that the zone
 serves keeps its lifetime, and a dynamic update states its own. A stub serves no lifetime of its
 own, so for a stub `ns_ttl` sets only the text of its `records.zone`. Without `ns_ttl`, an NS set
-takes `default_ttl`, as before the key, so a server that upgrades writes the same zones. A change
+takes `default_ttl`, as before the key. So a server that upgrades writes the same zones. A change
 counts from the next request, with no restart.
 
 `serial` names how the server moves the serial of a zone on each change it makes. `increment` adds
-one. `unixtime` writes the current time, and `date` writes today as `YYYYMMDD00`, each where that is
+one. `unixtime` writes the current time. `date` writes today as `YYYYMMDD00`. Each does so where that is
 ahead of the old serial, and adds one where it is not. A serial that is ahead of the time or the
 date, such as one written by hand, moves by one per change until the clock passes it. A zone with
 more than a hundred changes a day keeps `increment`, because `date` then runs ahead of the calendar.
 
-In this release, two changes move a serial: a dynamic update that changes the zone and does not
-set a serial of its own, and `tadoru zone thaw --serial-bump` on an edit whose serial is not ahead
-of the freeze. A change of `serial` counts from the next update or thaw, with no restart. The
+In this release, two changes move a serial:
+
+- A dynamic update that changes the zone and does not set a serial of its own.
+- `tadoru zone thaw --serial-bump` on an edit whose serial is not ahead of the freeze.
+
+A change of `serial` counts from the next update or thaw, with no restart. The
 serials that the journal holds stay as they are, and a hand edit keeps the serial that you write.
 
 `responsible` is a local part, which the name of each zone completes, or a whole address. The SOA
@@ -2012,13 +2048,13 @@ an entry that starts with `!` is refused here. An entry named twice is refused.
 there: `127.0.0.0/8`, `::1`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`,
 `fe80::/10` and `fc00::/7`. So a zone answers the machine and the private networks of the house, and
 nothing beyond them, until you widen the list. Write into `query_from` each network that you added
-to `allow_recursion` or `encrypted_allow_recursion` and that may ask your zones: the IPv6 prefix of
+to `allow_recursion` or `encrypted_allow_recursion` and that may ask your zones. Examples are the IPv6 prefix of
 your provider, a VPN range, and the addresses of phones that roam over TLS. A zone that the internet
-asks needs `query_from = ["0.0.0.0/0", "::/0"]`: a public zone, a zone that a secondary outside
-those ranges copies, and the zone that holds the record of a dns-01 check. While a zone of yours
-takes the default, the start says so in one line of the log, and it warns for each network of the
+asks needs `query_from = ["0.0.0.0/0", "::/0"]`. Such a zone is a public zone, a zone that a secondary outside
+those ranges copies, or the zone that holds the record of a dns-01 check. While a zone of yours
+takes the default, the start says so in one line of the log. It also warns for each network of the
 two recursion lists that the default leaves out. A build before this one let every address ask, so
-[the upgrade](install.md#upgrade) can narrow a zone that answered the internet.
+[Upgrade](install.md#upgrade) can narrow a zone that answered the internet.
 
 `query_from` here is the fallback. It covers every zone of yours under `zones/` whose `zone.toml`
 names no `query_from` of its own. A zone that names one follows its own list
@@ -2042,13 +2078,13 @@ zone:
   that the server answers itself, such as `localhost`, answer everybody.
 
 An update from a sender outside the list gets REFUSED with no code, as a sender that no rule names
-does. A change counts from the next query, with no restart. [Zones](zones.md) says what the list
+does. A change counts from the next query, with no restart. [Local Zones](zones.md) says what the list
 does not hide.
 
 `notify` names the secondaries that a zone notifies when its serial changes. A secondary that gets
 a NOTIFY asks for the SOA record of the zone, and transfers the zone where the serial is new. A
 NOTIFY goes to each entry at a change of the serial and at each start, over UDP, as
-[Zones](zones.md#notify) says. The list covers every zone of yours
+[NOTIFY](zones.md#notify) says. The list covers every zone of yours
 whose `zone.toml` names no list of its own. Nobody is notified by default.
 
 ```toml
@@ -2074,7 +2110,7 @@ notify = ["192.0.2.53", "[2001:db8::53]:5300"]
   that reads as the one in the file, such as that answer sent back, changes nothing.
 - Write `notify` above the first `[[zones.transfer.allow]]` block, as every other key of `[zones]`.
 - A zone whose `zone.toml` names `notify` takes that list in place of this one
-  ([NOTIFY](#notify-notify)).
+  ([NOTIFY: `notify`](#notify-notify)).
 
 The server warns of three cases as a revision starts to run, and refuses nothing. A secondary can
 transfer from another address than the one it listens on, and a machine can gain an address later.
@@ -2093,7 +2129,7 @@ the third `node.toml`, which each machine keeps for itself, so two machines can 
 empty `outbound_addresses` gives no warning, because the system then picks the source address.
 
 `[[zones.transfer.allow]]` names who can transfer a zone. A zone transfer copies a whole zone to
-another server, a secondary, over plain TCP. [Local Zones](zones.md#zone-transfers) says what a
+another server, a secondary, over plain TCP. [Zone transfers](zones.md#zone-transfers) says what a
 transfer sends, and how to test one with `dig`.
 
 No address can transfer a zone until a rule names it, loopback included. A rule is one block. A
@@ -2122,11 +2158,11 @@ from = ["198.51.100.0/28"]
   `[[update.allow]]`, a rule takes `0.0.0.0/0` and `::/0`, so a zone can be open to every address.
 - A key that a rule does not take is refused, such as `key`, which a later release adds.
 - These rules cover every zone whose `zone.toml` names no rules of its own
-  ([Transfers](#transfers-transferallow)).
+  ([Transfers: `[[transfer.allow]]`](#transfers-transferallow)).
 
 A client needs more than a rule. It must also be inside the `query_from` of the zone, and inside
 the `query_from` of each zone of yours below it, at a delegation or not. A transfer holds every
-record of the zone, the records below such a zone included, so a client that one of them refuses is
+record of the zone, the records below such a zone included. So a client that one of them refuses is
 refused the whole transfer. A zone that holds an ANAME is never transferred: no transfer carries an
 ANAME.
 
@@ -2194,8 +2230,8 @@ turns back on. Blocking is in force only where the setting is true and the switc
 `tadoru blocking status`, `GET /api/blocking/state` and `GET /api/health` say which of the two
 keeps blocking off. A start with `enabled = false` logs a warning that names the setting, and so
 does each revision that turns it off while the server runs. A change made with the server
-stopped, such as `tadoru config rollback` or `tadoru restore`, is warned of at the next start, and
-those two commands print a line too.
+stopped, such as `tadoru config rollback` or `tadoru restore`, is warned of at the next start.
+Those two commands print a line too.
 
 `GET /api/blocking` gives `enabled` as `true` or `false`. A `PATCH` of `true` or `false` writes the
 key, and a `PATCH` of `null` takes it out, so the default `true` applies. The console sends only
@@ -2225,8 +2261,8 @@ min_refresh_minutes = 60
 A publisher declares how long their file stays current, and both of the lists this server is
 built against say hours. A declared expiry shorter than `refresh_hours` shortens the interval
 for that list, down to `min_refresh_minutes`. A longer one changes nothing. A list declaring
-five minutes is read hourly rather than twelve times an hour, because the publisher decides
-their cadence and this machine decides what it can afford.
+five minutes is read hourly rather than twelve times an hour. The publisher decides
+their cadence, and this machine decides what it can afford.
 
 `refresh_hours` on a source wins over both. That is an operator naming a number for one list.
 
@@ -2251,7 +2287,7 @@ the default because it keeps a client talking to this server. A browser with its
 reads `nxdomain` as a broken one and looks for another. `nodata` answers nothing at all, for
 every type including addresses. That is what a blocker rule asks for with `;reply=NODATA`.
 `nxdomain` says the name does not exist, for every type. A resolver can take that to mean that
-nothing under the name exists either, so it blocks harder and can break a name nobody blocked.
+nothing under the name exists either. So it blocks harder and can break a name nobody blocked.
 `address` answers one address you choose, or both. With only `block_v4` or only `block_v6` set,
 the other type gets an empty answer instead of a guess.
 
@@ -2341,8 +2377,8 @@ port 53 and port 853 on the router for everything except this server.
 [Blocking](blocking.md) has the rest of that, including the resolvers that answer on port 443.
 
 Six more settings decide whether a body that arrived is worth serving. A body that fails one is
-not served and the source keeps what it had, so these are what stop a maintenance page or a
-download a proxy cut short from becoming a list that blocks almost nothing.
+not served, and the source keeps what it had. So these stop a maintenance page, or a
+download that a proxy cut short, from becoming a list that blocks almost nothing.
 
 | Key                       | Default     | Range             | What it refuses                                                     |
 | ------------------------- | ----------- | ----------------- | ------------------------------------------------------------------- |
@@ -2357,21 +2393,21 @@ Every one of those six is also a key on a source, and a source's own number wins
 who lists forty names is real, and their `min_rules` is their own business. Three of the six turn
 their check off at the end of their range: `min_share_percent = 0`, `max_invalid_percent = 100`
 and `max_count_drift_percent = 100`. Each of those is for a publisher whose file is unusual in
-that one way, and each is a check this server then does not make.
+that one way. Each is a check this server then does not make.
 
-A source with a `path` starts from a floor of one rule rather than a hundred, because a file in
-the config root is what you typed and three names are three names. It is a default and not an
-exception: `min_rules` at the top of the file applies to that source as well, and `min_rules` on
+A source with a `path` starts from a floor of one rule rather than a hundred. A file in
+the config root is what you typed, and three names are three names. It is a default and not an
+exception. `min_rules` at the top of the file applies to that source as well. `min_rules` on
 the source itself is how you give it a floor of its own. A file of no rules at all is refused
 whatever you write, because that is a truncation.
 
-A change to one of these twelve settings reads that source again at once, so a number you write
-to get past a refusal is tried while you are still watching. So does a change to `url`, `path`,
-`action`, `subtree`, `exceptions` or `format`: the first two change where the list comes from, and
+A change to one of these twelve settings reads that source again at once. So a number you write
+to get past a refusal is tried while you are still watching. A change to `url`, `path`,
+`action`, `subtree`, `exceptions` or `format` does the same. The first two change where the list comes from, and
 the last four change what its lines mean.
 
-`max_compiled_bytes` lowers the limit rather than raising it: its range ends at its default,
-because a compiled set bigger than that is one this server writes and then cannot read back at
+`max_compiled_bytes` lowers the limit rather than raising it. Its range ends at its default.
+A compiled set bigger than that is one this server writes and then cannot read back at
 the next start. `max_source_bytes` goes to twice its default, and the body kept beside the
 compiled list reads back at that size too.
 
@@ -2389,7 +2425,7 @@ Compare `rules` with the count the publisher declares in their own header. Every
 carries up to a tenth of itself as jitter, so every server does not ask its publisher at the
 same moment. A source that did not arrive is tried again in half a minute rather than at its
 next interval. A list file that the running revision does not hold, or holds damaged, is the one
-exception: it waits its interval, because the revision does not change in half a minute, and the
+exception. It waits its interval, because the revision does not change in half a minute. The
 next revision makes it due at once. A source whose `url` you change is read at once, whatever its
 interval says.
 
@@ -2458,12 +2494,12 @@ An id names three things: the files this server writes the compiled list to, and
 blocked query's row carries. It also names the list an operator hears back over a TXT
 question. So two sources cannot share one.
 
-A `url` is `https` only. A list over plain HTTP is a list anybody on the path can edit, and
-what they edit is which names this server refuses to answer. A `path` is relative to the
+A `url` is `https` only. A list over plain HTTP is a list anybody on the path can edit.
+What they edit is which names this server refuses to answer. A `path` is relative to the
 config root, with no leading slash, no `..`, and no symbolic link along it. It names a file, not
-the config root itself, and no part of it is a name that the config root skips: a part that
-starts with `.` or ends with `~` or `.tmp`, a part that matches one of those in another case, or
-`bootstrap.toml` at the top. Write it in the case of the file. A source names a `url` or a
+the config root itself. No part of it is a name that the config root skips.
+Such a part starts with `.` or ends with `~` or `.tmp`, or matches one of those in another case.
+`bootstrap.toml` at the top is skipped too. Write the path in the case of the file. A source names a `url` or a
 `path`, never both.
 
 `format = "auto"` reads each line as what it is: a plain name, a hosts line, or an Adblock Plus
@@ -2481,10 +2517,10 @@ cancel every source. Give that to a publisher you trust with the whole policy. O
 advertising list that allows a name turns off a malware list somebody else maintains.
 
 `action = "allow"` makes a list of names to allow. Every rule of it allows its name, a plain name
-and a `||name^` line alike, and it cancels every block of the groups that use it: the other
+and a `||name^` line alike. It cancels every block of the groups that use it: the other
 lists, your own `[[block]]` entries and the group's own `block` names. Give that to a list you
 trust with the whole policy of those groups, for the same reason. An allow source takes no
-`exceptions`, because it already cancels every block, and its `min_rules` counts its allow rules.
+`exceptions`, because it already cancels every block. Its `min_rules` counts its allow rules.
 [Blocking](blocking.md) has the rest.
 
 - Before you install an older build, remove each allow source whole: its `[[source]]`, and its id in
@@ -2492,7 +2528,7 @@ trust with the whole policy of those groups, for the same reason. An allow sourc
   the key, and without the key it reads the source as a block list, so its names to allow become
   names to block. The older build has no allow source. Its nearest form is `[[allow]]` entries,
   10,000 at most. Also remove each other `action` line of a `[[source]]`, such as
-  `action = "block"`. Make the change while this build runs, then start the older build on a copy
+  `action = "block"`. Make the change while this build runs. Then start the older build on a copy
   of the config root with a new, empty state root, as the bullet on large list files below says.
 
 ### Blocklist sources on your network
@@ -2521,7 +2557,7 @@ private = true
 - Through the outbound proxy, the server sees no address of a name. A role below admin adds a `url`
   that goes through the proxy only from the catalog of known lists, and an admin adds any other.
   Only an admin sends `url` sources through a proxy, its kind and its address, that no list fetch
-  of the running revision went through: another `outbound_proxy`, a new one, or one that sat unused
+  of the running revision went through. That is another `outbound_proxy`, a new one, or one that sat unused
   while the lists went direct. The proxy is where the fetch connects first. Taking the proxy away
   needs no admin.
 - A read of `GET /api/blocking` gives `true` or `null`, and a file written back holds the key only
@@ -2598,16 +2634,24 @@ lower case hex digits. Write `%25` for a name that holds a real `%`.
 `invert = true` is the sharp one. It turns the rule inside out, so a block rule blocks every name
 the pattern does **not** match. When you mean it, that is a walled garden for one machine. When
 you do not, nothing resolves. An inverted rule costs what any other rule costs, and it has no limit
-of its own: the limits above count it with the rest.
+of its own. The limits above count it with the rest.
 
-A file this server cannot use is refused, and the last good configuration keeps serving. What
-is refused: an id that is not lower case letters, digits and hyphens, two sources with one id,
-a source with both `url` and `path` or with neither, a plain `http` url, a url with a
-credential in it, a path that leaves the config root or goes through a symbolic link, a path
-that the config root skips or that names the file in another case, an
-`action` or an `exceptions` that is not one of the two words, `exceptions` on an allow source,
-a name this server cannot look up, and a count past one of the limits above. A pattern rule is
-refused for any of these:
+A file this server cannot use is refused, and the last good configuration keeps serving. These
+are refused:
+
+- an id that is not lower case letters, digits and hyphens
+- two sources with one id
+- a source with both `url` and `path` or with neither
+- a plain `http` url
+- a url with a credential in it
+- a path that leaves the config root or goes through a symbolic link
+- a path that the config root skips or that names the file in another case
+- an `action` or an `exceptions` that is not one of the two words
+- `exceptions` on an allow source
+- a name this server cannot look up
+- a count past one of the limits above
+
+A pattern rule is refused for any of these:
 
 - an empty `pattern`, or an expression this server cannot compile
 - an `action` that is neither word
@@ -2626,27 +2670,29 @@ one.
 A `path` source is read from the config root, so the list is part of every revision and every
 backup. A list file under `blocklists/` holds 16 mebibytes, about 600,000 names, and a list file at
 another place holds the 4 mebibytes of every other configuration file. A larger list belongs at a
-`url`. The kept revisions can share one copy of a file under `blocklists/` that did not change, so
+`url`. The kept revisions can share one copy of a file under `blocklists/` that did not change. So
 a list does not cost 16 mebibytes for each change of the settings beside it. A file at another
 place stays a copy in each revision. So does a file under `blocklists/` whose mode or access list
-changed, or one on a disk that takes no hard link, and a restore writes each file as a copy.
+changed, or one on a disk that takes no hard link. A restore writes each file as a copy.
 
 A list file can hold bytes that are not UTF-8, such as a list in Latin-1. Each line with such a
 byte is an invalid line of the list, which counts against `max_invalid_percent`. A list file that
-is not text enters a revision as any edit does, where a `path` source names it: a source of the
-running `blocking.toml`, or of the `blocking.toml` that the same save changed. A file that is not
-text and that no source names stays out of the revisions after the first start, and the log says
-`a new file is not text and no path source names it, so it is left alone`. Where a source names
+is not text enters a revision as any edit does, where a `path` source names it. That source is one of the
+running `blocking.toml`, or of the `blocking.toml` that the same save changed.
+
+A file that is not text and that no source names stays out of the revisions after the first start.
+The log says `a new file is not text and no path source names it, so it is left alone`. Where a source names
 the file in another case, such as `path = "blocklists/Latin.txt"` for `blocklists/latin.txt`, the
-log says `a path source names it in another case` instead: change `path` to the name of the file.
+log says `a path source names it in another case` instead. Change `path` to the name of the file.
+
 A settings file or a file of a zone takes no such bytes, even where a source names it. The first
 start takes every file of the config root, so it can hold one. A rollback, a backup and a restore
-keep the bytes as they are. `tadoru config edit` and `tadoru config apply` read a file as text, so
+keep the bytes as they are. `tadoru config edit` and `tadoru config apply` read a file as text. So
 they refuse a list file that is not UTF-8. `tadoru config show` replaces each sequence that is not
 UTF-8 with U+FFFD (the replacement character), and does not keep the bytes.
 
 A rename of a list file that changes only its case, such as `blocklists/home.txt` to
-`blocklists/Home.txt`, together with its `path`, is refused in either order: each change meets the
+`blocklists/Home.txt`, together with its `path`, is refused in either order. Each change meets the
 other spelling, a name in another case. The revision keeps the old file, and the config root holds
 the new one. Rename in two saves instead: first to another name, such as `blocklists/home-2.txt`,
 with its `path`, then to the name you want, with its `path`.
@@ -2666,8 +2712,7 @@ with its `path`, then to the name you want, with its `path`.
 
 This file gives a name to a client. One query is one client. A query that matches nothing is
 the client `default`, which every server has and no entry declares. The name goes in the query
-log, so a row says `kids-tablet` beside the address. A name changes no answer yet, which is
-what a later release adds. [Clients](clients.md) is the page about naming one.
+log, so a row says `kids-tablet` beside the address. A name alone changes no answer: a client with no `group` key is in the group `default`, as an unnamed query is. The `group` key gives it a policy of its own ([Groups](#groups)). [Clients](clients.md) is the page about naming one.
 
 ```toml
 [[client]]
@@ -2869,15 +2914,19 @@ kind = "primary"
 | `query_from`        | From `[zones]` | Up to 64 entries                        | The networks whose clients get answers here    |
 
 `default_ttl`, `ns_ttl`, `serial` and `query_from` are the keys of the same names in the `[zones]`
-table of `server.toml`, for this zone alone, and the value here wins over the table
+table of `server.toml`, for this zone alone. The value here wins over the table
 ([Defaults of a zone](#defaults-of-a-zone)). A key you leave out takes the value of the table. They
-are keys of a primary alone. `serial` acts on the next dynamic update and the next `zone thaw --serial-bump`,
-and `query_from` on the next query. `POST /api/zones` and `PUT /api/zones/{id}/import` with `name`
-write `serial` into the `zone.toml` of a new zone where the request names a scheme, and the first
-serial of `POST /api/zones` is the first step of that scheme. [The serial](zones.md#the-serial)
-says more. `default_ttl` and `ns_ttl` act on the next `POST /api/zones/{id}/records`. A new NS set
+are keys of a primary alone.
+
+`serial` acts on the next dynamic update and the next `zone thaw --serial-bump`. `query_from` acts
+on the next query. `default_ttl` and `ns_ttl` act on the next `POST /api/zones/{id}/records`. A new NS set
 there with no lifetime takes the most specific key: `ns_ttl` here, then `ns_ttl` of `[zones]`, then
 `default_ttl` here, then `default_ttl` of `[zones]`.
+
+`POST /api/zones` and `PUT /api/zones/{id}/import` with `name`
+write `serial` into the `zone.toml` of a new zone where the request names a scheme. The first
+serial of `POST /api/zones` is the first step of that scheme. [The serial](zones.md#the-serial)
+says more.
 
 `record_expiry = true` makes the mark `;expires=` of `records.zone` the expiry time of its
 record: the time at which the record is to leave the zone. Without it, the mark is the text of a
@@ -2889,9 +2938,9 @@ for both with the changes of its journal. A rollback to a revision without the k
 clears every expiry time. A mark of its files stays as the text of a comment, which a later turn
 on judges again. [The expiry time of a record](zones.md#the-expiry-time-of-a-record) says more.
 
-A zone with a `query_from` narrower than the zone of an ANAME that points into it is refused,
-because the addresses of the ANAME go to every client of the owner's zone. That holds for every zone
-that the target reaches through a CNAME or a DNAME of your zones. [Troubleshooting](troubleshooting.md) has the message.
+A zone with a `query_from` narrower than the zone of an ANAME that points into it is refused.
+The addresses of the ANAME go to every client of the owner's zone. That holds for every zone
+that the target reaches through a CNAME or a DNAME of your zones. [An ANAME that a zone refuses](troubleshooting.md#an-aname-that-a-zone-refuses) has the message.
 
 A `primary` zone holds its records here, in `records.zone`. A `stub` zone is on other servers,
 and this server knows their names. A stub takes its name servers from `primaries`, or, without
@@ -2910,7 +2959,7 @@ and a `[[forward]]` for one name are refused, and so is a stub at the name of a 
 A zone with `enabled = false` stays in the configuration with its journal. Its own records are
 read and checked. The checks between zones, and against `server.toml`, wait until it is turned on,
 so turning it on can be refused. It answers no name, and it takes no update. A name of it goes to the next
-zone or route that holds the name: a zone of yours above it, a `[[forward]]`, a zone that this
+zone or route that holds the name. That is a zone of yours above it, a `[[forward]]`, a zone that this
 server holds itself, such as `home.arpa`, or the upstream. `tadoru health` names the zone as
 turned off. Set `enabled = true`, or delete the line, to serve the zone again.
 
@@ -2923,7 +2972,7 @@ reads like the name: `home-arpa` for `home.arpa`.
 
 Both files of a primary are checked together, and a primary with one of the two is refused. The records cannot
 be read without the name, because every owner in the file is read against it. So adding a zone
-is one change that carries both files, and `tadoru config validate zones/home-arpa` takes the
+is one change that carries both files. `tadoru config validate zones/home-arpa` takes the
 directory rather than either file.
 
 Every zone change this server has not applied yet is judged together, as one change. A rename is
@@ -2940,22 +2989,33 @@ everywhere else in the config root. A change cannot write a file under such a na
 `tadoru config apply` and `tadoru config edit` refuse it, and so does the server.
 
 A new file name is ASCII. A volume that folds Unicode case or normalization, such as APFS or HFS+
-on a Mac, takes `ſ.md` (with a long s) for `s.md`, and one that ignores case takes `Notes.md` for
+on a Mac, takes `ſ.md` (with a long s) for `s.md`. A volume that ignores case takes `Notes.md` for
 `notes.md`. Two such names in one revision land on one file there, on this machine or at a
-restore, and that revision then fails its check. So a change that adds a name outside ASCII is
+restore. That revision then fails its check.
+
+So a change that adds a name outside ASCII is
 refused, through the API, `tadoru config`, or a hand edit. So are two names that differ in case
 alone, of files or of the directories on the way to them, such as `Notes/a.md` beside
 `notes/b.md`, unless the running revision already holds both. A rename of an ASCII name that
-changes the case alone lands, by hand too. A name outside ASCII that the running revision already
-holds stays: you can edit it, delete it, and add files below such a directory, and a rollback puts
+changes the case alone lands, by hand too.
+
+A name outside ASCII that the running revision already
+holds stays. You can edit it, delete it, and add files below such a directory, and a rollback puts
 one back. A first start holds no revision, so a name outside ASCII stops the start: rename the
 file to ASCII and start again. One pair is not caught: a new ASCII name beside a held name outside
 ASCII that a volume folds to it, such as `s.md` beside an older `ſ.md`. Rename the older one to
 ASCII.
 
-The limits: 200 zones, 100,000 records in one zone, 300,000 names in one zone, 1,000,000 records
-in all zones together, 3,000,000 names in all zones together, and a chain of 8 aliases. A revision past one of them is refused, and the
-message names the number.
+The limits are:
+
+- 200 zones.
+- 100,000 records in one zone.
+- 300,000 names in one zone.
+- 1,000,000 records in all zones together.
+- 3,000,000 names in all zones together.
+- A chain of 8 aliases.
+
+A revision past one of them is refused, and the message names the number.
 
 The name limit is the one to know about, because a zone names more than it lists. A record for
 `a.b.c.example` names `b.c.example` and `c.example` as well, so 30,000 names of ten labels reach
@@ -2964,7 +3024,7 @@ the limit while the file looks small.
 ### Updates: `[[update.allow]]`
 
 The server applies an update that these rules cover, and refuses one that they do not. It reads
-the rules again when the update reaches its zone, so a rule that you narrow or remove while an
+the rules again when the update reaches its zone. So a rule that you narrow or remove while an
 update waits refuses that update. NOERROR means that the change is in the journal of the zone on
 the disk, and the next query reads it.
 
@@ -3002,12 +3062,12 @@ types = ["A"]
 - `*.dhcp.home.arpa` covers every name below `dhcp.home.arpa`, and not that name itself.
 - A range is written as `192.168.1.0/24`, and its address has no bit set past its prefix. An IPv4
   range written in IPv6 form, such as `::ffff:192.168.1.0/120`, is refused, because a sender of it
-  arrives as an IPv4 address. So are `::/96` and each range inside it, but a range that holds
+  arrives as an IPv4 address. So are `::/96` and each range inside it. A range that holds
   nothing but `::` and `::1`, such as `::/127`, is read. A link-local IPv6 address or range, such
   as `fe80::1`, is refused, because it names a different machine on every link. A range of every address, such as
   `0.0.0.0/0` or `::/0`, is refused too, because a rule names the networks it trusts.
 - `types` names types that a record has. A type that only a question or a message carries, such
-  as `ANY`, `AXFR`, `OPT` or `TSIG`, is refused, and so is a type that only signing a zone makes,
+  as `ANY`, `AXFR`, `OPT` or `TSIG`, is refused. So is a type that only signing a zone makes,
   such as `RRSIG` or `DNSKEY`.
 - A sender over UDP can forge its address, so a rule takes an update over UDP only with
   `udp = true`. Over TCP, the connection proves that a reply reached the address. That is trust in
@@ -3058,7 +3118,7 @@ means that the zone is closed. Send `allow` back as `transfer.allow`, or `null` 
 ### NOTIFY: `notify`
 
 A zone can name the secondaries that it notifies when its serial changes, in place of `notify` of
-`[zones]` in `server.toml` ([Defaults of a zone](#defaults-of-a-zone)). [Zones](zones.md#notify)
+`[zones]` in `server.toml` ([Defaults of a zone](#defaults-of-a-zone)). [NOTIFY](zones.md#notify)
 says when a NOTIFY goes out, and from which address.
 
 ```toml
@@ -3132,8 +3192,8 @@ server writes them into that file as a revision of its own. It looks once a minu
 five minutes after the last update, or at its next look where that update is older. While other
 updates wait, it can wait up to ten minutes more. A restart in that time does not cancel it. The
 server does not write a zone that `tadoru health` names as `stopped`, or as `at_files` because
-nothing says which updates its files hold. See "A zone that answers SERVFAIL, or takes no update" in
-[Troubleshooting](troubleshooting.md).
+nothing says which updates its files hold. See
+[A zone that answers SERVFAIL, or takes no update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update).
 
 ## Changing a file by hand
 
@@ -3149,10 +3209,10 @@ Files that you save together are applied one after the other. A stop of the serv
 them loses none of them: the next start takes the rest of the files that it still finds changed.
 A list that is not text, saved with a change of `blocking.toml` that takes its source away, is no
 exception. The server records the list in `pending-lists.toml` in the state root before it applies
-`blocking.toml`, and the next start takes the list from that record, while the file still holds the
-bytes that you saved. Where that record does not read, no edit of a file is applied until
+`blocking.toml`. The next start takes the list from that record, while the file still holds the
+bytes that you saved. Where that record does not read, no edit of a file is applied. That holds until
 `tadoru config recover-pending` sets it aside, as
-[Troubleshooting](troubleshooting.md#edits-of-files-that-wait-for-a-record-of-owed-lists) says.
+[Edits of files that wait for a record of owed lists](troubleshooting.md#edits-of-files-that-wait-for-a-record-of-owed-lists) says.
 
 The command line can check a file before the server sees it, and can submit one whether or
 not the server is running. [The command line](cli.md) has both.
@@ -3207,14 +3267,14 @@ curl -s -X PATCH --unix-socket $S -H "$A" \
 
 The list replaces every block of the setting. A `PATCH` cannot change one entry alone. The server
 writes one `[[forward]]` block per entry, with `suffix`, `to`, `dnssec`, `note` and
-`rebind_protection` in that order, and leaves out a key at its default, such as
+`rebind_protection` in that order. It leaves out a key at its default, such as
 `dnssec = "validate"`, unless the old block at the same place wrote it. A
 `[[negative_trust_anchor]]` gets `suffix`, `until`, `note` and `probe`.
 A key sent as `null` inside an entry is left out of it.
 
 What happens to your comments:
 
-- The comment lines above the first block stay above the first new block, those above the second
+- The comment lines above the first block stay above the first new block. Those above the second
   stay above the second, and so on, for each place that the old and the new list both have.
 - The comment lines inside a block are lost, and so is a comment after one of its values.
 - Where the list gets shorter, the comment lines above each block that goes are lost too. An empty
@@ -3225,7 +3285,7 @@ What happens to your comments:
 - A list written in the file on one line, such as `forward = [{ ... }]`, is not replaced, and the
   change is refused. Write it as blocks, or send the whole file with `PUT`.
 
-A list equal to the one that runs is no change: the file stays as it is, comments inside the blocks
+A list equal to the one that runs is no change. The file stays as it is, comments inside the blocks
 too, and without an idempotency key it spends no revision. Equal means equal after the check, so
 `10.0.0.1` and `10.0.0.1:53` in `to` are the same, and so are two spellings of one `until`. A form
 that sends back the list it read costs nothing. An empty list, and `null`, take every block out of
@@ -3272,10 +3332,10 @@ are their own operations, and they use neither `If-Match` nor an idempotency key
   server keeps the 10 configurations before the one that runs. The list comes one page at a time,
   newest first: 200 rows by default, and `limit` takes 1 to 1000. To read an older page, send the
   smallest `revision` of a page as `before`. An empty page is the end of the history. Each row
-  names what it changed in `changed`: each file, with `added`, `replaced` or `removed`, and the
+  names what it changed in `changed`. It lists each file, with `added`, `replaced` or `removed`, and the
   settings of a settings file, such as `zones.retry`, by name and with no value. An empty list of
   settings means that only comments or the layout changed. A refused change names what it tried
-  to change. `changed` is absent for a row recorded by a version before 10.04, for a change
+  to change. `changed` is absent in three cases: for a row recorded by a version before 10.04, for a change
   refused before it built a set of files (such as a stale `If-Match`), and where the server could
   not record it, which it logs as a warning. A row names at most 64 files and 32 settings of each,
   and `more` and `more_settings` count the rest. A setting whose name is longer than 256 bytes is
