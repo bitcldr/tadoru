@@ -27,7 +27,7 @@ import { useSession } from "@/contexts/session"
 import { useAddressTab, useOpenTab } from "@/hooks/use-address-tab"
 import { useEntryDialog } from "@/hooks/use-entry-dialog"
 import { type FocusTarget, MENU, useFocusTarget } from "@/hooks/use-focus-target"
-import { useKept } from "@/hooks/use-kept"
+import { useKept, useShown } from "@/hooks/use-kept"
 import { useListsEdit } from "@/hooks/use-lists-edit"
 import { formatCount } from "@/lib/format"
 import { exportEntries } from "@/lib/api/rules"
@@ -47,7 +47,6 @@ import {
   takenNames,
 } from "@/features/rules/edits"
 import { emptyPhrase, RULE_LISTS, RULE_TABS, ruleTab, totalsOf } from "@/features/rules/view"
-import { nextShown, type Shown } from "@/lib/form-close"
 import { BLOCKING_LISTS } from "@/lib/drafts/lists-save"
 import { canWrite } from "@/lib/session/store"
 import { historyHref } from "@/lib/drafts/form"
@@ -83,11 +82,9 @@ export function Rules() {
   const { state } = edit
   const imports = useImport(state.etag)
   // The drawer of "Import from a file" keeps its first list while it slides
-  // out (nextShown).
+  // out.
   const [importOpen, setImportOpen] = useState<RuleList | null>(null)
-  const [shownImport, setShownImport] = useState<Shown<RuleList>>(null)
-  const nextImport = nextShown(shownImport, importOpen)
-  if (nextImport !== shownImport) setShownImport(nextImport)
+  const shownImport = useShown(importOpen)
   // The rows give their elements to the focus targets of the page.
   const focus = useFocusTarget()
   // The dialog of a name or of a pattern, with its list and the key of its

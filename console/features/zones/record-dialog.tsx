@@ -18,9 +18,9 @@ import {
   notesOfLine,
   takesNotes,
 } from "@/features/zones/notes"
+import { useShown } from "@/hooks/use-kept"
 import type { RecordLine } from "@/lib/api/zones"
 import { sameValue } from "@/lib/drafts/values"
-import { nextShown, type Shown } from "@/lib/form-close"
 import { splitRecord } from "@/lib/record-line"
 import { textOf } from "@/lib/phrase"
 import {
@@ -106,10 +106,8 @@ type RecordDialogProps = {
 // click.
 export function RecordDialog({ mode, ...rest }: RecordDialogProps) {
   const { t } = useTranslation()
-  // The last mode stays while the drawer slides out (nextShown).
-  const [shown, setShown] = useState<Shown<RecordDialogMode>>(() => nextShown(null, mode))
-  const next = nextShown(shown, mode)
-  if (next !== shown) setShown(next)
+  // The last mode stays while the drawer slides out.
+  const shown = useShown(mode)
   const kind = shown?.item.kind
   const commentTitle = rest.recordExpiry ? "zones.notes.editBothTitle" : "zones.notes.editTitle"
   const title = kind === "comment" ? commentTitle : kind === "edit" ? "zones.form.editTitle" : "zones.form.addTitle"

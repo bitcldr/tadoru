@@ -10,7 +10,8 @@ import { Switch } from "@/components/ui/switch"
 import { Textarea } from "@/components/ui/textarea"
 import { afterUse, offersPicker, type PickerEvent, type PickerView, pickerView } from "@/features/settings/catalog"
 import { ForwarderPicker } from "@/features/settings/forwarder-picker"
-import { nextShown, type Shown, takesDone } from "@/lib/form-close"
+import { useShown } from "@/hooks/use-kept"
+import { takesDone } from "@/lib/form-close"
 import type { Phrase } from "@/lib/phrase"
 import type { Field as SettingField } from "@/lib/drafts/fields"
 import {
@@ -57,10 +58,8 @@ type TableFieldProps = {
 export function TableField({ id, field, value, input, writer, onInput }: TableFieldProps) {
   const { t } = useTranslation()
   const [open, setOpen] = useState<Opened | null>(null)
-  // The drawer keeps its last form while it slides out (nextShown).
-  const [shown, setShown] = useState<Shown<Opened>>(null)
-  const next = nextShown(shown, open)
-  if (next !== shown) setShown(next)
+  // The drawer keeps its last form while it slides out.
+  const shown = useShown(open)
   if (!isTableKey(field.key)) return null
   const table = field.key
   const entries = writer ? entriesOf(parse(input)) : entriesOf(value)
