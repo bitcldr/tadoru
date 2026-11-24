@@ -38,27 +38,29 @@ printer IN A    192.168.1.20
 files   IN CNAME nas
 ```
 
-Save both files. Write both before you save either, because a directory with one of the two
-files is a refused [revision](glossary.md#revision). The server notices the change and applies it, usually at once. If
-the file notification is lost, a check every 30 seconds finds the change instead.
-Then `dig @127.0.0.1 -p 5300 nas.home.arpa A +short` answers `192.168.1.10`, with no restart.
-[Configuration](configuration.md) has the keys of `zone.toml` with their ranges, and the
-port this server listens on.
+Save both files. Write both before you save either, because a directory with one of the two files is
+a refused [revision](glossary.md#revision). The server notices the change and applies it, usually at
+once. If the file notification is lost, a check every 30 seconds finds the change instead. Then `dig
+@127.0.0.1 -p 5300 nas.home.arpa A +short` answers `192.168.1.10`, with no restart.
+[`zones/<zone-id>/zone.toml`: a name this server holds records
+for](configuration.md#zoneszone-idzonetoml-a-name-this-server-holds-records-for) has the keys of
+`zone.toml` with their ranges. [`node.toml`: what this machine
+does](configuration.md#nodetoml-what-this-machine-does) has the port this server listens on.
 
 `PATCH /api/zones/{id}` changes the keys of `zone.toml` that a JSON object names, such as
-`{"default_ttl": 600}`, and keeps your comments. A key sent as `null`, such as
-`{"default_ttl": null}`, is taken out of the file, so its default applies. A key that the file
-does not hold is no change. `name` and `kind` are refused, also as `null`, because a zone with
-another name or kind is another zone. A key that `zone.toml` cannot hold is refused. A table, such
-as `update`, takes no `null`, and neither does a key deeper than one table yet. A change of a
-frozen zone is refused. A `null` that finds nothing to take out is no change, frozen or not.
-On a stub zone the route takes the keys of a stub, such as `{"enabled": false}` or
-`{"primaries": ["192.0.2.10"]}`. A key of a primary, such as `default_ttl`, is refused there, as
-the file of a stub refuses it. A stub whose id still holds the journal of a primary zone takes no
-change of its settings, not even one that changes nothing, and the refusal says `this stub holds
-the journal of a primary zone; delete the stub first, then make the zone again`. Its deletion keeps
-the journal, so a stub made again under the id holds it too: it takes the settings of its
-`POST /api/zones`, and no `PATCH` after. This build has no way to delete that journal yet.
+`{"default_ttl": 600}`, and keeps your comments. A key sent as `null`, such as `{"default_ttl":
+null}`, is taken out of the file, so its default applies. A key that the file does not hold is no
+change. `name` and `kind` are refused, also as `null`, because a zone with another name or kind is
+another zone. A key that `zone.toml` cannot hold is refused. A table, such as `update`, takes no
+`null`, and neither does a key deeper than one table yet. A change of a frozen zone is refused. A
+`null` that finds nothing to take out is no change, frozen or not. On a stub zone the route takes
+the keys of a stub, such as `{"enabled": false}` or `{"primaries": ["192.0.2.10"]}`. A key of a
+primary, such as `default_ttl`, is refused there, as the file of a stub refuses it. A stub whose id
+still holds the journal of a primary zone takes no change of its settings. That holds even for a
+change that changes nothing. The refusal says `this stub holds the journal of a primary zone; delete
+the stub first, then make the zone again`. Its deletion keeps the journal, so a stub made again
+under the id holds it too. It takes the settings of its `POST /api/zones`, and no `PATCH` after.
+This build has no way to delete that journal yet.
 
 ## The kinds of a zone
 
@@ -69,14 +71,15 @@ the journal, so a stub made again under the id holds it too: it takes the settin
   about this kind.
 - `stub`: the zone is on other servers, such as an Active Directory domain, and this server knows
   their names and addresses. It asks those servers for a client that it resolves for. A static stub
-  writes its servers in `records.zone` ([A static stub zone](#a-static-stub-zone)), and a stub with
-  `primaries` learns them ([A stub zone that learns its servers](#a-stub-zone-that-learns-its-servers)).
+  writes its servers in `records.zone` ([A static stub zone](#a-static-stub-zone)). A stub with
+  `primaries` learns them ([A stub zone that learns its
+  servers](#a-stub-zone-that-learns-its-servers)).
 
 `secondary` is refused, because this build copies no zone from another server. Any other word is
 refused as no kind of zone. A key of the other kind is refused too: `[[update.allow]]` and the
 defaults `default_ttl`, `ns_ttl`, `serial`, `query_from`, `notify` and `transfer` are keys of a
-primary, and `primaries`, `dnssec` and `rebind_protection` are keys of a stub. `tadoru zone list` shows the kind of each zone that the
-server runs.
+primary. `primaries`, `dnssec` and `rebind_protection` are keys of a stub. `tadoru zone list` shows
+the kind of each zone that the server runs.
 
 ## A record line
 
@@ -91,11 +94,11 @@ A name with a trailing dot is whole, so `ns.home.arpa.` means exactly that. `@` 
 origin, which is the zone's own name until an `$ORIGIN` line moves it. A line that starts with
 a space or a tab takes the owner of the line above it.
 
-A record can open with `(` on the line before its owner. Where a blank or a comment follows the
-`(`, and the next word is a lifetime, a class or a type, the record takes the owner of the line
-above, as this server has always read it. BIND reads that word as the owner. Any other word is
-the owner, as in BIND. So start such a record with its owner on the line of the `(`, or indent
-that line.
+A record can open with `(` on the line before its owner. Where a blank or a comment follows the `(`,
+the next word decides. A lifetime, a class or a type there gives the record the owner of the line
+above, as this server has always read it. BIND reads that word as the owner. Any other word is the
+owner, as in BIND. So start such a record with its owner on the line of the `(`, or indent that
+line.
 
 ```
 nas  IN A    192.168.1.10
@@ -156,8 +159,8 @@ value, the included file reads against the origin in force at the `$INCLUDE` lin
 
 The origin and the owner come back after the included file. A `$ORIGIN` line inside it changes the
 origin of that file alone. An indented first line of the included file takes the owner from above
-the `$INCLUDE` line, and so does an indented line after the `$INCLUDE` line. A `$TTL` line inside
-the included file holds for the lines below the `$INCLUDE` line too, as BIND reads it.
+the `$INCLUDE` line. So does an indented line after the `$INCLUDE` line. A `$TTL` line inside the
+included file holds for the lines below the `$INCLUDE` line too, as BIND reads it.
 
 Includes nest 4 deep: `records.zone` can include a file, that file can include another, and so on
 for four levels. One zone reads 64 files and 32 MiB of text, `records.zone` and each include
@@ -196,19 +199,19 @@ Twenty-two: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV, HINFO, RP, NA
 | URI   | A URI where a service runs, with a priority and a weight | `10 1 "ftp://ftp1.example.com/public"`         |
 | DHCID | What a DHCP server keeps beside a name it set, in base64 | `AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=` |
 
-The SOA numbers are the serial, the refresh, the retry, the expiry, and the minimum, in that
-order. The refresh, the retry and the expiry are for a secondary server that copies the zone: how
-often it asks for the serial, how soon it asks again after a failure, and how long it keeps
-answering with no word from this server. This server does not act on them. The minimum is one of
-the two numbers that set how long a resolver remembers that a name is not there. The other is the
+The SOA numbers are the serial, the refresh, the retry, the expiry, and the minimum, in that order.
+The refresh, the retry and the expiry are for a secondary server that copies the zone. They say how
+often it asks for the serial and how soon it asks again after a failure. They also say how long it
+keeps answering with no word from this server. This server does not act on them. The minimum is one
+of the two numbers that set how long a resolver remembers that a name is not there. The other is the
 lifetime of the SOA record itself.
 
 The serial travels to clients, inside the SOA of every negative answer. A secondary server takes a
-new copy of a zone only where the serial is ahead of the one it holds, so raise it each time you
-change the records. Where an edit of a zone without an update rule changes the records and the
-serial does not move forward, the server takes the edit and logs a warning that names the zone:
-`the records of the zone changed and its serial did not move forward`. A change of the layout or
-the comments alone needs no new serial.
+new copy of a zone only where the serial is ahead of the one it holds. So raise it each time you
+change the records. An edit of a zone without an update rule can change the records while the serial
+does not move forward. Then the server takes the edit and logs a warning that names the zone: `the
+records of the zone changed and its serial did not move forward`. A change of the layout or the
+comments alone needs no new serial.
 
 A TXT string holds 255 bytes at most. Write more than one string on the line for a longer
 value. Quotes hold a string with a space, a `;`, a `(` or a `)` in it, and an empty string needs
@@ -220,39 +223,40 @@ server runs keeps loading: the server drops the backslash and logs a warning tha
 and the line. A new text of a `.zone` file that ends so is refused.
 [Troubleshooting](troubleshooting.md) says what to change.
 
-A backslash right before an LF (line feed) line end is refused in every file. In a file with CRLF
-line ends, as Windows writes them, a backslash right before the line end escapes the CR (carriage
-return) instead, and the word keeps the CR. The server reads such a file as before, and logs a
-warning that names the file and the line. A new text of a `.zone` file that holds one is refused.
+A backslash right before an LF (line feed) line end is refused in every file. Take a file with CRLF
+line ends, as Windows writes them. There a backslash right before the line end escapes the CR
+(carriage return) instead, and the word keeps the CR. The server reads such a file as before, and
+logs a warning that names the file and the line. A new text of a `.zone` file that holds one is
+refused.
 
 Each of these types can also be written in the generic form of RFC 3597: `\#`, the length of the
 data in bytes, and the data in hex, in one word or several. `nas IN A \# 4 C0A8010A` is the address
-192.168.1.10. The bytes are the record as it travels between servers, every name in full, and the
-server reads them as that type, with every rule of the type. A length that does not match the hex,
-or bytes that are not a record of the type, is a refused revision.
+192.168.1.10. The bytes are the record as it travels between servers, every name in full. The server
+reads them as that type, with every rule of the type. A length that does not match the hex, or bytes
+that are not a record of the type, is a refused revision.
 
 An MX record with preference 0 and the host `.` is a null MX: it says that the name takes no mail
 (RFC 7505). It stands alone, so a null MX beside another MX at one name is a refused revision. An
 SRV record with the target `.` says that the service is not offered at that name. The flags of a
-NAPTR record hold letters and digits alone, and a NAPTR record holds a regular expression or a
-replacement name, not both (RFC 3403). An item of an APL record is family 1 for IPv4 or 2 for IPv6,
-a prefix of at most the bits of its address, and an address with no bits set past the prefix:
-`1:192.168.1.1/24` is refused, because the server would serve it as 192.168.1.0/24 (RFC 3123). The
-flags of a CAA record are 0, or 128 to mark the property as critical, and its tag holds letters and
-digits. The value of `issue` and `issuewild` is the domain name
-of an authority and parameters such as `; account=230123`, and the value of `iodef` is a `mailto`,
-`http` or `https` URL (RFC 8659). The three numbers of a TLSA record read as numbers or as names
-such as `DANE-EE SPKI SHA2-256`, and the server writes them back as numbers. A number that has no
-name yet reads too, because a client skips a TLSA record it does not understand. A SHA-256 hash
-holds 32 bytes, a SHA-512 hash holds 64, and a full certificate or key holds at least one
-(RFC 6698, RFC 7218). `tadoru zone tlsa` prints the TLSA record for a certificate, so the hash comes
-from the certificate itself ([The command line](cli.md)). The two numbers of an SSHFP record are
-the algorithm of the key and the type of the fingerprint. Any number reads, because an SSH client skips a record for a key it does not
-hold. A SHA-1 fingerprint, type 1, holds 20 bytes, and a SHA-256 fingerprint, type 2, holds 32
-(RFC 4255, RFC 6594). On the SSH server, `ssh-keygen -r <name>` prints the records of the host
-keys in `/etc/ssh`, and `ssh-keygen -r <name> -f <key file>` prints the records of one key, one
-for each fingerprint type. A record that breaks one of these rules is a refused revision, in either
-form.
+NAPTR record hold letters and digits alone. A NAPTR record holds a regular expression or a
+replacement name, not both (RFC 3403). An item of an APL record is family 1 for IPv4 or 2 for IPv6.
+Then come an address, and a prefix of at most the bits of that address. The address has no bits set
+past the prefix. So `1:192.168.1.1/24` is refused, because the server would serve it as
+192.168.1.0/24 (RFC 3123). The flags of a CAA record are 0, or 128 to mark the property as critical,
+and its tag holds letters and digits. The value of `issue` and `issuewild` is the domain name of an
+authority and parameters such as `; account=230123`. The value of `iodef` is a `mailto`, `http` or
+`https` URL (RFC 8659). The three numbers of a TLSA record read as numbers or as names such as
+`DANE-EE SPKI SHA2-256`. The server writes them back as numbers. A number that has no name yet reads
+too, because a client skips a TLSA record it does not understand. A SHA-256 hash holds 32 bytes, a
+SHA-512 hash holds 64, and a full certificate or key holds at least one (RFC 6698, RFC 7218).
+`tadoru zone tlsa` prints the TLSA record for a certificate, so the hash comes from the certificate
+itself ([`tadoru zone`](cli.md#tadoru-zone)). The two numbers of an SSHFP record are the algorithm
+of the key and the type of the fingerprint. Any number reads, because an SSH client skips a record
+for a key it does not hold. A SHA-1 fingerprint, type 1, holds 20 bytes, and a SHA-256 fingerprint,
+type 2, holds 32 (RFC 4255, RFC 6594). On the SSH server, `ssh-keygen -r <name>` prints the records
+of the host keys in `/etc/ssh`. `ssh-keygen -r <name> -f <key file>` prints the records of one key,
+one for each fingerprint type. A record that breaks one of these rules is a refused revision, in
+either form.
 
 An SVCB or HTTPS record holds a priority, a target, and its keys in any order: `key`, `key=value`
 or `key="value"`. The server writes the keys back in the order of their numbers. A key reads by
@@ -266,16 +270,16 @@ rules is a refused revision, in either form.
 A record with priority 0 is in AliasMode, and a client ignores its keys. The server serves such a
 record with its keys, and it logs a warning that names the zone and the owner.
 
-An answer with an SVCB or HTTPS record carries, in its additional section, what the same zone
-holds for the target: its A and AAAA records and its records of the same type. A target that is an
-alias adds its CNAME and what the end of the chain holds. A target of `.` means the owner itself in
-ServiceMode, so the answer carries the owner's addresses. In AliasMode it tells a client that the
-service is not available, so the answer carries nothing. A client takes that as advice and can
-still try to connect.
+An answer with an SVCB or HTTPS record carries what the same zone holds for the target, in its
+additional section. That is the A and AAAA records of the target and its records of the same type. A
+target that is an alias adds its CNAME and what the end of the chain holds. A target of `.` means
+the owner itself in ServiceMode, so the answer carries the owner's addresses. In AliasMode it tells
+a client that the service is not available, so the answer carries nothing. A client takes that as
+advice and can still try to connect.
 
-The target of a URI record stands in quotes, as RFC 7553 writes it, and a bare target reads too.
-It has no limit of 255 bytes. It is a URI: it starts with a scheme such as `https:`, and it holds
-the characters of a URI alone, with `%` and two hex digits for any other byte, such as `%20` for a
+The target of a URI record stands in quotes, as RFC 7553 writes it, and a bare target reads too. It
+has no limit of 255 bytes. It is a URI. It starts with a scheme such as `https:`. It holds the
+characters of a URI alone, with `%` and two hex digits for any other byte, such as `%20` for a
 space. An empty target, or one that is no URI, is a refused revision, in either form.
 
 A zone can also hold ANAME records, which are not a type that travels between servers.
@@ -292,8 +296,8 @@ form, so you can copy it from there.
 Two kinds of type are refused for their own reason, by their name and in the generic form, such as
 `TYPE46 \# ...`. RRSIG, NSEC, NSEC3, NSEC3PARAM and DNSKEY records come from signing a zone, and a
 zone file does not hold them. OPT and the types from 128 to 255, such as AXFR and ANY, are a
-question type or the metadata of a message, and TYPE0 and TYPE65535 are reserved. No record holds
-any of them as data.
+question type or the metadata of a message. TYPE0 and TYPE65535 are reserved. No record holds any of
+them as data.
 
 ## What an answer looks like
 
@@ -315,11 +319,11 @@ A name that exists only because something below it does answers NOERROR with no 
 How long a resolver remembers a denial is the smaller of the SOA's own lifetime and its
 minimum. Lower the minimum while you are changing the zone, and raise it afterwards.
 
-A question of type ANY over plain UDP gets one record set of the name: the smallest, with its
-signatures where the client set the DO bit. Over TCP, DoT, DoH, DoQ and DoH over HTTP/3 it gets
-every set. A large
-answer to a small query over UDP is what lets a forged query flood somebody else, so the server
-keeps that answer small (RFC 8482). The same holds for an answer from the cache or an upstream.
+A question of type ANY over plain UDP gets one record set of the name. That is the smallest set,
+with its signatures where the client set the DO bit. Over TCP, DoT, DoH, DoQ and DoH over HTTP/3 it
+gets every set. A large answer to a small query over UDP lets a forged query flood somebody else. So
+the server keeps that answer small (RFC 8482). The same holds for an answer from the cache or an
+upstream.
 
 ```bash
 dig @127.0.0.1 -p 5300 nas.home.arpa ANY        # one set
@@ -377,14 +381,14 @@ zone and four in another are nine. A chain that leaves your zones is not counted
 answer to that part comes from the upstream in one message, whatever length it is.
 
 An NS, MX, SRV or PTR record names a host, never an alias (RFC 2181). One whose target is an alias
-in your zones is a refused revision: a CNAME owner, a name that a wildcard CNAME covers, or a name
-below a DNAME owner (RFC 6672). Name the host that the alias points to. A target outside your
-zones is not checked.
+in your zones is a refused revision. An alias is a CNAME owner, a name that a wildcard CNAME covers,
+or a name below a DNAME owner (RFC 6672). Name the host that the alias points to. A target outside
+your zones is not checked.
 
-An SVCB or HTTPS record in AliasMode, priority 0, works as a CNAME does for its type: a client
-follows it and ignores every other record of that type at the name. So a second record of that
-type beside it is a refused revision. Records of other types can stand beside it, such as the A
-record of the apex.
+An SVCB or HTTPS record in AliasMode, priority 0, works as a CNAME does for its type. A client
+follows it and ignores every other record of that type at the name. So a second record of that type
+beside it is a refused revision. Records of other types can stand beside it, such as the A record of
+the apex.
 
 ## Handing a name to another server
 
@@ -401,17 +405,18 @@ lab        IN DS   12345 13 2 3E8A8FB6A1E2D9F8C9A0B1C2D3E4F5061728394A5B6C7D8E9F
 A client that asks for no recursion gets a referral for a name at or below `lab.home.arpa`. The
 referral holds the NS records in the authority section and the addresses of those servers in the
 additional section. The AA bit is clear, because the answer is not this zone's own data. A DS
-question for `lab.home.arpa` is the one exception: the DS set is data of this zone, and the answer
+question for `lab.home.arpa` is the one exception. The DS set is data of this zone, and the answer
 holds it with the AA bit set.
 
-A client on the recursion list that sets the recursion bit gets the answer instead, the way it gets
-the answer for a name of no zone. A `[[forward]]` at or below the delegation sends the question to
-its own destination, and so does one above the whole zone, such as `in-addr.arpa` above a zone for
-`168.192.in-addr.arpa`. A forward inside the zone but above the delegation is refused, because the
-zone answers those names. Without one, the question goes to the forwarders, or to [the walk](glossary.md#walk)
-from the root. The forwarders and the root cannot see a server inside your network. So a
-delegation to such a server needs a `[[forward]]` for its name, or the clients that ask with
-recursion get no answer. [Configuration](configuration.md) has the forward.
+A client on the recursion list that sets the recursion bit gets the answer instead. It gets it the
+way it gets the answer for a name of no zone. A `[[forward]]` at or below the delegation sends the
+question to its own destination. So does one above the whole zone, such as `in-addr.arpa` above a
+zone for `168.192.in-addr.arpa`. A forward inside the zone but above the delegation is refused,
+because the zone answers those names. Without one, the question goes to the forwarders, or to [the
+walk](glossary.md#walk) from the root. The forwarders and the root cannot see a server inside your
+network. So a delegation to such a server needs a `[[forward]]` for its name, or the clients that
+ask with recursion get no answer. [Sending some names to a resolver you
+choose](configuration.md#sending-some-names-to-a-resolver-you-choose) has the forward.
 
 A server whose name is inside the delegation needs an address in this zone, such as `ns.lab`
 above. A resolver needs that address before it can ask the server anything. The address of such
@@ -478,10 +483,12 @@ Not Ready. That is so in four cases:
 - Before the first lookup succeeds.
 - After a change of the ANAME records of the name, until a lookup succeeds.
 - After a change of the rebinding settings while the check is on, until a lookup succeeds.
-- After a change that its last lookup would now break, until a lookup succeeds: a narrower
-  `allow_recursion` or `encrypted_allow_recursion`, an encrypted listener, a `[[forward]]` or a stub
-  zone on the way, a wider `query_from` of its zone, or a delegation that puts a name on the way
-  behind a forward. A dynamic update that adds such a delegation counts too.
+- After a change that its last lookup would now break, until a lookup succeeds. These changes break
+  it:
+  - a narrower `allow_recursion` or `encrypted_allow_recursion`;
+  - an encrypted listener, a `[[forward]]` or a stub zone on the way;
+  - a wider `query_from` of its zone;
+  - a delegation that puts a name on the way behind a forward. A dynamic update that adds such a delegation counts too.
 - One day after the last lookup that succeeded.
 
 A lookup that succeeds with no address of a family gives a set too. That family answers with no
@@ -518,15 +525,15 @@ excuses the answers it gives.
 Each lookup also checks who may read what it found, on every name on the way to the target. A name
 in one of your zones must be in a zone whose `query_from` covers the `query_from` of the zone of the
 ANAME. A name that a `[[forward]]` or a stub zone answers needs the `query_from` of the zone of the
-ANAME inside `allow_recursion`, and also inside `encrypted_allow_recursion` where this node has an
-encrypted listener. Inside means inside the clients that the list allows, after its deny entries:
-with `allow_recursion = ["10.0.0.0/8", "!10.1.2.0/24"]`, a `query_from` of `10.1.0.0/16` is not
-inside, because `10.1.2.0/24` is a hole in it. A name at or below a delegation of your zones counts by the `[[forward]]` or
-the stub zone that answers it. Otherwise the lookup fails, and the name drops its last addresses
-and answers Not Ready until a lookup passes, because they came by a way that the rule now refuses.
-So an outside alias that changes to point into a narrower zone hands nothing on. A lookup that
-fails for any other reason keeps the last addresses, stale, for up to a day after the last lookup
-that succeeded.
+ANAME inside `allow_recursion`. It needs it also inside `encrypted_allow_recursion` where this node
+has an encrypted listener. Inside means inside the clients that the list allows, after its deny
+entries. With `allow_recursion = ["10.0.0.0/8", "!10.1.2.0/24"]`, a `query_from` of `10.1.0.0/16` is
+not inside, because `10.1.2.0/24` is a hole in it. A name at or below a delegation of your zones
+counts by the `[[forward]]` or the stub zone that answers it. Otherwise the lookup fails. The name
+drops its last addresses and answers Not Ready until a lookup passes, because they came by a way
+that the rule now refuses. So an outside alias that changes to point into a narrower zone hands
+nothing on. A lookup that fails for any other reason keeps the last addresses, stale, for up to a
+day after the last lookup that succeeded.
 
 A wildcard ANAME, such as `*.cdn IN ANAME lb.provider.net.`, gives every name it covers the same
 addresses. The owner of each answer is the name that was asked for.
@@ -542,8 +549,9 @@ Each of these is a refused revision:
   ANAME covers. A CNAME or a DNAME of your zones that leads to one counts as well.
 - A target, or the name where its chain leaves your zones, on a server with no route for it.
 - A target, or the name where its chain leaves your zones, that a `[[forward]]` or a stub zone
-  answers, where the `query_from` of the zone of the ANAME is not inside `allow_recursion`, or not
-  inside `encrypted_allow_recursion` where this node has an encrypted listener.
+  answers. It is refused where the `query_from` of the zone of the ANAME is not inside
+  `allow_recursion`. It is refused also where `query_from` is not inside `encrypted_allow_recursion`
+  and this node has an encrypted listener.
 - An ANAME in the generic form, `\#` and the data in hex, because the type has no number.
 
 [Troubleshooting](troubleshooting.md) has each refusal, and what to do.
@@ -585,8 +593,9 @@ for the zone you write for it.
 
 `resolver.arpa` is where a client asks for the encrypted endpoints of the resolver it uses, which is
 this server. A question for `_dns.resolver.arpa` of type SVCB names the encrypted listeners of this
-server, where `tls_server_name` names a host ([Configuration](configuration.md) says when). Every
-other question under the name finds a name that is there and holds nothing.
+server, where `tls_server_name` names a host. [Telling a client about the encrypted
+listeners](configuration.md#telling-a-client-about-the-encrypted-listeners) says when. Every other
+question under the name finds a name that is there and holds nothing.
 
 Every negative answer here carries the SOA of the built-in zone, so a resolver knows how long the
 absence holds. None of these names sends a query off this machine, unless you point a forwarder at
@@ -606,33 +615,33 @@ name gives the zone its answer back.
 
 A server that answers the internet and holds `home.arpa` must not answer the internet from that
 zone. The default of `query_from` holds the private ranges alone, so a zone that writes no list
-already answers your house and nothing else. Name the networks of your house yourself where they are
-not all private, such as the IPv6 prefix of your provider, in the `[zones]` table of `server.toml`
-([Configuration](configuration.md)):
+already answers your house and nothing else. Where the networks of your house are not all private,
+name them yourself, such as the IPv6 prefix of your provider. Write them in the `[zones]` table of
+`server.toml` ([Defaults of a zone](configuration.md#defaults-of-a-zone)):
 
 ```toml
 [zones]
 query_from = ["192.168.1.0/24", "2001:db8:1234::/48"]
 ```
 
-A client outside the list gets REFUSED for every name of your zones, and the refusal over UDP looks
-the same as the refusal of a client outside `allow_recursion`. A name of your zone is never sent to
-your forwarders for such a client, so it stays inside your network. A name under `home.arpa` or a
-private reverse range gets the answer that the server gives where you wrote no zone, and a name that
-a `[[forward]]` covers goes to that forward. An update from a sender outside the list is refused as
-well. A zone can set its own `query_from` in its `zone.toml`, which wins over the table, so a public
+A client outside the list gets REFUSED for every name of your zones. The refusal over UDP looks the
+same as the refusal of a client outside `allow_recursion`. A name of your zone is never sent to your
+forwarders for such a client, so it stays inside your network. A name under `home.arpa` or a private
+reverse range gets the answer that the server gives where you wrote no zone. A name that a
+`[[forward]]` covers goes to that forward. An update from a sender outside the list is refused as
+well. A zone can set its own `query_from` in its `zone.toml`, which wins over the table. So a public
 zone and a private one can sit on the same server. A zone of yours can sit below another zone of
 yours. A DS question for the lower zone is then answered from the upper zone only to a client in
-both lists. The DS set tells whether the lower zone is signed. Any other client gets the
-answer of a client outside the list. A zone of yours above a narrowed zone does not
-answer for it, and an alias from a public zone into a narrowed one stops at the narrowed one, with
-REFUSED.
+both lists. The DS set tells whether the lower zone is signed. Any other client gets the answer of a
+client outside the list. A zone of yours above a narrowed zone does not answer for it. An alias from
+a public zone into a narrowed one stops at the narrowed one, with REFUSED.
 
 The list hides the records of a zone, and not every trace of the zone:
 
-- A client on `allow_recursion` and outside `query_from` still gets the blocking answer for a name
-  your lists block, the canary name and the Private Relay names. The blocking test runs before the
-  zone, as the section above says, and its answer comes from the lists rather than the zone.
+- A client on `allow_recursion` and outside `query_from` still gets the blocking answer. That holds
+  for a name your lists block, the canary name and the Private Relay names. The blocking test runs
+  before the zone, as the section above says, and its answer comes from the lists rather than the
+  zone.
 - Such a client learns that the zone exists, because a name of it gets REFUSED where any other
   name gets an answer.
 - The check that keeps outside answers from pointing into your network reads every zone, whoever
@@ -654,9 +663,10 @@ update.
 
 ### Allow updates
 
-Write one `[[update.allow]]` rule for each sender. A rule names the networks the sender comes
-from, the names it can change, and the types of record it can change. [Configuration](configuration.md)
-has every key, its range, and the checks on the rule.
+Write one `[[update.allow]]` rule for each sender. A rule names the networks the sender comes from,
+the names it can change, and the types of record it can change. [Updates:
+`[[update.allow]]`](configuration.md#updates-updateallow) has every key, its range, and the checks
+on the rule.
 
 ```toml
 # zones/home-arpa/zone.toml, below the name and the kind of the zone
@@ -670,9 +680,9 @@ udp = true
 - `udp` is `false` unless the rule says `true`. A rule without it takes an update over TCP
   (Transmission Control Protocol, [RFC 9293](https://datatracker.ietf.org/doc/html/rfc9293)), DNS
   over TLS and DNS over QUIC alone. An update over DNS over HTTPS is always refused.
-- Kea, ISC dhcpd and Windows DHCP send updates over UDP (User Datagram Protocol,
-  [RFC 768](https://datatracker.ietf.org/doc/html/rfc768)), so the rule of a DHCP server needs
-  `udp = true`. Keep such a rule to one address and to the names below one name, as the example does.
+- Kea, ISC dhcpd and Windows DHCP send updates over UDP (User Datagram Protocol, [RFC
+  768](https://datatracker.ietf.org/doc/html/rfc768)). So the rule of a DHCP server needs `udp =
+  true`. Keep such a rule to one address and to the names below one name, as the example does.
 - Every record of the update must be inside a rule that names the sender. A deletion of every set
   at a name needs a rule for each type that the name holds.
 - No rule by address covers the SOA record or the NS set at the apex, whatever `types` says.
@@ -688,12 +698,12 @@ that changes nothing gets it too. Any other code means that nothing changed.
 [Troubleshooting](troubleshooting.md) has the table of every code, what it means, and what
 to do about it.
 
-A sender that no rule names gets REFUSED, never NOTAUTH or code 18. So a stranger cannot learn
-which zones this server holds. A serial that the update did not set moves forward by itself, once
-for each update that changes the zone. It moves by the scheme that `serial` names in the zone's
-`zone.toml`, and else in the `[zones]` table of `server.toml`: `increment` by default, or `unixtime`
-or `date` ([Configuration](configuration.md)). A zone with more than a hundred updates a day keeps
-`increment`, because `date` then runs ahead of the calendar.
+A sender that no rule names gets REFUSED, never NOTAUTH or code 18. So a stranger cannot learn which
+zones this server holds. A serial that the update did not set moves forward by itself, once for each
+update that changes the zone. It moves by the scheme that `serial` names in the zone's `zone.toml`,
+and else in the `[zones]` table of `server.toml`: `increment` by default, or `unixtime` or `date`
+([Defaults of a zone](configuration.md#defaults-of-a-zone)). A zone with more than a hundred updates
+a day keeps `increment`, because `date` then runs ahead of the calendar.
 
 The query log holds a row for each update, with `kind` set to `update`
 ([The query log](query-log.md)).
@@ -701,34 +711,34 @@ The query log holds a row for each update, with `kind` set to `update`
 ### The journal
 
 Each update that changes a zone is one transaction in the file `zones/<zone-id>/updates.jnl` in the
-[state root](glossary.md#state-root). The server writes it to the disk before it answers NOERROR, so a crash a moment later
-loses nothing. The journal is not text for you to edit. The server prunes it: once the checkpoints
-leave many transactions behind that no kept revision needs, it drops them, and writes the rest to
-`updates.jnl.prune` before it renames that file over the journal. A backup archive carries no journal
-([Backup and restore](backup.md)). If the journal is lost or damaged, the zone stops, and
-[Troubleshooting](troubleshooting.md) says how to bring it back.
+[state root](glossary.md#state-root). The server writes it to the disk before it answers NOERROR, so
+a crash a moment later loses nothing. The journal is not text for you to edit. The server prunes it.
+Once the checkpoints leave many transactions behind that no kept revision needs, it drops them. It
+writes the rest to `updates.jnl.prune` before it renames that file over the journal. A backup
+archive carries no journal ([Backup and restore](backup.md)). If the journal is lost or damaged, the
+zone stops, and [Troubleshooting](troubleshooting.md) says how to bring it back.
 
 ### The checkpoint
 
 `records.zone` does not change on every update. A checkpoint runs when the journal of a zone grows
-past a limit, or five minutes after the last change of a zone without an update policy. It writes the
-zone into `records.zone` as a new revision. [Troubleshooting](troubleshooting.md) has the
-numbers. The checkpoint keeps the comments and the layout of the file where it can. Where it
-cannot, it writes the zone whole, and the log says that the layout was not kept. A backslash right
-before a CRLF line end is written as `\013` in place, so the word keeps the CR. An update that
-arrives while the checkpoint runs waits for it. A hand edit of the records of a zone with an update
-rule is refused, and so is one of a zone whose changes wait for the checkpoint. The next section
-says how to edit such a zone.
+past a limit. It runs also five minutes after the last change of a zone without an update policy. It
+writes the zone into `records.zone` as a new revision. [Troubleshooting](troubleshooting.md) has the
+numbers. The checkpoint keeps the comments and the layout of the file where it can. Where it cannot,
+it writes the zone whole, and the log says that the layout was not kept. A backslash right before a
+CRLF line end is written as `\013` in place, so the word keeps the CR. An update that arrives while
+the checkpoint runs waits for it. A hand edit of the records of a zone with an update rule is
+refused. So is one of a zone whose changes wait for the checkpoint. The next section says how to
+edit such a zone.
 
 ### Editing a zone that takes updates
 
-A zone with an update rule keeps its newest records in its journal, so `records.zone` can lack
-them. An edit of the file by hand would start from old records, and the updates replayed over it
-could come twice or bring back a record that you deleted. So the server refuses a hand edit of the
-records of such a zone: a save of a `*.zone` file, a new or a deleted `*.zone` file, and a new
-`name` in `zone.toml`. It refuses it from an editor, `tadoru config edit`, `tadoru config apply`
-and `tadoru zone import --replace` alike. A change of the rest of `zone.toml`, such as an
-update rule, is taken. Edit such a zone in three steps, with the server stopped:
+A zone with an update rule keeps its newest records in its journal, so `records.zone` can lack them.
+An edit of the file by hand would start from old records. The updates replayed over it could come
+twice or bring back a record that you deleted. So the server refuses a hand edit of the records of
+such a zone. Three edits count: a save of a `*.zone` file, a new or a deleted `*.zone` file, and a
+new `name` in `zone.toml`. It refuses it from an editor, `tadoru config edit`, `tadoru config apply`
+and `tadoru zone import --replace` alike. A change of the rest of `zone.toml`, such as an update
+rule, is taken. Edit such a zone in three steps, with the server stopped:
 
 ```bash
 tadoru zone freeze home-arpa
@@ -738,24 +748,24 @@ tadoru zone thaw home-arpa
 
 The freeze writes the updates of the journal into `records.zone`, so the file holds the whole zone.
 From then on the zone answers queries as before. It answers REFUSED to an update, with code 18 and
-the text `zone frozen` over a connection, takes no
-checkpoint, and takes no change of its files from a command. A command that changes one of its
-files, deletes the zone or rolls back over its files is refused, and the message says to edit the
-files in the configuration root and thaw. A save of a file of the zone waits, and the zone keeps
-serving its old records.
+the text `zone frozen` over a connection. It takes no checkpoint, and takes no change of its files
+from a command. A command that changes one of its files, deletes the zone or rolls back over its
+files is refused. The message says to edit the files in the configuration root and thaw. A save of a
+file of the zone waits, and the zone keeps serving its old records.
 
-The thaw reads the files, checks them, and makes them the zone in one new revision. Where the records
-changed, the serial in the SOA record must be ahead of the serial of the freeze, so that a
+The thaw reads the files, checks them, and makes them the zone in one new revision. Where the
+records changed, the serial in the SOA record must be ahead of the serial of the freeze. Then a
 secondary takes the change. `tadoru zone thaw --serial-bump` raises it for you and keeps the rest of
 the file as you wrote it. A file that does not read is refused with its line, and the zone stays
 frozen until a thaw goes through. The serial must also be ahead of the last serial that the zone
-served, which [The serial](#the-serial) says more of. [The command line](cli.md) has both commands,
-and [Troubleshooting](troubleshooting.md) has each refusal.
+served, which [The serial](#the-serial) says more of. [`tadoru zone`](cli.md#tadoru-zone) has both
+commands, and [Troubleshooting](troubleshooting.md) has each refusal.
 
-A freeze lives in the journal of the zone. Where the journal is lost, does not read to its end, or
-was replaced by a cut or a remake that could not read the old one, the freeze can be lost with it.
-The server cannot tell, so the next start stops the zone as `freeze-uncertain`, and keeps an edit
-of its files waiting in the configuration root, until you state whether the zone was frozen:
+A freeze lives in the journal of the zone. The freeze can be lost with the journal. That happens
+where the journal is lost or does not read to its end. It happens also where the journal was
+replaced by a cut or a remake that could not read the old one. The server cannot tell. So the next
+start stops the zone as `freeze-uncertain`, and keeps an edit of its files waiting in the
+configuration root. This lasts until you state whether the zone was frozen:
 
 ```bash
 tadoru zone journal settle-freeze home-arpa --not-frozen
@@ -768,48 +778,48 @@ records the statement alone. [The freeze state of a zone is not
 certain](troubleshooting.md#the-freeze-state-of-a-zone-is-not-certain) says how to tell which.
 
 A zone without an update rule takes a hand edit at once. Where a change through the API or an ACME
-challenge waits for its checkpoint, the hand edit is refused for those five minutes, or until you
-freeze the zone. A crash can do the same: where the server stopped after it wrote the serial
-witness of a change and before the change itself, the next start moves the serial of the zone past
-the [serial witness](glossary.md#serial-witness) with an entry in the journal of the zone, and a hand edit is then refused until
-its checkpoint, five minutes after it. An edit that changes the records and keeps the serial, or writes a serial behind
-one that the zone served, is taken, and its serial moves past the serial that the zone served, as
-[The serial](#the-serial) says.
+challenge waits for its checkpoint, the hand edit is refused. It is refused for those five minutes,
+or until you freeze the zone. A crash can do the same, where the server stopped after it wrote the
+serial witness of a change and before the change itself. The next start moves the serial of the zone
+past the [serial witness](glossary.md#serial-witness) with an entry in the journal of the zone, and
+a hand edit is then refused until its checkpoint, five minutes after it. An edit that changes the
+records and keeps the serial, or writes a serial behind one that the zone served, is taken. Its
+serial moves past the serial that the zone served, as [The serial](#the-serial) says.
 
 Do not rename the directory of a frozen zone. While its directory is gone, every new zone directory
-waits, a command that makes a zone is refused, and the thaw names the new directory and asks you to
-move it back. With the server stopped, move it back, thaw, then rename it. Thaw a
-zone before you restore a backup, too: `tadoru restore --yes` refuses while a zone is frozen.
+waits and a command that makes a zone is refused. The thaw names the new directory and asks you to
+move it back. With the server stopped, move it back, thaw, then rename it. Thaw a zone before you
+restore a backup, too: `tadoru restore --yes` refuses while a zone is frozen.
 
 ### What a policy by address does not prove
 
 A rule by address trusts a network. It does not prove who sent the update. Over UDP a sender can
-forge its address. Over TCP the connection proves only that the reply reaches that address, and any
-program on that machine, or behind the same NAT (Network Address Translation,
-[RFC 3022](https://datatracker.ietf.org/doc/html/rfc3022)), can send an update. A forged update from the
+forge its address. Over TCP the connection proves only that the reply reaches that address. Any
+program on that machine, or behind the same NAT (Network Address Translation, [RFC
+3022](https://datatracker.ietf.org/doc/html/rfc3022)), can send an update. A forged update from the
 address of your DHCP server can write every name that the rule covers. So keep each rule narrow, and
 allow UDP only for a sender that needs it. This build has no TSIG (transaction signatures), which
 would prove the sender with a shared key. TSIG comes in a later version.
 
 ## The serial
 
-A secondary server follows a zone by the serial in its SOA record, and takes a serial only where it
+A secondary server follows a zone by the serial in its SOA record. It takes a serial only where it
 is ahead of the one that it holds. So the server holds each zone to two rules:
 
 - A serial never goes back. Each serial that the zone serves is ahead of the one before, by the
   arithmetic of RFC 1982.
 - One serial names one set of records. A change of the records always comes with a new serial.
 
-It keeps the serial witness in `serials.sqlite` in the state root for that: for the name of each
-zone, its apex, the first and the last serial that it served, and a digest of its records. Every
-change counts from it, whatever zone id serves the apex: a dynamic update, a change through the
-API, a hand edit, a thaw, a rollback and a restore. Where a change would serve a serial that is not
-ahead, the server moves the serial past the one that the zone served, by the `serial` scheme of
-the zone, and logs `moved the serial of a zone past the serial it served`. A command with the server
-stopped, such as an offline rollback, holds no witness: it keeps its serial, with a warning where
-the serial cannot move, and the next start moves it past the witness. A hand edit that keeps
-the serial, or writes one behind, gets the moved serial back in its own `records.zone`, so you need
-not change the serial again. A hand edit that writes a serial ahead serves as written.
+It keeps the serial witness in `serials.sqlite` in the state root for that. The witness holds the
+name of each zone, its apex, the first and the last serial that it served, and a digest of its
+records. Every change counts from it, whatever zone id serves the apex. These are a dynamic update,
+a change through the API, a hand edit, a thaw, a rollback and a restore. Where a change would serve
+a serial that is not ahead, the server moves the serial past the one that the zone served. It uses
+the `serial` scheme of the zone. It logs `moved the serial of a zone past the serial it served`. A
+command with the server stopped, such as an offline rollback, holds no witness. It keeps its serial,
+with a warning where the serial cannot move. The next start moves it past the witness. A hand edit
+that keeps the serial, or writes one behind, gets the moved serial back in its own `records.zone`.
+So you need not change the serial again. A hand edit that writes a serial ahead serves as written.
 
 `serial` of `zone.toml` names the scheme of a zone: `increment`, `unixtime` or `date`. A zone
 whose file names none takes `zones.serial` of `server.toml`, which
@@ -817,10 +827,10 @@ whose file names none takes `zones.serial` of `server.toml`, which
 scheme when you make it:
 
 - `POST /api/zones` takes `"serial": "date"` in its body. The new primary writes the key into its
-  `zone.toml`, and its first serial is the first step of that scheme from 0: 1 under `increment`,
+  `zone.toml`. Its first serial is the first step of that scheme from 0: 1 under `increment`,
   today's `YYYYMMDD00` under `date`, and the time under `unixtime`. The date or the time is the
-  first serial only where it is ahead of 0 by the arithmetic of RFC 1982, and the first serial is
-  1 where it is not, such as at the Unix time 2^31 under `unixtime`. A stub moves no serial, so a stub
+  first serial only where it is ahead of 0 by the arithmetic of RFC 1982. Where it is not, the first
+  serial is 1, such as at the Unix time 2^31 under `unixtime`. A stub moves no serial, so a stub
   with `serial` is refused as `invalid-zone`.
 - `PUT /api/zones/{id}/import?name=home.arpa&serial=date` writes the key into the `zone.toml` of the
   zone that it makes. The SOA of the file keeps its serial, and the scheme moves it at the next
@@ -829,27 +839,27 @@ scheme when you make it:
 Without `serial`, each route writes no key, as before. `PATCH /api/zones/{id}` with
 `{"serial": "date"}` changes the scheme of a zone that exists.
 
-The serials of one history stay inside 2^31 of its first serial, the reach of RFC 1982. A zone
-whose serial cannot move inside that bound stops: it answers SERVFAIL until `tadoru zone witness
-reset <apex>`, with the server stopped, starts its history again on purpose. A secondary then needs
-a fresh transfer of the whole zone.
-Where less than an eighth of that room is left, the server logs `a zone has used most of its serial
-space`, and [A history near its end](troubleshooting.md#a-history-near-its-end) says what to do.
+The serials of one history stay inside 2^31 of its first serial, the reach of RFC 1982. A zone whose
+serial cannot move inside that bound stops. It answers SERVFAIL until `tadoru zone witness reset
+<apex>`, with the server stopped, starts its history again on purpose. A secondary then needs a
+fresh transfer of the whole zone. Where less than an eighth of that room is left, the server logs `a
+zone has used most of its serial space`. [A history near its
+end](troubleshooting.md#a-history-near-its-end) says what to do.
 
-`GET /api/zones/{id}` answers the row of the apex of the zone: `served_serial`, the last serial
-that it served, and `first_serial`, the first serial of its history. A zone with no row has
-neither. [Logs and metrics](observability.md#the-serial-witness) lists the metrics of the witness:
-the moves, the zones that it stops, its writes and its rows.
+`GET /api/zones/{id}` answers the row of the apex of the zone: `served_serial`, the last serial that
+it served, and `first_serial`, the first serial of its history. A zone with no row has neither. [The
+serial witness](observability.md#the-serial-witness) lists the metrics of the witness: the moves,
+the zones that it stops, its writes and its rows.
 
 A thaw keeps the serial ahead of the witness as well. `tadoru zone thaw --serial-bump` moves the
 serial past it with no change of a record. A thaw with no `--serial-bump` whose serial is behind it
 is refused, and names the serial that `--serial-bump` writes. Where no thaw from the serial of the
-freeze can reach past the witness in one step, the thaw is refused with its way out: the same thaw
-with the server stopped, after which the next start moves the serial past it.
+freeze can reach past the witness in one step, the thaw is refused with its way out. The way out is
+the same thaw with the server stopped. After it, the next start moves the serial past the witness.
 
-Where the witness cannot say which serials a zone served, the zone stops until a command of
-`tadoru zone witness` names it: after the file is lost, and after a restore onto a new machine. [A
-zone that the serial witness stops](troubleshooting.md#a-zone-that-the-serial-witness-stops) says
+Where the witness cannot say which serials a zone served, the zone stops until a command of `tadoru
+zone witness` names it. That happens after the file is lost, and after a restore onto a new machine.
+[A zone that the serial witness stops](troubleshooting.md#a-zone-that-the-serial-witness-stops) says
 what to run.
 
 ## Zone transfers
@@ -866,20 +876,21 @@ from = ["192.168.1.53"]
 ```
 
 The rules of `[[zones.transfer.allow]]` in `server.toml` cover every zone that names none of its
-own. [Configuration](configuration.md) has both, with their bounds and their warnings. A client can
-transfer a zone only where all three hold:
+own. [Defaults of a zone](configuration.md#defaults-of-a-zone) and [Transfers:
+`[[transfer.allow]]`](configuration.md#transfers-transferallow) have both, with their bounds and
+their warnings. A client can transfer a zone only where all three hold:
 
 - A rule of the zone names its address.
 - Its address is inside the `query_from` of the zone.
 - Its address is inside the `query_from` of each zone of yours below this one, at a delegation or
-  not. A transfer holds every record of the zone, the records below such a zone included, so a
+  not. A transfer holds every record of the zone, the records below such a zone included. So a
   client that one of them refuses is refused the whole transfer.
 
 A transfer sends every record that the zone serves, at the serial of its SOA record, which comes
 first and last. A record turned off with `;off` does not go. The transfer reads one version of the
-zone from its start to its end, so a change of the zone while it runs goes in the next transfer.
-The serial of the zone moves with every change of its records, as [The serial](#the-serial) says,
-so a secondary that polls the SOA record sees each change.
+zone from its start to its end. So a change of the zone while it runs goes in the next transfer. The
+serial of the zone moves with every change of its records, as [The serial](#the-serial) says. So a
+secondary that polls the SOA record sees each change.
 
 These zones do not transfer:
 
@@ -898,32 +909,32 @@ a serial that this server served since its start gets the changes from that seri
 secondary already holds the serial of the zone, or a newer one, the answer is the SOA record
 alone. Any other secondary gets the whole zone, in the form of an AXFR:
 
-- After a restart. The server starts with no changes kept, so a secondary behind the zone gets the
+- After a restart. The server starts with no changes kept. So a secondary behind the zone gets the
   whole zone once, and the changes again after the next one.
 - When the changes from its serial are no longer kept. A zone keeps up to 1,000 changes, and never
-  more than the size of the whole zone. All zones together keep at most 64 MiB of them. A zone
-  also starts again with no change kept when its serial moves past a serial that it served, when
-  it is stopped or turned off and comes back, when it moves to another apex, and when a change does
-  not fit those limits.
+  more than the size of the whole zone. All zones together keep at most 64 MiB of them. A zone also
+  starts again with no change kept in four cases. These are when its serial moves past a serial that
+  it served, and when it is stopped or turned off and comes back. They are also when it moves to
+  another apex, and when a change does not fit those limits.
 - A zone too small to keep a change. A change fits only where the zone holds at least two SOA
-  records and twice the octets that the change deletes, so a zone of an SOA, one NS record and
-  one A record sends the whole zone for every IXFR.
-- After `tadoru zone witness reset`, `accept` or `raise`, which start a new history of the apex.
-  Its serials can reuse those of the old history, which a secondary can still hold with other
-  records. So every IXFR of the apex gets the whole zone, a secondary at the serial of the zone
-  included, until two things are both true: the time that the command printed passed, and the zone
-  served a serial ahead of every serial that a secondary can still hold of the old history. The
-  time ends at the next change that the zone publishes after both are true, and a secondary at the
-  serial before that change gets it alone. A restart after both are true ends it too. `tadoru zone
-  witness list` names both bounds. The log says `an apex sends whole zones after a new history` once, when the apex first
-  serves inside that time.
+  records and twice the octets that the change deletes. So a zone of an SOA, one NS record and one A
+  record sends the whole zone for every IXFR.
+- After `tadoru zone witness reset`, `accept` or `raise`, which start a new history of the apex. Its
+  serials can reuse those of the old history, which a secondary can still hold with other records.
+  So every IXFR of the apex gets the whole zone, a secondary at the serial of the zone included.
+  This lasts until two things are both true. First, the time that the command printed passed.
+  Second, the zone served a serial ahead of every serial that a secondary can still hold of the old
+  history. The time ends at the next change that the zone publishes after both are true. A secondary
+  at the serial before that change gets it alone. A restart after both are true ends it too. `tadoru
+  zone witness list` names both bounds. The log says `an apex sends whole zones after a new history`
+  once, when the apex first serves inside that time.
 
 Over UDP, an IXFR gets the SOA record alone, and a secondary behind the zone then asks again over
-TCP. Inside that time after a new history, the answer over UDP has the TC bit and no record, so the
+TCP. Inside that time after a new history, the answer over UDP has the TC bit and no record. So the
 secondary asks over TCP and gets the whole zone. No change goes over UDP.
 
 Give one zone one primary. A secondary that takes a zone from two servers can hold a serial of the
-other server, with other records under the same number, and then takes the changes of this server
+other server, with other records under the same number. It then takes the changes of this server
 onto the wrong records. No server can tell. A cluster of servers sends whole zones for every IXFR.
 
 A transfer goes over plain TCP alone. DNS over TLS, HTTPS and QUIC refuse it. A rule trusts the
@@ -951,11 +962,11 @@ such as `;; XFR size: 12 records (messages 1, bytes 412)`. A client that the rul
 
 ### NOTIFY
 
-A zone with a notify list tells each secondary of the list that it changed
-([RFC 1996](https://datatracker.ietf.org/doc/html/rfc1996)). The secondary asks for the SOA record
-of the zone at once, and transfers the zone where the serial is new, rather than at the refresh
-time of the zone. `notify` names the secondaries, in `zone.toml` or in `[zones]` of `server.toml`
-([Configuration](configuration.md)). With no list, the server sends no NOTIFY.
+A zone with a notify list tells each secondary of the list that it changed ([RFC
+1996](https://datatracker.ietf.org/doc/html/rfc1996)). The secondary asks for the SOA record of the
+zone at once. It transfers the zone where the serial is new, rather than at the refresh time of the
+zone. `notify` names the secondaries, in `zone.toml` or in `[zones]` of `server.toml` ([NOTIFY:
+`notify`](configuration.md#notify-notify)). With no list, the server sends no NOTIFY.
 
 A NOTIFY goes out:
 
@@ -990,18 +1001,18 @@ address follows `outbound_addresses` of `node.toml`:
   another address.
 
 A NOTIFY that is under way when a revision changes `outbound_addresses` keeps its source until it
-ends. For BIND, put the address of this server in `primaries` of the zone. The log says
-`notified a secondary` at the first answer of each secondary after a start, and
-[A secondary does not hear of a change](troubleshooting.md#a-secondary-does-not-hear-of-a-change)
-has each line that says it did not work.
+ends. For BIND, put the address of this server in `primaries` of the zone. The log says `notified a
+secondary` at the first answer of each secondary after a start. [A secondary does not hear of a
+change](troubleshooting.md#a-secondary-does-not-hear-of-a-change) has each line that says it did not
+work.
 
 ## Changing the records of a zone through the API
 
-`POST /api/zones/{id}/records` changes the records of one zone with no update rule: an account
-with the role `operator` or `admin` sends it, or the user that the server runs as, or root, on the
-socket. The body states the records that you want, in seven lists: `add`, `remove`, `turn_off`,
-`turn_on`, `set_ttl` for the lifetime of a whole set, `replace` for the sets to replace, and
-`notes` for the comment and the expiry time of a record. Each line is one record as `GET
+`POST /api/zones/{id}/records` changes the records of one zone with no update rule. An account with
+the role `operator` or `admin` sends it, or the user that the server runs as, or root, on the
+socket. The body states the records that you want, in seven lists. These are `add`, `remove`,
+`turn_off` and `turn_on`. `set_ttl` is for the lifetime of a whole set. `replace` is for the sets to
+replace. `notes` is for the comment and the expiry time of a record. Each line is one record as `GET
 /api/zones/{id}/records` gives it, with every name absolute:
 
 ```bash
@@ -1015,9 +1026,9 @@ curl -s -X POST --unix-socket $S -H 'content-type: application/json' \
 ```
 
 It differs from an update in what a line means. An update can pass over a record and still answer
-NOERROR. Here each line acts where the zone is not yet as it says, and is in effect where it is,
-and a line that the zone cannot take refuses the whole request, which names the line. So the same
-request again changes nothing.
+NOERROR. Here each line acts where the zone is not yet as it says, and is in effect where it is. A
+line that the zone cannot take refuses the whole request, which names the line. So the same request
+again changes nothing.
 
 Two headers make it safe to send again. `Idempotency-Key` names the change, and a request again
 with it gets the first answer for 24 hours. `If-Match` takes the `ETag` of the records that you
@@ -1027,9 +1038,9 @@ journal of the zone, as an update does. [API Reference](api.md) has every field,
 
 ### Replace the records of a set
 
-`replace` names a set by its owner and its type. Each record that the zone serves in the set
-leaves it, unless a line of `add`, `remove`, `turn_off` or `turn_on` of the same request names it.
-So `add` and `replace` of one set make the set hold exactly the records of the adds:
+`replace` names a set by its owner and its type. Each record that the zone serves in the set leaves
+it. The exception is a record that a line of `add`, `remove`, `turn_off` or `turn_on` of the same
+request names. So `add` and `replace` of one set make the set hold exactly the records of the adds:
 
 ```json
 {
@@ -1040,17 +1051,21 @@ So `add` and `replace` of one set make the set hold exactly the records of the a
 
 - A replace is in effect where the set already holds only the records that the request names, at
   the lifetime that the request gives it.
-- The lifetime of a replaced set is that of its `set_ttl` item, else that of its adds that state one,
-  which must agree, else the lifetime that the zone served it with, else the default of a new set.
+- The lifetime of a replaced set comes from the first of these that applies:
+  - its `set_ttl` item;
+  - its adds that state one, which must agree;
+  - the lifetime that the zone served it with;
+  - the default of a new set.
+
   So an add with a lifetime gives the replaced set that lifetime.
 - The records of the set that the zone holds turned off stay off. Only `remove` deletes one.
 - A record whose data changes is another record, and it starts with no notes. To keep the comment
   and the expiry time of the record that it replaces, read `comment` and `expires_at` from `GET
-  /api/zones/{id}/records`, and send them in `notes` for the new record in the same request.
-  A file can hold a comment that a note does not take: one past 1,024 octets, one with a control
-  character such as a tab, or one with a later word that starts with `;refreshed=` or `;expires=`.
-  Such a comment is `comment-form`, so shorten or edit it before you send it. An expiry time at or
-  before the time of the change is `expiry-time`, so leave the time out.
+  /api/zones/{id}/records`. Send them in `notes` for the new record in the same request. A file can
+  hold a comment that a note does not take. One is past 1,024 octets. One has a control character
+  such as a tab. One has a later word that starts with `;refreshed=` or `;expires=`. Such a comment
+  is `comment-form`, so shorten or edit it before you send it. An expiry time at or before the time
+  of the change is `expiry-time`, so leave the time out.
 - A replace of the SOA is `soa`, of an ANAME `aname`, and of a type that a signer makes
   `signer-type`. A set in two items is `named-twice`.
 
@@ -1070,8 +1085,8 @@ served or turned off. `record` names the record as a removal does, with or witho
   `expires_at` is in seconds since 1970.
 - A note is in effect where the record already has those notes. A change whose only lines that act
   are notes keeps the serial.
-- A comment is 1 to 1,024 octets of UTF-8, with no control character, no blank at either end, and no
-  word that starts with `;refreshed=` or `;expires=`: else `comment-form`.
+- A comment is 1 to 1,024 octets of UTF-8. It has no control character, no blank at either end, and
+  no word that starts with `;refreshed=` or `;expires=`. Else it is `comment-form`.
 - An expiry time needs a zone with `record_expiry` (`expiry-off`). A time past
   `9999-12-31T23:59:59Z`, and a time that the note changes to one at or before the time of the change,
   are `expiry-time`. A change that leaves no NS record of the apex without an expiry time is
@@ -1096,16 +1111,16 @@ curl -s -X POST --unix-socket $S -H 'idempotency-key: merge-1' \
   --data-binary @more.zone http://localhost/api/zones/home-arpa/records/import
 ```
 
-- Each record of the file is an add, with the lifetime that the file gives it: its own, that of
-  `$TTL`, or the last one stated. A file whose first record has no lifetime and no `$TTL` before it
-  is refused.
-- The SOA records of the file and its records turned off are skipped and counted: the zone keeps its
+- Each record of the file is an add. Its lifetime is the one that the file gives it: its own, that
+  of `$TTL`, or the last one stated. A file whose first record has no lifetime and no `$TTL` before
+  it is refused.
+- The SOA records of the file and its records turned off are skipped and counted. The zone keeps its
   own SOA, and a merge adds served records alone.
 - A record that the zone does not serve takes the comment and the expiry time that the file gives it.
   Without `replace`, a record that the zone serves keeps its own notes.
-- With `?replace=true`, each set that the file names ends as the file states it. A record of the zone
-  in such a set that the file does not hold leaves, its records turned off stay off, and each record
-  takes the notes of the file, an absent one cleared.
+- With `?replace=true`, each set that the file names ends as the file states it. A record of the
+  zone in such a set that the file does not hold leaves. Its records turned off stay off. Each
+  record takes the notes of the file, an absent one cleared.
 - The file holds 10,000 records at most, and the merge stays within one transaction of the journal.
   The body is 1 MiB at most. An `$INCLUDE` line is refused.
 - The merge goes into the journal as one transaction, and moves the serial once. A merge of notes
@@ -1123,20 +1138,20 @@ lists the refusals.
 ## Turning a zone off
 
 `enabled = false` in `zone.toml` turns a zone off without deleting it. The zone stays in the
-configuration with its journal, and the server still reads and checks its own records, so a
-mistake in them is still refused. The checks between zones and against `server.toml` run when you
-turn it on again, so that change can be refused. It answers no name and takes no update. A name of it goes to whatever else holds the
-name: a zone of yours above it, a `[[forward]]`, the upstream, or a zone that this server holds
-itself. So turning off your zone at `home.arpa` brings back the empty `home.arpa` that this server
-answers when you hold none. Records of a zone above it that the zone hid are served again, and
-they must pass the rules of the zones, such as no MX target at an alias. `tadoru health` names a
-zone turned off, and `tadoru zone list` shows it with `off` and the reason.
+configuration with its journal. The server still reads and checks its own records, so a mistake in
+them is still refused. The checks between zones and against `server.toml` run when you turn it on
+again, so that change can be refused. It answers no name and takes no update. A name of it goes to
+whatever else holds the name. That is a zone of yours above it, a `[[forward]]`, the upstream, or a
+zone that this server holds itself. So turning off your zone at `home.arpa` brings back the empty
+`home.arpa` that this server answers when you hold none. Records of a zone above it that the zone
+hid are served again. They must pass the rules of the zones, such as no MX target at an alias.
+`tadoru health` names a zone turned off, and `tadoru zone list` shows it with `off` and the reason.
 
 With the server running, `tadoru zone disable home-arpa` sets `enabled = false` for you, as one
-revision, and `tadoru zone enable home-arpa` turns the zone on again. Both turn a stub zone off
-and on too, as `PATCH /api/zones/{id}` with `{"enabled": false}` or `{"enabled": true}` does. An edit
-of a stub's files by hand is refused while the stub runs, and the refusal names the ways a stub
-changes. [The command line](cli.md) has both commands.
+revision. `tadoru zone enable home-arpa` turns the zone on again. Both turn a stub zone off and on
+too, as `PATCH /api/zones/{id}` with `{"enabled": false}` or `{"enabled": true}` does. An edit of a
+stub's files by hand is refused while the stub runs, and the refusal names the ways a stub changes.
+[`tadoru zone`](cli.md#tadoru-zone) has both commands.
 
 ## Turning a record off
 
@@ -1149,8 +1164,8 @@ www  IN A  192.168.1.80
 ```
 
 The server reads the record after the mark and keeps it, but does not serve it. The record answers
-no question and makes no name exist. It also counts for no rule: an NS record turned off at the apex
-is no NS record of the zone, and a CNAME turned off is no alias. It still counts toward the limit of
+no question and makes no name exist. It also counts for no rule. An NS record turned off at the apex
+is no NS record of the zone. A CNAME turned off is no alias. It still counts toward the limit of
 records of a zone. BIND and other servers read the line as a comment, so the record is off there
 too. To turn the record on again, delete `;off` and the space at the start of the line.
 
@@ -1162,22 +1177,22 @@ does not pass to the lines below it.
 A line that starts with a space takes the owner of the line above it, and another server skips the
 `;off` line. So the line after an `;off` line must name its owner, and a line there that starts with
 a space is refused. Where an `$INCLUDE` follows the `;off` line, the same holds for the first line
-of the file that it reads. A directive after the mark is refused, and so is an ANAME record, which this
-build does not turn off. A SOA record after the mark is refused, because a zone holds one SOA. A
-record turned off follows the rules of its own line: it is inside the zone, and it is written once.
-One record that is both served and turned off is refused as well. A record with its owner in
-another case, or with another lifetime, counts as the same record, and so does a name inside the
-data that differs in case alone, where the type folds it.
+of the file that it reads. A directive after the mark is refused, and so is an ANAME record, which
+this build does not turn off. A SOA record after the mark is refused, because a zone holds one SOA.
+A record turned off follows the rules of its own line: it is inside the zone, and it is written
+once. One record that is both served and turned off is refused as well. A record with its owner in
+another case, or with another lifetime, counts as the same record. So does a name inside the data
+that differs in case alone, where the type folds it.
 
 An update that adds a record turned off changes nothing, and the record stays off. A checkpoint
-keeps each `;off` line where it is. `tadoru zone records` prints the records of a zone as the
-server serves them, with each record turned off as its `;off` line, and `tadoru zone list` counts
-them. [Troubleshooting](troubleshooting.md) has the messages.
+keeps each `;off` line where it is. `tadoru zone records` prints the records of a zone as the server
+serves them, with each record turned off as its `;off` line. `tadoru zone list` counts them.
+[Troubleshooting](troubleshooting.md) has the messages.
 
 ## The time of a refresh
 
 A comment that starts with the exact text `;refreshed=` gives the record of its line its refresh
-time, and opts that record in to aging, whoever writes the mark:
+time. It opts that record in to aging, whoever writes the mark:
 
 ```
 nas  IN A  192.168.1.10 ;refreshed=2026-10-21T12:00:00Z lease of the NAS
@@ -1185,17 +1200,17 @@ nas  IN A  192.168.1.10 ;refreshed=2026-10-21T12:00:00Z lease of the NAS
 
 The time is in UTC, in the form `YYYY-MM-DDTHH:MM:SSZ`, from `1970-01-01T00:00:01Z` to
 `9999-12-31T23:59:59Z`. The mark goes first in the comment of the last line of a record, outside
-parentheses. The rest of the comment follows it after a space. One record holds one mark. The
-server refuses a mark of another form and a second mark. It also refuses a mark on a line of its
-own, on a directive, on an `;off` line, on the SOA or on an ANAME record. Any other comment is a
-comment, such as `; refreshed=` with a space after the `;`. The server keeps the text `;refreshed=` for this mark,
-so do not start a note with it. A static stub refuses the mark, because a stub is no primary
-and none of its records ages: delete the mark. [Troubleshooting](troubleshooting.md) has
-the messages.
+parentheses. The rest of the comment follows it after a space. One record holds one mark. The server
+refuses a mark of another form and a second mark. It also refuses a mark on a line of its own or on
+a directive. It refuses one on an `;off` line, on the SOA or on an ANAME record. Any other comment
+is a comment, such as `; refreshed=` with a space after the `;`. The server keeps the text
+`;refreshed=` for this mark, so do not start a note with it. A static stub refuses the mark, because
+a stub is no primary and none of its records ages: delete the mark.
+[Troubleshooting](troubleshooting.md) has the messages.
 
 The server writes the mark too. A checkpoint, which writes the changes of the journal into
 `records.zone`, puts the time of each record on its own line. Where the checkpoint keeps the layout,
-it sets the mark, changes its time in place, or takes it away, and keeps the rest of the line and of
+it sets the mark, changes its time in place, or takes it away. It keeps the rest of the line and of
 the file as it was. Where it cannot keep the layout, it writes the whole zone as an export, which
 holds every mark and the comment of each record. A record that is turned off loses its mark, because
 a record turned off has no time. `tadoru zone export` writes the mark of each record that has a
@@ -1217,8 +1232,8 @@ blanks at both ends, and a comment of blanks alone is no comment. A record turne
 comment of its `;off` line in the same way. A comment of any length loads. `GET
 /api/zones/{id}/records` gives the comment of each record that has one in `comment`.
 
-Only that one comment belongs to a record. A comment on a line of its own belongs to no record, and
-neither does a comment inside the parentheses of a record that runs over several lines. For such a
+Only that one comment belongs to a record. A comment on a line of its own belongs to no record.
+Neither does a comment inside the parentheses of a record that runs over several lines. For such a
 record, write the comment after the `)`:
 
 ```
@@ -1233,19 +1248,19 @@ The comment of a directive, such as `$TTL`, and of an ANAME line belongs to no r
 A comment is no data of the record. It goes into no answer and no zone transfer, and it moves no
 serial. The record keeps its comment when a change gives it a new lifetime, turns it off or turns it
 on. A record that leaves the zone loses its comment, and a record added again later has none. The
-SOA keeps its comment when the serial moves. A checkpoint writes a new, changed or cleared
-comment on the line of its record, in place, and keeps the rest of the line and of the file. Where
-it cannot keep a comment that way, it writes the whole zone as its export, which holds every
-comment of a record.
+SOA keeps its comment when the serial moves. A checkpoint writes a new, changed or cleared comment
+on the line of its record, in place. It keeps the rest of the line and of the file. Where it cannot
+keep a comment that way, it writes the whole zone as its export, which holds every comment of a
+record.
 
 `tadoru zone export` writes the comment of each record at the end of its line: after the mark, or
-after `; ` where the line has no mark. After a `;refreshed=` mark, a comment with a word that
-starts with `;refreshed=` would read as a second mark. That can happen where you wrote such a
-comment on a record with no mark and an update then gave the record a time. The export then keeps
-the comment on the line of the record, and writes each such word with a space after the `;`, as
-`; refreshed=`. In a zone with `record_expiry`, a word that starts with `;expires=` gets the same
-space, as `; expires=`. The comment stays the comment of the record. A checkpoint that writes it
-so logs a warning that names the record and the word: `;refreshed=`, `;expires=`, or both.
+after `; ` where the line has no mark. After a `;refreshed=` mark, a comment with a word that starts
+with `;refreshed=` would read as a second mark. That can happen where you wrote such a comment on a
+record with no mark and an update then gave the record a time. The export then keeps the comment on
+the line of the record. It writes each such word with a space after the `;`, as `; refreshed=`. In a
+zone with `record_expiry`, a word that starts with `;expires=` gets the same space, as `; expires=`.
+The comment stays the comment of the record. A checkpoint that writes it so logs a warning that
+names the record and the word: `;refreshed=`, `;expires=`, or both.
 
 ## The expiry time of a record
 
@@ -1285,26 +1300,27 @@ The key holds these rules:
   a change too. The refusal names the record. Delete the mark, or give it a later time, first.
   Where the change is taken, a warning names the first five records whose mark is now an expiry
   time, and how many there are.
-- A change that turns the key on is refused too while the clock of this machine is wrong or not
-  yet set by a time client, as the [clock gate](glossary.md#clock-gate) says. A clock far behind takes a past time for a
-  time that is to come. Turn the key on once the clock is set.
-- A change that turns the key off is refused while a record of the zone holds an expiry time, in
-  its files or in its journal. Clear the times first. One hand edit can delete the marks and the
-  key together. So no time waits in a zone without the key, and no old time comes back with the
-  key.
+- A change that turns the key on is refused too while the clock of this machine is wrong. The same
+  holds while a time client has not yet set it, as the [clock gate](glossary.md#clock-gate) says. A
+  clock far behind takes a past time for a time that is to come. Turn the key on once the clock is
+  set.
+- A change that turns the key off is refused while a record of the zone holds an expiry time. The
+  time can be in its files or in its journal. Clear the times first. One hand edit can delete the
+  marks and the key together. So no time waits in a zone without the key, and no old time comes back
+  with the key.
 - A rollback to a revision without the key is taken. It clears every expiry time of the zone,
-  because the zone takes the files of that revision, and they hold no time. A mark that those
-  files hold stays there as the text of a comment. A later change that turns the key on judges it
-  as any turn on does: a past time is refused, and a later one is taken.
-- A start and a restore take the files that they find, and the rules of the key above do not
-  judge them. Every other rule of a zone still does: files that leave no NS record of the apex
-  without an expiry time stop the start
-  ([No NS record of the apex without an expiry time](troubleshooting.md#no-ns-record-of-the-apex-without-an-expiry-time)).
+  because the zone takes the files of that revision, and they hold no time. A mark that those files
+  hold stays there as the text of a comment. A later change that turns the key on judges it as any
+  turn on does. A past time is refused, and a later one is taken.
+- A start and a restore take the files that they find, and the rules of the key above do not judge
+  them. Every other rule of a zone still does. Files that leave no NS record of the apex without an
+  expiry time stop the start. See [No NS record of the apex without an expiry
+  time](troubleshooting.md#no-ns-record-of-the-apex-without-an-expiry-time).
 
-The apex keeps one NS record with no expiry time, so that no expiry time takes the last name
-server of the zone. Only the NS records that the apex serves count: a record turned off does not.
-The server refuses a change of the files that marks every NS record of the apex, a change that
-turns the key on over such files, and a rollback to them. The refusal has the type
+The apex keeps one NS record with no expiry time, so that no expiry time takes the last name server
+of the zone. Only the NS records that the apex serves count: a record turned off does not. The
+server refuses a change of the files that marks every NS record of the apex. It refuses a change
+that turns the key on over such files, and a rollback to them. The refusal has the type
 `/problems/apex-ns-expiry`. Give one NS record of the apex no mark, or add one without a mark.
 
 ```
@@ -1313,10 +1329,9 @@ turns the key on over such files, and a rollback to them. The refusal has the ty
 ```
 
 Here `ns2` is the NS record with no expiry time. A dynamic update (RFC 2136) that deletes `ns2`
-keeps it: the server skips that delete, applies the rest of the update, and answers `NOERROR`, as
-it skips a delete of the last NS record of the apex. Today no rule of an update policy covers the
-NS set of the apex, so an update that names it is refused (`REFUSED`) before that rule is
-reached.
+keeps it. The server skips that delete and applies the rest of the update. It answers `NOERROR`, as
+it skips a delete of the last NS record of the apex. Today no rule of an update policy covers the NS
+set of the apex. So an update that names it is refused (`REFUSED`) before that rule is reached.
 
 A change of records through `POST /api/zones/{id}/records` that removes or turns off the last such
 NS record is refused whole: nothing of the request applies. The answer is `422` with the type
@@ -1325,47 +1340,47 @@ NS record is refused whole: nothing of the request applies. The answer is `422` 
 request, or remove the mark of another NS record first.
 
 The server keeps each expiry time through the journal and the checkpoint. `tadoru zone export`
-writes the mark of each record that has one. A checkpoint sets, moves or clears the mark on the
-line of its record, in place. An expiry time is no data of the record: it goes into no answer and
-no zone transfer, and it moves no serial. `GET /api/zones/{id}` gives `record_expiry`, so the
-console knows whether to offer the field. `GET /api/zones/{id}/records` gives the expiry time of
-each record that has one in `expires_at`, in seconds since 1970, only in a zone with
-`record_expiry`. The comment and the expiry time come from the files and the journal, so a change
-of either moves the version of the records and their entity tag.
+writes the mark of each record that has one. A checkpoint sets, moves or clears the mark on the line
+of its record, in place. An expiry time is no data of the record: it goes into no answer and no zone
+transfer, and it moves no serial. `GET /api/zones/{id}` gives `record_expiry`, so the console knows
+whether to offer the field. `GET /api/zones/{id}/records` gives the expiry time of each record that
+has one in `expires_at`, in seconds since 1970, only in a zone with `record_expiry`. The comment and
+the expiry time come from the files and the journal. So a change of either moves the version of the
+records and their entity tag.
 
 ### When a record leaves
 
-The server removes each record at its expiry time, served or turned off, through the journal of
-its zone, so a zone transfer, IXFR and NOTIFY follow the removal. The [ledger](glossary.md#ledger) holds each removal
-as a command of the origin `expiry`. The time comes from the [zone clock](glossary.md#zone-clock) of the server, which a
-step of the wall clock or a restart cannot move
-([A zone clock that holds](troubleshooting.md#a-zone-clock-that-holds)).
+The server removes each record at its expiry time, served or turned off, through the journal of its
+zone. So a zone transfer, IXFR and NOTIFY follow the removal. The [ledger](glossary.md#ledger) holds
+each removal as a command of the origin `expiry`. The time comes from the [zone
+clock](glossary.md#zone-clock) of the server. A step of the wall clock or a restart cannot move that
+clock ([A zone clock that holds](troubleshooting.md#a-zone-clock-that-holds)).
 
 - The server looks at a zone within a second of the time of its record. It removes the records of
   one zone at a time, so where the removal of another zone runs then, it looks once that removal
   ends. Then the removal waits for the writer: a checkpoint or an update that runs takes it first.
 - While any update waits in the queue of the server, a due zone gives way to the updates for 10
   minutes at most. A backlog that takes several removals gives way once, and then drains.
-- The timed records of a delegation leave together, at the latest expiry time among them: the NS
-  and DS records of its cut, and the glue below it or that its NS records name. So glue whose time
-  passed waits for the NS record of its cut.
+- The timed records of a delegation leave together, at the latest expiry time among them. These are
+  the NS and DS records of its cut, and the glue below it or that its NS records name. So glue whose
+  time passed waits for the NS record of its cut.
 - One removal takes about 1,000 records or 1 MiB of the journal, and the next removal follows at
-  once. These bounds are soft: the records of a delegation stay one group, so the first group of a
+  once. These bounds are soft. The records of a delegation stay one group, so the first group of a
   removal goes whole even where it alone passes them.
 - No record leaves while the zone clock holds, after a step of the wall clock or a lost
-  `aging.clock`, while the clock gate says that the clock is wrong or not yet set, or while the
-  zone is frozen, turned off, stopped, at its files or listed. A record whose time fell while the
-  server was stopped waits for one quiet hour of a set clock after the start. Each of these is
-  looked at again at the next tick of the clock, once a minute, and at the next change of the
-  zone.
-- Where a removal would break a rule of the zone, or a check across the files of the
-  configuration, nothing leaves. The server logs a warning, and tries again after an hour, or at
-  once after a change of the records or of the expiry times of the zone. A change of a comment
-  alone keeps the hour. Change the time or the records that the rule names.
+  `aging.clock`. None leaves while the clock gate says that the clock is wrong or not yet set. None
+  leaves while the zone is frozen, turned off, stopped, at its files or listed. A record whose time
+  fell while the server was stopped waits for one quiet hour of a set clock after the start. Each of
+  these is looked at again at the next tick of the clock, once a minute, and at the next change of
+  the zone.
+- Where a removal would break a rule of the zone, or a check across the files of the configuration,
+  nothing leaves. The server logs a warning. It tries again after an hour, or at once after a change
+  of the records or of the expiry times of the zone. A change of a comment alone keeps the hour.
+  Change the time or the records that the rule names.
 - Where a write fails, the server logs a warning, and tries again after 1 minute, then 2, 4, 8, 16,
-  32 and 60 minutes. A warning of a zone and a reason comes once a day at the most, and so does
-  the warning of the clock gate or of the zone clock, once for the server. A state of the zone and
-  the wait for the outage give no warning: `GET /api/zones/{id}` says them.
+  32 and 60 minutes. A warning of a zone and a reason comes once a day at the most. So does the
+  warning of the clock gate or of the zone clock, once for the server. A state of the zone and the
+  wait for the outage give no warning: `GET /api/zones/{id}` says them.
 - After a suspend of the host, the server looks again within a minute of the resume.
 - A downstream cache keeps a removed record for up to its lifetime, so give a record with an
   expiry time a short lifetime.
@@ -1380,37 +1395,39 @@ not. Read it where a record is past its expiry time and is still in the zone.
 ```
 
 - `next_at` is the earliest time at which a group of records of the zone is due, in seconds since
-  1970: a record alone at its expiry time, and the timed records of a delegation together at the
-  latest of their times. It is `null` where no record of the zone has an expiry time.
+  1970. A group is a record alone, due at its expiry time. It is also the timed records of a
+  delegation, due together at the latest of their times. It is `null` where no record of the zone
+  has an expiry time.
 - `blocked` says why a group past its time is still in the zone. Where more than one reason holds,
   it gives the first of this list:
   - `gate`: the clock gate says that the clock of this machine is wrong or not yet set.
-  - `clock`: the zone clock holds after a step of the wall clock or at a start, the clocks of the
-    host did not read together, or the zone clock or the task of the removals ended, after a panic
-    or at the stop.
+  - `clock`: the zone clock holds. That happens after a step of the wall clock or at a start, or
+    where the clocks of the host did not read together. It happens also where the zone clock or the
+    task of the removals ended, after a panic or at the stop.
   - `outage`: the time of the record fell while the server was stopped, and it waits for one quiet
     hour of a set clock.
-  - `state`: the zone is in a state that the removals pass over, which `state` names: `frozen`,
-    `off`, `stopped`, `at-files` or `listed` for a zone that serves its files, `unsettled` for a
-    change of the zone that did not settle, or `received` for a zone whose command the writer took
-    and did not yet finish.
+  - `state`: the zone is in a state that the removals pass over, which `state` names. It is
+    `frozen`, `off`, `stopped`, `at-files` or `listed` for a zone that serves its files. It is
+    `unsettled` for a change of the zone that did not settle. It is `received` for a zone whose
+    command the writer took and did not yet finish.
   - `rule` or `cross-file`: a rule of the zone, or a check across the files of the configuration,
     refused the last removal.
   - `failed`: the last removal failed.
-- `blocked` is absent where no group is past its time, and where the zone is due and its removal
-  is still to come: behind the removal of another zone, the writer, or the updates that wait, as
-  [When a record leaves](#when-a-record-leaves) says. It is also absent for a short time after a
-  change of the zone, until the server looks at the zone as it is now. It looks after each change
-  and at least once a minute. So a reason never belongs to the records before the change.
+- `blocked` is absent where no group is past its time. It is absent also where the zone is due and
+  its removal is still to come. The removal waits behind the removal of another zone, the writer, or
+  the updates that wait, as [When a record leaves](#when-a-record-leaves) says. It is also absent
+  for a short time after a change of the zone, until the server looks at the zone as it is now. It
+  looks after each change and at least once a minute. So a reason never belongs to the records
+  before the change.
 - `retry_at` is when the server tries the zone again, with `blocked` `rule`, `cross-file` or
-  `failed` alone, in seconds since 1970. It is an estimate from the wall clock and the time that
-  the wait had left, so it can move by a few seconds between two reads.
+  `failed` alone, in seconds since 1970. It is an estimate from the wall clock and the time that the
+  wait had left. So it can move by a few seconds between two reads.
 
 `GET /api/health` with a credential, and `tadoru health`, name the zone clock and the clock gate
-once, and list each zone whose last removal a check refused or that failed. A zone held by a state
-is not listed there. The zone clock shows where it holds a zone past its time, where it or the
-task of the removals broke, and where a write of `aging.clock` failed. An outage shows only where
-a record waits for it, because each start after a stop opens one.
+once. They list each zone whose last removal a check refused or that failed. A zone held by a state
+is not listed there. The zone clock shows where it holds a zone past its time. It shows where it or
+the task of the removals broke, and where a write of `aging.clock` failed. An outage shows only
+where a record waits for it, because each start after a stop opens one.
 
 ## The time a record last changed
 
@@ -1421,36 +1438,36 @@ add, so the record with the new data has a new time. A change of the case of a n
 time, and so does a refresh of the `;refreshed=` mark. The SOA takes a new time at each move of the
 serial.
 
-A change that the running server makes, such as an update or a change through the API, has the
-time at which the server made it. A hand edit has the time at which the running server took the
-edit in, which is later than the save of the file. A change of the records with the server stopped
-leaves the zone with no times in this release.
+A change that the running server makes has the time at which the server made it. Such changes are an
+update or a change through the API, for example. A hand edit has the time at which the running
+server took the edit in, which is later than the save of the file. A change of the records with the
+server stopped leaves the zone with no times in this release.
 
 Where the time is not known, the record has no `modified_at` at all, never `null` or 0. That holds
-for a record from before this release until it changes, for every record after a restore or a loss
-of `record_times.sqlite`, and for a zone where the server could not keep a time exact ([Change times
-of records that are not known](troubleshooting.md#change-times-of-records-that-are-not-known)). The
-server never shows a guess. Each machine keeps its own times, from the changes that it saw, so two
-servers can give two times for one record.
+for a record from before this release, until it changes. It holds for every record after a restore
+or a loss of `record_times.sqlite`. It holds for a zone where the server could not keep a time exact
+([Change times of records that are not
+known](troubleshooting.md#change-times-of-records-that-are-not-known)). The server never shows a
+guess. Each machine keeps its own times, from the changes that it saw, so two servers can give two
+times for one record.
 
 The times are outside the version of the records and its `ETag`. Two reads of one version can give
 different times. A rollback or a hand edit that brings back the same records brings back the same
-version, with new times for the records that it put back. A failed write of the times, a failure of
-the server that stops the times, and a restart can take times away. So never keep a time by the
-version or the `ETag`: read the page again. A change through the API still takes the `ETag` as
-`If-Match`.
+version. The records that it put back have new times. A failed write of the times, a failure of the
+server that stops the times, and a restart can take times away. So never keep a time by the version
+or the `ETag`: read the page again. A change through the API still takes the `ETag` as `If-Match`.
 
 ## The refresh time in the API
 
-A record that ages has a `;refreshed=` mark ([The time of a refresh](#the-time-of-a-refresh)).
-`GET /api/zones/{id}/records` gives the time of that mark as `refreshed_at`, in seconds since 1970.
-A record that does not age has no `refreshed_at` at all, never `null` or 0, and neither has a record
+A record that ages has a `;refreshed=` mark ([The time of a refresh](#the-time-of-a-refresh)). `GET
+/api/zones/{id}/records` gives the time of that mark as `refreshed_at`, in seconds since 1970. A
+record that does not age has no `refreshed_at` at all, never `null` or 0, and neither has a record
 that is turned off. A refresh moves `refreshed_at` and leaves `modified_at`, because a refresh does
-not change the record. Unlike `modified_at`, `refreshed_at` is part of the files of the zone, so a refresh moves the
-version of the records and its `ETag`, and one version gives one `refreshed_at`. It is on each
-machine that holds the files of this primary, and a restore gives the times of the restored files.
-A secondary shows no `refreshed_at`. The advice to never keep a time by the version or the `ETag`
-is for `modified_at` alone.
+not change the record. Unlike `modified_at`, `refreshed_at` is part of the files of the zone. So a
+refresh moves the version of the records and its `ETag`, and one version gives one `refreshed_at`.
+It is on each machine that holds the files of this primary, and a restore gives the times of the
+restored files. A secondary shows no `refreshed_at`. The advice to never keep a time by the version
+or the `ETag` is for `modified_at` alone.
 
 ## A static stub zone
 
@@ -1476,57 +1493,58 @@ zone. The file names one to eight servers, with eight addresses at most for each
 query to: loopback, an unspecified address, link-local or multicast.
 
 A server inside the zone is reached by its address in the file alone, because its name resolves
-through the stub itself. A server outside the zone has no address here, because a zone file holds
-no name outside its zone. One server at least must be reachable: inside the zone with an address,
-or outside it. An address counts in a family that this server uses: with `ipv6 = "disabled"`, a
-server with AAAA records alone is no way in. A server outside the zone is reachable where this
-server can look up its address: it recurses, or it forwards to an upstream, and where a zone of
-yours holds the name of the server, that zone holds an address for it. A stub with no server to
-ask is refused. Each further server inside the zone without an address gives a warning in the
-log.
+through the stub itself. A server outside the zone has no address here, because a zone file holds no
+name outside its zone. One server at least must be reachable: inside the zone with an address, or
+outside it. An address counts in a family that this server uses: with `ipv6 = "disabled"`, a server
+with AAAA records alone is no way in. A server outside the zone is reachable where this server can
+look up its address. For that, it recurses or forwards to an upstream. Where a zone of yours holds
+the name of the server, that zone must hold an address for it. A stub with no server to ask is
+refused. Each further server inside the zone without an address gives a warning in the log.
 
 A stub reads no `$INCLUDE` line and no `;off` line. It reads no other `*.zone` file beside
 `records.zone`. The lines and the lifetimes read as in any zone file, and a stub keeps no lifetime.
 
 This build serves a static stub. A client that may recurse and sets RD gets its answer from a walk
-that starts at the servers in the file, and never at the root. Every other client gets REFUSED, or
-the referral of the cut where a zone of yours delegates the name. `dnssec` and `rebind_protection`
-in `zone.toml` decide whether the answers are validated and whether they may hold a private
-address. `tadoru config validate zones/corp` reports a mistake in `records.zone` with its line.
+that starts at the servers in the file. The walk never starts at the root. Every other client gets
+REFUSED, or the referral of the cut where a zone of yours delegates the name. `dnssec` and
+`rebind_protection` in `zone.toml` decide whether the answers are validated and whether they may
+hold a private address. `tadoru config validate zones/corp` reports a mistake in `records.zone` with
+its line.
 
-A stub and a `[[forward]]` for one name are refused, and so is a stub at the name of a zone of
-yours, or inside one at a name that is no cut. A stub at a cut of your zone, or below it, is served.
-A dynamic update that deletes such a cut is refused, and a cut that an update added holds a stub
-as a cut in the file does.
-`tadoru zone list` shows a stub with the kind `stub`, and no serial or count of records.
+A stub and a `[[forward]]` for one name are refused. So is a stub at the name of a zone of yours, or
+inside one at a name that is no cut. A stub at a cut of your zone, or below it, is served. A dynamic
+update that deletes such a cut is refused. A cut that an update added holds a stub as a cut in the
+file does. `tadoru zone list` shows a stub with the kind `stub`, and no serial or count of records.
 `tadoru zone delete` deletes a stub as it deletes a zone, and `enable` and `disable` turn a stub on
-and off. `records`, `export`, `import`, `change`, `create`, `checkpoint`, `freeze`, `thaw`, `journal`
-and `witness` act on primary zones alone. `records`, and `export` with the server running, answer that the id is a stub
-zone, which holds no records. With the server stopped, `export` answers that the revision holds no
-zone of that id. `PATCH /api/zones/{id}` changes the other settings of a stub. A stub that holds the journal of a
-primary zone takes no change from a `PATCH`, a hand edit, a rollback or a restore, and only its
-deletion: delete it, then make the zone again, roll back or restore. A refusal of `create` says that the id can name a stub zone. [Troubleshooting](troubleshooting.md) has the messages.
+and off. `records`, `export`, `import`, `change`, `create`, `checkpoint`, `freeze`, `thaw`,
+`journal` and `witness` act on primary zones alone. `records`, and `export` with the server running,
+answer that the id is a stub zone, which holds no records. With the server stopped, `export` answers
+that the revision holds no zone of that id. `PATCH /api/zones/{id}` changes the other settings of a
+stub. A stub that holds the journal of a primary zone takes no change from a `PATCH`, a hand edit, a
+rollback or a restore. It takes only its deletion. Delete it, then make the zone again, roll back or
+restore. A refusal of `create` says that the id can name a stub zone.
+[Troubleshooting](troubleshooting.md) has the messages.
 
 ## A stub zone that learns its servers
 
 A stub with `primaries` in `zone.toml`, and no `records.zone`, learns its servers. This server asks
-the first primary, with recursion off, for the SOA of the zone, then its NS set, then the addresses
-of each server inside the zone. A question with no reply is asked three times at most, and where a
-primary fails a step, the next one is asked from the start. A refresh takes one minute at most, and
-four refreshes run at once at most. The servers go to `STATE_ROOT/zones/<zone-id>/stub.zone`, with
-the primaries they came from, and then into service.
+the first primary, with recursion off, for the SOA of the zone. Then it asks for the NS set, then
+for the addresses of each server inside the zone. A question with no reply is asked three times at
+most. Where a primary fails a step, the next one is asked from the start. A refresh takes one minute
+at most, and four refreshes run at once at most. The servers go to
+`STATE_ROOT/zones/<zone-id>/stub.zone`, with the primaries they came from, and then into service.
 
 A primary can be a loopback address, such as `127.0.0.1:53`, where a static stub refuses one in its
 `records.zone`. The two rules differ because two different things send the queries. This server
 reads each primary as it reads the destination of a `[[forward]]`, and the refresh asks it over an
 exchange of its own. So a primary on the same machine works, as a resolver on the same machine works
 for a `[[forward]]`. The walk of the stub asks the servers that the stub learned, never its
-primaries. That walk sends no query to a loopback, unspecified, link-local or multicast address, the
-same rule as for the servers in the file of a static stub. So a refresh that learns such an address
-for a server fails, and the stub keeps the servers it had.
+primaries. That walk sends no query to a loopback, unspecified, link-local or multicast address.
+This is the same rule as for the servers in the file of a static stub. So a refresh that learns such
+an address for a server fails, and the stub keeps the servers it had.
 
 The SOA of the primary sets the timers, held between bounds. The refresh is between 5 minutes and
-one day, the retry between one minute and one hour, and the expire between the refresh and four
+one day. The retry is between one minute and one hour. The expire is between the refresh and four
 weeks. A stub asks again at its refresh, and after a failure at its retry. It keeps the servers it
 learned while no primary answers.
 
@@ -1536,10 +1554,11 @@ its lifetime ends. A refresh that succeeds brings the stub back.
 
 A start serves the servers in `stub.zone` at once, so it does not wait for a primary, and a stub
 past its expire stays expired. Each start also asks the primaries at once. A file that does not
-read, or that holds the servers of other primaries, is logged with the warning `the stub zone did
-not load its stub.zone, and asks its primaries`, and the stub asks a primary. A file of other
-primaries is deleted, and so is the file of a stub that is no longer in the configuration. When a
-stub leaves the configuration, or its name or its primaries change, its `stub.zone` is deleted.
+read, or that holds the servers of other primaries, is logged with a warning. The warning reads `the
+stub zone did not load its stub.zone, and asks its primaries`. The stub asks a primary. A file of
+other primaries is deleted, and so is the file of a stub that is no longer in the configuration.
+When a stub leaves the configuration, or its name or its primaries change, its `stub.zone` is
+deleted.
 
 A stub with `enabled = false` keeps its `stub.zone` and its servers. It is not refreshed, and it
 answers no name, until it is turned on again. Then it serves those servers at once, and asks its
@@ -1547,18 +1566,19 @@ primaries.
 
 `POST /api/zones` with `"kind": "stub"` makes a stub zone in one revision. With `servers`, each a
 name and its addresses where it is inside the zone, it writes `zone.toml` and a `records.zone` of
-those servers, a static stub. With `primaries`, it writes `zone.toml` alone, and the stub learns its
-servers. A request takes one of the two lists, and not an empty one. It takes no `name_server` and
-no `addresses`, not even an empty list, because they are for a primary. Each name in the request is
-absolute, so a server `dc1` is the name `dc1.` and not a server inside the zone: write
-`dc1.corp.example`. A name is in ASCII, and a label outside ASCII is written as its A-label, which
-starts with `xn--`. The route writes each name in its presentation form, in the case of the
+those servers. That makes a static stub. With `primaries`, it writes `zone.toml` alone, and the stub
+learns its servers. A request takes one of the two lists, and not an empty one. It takes no
+`name_server` and no `addresses`, not even an empty list, because they are for a primary. Each name
+in the request is absolute, so a server `dc1` is the name `dc1.` and not a server inside the zone:
+write `dc1.corp.example`. A name is in ASCII, and a label outside ASCII is written as its A-label,
+which starts with `xn--`. The route writes each name in its presentation form, in the case of the
 request. `DELETE /api/zones/{id}` deletes a stub in one revision: its `zone.toml`, and its
 `records.zone` where it is a static stub. The `stub.zone` of a learned stub then goes, as it goes
-when a stub leaves the configuration. Over the socket, the server's own uid and root make and
-delete a stub with no account, as they make and delete a primary. On a TCP [door](glossary.md#door), an account with the role `operator` or `admin` is needed. `tadoru zone
-create` makes primary zones alone. [The API](api.md) has the request, and
-[Troubleshooting](troubleshooting.md) has its refusals.
+when a stub leaves the configuration. Over the socket, the server's own uid and root make and delete
+a stub with no account, as they make and delete a primary. On a TCP [door](glossary.md#door), an
+account with the role `operator` or `admin` is needed. `tadoru zone create` makes primary zones
+alone. [API Reference](api.md) has the request, and [Troubleshooting](troubleshooting.md) has its
+refusals.
 
 ## What this build does not do
 
@@ -1568,7 +1588,8 @@ create` makes primary zones alone. [The API](api.md) has the request, and
 - No NOTIFY is taken in. A NOTIFY that this server gets is answered NOTIMP, since it has no
   secondary zone. It sends NOTIFY to the secondaries of its own zones, as [NOTIFY](#notify) says.
 - No TSIG. An update is trusted by the address of its sender alone. A rule in `[[update.allow]]`
-  trusts a network, and does not prove who sent the update. See [Configuration](configuration.md).
+  trusts a network, and does not prove who sent the update. See [Updates:
+  `[[update.allow]]`](configuration.md#updates-updateallow).
 - No aging of records. A record that an update added stays until another update removes it.
 - No command turns a record off or on. Edit the `;off` line in the file.
 - No DNSSEC. A zone is not signed, and nothing sets the AD bit.
@@ -1602,25 +1623,26 @@ tadoru zone import home-arpa --replace home.arpa.zone
 ```
 
 BIND and Knot read the export. An ANAME line is the exception: this server alone reads it, and the
-command names such lines on standard error. Each record turned off goes out as its `;off` line, after
-the records of its owner and type. A record with a refresh time ends its line with its
+command names such lines on standard error. Each record turned off goes out as its `;off` line,
+after the records of its owner and type. A record with a refresh time ends its line with its
 `;refreshed=` mark, which another server reads as a comment. A CAA record whose tag has a capital
-letter, such as `Issue`, goes out in the generic form, `\#` and the data in hex, which keeps its exact
-bytes. The text form writes a tag in lower case. A file to import holds all the records of its zone, so
-an `$INCLUDE` in it is refused. For a zone from BIND, `named-compilezone -o - <zone> <file>` writes
-the zone as one file first. While the server runs, the import goes to it over the socket, and with
-the server stopped the command writes the revision itself. A zone that takes updates takes no
-import: freeze it, copy the file to its `records.zone` in the configuration root, and thaw it.
-To add the records of a file to a zone without replacing the rest, run `tadoru zone import <zone>
---merge <file>` while the server runs. With `--replace-sets`, each set that the file names ends as
-the file states it. The merge goes through the route of "Merging a file into a zone".
+letter, such as `Issue`, goes out in the generic form, `\#` and the data in hex. That keeps its
+exact bytes. The text form writes a tag in lower case. A file to import holds all the records of its
+zone, so an `$INCLUDE` in it is refused. For a zone from BIND, `named-compilezone -o - <zone>
+<file>` writes the zone as one file first. While the server runs, the import goes to it over the
+socket, and with the server stopped the command writes the revision itself. A zone that takes
+updates takes no import: freeze it, copy the file to its `records.zone` in the configuration root,
+and thaw it. To add the records of a file to a zone without replacing the rest, run `tadoru zone
+import <zone> --merge <file>` while the server runs. With `--replace-sets`, each set that the file
+names ends as the file states it. The merge goes through the route of [Merging a file into a
+zone](#merging-a-file-into-a-zone).
 
 ```bash
 tadoru zone import home-arpa --merge more.zone
 tadoru zone import home-arpa --merge --replace-sets more.zone
 ```
 
-[The command line](cli.md#tadoru-zone) has the commands and their options.
+[`tadoru zone`](cli.md#tadoru-zone) has the commands and their options.
 
 ## What is refused
 
@@ -1660,18 +1682,25 @@ Two zones cannot have one apex, and that refusal names both directories. One zon
 is allowed. With zones for `home.arpa` and `iot.home.arpa`, the longer apex answers every name
 below it.
 
-The limits: 200 zones, 100,000 records in one zone, 300,000 names in one zone, 1,000,000 records in
-all zones together, 3,000,000 names in all zones together, and a chain of 8 aliases. A master
-file, such as `records.zone`, holds 16 MiB at most, and one record's data holds 65,535 bytes. One
-zone reads 64 files and 32 MiB of text, each include counted, and includes nest 4 deep. All the files
-of the configuration together hold 256 MiB, so sixteen master files at their bound fill it.
+The limits:
+
+- 200 zones;
+- 100,000 records in one zone, and 300,000 names in one zone;
+- 1,000,000 records in all zones together, and 3,000,000 names in all zones together;
+- a chain of 8 aliases.
+
+A master file, such as `records.zone`, holds 16 MiB at most, and one record's data holds 65,535
+bytes. One zone reads 64 files and 32 MiB of text, each include counted, and includes nest 4 deep.
+All the files of the configuration together hold 256 MiB, so sixteen master files at their bound
+fill it.
 The name limit is the one to know about, because a zone names more than it lists. A record for
 `a.b.c.home.arpa` names `b.c.home.arpa` and `c.home.arpa` as well.
 
 The server keeps earlier revisions of the configuration for a rollback. A master file that a
-revision did not change, `records.zone` or a file it includes, is normally one file on the disk with
-the revision before it. So a change to `server.toml` does not copy a large zone. A file that carries
-an access control list, or a directory of the store with a default one, is copied instead.
+revision did not change is normally one file on the disk with the revision before it. The file is
+`records.zone` or a file it includes. So a change to `server.toml` does not copy a large zone. A
+file that carries an access control list, or a directory of the store with a default one, is copied
+instead.
 
 [Troubleshooting](troubleshooting.md) has the refusals you meet most, with what to do about
 them.
