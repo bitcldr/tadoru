@@ -13,6 +13,7 @@ pub mod order;
 pub mod responder;
 pub mod rotate;
 pub mod run;
+mod seams;
 pub mod store;
 pub mod task;
 

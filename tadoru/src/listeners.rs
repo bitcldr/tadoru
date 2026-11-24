@@ -646,6 +646,67 @@ fn fit_of(
 /// The file the health report names for a certificate from ACME, under the state root.
 const ACME_CURRENT: &str = "pki/acme/current";
 
+/// The hooks of the DNS-01 records that the renewal module builds over the command applier and the
+/// query path: the place of a record, the channel of its changes, the name servers of its zone, and
+/// the probe of one of them.
+pub(crate) type Dns01Hooks = (
+    Arc<dyn acme::run::Dns01Place>,
+    Arc<dyn acme::run::Dns01Submit>,
+    Arc<dyn acme::run::Dns01NameServers>,
+    Arc<dyn acme::run::Dns01Probe>,
+);
+
+/// The table of the TLS-ALPN-01 challenges, as the renewal task fills and empties it. Each change
+/// copies the table, so a ClientHello reads a whole one.
+struct ChallengeTable(server::tls::Challenges);
+
+impl acme::run::TlsAlpnInsert for ChallengeTable {
+    fn insert(
+        &self,
+        name: &str,
+        certificate: Vec<u8>,
+        key: Vec<u8>,
+    ) -> Result<(), acme::run::TlsAlpnInsertError> {
+        let config = server::tls::challenge_config(
+            certificate.into(),
+            rustls::pki_types::PrivateKeyDer::Pkcs8(key.into()),
+        )?;
+        let config = Arc::new(config);
+        self.0.rcu(|table| {
+            let mut table = HashMap::clone(table);
+            table.insert(name.to_owned(), Arc::clone(&config));
+            table
+        });
+        Ok(())
+    }
+}
+
+impl acme::run::TlsAlpnRemove for ChallengeTable {
+    fn remove(&self, name: &str) {
+        self.0.rcu(|table| {
+            let mut table = HashMap::clone(table);
+            table.remove(name);
+            table
+        });
+    }
+}
+
+/// The publish of an issued certificate under the source generation.
+impl acme::run::Publish for Listeners {
+    fn publish(
+        &self,
+        generation: u64,
+        issuance: &acme::run::Issuance,
+        write: &mut dyn FnMut() -> Result<(), acme::store::StoreError>,
+    ) -> Result<bool, acme::run::PublishError> {
+        // Built from the bytes before the lock, so the write to the store runs only after the check
+        // of the generation.
+        let loaded = certificates::issued(&issuance.chain, &issuance.key)
+            .map_err(acme::run::PublishError::Unservable)?;
+        self.publish_issued(generation, loaded, ACME_CURRENT.into(), write)
+    }
+}
+
 /// The listeners this server runs.
 pub struct Listeners {
     max_udp_payload: u16,
@@ -2120,53 +2181,18 @@ impl Listeners {
     /// under the source generation.
     pub fn acme_sinks(
         self: &Arc<Self>,
-        (place_dns01, submit_dns01, name_servers_dns01, probe_dns01): (
-            acme::run::Dns01Place,
-            acme::run::Dns01Submit,
-            acme::run::Dns01NameServers,
-            acme::run::Dns01Probe,
-        ),
+        (place_dns01, submit_dns01, name_servers_dns01, probe_dns01): Dns01Hooks,
     ) -> acme::run::Sinks {
-        let inserts = Arc::clone(&self.challenges);
-        let removes = Arc::clone(&self.challenges);
-        let listeners = Arc::clone(self);
+        let table = Arc::new(ChallengeTable(Arc::clone(&self.challenges)));
         acme::run::Sinks {
             http01: self.http01.clone(),
-            insert_tls_alpn01: Arc::new(move |name: &str, certificate, key| {
-                let config = server::tls::challenge_config(
-                    certificate.into(),
-                    rustls::pki_types::PrivateKeyDer::Pkcs8(key.into()),
-                )
-                .map_err(|error| error.to_string())?;
-                let config = Arc::new(config);
-                inserts.rcu(|table| {
-                    let mut table = HashMap::clone(table);
-                    table.insert(name.to_owned(), Arc::clone(&config));
-                    table
-                });
-                Ok(())
-            }),
-            remove_tls_alpn01: Arc::new(move |name: &str| {
-                removes.rcu(|table| {
-                    let mut table = HashMap::clone(table);
-                    table.remove(name);
-                    table
-                });
-            }),
+            insert_tls_alpn01: Arc::clone(&table) as Arc<dyn acme::run::TlsAlpnInsert>,
+            remove_tls_alpn01: table,
             place_dns01,
             submit_dns01,
             name_servers_dns01,
             probe_dns01,
-            publish: Arc::new(
-                move |generation: u64,
-                      issuance: &acme::run::Issuance,
-                      write: &mut dyn FnMut() -> Result<(), String>| {
-                    // Built from the bytes before the lock, so the write to the store runs only
-                    // after the check of the generation.
-                    let loaded = certificates::issued(&issuance.chain, &issuance.key)?;
-                    listeners.publish_issued(generation, loaded, ACME_CURRENT.into(), write)
-                },
-            ),
+            publish: Arc::clone(self) as Arc<dyn acme::run::Publish>,
         }
     }
 
@@ -2221,8 +2247,8 @@ impl Listeners {
         generation: u64,
         loaded: certificates::Loaded,
         file: std::path::PathBuf,
-        write: impl FnOnce() -> Result<(), String>,
-    ) -> Result<bool, String> {
+        write: impl FnOnce() -> Result<(), acme::store::StoreError>,
+    ) -> Result<bool, acme::run::PublishError> {
         let mut slots = self.slots();
         if slots.generation != generation {
             return Ok(false);
@@ -2233,7 +2259,8 @@ impl Listeners {
         // Built before the write, so a certificate that cannot serve never becomes `current`, and
         // stored after it, so `current` names what serves whenever the slots hold it.
         let leaf = loaded.leaf();
-        let configurations = Configurations::of(loaded.key)?;
+        let configurations =
+            Configurations::of(loaded.key).map_err(acme::run::PublishError::Unservable)?;
         write()?;
         served.store(configurations);
         served.acme_problem = None;
@@ -5365,10 +5392,12 @@ pub(crate) mod tests {
         let started = listeners.source_generation();
 
         // A write of `current` that fails stores nothing, so the slots stay empty.
-        let refused = listeners.publish_issued(started, issued(), "current".into(), || {
-            Err(String::from("the disk is full"))
-        });
-        assert_eq!(refused, Err(String::from("the disk is full")));
+        let full = || acme::store::StoreError::Io {
+            path: std::path::PathBuf::from("current"),
+            detail: String::from("the disk is full"),
+        };
+        let refused = listeners.publish_issued(started, issued(), "current".into(), || Err(full()));
+        assert_eq!(refused, Err(acme::run::PublishError::Store(full())));
         assert_eq!(
             encrypted.served().await,
             [false; 4],
@@ -6144,14 +6173,10 @@ pub(crate) mod tests {
                 renewal: None,
             };
             let mut write = || {
-                let serial = store
-                    .write_certificate(&issuance.chain, &issuance.key, &order)
-                    .map_err(|error| error.to_string())?;
-                store
-                    .make_current(&serial)
-                    .map_err(|error| error.to_string())
+                let serial = store.write_certificate(&issuance.chain, &issuance.key, &order)?;
+                store.make_current(&serial)
             };
-            let served = (sinks.publish)(generation, &issuance, &mut write);
+            let served = sinks.publish.publish(generation, &issuance, &mut write);
             assert_eq!(served, Ok(!changed));
             assert_eq!(
                 store.current().unwrap().is_some(),
@@ -6175,15 +6200,14 @@ pub(crate) mod tests {
 
     /// A channel of DNS-01 records that places none and refuses each, for the tests that write no
     /// zone.
-    fn no_zones() -> (
-        acme::run::Dns01Place,
-        acme::run::Dns01Submit,
-        acme::run::Dns01NameServers,
-        acme::run::Dns01Probe,
-    ) {
+    fn no_zones() -> Dns01Hooks {
         (
-            Arc::new(|_name: &str, _value: &str| Err(String::from("this test serves no zone"))),
-            Arc::new(|_request| {
+            Arc::new(|_name: &str, _value: &str| {
+                Err(acme::run::Dns01PlaceError::NotHeld {
+                    zone: String::from("example-test"),
+                })
+            }),
+            Arc::new(|_request: acme::run::Dns01Request| {
                 Box::pin(async {
                     config::command::acme::AcmeOutcome::RefusedFinal(String::from(
                         "this test serves no zone",
@@ -6191,7 +6215,11 @@ pub(crate) mod tests {
                 })
             }),
             Arc::new(|_zone: &str| {
-                Box::pin(async { Err(String::from("this test serves no zone")) })
+                Box::pin(async {
+                    Err(acme::run::Dns01NameServersError::NotHeld {
+                        zone: String::from("example-test"),
+                    })
+                })
             }),
             Arc::new(|_address, _expect| {
                 Box::pin(async {
@@ -6215,14 +6243,56 @@ pub(crate) mod tests {
         let (certificate, key) =
             acme::der::challenge_certificate("dns.example.test", "tok_1.thumbprint", 1_767_225_600)
                 .unwrap();
-        (sinks.insert_tls_alpn01)("dns.example.test", certificate, key).unwrap();
+        sinks
+            .insert_tls_alpn01
+            .insert("dns.example.test", certificate, key)
+            .unwrap();
         assert!(listeners.challenges.load().contains_key("dns.example.test"));
-        (sinks.remove_tls_alpn01)("dns.example.test");
+        sinks.remove_tls_alpn01.remove("dns.example.test");
         assert!(listeners.challenges.load().is_empty());
-        assert!(
-            (sinks.insert_tls_alpn01)("dns.example.test", vec![1, 2], vec![3]).is_err(),
-            "a key that does not read went in"
+        let refused = sinks
+            .insert_tls_alpn01
+            .insert("dns.example.test", vec![1, 2], vec![3]);
+        let Err(error @ acme::run::TlsAlpnInsertError::Config(_)) = refused else {
+            panic!("a key that does not read went in: {refused:?}");
+        };
+        assert_eq!(
+            error.to_string(),
+            "unexpected error: failed to parse private key as RSA, ECDSA, or EdDSA"
         );
+        assert!(listeners.challenges.load().is_empty());
+    }
+
+    /// The publish of the sinks refuses a chain that does not load with the words of the loader,
+    /// before it writes anything. Break: call the write before the chain loads.
+    #[tokio::test]
+    async fn the_publish_refuses_an_unservable_chain_before_the_write() {
+        let (listeners, _stopping) = Listeners::new(
+            1232,
+            tokio::runtime::Handle::current(),
+            std::env::temp_dir(),
+            crate::secrets::SecretBook::unset(),
+        );
+        let sinks = listeners.acme_sinks(no_zones());
+        let issuance = acme::run::Issuance {
+            chain: b"no chain".to_vec(),
+            key: key_der(1),
+        };
+        let mut wrote = false;
+        let mut write = || {
+            wrote = true;
+            Ok(())
+        };
+        let published = sinks
+            .publish
+            .publish(listeners.source_generation(), &issuance, &mut write);
+        assert_eq!(
+            published,
+            Err(acme::run::PublishError::Unservable(String::from(
+                "the issued chain holds no certificate"
+            )))
+        );
+        assert!(!wrote, "the write ran for a chain that does not load");
     }
 
     /// An issued pair loads from its bytes, and a key that is not the key of the leaf, or a chain

@@ -16,8 +16,6 @@
 //!    removal into the line before the command goes, and the line goes only after the outcome
 //!    settles as applied, gone or final.
 
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -29,6 +27,10 @@ use crate::der::{self, CertificateKey, DerError};
 use crate::jws::{AccountKey, JwsError};
 use crate::order::{ChallengeKind, Issued, Order, Plan, Problem, Step};
 use crate::responder::Http01Tokens;
+pub use crate::seams::{
+    Dns01NameServers, Dns01NameServersError, Dns01Place, Dns01PlaceError, Dns01Probe, Dns01Submit,
+    Publish, PublishError, TlsAlpnInsert, TlsAlpnInsertError, TlsAlpnRemove,
+};
 use crate::store::{AccountRecord, ChallengeLine, OrderRecord, Store, StoreError};
 
 /// How long one whole order can take. Past it, the order fails, and the next attempt starts over.
@@ -54,28 +56,6 @@ const DNS01_PAUSE: Duration = Duration::from_secs(1);
 /// How long the removals of the DNS-01 records of an order can take after it. They run after
 /// [`ORDER_TIMEOUT`], so an order that timed out removes its records too.
 pub const DNS01_REMOVAL_LIMIT: Duration = Duration::from_secs(60);
-
-/// Puts the TLS-ALPN-01 challenge configuration of a name in the table of the TLS listeners, from a
-/// self-signed certificate and its PKCS #8 key in DER.
-pub type TlsAlpnInsert = Arc<dyn Fn(&str, Vec<u8>, Vec<u8>) -> Result<(), String> + Send + Sync>;
-
-/// Takes the TLS-ALPN-01 challenge configuration of a name out of the table. It cannot fail, so
-/// a challenge never stays served after its order.
-pub type TlsAlpnRemove = Arc<dyn Fn(&str) + Send + Sync>;
-
-/// Serves an issued certificate where the source is still the one of `generation`. It runs the
-/// write to the store under the lock of the slots, and answers whether it served. Where the source
-/// changed, it calls nothing, so a stale order writes no certificate and no `current` to
-/// `pki/acme/`. The account key and the account record are written before, because the account
-/// exists at the authority whatever the source.
-///
-/// An error comes before the write, or is the error of the write. After a write that succeeds,
-/// the publish cannot fail, so `current` never names a certificate the listeners do not serve.
-pub type Publish = Arc<
-    dyn Fn(u64, &Issuance, &mut dyn FnMut() -> Result<(), String>) -> Result<bool, String>
-        + Send
-        + Sync,
->;
 
 /// A change of the record of one DNS-01 challenge. The command applier of `config` owns the
 /// journal of a zone, so the task hands the change to the binary, which makes the command of it
@@ -109,12 +89,6 @@ pub struct Dns01Request {
     pub change: Dns01Change,
 }
 
-/// Submits one try of a change of a record to the command applier, and answers how it ended, as
-/// `config` types it. The applier syncs a ledger and a journal, so the binary runs it on
-/// a blocking thread, and the future waits for it.
-pub type Dns01Submit =
-    Arc<dyn Fn(Dns01Request) -> Pin<Box<dyn Future<Output = AcmeOutcome> + Send>> + Send + Sync>;
-
 /// Where the record of a DNS-01 challenge goes: the id of the zone, and the owner in text, after
 /// the alias where there is one. With an alias, `alias` says where the authority reads it first.
 /// `negative_ttl` is how long a resolver can keep a denial of the record: the lower of the TTL of
@@ -143,14 +117,6 @@ pub struct NameServer {
     pub addresses: Vec<std::net::IpAddr>,
 }
 
-/// Gives the name servers of the zone of this id, from the NS set at its apex, each with the
-/// addresses that the wait asks. The binary leaves out the addresses of `acme_dns01_skip`.
-pub type Dns01NameServers = Arc<
-    dyn Fn(&str) -> Pin<Box<dyn Future<Output = Result<Vec<NameServer>, String>> + Send>>
-        + Send
-        + Sync,
->;
-
 /// What the wait expects an address to answer, with AA set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expect {
@@ -171,29 +137,19 @@ pub enum Probed {
     Wrong(String),
 }
 
-/// Asks one address what the wait expects, with RD clear, and says how it answered.
-pub type Dns01Probe = Arc<
-    dyn Fn(std::net::IpAddr, Expect) -> Pin<Box<dyn Future<Output = Probed> + Send>> + Send + Sync,
->;
-
-/// Places the record of the name of `acme_names` with the value, from the configuration that
-/// runs, as the preflight places it, or says why it cannot go anywhere. The task writes the place
-/// into the line of the challenge before the add.
-pub type Dns01Place = Arc<dyn Fn(&str, &str) -> Result<Dns01Placement, String> + Send + Sync>;
-
 /// What the binary hands a run: the two challenge tables, the channel of DNS-01 records and the
 /// publisher. `acme` does not depend on `server`, and the command applier runs in the binary, so
-/// those sides come in as closures.
+/// those sides come in as the traits of the seam, which the binary implements.
 #[derive(Clone)]
 pub struct Sinks {
     pub http01: Http01Tokens,
-    pub insert_tls_alpn01: TlsAlpnInsert,
-    pub remove_tls_alpn01: TlsAlpnRemove,
-    pub place_dns01: Dns01Place,
-    pub submit_dns01: Dns01Submit,
-    pub name_servers_dns01: Dns01NameServers,
-    pub probe_dns01: Dns01Probe,
-    pub publish: Publish,
+    pub insert_tls_alpn01: Arc<dyn TlsAlpnInsert>,
+    pub remove_tls_alpn01: Arc<dyn TlsAlpnRemove>,
+    pub place_dns01: Arc<dyn Dns01Place>,
+    pub submit_dns01: Arc<dyn Dns01Submit>,
+    pub name_servers_dns01: Arc<dyn Dns01NameServers>,
+    pub probe_dns01: Arc<dyn Dns01Probe>,
+    pub publish: Arc<dyn Publish>,
 }
 
 /// An issued certificate on its way to the listeners.
@@ -383,39 +339,32 @@ impl Run<'_> {
             chain: issued.chain,
             key: key_der,
         };
-        // The write runs under the lock of the slots, and only where the source is unchanged. The
-        // error of the store is kept whole beside the text the publisher takes.
+        // The write runs under the lock of the slots, and only where the source is unchanged. Its
+        // error comes back whole through the publisher.
         let store = self.store;
         let mut written = None;
-        let mut failed = None;
         let mut write = || {
             let serial = store
                 .write_certificate(&issuance.chain, &issuance.key, &order)
-                .and_then(|serial| store.make_current(&serial).map(|()| serial));
-            match serial {
-                Ok(serial) => {
-                    written = Some(serial);
-                    Ok(())
-                }
-                Err(error) => {
-                    let text = error.to_string();
-                    failed = Some(error);
-                    Err(text)
-                }
-            }
+                .and_then(|serial| store.make_current(&serial).map(|()| serial))?;
+            written = Some(serial);
+            Ok(())
         };
-        let published = (self.sinks.publish)(generation, &issuance, &mut write);
-        match (published, written, failed) {
-            (Ok(true), Some(serial), _) => Ok(Outcome::Served { serial }),
-            (Ok(true), None, _) => Err(RunError::Publish(String::from(
+        let published = self
+            .sinks
+            .publish
+            .publish(generation, &issuance, &mut write);
+        match (published, written) {
+            (Ok(true), Some(serial)) => Ok(Outcome::Served { serial }),
+            (Ok(true), None) => Err(RunError::Publish(String::from(
                 "the publisher served without a write to the store",
             ))),
-            (Ok(false), None, _) => Ok(Outcome::Stale),
-            (Ok(false), Some(_), _) => Err(RunError::Publish(String::from(
+            (Ok(false), None) => Ok(Outcome::Stale),
+            (Ok(false), Some(_)) => Err(RunError::Publish(String::from(
                 "the publisher wrote to the store and then served nothing",
             ))),
-            (Err(_), _, Some(error)) => Err(RunError::Store(error)),
-            (Err(error), _, None) => Err(RunError::Publish(error)),
+            (Err(PublishError::Store(error)), _) => Err(RunError::Store(error)),
+            (Err(PublishError::Unservable(why)), _) => Err(RunError::Publish(why)),
         }
     }
 
@@ -470,8 +419,10 @@ impl Run<'_> {
                                 unix_now(),
                             )
                             .map_err(|error| RunError::Challenge(error.to_string()))?;
-                            (self.sinks.insert_tls_alpn01)(&challenge.name, certificate, key)
-                                .map_err(RunError::Challenge)?;
+                            self.sinks
+                                .insert_tls_alpn01
+                                .insert(&challenge.name, certificate, key)
+                                .map_err(|error| RunError::Challenge(error.to_string()))?;
                         }
                         // The machine gives a DNS-01 challenge through `Step::Publish`. If one came
                         // here, the order ends before the POST that asks for a record that is not
@@ -532,7 +483,7 @@ impl Run<'_> {
         for challenge in challenges {
             let name = &challenge.name;
             let value = crate::order::dns01_record(name, &challenge.key_authorization).value;
-            let placed = (self.sinks.place_dns01)(name, &value).map_err(|why| {
+            let placed = self.sinks.place_dns01.place(name, &value).map_err(|why| {
                 RunError::Challenge(format!("the record of {name} has no place: {why}"))
             })?;
             published.push((placed.clone(), value.clone()));
@@ -575,7 +526,7 @@ impl Run<'_> {
                     tokio::time::sleep(DNS01_PAUSE).await;
                 }
                 let (sent, answer) = tokio::sync::oneshot::channel();
-                let attempt = (self.sinks.submit_dns01)(request.clone());
+                let attempt = self.sinks.submit_dns01.submit(request.clone());
                 let runs = self.store.add_runs(add.as_str());
                 pending().running.push(tokio::spawn(async move {
                     // Nobody waits for the answer where the order ended, and that is no error.
@@ -670,20 +621,26 @@ impl Run<'_> {
         let mut servers_of = std::collections::HashMap::new();
         for (zone, expect) in checks {
             if !servers_of.contains_key(zone) {
-                let looked_up =
-                    tokio::time::timeout_at(deadline, (self.sinks.name_servers_dns01)(zone))
-                        .await
-                        .unwrap_or_else(|_| {
-                            Err(format!(
-                                "no answer within the {} minutes of the wait",
-                                DNS01_WAIT_LIMIT.as_secs() / 60
-                            ))
-                        });
-                let servers = looked_up.map_err(|why| {
+                let looked_up = tokio::time::timeout_at(
+                    deadline,
+                    self.sinks.name_servers_dns01.name_servers(zone),
+                )
+                .await;
+                let not_known = |why: String| {
                     RunError::Challenge(format!(
                         "the name servers of zone {zone} are not known: {why}"
                     ))
-                })?;
+                };
+                let servers = match looked_up {
+                    Ok(Ok(servers)) => servers,
+                    Ok(Err(why)) => return Err(not_known(why.to_string())),
+                    Err(_) => {
+                        return Err(not_known(format!(
+                            "no answer within the {} minutes of the wait",
+                            DNS01_WAIT_LIMIT.as_secs() / 60
+                        )));
+                    }
+                };
                 servers_of.insert(zone.clone(), servers);
             }
             for server in &servers_of[zone] {
@@ -730,7 +687,7 @@ impl Run<'_> {
                 let Some((index, (_, _, address, expect))) = next.next() else {
                     break;
                 };
-                let probe = (self.sinks.probe_dns01)(*address, expect.clone());
+                let probe = self.sinks.probe_dns01.probe(*address, expect.clone());
                 let handle = running.spawn(async move {
                     tokio::time::timeout_at(deadline, probe)
                         .await
@@ -902,7 +859,7 @@ impl Run<'_> {
                 add,
             },
         };
-        match (self.sinks.submit_dns01)(request).await {
+        match self.sinks.submit_dns01.submit(request).await {
             AcmeOutcome::Applied => tracing::info!(
                 owner = %line.owner,
                 zone = %line.zone,
@@ -1028,7 +985,7 @@ impl Drop for Served<'_> {
         for (kind, name, token) in self.challenges.drain(..) {
             match kind {
                 ChallengeKind::Http01 => self.sinks.http01.remove(&token),
-                ChallengeKind::TlsAlpn01 => (self.sinks.remove_tls_alpn01)(&name),
+                ChallengeKind::TlsAlpn01 => self.sinks.remove_tls_alpn01.remove(&name),
                 // Nothing went in, because the order ended at the response.
                 ChallengeKind::Dns01 => {}
             }

@@ -37,17 +37,18 @@ type Table = Arc<Mutex<HashMap<String, Arc<rustls::ServerConfig>>>>;
 /// The configuration that answers a TLS-ALPN-01 challenge, built as the server builds it: the key
 /// is loaded with no check against the certificate, because webpki refuses the critical
 /// `acmeIdentifier` extension.
-fn challenge_config(certificate: Vec<u8>, key: Vec<u8>) -> Result<rustls::ServerConfig, String> {
+fn challenge_config(
+    certificate: Vec<u8>,
+    key: Vec<u8>,
+) -> Result<rustls::ServerConfig, rustls::Error> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let signing = provider
         .key_provider
-        .load_private_key(PrivateKeyDer::Pkcs8(key.into()))
-        .map_err(|error| error.to_string())?;
+        .load_private_key(PrivateKeyDer::Pkcs8(key.into()))?;
     let certified =
         rustls::sign::CertifiedKey::new(vec![CertificateDer::from(certificate)], signing);
     let mut config = rustls::ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|error| error.to_string())?
+        .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
     config.alpn_protocols = vec![b"acme-tls/1".to_vec()];
@@ -164,36 +165,52 @@ async fn pebble_issues_with_both_challenges() {
     let (inserts, removes) = (Arc::clone(&table), Arc::clone(&table));
     let sinks = Sinks {
         http01: tokens.clone(),
-        insert_tls_alpn01: Arc::new(move |name: &str, certificate, key| {
-            let config = challenge_config(certificate, key)?;
-            inserts
-                .lock()
-                .unwrap()
-                .insert(name.to_owned(), Arc::new(config));
-            Ok(())
-        }),
+        insert_tls_alpn01: Arc::new(
+            move |name: &str,
+                  certificate: Vec<u8>,
+                  key: Vec<u8>|
+                  -> Result<(), acme::run::TlsAlpnInsertError> {
+                let config = challenge_config(certificate, key)?;
+                inserts
+                    .lock()
+                    .unwrap()
+                    .insert(name.to_owned(), Arc::new(config));
+                Ok(())
+            },
+        ),
         remove_tls_alpn01: Arc::new(move |name: &str| {
             removes.lock().unwrap().remove(name);
         }),
         place_dns01: Arc::new(|_name: &str, _value: &str| {
-            Err(String::from("this test serves no zone"))
+            Err(acme::run::Dns01PlaceError::NotHeld {
+                zone: String::from("example-test"),
+            })
         }),
         name_servers_dns01: Arc::new(|_zone: &str| {
-            Box::pin(async { Err(String::from("this test serves no zone")) })
+            Box::pin(async {
+                Err(acme::run::Dns01NameServersError::NotHeld {
+                    zone: String::from("example-test"),
+                })
+            })
         }),
         probe_dns01: Arc::new(|_address, _expect| {
             Box::pin(async {
                 acme::run::Probed::NoAnswer(String::from("this test serves no zone"))
             })
         }),
-        submit_dns01: Arc::new(|_request| {
+        submit_dns01: Arc::new(|_request: acme::run::Dns01Request| {
             Box::pin(async {
                 config::command::acme::AcmeOutcome::RefusedFinal(String::from(
                     "this test serves no zone",
                 ))
             })
         }),
-        publish: Arc::new(|_generation, _issuance, write| write().map(|()| true)),
+        publish: Arc::new(
+            |_generation: u64,
+             _issuance: &acme::run::Issuance,
+             write: &mut dyn FnMut() -> Result<(), acme::store::StoreError>|
+             -> Result<bool, acme::run::PublishError> { Ok(write().map(|()| true)?) },
+        ),
     };
 
     for (challenge, name) in [

@@ -11,7 +11,10 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use acme::run::{Dns01NameServers, Dns01Probe, Expect, NameServer, Probed};
+use std::future::Future;
+use std::pin::Pin;
+
+use acme::run::{Dns01NameServers, Dns01NameServersError, Dns01Probe, Expect, NameServer, Probed};
 use dns_proto::{Class, Name, Question, RData, Rcode, RecordType};
 use pipeline::{DnsService, Lookup};
 use resolver::client::{OnMismatch, UpstreamClient};
@@ -22,9 +25,26 @@ use resolver::upstream::{UpstreamAddress, UpstreamProtocol};
 const PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// The name servers of a zone, from the configuration that runs and through `service`.
-pub(crate) fn name_servers(service: DnsService, live: Arc<config::Live>) -> Dns01NameServers {
-    Arc::new(move |zone: &str| {
-        let (service, live, zone) = (service.clone(), Arc::clone(&live), zone.to_owned());
+pub(crate) fn name_servers(service: DnsService, live: Arc<config::Live>) -> Arc<NameServers> {
+    Arc::new(NameServers { service, live })
+}
+
+/// The name servers of the zones of the configuration that runs, looked up through `service`.
+pub(crate) struct NameServers {
+    service: DnsService,
+    live: Arc<config::Live>,
+}
+
+impl Dns01NameServers for NameServers {
+    fn name_servers(
+        &self,
+        zone: &str,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<NameServer>, Dns01NameServersError>> + Send>> {
+        let (service, live, zone) = (
+            self.service.clone(),
+            Arc::clone(&self.live),
+            zone.to_owned(),
+        );
         Box::pin(async move {
             let snapshot = live.snapshot();
             let skip: Vec<IpAddr> = match snapshot.node.acme().map(config::Acme::challenge) {
@@ -33,7 +53,7 @@ pub(crate) fn name_servers(service: DnsService, live: Arc<config::Live>) -> Dns0
             };
             servers_of(&service, &snapshot.zones, &zone, &skip).await
         })
-    })
+    }
 }
 
 /// [`name_servers`] for the zone of id `zone` in `zones`, without the addresses of `skip`.
@@ -42,12 +62,14 @@ async fn servers_of(
     zones: &zone::Zones,
     zone: &str,
     skip: &[IpAddr],
-) -> Result<Vec<NameServer>, String> {
+) -> Result<Vec<NameServer>, Dns01NameServersError> {
     let Some(held) = zones
         .iter()
         .find(|held| held.origin() == zone::Origin::Operator && held.id().as_str() == zone)
     else {
-        return Err(format!("zone {zone} is not one this server holds"));
+        return Err(Dns01NameServersError::NotHeld {
+            zone: zone.to_owned(),
+        });
     };
     let names: Vec<Name<'static>> = match held.look_up(held.apex(), RecordType::NS) {
         zone::Found::Data(set) => set
@@ -60,7 +82,9 @@ async fn servers_of(
         _ => Vec::new(),
     };
     if names.is_empty() {
-        return Err(format!("zone {zone} holds no NS set at its apex"));
+        return Err(Dns01NameServersError::NoNsSet {
+            zone: zone.to_owned(),
+        });
     }
     let mut servers = Vec::new();
     for name in names {
@@ -68,9 +92,9 @@ async fn servers_of(
         for qtype in [RecordType::A, RecordType::AAAA] {
             match service.flatten_lookup(&name, qtype).await {
                 Lookup::Skipped => {
-                    return Err(format!(
-                        "the server has no place for background work, so {name} was not looked up"
-                    ));
+                    return Err(Dns01NameServersError::NoRoom {
+                        name: name.to_string(),
+                    });
                 }
                 Lookup::Answered {
                     rcode: Rcode::NOERROR,
@@ -87,9 +111,10 @@ async fn servers_of(
             }
         }
         if addresses.is_empty() {
-            return Err(format!(
-                "the name server {name} of zone {zone} has no address"
-            ));
+            return Err(Dns01NameServersError::NoAddress {
+                name: name.to_string(),
+                zone: zone.to_owned(),
+            });
         }
         addresses.retain(|address| !skip.contains(address));
         let mut seen = std::collections::HashSet::new();
@@ -112,25 +137,42 @@ pub(crate) struct Shared {
 
 /// The probe of one address on `port`, 53 where the server runs, through a client with the
 /// outbound rules of the revision that runs when the probe goes, and with `shared`.
-pub(crate) fn probe(live: Arc<config::Live>, shared: Shared, port: u16) -> Dns01Probe {
-    probe_with(
+pub(crate) fn probe(live: Arc<config::Live>, shared: Shared, port: u16) -> Arc<dyn Dns01Probe> {
+    Arc::new(probe_with(
         move || {
             let snapshot = live.snapshot();
             client_of(&snapshot.server, &snapshot.node, &shared)
         },
         port,
-    )
+    ))
 }
 
 /// The probe of one address on `port` through the client that `client` makes for it.
-fn probe_with(
-    client: impl Fn() -> UpstreamClient + Send + Sync + 'static,
+fn probe_with<C>(client: C, port: u16) -> Probing<C>
+where
+    C: Fn() -> UpstreamClient + Send + Sync + 'static,
+{
+    Probing { client, port }
+}
+
+/// The probe of one address on `port`, through a client that `client` makes for each probe.
+struct Probing<C> {
+    client: C,
     port: u16,
-) -> Dns01Probe {
-    Arc::new(move |address: IpAddr, expect: Expect| {
-        let client = client();
+}
+
+impl<C> Dns01Probe for Probing<C>
+where
+    C: Fn() -> UpstreamClient + Send + Sync + 'static,
+{
+    fn probe(
+        &self,
+        address: IpAddr,
+        expect: Expect,
+    ) -> Pin<Box<dyn Future<Output = Probed> + Send>> {
+        let (client, port) = ((self.client)(), self.port);
         Box::pin(async move { probe_one(&client, SocketAddr::new(address, port), &expect).await })
-    })
+    }
 }
 
 /// A client with the outbound rules of `node` and the case of `server`, as the binary builds the
@@ -296,6 +338,67 @@ mod tests {
             .len()
     }
 
+    /// Each way that the name servers of a zone are not known gives its own variant, with its
+    /// words: a name server in the zone with no address, and a name server outside the zone while
+    /// the server has no place for background work. A zone with no NS set at its apex does not
+    /// read, so no served zone gives the third. Break: give the name server with no address the
+    /// variant of an apex with no NS set.
+    #[tokio::test]
+    async fn the_name_servers_refuse_by_cause() {
+        let soa = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n";
+        let refused = |zones: &Arc<zone::Zones>, service: DnsService| {
+            let zones = Arc::clone(zones);
+            async move {
+                servers_of(&service, &zones, "example-test", &[])
+                    .await
+                    .unwrap_err()
+            }
+        };
+
+        let zones = zones_of(&format!("{soa}@ IN NS nowhere\nns IN A 192.0.2.1\n"));
+        let service = DnsService::new().with_zones(Arc::clone(&zones));
+        let error = refused(&zones, service).await;
+        assert_eq!(
+            error,
+            Dns01NameServersError::NoAddress {
+                name: String::from("nowhere.example.test."),
+                zone: String::from("example-test"),
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "the name server nowhere.example.test. of zone example-test has no address"
+        );
+
+        // A cap of one resolution leaves no place for background work, so a lookup that has to
+        // ask the forwarder is skipped before it asks. The forwarder never answers, so a lookup
+        // that went out would end with no address rather than with no place.
+        let silent = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let forwarder = silent.local_addr().unwrap();
+        let zones = zones_of(&format!("{soa}@ IN NS ns.example.net.\n"));
+        let service = DnsService::new().with_zones(Arc::clone(&zones));
+        service.reload(
+            2,
+            pipeline::Settings {
+                forwarding: pipeline::Forwarding::to(vec![pipeline::Upstream::udp([forwarder])]),
+                max_resolutions: 1,
+                zones: Arc::clone(&zones),
+                ..service.settings()
+            },
+        );
+        let error = refused(&zones, service).await;
+        assert_eq!(
+            error,
+            Dns01NameServersError::NoRoom {
+                name: String::from("ns.example.net."),
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "the server has no place for background work, so ns.example.net. was not looked up"
+        );
+    }
+
     /// The name servers of a zone come from its NS set, with the addresses that the server finds
     /// for itself, less those of `acme_dns01_skip`. Those lookups leave no row in the query log,
     /// where a client's query leaves one.
@@ -329,7 +432,12 @@ mod tests {
             ]
         );
         let unknown = servers_of(&service, &zones, "other-zone", &[]).await;
-        assert!(unknown.is_err());
+        assert_eq!(
+            unknown,
+            Err(Dns01NameServersError::NotHeld {
+                zone: String::from("other-zone")
+            })
+        );
         ask(&service, "ns.example.test").await;
         let mut seen = 0;
         for _ in 0..40 {
@@ -482,18 +590,28 @@ mod tests {
         };
 
         set(true, vec![txt(owner, "the-value")], false);
-        assert_eq!(probe(here, wanted()).await, Probed::Passed);
+        assert_eq!(probe.probe(here, wanted()).await, Probed::Passed);
         set(true, vec![txt(owner, "the-value")], true);
-        assert_eq!(probe(here, wanted()).await, Probed::Passed, "over TCP");
+        assert_eq!(
+            probe.probe(here, wanted()).await,
+            Probed::Passed,
+            "over TCP"
+        );
         set(false, vec![txt(owner, "the-value")], false);
-        let Probed::Wrong(why) = probe(here, wanted()).await else {
+        let Probed::Wrong(why) = probe.probe(here, wanted()).await else {
             panic!("an answer without AA passed");
         };
         assert!(why.contains("AA"), "{why}");
         set(true, vec![txt(owner, "other-value")], false);
-        assert!(matches!(probe(here, wanted()).await, Probed::Wrong(_)));
+        assert!(matches!(
+            probe.probe(here, wanted()).await,
+            Probed::Wrong(_)
+        ));
         set(true, vec![txt("other.example.test.", "the-value")], false);
-        assert!(matches!(probe(here, wanted()).await, Probed::Wrong(_)));
+        assert!(matches!(
+            probe.probe(here, wanted()).await,
+            Probed::Wrong(_)
+        ));
 
         let alias = Record::new(
             Name::from_text(owner).unwrap(),
@@ -506,13 +624,16 @@ mod tests {
             owner: owner.to_owned(),
             target: String::from("_acme-challenge.challenges.example.org."),
         };
-        assert_eq!(probe(here, cname).await, Probed::Passed);
+        assert_eq!(probe.probe(here, cname).await, Probed::Passed);
 
         let closed = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let silent_port = closed.local_addr().unwrap().port();
         drop(closed);
         let silent = probe_with(UpstreamClient::new, silent_port);
-        assert!(matches!(silent(here, wanted()).await, Probed::NoAnswer(_)));
+        assert!(matches!(
+            silent.probe(here, wanted()).await,
+            Probed::NoAnswer(_)
+        ));
     }
 
     /// The node settings that `text` gives, read as a start reads `node.toml`.
@@ -577,7 +698,7 @@ mod tests {
             owner: String::from("_acme-challenge.example.test."),
             value: String::from("the-value"),
         };
-        let _ = probe(IpAddr::from(Ipv4Addr::LOCALHOST), wanted).await;
+        let _ = probe.probe(IpAddr::from(Ipv4Addr::LOCALHOST), wanted).await;
         let sources = answering.lock().unwrap().sources.clone();
         assert_eq!(sources, [IpAddr::from([127, 0, 0, 2])]);
     }
@@ -613,7 +734,7 @@ mod tests {
                 value: String::from("the-value"),
             };
             assert_eq!(
-                probe(IpAddr::from(Ipv4Addr::LOCALHOST), wanted).await,
+                probe.probe(IpAddr::from(Ipv4Addr::LOCALHOST), wanted).await,
                 Probed::Passed,
                 "{size}"
             );
@@ -679,7 +800,8 @@ mod tests {
             owner: String::from("_acme-challenge.example.test."),
             value: String::from("the-value"),
         };
-        let Probed::NoAnswer(why) = probe(IpAddr::from(Ipv4Addr::LOCALHOST), wanted).await else {
+        let Probed::NoAnswer(why) = probe.probe(IpAddr::from(Ipv4Addr::LOCALHOST), wanted).await
+        else {
             panic!("a probe with no socket left got an answer");
         };
         assert!(why.contains("socket"), "{why}");

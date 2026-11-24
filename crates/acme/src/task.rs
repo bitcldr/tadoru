@@ -16,6 +16,7 @@ use crate::client::Client;
 use crate::jws::base64url;
 use crate::order::{Method, Plan, Problem, Request};
 use crate::run::{Limits, Outcome, Run, RunError, Sinks};
+pub use crate::seams::{Report, Source};
 use crate::store::{Renewal, Store, Stored, Window};
 
 /// The longest sleep. The task wakes at least this often, whatever it planned.
@@ -53,9 +54,6 @@ pub struct Target {
     pub plan: Plan,
 }
 
-/// Reads the target of the running source, or `None` where the source is not ACME.
-pub type Source = Arc<dyn Fn() -> Option<Target> + Send + Sync>;
-
 /// Reads the wall clock. A test sets it.
 pub type Wall = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
@@ -77,9 +75,6 @@ pub enum Event {
     /// `None` while the task plans nothing: the clock is not trusted, or the source is not ACME.
     NextAttempt(Option<i64>),
 }
-
-/// Takes the events of the task.
-pub type Report = Arc<dyn Fn(Event) + Send + Sync>;
 
 /// What the task does at a wake.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,12 +214,12 @@ pub struct Task {
     pub client: Client,
     pub store: Store,
     pub sinks: Sinks,
-    pub source: Source,
+    pub source: Arc<dyn Source>,
     pub gate: Arc<ClockGate>,
     /// A revision notifies it, so the task decides again at once.
     pub wake: Arc<Notify>,
     pub wall: Wall,
-    pub report: Report,
+    pub report: Arc<dyn Report>,
 }
 
 impl Task {
@@ -255,7 +250,8 @@ impl Task {
         // the order that runs.
         let swept = self.sweep(state, limits.removal).await;
         let wake = self.act(state, limits).await;
-        (self.report)(Event::NextAttempt(state.planning.then_some(wake)));
+        self.report
+            .report(Event::NextAttempt(state.planning.then_some(wake)));
         let wake = match swept {
             // The sweep before the order found work left, and its own time holds: a time set here
             // would put off a sweep that waits only for the clock.
@@ -321,7 +317,7 @@ impl Task {
     async fn act(&self, state: &mut State, limits: Limits) -> i64 {
         let wall = (self.wall)();
         let now = unix(&wall);
-        let Some(target) = (self.source)() else {
+        let Some(target) = self.source.target() else {
             state.planning = false;
             return now.saturating_add(secs(WAKE));
         };
@@ -329,7 +325,7 @@ impl Task {
         // the clock holds the task.
         if state.plan.as_ref() != Some(&target.plan) {
             if state.plan.is_some() {
-                (self.report)(Event::PlanChanged);
+                self.report.report(Event::PlanChanged);
             }
             // The sweep belongs to the lines, not to the plan, so it keeps its time.
             *state = State {
@@ -446,7 +442,7 @@ impl Task {
                     directory = %config::url::shown(&directory),
                     "an ACME certificate serves"
                 );
-                (self.report)(Event::Issued);
+                self.report.report(Event::Issued);
                 // The directory that served last stays, so an operator can go back to it.
                 let previous = current.map(|current| current.serial.as_str());
                 if let Err(error) = self.store.prune(&serial, previous) {
@@ -483,11 +479,11 @@ impl Task {
                 // A plan that changed while the order ran, such as another challenge, keeps the
                 // generation. Its problem belongs to the old plan, so the health report does not
                 // get it, and the next turn starts the new plan.
-                let unchanged = (self.source)().is_some_and(|target| {
+                let unchanged = self.source.target().is_some_and(|target| {
                     target.generation == generation && Some(&target.plan) == state.plan.as_ref()
                 });
                 if unchanged {
-                    (self.report)(Event::Failed {
+                    self.report.report(Event::Failed {
                         generation,
                         problem: error.to_string(),
                         rate_limited: matches!(

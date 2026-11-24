@@ -369,15 +369,21 @@ pub(crate) fn fixture() -> Fixture {
             removes.lock().unwrap().push((name.to_owned(), false));
         }),
         place_dns01: Arc::new(|_name: &str, _value: &str| {
-            Err(String::from("a test serves no zone"))
+            Err(crate::run::Dns01PlaceError::NotHeld {
+                zone: String::from("example-net"),
+            })
         }),
         name_servers_dns01: Arc::new(|_zone: &str| {
-            Box::pin(async { Err(String::from("a test serves no zone")) })
+            Box::pin(async {
+                Err(crate::run::Dns01NameServersError::NotHeld {
+                    zone: String::from("example-net"),
+                })
+            })
         }),
         probe_dns01: Arc::new(|_address, _expect| {
             Box::pin(async { crate::run::Probed::NoAnswer(String::from("a test serves no zone")) })
         }),
-        submit_dns01: Arc::new(|_request| {
+        submit_dns01: Arc::new(|_request: crate::run::Dns01Request| {
             Box::pin(async {
                 config::command::acme::AcmeOutcome::RefusedFinal(String::from(
                     "a test serves no zone",
@@ -387,7 +393,8 @@ pub(crate) fn fixture() -> Fixture {
         publish: Arc::new(
             move |started: u64,
                   issuance: &Issuance,
-                  write: &mut dyn FnMut() -> Result<(), String>| {
+                  write: &mut dyn FnMut() -> Result<(), crate::store::StoreError>|
+                  -> Result<bool, crate::run::PublishError> {
                 if started != current.load(Ordering::SeqCst) {
                     return Ok(false);
                 }

@@ -5,9 +5,10 @@
 //! what it reads and where it writes. That includes the channel of DNS-01 records, which hands
 //! each change to the command applier as a command of its own kind.
 
+use std::future::Future;
 use std::sync::Arc;
 
-use acme::run::{Dns01Change, Dns01Request};
+use acme::run::{Dns01Change, Dns01PlaceError, Dns01Request};
 use config::ConfigManager;
 use config::command::acme::{AcmeOutcome, AcmeRecord};
 use tokio::sync::Notify;
@@ -57,8 +58,6 @@ impl Renewal {
         clock: Arc<tadoru_core::ClockGate>,
         (roots, way): (rustls::RootCertStore, acme::client::Way),
     ) {
-        let reader = Arc::clone(listeners);
-        let reporter = Arc::clone(listeners);
         let live_changes = live.changed();
         let task = acme::task::Task {
             // The way of the run: each commit writes the routes of its revision into it, and the
@@ -71,19 +70,14 @@ impl Renewal {
                 crate::dns01_wait::name_servers(service.clone(), Arc::clone(&live)),
                 crate::dns01_wait::probe(Arc::clone(&live), shared, 53),
             )),
-            source: Arc::new(move || {
-                let snapshot = live.snapshot();
-                let acme = snapshot.node.acme()?;
-                let generation = reader.acme_generation(&snapshot.node)?;
-                Some(acme::task::Target {
-                    generation,
-                    plan: plan(acme),
-                })
+            source: Arc::new(RunningPlan {
+                live,
+                listeners: Arc::clone(listeners),
             }),
             gate: clock,
             wake: Arc::clone(&self.wake),
             wall: Arc::new(std::time::SystemTime::now),
-            report: Arc::new(move |event| report(&reporter, event)),
+            report: Arc::clone(listeners) as Arc<dyn acme::task::Report>,
         };
         // The task wakes when a revision is published, rather than at its commit. The commit runs
         // before the publish, and a task woken there reads the old revision against the new slots,
@@ -100,48 +94,78 @@ impl Renewal {
     }
 }
 
-/// Turn an event of the task into the health report and the two metrics. The publish of an issued
-/// certificate already cleared the problem, under the lock of the slots.
-fn report(listeners: &Listeners, event: acme::task::Event) {
-    use pipeline::telemetry::{ACME_NEXT_ATTEMPT, ACME_ORDERS};
-    match event {
-        acme::task::Event::Issued => {
-            metrics::counter!(ACME_ORDERS, "result" => "issued").increment(1);
-        }
-        acme::task::Event::Failed {
+/// What the task orders: the ACME entries of the revision that runs, with the source generation of
+/// the listeners.
+struct RunningPlan {
+    live: Arc<config::Live>,
+    listeners: Arc<Listeners>,
+}
+
+impl acme::task::Source for RunningPlan {
+    fn target(&self) -> Option<acme::task::Target> {
+        let snapshot = self.live.snapshot();
+        let acme = snapshot.node.acme()?;
+        let generation = self.listeners.acme_generation(&snapshot.node)?;
+        Some(acme::task::Target {
             generation,
-            problem,
-            rate_limited,
-        } => {
-            let result = if rate_limited {
-                "rate_limited"
-            } else {
-                "failed"
-            };
-            metrics::counter!(ACME_ORDERS, "result" => result).increment(1);
-            listeners.set_acme_problem(Some(generation), Some(problem));
-        }
-        acme::task::Event::PlanChanged => listeners.set_acme_problem(None, None),
-        // Zero while nothing is planned, so the gauge never names a plan that no longer holds.
-        acme::task::Event::NextAttempt(at) => {
-            #[allow(clippy::cast_precision_loss)]
-            metrics::gauge!(ACME_NEXT_ATTEMPT).set(at.unwrap_or(0) as f64);
+            plan: plan(acme),
+        })
+    }
+}
+
+/// Each event of the task goes into the health report and the two metrics. The publish of an
+/// issued certificate already cleared the problem, under the lock of the slots.
+impl acme::task::Report for Listeners {
+    fn report(&self, event: acme::task::Event) {
+        use pipeline::telemetry::{ACME_NEXT_ATTEMPT, ACME_ORDERS};
+        match event {
+            acme::task::Event::Issued => {
+                metrics::counter!(ACME_ORDERS, "result" => "issued").increment(1);
+            }
+            acme::task::Event::Failed {
+                generation,
+                problem,
+                rate_limited,
+            } => {
+                let result = if rate_limited {
+                    "rate_limited"
+                } else {
+                    "failed"
+                };
+                metrics::counter!(ACME_ORDERS, "result" => result).increment(1);
+                self.set_acme_problem(Some(generation), Some(problem));
+            }
+            acme::task::Event::PlanChanged => self.set_acme_problem(None, None),
+            // Zero while nothing is planned, so the gauge never names a plan that no longer holds.
+            acme::task::Event::NextAttempt(at) => {
+                #[allow(clippy::cast_precision_loss)]
+                metrics::gauge!(ACME_NEXT_ATTEMPT).set(at.unwrap_or(0) as f64);
+            }
         }
     }
 }
 
-/// The placement of the record of a DNS-01 challenge, from the configuration that runs, as the
-/// add places it, with the CNAME that sent it there and the negative lifetime of its zone.
-fn place(live: Arc<config::Live>) -> acme::run::Dns01Place {
-    Arc::new(move |name: &str, value: &str| {
-        let snapshot = live.snapshot();
-        let record = AcmeRecord::add(&snapshot, name, value).map_err(|why| why.to_string())?;
+/// The placement of the records of DNS-01 challenges, from the configuration that runs.
+fn place(live: Arc<config::Live>) -> Arc<Placing> {
+    Arc::new(Placing(live))
+}
+
+/// Places the record of a DNS-01 challenge from the configuration that runs, as the add places it,
+/// with the CNAME that sent it there and the negative lifetime of its zone.
+struct Placing(Arc<config::Live>);
+
+impl acme::run::Dns01Place for Placing {
+    fn place(&self, name: &str, value: &str) -> Result<acme::run::Dns01Placement, Dns01PlaceError> {
+        let snapshot = self.0.snapshot();
+        let record = AcmeRecord::add(&snapshot, name, value)?;
         let Some(held) = snapshot
             .zones
             .iter()
             .find(|zone| zone.id() == record.zone())
         else {
-            return Err(format!("zone {} is not held", record.zone()));
+            return Err(Dns01PlaceError::NotHeld {
+                zone: record.zone().to_string(),
+            });
         };
         Ok(acme::run::Dns01Placement {
             zone: record.zone().as_str().to_owned(),
@@ -149,7 +173,7 @@ fn place(live: Arc<config::Live>) -> acme::run::Dns01Place {
             alias: alias_of(&snapshot.zones, name, record.owner()),
             negative_ttl: negative_ttl(held)?,
         })
-    })
+    }
 }
 
 /// The CNAME at `_acme-challenge` of `name` that sent its record to `owner`, with the zone that
@@ -174,9 +198,12 @@ fn alias_of(
 
 /// How long a resolver can keep a denial of a name of `zone`: the lower of the TTL of its SOA
 /// record and the MINIMUM field (RFC 2308 section 5).
-fn negative_ttl(zone: &zone::Zone) -> Result<std::time::Duration, String> {
+fn negative_ttl(zone: &zone::Zone) -> Result<std::time::Duration, Dns01PlaceError> {
+    let no_soa = || Dns01PlaceError::NoSoa {
+        zone: zone.id().to_string(),
+    };
     let zone::Found::Data(set) = zone.look_up(zone.apex(), dns_proto::RecordType::SOA) else {
-        return Err(format!("zone {} has no SOA record", zone.id()));
+        return Err(no_soa());
     };
     set.iter()
         .find_map(|record| match &record.rdata {
@@ -185,15 +212,28 @@ fn negative_ttl(zone: &zone::Zone) -> Result<std::time::Duration, String> {
             ))),
             _ => None,
         })
-        .ok_or_else(|| format!("zone {} has no SOA record", zone.id()))
+        .ok_or_else(no_soa)
+}
+
+/// The channel of DNS-01 records over `manager`, with the configuration of `live`.
+fn dns01(manager: Arc<ConfigManager>, live: Arc<config::Live>) -> Arc<Dns01Channel> {
+    Arc::new(Dns01Channel { manager, live })
 }
 
 /// The channel of DNS-01 records. Each try of a change runs on a blocking thread, because the
 /// applier takes its lock, writes the ledger and syncs the journal. The command is made from the
 /// configuration that runs when the try comes.
-fn dns01(manager: Arc<ConfigManager>, live: Arc<config::Live>) -> acme::run::Dns01Submit {
-    Arc::new(move |request| {
-        let (manager, live) = (Arc::clone(&manager), Arc::clone(&live));
+struct Dns01Channel {
+    manager: Arc<ConfigManager>,
+    live: Arc<config::Live>,
+}
+
+impl acme::run::Dns01Submit for Dns01Channel {
+    fn submit(
+        &self,
+        request: Dns01Request,
+    ) -> std::pin::Pin<Box<dyn Future<Output = AcmeOutcome> + Send>> {
+        let (manager, live) = (Arc::clone(&self.manager), Arc::clone(&self.live));
         Box::pin(async move {
             let submitted = tokio::task::spawn_blocking(move || {
                 submit(&manager, &live.snapshot(), request, crate::unix_time())
@@ -207,7 +247,7 @@ fn dns01(manager: Arc<ConfigManager>, live: Arc<config::Live>) -> acme::run::Dns
                 ))
             })
         })
-    })
+    }
 }
 
 /// Make the record of `request` from `snapshot`, and submit it through its one entry point
@@ -310,6 +350,7 @@ fn plan(acme: &config::Acme) -> acme::order::Plan {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+    use acme::run::{Dns01Place as _, Dns01Submit as _};
     use config::{ChangeOrigin, Command, CommandId, Decided, Live, Payload, Roots, Source};
 
     /// A value of a challenge, 43 base64url characters.
@@ -413,9 +454,11 @@ mod tests {
     #[tokio::test]
     async fn the_channel_adds_and_removes_the_record_of_a_challenge() {
         let (_dir, manager, live) = served();
-        let submit = dns01(Arc::clone(&manager), Arc::clone(&live));
+        let channel = dns01(Arc::clone(&manager), Arc::clone(&live));
         let add = config::command::acme::acme_id();
-        let placed = place(Arc::clone(&live))("example.test", VALUE).unwrap();
+        let placed = place(Arc::clone(&live))
+            .place("example.test", VALUE)
+            .unwrap();
         assert_eq!(
             placed,
             acme::run::Dns01Placement {
@@ -429,9 +472,13 @@ mod tests {
             id: add.clone(),
             change: adding("example.test", &placed.zone, &placed.owner),
         };
-        assert_eq!(submit(adding.clone()).await, AcmeOutcome::Applied);
+        assert_eq!(channel.submit(adding.clone()).await, AcmeOutcome::Applied);
         assert_eq!(values(&live), 1);
-        assert_eq!(submit(adding).await, AcmeOutcome::Applied, "a retry");
+        assert_eq!(
+            channel.submit(adding).await,
+            AcmeOutcome::Applied,
+            "a retry"
+        );
         assert_eq!(values(&live), 1);
 
         for outcome in [AcmeOutcome::Applied, AcmeOutcome::Gone] {
@@ -439,7 +486,7 @@ mod tests {
                 id: config::command::acme::acme_id(),
                 change: removal(&add),
             };
-            assert_eq!(submit(removing).await, outcome);
+            assert_eq!(channel.submit(removing).await, outcome);
             assert_eq!(values(&live), 0);
         }
     }
@@ -451,7 +498,7 @@ mod tests {
     #[tokio::test]
     async fn the_channel_refuses_what_the_configuration_does_not_make() {
         let (_dir, manager, live) = served();
-        let submit = dns01(manager, Arc::clone(&live));
+        let channel = dns01(manager, Arc::clone(&live));
         let request = |change| Dns01Request {
             id: config::command::acme::acme_id(),
             change,
@@ -471,7 +518,10 @@ mod tests {
             "other-zone",
             "_acme-challenge.example.test.",
         );
-        let not_named = place(Arc::clone(&live))("other.example.test", VALUE).unwrap_err();
+        let not_named = place(Arc::clone(&live))
+            .place("other.example.test", VALUE)
+            .unwrap_err()
+            .to_string();
         assert!(
             not_named.contains("is not a name of acme_names"),
             "{not_named}"
@@ -488,7 +538,7 @@ mod tests {
             (unproved, "proves the removal"),
             (damaged, "is not the id of a zone"),
         ] {
-            match submit(request(change)).await {
+            match channel.submit(request(change)).await {
                 AcmeOutcome::RefusedFinal(reason) => assert!(reason.contains(says), "{reason}"),
                 outcome => panic!("{outcome:?} where {says:?} refuses"),
             }
@@ -506,13 +556,15 @@ mod tests {
         manager
             .freeze(&zone, freeze, ChangeOrigin::Filesystem, 300)
             .unwrap();
-        let placed = place(Arc::clone(&live))("example.test", VALUE).unwrap();
-        let submit = dns01(manager, Arc::clone(&live));
+        let placed = place(Arc::clone(&live))
+            .place("example.test", VALUE)
+            .unwrap();
+        let channel = dns01(manager, Arc::clone(&live));
         let request = Dns01Request {
             id: config::command::acme::acme_id(),
             change: adding("example.test", &placed.zone, &placed.owner),
         };
-        let AcmeOutcome::RefusedRetry(reason) = submit(request).await else {
+        let AcmeOutcome::RefusedRetry(reason) = channel.submit(request).await else {
             panic!("a frozen zone refuses the add for now");
         };
         assert!(
@@ -537,13 +589,15 @@ mod tests {
                  BEGIN SELECT RAISE(ABORT, 'no journal_places'); END;",
             )
             .unwrap();
-        let placed = place(Arc::clone(&live))("example.test", VALUE).unwrap();
+        let placed = place(Arc::clone(&live))
+            .place("example.test", VALUE)
+            .unwrap();
         let request = Dns01Request {
             id: config::command::acme::acme_id(),
             change: adding("example.test", &placed.zone, &placed.owner),
         };
-        let submit = dns01(Arc::clone(&manager), Arc::clone(&live));
-        let outcome = submit(request.clone()).await;
+        let channel = dns01(Arc::clone(&manager), Arc::clone(&live));
+        let outcome = channel.submit(request.clone()).await;
         assert!(matches!(outcome, AcmeOutcome::Unsettled(_)), "{outcome:?}");
         assert_eq!(values(&live), 1, "the add applied");
         let node = "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
@@ -558,7 +612,7 @@ mod tests {
             },
         };
         manager.submit(command, 300).unwrap();
-        let outcome = submit(request).await;
+        let outcome = channel.submit(request).await;
         assert!(matches!(outcome, AcmeOutcome::Unsettled(_)), "{outcome:?}");
     }
 
@@ -613,7 +667,7 @@ mod tests {
                 payload,
             };
             manager.submit(command, 300).unwrap();
-            placed.push(place("example.test", VALUE).unwrap());
+            placed.push(place.place("example.test", VALUE).unwrap());
         }
         assert_eq!(
             placed,
@@ -635,6 +689,31 @@ mod tests {
                     negative_ttl: std::time::Duration::from_secs(600),
                 },
             ]
+        );
+    }
+
+    /// A place that the configuration that runs refuses names its cause by its variant: a name
+    /// that is not in `acme_names`, and a value that is not one of a challenge. Break: map the
+    /// error of the record to `Dns01PlaceError::NotHeld`.
+    #[tokio::test]
+    async fn the_placement_refuses_by_cause() {
+        let (_dir, _manager, live) = served();
+        let place = place(Arc::clone(&live));
+        assert_eq!(
+            place.place("other.example.test", VALUE),
+            Err(Dns01PlaceError::Record(
+                config::command::acme::AcmeRecordError::NotAName {
+                    name: String::from("other.example.test"),
+                }
+            ))
+        );
+        assert_eq!(
+            place.place("example.test", "short"),
+            Err(Dns01PlaceError::Record(
+                config::command::acme::AcmeRecordError::Value {
+                    value: String::from("short"),
+                }
+            ))
         );
     }
 
@@ -676,7 +755,13 @@ mod tests {
                 Arc::clone(live),
             ),
             probe_dns01: crate::dns01_wait::probe(Arc::clone(live), Default::default(), 53),
-            publish: Arc::new(|_generation, _issuance, _write| Ok(false)),
+            publish: Arc::new(
+                |_generation: u64,
+                 _issuance: &acme::run::Issuance,
+                 _write: &mut dyn FnMut() -> Result<(), acme::store::StoreError>| {
+                    Ok(false)
+                },
+            ),
         }
     }
 
@@ -688,7 +773,9 @@ mod tests {
         live: &Arc<Live>,
     ) -> acme::store::Store {
         let store = acme::store::Store::new(&dir.path().join("state"));
-        let placed = place(Arc::clone(live))("example.test", VALUE).unwrap();
+        let placed = place(Arc::clone(live))
+            .place("example.test", VALUE)
+            .unwrap();
         let add = config::command::acme::acme_id();
         store
             .push_challenge(acme::store::ChallengeLine {
@@ -705,8 +792,8 @@ mod tests {
             id: add,
             change: adding("example.test", &placed.zone, &placed.owner),
         };
-        let submit = dns01(Arc::clone(manager), Arc::clone(live));
-        assert_eq!(submit(request).await, AcmeOutcome::Applied);
+        let channel = dns01(Arc::clone(manager), Arc::clone(live));
+        assert_eq!(channel.submit(request).await, AcmeOutcome::Applied);
         assert_eq!(values(live), 1);
         store
     }
