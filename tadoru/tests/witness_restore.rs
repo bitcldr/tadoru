@@ -13,6 +13,7 @@ mod witness;
 
 use std::path::Path;
 
+#[cfg(debug_assertions)]
 use dns_proto::Serial;
 use witness::*;
 
