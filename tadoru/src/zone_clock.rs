@@ -16,6 +16,9 @@ use config::zone_clock::{
 };
 use tadoru_core::ClockGate;
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::zone_clock";
+
 /// How often the task ticks the clock: the step test, the bound of the clock against the wall, the
 /// end of a quiet hour and the hourly write.
 pub(crate) const EVERY: Duration = Duration::from_secs(60);
@@ -85,8 +88,9 @@ impl Running {
         let _ = self.ticking.await;
         let shared = self.shared;
         match tokio::task::spawn_blocking(move || shared.stop()).await {
-            Ok(Ok(Ok(()))) => tracing::info!("stopped the zone clock"),
+            Ok(Ok(Ok(()))) => tracing::info!(target: TARGET, "stopped the zone clock"),
             Ok(Ok(Err(error))) => tracing::warn!(
+                target: TARGET,
                 detail = error.detail(),
                 file = %error.error().logged(),
                 "the stop of the zone clock failed at its clear of the running mark: {}",
@@ -102,6 +106,7 @@ impl Running {
 /// running mark and holds for a quiet hour.
 fn log_broken(during: &'static str) {
     tracing::error!(
+        target: TARGET,
         during,
         "the zone clock broke after a panic, so it is ticked no more and holds until a restart; \
          the next start holds it for one quiet hour"
@@ -112,19 +117,22 @@ fn log_broken(during: &'static str) {
 fn log_started(started: &Started, ends: Option<HoldEnd>) {
     let way_out = "`tadoru zone clock resume` ends the hold";
     match &started.found {
-        Found::New | Found::Clean => tracing::info!("started the zone clock"),
+        Found::New | Found::Clean => tracing::info!(target: TARGET, "started the zone clock"),
         Found::Kept => match ends {
             Some(HoldEnd::Resume) => tracing::warn!(
+                target: TARGET,
                 %way_out,
                 "the zone clock is held until the resume, as the file of the last run says"
             ),
             _ => tracing::warn!(
+                target: TARGET,
                 %way_out,
                 "the zone clock is held, as the file of the last run says, until one quiet hour \
                  with the gate Synchronized, or the resume"
             ),
         },
         Found::Lost => tracing::warn!(
+            target: TARGET,
             %way_out,
             "aging.clock is missing and a zone has record_expiry, so the zone clock holds until the \
              resume"
@@ -136,6 +144,7 @@ fn log_started(started: &Started, ends: Option<HoldEnd>) {
                 ClockUnread::Io(_) => "the system refused the read",
             };
             tracing::warn!(
+                target: TARGET,
                 reason,
                 %way_out,
                 "aging.clock does not read, so the zone clock holds until the resume, which keeps \
@@ -143,13 +152,16 @@ fn log_started(started: &Started, ends: Option<HoldEnd>) {
             );
         }
         Found::Unclean => tracing::warn!(
+            target: TARGET,
             "the last run did not stop cleanly, so the zone clock holds for one quiet hour"
         ),
         Found::Unsampled => tracing::warn!(
+            target: TARGET,
             "the clocks of the host gave no coherent reading at the start, so the zone clock holds \
              for one quiet hour"
         ),
         Found::BackwardGap => tracing::warn!(
+            target: TARGET,
             "the wall clock is more than 5 minutes before the time of aging.clock, so the zone \
              clock holds for one quiet hour"
         ),
@@ -197,6 +209,7 @@ fn log_tick(tick: &Tick, unwritten: &mut Daily, now: Instant) {
     if let Some(step) = &tick.step {
         let (direction, seconds) = seconds(step);
         tracing::warn!(
+            target: TARGET,
             direction,
             seconds,
             "the wall clock stepped, so the zone clock holds for one quiet hour"
@@ -205,6 +218,7 @@ fn log_tick(tick: &Tick, unwritten: &mut Daily, now: Instant) {
     if let Some(drift) = &tick.drift {
         let (direction, seconds) = seconds(drift);
         tracing::warn!(
+            target: TARGET,
             direction,
             seconds,
             "the wall clock ran more than 5 minutes away from the zone clock, so the zone clock \
@@ -213,15 +227,16 @@ fn log_tick(tick: &Tick, unwritten: &mut Daily, now: Instant) {
     }
     if tick.unsampled {
         tracing::warn!(
+            target: TARGET,
             "the clocks of the host gave no coherent reading, so the zone clock holds for one \
              quiet hour"
         );
     }
     if tick.ended {
-        tracing::info!("the quiet hour ended the hold of the zone clock");
+        tracing::info!(target: TARGET, "the quiet hour ended the hold of the zone clock");
     }
     if tick.outage_ended {
-        tracing::info!("the quiet hour ended the outage of the stopped server");
+        tracing::info!(target: TARGET, "the quiet hour ended the outage of the stopped server");
     }
     if let Some(error) = &tick.unwritten
         && unwritten.due(now)
@@ -234,6 +249,7 @@ fn log_tick(tick: &Tick, unwritten: &mut Daily, now: Instant) {
 /// resume on a mount that refuses the sync of a directory fails again.
 fn log_unwritten(error: &Unwritten) {
     tracing::warn!(
+        target: TARGET,
         detail = error.detail(),
         file = %error.error().logged(),
         way_out = format!("{}, then run `tadoru zone clock resume`", error.failed().fix()),

@@ -11,6 +11,9 @@ use tokio::time::Instant;
 use super::schedule::{ClockRead, POLL, Parked, Read, Schedule, Trigger, Warnings, ZoneRead};
 use tadoru_core::{ExpiryBlocked, ExpiryReport, ExpiryTask};
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::expiry_sweep::task";
+
 /// How long a publish waits for the read that it causes, at most, from the first publish that
 /// waits: so many publishes in a row cost one read a second. The stop, the clock and the timers do
 /// not wait for it.
@@ -178,6 +181,7 @@ impl Watch {
                 Some(blocked @ (ExpiryBlocked::Rule | ExpiryBlocked::CrossFile)) => {
                     if self.warnings.due((zone.clone(), blocked.as_str()), now) {
                         tracing::warn!(
+                            target: TARGET,
                             zone = %zone,
                             reason = blocked.as_str(),
                             detail = self.details.get(zone).map_or("", String::as_str),
@@ -189,6 +193,7 @@ impl Watch {
                 Some(ExpiryBlocked::Failed) => {
                     if self.warnings.due((zone.clone(), "failed"), now) {
                         tracing::warn!(
+                            target: TARGET,
                             zone = %zone,
                             detail = self.details.get(zone).map_or("", String::as_str),
                             "an expiry sweep failed, and the zone is tried again after its wait"
@@ -202,10 +207,12 @@ impl Watch {
         }
         match node {
             Some("gate") if self.warnings.due((String::new(), "gate"), now) => tracing::warn!(
+                target: TARGET,
                 "the clock gate does not trust the clock of this machine, so no record leaves at \
                  its expiry time until a time client sets it"
             ),
             Some("clock") if self.warnings.due((String::new(), "clock"), now) => tracing::warn!(
+                target: TARGET,
                 "the zone clock holds, so no record leaves at its expiry time; \
                  `tadoru health` says why, and `tadoru zone clock resume` ends a hold"
             ),
@@ -270,6 +277,7 @@ impl Running {
         let _ = self.stop.send(true);
         if let Err(error) = self.task.await {
             tracing::error!(
+                target: TARGET,
                 error = %crate::ended(&error),
                 "the task of the expiry sweep ended"
             );
@@ -337,6 +345,7 @@ async fn looped(
             return match gone {
                 ClockGone::Poisoned => {
                     tracing::error!(
+                        target: TARGET,
                         "the zone clock broke, so no record leaves at its expiry time in this run"
                     );
                     None
@@ -421,6 +430,7 @@ async fn round(
                 // A panic is a bug, so it is an error each time. The daily warning of the failure
                 // follows too.
                 tracing::error!(
+                    target: TARGET,
                     zone = %id,
                     error = %crate::ended(&error),
                     "an expiry sweep panicked, and the zone is tried again after its wait"
@@ -597,6 +607,7 @@ async fn read(
         Ok(read) => Some(read),
         Err(error) => {
             tracing::error!(
+                target: TARGET,
                 error = %crate::ended(&error),
                 "the read of the expiry sweep panicked, so no record leaves at its expiry time in \
                  this run"

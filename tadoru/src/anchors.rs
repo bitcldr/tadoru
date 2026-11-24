@@ -16,6 +16,9 @@ use tadoru_core::cached::Flush;
 use tadoru_core::{AnchorProblem, AnchorReport, AnchorStates, ClockGate, PendingAnchor, RecordSet};
 use toml::value::Datetime;
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::anchors";
+
 /// The file under the state root.
 pub(crate) const FILE: &str = "trust-anchors.toml";
 /// Where a start puts a file that does not read, so an operator can see what it held.
@@ -122,12 +125,14 @@ pub(crate) fn open(state_root: &Path, now: SystemTime) -> Opened {
             let aside = state_root.join(DAMAGED);
             match std::fs::rename(&path, &aside) {
                 Ok(()) => tracing::warn!(
+                    target: TARGET,
                     %damage,
                     file = %aside.display(),
                     "the trust anchor file is damaged, so the server starts from its built-in keys"
                 ),
                 // The write below replaces the file all the same, so only the copy is lost.
                 Err(error) => tracing::warn!(
+                    target: TARGET,
                     %damage,
                     %error,
                     "the trust anchor file is damaged and cannot be set aside, so the server \
@@ -143,12 +148,13 @@ pub(crate) fn open(state_root: &Path, now: SystemTime) -> Opened {
     {
         // The tracker in memory is the same either way. The next write of the anchor task tries
         // again, and a start before that reads what this one read.
-        tracing::warn!(%error, "the trust anchor file cannot be written");
+        tracing::warn!(target: TARGET, %error, "the trust anchor file cannot be written");
     }
     // Every built-in key past its `valid_until`, or a file where each key is revoked and the
     // trust point is not marked deleted. Validation then fails closed, and this says why.
     if !tracker.is_deleted() && tracker.trusted_keys().is_empty() {
         tracing::warn!(
+            target: TARGET,
             file = %path.display(),
             "no root key is trusted, so every answer that validation checks fails until a new build or file"
         );
@@ -323,7 +329,7 @@ pub(crate) fn watch(
                 () = slept => {}
                 changed = revisions.changed() => {
                     if changed.is_err() {
-                        tracing::info!("the anchor task stopped, because no revision can follow");
+                        tracing::info!(target: TARGET, "the anchor task stopped, because no revision can follow");
                         return;
                     }
                 }
@@ -367,7 +373,7 @@ async fn refresh(mut task: Task, service: &DnsService, live: &config::Live) -> T
     let fetched = match service.root_keys().await {
         RootKeys::Skipped => {
             let retry = task.tracker.retry_after(SystemTime::now());
-            tracing::debug!(?retry, "the anchor task did not ask for the root's keys");
+            tracing::debug!(target: TARGET, ?retry, "the anchor task did not ask for the root's keys");
             task.due = Instant::now() + retry;
             task.publish(Some(AnchorProblem::Skipped));
             return task;
@@ -405,6 +411,7 @@ async fn blocking(task: Task, settle: impl FnOnce(&mut Task) + Send + 'static) -
             // A panic inside a change leaves it open, and an open change stops every later cache
             // snapshot, which is the safe side: the flush that goes with it did not run.
             tracing::error!(
+                target: TARGET,
                 "the anchor task failed a refresh and tries again later. If the anchors changed, no \
                  cache snapshot is written until a restart"
             );
@@ -466,7 +473,7 @@ impl Task {
         if let Err(error) =
             config::atomic::write(&self.path, &write(&self.tracker, self.attempts), MODE)
         {
-            tracing::error!(%error, "the trust anchor file cannot be written, so a restart forgets this refresh");
+            tracing::error!(target: TARGET, %error, "the trust anchor file cannot be written, so a restart forgets this refresh");
         }
         let problem = match observed {
             None => Some(AnchorProblem::NoKeySet),
@@ -477,14 +484,17 @@ impl Task {
         self.publish(problem);
         match observed {
             None => tracing::info!(
+                target: TARGET,
                 ?interval,
                 "no root key set came back, so the anchor task asks again later"
             ),
             Some(Observed::Spent(limit)) => tracing::warn!(
+                target: TARGET,
                 ?limit,
                 "a check of the root's key set ran out of its crypto budget, so nothing changed"
             ),
             Some(Observed::Unvalidated(_)) => tracing::warn!(
+                target: TARGET,
                 "no trusted key signed the root's key set, so only a revocation in it applied"
             ),
             Some(Observed::Validated(_)) => {}
@@ -501,11 +511,12 @@ impl Task {
         if lost {
             service.flush(&Flush::All);
             tracing::warn!(
+                target: TARGET,
                 deleted = self.tracker.is_deleted(),
                 "a root key revoked itself, so it is no longer trusted and the cache was flushed"
             );
         } else if matches!(observed, Some(Observed::Validated(Effect::Added))) {
-            tracing::info!("a new root key passed its hold-down, so it is trusted now");
+            tracing::info!(target: TARGET, "a new root key passed its hold-down, so it is trusted now");
         }
         change.finish();
     }

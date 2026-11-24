@@ -20,6 +20,9 @@ use dns_proto::Rcode;
 use pipeline::{Reply, UpdateAnswer, UpdateExtended, UpdateQueue, UpdateRequest, UpdateResult};
 use tokio::sync::mpsc;
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::updates";
+
 /// Apply each update until the query path's end of the channel is gone, and answer its code.
 ///
 /// The next request waits until the one before it is answered, so the applier sees the requests
@@ -44,7 +47,7 @@ pub(crate) async fn answer(
         })
         .await;
         if let Err(error) = applied {
-            tracing::error!(error = %crate::ended(&error), "the applier of an update stopped, and the update got no answer");
+            tracing::error!(target: TARGET, error = %crate::ended(&error), "the applier of an update stopped, and the update got no answer");
         }
     }
 }
@@ -130,6 +133,7 @@ async fn checkpoints_every(
         .await;
         if let Err(error) = ran {
             tracing::error!(
+                target: TARGET,
                 error = %crate::ended(&error),
                 "a checkpoint stopped, and its zone is due again at the next tick"
             );
@@ -148,7 +152,7 @@ async fn checkpoints_every(
         })
         .await;
         if let Some(stopped) = pruned_tick(pruned, &mut warnings) {
-            tracing::error!("{stopped}");
+            tracing::error!(target: TARGET, "{stopped}");
         }
     }
 }
@@ -201,7 +205,7 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
     let id = command.id.clone();
     let answer = match manager.submit_update_while(command, now, &wanted, &crate::unix_time) {
         Err(UpdateFailed::Abandoned) => {
-            tracing::debug!(%zone, command = %id, "an update that nobody waits for was dropped");
+            tracing::debug!(target: TARGET, %zone, command = %id, "an update that nobody waits for was dropped");
             return None;
         }
         Ok(done) => {
@@ -211,7 +215,7 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
                 UpdateDone::Unchanged => ("unchanged", UpdateResult::Unchanged),
                 UpdateDone::Repeated => ("repeated", UpdateResult::Unchanged),
             };
-            tracing::debug!(%zone, command = %id, done = label, "an update was answered NOERROR");
+            tracing::debug!(target: TARGET, %zone, command = %id, done = label, "an update was answered NOERROR");
             UpdateAnswer {
                 rcode: Rcode::NOERROR,
                 result,
@@ -223,7 +227,7 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
         // A freeze that came after the query path let the update in: REFUSED, with the code 18
         // that the query path gives an update of a frozen zone.
         Err(frozen @ UpdateFailed::Frozen { .. }) => {
-            tracing::debug!(%zone, command = %id, reason = %frozen, "an update of a frozen zone was refused");
+            tracing::debug!(target: TARGET, %zone, command = %id, reason = %frozen, "an update of a frozen zone was refused");
             UpdateAnswer {
                 rcode: frozen.rcode(),
                 result: UpdateResult::Refused,
@@ -232,7 +236,7 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
         }
         Err(refused @ UpdateFailed::Refused { .. }) => {
             let rcode = refused.rcode();
-            tracing::debug!(%zone, command = %id, %rcode, reason = %refused, "an update was refused");
+            tracing::debug!(target: TARGET, %zone, command = %id, %rcode, reason = %refused, "an update was refused");
             UpdateAnswer {
                 rcode,
                 result: UpdateResult::Refused,
@@ -243,7 +247,7 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
         // otherwise be a warning about nothing that went wrong.
         Err(stopping @ UpdateFailed::Command(config::CommandError::Stopping)) => {
             let rcode = stopping.rcode();
-            tracing::debug!(%zone, command = %id, %rcode, "an update came while the server stops");
+            tracing::debug!(target: TARGET, %zone, command = %id, %rcode, "an update came while the server stops");
             UpdateAnswer {
                 rcode,
                 result: UpdateResult::Failed,
@@ -252,7 +256,7 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
         }
         Err(failed) => {
             let rcode = failed.rcode();
-            tracing::warn!(%zone, command = %id, %rcode, reason = %failed, "an update failed");
+            tracing::warn!(target: TARGET, %zone, command = %id, %rcode, reason = %failed, "an update failed");
             UpdateAnswer {
                 rcode,
                 result: UpdateResult::Failed,

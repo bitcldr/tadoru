@@ -29,6 +29,9 @@ use pipeline::flattened::{Fence, FlatSet, OwnerKey, State, chain, lifetime_of, o
 use pipeline::{DnsService, Lookup, telemetry};
 use zone::AnameOwner;
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::aname";
+
 /// The shortest wait after a lookup that read a set, as after a set of lifetime zero.
 const SHORTEST_READ_WAIT: Duration = Duration::from_secs(1);
 
@@ -96,7 +99,7 @@ pub(crate) fn watch(
                 }
                 changed = revisions.changed() => {
                     if changed.is_err() {
-                        tracing::info!("the flattening task stopped: no revision can follow");
+                        tracing::info!(target: TARGET, "the flattening task stopped: no revision can follow");
                         return;
                     }
                 }
@@ -352,7 +355,7 @@ impl Task {
                     .get(&error.id())
                     .map(|(started, _)| started.key.to_string())
                     .unwrap_or_default();
-                tracing::error!(error = %crate::ended(&error), %owner, "a lookup of the flattening task panicked");
+                tracing::error!(target: TARGET, error = %crate::ended(&error), %owner, "a lookup of the flattening task panicked");
                 (error.id(), Outcome::Failed(Failure::Panicked))
             }
         };
@@ -460,6 +463,7 @@ impl Owner {
                 counter!(telemetry::ANAME_REFRESHES, "result" => "ok").increment(1);
                 if self.failures > 0 {
                     tracing::info!(
+                        target: TARGET,
                         owner = %self.aname.name(),
                         failed = self.failures,
                         "the lookups of an ANAME owner read its targets again"
@@ -553,6 +557,7 @@ impl Failure {
                 rcode,
             } => {
                 tracing::warn!(
+                    target: TARGET,
                     %owner,
                     %target,
                     %qtype,
@@ -567,6 +572,7 @@ impl Failure {
                 rule,
             } => {
                 tracing::warn!(
+                    target: TARGET,
                     %owner,
                     %target,
                     %qtype,

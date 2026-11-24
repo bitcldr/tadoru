@@ -22,6 +22,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::learned";
+
 /// The most questions one refresh asks one primary: the SOA, the NS set, and A and AAAA for each of
 /// eight servers. One more is a primary that never lets the exchange end.
 const MOST_QUESTIONS: usize = 2 + 2 * zone::MAX_STUB_SERVERS;
@@ -240,6 +243,7 @@ fn load(
             Err(error) => {
                 // The summary, which names the line: the file holds what the primaries answered.
                 tracing::warn!(
+                    target: TARGET,
                     zone = %id,
                     error = %error.logged(),
                     "the stub zone did not load its stub.zone, and asks its primaries"
@@ -247,14 +251,14 @@ fn load(
                 if error.setting.as_deref() == Some("primaries")
                     && let Err(error) = config::learned_stubs::remove(state_root, id)
                 {
-                    tracing::warn!(zone = %id, %error, "the stub.zone of other primaries stays");
+                    tracing::warn!(target: TARGET, zone = %id, %error, "the stub.zone of other primaries stays");
                 }
             }
         }
     }
     let kept: BTreeSet<zone::ZoneId> = learning.keys().cloned().collect();
     if let Err(error) = config::learned_stubs::remove_all_but(state_root, &kept) {
-        tracing::warn!(%error, "the stub.zone of a stub zone that left the configuration stays");
+        tracing::warn!(target: TARGET, %error, "the stub.zone of a stub zone that left the configuration stays");
     }
     (learning, loaded)
 }
@@ -396,6 +400,7 @@ impl Task {
                 }
                 Err(error) => {
                     tracing::warn!(
+                        target: TARGET,
                         zone = %id,
                         %error,
                         "the stub.zone of a stub zone that changed stays, and the task tries again"
@@ -504,6 +509,7 @@ pub(crate) fn watch(
             // Held for this turn and let go before the wait, so the task never keeps `Live`.
             let Some(owner) = live.upgrade() else {
                 tracing::info!(
+                    target: TARGET,
                     "the refresh task of the stub zones stopped: the revisions are gone"
                 );
                 return;
@@ -550,6 +556,7 @@ pub(crate) fn watch(
                                 Ok(_) => followed.failed_at = None,
                                 Err(why) => {
                                     tracing::warn!(
+                                        target: TARGET,
                                         zone = %id,
                                         %why,
                                         "a stub zone did not learn its servers, and keeps what it held"
@@ -564,6 +571,7 @@ pub(crate) fn watch(
                 changed = revisions.changed() => {
                     if changed.is_err() {
                         tracing::info!(
+                            target: TARGET,
                             "the refresh task of the stub zones stopped: no revision can follow"
                         );
                         return;

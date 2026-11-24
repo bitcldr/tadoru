@@ -19,6 +19,9 @@ use metrics::{counter, gauge};
 use tadoru_core::{Clock, ClockGate};
 use tokio::sync::{mpsc, oneshot};
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::snapshots";
+
 /// How long the final write at a stop may take to reach its rename. With the five seconds of the
 /// runtime's own stop, a stop stays inside the ten seconds `docker stop` waits before it kills the
 /// process.
@@ -167,7 +170,7 @@ async fn run(
         waiting = false;
         load_now(&service, &cache, &directory, unflushed).await;
     } else if waiting {
-        tracing::info!("the cache snapshot waits for a trusted clock before it loads");
+        tracing::info!(target: TARGET, "the cache snapshot waits for a trusted clock before it loads");
     }
 
     // A moment on the clock, rather than a sleep made again on each pass. A revision then does not
@@ -291,11 +294,11 @@ async fn write_now(service: &pipeline::DnsService, directory: &Path, deadline: O
         }
         Ok(Err(error)) => {
             counter!(cache_telemetry::SNAPSHOT_WRITES, "outcome" => "failed").increment(1);
-            tracing::warn!(%error, "the cache snapshot could not be written");
+            tracing::warn!(target: TARGET, %error, "the cache snapshot could not be written");
         }
         Err(error) => {
             counter!(cache_telemetry::SNAPSHOT_WRITES, "outcome" => "failed").increment(1);
-            tracing::warn!(error = %crate::ended(&error), "the cache snapshot task failed");
+            tracing::warn!(target: TARGET, error = %crate::ended(&error), "the cache snapshot task failed");
         }
     }
 }
@@ -403,7 +406,7 @@ fn delete(directory: &Path) -> bool {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 gone = false;
-                tracing::warn!(%error, file = name, "the cache snapshot could not be deleted");
+                tracing::warn!(target: TARGET, %error, file = name, "the cache snapshot could not be deleted");
             }
         }
     }
@@ -411,7 +414,7 @@ fn delete(directory: &Path) -> bool {
         && let Err(error) = sync_directory(directory)
     {
         gone = false;
-        tracing::warn!(%error, "the cache snapshot's directory could not be synced");
+        tracing::warn!(target: TARGET, %error, "the cache snapshot's directory could not be synced");
     }
     gone
 }
@@ -431,13 +434,14 @@ fn load(
         Err(Unread::TooLarge) => {
             counter!(cache_telemetry::SNAPSHOT_REFUSED, "reason" => "too_large").increment(1);
             tracing::warn!(
+                target: TARGET,
                 limit = cache.snapshot_limit(),
                 "the cache snapshot is larger than this cache can hold, so the cache starts cold"
             );
             return;
         }
         Err(Unread::Io(error)) => {
-            tracing::warn!(%error, "the cache snapshot could not be read, so the cache starts cold");
+            tracing::warn!(target: TARGET, %error, "the cache snapshot could not be read, so the cache starts cold");
             return;
         }
     };
@@ -455,6 +459,7 @@ fn load(
                 counter!(cache_telemetry::RESTORED, "result" => result).increment(n as u64);
             }
             tracing::info!(
+                target: TARGET,
                 names = restored.restored.filed,
                 expired = restored.restored.expired,
                 "the cache started from its snapshot"
@@ -464,6 +469,7 @@ fn load(
         Err(pipeline::RestoreProblem::OtherConfiguration) => {
             counter!(cache_telemetry::SNAPSHOT_REFUSED, "reason" => "identity").increment(1);
             tracing::info!(
+                target: TARGET,
                 "the cache snapshot was written under another configuration, so the cache starts cold"
             );
         }
@@ -472,18 +478,20 @@ fn load(
         Err(pipeline::RestoreProblem::OtherAnchors) => {
             counter!(cache_telemetry::SNAPSHOT_REFUSED, "reason" => "anchors").increment(1);
             tracing::info!(
+                target: TARGET,
                 "the cache snapshot was written under other trust anchors, so the cache starts cold"
             );
         }
         Err(pipeline::RestoreProblem::ClockBehind) => {
             counter!(cache_telemetry::SNAPSHOT_REFUSED, "reason" => "clock_behind").increment(1);
             tracing::warn!(
+                target: TARGET,
                 "the clock reads earlier than the cache snapshot was written, so the cache starts cold"
             );
         }
         Err(pipeline::RestoreProblem::Unreadable(problem)) => {
             counter!(cache_telemetry::SNAPSHOT_REFUSED, "reason" => problem.label()).increment(1);
-            tracing::warn!(%problem, "the cache snapshot was refused, so the cache starts cold");
+            tracing::warn!(target: TARGET, %problem, "the cache snapshot was refused, so the cache starts cold");
         }
     }
 }

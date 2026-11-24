@@ -26,6 +26,9 @@ use zone::{Found, Origin};
 
 use super::{Aim, End, Left, NOTIFY_JITTER, NOTIFY_WAITS, RoundId, Rounds, Sender};
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::notify::task";
+
 /// The zones of `snapshot` that send: an operator's zone that is on, not stopped, holds no ANAME,
 /// and has a target. A stub zone is not in the zones of a snapshot, and a zone that this build
 /// serves itself is not an operator's.
@@ -279,24 +282,34 @@ impl Task {
         let (zone, apex, target) = (&aim.zone, &aim.apex, aim.target);
         let serial = serial.value();
         match (heard, first) {
-            (Heard::Answered, true) => tracing::info!(%zone, %apex, serial, %target, sends,
-                "notified a secondary"),
-            (Heard::Answered, false) => tracing::debug!(%zone, %apex, serial, %target, sends,
-                "notified a secondary"),
-            (Heard::NoNotify, true) => tracing::info!(%zone, %target,
+            (Heard::Answered, true) => {
+                tracing::info!(target: TARGET, %zone, %apex, serial, %target, sends,
+                "notified a secondary")
+            }
+            (Heard::Answered, false) => {
+                tracing::debug!(target: TARGET, %zone, %apex, serial, %target, sends,
+                "notified a secondary")
+            }
+            (Heard::NoNotify, true) => tracing::info!(target: TARGET, %zone, %target,
                 "a secondary does not take NOTIFY"),
-            (Heard::NoNotify, false) => tracing::debug!(%zone, %target,
+            (Heard::NoNotify, false) => tracing::debug!(target: TARGET, %zone, %target,
                 "a secondary does not take NOTIFY"),
-            (Heard::Refused, true) => tracing::warn!(%zone, %apex, serial, %target,
+            (Heard::Refused, true) => tracing::warn!(target: TARGET, %zone, %apex, serial, %target,
                 %rcode, "a secondary refused a NOTIFY"),
-            (Heard::Refused, false) => tracing::debug!(%zone, %apex, serial, %target,
-                %rcode, "a secondary refused a NOTIFY"),
-            (Heard::Failed, true) => tracing::warn!(%zone, %apex, serial, %target, sends,
+            (Heard::Refused, false) => {
+                tracing::debug!(target: TARGET, %zone, %apex, serial, %target,
+                %rcode, "a secondary refused a NOTIFY")
+            }
+            (Heard::Failed, true) => {
+                tracing::warn!(target: TARGET, %zone, %apex, serial, %target, sends,
                 outcome = label, error = failure(outcome.as_ref()).as_deref(),
-                "a secondary did not answer a NOTIFY"),
-            (Heard::Failed, false) => tracing::debug!(%zone, %apex, serial, %target, sends,
+                "a secondary did not answer a NOTIFY")
+            }
+            (Heard::Failed, false) => {
+                tracing::debug!(target: TARGET, %zone, %apex, serial, %target, sends,
                 outcome = label, error = failure(outcome.as_ref()).as_deref(),
-                "a secondary did not answer a NOTIFY"),
+                "a secondary did not answer a NOTIFY")
+            }
         }
     }
 }
@@ -319,14 +332,14 @@ fn cancelled_line(flying: &Flying) {
         Some(Left::Zone) | None => "the zone no longer sends",
     };
     let aim = &flying.aim;
-    tracing::debug!(zone = %aim.zone, serial = flying.serial.value(), target = %aim.target, reason,
+    tracing::debug!(target: TARGET, zone = %aim.zone, serial = flying.serial.value(), target = %aim.target, reason,
         "cancelled a NOTIFY");
     counter!(ROUNDS, "outcome" => "cancelled").increment(1);
 }
 
 /// The line and the count of a serial that no round sends, because it waited past REFRESH.
 fn dropped_line(aim: &Aim, serial: Serial) {
-    tracing::debug!(zone = %aim.zone, serial = serial.value(), target = %aim.target,
+    tracing::debug!(target: TARGET, zone = %aim.zone, serial = serial.value(), target = %aim.target,
         "dropped a NOTIFY past the refresh time");
     counter!(ROUNDS, "outcome" => "dropped").increment(1);
 }
@@ -371,7 +384,7 @@ fn guarded(task: JoinHandle<()>, stop: oneshot::Sender<()>) -> Notifier {
         if let Err(error) = joined
             && error.is_panic()
         {
-            tracing::error!(error = %crate::ended(&error), "the task of NOTIFY stopped, and no NOTIFY goes out until a restart");
+            tracing::error!(target: TARGET, error = %crate::ended(&error), "the task of NOTIFY stopped, and no NOTIFY goes out until a restart");
         }
     });
     Notifier { stop, ended }
@@ -439,7 +452,7 @@ fn spawned(
             // Marked seen before the read, so a publish after the read wakes the select below.
             changes.borrow_and_update();
             let Some(snapshot) = live.upgrade().map(|live| live.snapshot()) else {
-                tracing::info!("the task of NOTIFY stopped: the zones are gone");
+                tracing::info!(target: TARGET, "the task of NOTIFY stopped: the zones are gone");
                 return;
             };
             let current = match client.take() {
@@ -463,7 +476,7 @@ fn spawned(
                 }
                 changed = changes.changed() => {
                     if changed.is_err() {
-                        tracing::info!("the task of NOTIFY stopped: no change of the zones can follow");
+                        tracing::info!(target: TARGET, "the task of NOTIFY stopped: no change of the zones can follow");
                         return;
                     }
                 }

@@ -18,6 +18,9 @@ use tadoru_core::cached::Flush;
 use tadoru_core::{Clock, ClockGate, NegativeAnchor, NegativeAnchors};
 use tokio::task::{JoinError, JoinHandle};
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::negative";
+
 /// The longest the task sleeps while the clock is trusted. A wall clock that jumps forward past an
 /// `until` ends the entry within this time. A jump backward that stays past the floor of the gate
 /// starts an ended entry again, because `until` is a time on that clock. The probe runs at the same
@@ -75,7 +78,7 @@ pub fn watch(
                 .await
                 .is_err()
             {
-                tracing::error!("the NTA task failed a publication, and it tries again");
+                tracing::error!(target: TARGET, "the NTA task failed a publication, and it tries again");
             }
             // No entry acts while the clock is not trusted, so there is nothing to probe.
             if state.grace() {
@@ -96,7 +99,7 @@ pub fn watch(
             match woke {
                 Woke::Slept => {}
                 Woke::Revision(false) => {
-                    tracing::info!("the NTA task stopped, because no revision can follow");
+                    tracing::info!(target: TARGET, "the NTA task stopped, because no revision can follow");
                     return;
                 }
                 Woke::Revision(true) => {
@@ -111,6 +114,7 @@ pub fn watch(
                         Ok(fixed) => lift(&mut lifts, fixed),
                         Err(error) if error.is_cancelled() => {}
                         Err(_) => tracing::error!(
+                            target: TARGET,
                             "a round of probes of the negative trust anchors failed, and the \
                              entries stay"
                         ),
@@ -170,7 +174,7 @@ async fn probe(service: DnsService, active: NegativeAnchors) -> Vec<NegativeAnch
         match outcome {
             Probed::Fixed => fixed.push(entry.clone()),
             _ => {
-                tracing::debug!(suffix = %entry.suffix(), ?outcome, "a negative trust anchor stays")
+                tracing::debug!(target: TARGET, suffix = %entry.suffix(), ?outcome, "a negative trust anchor stays")
             }
         }
     }
@@ -181,6 +185,7 @@ async fn probe(service: DnsService, active: NegativeAnchors) -> Vec<NegativeAnch
 fn lift(lifts: &mut HashSet<NegativeAnchor>, fixed: Vec<NegativeAnchor>) {
     for entry in fixed {
         tracing::info!(
+            target: TARGET,
             suffix = %entry.suffix(),
             until = unix(entry.until()),
             "a probe found that the names under a negative trust anchor validate again, so it \
@@ -298,6 +303,7 @@ fn publish(
     }
     for entry in &change.ended {
         tracing::info!(
+            target: TARGET,
             suffix = %entry.suffix(),
             until = unix(entry.until()),
             "a negative trust anchor ended, so the names under it are validated again"
@@ -306,6 +312,7 @@ fn publish(
     let latest = SystemTime::now().checked_add(config::server::Server::LONGEST_NEGATIVE_ANCHOR);
     for entry in &change.started {
         tracing::info!(
+            target: TARGET,
             suffix = %entry.suffix(),
             until = unix(entry.until()),
             // No note: it is free text of the configuration, which the API shows.
@@ -315,6 +322,7 @@ fn publish(
         // entry written by hand before a start can run for longer.
         if latest.is_some_and(|latest| entry.until() > latest) {
             tracing::warn!(
+                target: TARGET,
                 suffix = %entry.suffix(),
                 until = unix(entry.until()),
                 "a negative trust anchor runs for more than 7 days, so a broken name stays out \

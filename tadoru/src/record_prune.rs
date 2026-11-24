@@ -18,6 +18,9 @@ use config::command::{HoldPhase, PruneEvent, PruneKind, Rounds, RoundsEnd};
 use metrics::{counter, gauge};
 use pipeline::telemetry;
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::record_prune";
+
 /// The time between two warnings of one kind, where no batch of that kind commits between them.
 pub(crate) const WARNING_EVERY: Duration = Duration::from_secs(60 * 60);
 
@@ -95,14 +98,16 @@ impl Warnings {
         for line in self.lines(rounds, now) {
             match line {
                 Line::NoBatch(why) => {
-                    tracing::debug!(why, "the prunes of a tick ran no batch, because {why}")
+                    tracing::debug!(target: TARGET, why, "the prunes of a tick ran no batch, because {why}")
                 }
                 Line::Failed(PruneKind::Ledger, error) => tracing::warn!(
+                    target: TARGET,
                     kind = PruneKind::Ledger.label(),
                     %error,
                     "the prune of the ledger failed, and the next tick tries again: {error}"
                 ),
                 Line::Failed(kind, error) => tracing::warn!(
+                    target: TARGET,
                     kind = kind.label(),
                     %error,
                     "the prune of the record changes ({}) failed, and the next tick tries again: \
@@ -110,6 +115,7 @@ impl Warnings {
                     kind.label()
                 ),
                 Line::Stopped => tracing::error!(
+                    target: TARGET,
                     "the prunes of a tick stopped, because a batch panicked, and the next tick \
                      tries again. The message of the panic is on standard error"
                 ),
