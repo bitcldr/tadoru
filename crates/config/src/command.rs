@@ -573,8 +573,8 @@ pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
 pub use seams::{Check, Committed, MachineRefusal, Preflight, UpdatesWaiting, ZonesCommitted};
 pub use set_names::check_set_names;
 pub use statement::{
-    NextStart, Stated, Statement, StatementDecision, StatementMade, stated_from_flags,
-    statement_finished_line,
+    NextStart, Stated, StatedFlagsError, Statement, StatementDecision, StatementMade,
+    stated_from_flags, statement_finished_line,
 };
 pub use stub_restore::StubAtRestore;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
@@ -2868,18 +2868,17 @@ impl ConfigManager {
                         marks: Option<&crate::generation::ZoneMarks>,
                         listed: bool,
                         header: Option<&zone::journal::Header>| {
-            let revision = parent_revision.ok_or_else(|| "no generation runs".to_string())?;
+            use crate::generation::marks::ChainError;
+            let revision = parent_revision.ok_or(ChainError::NoGeneration)?;
             let Some((chain, journals)) = self
                 .chain_of_zone(zone, revision, marks, listed, header)
-                .map_err(|error| format!("the ledger cannot give the chain: {error}"))?
+                .map_err(ChainError::Chain)?
             else {
                 return Ok(None);
             };
             let pairs = self
                 .known_pairs(zone, &chain, &journals, marks)
-                .map_err(|error| {
-                    format!("the ledger cannot say where the journal ends: {error}")
-                })?;
+                .map_err(ChainError::Ends)?;
             let in_place = journals
                 .iter()
                 .any(|journal| journal.journal == chain.current() && journal.row.in_place);

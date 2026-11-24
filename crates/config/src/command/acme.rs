@@ -28,6 +28,26 @@ pub struct AcmeRecord {
     change: AcmeChange,
 }
 
+/// Why the record of a DNS-01 challenge is not made. `Display` gives the words of the refusal.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AcmeRecordError {
+    /// `node.toml` orders no certificate with the challenge dns-01.
+    #[error("node.toml does not order a certificate with dns-01")]
+    NotOrdered,
+    /// The name is not one of `acme_names`.
+    #[error("{name:?} is not a name of acme_names")]
+    NotAName { name: String },
+    /// The value is not the 43 base64url characters of a SHA-256 digest.
+    #[error("{value:?} is not the value of a challenge, 43 base64url characters")]
+    Value { value: String },
+    /// The record of the name has no place, for this cause.
+    #[error("{name:?} {cause}")]
+    Unplaced {
+        name: String,
+        cause: crate::cross_file::Dns01Unplaced,
+    },
+}
+
 /// What the command does with the record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AcmeChange {
@@ -41,7 +61,7 @@ impl AcmeRecord {
     /// The add of the record of `name`, a name of `acme_names` in the snapshot, with `value`, the
     /// base64url of the digest of its key authorization. The zone and the owner come from the
     /// placement of the name, as the preflight reads it.
-    pub fn add(snapshot: &Snapshot, name: &str, value: &str) -> Result<Self, String> {
+    pub fn add(snapshot: &Snapshot, name: &str, value: &str) -> Result<Self, AcmeRecordError> {
         dns01_name(snapshot, name)?;
         checked_value(value)?;
         let (zone, owner) = crate::cross_file::dns01_place(
@@ -50,7 +70,10 @@ impl AcmeRecord {
             name,
             crate::cross_file::Routes::NotAsked,
         )
-        .map_err(|why| format!("{name:?} {why}"))?;
+        .map_err(|cause| AcmeRecordError::Unplaced {
+            name: name.to_owned(),
+            cause,
+        })?;
         Ok(Self {
             zone: zone.id().clone(),
             owner,
@@ -69,7 +92,7 @@ impl AcmeRecord {
         owner: Name<'static>,
         value: &str,
         add: CommandId,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, AcmeRecordError> {
         checked_value(value)?;
         Ok(Self {
             zone,
@@ -222,30 +245,30 @@ pub(super) fn journal_digest(id: &CommandId, entry: &AcmeEntry) -> [u8; 16] {
 }
 
 /// `name`, where it is a name of `acme_names` of the snapshot with the challenge dns-01.
-fn dns01_name(snapshot: &Snapshot, name: &str) -> Result<(), String> {
+fn dns01_name(snapshot: &Snapshot, name: &str) -> Result<(), AcmeRecordError> {
     let acme = snapshot
         .node
         .acme()
         .filter(|acme| matches!(acme.challenge(), crate::AcmeChallenge::Dns01 { .. }));
     match acme {
         Some(acme) if acme.names().iter().any(|named| named == name) => Ok(()),
-        Some(_) => Err(format!("{name:?} is not a name of acme_names")),
-        None => Err(String::from(
-            "node.toml does not order a certificate with dns-01",
-        )),
+        Some(_) => Err(AcmeRecordError::NotAName {
+            name: name.to_owned(),
+        }),
+        None => Err(AcmeRecordError::NotOrdered),
     }
 }
 
 /// `value`, where it is the 43 base64url characters of a SHA-256 digest (RFC 8555 section 8.4).
-fn checked_value(value: &str) -> Result<(), String> {
+fn checked_value(value: &str) -> Result<(), AcmeRecordError> {
     let base64url = value
         .bytes()
         .all(|octet| octet.is_ascii_alphanumeric() || octet == b'-' || octet == b'_');
     match value.len() == 43 && base64url {
         true => Ok(()),
-        false => Err(format!(
-            "{value:?} is not the value of a challenge, 43 base64url characters"
-        )),
+        false => Err(AcmeRecordError::Value {
+            value: value.to_owned(),
+        }),
     }
 }
 
@@ -264,7 +287,7 @@ pub(super) fn refusal(
         }));
     };
     if let Err(why) = dns01_name(published, name) {
-        return Ok(Some(why));
+        return Ok(Some(why.to_string()));
     }
     let placed = crate::cross_file::dns01_place(
         &published.server,
@@ -607,11 +630,25 @@ mod tests {
         let name = "example.test".to_owned();
         assert_eq!(record.change(), &AcmeChange::Add { name });
         let other = AcmeRecord::add(&live.load(), "other.example.test", VALUE).unwrap_err();
-        assert!(other.contains("is not a name of acme_names"), "{other}");
-        assert!(AcmeRecord::add(&live.load(), "example.test", "short").is_err());
+        assert_eq!(
+            other,
+            AcmeRecordError::NotAName {
+                name: "other.example.test".into()
+            }
+        );
+        let short = AcmeRecordError::Value {
+            value: "short".into(),
+        };
+        assert_eq!(
+            AcmeRecord::add(&live.load(), "example.test", "short"),
+            Err(short.clone())
+        );
         let gone = zone::ZoneId::new("gone-zone").unwrap();
         assert!(AcmeRecord::remove(gone, owner(), VALUE, acme_id()).is_ok());
-        assert!(AcmeRecord::remove(example_test(), owner(), "short", acme_id()).is_err());
+        assert_eq!(
+            AcmeRecord::remove(example_test(), owner(), "short", acme_id()),
+            Err(short)
+        );
         let apex = Name::from_text("test").unwrap();
         assert_eq!(record.update(&apex).unwrap().zone().name, apex);
         assert!(is_acme_id(&acme_id()));
@@ -624,6 +661,65 @@ mod tests {
         assert!(manager.submit_update(command.clone(), 200).is_err());
         assert!(manager.submit(command, 200).is_err());
         assert!(txt(&live).is_empty(), "nothing went in");
+    }
+
+    /// Each cause of a record that is not made reads as the words of its refusal. A name with no
+    /// place keeps the cause of the placement, behind the quoted name. Breaks: swap two arms of
+    /// the checks, or take the quoted name out of the words of a placement.
+    #[test]
+    fn a_record_that_is_not_made_names_its_cause_in_words() {
+        let (_dir, manager, live) = serving();
+        let not_a_name = AcmeRecord::add(&live.load(), "other.example.test", VALUE).unwrap_err();
+        assert_eq!(
+            not_a_name.to_string(),
+            "\"other.example.test\" is not a name of acme_names"
+        );
+        let short = AcmeRecord::add(&live.load(), "example.test", "short").unwrap_err();
+        assert_eq!(
+            short.to_string(),
+            "\"short\" is not the value of a challenge, 43 base64url characters"
+        );
+        change(
+            &manager,
+            "two-names",
+            Payload::ReplaceFile {
+                path: std::path::PathBuf::from(crate::node::FILE),
+                content: "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
+                          acme_challenge = \"dns-01\"\n\
+                          acme_names = [\"example.test\", \"nowhere.invalid\"]\n"
+                    .into(),
+            },
+        );
+        let unplaced = AcmeRecord::add(&live.load(), "nowhere.invalid", VALUE).unwrap_err();
+        assert!(
+            matches!(
+                &unplaced,
+                AcmeRecordError::Unplaced {
+                    name,
+                    cause: crate::cross_file::Dns01Unplaced::OwnerUnanswered { .. },
+                } if name == "nowhere.invalid"
+            ),
+            "{unplaced:?}"
+        );
+        assert_eq!(
+            unplaced.to_string(),
+            "\"nowhere.invalid\" has its record at _acme-challenge.nowhere.invalid., which is in \
+             no zone of this server. Add a zone that holds it, or set another acme_challenge"
+        );
+        change(
+            &manager,
+            "no-acme",
+            Payload::ReplaceFile {
+                path: std::path::PathBuf::from(crate::node::FILE),
+                content: String::new(),
+            },
+        );
+        let not_ordered = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap_err();
+        assert_eq!(not_ordered, AcmeRecordError::NotOrdered);
+        assert_eq!(
+            not_ordered.to_string(),
+            "node.toml does not order a certificate with dns-01"
+        );
     }
 
     /// The record of a challenge goes into a zone that names no update policy, as one transaction

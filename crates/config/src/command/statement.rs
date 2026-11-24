@@ -551,15 +551,29 @@ pub fn statement_finished_line(id: &zone::ZoneId, command: &CommandId, stated: S
 ///
 /// # Errors
 ///
-/// The message of the command for neither flag and for both.
-pub fn stated_from_flags(not_frozen: bool, frozen_at: Option<Serial>) -> Result<Stated, String> {
+/// [`StatedFlagsError::Neither`] for neither flag, and [`StatedFlagsError::Both`] for both.
+pub fn stated_from_flags(
+    not_frozen: bool,
+    frozen_at: Option<Serial>,
+) -> Result<Stated, StatedFlagsError> {
     match (not_frozen, frozen_at) {
         (true, None) => Ok(Stated::NotFrozen),
         (false, Some(serial)) => Ok(Stated::FrozenAt(serial)),
-        (false, None) | (true, Some(_)) => Err(String::from(
-            "state one of --not-frozen or --frozen-at <serial>",
-        )),
+        (false, None) => Err(StatedFlagsError::Neither),
+        (true, Some(_)) => Err(StatedFlagsError::Both),
     }
+}
+
+/// Why the two flags of `tadoru zone journal settle-freeze` state nothing. Both causes read as the
+/// one message of the command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum StatedFlagsError {
+    /// Neither `--not-frozen` nor `--frozen-at`.
+    #[error("state one of --not-frozen or --frozen-at <serial>")]
+    Neither,
+    /// Both `--not-frozen` and `--frozen-at`.
+    #[error("state one of --not-frozen or --frozen-at <serial>")]
+    Both,
 }
 
 /// What the next start does with a zone whose freeze state a statement made certain, as the

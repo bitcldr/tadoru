@@ -49,8 +49,23 @@ pub type ChainOf<'a> = dyn Fn(
         Option<&ZoneMarks>,
         bool,
         Option<&Header>,
-    ) -> Result<Option<ChainReading>, String>
+    ) -> Result<Option<ChainReading>, ChainError>
     + 'a;
+
+/// Why the ledger gives no chain of a zone under the parent. Each reader writes the words to the
+/// field `why` of a line of the log, so the words stay those of the ledger.
+#[derive(Debug, thiserror::Error)]
+pub enum ChainError {
+    /// No generation runs, so there is no parent to read the chain under.
+    #[error("no generation runs")]
+    NoGeneration,
+    /// The ledger cannot give the chain of the zone.
+    #[error("the ledger cannot give the chain: {0}")]
+    Chain(#[source] state::StoreError),
+    /// The ledger cannot say where the journals of the chain end.
+    #[error("the ledger cannot say where the journal ends: {0}")]
+    Ends(#[source] state::StoreError),
+}
 
 /// What the ledger says of the journal of a zone under the parent: the chain, the pairs
 /// that the ledger and this process know, and whether the current journal is in place and a
@@ -191,7 +206,7 @@ fn unmarked_by_chain(
         {
             tracing::warn!(
                 path = %path.display(),
-                why,
+                why = why.to_string(),
                 "the ledger cannot give the chain of the zone, and its journal is missing, so the \
                  new generation lists the zone"
             );
@@ -200,7 +215,7 @@ fn unmarked_by_chain(
         Err(why) => {
             tracing::warn!(
                 path = %path.display(),
-                why,
+                why = why.to_string(),
                 "the ledger cannot give the chain of the zone, so its journal keeps the rules of \
                  a zone with no anchor"
             );
@@ -536,6 +551,7 @@ pub fn marks(
             let moved = match &lineage {
                 Lineage::Follow { chain_of, .. } => {
                     chain_of(zone, Some(parent_marks), false, Some(&reading.header))
+                        .map_err(|why| why.to_string())
                         .and_then(|read| read.ok_or_else(|| "the zone has no chain".to_string()))
                         .and_then(|read| moved_base(&read, &reading, parent_marks))
                 }
@@ -638,7 +654,7 @@ mod tests {
         marks: Option<&crate::generation::ZoneMarks>,
         listed: bool,
         header: Option<&Header>,
-    ) -> Result<Option<ChainReading>, String> {
+    ) -> Result<Option<ChainReading>, ChainError> {
         let standing = match (marks, listed) {
             (Some(marks), _) => chain::Standing::Marked(marks.base),
             (None, true) => chain::Standing::Listed,
@@ -684,6 +700,43 @@ mod tests {
             }],
             noted: Vec::new(),
         }
+    }
+
+    /// Each cause of a chain that does not read gives the words of the ledger, and nothing else.
+    /// Break: put the name of the variant in front of the words.
+    #[test]
+    fn a_chain_that_does_not_read_says_its_cause_in_words() {
+        let unopened = || state::StoreError::Unopenable {
+            path: PathBuf::from("control.sqlite"),
+            problem: String::from("locked"),
+        };
+        assert_eq!(ChainError::NoGeneration.to_string(), "no generation runs");
+        assert_eq!(
+            ChainError::Chain(unopened()).to_string(),
+            "the ledger cannot give the chain: control.sqlite: locked"
+        );
+        assert_eq!(
+            ChainError::Ends(unopened()).to_string(),
+            "the ledger cannot say where the journal ends: control.sqlite: locked"
+        );
+    }
+
+    /// A rollback counts a missing journal as lost where the ledger cannot answer and the directory
+    /// of the zone is there, and says why in the words of the cause. With no directory, the zone
+    /// never had a journal, and nothing is lost. Breaks: a prefix in the `Display` of
+    /// `ChainError`, or the check of the directory taken out.
+    #[test]
+    fn a_missing_journal_whose_chain_does_not_read_is_lost_in_the_words_of_its_cause() {
+        let dir = tempfile::tempdir().unwrap();
+        let unread = |_: &ZoneId, _: Option<&ZoneMarks>, _: bool, _: Option<&Header>| {
+            Err(ChainError::NoGeneration)
+        };
+        assert_eq!(
+            lost_under(&zone(), &dir.path().join(FILE), &unread).as_deref(),
+            Some("the ledger cannot say whether the journal is lost: no generation runs")
+        );
+        let gone = dir.path().join("gone").join(FILE);
+        assert_eq!(lost_under(&zone(), &gone, &unread), None);
     }
 
     /// The marks of a generation, each case held so that it fails without its own rule.

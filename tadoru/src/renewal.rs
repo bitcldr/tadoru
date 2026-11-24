@@ -135,7 +135,7 @@ fn report(listeners: &Listeners, event: acme::task::Event) {
 fn place(live: Arc<config::Live>) -> acme::run::Dns01Place {
     Arc::new(move |name: &str, value: &str| {
         let snapshot = live.snapshot();
-        let record = AcmeRecord::add(&snapshot, name, value)?;
+        let record = AcmeRecord::add(&snapshot, name, value).map_err(|why| why.to_string())?;
         let Some(held) = snapshot
             .zones
             .iter()
@@ -235,19 +235,21 @@ fn submit(
             value,
             zone,
             owner,
-        } => AcmeRecord::add(snapshot, &name, &value).and_then(|record| {
-            let placed = record.zone().as_str() == zone
-                && record.owner().to_string().eq_ignore_ascii_case(&owner);
-            match placed {
-                true => Ok(record),
-                false => Err(format!(
-                    "{name:?} now places its record at {} in zone {}, and its line says {owner} \
-                     in zone {zone}",
-                    record.owner(),
-                    record.zone()
-                )),
-            }
-        }),
+        } => AcmeRecord::add(snapshot, &name, &value)
+            .map_err(|why| why.to_string())
+            .and_then(|record| {
+                let placed = record.zone().as_str() == zone
+                    && record.owner().to_string().eq_ignore_ascii_case(&owner);
+                match placed {
+                    true => Ok(record),
+                    false => Err(format!(
+                        "{name:?} now places its record at {} in zone {}, and its line says \
+                         {owner} in zone {zone}",
+                        record.owner(),
+                        record.zone()
+                    )),
+                }
+            }),
         Dns01Change::Remove {
             zone,
             owner,
@@ -275,7 +277,7 @@ fn removal(
     let owner = dns_proto::Name::from_text(owner)
         .ok_or_else(|| format!("{owner:?} is not a name"))?
         .into_owned();
-    AcmeRecord::remove(zone, owner, value, add)
+    AcmeRecord::remove(zone, owner, value, add).map_err(|why| why.to_string())
 }
 
 /// The order plan of the ACME entries of `node.toml`.

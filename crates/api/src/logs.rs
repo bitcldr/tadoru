@@ -31,7 +31,8 @@ mod read;
 pub(crate) mod route;
 mod watch;
 pub use page::{
-    LogLevel, LogLine, LogPage, LogsQuery, Miscounted, PAGE_BYTES, Paged, decode, page,
+    CursorParameter, LogLevel, LogLine, LogPage, LogsQuery, LogsQueryError, Miscounted, PAGE_BYTES,
+    Paged, TimeParameter, decode, page,
 };
 pub use read::{Anchor, Cursor, Limit, Query, Snapshot};
 pub use route::Served;

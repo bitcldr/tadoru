@@ -191,7 +191,9 @@ fn a_command_on_a_root_that_no_start_made_changes_nothing() {
 }
 
 /// Neither flag and both give the message of the witness commands, before the command reads any
-/// root. The control: one flag reads the roots. Break: read the roots first.
+/// root. The control: one flag reads the roots, and gives their refusal. The command and its
+/// outcome are checked apart, because the command prints the outcome and gives an exit code.
+/// Breaks: read the roots first, or write the message of the flags as its debug form.
 #[test]
 fn settle_freeze_takes_one_flag_before_it_reads_a_root() {
     for (not_frozen, frozen_at, reads) in [
@@ -215,12 +217,18 @@ fn settle_freeze_takes_one_flag_before_it_reads_a_root() {
             },
         );
         assert_eq!(read.get(), reads, "{not_frozen} {frozen_at:?}");
-        if !reads {
-            assert_eq!(
-                config::stated_from_flags(not_frozen, frozen_at.map(Serial::new)).unwrap_err(),
-                "state one of --not-frozen or --frozen-at <serial>"
-            );
-        }
+        let outcome = journal_settle_freeze("home-arpa", not_frozen, frozen_at, || {
+            Err(String::from("no roots in this test"))
+        });
+        let refused = match reads {
+            true => "no roots in this test",
+            false => "state one of --not-frozen or --frozen-at <serial>",
+        };
+        assert_eq!(
+            outcome,
+            Err(String::from(refused)),
+            "{not_frozen} {frozen_at:?}"
+        );
     }
 }
 

@@ -149,7 +149,7 @@ pub(crate) async fn logs(
     };
     let query = match decode(&asked) {
         Ok(query) => query,
-        Err(detail) => return Problem::bad_request(detail).into_response(),
+        Err(refused) => return Problem::bad_request(refused.to_string()).into_response(),
     };
     let Some(served) = state.logs.clone() else {
         return unavailable("this server keeps no recent lines of its log").into_response();

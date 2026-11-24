@@ -782,12 +782,7 @@ pub fn zone(
                 },
         } => (
             "journal settle-freeze",
-            // The flags first, so neither and both refuse before anything is read.
-            config::stated_from_flags(not_frozen, frozen_at.map(Serial::new))
-                .and_then(|stated| {
-                    roots().and_then(|roots| witness::settle_freeze(&roots, &zone, stated))
-                })
-                .map(|said| print_lines(&said)),
+            journal_settle_freeze(&zone, not_frozen, frozen_at, roots),
         ),
         ZoneCommand::Witness { what } => {
             let word = match &what {
@@ -4227,6 +4222,22 @@ fn blocked_restore(blockers: &[PathBuf]) -> Option<String> {
          again",
         first.display()
     ))
+}
+
+/// `zone journal settle-freeze` of zone `zone` with its two flags: the statement, made and printed,
+/// or the message of the command. The flags come first, so neither and both refuse before
+/// anything is read.
+fn journal_settle_freeze(
+    zone: &str,
+    not_frozen: bool,
+    frozen_at: Option<u32>,
+    roots: impl FnOnce() -> Result<Roots, String>,
+) -> Result<(), String> {
+    let stated = config::stated_from_flags(not_frozen, frozen_at.map(Serial::new))
+        .map_err(|refused| refused.to_string())?;
+    let said = roots().and_then(|roots| witness::settle_freeze(&roots, zone, stated))?;
+    print_lines(&said);
+    Ok(())
 }
 
 /// Print each of `lines`.

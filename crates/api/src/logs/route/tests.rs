@@ -539,17 +539,31 @@ async fn a_page_is_watched_from_when_it_is_built() {
 
 /// A bad query is refused before the permit: with both permits held, an
 /// operator gets `400` for a value that does not read and for a key given twice, with no part of
-/// the value in the problem, and a good query gets `429`. Break: the decode after the permit.
+/// the value in the problem, and a good query gets `429`. The detail of a value that does not read
+/// is the whole text of its refusal. Breaks: the decode after the permit, or the refusal written as
+/// its debug form.
 #[tokio::test]
 async fn a_bad_query_is_refused_before_the_permit() {
     let (_dir, state, token, _writer, served) = served(Role::Operator);
     let router = crate::testing::router(state, Door::Api);
     let (gate, held) = two_held(&router, &served, &token).await;
-    for path in [
-        "/api/logs?limit=hunter2",
-        "/api/logs?since=hunter2",
-        "/api/logs?after=hunter2",
-        "/api/logs?level=info&level=hunter2",
+    for (path, detail) in [
+        (
+            "/api/logs?limit=hunter2",
+            "limit: write a number of lines from 1 to 1000",
+        ),
+        (
+            "/api/logs?since=hunter2",
+            "since: write the seconds since 1970, in decimal digits",
+        ),
+        (
+            "/api/logs?after=hunter2",
+            "after: this is not a cursor of the log",
+        ),
+        (
+            "/api/logs?level=info&level=hunter2",
+            "a parameter is given twice, or is not text",
+        ),
     ] {
         let (status, _, body) = call(
             &router,
@@ -558,12 +572,7 @@ async fn a_bad_query_is_refused_before_the_permit() {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
         assert!(!body.contains("hunter2"), "{path}: {body}");
-        if path.contains("level=info&") {
-            assert!(
-                body.contains("a parameter is given twice, or is not text"),
-                "{path}: {body}"
-            );
-        }
+        assert_eq!(json(&body)["detail"], detail, "{path}: {body}");
     }
     let (status, headers, _) = call(
         &router,

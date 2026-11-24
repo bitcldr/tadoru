@@ -3206,7 +3206,7 @@ mod tests {
     ) {
         manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
             std::sync::Arc::clone(&view.snapshot),
-            view.zones().cloned().map_err(std::sync::Arc::from),
+            view.zones().cloned().map_err(Clone::clone),
             None,
         ));
     }
@@ -3542,7 +3542,7 @@ mod tests {
         snapshot.revision = 999;
         manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
             std::sync::Arc::new(snapshot),
-            view.zones().cloned().map_err(std::sync::Arc::from),
+            view.zones().cloned().map_err(Clone::clone),
             None,
         ));
         let rows = manager.audit(0, 1000).unwrap().len();

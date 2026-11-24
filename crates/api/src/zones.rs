@@ -2642,7 +2642,7 @@ pub(crate) mod tests {
         let snapshot = manager.zone_view().unwrap().snapshot.clone();
         manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
             snapshot,
-            Err(Arc::from("revision 3 has no record that reads")),
+            Err(config::command::view::ZonesUnread::NoRecord { revision: 3 }),
             None,
         ));
         for path in [
@@ -2659,6 +2659,14 @@ pub(crate) mod tests {
                 "{path}"
             );
         }
+        // The detail is the words of the cause behind the words of the answer, and nothing else.
+        let (_, _, body) = call(&router, get("/api/zones")).await;
+        let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(
+            problem["detail"],
+            "the state of the zones is not known: revision 3 has no record that reads, so the \
+             state of its zones is not known"
+        );
     }
 
     /// The records and the export of a zone whose last update did not settle, or of a zone

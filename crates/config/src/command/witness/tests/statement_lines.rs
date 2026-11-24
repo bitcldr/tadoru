@@ -6,14 +6,14 @@ use super::freeze::{ahead_by_five, example_journal, seeded_pair};
 use super::statement_steps::make;
 use super::statements::in_doubt;
 use super::*;
-use crate::command::{Stated, stated_from_flags, statement_finished_line};
+use crate::command::{Stated, StatedFlagsError, stated_from_flags, statement_finished_line};
 use dns_proto::Serial;
 
 /// The message of neither flag and of both.
 const FLAGS: &str = "state one of --not-frozen or --frozen-at <serial>";
 
-/// Each flag alone gives its statement, and neither or both give the message of the table. Break:
-/// take `--not-frozen` beside `--frozen-at`.
+/// Each flag alone gives its statement, and neither or both give their cause, which reads as the
+/// message of the table. Breaks: take `--not-frozen` beside `--frozen-at`, or swap the two causes.
 #[test]
 fn the_flags_give_one_statement_or_the_message() {
     assert_eq!(stated_from_flags(true, None), Ok(Stated::NotFrozen));
@@ -21,11 +21,12 @@ fn the_flags_give_one_statement_or_the_message() {
         stated_from_flags(false, Some(Serial::new(7))),
         Ok(Stated::FrozenAt(Serial::new(7)))
     );
-    assert_eq!(stated_from_flags(false, None), Err(String::from(FLAGS)));
-    assert_eq!(
-        stated_from_flags(true, Some(Serial::new(7))),
-        Err(String::from(FLAGS))
-    );
+    let neither = stated_from_flags(false, None).unwrap_err();
+    assert_eq!(neither, StatedFlagsError::Neither);
+    assert_eq!(neither.to_string(), FLAGS);
+    let both = stated_from_flags(true, Some(Serial::new(7))).unwrap_err();
+    assert_eq!(both, StatedFlagsError::Both);
+    assert_eq!(both.to_string(), FLAGS);
 }
 
 /// A statement prints what it stated with its command, the journal that it binds with the serial

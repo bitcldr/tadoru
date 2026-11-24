@@ -957,7 +957,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
             std::sync::Arc::clone(&before.snapshot),
-            before.zones().cloned().map_err(std::sync::Arc::from),
+            before.zones().cloned().map_err(Clone::clone),
             None,
         ));
         let (status, _, body) = call(&router, post("/api/zones/frozen-zone/thaw", &[], "")).await;
@@ -974,7 +974,7 @@ mod tests {
         let view = manager.zone_view().unwrap();
         manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
             std::sync::Arc::clone(&view.snapshot),
-            Err(std::sync::Arc::from("the record does not read")),
+            Err(config::command::view::ZonesUnread::Lost),
             None,
         ));
         let (status, _, body) = call(&router, post("/api/zones/frozen-zone/thaw", &[], "")).await;
@@ -988,7 +988,7 @@ mod tests {
         );
         manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
             std::sync::Arc::new(snapshot),
-            view.zones().cloned().map_err(std::sync::Arc::from),
+            view.zones().cloned().map_err(Clone::clone),
             None,
         ));
         let (status, _, body) = call(&router, post("/api/zones/frozen-zone/thaw", &[], "")).await;
@@ -1009,7 +1009,7 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
         manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
             std::sync::Arc::clone(&before.snapshot),
-            before.zones().cloned().map_err(std::sync::Arc::from),
+            before.zones().cloned().map_err(Clone::clone),
             None,
         ));
         let raced = [("idempotency-key", "thaw-raced")];

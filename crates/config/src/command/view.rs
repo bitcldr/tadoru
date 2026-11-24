@@ -36,7 +36,7 @@ use super::updates::{AtFiles, Head, MarkedAtHead, ZoneState, marked_at_head};
 pub struct ZoneView {
     /// The snapshot that the states belong to.
     pub snapshot: Arc<crate::live::Snapshot>,
-    zones: Result<BTreeMap<zone::ZoneId, ZoneStatus>, Arc<str>>,
+    zones: Result<BTreeMap<zone::ZoneId, ZoneStatus>, ZonesUnread>,
     /// The zones that the record of a revision lists at their files, from a read that worked.
     /// Kept for the next view of the same revision, so an update reads no record again. A read
     /// that failed is not kept, and the next writer reads the record again.
@@ -243,17 +243,35 @@ thread_local! {
     pub(super) static VIEWS_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// What a view says after a writer that panicked under the lock.
-const LOST: &str = "a writer of the configuration failed while it held the zones, so their state \
-                    is not known until the next writer builds it again";
+/// Why the states of the zones of a view do not read. A reader answers it as a failure of the
+/// server, never as a healthy zone, and puts the words of the cause in its answer.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum ZonesUnread {
+    /// A writer of the configuration panicked while it held the zones.
+    #[error(
+        "a writer of the configuration failed while it held the zones, so their state is not \
+         known until the next writer builds it again"
+    )]
+    Lost,
+    /// No record of the revision reads.
+    #[error("revision {revision} has no record that reads, so the state of its zones is not known")]
+    NoRecord { revision: u64 },
+    /// The record of the revision does not read, for this cause. The `Arc` keeps the view `Clone`.
+    #[error("the record of revision {revision} does not read: {cause}")]
+    Record {
+        revision: u64,
+        #[source]
+        cause: Arc<super::CommandError>,
+    },
+}
 
 impl ZoneView {
     /// The state of each zone of an operator in [`ZoneView::snapshot`], by id, or why the states
     /// do not read: a writer panicked under the lock, or the record of the revision is
     /// missing, names another revision, or does not read. A reader answers that as a failure of
     /// the server, never as a healthy zone.
-    pub fn zones(&self) -> Result<&BTreeMap<zone::ZoneId, ZoneStatus>, &str> {
-        self.zones.as_ref().map_err(|why| why.as_ref())
+    pub fn zones(&self) -> Result<&BTreeMap<zone::ZoneId, ZoneStatus>, &ZonesUnread> {
+        self.zones.as_ref()
     }
 
     /// What names the record of the revision of [`ZoneView::snapshot`], or `None` where the record
@@ -480,7 +498,7 @@ impl ConfigManager {
         }
         self.view.store(Some(Arc::new(ZoneView {
             snapshot: Arc::clone(&last.snapshot),
-            zones: Err(Arc::from(LOST)),
+            zones: Err(ZonesUnread::Lost),
             listed: last.listed.clone(),
             built: None,
             identity: None,
@@ -563,7 +581,7 @@ impl ConfigManager {
         let zones = listed
             .as_ref()
             .map(|listed| self.statuses(&snapshot, &listed.zones, &listed.at_head))
-            .map_err(Arc::clone);
+            .map_err(ZonesUnread::clone);
         let identity = listed.as_ref().ok().map(|listed| listed.identity);
         let heads = match &listed {
             Ok(listed) => self.version_heads(snapshot.revision, listed),
@@ -589,7 +607,7 @@ impl ConfigManager {
 
     /// The zones that the record of `revision` lists at their files, or why it does not read. The
     /// record is read once, for the listing, the marks at the heads, the identity and the inputs.
-    fn read_listed(&self, revision: u64, at_files: u64) -> Result<Listed, Arc<str>> {
+    fn read_listed(&self, revision: u64, at_files: u64) -> Result<Listed, ZonesUnread> {
         let read = self.recorded_with_bytes(revision).and_then(|read| {
             read.map(|(record, bytes)| {
                 let zones = self.listed_in(&record, revision, true)?;
@@ -606,13 +624,11 @@ impl ConfigManager {
                 identity: record.identity(&bytes),
                 inputs: Arc::new(inputs_of(&record)),
             }),
-            Ok(None) => Err(Arc::from(format!(
-                "revision {revision} has no record that reads, so the state of its zones is not \
-                 known"
-            ))),
-            Err(error) => Err(Arc::from(format!(
-                "the record of revision {revision} does not read: {error}"
-            ))),
+            Ok(None) => Err(ZonesUnread::NoRecord { revision }),
+            Err(error) => Err(ZonesUnread::Record {
+                revision,
+                cause: Arc::new(error),
+            }),
         }
     }
 
@@ -694,7 +710,7 @@ impl ZoneView {
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub fn for_tests(
         snapshot: Arc<crate::live::Snapshot>,
-        zones: Result<BTreeMap<zone::ZoneId, ZoneStatus>, Arc<str>>,
+        zones: Result<BTreeMap<zone::ZoneId, ZoneStatus>, ZonesUnread>,
         inputs_of: Option<&ZoneView>,
     ) -> Self {
         Self {
@@ -1578,18 +1594,21 @@ mod tests {
             .unwrap();
     }
 
-    /// A record of the live revision that is missing, or that names another revision, gives a
-    /// view whose states do not read, rather than a zone that reads as healthy.
+    /// A record of the live revision that is missing, that names another revision, or that does
+    /// not read gives a view whose states do not read, rather than a zone that reads as healthy.
+    /// The first two have no record of the revision, and the third names why the record does not
+    /// read. Break: answer every case as a record that does not read.
     #[cfg(debug_assertions)]
     #[test]
     fn a_record_that_is_missing_or_names_another_revision_gives_no_states() {
-        for case in ["missing", "another revision"] {
+        for case in ["missing", "another revision", "unreadable"] {
             let (_dir, manager) = serving();
             let revision = manager.generations.current().unwrap().unwrap();
             let mut before = manager.recorded_generation(revision).unwrap().unwrap();
             before.revision = revision + 7;
             let generation = match case {
                 "missing" => None,
+                "unreadable" => Some(b"not a record".to_vec()),
                 _ => Some(before.to_bytes().unwrap()),
             };
             set_record(&manager, revision, generation);
@@ -1597,8 +1616,52 @@ mod tests {
             manager.view.store(None);
             manager.publish_view();
             let view = manager.zone_view().unwrap();
-            assert!(view.zones().is_err(), "{case}");
+            let refused = view.zones().unwrap_err();
+            match case {
+                "unreadable" => assert!(
+                    matches!(refused, ZonesUnread::Record { revision: at, .. } if *at == revision),
+                    "{case}: {refused:?}"
+                ),
+                _ => {
+                    let no_record = matches!(
+                        refused,
+                        ZonesUnread::NoRecord { revision: at } if *at == revision
+                    );
+                    assert!(no_record, "{case}: {refused:?}");
+                    assert_eq!(
+                        refused.to_string(),
+                        format!(
+                            "revision {revision} has no record that reads, so the state of its \
+                             zones is not known"
+                        )
+                    );
+                }
+            }
         }
+    }
+
+    /// Each cause of states that do not read gives the words that a reader puts in its answer, and
+    /// nothing else. Break: put the name of the variant in front of the words.
+    #[test]
+    fn states_that_do_not_read_say_their_cause_in_words() {
+        assert_eq!(
+            ZonesUnread::Lost.to_string(),
+            "a writer of the configuration failed while it held the zones, so their state is not \
+             known until the next writer builds it again"
+        );
+        assert_eq!(
+            ZonesUnread::NoRecord { revision: 3 }.to_string(),
+            "revision 3 has no record that reads, so the state of its zones is not known"
+        );
+        let moved = ZonesUnread::Record {
+            revision: 3,
+            cause: Arc::new(crate::command::CommandError::Moved { base: 2 }),
+        };
+        assert_eq!(
+            moved.to_string(),
+            "the record of revision 3 does not read: the configuration moved past revision 2 \
+             while the change was checked, and nothing was recorded. Send it again"
+        );
     }
 
     /// A read of the record that failed once is not kept: the next writer of the same revision

@@ -622,7 +622,7 @@ pub fn acme_dns01(
         return Ok(());
     }
     let file = root.join(crate::node::FILE);
-    let refuse = |name: &str, why: String| {
+    let refuse = |name: &str, why: Dns01Unplaced| {
         ConfigError::invalid(&file, "acme_names", format!("{name:?} {why}"))
     };
     for name in acme.names() {
@@ -644,8 +644,8 @@ pub enum Routes {
 }
 
 /// Where the record of dns-01 for `name` goes: the zone that takes it, and its owner, the target
-/// of a CNAME at `_acme-challenge.<name>` where there is one. Or why it cannot go anywhere, in the
-/// words that follow the quoted name. The preflight and the add of a record call this one function.
+/// of a CNAME at `_acme-challenge.<name>` where there is one. Or why it cannot go anywhere, whose
+/// words follow the quoted name. The preflight and the add of a record call this one function.
 /// The TXT set at the owner keeps one lifetime, so a set of another lifetime than
 /// [`DNS01_LIFETIME`] cannot take the record.
 pub fn dns01_place<'z>(
@@ -653,60 +653,201 @@ pub fn dns01_place<'z>(
     zones: &'z Zones,
     name: &str,
     routes: Routes,
-) -> Result<(&'z zone::Zone, dns_proto::Name<'static>), String> {
+) -> Result<(&'z zone::Zone, dns_proto::Name<'static>), Dns01Unplaced> {
     let base = name.strip_prefix("*.").unwrap_or(name);
     let Some(owner) = dns_proto::Name::from_text(&format!("_acme-challenge.{base}")) else {
-        return Err(String::from(
-            "is too long for the name of its record, _acme-challenge. and the name",
-        ));
+        return Err(Dns01Unplaced::TooLong);
     };
     let owner = owner.into_owned();
     let zone = match answering(zones, &owner) {
         Ok(zone) => zone,
-        Err(Unanswered::Nowhere) => {
-            return Err(format!(
-                "has its record at {owner}, which is in no zone of this server. Add a zone that \
-                 holds it, or set another acme_challenge"
-            ));
-        }
-        Err(why) => return Err(why.said(&owner)),
+        Err(cause) => return Err(Dns01Unplaced::OwnerUnanswered { owner, cause }),
     };
-    let alias = takes(server, zones, zone, &owner, routes).map_err(|why| {
-        format!(
-            "has its record at {owner}, and the zone {} {why}",
-            zone.id()
-        )
-    })?;
+    let alias =
+        takes(server, zones, zone, &owner, routes).map_err(|why| Dns01Unplaced::OwnerUntaken {
+            owner: owner.clone(),
+            zone: zone.id().clone(),
+            why,
+        })?;
     let Some(target) = alias else {
         return kept_lifetime(zone, owner);
     };
-    let to = match answering(zones, target) {
+    let target = target.clone().into_owned();
+    let to = match answering(zones, &target) {
         Ok(to) => to,
-        Err(Unanswered::Nowhere) => {
-            return Err(format!(
+        Err(cause) => {
+            return Err(Dns01Unplaced::TargetUnanswered {
+                owner,
+                target,
+                cause,
+            });
+        }
+    };
+    match takes(server, zones, to, &target, routes) {
+        Ok(None) => kept_lifetime(to, target),
+        Ok(Some(_)) => Err(Dns01Unplaced::TargetAliased {
+            owner,
+            target,
+            zone: to.id().clone(),
+        }),
+        Err(why) => Err(Dns01Unplaced::TargetUntaken {
+            owner,
+            target,
+            zone: to.id().clone(),
+            why,
+        }),
+    }
+}
+
+/// Why the record of dns-01 for a name has no place. `Display` gives the words that follow the
+/// quoted name in a refusal of the preflight and of the add of a record.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Dns01Unplaced {
+    /// `_acme-challenge.` and the name are longer than a name can be.
+    TooLong,
+    /// No zone of an operator answers the owner on the query path.
+    OwnerUnanswered {
+        owner: dns_proto::Name<'static>,
+        cause: Dns01Unanswered,
+    },
+    /// The zone that answers the owner cannot take the record there, for this reason in words.
+    OwnerUntaken {
+        owner: dns_proto::Name<'static>,
+        zone: zone::ZoneId,
+        why: String,
+    },
+    /// The owner is a CNAME to `target`, and no zone of an operator answers the target.
+    TargetUnanswered {
+        owner: dns_proto::Name<'static>,
+        target: dns_proto::Name<'static>,
+        cause: Dns01Unanswered,
+    },
+    /// The owner is a CNAME to `target`, and the zone that answers the target cannot take the
+    /// record there, for this reason in words.
+    TargetUntaken {
+        owner: dns_proto::Name<'static>,
+        target: dns_proto::Name<'static>,
+        zone: zone::ZoneId,
+        why: String,
+    },
+    /// The owner is a CNAME to `target`, and the zone of the target holds a CNAME at the target
+    /// too.
+    TargetAliased {
+        owner: dns_proto::Name<'static>,
+        target: dns_proto::Name<'static>,
+        zone: zone::ZoneId,
+    },
+    /// The TXT set at `at`, the owner or the target of its alias, has a lifetime of `seconds`,
+    /// which is not [`DNS01_LIFETIME`].
+    Lifetime {
+        at: dns_proto::Name<'static>,
+        zone: zone::ZoneId,
+        seconds: u32,
+    },
+}
+
+/// Why no zone of an operator answers a name of dns-01 on the query path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dns01Unanswered {
+    /// No zone of an operator is at or above the name.
+    Nowhere,
+    /// The zone of an operator with the longest apex above the name is turned off.
+    TurnedOff { zone: zone::ZoneId },
+    /// The built-in zone at `apex` answers the name ahead of every zone of an operator, as the one
+    /// of `resolver.arpa` does.
+    BuiltIn { apex: dns_proto::Name<'static> },
+}
+
+impl Dns01Unanswered {
+    /// What the refusal says of `name` where a zone turned off or a built-in zone is the cause.
+    /// [`Dns01Unanswered::Nowhere`] is said by the caller, which knows whether the name is the
+    /// owner or the target of an alias.
+    fn said(
+        &self,
+        f: &mut std::fmt::Formatter<'_>,
+        name: &dns_proto::Name<'_>,
+    ) -> std::fmt::Result {
+        match self {
+            Self::Nowhere => write!(f, "{name} is in no zone of this server"),
+            Self::TurnedOff { zone } => write!(
+                f,
+                "is in the zone {zone}, which is turned off. A zone turned off answers nothing, so \
+                 turn it on or let another zone hold {name}"
+            ),
+            Self::BuiltIn { apex } => write!(
+                f,
+                "is answered by the built-in zone {apex} of this server at {name}, ahead of every \
+                 zone of yours. The record would never be seen"
+            ),
+        }
+    }
+}
+
+impl std::fmt::Display for Dns01Unplaced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLong => {
+                f.write_str("is too long for the name of its record, _acme-challenge. and the name")
+            }
+            Self::OwnerUnanswered {
+                owner,
+                cause: Dns01Unanswered::Nowhere,
+            } => write!(
+                f,
+                "has its record at {owner}, which is in no zone of this server. Add a zone that \
+                 holds it, or set another acme_challenge"
+            ),
+            Self::OwnerUnanswered { owner, cause } => cause.said(f, owner),
+            Self::OwnerUntaken { owner, zone, why } => {
+                write!(f, "has its record at {owner}, and the zone {zone} {why}")
+            }
+            Self::TargetUnanswered {
+                owner,
+                target,
+                cause: Dns01Unanswered::Nowhere,
+            } => write!(
+                f,
                 "has its record at {owner}, a CNAME to {target}, and no zone of this server holds \
                  the target. The server writes the record at the target, so a zone of yours must \
                  hold it"
-            ));
+            ),
+            Self::TargetUnanswered {
+                owner,
+                target,
+                cause,
+            } => {
+                write!(
+                    f,
+                    "has its record at {owner}, a CNAME to {target}. The target "
+                )?;
+                cause.said(f, target)
+            }
+            Self::TargetUntaken {
+                owner,
+                target,
+                zone,
+                why,
+            } => write!(
+                f,
+                "has its record at {owner}, a CNAME to {target}, and the zone {zone} {why}"
+            ),
+            Self::TargetAliased {
+                owner,
+                target,
+                zone,
+            } => write!(
+                f,
+                "has its record at {owner}, a CNAME to {target}, and the zone {zone} holds a CNAME \
+                 at {target} as well. Point the alias at the name that takes the record"
+            ),
+            Self::Lifetime { at, zone, seconds } => write!(
+                f,
+                "has its record at {at}, where the TXT set of the zone {zone} has a lifetime of \
+                 {seconds} seconds. The record of a challenge has {DNS01_LIFETIME}, and a set \
+                 keeps one lifetime, so give the set {DNS01_LIFETIME} seconds or point the \
+                 challenge elsewhere with a CNAME"
+            ),
         }
-        Err(why) => {
-            return Err(format!(
-                "has its record at {owner}, a CNAME to {target}. The target {}",
-                why.said(target)
-            ));
-        }
-    };
-    match takes(server, zones, to, target, routes) {
-        Ok(None) => kept_lifetime(to, target.clone().into_owned()),
-        Ok(Some(_)) => Err(format!(
-            "has its record at {owner}, a CNAME to {target}, and the zone {} holds a CNAME at \
-             {target} as well. Point the alias at the name that takes the record",
-            to.id()
-        )),
-        Err(why) => Err(format!(
-            "has its record at {owner}, a CNAME to {target}, and the zone {} {why}",
-            to.id()
-        )),
     }
 }
 
@@ -717,51 +858,17 @@ pub fn dns01_place<'z>(
 fn kept_lifetime<'z>(
     zone: &'z zone::Zone,
     owner: dns_proto::Name<'static>,
-) -> Result<(&'z zone::Zone, dns_proto::Name<'static>), String> {
+) -> Result<(&'z zone::Zone, dns_proto::Name<'static>), Dns01Unplaced> {
     if let zone::Found::Data(set) = zone.look_up(&owner, dns_proto::RecordType::TXT)
         && let Some(held) = set.iter().find(|held| held.ttl.seconds() != DNS01_LIFETIME)
     {
-        return Err(format!(
-            "has its record at {owner}, where the TXT set of the zone {} has a lifetime of {} \
-             seconds. The record of a challenge has {DNS01_LIFETIME}, and a set keeps one \
-             lifetime, so give the set {DNS01_LIFETIME} seconds or point the challenge elsewhere \
-             with a CNAME",
-            zone.id(),
-            held.ttl.seconds()
-        ));
+        return Err(Dns01Unplaced::Lifetime {
+            at: owner,
+            zone: zone.id().clone(),
+            seconds: held.ttl.seconds(),
+        });
     }
     Ok((zone, owner))
-}
-
-/// Why no zone of an operator answers a name of dns-01 on the query path.
-enum Unanswered<'z> {
-    /// No zone of an operator is at or above the name.
-    Nowhere,
-    /// The zone of an operator with the longest apex above the name is turned off.
-    TurnedOff(&'z zone::Zone),
-    /// This built-in zone answers the name ahead of every zone of an operator, as the one of
-    /// `resolver.arpa` does.
-    BuiltIn(&'z zone::Zone),
-}
-
-impl Unanswered<'_> {
-    /// What the refusal says of `name`. [`Unanswered::Nowhere`] is said by the caller, which knows
-    /// whether the name is the owner or the target of an alias.
-    fn said(&self, name: &dns_proto::Name<'_>) -> String {
-        match self {
-            Self::Nowhere => format!("{name} is in no zone of this server"),
-            Self::TurnedOff(zone) => format!(
-                "is in the zone {}, which is turned off. A zone turned off answers nothing, so \
-                 turn it on or let another zone hold {name}",
-                zone.id()
-            ),
-            Self::BuiltIn(zone) => format!(
-                "is answered by the built-in zone {} of this server at {name}, ahead of every \
-                 zone of yours. The record would never be seen",
-                zone.apex()
-            ),
-        }
-    }
 }
 
 /// The zone of an operator that answers `name` on the query path, or why none does.
@@ -773,18 +880,24 @@ impl Unanswered<'_> {
 fn answering<'z>(
     zones: &'z Zones,
     name: &dns_proto::Name<'_>,
-) -> Result<&'z zone::Zone, Unanswered<'z>> {
+) -> Result<&'z zone::Zone, Dns01Unanswered> {
     match zones.covering_query(name) {
         Some(served) if served.origin() == zone::Origin::Operator => return Ok(served),
         // The built-in zone of `resolver.arpa` answers ahead of every zone of an operator, and the
         // refusal names it, whatever zone of an operator is above. Review found the first version
         // saying no zone or a zone turned off there.
-        Some(served) if zone::under_resolver_arpa(name) => return Err(Unanswered::BuiltIn(served)),
+        Some(served) if zone::under_resolver_arpa(name) => {
+            return Err(Dns01Unanswered::BuiltIn {
+                apex: served.apex().clone().into_owned(),
+            });
+        }
         _ => {}
     }
     match holding(zones, name) {
-        Some(zone) if !zone.enabled() => Err(Unanswered::TurnedOff(zone)),
-        _ => Err(Unanswered::Nowhere),
+        Some(zone) if !zone.enabled() => Err(Dns01Unanswered::TurnedOff {
+            zone: zone.id().clone(),
+        }),
+        _ => Err(Dns01Unanswered::Nowhere),
     }
 }
 
@@ -3710,6 +3823,216 @@ mod tests {
                     assert_eq!(dns01_refusal(&quoted, "", zones), None, "{name}");
                 }
             }
+        }
+    }
+
+    /// Each cause of a record of dns-01 with no place: the variant that `dns01_place` gives, and
+    /// the whole refusal of the preflight by a literal, the quoted name and its space in front
+    /// included. Breaks: map one cause to another variant, take the space after the quoted name
+    /// out, or change a word of one text.
+    #[test]
+    fn each_cause_of_a_dns01_name_with_no_place_reads_whole() {
+        // The reader of `node.toml` refuses a name this long first, in words of its own, so the
+        // text of `dns01_place` is held here without the preflight.
+        let long = vec!["a".repeat(60); 4].join(".");
+        let zones = Zones::new(vec![example(None)], zone::Served::Locally).expect("one zone");
+        let why = dns01_place(&server(""), &zones, &long, Routes::Asked).expect_err("too long");
+        assert_eq!(why, Dns01Unplaced::TooLong);
+        assert_eq!(
+            why.to_string(),
+            "is too long for the name of its record, _acme-challenge. and the name"
+        );
+        // The case, the name, the zones, the cause and the whole refusal.
+        type Case = (
+            &'static str,
+            &'static str,
+            Vec<zone::Zone>,
+            fn(&Dns01Unplaced) -> bool,
+            &'static str,
+        );
+        let cases: Vec<Case> = vec![
+            (
+                "owner in no zone",
+                "dns.example.org",
+                vec![example(None)],
+                |why| {
+                    matches!(
+                        why,
+                        Dns01Unplaced::OwnerUnanswered {
+                            cause: Dns01Unanswered::Nowhere,
+                            ..
+                        }
+                    )
+                },
+                "\"dns.example.org\" has its record at _acme-challenge.dns.example.org., which \
+                 is in no zone of this server. Add a zone that holds it, or set another \
+                 acme_challenge",
+            ),
+            (
+                "owner in a zone turned off",
+                "example.net",
+                vec![example(None).with_enabled(false)],
+                |why| {
+                    matches!(
+                        why,
+                        Dns01Unplaced::OwnerUnanswered {
+                            cause: Dns01Unanswered::TurnedOff { .. },
+                            ..
+                        }
+                    )
+                },
+                "\"example.net\" is in the zone example-net, which is turned off. A zone turned \
+                 off answers nothing, so turn it on or let another zone hold \
+                 _acme-challenge.example.net.",
+            ),
+            (
+                "owner under a built-in zone",
+                "x.resolver.arpa",
+                vec![example(None)],
+                |why| {
+                    matches!(
+                        why,
+                        Dns01Unplaced::OwnerUnanswered {
+                            cause: Dns01Unanswered::BuiltIn { .. },
+                            ..
+                        }
+                    )
+                },
+                "\"x.resolver.arpa\" is answered by the built-in zone resolver.arpa. of this \
+                 server at _acme-challenge.x.resolver.arpa., ahead of every zone of yours. The \
+                 record would never be seen",
+            ),
+            (
+                "owner in a split zone",
+                "example.net",
+                vec![split_zone("example.net", "")],
+                |why| matches!(why, Dns01Unplaced::OwnerUntaken { .. }),
+                "\"example.net\" has its record at _acme-challenge.example.net., and the zone \
+                 example-net is split by $INCLUDE, and the server cannot write a record into a \
+                 zone of several files",
+            ),
+            (
+                "target in no zone",
+                "www.example.net",
+                vec![example(None)],
+                |why| {
+                    matches!(
+                        why,
+                        Dns01Unplaced::TargetUnanswered {
+                            cause: Dns01Unanswered::Nowhere,
+                            ..
+                        }
+                    )
+                },
+                "\"www.example.net\" has its record at _acme-challenge.www.example.net., a CNAME \
+                 to www.challenges.example.org., and no zone of this server holds the target. \
+                 The server writes the record at the target, so a zone of yours must hold it",
+            ),
+            (
+                "target in a zone turned off",
+                "www.example.net",
+                vec![example(None), challenges("", None).with_enabled(false)],
+                |why| {
+                    matches!(
+                        why,
+                        Dns01Unplaced::TargetUnanswered {
+                            cause: Dns01Unanswered::TurnedOff { .. },
+                            ..
+                        }
+                    )
+                },
+                "\"www.example.net\" has its record at _acme-challenge.www.example.net., a CNAME \
+                 to www.challenges.example.org.. The target is in the zone \
+                 challenges-example-org, which is turned off. A zone turned off answers nothing, \
+                 so turn it on or let another zone hold www.challenges.example.org.",
+            ),
+            (
+                "target under a built-in zone",
+                "www.example.net",
+                vec![listed_zone(
+                    "example.net",
+                    "_acme-challenge.www IN CNAME x.resolver.arpa.\n",
+                    None,
+                )],
+                |why| {
+                    matches!(
+                        why,
+                        Dns01Unplaced::TargetUnanswered {
+                            cause: Dns01Unanswered::BuiltIn { .. },
+                            ..
+                        }
+                    )
+                },
+                "\"www.example.net\" has its record at _acme-challenge.www.example.net., a CNAME \
+                 to x.resolver.arpa.. The target is answered by the built-in zone resolver.arpa. \
+                 of this server at x.resolver.arpa., ahead of every zone of yours. The record \
+                 would never be seen",
+            ),
+            (
+                "target in a split zone",
+                "www.example.net",
+                vec![example(None), split_zone("challenges.example.org", "")],
+                |why| matches!(why, Dns01Unplaced::TargetUntaken { .. }),
+                "\"www.example.net\" has its record at _acme-challenge.www.example.net., a CNAME \
+                 to www.challenges.example.org., and the zone challenges-example-org is split by \
+                 $INCLUDE, and the server cannot write a record into a zone of several files",
+            ),
+            (
+                "target that is a CNAME too",
+                "www.example.net",
+                vec![
+                    example(None),
+                    challenges(
+                        "www IN CNAME other.challenges.example.org.\nother IN TXT \"x\"\n",
+                        None,
+                    ),
+                ],
+                |why| matches!(why, Dns01Unplaced::TargetAliased { .. }),
+                "\"www.example.net\" has its record at _acme-challenge.www.example.net., a CNAME \
+                 to www.challenges.example.org., and the zone challenges-example-org holds a \
+                 CNAME at www.challenges.example.org. as well. Point the alias at the name that \
+                 takes the record",
+            ),
+            (
+                "a set of 300 seconds at the owner",
+                "example.net",
+                vec![listed_zone(
+                    "example.net",
+                    "_acme-challenge 300 IN TXT \"old\"\n",
+                    None,
+                )],
+                |why| matches!(why, Dns01Unplaced::Lifetime { seconds: 300, .. }),
+                "\"example.net\" has its record at _acme-challenge.example.net., where the TXT \
+                 set of the zone example-net has a lifetime of 300 seconds. The record of a \
+                 challenge has 60, and a set keeps one lifetime, so give the set 60 seconds or \
+                 point the challenge elsewhere with a CNAME",
+            ),
+            (
+                "a set of 300 seconds at the target",
+                "www.example.net",
+                vec![
+                    listed_zone(
+                        "example.net",
+                        "_acme-challenge.www IN CNAME www.challenges.example.org.\n",
+                        None,
+                    ),
+                    challenges("www 300 IN TXT \"old\"\n", None),
+                ],
+                |why| matches!(why, Dns01Unplaced::Lifetime { seconds: 300, .. }),
+                "\"www.example.net\" has its record at www.challenges.example.org., where the \
+                 TXT set of the zone challenges-example-org has a lifetime of 300 seconds. The \
+                 record of a challenge has 60, and a set keeps one lifetime, so give the set 60 \
+                 seconds or point the challenge elsewhere with a CNAME",
+            ),
+        ];
+        for (case, name, zones, cause, text) in cases {
+            let zones = Zones::new(zones, zone::Served::Locally).expect("zones this test wrote");
+            let why = dns01_place(&server(""), &zones, name, Routes::Asked).expect_err(case);
+            assert!(cause(&why), "{case}: {why:?}");
+            let node = dns01_node(&format!("{name:?}"));
+            let refused = acme_dns01(root(), &server(""), &node, &zones).expect_err(case);
+            assert_eq!(refused.setting.as_deref(), Some("acme_names"), "{case}");
+            assert_eq!(refused.problem, text, "{case}");
         }
     }
 

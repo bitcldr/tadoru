@@ -550,7 +550,9 @@ fn the_whole_decode_follows_its_model() {
                 assert_eq!(query, expected, "seed {seed}: {uri}");
                 accepted += 1;
             }
-            (Err(detail), Err(key)) => {
+            (Err(refusal), Err(key)) => {
+                assert_eq!(refusal.parameter(), key, "seed {seed}: {uri}: {refusal}");
+                let detail = refusal.to_string();
                 assert_eq!(
                     detail.split(':').next(),
                     Some(key),
@@ -564,5 +566,68 @@ fn the_whole_decode_follows_its_model() {
     assert!(
         accepted > 500 && refused > 500,
         "{accepted} accepted, {refused} refused"
+    );
+}
+
+/// Each refusal of the decode reads as the detail of its `400`, which starts with the parameter
+/// that it names. Breaks: name `after` for a bad `before`, or change a word of one text.
+#[test]
+fn each_refusal_of_the_decode_reads_as_its_detail() {
+    for (refusal, parameter, detail) in [
+        (
+            LogsQueryError::Level,
+            "level",
+            "level: write error, warn, info, debug or trace",
+        ),
+        (
+            LogsQueryError::Seconds(TimeParameter::Since),
+            "since",
+            "since: write the seconds since 1970, in decimal digits",
+        ),
+        (
+            LogsQueryError::Seconds(TimeParameter::Until),
+            "until",
+            "until: write the seconds since 1970, in decimal digits",
+        ),
+        (
+            LogsQueryError::Order,
+            "since",
+            "since: the time is past until",
+        ),
+        (
+            LogsQueryError::Cursor(CursorParameter::Before),
+            "before",
+            "before: this is not a cursor of the log",
+        ),
+        (
+            LogsQueryError::Cursor(CursorParameter::After),
+            "after",
+            "after: this is not a cursor of the log",
+        ),
+        (
+            LogsQueryError::BothSides,
+            "before",
+            "before: give before or after, not both",
+        ),
+        (
+            LogsQueryError::Limit,
+            "limit",
+            "limit: write a number of lines from 1 to 1000",
+        ),
+    ] {
+        assert_eq!(refusal.parameter(), parameter, "{refusal:?}");
+        assert_eq!(refusal.to_string(), detail, "{refusal:?}");
+    }
+    let asked = |before: &str| LogsQuery {
+        level: None,
+        since: None,
+        until: None,
+        before: Some(before.to_owned()),
+        after: None,
+        limit: None,
+    };
+    assert_eq!(
+        decode(&asked("no cursor")),
+        Err(LogsQueryError::Cursor(CursorParameter::Before))
     );
 }

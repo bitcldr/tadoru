@@ -42,14 +42,14 @@ pub struct LogsQuery {
     pub limit: Option<String>,
 }
 
-/// The query of the ring that `asked` names, or the detail of its `400`, which names the
-/// parameter.
+/// The query of the ring that `asked` names, or why it does not read, whose words are the detail of
+/// its `400` and name the parameter.
 ///
 /// # Errors
 ///
 /// A level that is not one, a number that is not decimal digits, `since` past `until`, a cursor
-/// that does not read, `before` with `after`, a limit out of range.
-pub fn decode(asked: &LogsQuery) -> Result<Query, String> {
+/// that does not read, `before` with `after`, a limit out of range: one [`LogsQueryError`] each.
+pub fn decode(asked: &LogsQuery) -> Result<Query, LogsQueryError> {
     let level = match asked.level.as_deref() {
         None => Level::Info,
         Some("error") => Level::Error,
@@ -57,34 +57,29 @@ pub fn decode(asked: &LogsQuery) -> Result<Query, String> {
         Some("info") => Level::Info,
         Some("debug") => Level::Debug,
         Some("trace") => Level::Trace,
-        Some(_) => {
-            return Err(String::from(
-                "level: write error, warn, info, debug or trace",
-            ));
-        }
+        Some(_) => return Err(LogsQueryError::Level),
     };
     let since = asked
         .since
         .as_deref()
-        .map(|text| seconds("since", text))
+        .map(|text| seconds(TimeParameter::Since, text))
         .transpose()?;
     let until = asked
         .until
         .as_deref()
-        .map(|text| seconds("until", text))
+        .map(|text| seconds(TimeParameter::Until, text))
         .transpose()?;
     if let (Some(since), Some(until)) = (since, until)
         && since > until
     {
-        return Err(String::from("since: the time is past until"));
+        return Err(LogsQueryError::Order);
     }
-    let cursor = |name: &str, text: &str| {
-        Cursor::read(text).ok_or_else(|| format!("{name}: this is not a cursor of the log"))
-    };
+    let cursor =
+        |side: CursorParameter, text: &str| Cursor::read(text).ok_or(LogsQueryError::Cursor(side));
     let anchor = match (asked.before.as_deref(), asked.after.as_deref()) {
-        (Some(_), Some(_)) => return Err(String::from("before: give before or after, not both")),
-        (Some(text), None) => Anchor::Before(cursor("before", text)?),
-        (None, Some(text)) => Anchor::After(cursor("after", text)?),
+        (Some(_), Some(_)) => return Err(LogsQueryError::BothSides),
+        (Some(text), None) => Anchor::Before(cursor(CursorParameter::Before, text)?),
+        (None, Some(text)) => Anchor::After(cursor(CursorParameter::After, text)?),
         (None, None) => Anchor::Newest,
     };
     let limit = match asked.limit.as_deref() {
@@ -93,7 +88,7 @@ pub fn decode(asked: &LogsQuery) -> Result<Query, String> {
             .and_then(|value| u16::try_from(value).ok())
             .and_then(Limit::new),
     }
-    .ok_or_else(|| format!("limit: write a number of lines from 1 to {}", Limit::MAX))?;
+    .ok_or(LogsQueryError::Limit)?;
     Ok(Query {
         level,
         since_ms: since.map(|seconds| seconds.saturating_mul(1000)),
@@ -103,9 +98,93 @@ pub fn decode(asked: &LogsQuery) -> Result<Query, String> {
     })
 }
 
+/// Why the query of `GET /api/logs` does not read. Each text starts with the parameter that it
+/// names, and is the detail of the `400`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum LogsQueryError {
+    /// `level` is not one of the five levels.
+    #[error("level: write error, warn, info, debug or trace")]
+    Level,
+    /// `since` or `until` is not decimal digits that fit.
+    #[error("{0}: write the seconds since 1970, in decimal digits")]
+    Seconds(TimeParameter),
+    /// `since` is past `until`.
+    #[error("since: the time is past until")]
+    Order,
+    /// `before` or `after` is not a cursor of the log.
+    #[error("{0}: this is not a cursor of the log")]
+    Cursor(CursorParameter),
+    /// `before` and `after` are both given.
+    #[error("before: give before or after, not both")]
+    BothSides,
+    /// `limit` is not a number of lines in range.
+    #[error("limit: write a number of lines from 1 to {max}", max = Limit::MAX)]
+    Limit,
+}
+
+impl LogsQueryError {
+    /// The parameter that the refusal names first.
+    pub fn parameter(&self) -> &'static str {
+        match self {
+            Self::Level => "level",
+            Self::Seconds(time) => time.name(),
+            Self::Order => "since",
+            Self::Cursor(side) => side.name(),
+            Self::BothSides => "before",
+            Self::Limit => "limit",
+        }
+    }
+}
+
+/// A parameter of a time of `GET /api/logs`. `Display` is its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimeParameter {
+    Since,
+    Until,
+}
+
+impl TimeParameter {
+    /// The name of the parameter in the query.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Since => "since",
+            Self::Until => "until",
+        }
+    }
+}
+
+impl std::fmt::Display for TimeParameter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// A parameter of a cursor of `GET /api/logs`. `Display` is its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CursorParameter {
+    Before,
+    After,
+}
+
+impl CursorParameter {
+    /// The name of the parameter in the query.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Before => "before",
+            Self::After => "after",
+        }
+    }
+}
+
+impl std::fmt::Display for CursorParameter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 /// The seconds of `text`, decimal digits alone.
-fn seconds(name: &str, text: &str) -> Result<u64, String> {
-    digits(text).ok_or_else(|| format!("{name}: write the seconds since 1970, in decimal digits"))
+fn seconds(time: TimeParameter, text: &str) -> Result<u64, LogsQueryError> {
+    digits(text).ok_or(LogsQueryError::Seconds(time))
 }
 
 /// The value of 1 to 20 decimal digits, with no sign and no space, where it fits a `u64`.
