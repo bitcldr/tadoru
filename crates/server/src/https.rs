@@ -2407,9 +2407,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let telemetry =
             query_log::TelemetryStore::open(dir.path(), query_log::Retention::default()).unwrap();
-        telemetry
-            .store
-            .reload(query_log::Retention::default(), true, true);
+        telemetry.store.reload(
+            query_log::Retention::default(),
+            query_log::Privacy::STORE_ALL,
+        );
         let logged = service().with_query_log(telemetry.log.clone());
         let trusted = plain_listening(logged, &["127.0.0.1"]);
 
@@ -3119,9 +3120,10 @@ mod tests {
             let telemetry =
                 query_log::TelemetryStore::open(dir.path(), query_log::Retention::default())
                     .unwrap();
-            telemetry
-                .store
-                .reload(query_log::Retention::default(), true, true);
+            telemetry.store.reload(
+                query_log::Retention::default(),
+                query_log::Privacy::STORE_ALL,
+            );
             let service = listed(service().with_query_log(telemetry.log.clone()));
             let address = listening_trusting(service, &["127.0.0.1", "198.51.100.50"]);
             let mapped = proxy_v1(Header::Proxied {

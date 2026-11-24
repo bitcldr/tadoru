@@ -124,9 +124,9 @@ fn writer_at(path: &Path) -> Connection {
     .unwrap()
 }
 
-fn everything() -> Privacy {
-    let privacy = Privacy::default();
-    privacy.set(true, true);
+fn everything() -> Switches {
+    let privacy = Switches::default();
+    privacy.set(crate::Privacy::STORE_ALL);
     privacy
 }
 
@@ -687,7 +687,9 @@ fn on_a_real_tmpfs_of_16_mib_a_pinned_snapshot_ends_and_the_writer_goes_on() {
     let runtime = tempfile::tempdir_in(&tmpfs).unwrap();
     std::fs::set_permissions(runtime.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut telemetry = TelemetryStore::start_unplaced(retention(30));
-    telemetry.store.reload(retention(30), true, true);
+    telemetry
+        .store
+        .reload(retention(30), crate::Privacy::STORE_ALL);
     telemetry.writer.place(Asked {
         storage: Storage::Memory,
         room: room(16),
@@ -915,7 +917,7 @@ struct Driven {
     limits: Arc<Limits>,
     stage: Stage,
     dropped: Arc<Dropped>,
-    privacy: Privacy,
+    privacy: Switches,
     live: Live,
 }
 

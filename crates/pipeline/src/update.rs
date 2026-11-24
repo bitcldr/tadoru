@@ -864,7 +864,7 @@ fn unanswered(
     ctx: &crate::QueryContext,
     settings: &crate::Settings,
 ) -> query_log::QueryRow {
-    let client = settings.store_clients.then(|| {
+    let client = settings.privacy.store_clients.then(|| {
         let mut delegated = tadoru_core::Delegated::default();
         if let Some(address) = ctx.claimed_address() {
             delegated = delegated.with_client_address(address);
@@ -874,7 +874,7 @@ fn unanswered(
         settings.clients.of_identity(&identity)
     });
     query_log::QueryRow {
-        client: settings.store_clients.then(|| ctx.client_ip()),
+        client: settings.privacy.store_clients.then(|| ctx.client_ip()),
         client_group: client.map(|client| settings.group_of(client).name.as_str().to_owned()),
         client_name: client.map(|client| {
             settings.clients.name(client).map_or_else(
@@ -884,16 +884,16 @@ fn unanswered(
         }),
         via: ctx
             .claimed_address()
-            .filter(|_| settings.store_clients)
+            .filter(|_| settings.privacy.store_clients)
             .filter(|_| !matches!(ctx.relays, crate::Relays::UnixSocket { .. }))
             .map(|_| ctx.client.ip()),
         name: update
-            .filter(|_| settings.store_names)
+            .filter(|_| settings.privacy.store_names)
             .map(|update| update.zone().name.to_string()),
         kind: query_log::Kind::Update,
         // The transport of the update, under `store_clients` as for a question, and no AA bit:
         // the answer to an update carries none.
-        transport: settings.store_clients.then_some(ctx.transport),
+        transport: settings.privacy.store_clients.then_some(ctx.transport),
         authoritative: Some(false),
         ..query_log::QueryRow::new(0, RecordType::SOA.value(), 0, query_log::Source::Local)
     }
@@ -2498,11 +2498,16 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let telemetry =
                 query_log::TelemetryStore::open(dir.path(), Retention::default()).unwrap();
-            telemetry.store.reload(Retention::default(), true, true);
+            telemetry
+                .store
+                .reload(Retention::default(), query_log::Privacy::STORE_ALL);
             let service = DnsService::new()
                 .built_with(crate::Settings {
                     zones: zones(),
-                    store_names: names,
+                    privacy: query_log::Privacy {
+                        store_names: names,
+                        ..query_log::Privacy::STORE_ALL
+                    },
                     ..crate::Settings::default()
                 })
                 .open_to_every_address()
@@ -2591,9 +2596,10 @@ mod tests {
     ) {
         let telemetry =
             query_log::TelemetryStore::open(dir, query_log::Retention::default()).unwrap();
-        telemetry
-            .store
-            .reload(query_log::Retention::default(), true, true);
+        telemetry.store.reload(
+            query_log::Retention::default(),
+            query_log::Privacy::STORE_ALL,
+        );
         let (channel, requests) = mpsc::unbounded_channel();
         let service = DnsService::new()
             .built_with(settings)
@@ -2665,7 +2671,10 @@ mod tests {
                     zones: zones(),
                     clients: Arc::clone(&clients),
                     groups: Arc::clone(&groups),
-                    store_clients: stored,
+                    privacy: query_log::Privacy {
+                        store_clients: stored,
+                        ..query_log::Privacy::STORE_ALL
+                    },
                     ..crate::Settings::default()
                 },
             );

@@ -128,7 +128,9 @@ fn the_writer_commits_rows_while_a_pass_reads() {
     // No pass takes the stops before the switches are known. Made after the store, so a failure
     // drops it first and lets a held writer go.
     let held = held::at(&dir.path().join(FILE), &[Stop::Pending]);
-    telemetry.store.reload(Retention::default(), true, true);
+    telemetry
+        .store
+        .reload(Retention::default(), crate::Privacy::STORE_ALL);
     for hour in 0..3 {
         for row in questions(HOUR + hour * HOUR_MS, 1, 200) {
             telemetry.log.record(row);
@@ -357,7 +359,10 @@ fn a_pass_read_with_other_switches_is_dropped() {
     let mut folding = Folding::new(&log.path, roomy());
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::Pending);
-    log.privacy.set(false, true);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: true,
+    });
     held.go();
 
     assert_eq!(
@@ -636,7 +641,9 @@ fn a_writer_that_stops_waits_for_its_pass() {
         &[Stop::Pending],
         Duration::from_millis(300),
     );
-    telemetry.store.reload(Retention::default(), true, true);
+    telemetry
+        .store
+        .reload(Retention::default(), crate::Privacy::STORE_ALL);
     held.reached(Stop::Pending);
     drop(telemetry);
 
@@ -989,7 +996,9 @@ fn the_scrub_of_a_start_ends_before_the_first_pass() {
     let scrubbed = gate::Gate::hold(dir.path(), gate::Point::Scrubbed).unwrap();
     let held = held::at(&dir.path().join(FILE), &[Stop::Pending]);
     let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
-    telemetry.store.reload(Retention::default(), true, true);
+    telemetry
+        .store
+        .reload(Retention::default(), crate::Privacy::STORE_ALL);
 
     assert!(
         scrubbed.reached(Duration::from_secs(10)),
@@ -1107,7 +1116,7 @@ fn the_writer_prunes_beside_the_log_of_its_pass() {
     };
     let telemetry = TelemetryStore::open(dir.path(), retention).unwrap();
     let held = held::at(&path, &[Stop::Pending]);
-    telemetry.store.reload(retention, true, true);
+    telemetry.store.reload(retention, crate::Privacy::STORE_ALL);
     held.reached(Stop::Pending);
 
     // Batches of a few rows, each its own commit: the log grows by pages, the data by rows.
@@ -1293,7 +1302,7 @@ fn the_writer_cancels_a_pass_past_its_allowance_before_its_prune() {
     };
     let telemetry = TelemetryStore::open(dir.path(), retention).unwrap();
     let held = held::at(&path, &[Stop::Pending]);
-    telemetry.store.reload(retention, true, true);
+    telemetry.store.reload(retention, crate::Privacy::STORE_ALL);
     held.reached(Stop::Pending);
 
     // Rows of names, clients and times spread over the indexes, so one batch writes a page of

@@ -157,7 +157,9 @@ fn insert_one(connection: &Connection, at: i64) -> i64 {
 /// A log that may write everything, the way a running server's first commit leaves it.
 fn opened(state_root: &Path) -> Telemetry {
     let telemetry = TelemetryStore::open(state_root, Retention::default()).unwrap();
-    telemetry.store.reload(Retention::default(), true, true);
+    telemetry
+        .store
+        .reload(Retention::default(), crate::Privacy::STORE_ALL);
     telemetry
 }
 
@@ -3016,7 +3018,13 @@ fn a_redaction_over_an_hour_of_version_18_keeps_no_count_of_http3() {
         assert_eq!(watermark(&connection), Some(newest), "no row waits");
     }
     let telemetry = opened(dir.path());
-    telemetry.store.reload(Retention::default(), true, false);
+    telemetry.store.reload(
+        Retention::default(),
+        crate::Privacy {
+            store_names: true,
+            store_clients: false,
+        },
+    );
     telemetry
         .log
         .redact(Column::Client, false, "alice", 5000)

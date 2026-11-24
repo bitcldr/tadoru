@@ -12,7 +12,9 @@ fn with_a_query_log(name: &str) -> (tempfile::TempDir, What) {
     let (dir, mut what) = a_server();
     let telemetry =
         ::query_log::TelemetryStore::open(&what.state_root, Default::default()).unwrap();
-    telemetry.store.reload(Default::default(), true, true);
+    telemetry
+        .store
+        .reload(Default::default(), ::query_log::Privacy::STORE_ALL);
     telemetry.log.record(::query_log::QueryRow {
         name: Some(name.to_string()),
         ..::query_log::QueryRow::new(1, 1, 0, ::query_log::Source::Forwarded)

@@ -547,7 +547,9 @@ fn the_fold_on_a_snapshot_under_ingestion() {
         .query_row("SELECT MAX(id) FROM queries", [], |row| row.get(0))
         .unwrap();
     let started = Instant::now();
-    telemetry.store.reload(Retention::default(), true, true);
+    telemetry
+        .store
+        .reload(Retention::default(), crate::Privacy::STORE_ALL);
     let mut snapshot = watch_rows(&reader, &path, base, &mut last_id, &|| {
         watermark() >= busy_rows && started.elapsed().as_secs() >= 2
     });
@@ -736,9 +738,9 @@ fn the_fold_of_the_busiest_hour() {
         };
         refold();
         let folds: Vec<_> = (0..runs).map(|_| refold()).collect();
-        let reading = Reading {
-            names: true,
-            clients: true,
+        let reading = Privacy {
+            store_names: true,
+            store_clients: true,
         };
         let counts: Vec<_> = (0..runs)
             .map(|_| {

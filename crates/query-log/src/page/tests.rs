@@ -12,7 +12,7 @@ use super::{
 };
 use crate::error::StoreError;
 use crate::{
-    Live, NameFilter, NamePart, Privacy, QueryRow, Reader, Retention, Source, TelemetryStore,
+    Live, NameFilter, NamePart, QueryRow, Reader, Retention, Source, Switches, TelemetryStore,
     Values, write_batch,
 };
 
@@ -22,7 +22,7 @@ struct Log {
     _dir: tempfile::TempDir,
     writer: Connection,
     reader: Reader,
-    privacy: Privacy,
+    privacy: Switches,
 }
 
 const A: &str = "192.0.2.1";
@@ -47,8 +47,8 @@ fn log() -> Log {
     let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
     let path = telemetry.store.path().unwrap().to_path_buf();
     drop(telemetry);
-    let privacy = Privacy::default();
-    privacy.set(true, true);
+    let privacy = Switches::default();
+    privacy.set(crate::Privacy::STORE_ALL);
     let reader = Reader {
         connection: Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
             .unwrap()

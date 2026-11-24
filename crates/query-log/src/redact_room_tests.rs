@@ -230,7 +230,7 @@ fn a_redaction_of_clients_before_the_switches_refuses() {
     let log = filled(100);
     log.write(&questions(HOUR, 50));
     let watermark = log.watermark();
-    let unknown = Privacy::default();
+    let unknown = Switches::default();
     let _room = Room::report(&root(&log), Reported::Free(u64::MAX)).unwrap();
     let began = Instant::now();
     let refused = redact_column(
@@ -284,7 +284,10 @@ fn a_temporary_directory_apart_is_checked_on_its_own() {
 #[test]
 fn the_sorts_of_the_fold_count_where_nothing_is_cleared() {
     let log = filled(100);
-    log.privacy.set(true, false);
+    log.privacy.set(crate::Privacy {
+        store_names: true,
+        store_clients: false,
+    });
     log.writer
         .execute(
             "UPDATE queries SET client = NULL, client_name = NULL, via = NULL, block_group = NULL,
@@ -446,7 +449,10 @@ fn the_fold_frees_the_lists_that_its_hours_hold() {
 #[test]
 fn a_backlog_of_updates_counts_its_sort() {
     let log = filled(50);
-    log.privacy.set(true, false);
+    log.privacy.set(crate::Privacy {
+        store_names: true,
+        store_clients: false,
+    });
     log.writer
         .execute(
             "UPDATE queries SET client = NULL, client_name = NULL, via = NULL, block_group = NULL,

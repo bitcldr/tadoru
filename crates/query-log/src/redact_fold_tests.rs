@@ -69,7 +69,10 @@ fn old_lists(kept: bool) -> Log {
         log.write(&updates(HOUR - back * HOUR_MS, 50));
     }
     know_the_lists(&log);
-    log.privacy.set(false, false);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: false,
+    });
     room::checkpoint_now(&log.writer, &log.path);
     log
 }
@@ -151,7 +154,10 @@ fn fold_all(log: &Log) {
 #[test]
 fn the_count_tables_of_empty_hours_count() {
     let log = log();
-    log.privacy.set(false, false);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: false,
+    });
     let hours = 2000;
     for hour in 0..hours {
         let at = HOUR - (hours - hour) * HOUR_MS;
@@ -223,9 +229,15 @@ fn lists_to_come_back() -> (Log, Figure) {
     for back in 0..3 {
         log.write(&long_named(HOUR - back * HOUR_MS, 600, 1000));
     }
-    log.privacy.set(false, true);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: true,
+    });
     log.fold();
-    log.privacy.set(false, false);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: false,
+    });
     for back in 0..3 {
         log.write(&long_named(HOUR - back * HOUR_MS + 700_000, 10, 1000));
     }
@@ -245,7 +257,7 @@ fn a_switch_turned_on_after_the_measure_is_counted() {
     let privacy = Arc::clone(&log.privacy);
     super::redaction_steps::set(move |step| {
         if step == super::redaction_steps::Step::Fold {
-            privacy.set(true, true);
+            privacy.set(crate::Privacy::STORE_ALL);
         }
     });
     let _room = Room::report(&root(&log), Reported::Free(needed(&exact, true))).unwrap();
@@ -264,9 +276,15 @@ fn a_switch_turned_on_between_passes_is_counted() {
     for hour in 0..48 {
         log.write(&long_named(HOUR - (50 - hour) * HOUR_MS, 800, 1000));
     }
-    log.privacy.set(false, true);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: true,
+    });
     fold_all(&log);
-    log.privacy.set(false, false);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: false,
+    });
     for hour in 0..48 {
         log.write(&long_named(HOUR - (50 - hour) * HOUR_MS + 900_000, 1, 1000));
     }
@@ -274,11 +292,11 @@ fn a_switch_turned_on_between_passes_is_counted() {
     room::checkpoint_now(&log.writer, &log.path);
     let (exact, _) = exact_figure(&log.writer, Column::Client, false);
     let privacy = Arc::clone(&log.privacy);
-    super::folding_tests::between_writes::set(move || privacy.set(true, true));
+    super::folding_tests::between_writes::set(move || privacy.set(crate::Privacy::STORE_ALL));
     let _room = Room::report(&root(&log), Reported::Free(needed(&exact, true))).unwrap();
     let frames = frames_of_a_redaction(&log);
     super::folding_tests::between_writes::clear();
-    assert!(log.privacy.reading().names, "the hook did not run");
+    assert!(log.privacy.reading().store_names, "the hook did not run");
     assert!(frames <= exact.frames(), "{frames} {exact:?}");
 }
 
@@ -292,7 +310,7 @@ fn a_switch_turned_on_between_passes_is_counted() {
 #[test]
 fn the_switches_not_known_still_count_the_fold() {
     let (log, _) = lists_to_come_back();
-    let unknown = Arc::new(Privacy::default());
+    let unknown = Arc::new(Switches::default());
     let (exact, _) = exact_figure(&log.writer, Column::Client, false);
     let redact_unknown = || {
         redact_column(
@@ -315,7 +333,7 @@ fn the_switches_not_known_still_count_the_fold() {
     let reloaded = Arc::clone(&unknown);
     super::redaction_steps::set(move |step| {
         if step == super::redaction_steps::Step::Fold {
-            reloaded.set(true, true);
+            reloaded.set(crate::Privacy::STORE_ALL);
         }
     });
     let _room = Room::report(&root(&log), Reported::Free(needed(&exact, true))).unwrap();
@@ -356,7 +374,10 @@ fn scattered_lists_of_one_hour_count_in_both_figures() {
     }
     log.write(&updates(HOUR, 1));
     know_the_lists(&log);
-    log.privacy.set(false, false);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: false,
+    });
     room::checkpoint_now(&log.writer, &log.path);
     let quick = quick_figure(&log.writer, Column::Client, false);
     let (exact, _) = exact_figure(&log.writer, Column::Client, false);
@@ -376,7 +397,10 @@ fn scattered_lists_of_one_hour_count_in_both_figures() {
 #[test]
 fn a_fold_into_dense_count_trees_stays_under_its_figure() {
     let log = log();
-    log.privacy.set(false, false);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: false,
+    });
     let hours = 2000;
     let start = |hour: i64| HOUR - (hours - hour) * HOUR_MS;
     for chunk in 0..hours / 100 {

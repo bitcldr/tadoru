@@ -156,7 +156,10 @@ fn a_live_hour_keeps_its_folded_names_with_the_switch_off() {
         "control"
     );
 
-    log.privacy.set(false, true);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: true,
+    });
     assert_eq!(
         top(&log, Top::Domains, HOUR, HOUR, 10, NOW + 1),
         [row("a.example.", 1, 1), row(OTHER, 1, 1)]
@@ -182,7 +185,10 @@ fn a_live_hour_keeps_its_folded_clients_with_the_switch_off() {
         [row("192.0.2.1", 1, 0), row("192.0.2.2", 1, 0)],
         "control"
     );
-    log.privacy.set(true, false);
+    log.privacy.set(crate::Privacy {
+        store_names: true,
+        store_clients: false,
+    });
     assert_eq!(
         top(&log, Top::Clients, HOUR, HOUR, 10, NOW + 1),
         [row("192.0.2.1", 1, 0), row(OTHER, 1, 0)]
@@ -283,7 +289,7 @@ fn a_live_read_answers_what_the_fold_then_writes() {
         let base = HOUR + round * 3 * HOUR_MS;
         let hours = [base - 2 * HOUR_MS, base - HOUR_MS, base];
         let now = base + HOUR_MS / 2;
-        log.privacy.set(true, true);
+        log.privacy.set(crate::Privacy::STORE_ALL);
         let older: Vec<QueryRow> = (0..rng.random_range(0..20))
             .map(|_| {
                 let hour = hours[rng.random_range(0..3)];
@@ -292,7 +298,10 @@ fn a_live_read_answers_what_the_fold_then_writes() {
             .collect();
         log.write(&older);
         log.fold();
-        log.privacy.set(rng.random_bool(0.5), rng.random_bool(0.5));
+        log.privacy.set(crate::Privacy {
+            store_names: rng.random_bool(0.5),
+            store_clients: rng.random_bool(0.5),
+        });
         let newer: Vec<QueryRow> = (0..rng.random_range(0..20))
             .map(|_| {
                 let hour = hours[rng.random_range(1..3)];
@@ -346,7 +355,9 @@ fn a_purge_reaches_the_live_read_at_once() {
     for purge in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
-        telemetry.store.reload(Retention::default(), true, true);
+        telemetry
+            .store
+            .reload(Retention::default(), crate::Privacy::STORE_ALL);
         let read = |now: i64| {
             let reader = telemetry.store.reader().unwrap();
             let (from, to) = (now - 2 * HOUR_MS, now + HOUR_MS);

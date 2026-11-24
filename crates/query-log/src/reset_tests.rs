@@ -106,7 +106,9 @@ pub(super) fn rows_in(path: &Path) -> i64 {
 
 pub(super) fn started(asked: Asked) -> Telemetry {
     let mut telemetry = TelemetryStore::start_unplaced(retention());
-    telemetry.store.reload(retention(), true, true);
+    telemetry
+        .store
+        .reload(retention(), crate::Privacy::STORE_ALL);
     telemetry.writer.place(asked);
     telemetry.store.stage.wait_while_opening(OUTER);
     telemetry
@@ -300,8 +302,8 @@ fn side_files_with_no_main_file_go_before_the_new_store() {
     writer
         .execute_batch("PRAGMA wal_autocheckpoint = 0; PRAGMA journal_size_limit = -1;")
         .unwrap();
-    let privacy = Privacy::default();
-    privacy.set(true, true);
+    let privacy = Switches::default();
+    privacy.set(crate::Privacy::STORE_ALL);
     let rows: Vec<QueryRow> = (0..50)
         .map(|at| QueryRow::new(at, 1, 0, Source::Forwarded))
         .collect();

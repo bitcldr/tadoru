@@ -11,7 +11,9 @@ const HOUR: i64 = 400 * 24 * HOUR_MS;
 /// A log that may write everything, the way a running server's first commit leaves it.
 fn opened(state_root: &Path) -> Telemetry {
     let telemetry = TelemetryStore::open(state_root, Retention::default()).unwrap();
-    telemetry.store.reload(Retention::default(), true, true);
+    telemetry
+        .store
+        .reload(Retention::default(), crate::Privacy::STORE_ALL);
     telemetry
 }
 
@@ -251,7 +253,13 @@ fn devices_follow_the_clients_switch() {
         .unwrap();
     };
     let switch = |clients: bool| {
-        telemetry.store.reload(Retention::default(), true, clients);
+        telemetry.store.reload(
+            Retention::default(),
+            crate::Privacy {
+                store_names: true,
+                store_clients: clients,
+            },
+        );
     };
 
     switch(false);
@@ -351,7 +359,9 @@ fn a_redaction_of_clients_before_the_first_reload_is_refused() {
     assert_eq!(telemetry.store.carrying(Column::Name).unwrap(), 0);
     assert_eq!(recorded("name"), 1);
 
-    telemetry.store.reload(Retention::default(), true, true);
+    telemetry
+        .store
+        .reload(Retention::default(), crate::Privacy::STORE_ALL);
     assert_eq!(
         telemetry
             .log
@@ -403,7 +413,13 @@ fn a_redaction_of_clients_keeps_the_counts_of_an_hour() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    telemetry.store.reload(Retention::default(), true, false);
+    telemetry.store.reload(
+        Retention::default(),
+        crate::Privacy {
+            store_names: true,
+            store_clients: false,
+        },
+    );
     telemetry
         .log
         .redact(Column::Client, false, "alice", 5000)
@@ -424,7 +440,9 @@ fn a_redaction_of_clients_keeps_the_counts_of_an_hour() {
         })
     );
 
-    telemetry.store.reload(Retention::default(), true, true);
+    telemetry
+        .store
+        .reload(Retention::default(), crate::Privacy::STORE_ALL);
     telemetry.log.record(from(HOUR + 5, 4, Transport::Tls));
     telemetry.store.fold_now(&telemetry.log).unwrap();
     let grown = bucket(&telemetry, HOUR);
@@ -474,19 +492,33 @@ fn a_redaction_of_clients_keeps_the_count_of_http3() {
             .map(|parts| (parts.transports.https, parts.transports.h3))
     };
 
-    telemetry.store.reload(Retention::default(), true, false);
+    telemetry.store.reload(
+        Retention::default(),
+        crate::Privacy {
+            store_names: true,
+            store_clients: false,
+        },
+    );
     telemetry
         .log
         .redact(Column::Client, false, "alice", 5000)
         .unwrap();
     assert_eq!(transports(&telemetry), Some((1, 2)), "after the redaction");
 
-    telemetry.store.reload(Retention::default(), true, true);
+    telemetry
+        .store
+        .reload(Retention::default(), crate::Privacy::STORE_ALL);
     telemetry.log.record(from(HOUR + 4, 4, Transport::Http3));
     telemetry.store.fold_now(&telemetry.log).unwrap();
     assert_eq!(transports(&telemetry), Some((1, 3)), "a new row adds to it");
 
-    telemetry.store.reload(Retention::default(), true, false);
+    telemetry.store.reload(
+        Retention::default(),
+        crate::Privacy {
+            store_names: true,
+            store_clients: false,
+        },
+    );
     telemetry
         .log
         .redact(Column::Client, false, "alice", 5000)

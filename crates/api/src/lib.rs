@@ -1371,9 +1371,10 @@ pub(crate) mod testing {
                 .expect("a query log");
         // What may be written, the way a running server's first commit says it. The
         // store opens knowing nothing.
-        telemetry
-            .store
-            .reload(query_log::Retention::default(), true, true);
+        telemetry.store.reload(
+            query_log::Retention::default(),
+            query_log::Privacy::STORE_ALL,
+        );
         // The older row is a blocked one, so the answer's blocking columns have a value to
         // carry. A row with every blocking column empty passes a test that drops one of them.
         // Found by review.

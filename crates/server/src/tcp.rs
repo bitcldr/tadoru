@@ -3310,9 +3310,10 @@ mod tests {
             let telemetry =
                 query_log::TelemetryStore::open(dir.path(), query_log::Retention::default())
                     .unwrap();
-            telemetry
-                .store
-                .reload(query_log::Retention::default(), true, true);
+            telemetry.store.reload(
+                query_log::Retention::default(),
+                query_log::Privacy::STORE_ALL,
+            );
             let mut clients = tadoru_core::Clients::default();
             let laptop = clients
                 .add(

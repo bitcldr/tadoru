@@ -304,7 +304,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let retention = query_log::Retention::default();
         let telemetry = query_log::TelemetryStore::open(dir.path(), retention).unwrap();
-        telemetry.store.reload(retention, true, true);
+        telemetry
+            .store
+            .reload(retention, query_log::Privacy::STORE_ALL);
         let zones = zones();
         let service = DnsService::new()
             .with_zones(Arc::clone(&zones))

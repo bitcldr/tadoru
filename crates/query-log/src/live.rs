@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{OptionalExtension, params};
 
 use super::{
-    BlockedRanked, Bucket, HOUR_MS, LIVE_HOURS, Ranked, Reader, Reading, Tallied, Tally, Top,
+    BlockedRanked, Bucket, HOUR_MS, LIVE_HOURS, Privacy, Ranked, Reader, Tallied, Tally, Top,
     blocked_of, bucket_of, tally_of, top_of,
 };
 use crate::error::StoreError;
@@ -84,7 +84,7 @@ struct Slot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Key {
     epoch: u64,
-    reading: Reading,
+    reading: Privacy,
     /// The start of the hour that holds now.
     clock: i64,
 }
@@ -201,7 +201,7 @@ struct Counting<'a> {
 /// What one read sees of the clock hours.
 pub(crate) struct Seen<'a> {
     pub(crate) hours: &'a [LiveHour],
-    pub(crate) reading: Reading,
+    pub(crate) reading: Privacy,
 }
 
 impl Seen<'_> {
@@ -536,7 +536,7 @@ impl Reader {
         &self,
         hours: &[i64],
         watermark: i64,
-        count: Option<Reading>,
+        count: Option<Privacy>,
     ) -> Result<Vec<LiveHour>, StoreError> {
         const FAILED: &str = "looking for the hours that the folding has not reached";
         let newest: Option<i64> = self
@@ -637,22 +637,22 @@ impl Reader {
     }
 
     /// Every count of one hour from its rows, with the code of the folding.
-    fn count_hour(&self, hour: i64, reading: Reading) -> Result<HourCount, StoreError> {
+    fn count_hour(&self, hour: i64, reading: Privacy) -> Result<HourCount, StoreError> {
         let connection = &self.connection;
         Ok(HourCount {
             bucket: bucket_of(connection, hour, reading)?,
             types: tally_of(connection, hour, Tally::Types)?,
             codes: tally_of(connection, hour, Tally::Codes)?,
             domains: reading
-                .names
+                .store_names
                 .then(|| top_of(connection, hour, Top::Domains, reading))
                 .transpose()?,
             clients: reading
-                .clients
+                .store_clients
                 .then(|| top_of(connection, hour, Top::Clients, reading))
                 .transpose()?,
             blocked: reading
-                .names
+                .store_names
                 .then(|| blocked_of(connection, hour, reading))
                 .transpose()?,
         })

@@ -511,12 +511,12 @@ impl NamesKept {
     /// [`DnsService::cache_snapshot`] writes nothing while the switch is off.
     fn replaced(&mut self, running: &Policy, settings: &Settings, epoch: &Arc<()>, now: Instant) {
         self.settle(now);
-        if !running.settings.store_names {
+        if !running.settings.privacy.store_names {
             self.off.push(Arc::downgrade(&running.names_epoch));
-        } else if !settings.store_names {
+        } else if !settings.privacy.store_names {
             self.turned_off += 1;
         }
-        if !settings.store_names {
+        if !settings.privacy.store_names {
             self.off.push(Arc::downgrade(epoch));
         }
     }
@@ -563,13 +563,11 @@ pub struct Settings {
     /// it is on by default.
     pub prefetch: Option<tadoru_core::Prefetch>,
     pub forwarding: Forwarding,
-    /// Whether a query log row may carry the name that was asked for.
+    /// What a query log row may carry: the name that was asked for, and who asked. The cache
+    /// snapshot and some log lines follow `store_names` too.
     ///
-    /// Applied here, where the row is made, because what is not written cannot
-    /// leak.
-    pub store_names: bool,
-    /// Whether a row may carry who asked: the address, and the client name with it.
-    pub store_clients: bool,
+    /// Applied where the row is made, because what is not written cannot leak.
+    pub privacy: query_log::Privacy,
     /// What this revision blocks.
     pub blocking: Blocking,
     /// Which clients this server does work for.
@@ -972,8 +970,7 @@ impl Default for Settings {
             stale_reset_ttl: DnsService::DEFAULT_STALE_RESET_TTL,
             prefetch: None,
             forwarding: Forwarding::to(Vec::new()),
-            store_names: true,
-            store_clients: true,
+            privacy: query_log::Privacy::STORE_ALL,
             blocking: Blocking::default(),
             recursion: tadoru_core::Recursion::default(),
             encrypted_recursion: tadoru_core::Recursion::default(),
@@ -5003,7 +5000,7 @@ impl DnsService {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let policy = self.inner.policy.load();
-        if !policy.settings.store_names {
+        if !policy.settings.privacy.store_names {
             return None;
         }
         let Kept::From(since) = names.settle(Instant::now()) else {
@@ -5121,7 +5118,7 @@ impl DnsService {
         let settings = &policy.settings;
         let generation = policy.cache_generation;
         let mut counted = cached::BelowNames::new();
-        let mut below = settings.store_names.then_some(&mut counted);
+        let mut below = settings.privacy.store_names.then_some(&mut counted);
         let stub = policy.stub_of(name, RecordType::A);
         let part = policy.part_of(name, RecordType::A);
         let ds_part = policy.part_of(name, RecordType::DS);
@@ -5169,7 +5166,7 @@ impl DnsService {
             self.inner
                 .scoped
                 .survey(name, &part, &parts, now, below.as_deref_mut());
-        if !settings.store_clients {
+        if !settings.privacy.store_clients {
             for answer in &mut tailored {
                 answer.network = None;
             }
@@ -5218,7 +5215,7 @@ impl DnsService {
             None
         });
         let (below, more) = counted.page(page);
-        let names = settings.store_names;
+        let names = settings.privacy.store_names;
         if !names {
             for entry in &mut answers.entries {
                 entry.stub = None;
@@ -5476,7 +5473,8 @@ impl DnsService {
     /// written. So a reload that turns names off during a resolution keeps them out of its lines,
     /// and one that turns them on names no question that was asked while they were off.
     fn names_at(&self, started: &Policy) -> bool {
-        started.settings.store_names && self.inner.policy.load().settings.store_names
+        started.settings.privacy.store_names
+            && self.inner.policy.load().settings.privacy.store_names
     }
 
     /// Which generation the settings in force came from.
@@ -6144,7 +6142,7 @@ impl DnsService {
             self.inner.meters.now().count_validation(state);
             if let tadoru_core::Validation::Bogus(fault) = state {
                 counter!(telemetry::DNSSEC_BOGUS, "fault" => fault.word()).increment(1);
-                match policy.settings.store_names {
+                match policy.settings.privacy.store_names {
                     true => tracing::debug!(
                         question = %request.questions[0].name,
                         fault = fault.word(),
@@ -7256,7 +7254,7 @@ impl DnsService {
             // one that lost the aliases. Found by review.
             let mut blocked = blocked;
             if let Some(carried) = blocked.blocked.as_mut()
-                && policy.settings.store_names
+                && policy.settings.privacy.store_names
             {
                 carried.name = Some(target.to_string());
                 carried.chain = chain_json(question, &chain_of(question, &aliased.records));
@@ -8012,7 +8010,7 @@ impl DnsService {
             // Which name matched, and the chain it sits in. Filled here rather than in
             // `Answer::blocked`, because the first test has no chain to report.
             if let Some(carried) = blocked.blocked.as_mut()
-                && policy.settings.store_names
+                && policy.settings.privacy.store_names
             {
                 carried.name = Some(target.to_string());
                 carried.chain = chain_json(question, &chain);
@@ -8028,7 +8026,7 @@ impl DnsService {
         // The name goes into the line only where the query log would hold it anyway. A line in
         // the journal is a name written down, which is the one thing `store_names = false` asks
         // this server not to do. Found by review.
-        match (chain.stop, policy.settings.store_names) {
+        match (chain.stop, policy.settings.privacy.store_names) {
             (Cut::Ended, _) => answer,
             (Cut::TooLong, names) => {
                 let reason = "an answer whose alias chain is longer than this server tests";
@@ -8086,7 +8084,7 @@ impl DnsService {
             // review.
             self.inner.queries.is_some(),
             // And whether the rule in particular is, which is a name.
-            policy.settings.store_names,
+            policy.settings.privacy.store_names,
             // The group's answer, which a pattern rule with a `mode` of its own overrides
             // inside. `ttl` and `report` stay global on purpose: a lifetime per group is a
             // setting with no question behind it, and the report is about what this server
@@ -8905,7 +8903,7 @@ impl DnsService {
         // The walk reads the same count at its own start.
         let seen = self.inner.flushes.seen();
         // The path of the answer, where the query log will store it.
-        let traced = self.inner.queries.is_some() && policy.settings.store_names;
+        let traced = self.inner.queries.is_some() && policy.settings.privacy.store_names;
         // A question that a client waits for races two upstreams of a forwarded route where the
         // route asks for it. A prefetch and the work of the server run one at a time, so the extra
         // queries go only to a question that somebody waits for.
@@ -12368,7 +12366,7 @@ fn row_for(
         kind: query_log::Kind::Query,
         // A row without the address is still a row, so the totals stay right and
         // only the machine is removed.
-        client: settings.store_clients.then(|| ctx.client_ip()),
+        client: settings.privacy.store_clients.then(|| ctx.client_ip()),
         // The peer, where a header named the client, so a row behind a load balancer still says
         // which relay carried it. It follows the same switch, because the address of a relay
         // can name one machine as well. A peer
@@ -12376,7 +12374,7 @@ fn row_for(
         // no relay. Found by review.
         via: ctx
             .claimed_address()
-            .filter(|_| settings.store_clients)
+            .filter(|_| settings.privacy.store_clients)
             .filter(|_| !matches!(ctx.relays, Relays::UnixSocket { .. }))
             .map(|_| ctx.client.ip()),
         // Who asked, by the name the operator wrote. The id was
@@ -12388,7 +12386,7 @@ fn row_for(
         // nothing matches is the `default` client. Only a question gets here: an update has
         // its row from `update::row`. So a row with the address stored and
         // no name means an older build wrote it.
-        client_name: settings.store_clients.then(|| {
+        client_name: settings.privacy.store_clients.then(|| {
             settings
                 .clients
                 .name(asker.client)
@@ -12398,9 +12396,11 @@ fn row_for(
         // log answers which policy applied. It follows `store_clients` like `block_group`
         // below: a group of one machine is that machine's name.
         client_group: settings
+            .privacy
             .store_clients
             .then(|| asker.group.name.as_str().to_owned()),
         name: settings
+            .privacy
             .store_names
             .then(|| question.map(|question| question.name.to_string()))
             .flatten(),
@@ -12408,12 +12408,12 @@ fn row_for(
         elapsed_us: u64::try_from(waited.as_micros()).unwrap_or(u64::MAX),
         // The servers of a `[[forward]]` name the suffix that the name is under, so the upstream
         // follows `store_names` as the name does.
-        upstream: upstream.filter(|_| settings.store_names),
+        upstream: upstream.filter(|_| settings.privacy.store_names),
         // The steps name the zones that a walk crossed, and the servers of a `[[forward]]` name a
         // suffix, so the path follows `store_names` too. A forward with names off builds none, and
         // this holds the rule where a path came anyway.
         path: path
-            .filter(|_| settings.store_names)
+            .filter(|_| settings.privacy.store_names)
             .and_then(|path| path_text::path_json(&path)),
         policy,
         // Which list and which rule, for the operator asking why a name was blocked. The rule
@@ -12434,7 +12434,7 @@ fn row_for(
         // `store_clients` too.
         block_group: blocked
             .as_ref()
-            .filter(|_| settings.store_clients)
+            .filter(|_| settings.privacy.store_clients)
             .map(|_| asker.group.name.as_str().to_owned()),
         // The state the chain of trust judged, in one word. Empty for an answer this server wrote
         // itself and for a server with validation off.
@@ -12447,7 +12447,7 @@ fn row_for(
         // with one client of DNS over HTTPS, `https` names that machine. And the AA bit of the
         // response that the client got, a failure that replaced the answer included, under
         // neither switch.
-        transport: settings.store_clients.then_some(ctx.transport),
+        transport: settings.privacy.store_clients.then_some(ctx.transport),
         authoritative: Some(response.flags.authoritative()),
         ..query_log::QueryRow::new(
             arrived,
@@ -12642,7 +12642,7 @@ fn blocked_record<'a>(question: &Question<'a>, rdata: RData<'a>, ttl: Ttl) -> Re
 fn count_blocked(source: &str, group: &Group, policy: &Policy) {
     counter!(
         blocklist::telemetry::BLOCKED,
-        "group" => match policy.settings.store_clients {
+        "group" => match policy.settings.privacy.store_clients {
             true => group.name.as_str().to_owned(),
             false => String::from(blocklist::telemetry::HIDDEN_GROUP),
         },
@@ -13479,7 +13479,7 @@ impl RebindRefusal {
 /// resolver reads the value once, as the resolution starts, so a reload during a lookup of the DNS
 /// client cannot reach its lines. A lookup of the server names no question there at all.
 fn names_outside(policy: &Policy, deciding: &Deciding<'_>) -> bool {
-    policy.settings.store_names && deciding.origin != Origin::Server
+    policy.settings.privacy.store_names && deciding.origin != Origin::Server
 }
 
 /// Log the refusal of an answer whose alias points into this network. The caller counts it.
@@ -19292,7 +19292,7 @@ mod tests {
                         let (upstream, asked) = counting_upstream([203, 0, 113, 7]).await;
                         let service = blocking(&["outside.example.com"], &[], &[], &[]);
                         let mut settings = settings_of(&service);
-                        settings.store_names = names;
+                        settings.privacy.store_names = names;
                         settings.groups = Arc::new(Groups::new(
                             Group {
                                 blocked: mode,
@@ -22507,7 +22507,10 @@ mod tests {
         service.reload(
             2,
             Settings {
-                store_clients: false,
+                privacy: query_log::Privacy {
+                    store_clients: false,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 ..settings_of(&service)
             },
         );
@@ -22554,7 +22557,10 @@ mod tests {
         service.reload(
             2,
             Settings {
-                store_clients: false,
+                privacy: query_log::Privacy {
+                    store_clients: false,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 ..settings_of(&service)
             },
         );
@@ -22612,7 +22618,10 @@ mod tests {
         service.reload(
             2,
             Settings {
-                store_names: false,
+                privacy: query_log::Privacy {
+                    store_names: false,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 ..settings_of(&service)
             },
         );
@@ -24876,7 +24885,10 @@ mod tests {
         service.reload(
             2,
             Settings {
-                store_names: false,
+                privacy: query_log::Privacy {
+                    store_names: false,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 ..settings_of(&service)
             },
         );
@@ -25173,7 +25185,10 @@ mod tests {
                 resolution,
                 ..Forwarding::to(vec![Upstream::udp([at])])
             },
-            store_names,
+            privacy: query_log::Privacy {
+                store_names,
+                ..query_log::Privacy::STORE_ALL
+            },
             ..settings()
         });
         let (kept, guard) = crate::capture::logging(tracing::Level::WARN);
@@ -25220,7 +25235,10 @@ mod tests {
     /// takes such an answer from no upstream, and a cached one is the way a client meets it.
     fn log_of_a_refused_chain(records: Vec<Record<'static>>, store_names: bool) -> String {
         let service = DnsService::new().built_with(Settings {
-            store_names,
+            privacy: query_log::Privacy {
+                store_names,
+                ..query_log::Privacy::STORE_ALL
+            },
             ..settings()
         });
         let group = Group {
@@ -26739,7 +26757,10 @@ mod tests {
                     2,
                 ),
                 dnssec: Some(validating(root.anchor())),
-                store_names: true,
+                privacy: query_log::Privacy {
+                    store_names: true,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 ..settings()
             },
         )
@@ -26848,7 +26869,10 @@ mod tests {
                             Vec::new(),
                         ),
                         zones: zoned(),
-                        store_names: true,
+                        privacy: query_log::Privacy {
+                            store_names: true,
+                            ..query_log::Privacy::STORE_ALL
+                        },
                         ..settings()
                     },
                 );
@@ -26954,7 +26978,10 @@ mod tests {
                         0,
                     ),
                     dnssec,
-                    store_names: true,
+                    privacy: query_log::Privacy {
+                        store_names: true,
+                        ..query_log::Privacy::STORE_ALL
+                    },
                     ..settings()
                 },
             )
@@ -29300,7 +29327,10 @@ mod tests {
         service.reload(
             2,
             Settings {
-                store_names: false,
+                privacy: query_log::Privacy {
+                    store_names: false,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 ..settings_of(&service)
             },
         );
@@ -29376,7 +29406,10 @@ mod tests {
         };
         for (store_names, upstream) in [(true, Some("192.0.2.53:53")), (false, None)] {
             let settings = Settings {
-                store_names,
+                privacy: query_log::Privacy {
+                    store_names,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 ..settings()
             };
             let row = row_for(
@@ -29428,7 +29461,10 @@ mod tests {
                 &response,
                 &context(Transport::Udp),
                 &Settings {
-                    store_names,
+                    privacy: query_log::Privacy {
+                        store_names,
+                        ..query_log::Privacy::STORE_ALL
+                    },
                     ..settings()
                 },
                 asker,
@@ -34995,7 +35031,10 @@ mod tests {
         let service = service()
             .with_query_log(telemetry.log.clone())
             .built_with(Settings {
-                store_names: false,
+                privacy: query_log::Privacy {
+                    store_names: false,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 ..zoned_settings()
             });
 
@@ -35021,7 +35060,10 @@ mod tests {
         let service = service()
             .with_query_log(telemetry.log.clone())
             .built_with(Settings {
-                store_clients: false,
+                privacy: query_log::Privacy {
+                    store_clients: false,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 ..zoned_settings()
             });
 
@@ -35048,7 +35090,10 @@ mod tests {
         let service = service()
             .with_query_log(telemetry.log.clone())
             .built_with(Settings {
-                store_clients: false,
+                privacy: query_log::Privacy {
+                    store_clients: false,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 clients: Arc::new(named("kids-tablet", "192.0.2.1")),
                 ..zoned_settings()
             });
@@ -35130,7 +35175,10 @@ mod tests {
         service.reload(
             2,
             Settings {
-                store_names: false,
+                privacy: query_log::Privacy {
+                    store_names: false,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 ..zoned_settings()
             },
         );
@@ -35269,8 +35317,10 @@ mod tests {
         let service = service()
             .with_query_log(telemetry.log.clone())
             .built_with(Settings {
-                store_names: false,
-                store_clients: false,
+                privacy: query_log::Privacy {
+                    store_names: false,
+                    store_clients: false,
+                },
                 ..zoned_settings()
             });
 
@@ -35306,7 +35356,9 @@ mod tests {
         let retention = query_log::Retention::default();
         let telemetry =
             query_log::TelemetryStore::open(state_root, retention).expect("a query log");
-        telemetry.store.reload(retention, true, true);
+        telemetry
+            .store
+            .reload(retention, query_log::Privacy::STORE_ALL);
         telemetry
     }
 
@@ -35479,13 +35531,20 @@ mod tests {
         assert_eq!(refused.block_rule, None);
 
         // With names off, the rule goes and the list and the group stay: neither is a name.
-        telemetry
-            .store
-            .reload(query_log::Retention::default(), false, true);
+        telemetry.store.reload(
+            query_log::Retention::default(),
+            query_log::Privacy {
+                store_names: false,
+                store_clients: true,
+            },
+        );
         service.reload(
             2,
             Settings {
-                store_names: false,
+                privacy: query_log::Privacy {
+                    store_names: false,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 ..running
             },
         );
@@ -35589,14 +35648,20 @@ mod tests {
         let running = settings_of(&service);
 
         // The writer checks the switches as well as the pipeline, so both have to be told.
-        telemetry
-            .store
-            .reload(query_log::Retention::default(), false, false);
+        telemetry.store.reload(
+            query_log::Retention::default(),
+            query_log::Privacy {
+                store_names: false,
+                store_clients: false,
+            },
+        );
         service.reload(
             2,
             Settings {
-                store_names: false,
-                store_clients: false,
+                privacy: query_log::Privacy {
+                    store_names: false,
+                    store_clients: false,
+                },
                 ..running
             },
         );
@@ -36172,7 +36237,10 @@ mod tests {
         service.reload(
             2,
             Settings {
-                store_names: before,
+                privacy: query_log::Privacy {
+                    store_names: before,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 ..service.settings()
             },
         );
@@ -36193,7 +36261,10 @@ mod tests {
         service.reload(
             3,
             Settings {
-                store_names: after,
+                privacy: query_log::Privacy {
+                    store_names: after,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 ..service.settings()
             },
         );
@@ -36281,7 +36352,10 @@ mod tests {
                 resolution,
                 ..Forwarding::to(vec![Upstream::udp([at])])
             },
-            store_names: true,
+            privacy: query_log::Privacy {
+                store_names: true,
+                ..query_log::Privacy::STORE_ALL
+            },
             ..settings()
         });
         let (kept, guard) = crate::capture::logging(tracing::Level::WARN);
@@ -38818,7 +38892,10 @@ mod tests {
             service.reload(
                 2,
                 Settings {
-                    store_clients: false,
+                    privacy: query_log::Privacy {
+                        store_clients: false,
+                        ..query_log::Privacy::STORE_ALL
+                    },
                     ..running.clone()
                 },
             );
@@ -40726,7 +40803,10 @@ mod tests {
             service.reload(
                 2,
                 Settings {
-                    store_names: false,
+                    privacy: query_log::Privacy {
+                        store_names: false,
+                        ..query_log::Privacy::STORE_ALL
+                    },
                     ..settings_of(&service)
                 },
             );
@@ -40803,7 +40883,10 @@ mod tests {
             service.reload(
                 2,
                 Settings {
-                    store_names: false,
+                    privacy: query_log::Privacy {
+                        store_names: false,
+                        ..query_log::Privacy::STORE_ALL
+                    },
                     ..settings_of(&service)
                 },
             );
@@ -43492,7 +43575,10 @@ mod tests {
             let (upstream, asked) = prefetching::counting(usize::MAX).await;
             let on = forwarding_to(upstream);
             let off = Settings {
-                store_names: false,
+                privacy: query_log::Privacy {
+                    store_names: false,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 ..on.clone()
             };
             let service = DnsService::new().built_with(on.clone());
@@ -43538,7 +43624,10 @@ mod tests {
                 super::slow_upstream(Duration::from_millis(600), [192, 0, 2, 1]).await;
             let on = forwarding_to(upstream);
             let off = Settings {
-                store_names: false,
+                privacy: query_log::Privacy {
+                    store_names: false,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 deadline: Duration::from_millis(100),
                 ..on.clone()
             };
@@ -43585,7 +43674,10 @@ mod tests {
                 super::slow_upstream(Duration::from_millis(600), [192, 0, 2, 1]).await;
             let on = forwarding_to(upstream);
             let off = Settings {
-                store_names: false,
+                privacy: query_log::Privacy {
+                    store_names: false,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 deadline: Duration::from_millis(100),
                 ..on.clone()
             };
@@ -43614,7 +43706,10 @@ mod tests {
                 super::slow_upstream(Duration::from_millis(600), [192, 0, 2, 1]).await;
             let on = forwarding_to(upstream);
             let off = Settings {
-                store_names: false,
+                privacy: query_log::Privacy {
+                    store_names: false,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 deadline: Duration::from_millis(100),
                 ..on.clone()
             };
@@ -43647,7 +43742,10 @@ mod tests {
             second.reload(
                 1,
                 Settings {
-                    store_names: false,
+                    privacy: query_log::Privacy {
+                        store_names: false,
+                        ..query_log::Privacy::STORE_ALL
+                    },
                     ..on.clone()
                 },
             );
@@ -43965,7 +44063,10 @@ mod tests {
         #[test]
         fn with_names_off_no_name_leaves_that_the_caller_did_not_send() {
             let quiet = Settings {
-                store_names: false,
+                privacy: query_log::Privacy {
+                    store_names: false,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 ..settings()
             };
             let service = serving(quiet, &["www.example.com", "mail.example.com"]);
@@ -43994,7 +44095,10 @@ mod tests {
         #[test]
         fn with_clients_off_no_network_is_shown() {
             let quiet = Settings {
-                store_clients: false,
+                privacy: query_log::Privacy {
+                    store_clients: false,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 ..settings()
             };
             let service = serving(quiet, &[]);
@@ -55167,12 +55271,18 @@ mod tests {
         async fn a_snapshot_of_other_stubs_is_refused() {
             let (server, _) = dc1().await;
             let filled = DnsService::new().built_with(Settings {
-                store_names: true,
+                privacy: query_log::Privacy {
+                    store_names: true,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 ..with_stubs(server, vec![stub("corp.example")], Arc::default())
             });
             let bytes = filled.cache_snapshot().expect("store_names is on");
             let protected = DnsService::new().built_with(Settings {
-                store_names: true,
+                privacy: query_log::Privacy {
+                    store_names: true,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 ..with_stubs(server, vec![stub("corp.example")], Arc::default())
             });
             assert!(
@@ -55180,7 +55290,10 @@ mod tests {
                 "the same stubs"
             );
             let unprotected = DnsService::new().built_with(Settings {
-                store_names: true,
+                privacy: query_log::Privacy {
+                    store_names: true,
+                    ..query_log::Privacy::STORE_ALL
+                },
                 stub_rules: vec![unprotected("corp.example")],
                 ..with_stubs(server, vec![stub("corp.example")], Arc::default())
             });
@@ -56097,7 +56210,7 @@ mod tests {
         async fn a_browse_with_store_names_off_names_no_stub_and_no_server() {
             let (server, _asked) = dc1().await;
             let mut settings = with_stubs(server, vec![stub("corp.example")], Arc::default());
-            settings.store_names = false;
+            settings.privacy.store_names = false;
             let service = DnsService::new().built_with(settings);
             let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
             answer_from(&service, &query).await;

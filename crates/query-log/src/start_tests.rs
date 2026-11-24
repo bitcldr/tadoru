@@ -14,7 +14,9 @@ const OUTER: Duration = Duration::from_secs(60);
 /// A log started the way the server starts it, that may write everything once it is open.
 fn started(state_root: &Path) -> Telemetry {
     let telemetry = TelemetryStore::start(state_root, Retention::default());
-    telemetry.store.reload(Retention::default(), true, true);
+    telemetry
+        .store
+        .reload(Retention::default(), crate::Privacy::STORE_ALL);
     telemetry
 }
 

@@ -74,7 +74,9 @@ pub(super) fn tmpfs(roots: &Roots) -> fake::Given {
 /// A log placed as `asked` says, once its place settled.
 pub(super) fn started(asked: Asked) -> Telemetry {
     let mut telemetry = TelemetryStore::start_unplaced(retention());
-    telemetry.store.reload(retention(), true, true);
+    telemetry
+        .store
+        .reload(retention(), crate::Privacy::STORE_ALL);
     telemetry.writer.place(asked);
     telemetry.store.stage.wait_while_opening(OUTER);
     telemetry

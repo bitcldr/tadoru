@@ -81,14 +81,14 @@ fn placed(roots: &Roots) -> (fake::Given, mount::Placed, Connection) {
     (fake, placed, connection)
 }
 
-fn everything() -> Privacy {
-    let privacy = Privacy::default();
-    privacy.set(true, true);
+fn everything() -> Switches {
+    let privacy = Switches::default();
+    privacy.set(crate::Privacy::STORE_ALL);
     privacy
 }
 
 /// `names` rows in each of `hours` hours, each with its own name of about 200 octets.
-fn rows_in_hours(connection: &Connection, privacy: &Privacy, hours: i64, names: i64) {
+fn rows_in_hours(connection: &Connection, privacy: &Switches, hours: i64, names: i64) {
     let start = 10 * HOUR_MS;
     for hour in 0..hours {
         let rows: Vec<QueryRow> = (0..names)
@@ -104,7 +104,7 @@ fn rows_in_hours(connection: &Connection, privacy: &Privacy, hours: i64, names: 
 fn sink_of<'a>(
     connection: &'a Connection,
     held: &'a mount::Held,
-    parts: &'a (Arc<Dropped>, Privacy, Live, Stage),
+    parts: &'a (Arc<Dropped>, Switches, Live, Stage),
 ) -> Sink<'a> {
     Sink {
         connection,

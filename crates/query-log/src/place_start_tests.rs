@@ -76,7 +76,9 @@ pub(super) fn directory(roots: &Roots, id: StoreId) -> PathBuf {
 /// A log that waits for its place, which may write everything once it is open.
 pub(super) fn unplaced() -> Telemetry {
     let telemetry = TelemetryStore::start_unplaced(retention(512));
-    telemetry.store.reload(retention(512), true, true);
+    telemetry
+        .store
+        .reload(retention(512), crate::Privacy::STORE_ALL);
     telemetry
 }
 
@@ -387,13 +389,31 @@ fn the_bound_of_a_store_in_memory_holds_through_every_reload() {
     let roots = roots();
     let _fake = tmpfs(&roots, 64 * MIB);
     let mut telemetry = TelemetryStore::start_unplaced(retention(512));
-    telemetry.store.reload(retention(512), false, true);
+    telemetry.store.reload(
+        retention(512),
+        crate::Privacy {
+            store_names: false,
+            store_clients: true,
+        },
+    );
     telemetry.writer.place(memory(&roots, ID));
     assert_eq!(settled(&telemetry.store), Lifecycle::Ready);
     assert_eq!(telemetry.store.retention().max_bytes, 50_331_648);
-    telemetry.store.reload(retention(1024), false, true);
+    telemetry.store.reload(
+        retention(1024),
+        crate::Privacy {
+            store_names: false,
+            store_clients: true,
+        },
+    );
     assert_eq!(telemetry.store.retention().max_bytes, 50_331_648);
-    telemetry.store.reload(retention(16), false, true);
+    telemetry.store.reload(
+        retention(16),
+        crate::Privacy {
+            store_names: false,
+            store_clients: true,
+        },
+    );
     assert_eq!(telemetry.store.retention().max_bytes, 16 * MIB);
 
     telemetry.log.record(named(1_000));
@@ -410,7 +430,9 @@ fn the_bound_of_a_store_in_memory_holds_through_every_reload() {
 
     let disk = tempfile::tempdir().unwrap();
     let telemetry = TelemetryStore::start(disk.path(), retention(512));
-    telemetry.store.reload(retention(1024), true, true);
+    telemetry
+        .store
+        .reload(retention(1024), crate::Privacy::STORE_ALL);
     assert_eq!(settled(&telemetry.store), Lifecycle::Ready);
     assert_eq!(telemetry.store.retention().max_bytes, 1024 * MIB);
 }

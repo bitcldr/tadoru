@@ -23,7 +23,7 @@ pub(super) struct Log {
     _dir: tempfile::TempDir,
     pub(super) path: PathBuf,
     pub(super) writer: Connection,
-    pub(super) privacy: Arc<Privacy>,
+    pub(super) privacy: Arc<Switches>,
     pub(super) live: Arc<Live>,
     pub(super) reader: Reader,
 }
@@ -41,8 +41,8 @@ pub(super) fn log_in(dir: tempfile::TempDir, live: Live) -> Log {
     let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
     let path = telemetry.store.path().unwrap().to_path_buf();
     drop(telemetry);
-    let privacy = Arc::new(Privacy::default());
-    privacy.set(true, true);
+    let privacy = Arc::new(Switches::default());
+    privacy.set(crate::Privacy::STORE_ALL);
     let live = Arc::new(live);
     let reader = Reader {
         connection: Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -230,7 +230,10 @@ fn a_live_hour_keeps_its_devices_with_the_clients_switch_off() {
         asked(HOUR + 2, 2, 1, 0, Source::Forwarded),
     ]);
     log.fold();
-    log.privacy.set(true, false);
+    log.privacy.set(crate::Privacy {
+        store_names: true,
+        store_clients: false,
+    });
     log.write(&[
         asked(HOUR - HOUR_MS + 1, 4, 1, 0, Source::Forwarded),
         asked(HOUR + 3, 3, 1, 0, Source::Forwarded),

@@ -30,9 +30,9 @@ fn a_read_of_an_hour_writes_nothing() {
     let HourFold::Counted(counted) = read_hour(
         &log.writer,
         HOUR,
-        Reading {
-            names: true,
-            clients: false,
+        Privacy {
+            store_names: true,
+            store_clients: false,
         },
     )
     .unwrap() else {
@@ -70,9 +70,9 @@ fn a_read_of_an_hour_of_updates_alone_is_empty() {
         read_hour(
             &log.writer,
             HOUR,
-            Reading {
-                names: true,
-                clients: true,
+            Privacy {
+                store_names: true,
+                store_clients: true,
             },
         )
         .unwrap(),

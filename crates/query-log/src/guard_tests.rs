@@ -55,7 +55,9 @@ fn started(roots: &Roots, storage: Storage) -> (Telemetry, fake::Given) {
         mount::AfterMake::Nothing,
     );
     let mut telemetry = TelemetryStore::start_unplaced(retention());
-    telemetry.store.reload(retention(), true, true);
+    telemetry
+        .store
+        .reload(retention(), crate::Privacy::STORE_ALL);
     telemetry.writer.place(Asked {
         storage,
         room: Room::new(64).unwrap(),

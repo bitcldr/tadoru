@@ -73,7 +73,9 @@ fn of_times(times: &[i64]) -> Bands {
 fn the_bands_follow_the_bucket_and_no_redaction() {
     let dir = tempfile::tempdir().unwrap();
     let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
-    telemetry.store.reload(Retention::default(), true, true);
+    telemetry
+        .store
+        .reload(Retention::default(), crate::Privacy::STORE_ALL);
     let times: [i64; 5] = [5, 120, 120, 4_000, 250_000];
     for (place, elapsed) in times.iter().enumerate() {
         telemetry.log.record(QueryRow {

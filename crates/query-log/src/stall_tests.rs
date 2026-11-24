@@ -126,7 +126,7 @@ fn a_reader_that_holds_the_log_at_its_size_drops_no_row() {
         ..Retention::default()
     };
     let telemetry = TelemetryStore::open(dir.path(), roomy).unwrap();
-    telemetry.store.reload(roomy, true, true);
+    telemetry.store.reload(roomy, crate::Privacy::STORE_ALL);
     let at = now_millis() - 3_600_000;
     fill(&telemetry, 0, 30_000, at);
     // Folded first, so no publication of the fold grows the data in the passes below.
@@ -156,8 +156,7 @@ fn a_reader_that_holds_the_log_at_its_size_drops_no_row() {
             max_bytes: data - 4096,
             ..Retention::default()
         },
-        true,
-        true,
+        crate::Privacy::STORE_ALL,
     );
     prune_now::ask(&path, 0)
         .recv_timeout(Duration::from_secs(30))
@@ -1213,7 +1212,9 @@ fn the_give_back_of_the_open_has_the_budget_of_a_pass() {
     controlled.cost(Step::GiveBackChunk, Duration::from_millis(15));
     let ready = gate::Gate::hold(dir.path(), gate::Point::BeforeReady).unwrap();
     let telemetry = TelemetryStore::start(dir.path(), Retention::default());
-    telemetry.store.reload(limits.get(), true, true);
+    telemetry
+        .store
+        .reload(limits.get(), crate::Privacy::STORE_ALL);
     assert!(
         ready.reached(Duration::from_secs(30)),
         "the open did not end"
@@ -1369,7 +1370,9 @@ fn a_queued_fold_that_takes_long_is_named_in_the_line() {
     let controlled = clock::control(dir.path());
     controlled.cost_part(Part::Fold, Duration::from_millis(1500));
     let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
-    telemetry.store.reload(Retention::default(), true, true);
+    telemetry
+        .store
+        .reload(Retention::default(), crate::Privacy::STORE_ALL);
     telemetry.store.fold_now(&telemetry.log).unwrap();
     let stop = Instant::now() + Duration::from_secs(30);
     let line = loop {

@@ -607,10 +607,7 @@ fn the_lists_and_the_filters_of_a_migrated_log_name_the_same_clients() {
     }
     let telemetry = TelemetryStore::open(dir.path(), KEEP_ALL).unwrap();
     let reader = telemetry.store.reader().unwrap();
-    let both = Reading {
-        names: true,
-        clients: true,
-    };
+    let both = crate::Privacy::STORE_ALL;
     let listed: Vec<(String, u64)> = top_of(&reader.connection, 0, Top::Clients, both)
         .unwrap()
         .into_iter()
@@ -854,10 +851,7 @@ fn the_measure_of_a_redaction_counts_the_text_of_a_long_address() {
         .unwrap();
     assert_eq!(keys(HOUR_MS), (1, 10, 15));
     // The text that the fold writes fits the measured key.
-    let both = Reading {
-        names: true,
-        clients: true,
-    };
+    let both = crate::Privacy::STORE_ALL;
     connection
         .execute(
             "INSERT INTO queries (id, at, client, qtype, rcode, answers, elapsed_us, source)

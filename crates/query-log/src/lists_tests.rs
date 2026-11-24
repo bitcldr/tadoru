@@ -9,9 +9,9 @@ use super::*;
 const HOUR: i64 = 400 * 24 * HOUR_MS;
 
 /// Every switch on.
-const BOTH: Reading = Reading {
-    names: true,
-    clients: true,
+const BOTH: Privacy = Privacy {
+    store_names: true,
+    store_clients: true,
 };
 
 /// A log at the newest version, opened on a connection of the test's own, with no writer. The
@@ -288,9 +288,9 @@ fn names_off_lists_no_blocked_name_and_still_counts_types_and_codes() {
             ..Row::asked(28, 5)
         }],
     );
-    let off = Reading {
-        names: false,
-        clients: true,
+    let off = Privacy {
+        store_names: false,
+        store_clients: true,
     };
     assert!(blocked_of(&connection, HOUR, off).unwrap().is_empty());
     assert_eq!(
@@ -408,7 +408,9 @@ fn every_list_of_an_hour_sums_to_its_total() {
 /// leaves it.
 fn served(state_root: &Path) -> Telemetry {
     let telemetry = TelemetryStore::open(state_root, Retention::default()).unwrap();
-    telemetry.store.reload(Retention::default(), true, true);
+    telemetry
+        .store
+        .reload(Retention::default(), crate::Privacy::STORE_ALL);
     telemetry
 }
 
@@ -749,7 +751,13 @@ fn names_off_keeps_the_blocked_names_that_are_there() {
     let dir = tempfile::tempdir().unwrap();
     let telemetry = served(dir.path());
     two_hours(&telemetry);
-    telemetry.store.reload(Retention::default(), false, true);
+    telemetry.store.reload(
+        Retention::default(),
+        crate::Privacy {
+            store_names: false,
+            store_clients: true,
+        },
+    );
     let third = HOUR + 2 * HOUR_MS;
     for row in [
         QueryRow::new(HOUR + 6, 33, 0, Source::Blocked),
@@ -816,14 +824,22 @@ fn an_hour_is_exact_only_where_its_list_sums_to_its_blocks() {
     assert_eq!(exact(old), (false, true));
 
     // An hour first folded with `store_names` off.
-    telemetry.store.reload(Retention::default(), false, true);
+    telemetry.store.reload(
+        Retention::default(),
+        crate::Privacy {
+            store_names: false,
+            store_clients: true,
+        },
+    );
     let off = HOUR + 6 * HOUR_MS;
     telemetry
         .log
         .record(QueryRow::new(off + 1, 1, 0, Source::Blocked));
     telemetry.store.fold_now(&telemetry.log).unwrap();
     assert_eq!(exact(off), (false, true));
-    telemetry.store.reload(Retention::default(), true, true);
+    telemetry
+        .store
+        .reload(Retention::default(), crate::Privacy::STORE_ALL);
 
     // Every hour after a purge of `name`.
     telemetry
@@ -1092,13 +1108,21 @@ fn exact_says_whether_every_hour_of_the_range_holds_its_whole_list() {
     assert!(!reader().top_blocked(old, old, 5).unwrap().exact);
 
     // An hour first folded with `store_names` off.
-    telemetry.store.reload(Retention::default(), false, true);
+    telemetry.store.reload(
+        Retention::default(),
+        crate::Privacy {
+            store_names: false,
+            store_clients: true,
+        },
+    );
     let off = hours(6);
     telemetry
         .log
         .record(QueryRow::new(off + 1, 1, 0, Source::Blocked));
     telemetry.store.fold_now(&telemetry.log).unwrap();
-    telemetry.store.reload(Retention::default(), true, true);
+    telemetry
+        .store
+        .reload(Retention::default(), crate::Privacy::STORE_ALL);
     assert!(!reader().top_blocked(off, off, 5).unwrap().exact);
 
     // Every hour after a purge of `name`.

@@ -465,7 +465,9 @@ fn main() {
     std::fs::create_dir_all(&settings.dir).expect("the directory of the store");
     let telemetry =
         TelemetryStore::open(&settings.dir, settings.retention).expect("the store opens");
-    telemetry.store.reload(settings.retention, true, true);
+    telemetry
+        .store
+        .reload(settings.retention, query_log::Privacy::STORE_ALL);
 
     let began = Instant::now();
     // A store from an earlier run goes on after its newest row.

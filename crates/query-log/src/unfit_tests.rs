@@ -86,7 +86,7 @@ fn retention(stats_days: u64) -> Retention {
 
 fn started(roots: &Roots, retention: Retention) -> Telemetry {
     let mut telemetry = TelemetryStore::start_unplaced(retention);
-    telemetry.store.reload(retention, true, true);
+    telemetry.store.reload(retention, crate::Privacy::STORE_ALL);
     telemetry.writer.place(roots.asked(retention));
     assert_eq!(
         telemetry.store.stage.wait_while_opening(OUTER),
@@ -193,7 +193,9 @@ fn counts_that_outgrow_the_room_turn_the_store_off_at_the_next_pass() {
     // its judgment, with a stall reported meanwhile.
     let fitting = held_at_the_bounds(&roots);
     let unfit_read = Gate::hold(&roots.directory(), Point::AfterBounds).unwrap();
-    telemetry.store.reload(retention(1826), true, true);
+    telemetry
+        .store
+        .reload(retention(1826), crate::Privacy::STORE_ALL);
     drop(fitting);
     assert!(unfit_read.reached(OUTER));
     telemetry
@@ -214,7 +216,9 @@ fn counts_that_outgrow_the_room_turn_the_store_off_at_the_next_pass() {
         "a log that is off is not full"
     );
 
-    telemetry.store.reload(retention(30), true, true);
+    telemetry
+        .store
+        .reload(retention(30), crate::Privacy::STORE_ALL);
     std::thread::sleep(BATCH_WAIT * 3);
     assert_eq!(telemetry.store.lifecycle(), Lifecycle::Failed);
     assert_eq!(rows_in(&roots.directory().join(FILE)), 12);
@@ -229,7 +233,9 @@ fn a_reload_after_the_read_of_the_bounds_waits_for_the_next_pass() {
     let _fake = roots.tmpfs();
     let telemetry = started(&roots, retention(30));
     let first = held_at_the_bounds(&roots);
-    telemetry.store.reload(retention(1826), true, true);
+    telemetry
+        .store
+        .reload(retention(1826), crate::Privacy::STORE_ALL);
     let second = Gate::hold(&roots.directory(), Point::AfterBounds).unwrap();
     drop(first);
     assert!(second.reached(OUTER));
@@ -253,10 +259,14 @@ fn bounds_read_unfit_turn_the_store_off_whatever_comes_after_the_read() {
     let telemetry = started(&roots, retention(30));
     let fitting = held_at_the_bounds(&roots);
     let unfit_read = Gate::hold(&roots.directory(), Point::AfterBounds).unwrap();
-    telemetry.store.reload(retention(1826), true, true);
+    telemetry
+        .store
+        .reload(retention(1826), crate::Privacy::STORE_ALL);
     drop(fitting);
     assert!(unfit_read.reached(OUTER));
-    telemetry.store.reload(retention(30), true, true);
+    telemetry
+        .store
+        .reload(retention(30), crate::Privacy::STORE_ALL);
     drop(unfit_read);
     wait_for_off(&telemetry.store);
     assert_eq!(telemetry.store.off(), Some(Off::Unfit(unfit(1826))));
@@ -279,7 +289,9 @@ fn the_prune_of_a_pass_takes_the_bounds_that_the_pass_read() {
 
         let first = held_at_the_bounds(&roots);
         let second = Gate::hold(&roots.directory(), Point::AfterBounds).unwrap();
-        telemetry.store.reload(kept_for(10), true, true);
+        telemetry
+            .store
+            .reload(kept_for(10), crate::Privacy::STORE_ALL);
         if reload_before_the_read {
             // The pass held now read 30 days; the next one reads 10, and is asked to prune.
             drop(first);
@@ -352,7 +364,9 @@ fn the_move_off_ends_the_pass_and_counts_the_queue() {
     for _ in 0..3 {
         telemetry.log.dropped.record(now_ms());
     }
-    telemetry.store.reload(retention(1826), true, true);
+    telemetry
+        .store
+        .reload(retention(1826), crate::Privacy::STORE_ALL);
     drop(fitting);
     assert!(judged.reached(OUTER));
     record(&telemetry, 5);
@@ -441,7 +455,9 @@ fn a_store_that_never_got_ready_has_no_effective_place() {
     std::fs::set_permissions(roots.directory(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let gate = Gate::hold(&roots.directory(), Point::BeforeReady).unwrap();
     let mut telemetry = TelemetryStore::start_unplaced(retention(30));
-    telemetry.store.reload(retention(30), true, true);
+    telemetry
+        .store
+        .reload(retention(30), crate::Privacy::STORE_ALL);
     telemetry.writer.place(roots.asked(retention(30)));
     assert!(gate.reached(OUTER));
     let moved = roots.runtime.join("moved");
@@ -463,7 +479,9 @@ fn a_store_that_never_got_ready_has_no_effective_place() {
     std::fs::set_permissions(roots.directory(), std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(roots.directory().join(FILE), vec![7u8; 8192]).unwrap();
     let mut telemetry = TelemetryStore::start_unplaced(retention(30));
-    telemetry.store.reload(retention(30), true, true);
+    telemetry
+        .store
+        .reload(retention(30), crate::Privacy::STORE_ALL);
     telemetry.writer.place(roots.asked(retention(30)));
     assert_eq!(
         telemetry.store.stage.wait_while_opening(OUTER),
@@ -484,7 +502,7 @@ fn a_store_that_never_got_ready_has_no_effective_place() {
         ..roots.asked(retention(30))
     };
     let mut first = TelemetryStore::start_unplaced(retention(30));
-    first.store.reload(retention(30), true, true);
+    first.store.reload(retention(30), crate::Privacy::STORE_ALL);
     first.writer.place(from_file());
     assert_eq!(
         first.store.stage.wait_while_opening(OUTER),
@@ -505,7 +523,9 @@ fn a_store_that_never_got_ready_has_no_effective_place() {
         place_file::hook::Outcome::Fail,
     );
     let mut telemetry = TelemetryStore::start_unplaced(retention(30));
-    telemetry.store.reload(retention(30), true, true);
+    telemetry
+        .store
+        .reload(retention(30), crate::Privacy::STORE_ALL);
     telemetry.writer.place(from_file());
     assert_eq!(
         telemetry.store.stage.wait_while_opening(OUTER),
@@ -534,7 +554,9 @@ fn a_place_file_that_does_not_read_in_memory_reports_the_old_copy_as_not_known()
     let mut asked = roots.asked(retention(30));
     asked.id = IdFrom::PlaceFile;
     let mut telemetry = TelemetryStore::start_unplaced(retention(30));
-    telemetry.store.reload(retention(30), true, true);
+    telemetry
+        .store
+        .reload(retention(30), crate::Privacy::STORE_ALL);
     telemetry.writer.place(asked);
     assert_eq!(
         telemetry.store.stage.wait_while_opening(OUTER),
@@ -572,7 +594,9 @@ fn the_move_off_leaves_an_owed_scrub_to_the_next_start() {
         let _fake = roots.tmpfs();
         // A room of 64 MiB, which holds the copy that a redaction measures.
         let mut telemetry = TelemetryStore::start_unplaced(retention(30));
-        telemetry.store.reload(retention(30), true, true);
+        telemetry
+            .store
+            .reload(retention(30), crate::Privacy::STORE_ALL);
         telemetry.writer.place(Asked {
             room: Room::new(64).unwrap(),
             ..roots.asked(retention(30))
@@ -606,7 +630,9 @@ fn the_move_off_leaves_an_owed_scrub_to_the_next_start() {
 
         // The redaction goes into the pass after the held one, which reads bounds that do not fit.
         let fitting = held_at_the_bounds(&roots);
-        telemetry.store.reload(retention(1826), true, true);
+        telemetry
+            .store
+            .reload(retention(1826), crate::Privacy::STORE_ALL);
         let (redaction_done, redaction) = std::sync::mpsc::channel();
         telemetry
             .log
@@ -643,7 +669,7 @@ fn the_move_off_leaves_an_owed_scrub_to_the_next_start() {
         stop.recv_timeout(Duration::from_secs(30))
             .expect("the stop ends within 30 s");
         let mut again = TelemetryStore::start_unplaced(retention(30));
-        again.store.reload(retention(30), true, true);
+        again.store.reload(retention(30), crate::Privacy::STORE_ALL);
         again.writer.place(Asked {
             room: Room::new(64).unwrap(),
             ..roots.asked(retention(30))
@@ -679,7 +705,9 @@ fn the_reports_of_a_store_are_one_read() {
     // The writer at the judgment of bounds that do not fit.
     let fitting = held_at_the_bounds(&roots);
     let unfit_read = Gate::hold(&roots.directory(), Point::AfterBounds).unwrap();
-    telemetry.store.reload(retention(1826), true, true);
+    telemetry
+        .store
+        .reload(retention(1826), crate::Privacy::STORE_ALL);
     drop(fitting);
     assert!(unfit_read.reached(OUTER));
 

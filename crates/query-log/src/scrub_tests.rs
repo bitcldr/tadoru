@@ -232,9 +232,9 @@ fn writer_at(path: &Path) -> Connection {
 }
 
 /// What may be written: every column.
-fn everything() -> Privacy {
-    let privacy = Privacy::default();
-    privacy.set(true, true);
+fn everything() -> Switches {
+    let privacy = Switches::default();
+    privacy.set(crate::Privacy::STORE_ALL);
     privacy
 }
 
@@ -260,7 +260,9 @@ fn scrub_to_the_end(scrub: &mut Scrub, connection: &Connection, path: &Path) -> 
 fn started(state_root: &Path) -> Telemetry {
     let scrubbed = Gate::hold(state_root, Point::Scrubbed).unwrap();
     let telemetry = TelemetryStore::open(state_root, Retention::default()).unwrap();
-    telemetry.store.reload(Retention::default(), true, true);
+    telemetry
+        .store
+        .reload(Retention::default(), crate::Privacy::STORE_ALL);
     assert!(scrubbed.reached(OUTER), "the start's scrub never ended");
     drop(scrubbed);
     // The fold of the writer counts as the pass that is due, so no fold on a snapshot cuts the log
@@ -808,7 +810,9 @@ fn the_guard_sets_the_writer_back() {
 fn child_redacts_the_log() {
     if let Some(root) = std::env::var_os(gate::ROOT) {
         let telemetry = TelemetryStore::open(Path::new(&root), Retention::default()).unwrap();
-        telemetry.store.reload(Retention::default(), true, true);
+        telemetry
+            .store
+            .reload(Retention::default(), crate::Privacy::STORE_ALL);
         let _ = telemetry
             .log
             .redact(Column::Name, true, "alice", now_millis());

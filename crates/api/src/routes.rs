@@ -16134,9 +16134,10 @@ mod tests {
     ) -> query_log::Telemetry {
         let telemetry =
             query_log::TelemetryStore::start(state_root, query_log::Retention::default());
-        telemetry
-            .store
-            .reload(query_log::Retention::default(), true, true);
+        telemetry.store.reload(
+            query_log::Retention::default(),
+            query_log::Privacy::STORE_ALL,
+        );
         state.queries = Some(std::sync::Arc::new(telemetry.store.clone()));
         state.query_log = Some(telemetry.log.clone());
         telemetry
@@ -16712,9 +16713,10 @@ mod tests {
             let earlier =
                 query_log::TelemetryStore::open(root.path(), query_log::Retention::default())
                     .unwrap();
-            earlier
-                .store
-                .reload(query_log::Retention::default(), true, true);
+            earlier.store.reload(
+                query_log::Retention::default(),
+                query_log::Privacy::STORE_ALL,
+            );
             earlier.log.record(query_log::QueryRow {
                 client: Some(std::net::IpAddr::from([192, 0, 2, 1])),
                 ..query_log::QueryRow::new(1_000, 1, 0, query_log::Source::Forwarded)
@@ -16752,9 +16754,10 @@ mod tests {
             1
         );
 
-        telemetry
-            .store
-            .reload(query_log::Retention::default(), true, true);
+        telemetry.store.reload(
+            query_log::Retention::default(),
+            query_log::Privacy::STORE_ALL,
+        );
         let (status, body) = call(&router, clients()).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let cleared: serde_json::Value = serde_json::from_str(&body).unwrap();
@@ -18067,8 +18070,7 @@ mod tests {
                 max_age: std::time::Duration::from_secs(400 * 24 * 60 * 60),
                 ..query_log::Retention::default()
             },
-            true,
-            true,
+            query_log::Privacy::STORE_ALL,
         );
         let hour = 3_600_000_i64;
         // A fixed `to` half an hour into an hour in the past, so the clock cannot move it.

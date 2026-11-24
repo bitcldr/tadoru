@@ -2462,8 +2462,7 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         // blocks stays in the snapshot until the code that acts on a group reads it.
         clients: std::sync::Arc::new(clients.clients().clone()),
         // Applied where the row is made, so what is not written cannot leak.
-        store_names: settings.store_names(),
-        store_clients: settings.store_clients(),
+        privacy: privacy_of(settings),
         // The names this server answers for itself, compiled where the revision was checked.
         // The snapshot's own pointer,
         // cloned rather than the zones behind it, so building settings for a revision copies no
@@ -2539,6 +2538,14 @@ fn retention(settings: &config::Server) -> Retention {
         max_age: Duration::from_secs(u64::from(settings.retention_days()) * DAY),
         max_bytes: u64::from(settings.retention_mib()) * 1024 * 1024,
         stats_max_age: Duration::from_secs(u64::from(settings.stats_retention_days()) * DAY),
+    }
+}
+
+/// What a row of the query log may hold, from the two privacy settings of a generation.
+fn privacy_of(settings: &config::Server) -> query_log::Privacy {
+    query_log::Privacy {
+        store_names: settings.store_names(),
+        store_clients: settings.store_clients(),
     }
 }
 
@@ -3030,11 +3037,7 @@ impl Reload {
         // The other order left a window that
         // wrote a name after `store_names` went false. Found by review.
         if let Some(queries) = &self.queries {
-            queries.reload(
-                retention(settings),
-                settings.store_names(),
-                settings.store_clients(),
-            );
+            queries.reload(retention(settings), privacy_of(settings));
         }
 
         // The outbound rules of the encrypted forwarders before the pipeline, the direction of the

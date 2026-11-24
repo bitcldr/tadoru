@@ -19,7 +19,9 @@ const OUTER: Duration = Duration::from_secs(60);
 fn started(state_root: &Path) -> Telemetry {
     let scrubbed = Gate::hold(state_root, Point::Scrubbed).unwrap();
     let telemetry = TelemetryStore::open(state_root, Retention::default()).unwrap();
-    telemetry.store.reload(Retention::default(), true, true);
+    telemetry
+        .store
+        .reload(Retention::default(), crate::Privacy::STORE_ALL);
     assert!(scrubbed.reached(OUTER), "the start's scrub never ended");
     drop(scrubbed);
     telemetry.store.fold_now(&telemetry.log).unwrap();

@@ -74,7 +74,7 @@ fn reading(
     let retention = over_by(data, over);
     let telemetry = TelemetryStore::open(dir, retention).unwrap();
     let held = held::at(&path, &[Stop::Pending]);
-    telemetry.store.reload(retention, true, true);
+    telemetry.store.reload(retention, crate::Privacy::STORE_ALL);
     held.reached(Stop::Pending);
     (telemetry, path, held, data)
 }
@@ -161,7 +161,7 @@ fn a_lower_size_during_a_deferral_prunes_at_the_next_turn() {
     assert_eq!(count(&telemetry), ROWS, "control: the prune waited");
 
     let lower = over_by(data, 2 * super::folding::GROWTH_FLOOR);
-    telemetry.store.reload(lower, true, true);
+    telemetry.store.reload(lower, crate::Privacy::STORE_ALL);
     wait_for_a_prune(&telemetry, "no turn pruned past the margin");
     assert!(!held.ended_now(), "control: the fold still reads");
     held.go();

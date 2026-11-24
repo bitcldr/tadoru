@@ -5,7 +5,7 @@ use rusqlite::{Connection, OpenFlags};
 
 use super::{Filter, MAX_VALUES, NameFilter, NamePart, Values};
 use crate::{
-    Cursor, Kind, Live, PolicyState, Privacy, QueryRow, Reader, Retention, Source, TelemetryStore,
+    Cursor, Kind, Live, PolicyState, QueryRow, Reader, Retention, Source, Switches, TelemetryStore,
     write_batch,
 };
 
@@ -15,8 +15,8 @@ fn written(rows: &[QueryRow]) -> (tempfile::TempDir, Reader) {
     let telemetry = TelemetryStore::open(dir.path(), Retention::default()).unwrap();
     let path = telemetry.store.path().unwrap().to_path_buf();
     drop(telemetry);
-    let privacy = Privacy::default();
-    privacy.set(true, true);
+    let privacy = Switches::default();
+    privacy.set(crate::Privacy::STORE_ALL);
     write_batch(
         &Connection::open(&path).unwrap(),
         rows,

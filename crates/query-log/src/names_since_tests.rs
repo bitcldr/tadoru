@@ -67,13 +67,16 @@ fn no_list_that_names_a_key_answers_none() {
     let log = log();
     assert_eq!(since(&log, 0, i64::MAX, LATER), [None; 3]);
 
-    log.privacy.set(false, false);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: false,
+    });
     log.write(&[blocked(back(3) + 1, Some("ads.example."), 1)]);
     log.fold();
     assert_eq!(log.buckets(), 1, "control: the hour has its bucket");
     assert_eq!(since(&log, 0, i64::MAX, LATER), [None; 3]);
 
-    log.privacy.set(true, true);
+    log.privacy.set(crate::Privacy::STORE_ALL);
     log.write(&[QueryRow {
         client: None,
         ..blocked(back(2) + 1, None, 1)
@@ -125,13 +128,19 @@ fn the_share_moves_names_since_to_the_oldest_hour_it_kept() {
 #[test]
 fn each_list_answers_the_oldest_hour_of_its_own() {
     let log = log();
-    log.privacy.set(false, true);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: true,
+    });
     log.write(&[blocked(back(3) + 1, Some("ads.example."), 1)]);
     log.fold();
-    log.privacy.set(true, true);
+    log.privacy.set(crate::Privacy::STORE_ALL);
     log.write(&[blocked(back(2) + 1, Some("ads.example."), 1)]);
     log.fold();
-    log.privacy.set(true, false);
+    log.privacy.set(crate::Privacy {
+        store_names: true,
+        store_clients: false,
+    });
     log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
     log.fold();
 
@@ -207,7 +216,10 @@ fn a_live_hour_with_names_off_keeps_its_folded_names() {
     let log = log();
     log.write(&[blocked(HOUR + 1, Some("ads.example."), 1)]);
     log.fold();
-    log.privacy.set(false, true);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: true,
+    });
     log.write(&[blocked(HOUR + 2, Some("new.example."), 1)]);
     assert_eq!(since(&log, HOUR, HOUR, NOW), [Some(HOUR); 3]);
     assert!(
@@ -333,10 +345,13 @@ fn a_later_hour_counted_with_a_switch_off_is_missing() {
         let log = log();
         log.write(&[blocked(back(3) + 1, Some("ads.example."), 1)]);
         log.fold();
-        log.privacy.set(names, clients);
+        log.privacy.set(crate::Privacy {
+            store_names: names,
+            store_clients: clients,
+        });
         log.write(&[blocked(back(2) + 1, Some("ads.example."), 1)]);
         log.fold();
-        log.privacy.set(true, true);
+        log.privacy.set(crate::Privacy::STORE_ALL);
         log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
         log.fold();
 
@@ -360,10 +375,13 @@ fn a_later_hour_counted_with_a_switch_off_is_missing() {
 #[test]
 fn an_hour_before_names_since_is_not_missing() {
     let log = log();
-    log.privacy.set(false, true);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: true,
+    });
     log.write(&[blocked(back(3) + 1, Some("ads.example."), 1)]);
     log.fold();
-    log.privacy.set(true, true);
+    log.privacy.set(crate::Privacy::STORE_ALL);
     log.write(&[blocked(back(2) + 1, Some("ads.example."), 1)]);
     log.fold();
     let control = since(&log, 0, i64::MAX, LATER);
@@ -446,7 +464,10 @@ fn the_current_hour_answers_from_its_rows() {
         let log = log();
         log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
         log.fold();
-        log.privacy.set(names, true);
+        log.privacy.set(crate::Privacy {
+            store_names: names,
+            store_clients: true,
+        });
         log.write(&[blocked(HOUR + 1, Some("now.example."), 2)]);
         assert_eq!(missing(&log, back(1), HOUR, NOW), expected, "names {names}");
     }
@@ -458,7 +479,10 @@ fn the_current_hour_answers_from_its_rows() {
         blocked(HOUR + 1, Some("now.example."), 2),
     ]);
     log.fold();
-    log.privacy.set(false, true);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: true,
+    });
     log.write(&[blocked(HOUR + 2, Some("new.example."), 2)]);
     assert_eq!(
         missing(&log, back(1), HOUR, NOW),
@@ -470,10 +494,13 @@ fn the_current_hour_answers_from_its_rows() {
     let log = super::live_tests::log();
     log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
     log.fold();
-    log.privacy.set(false, true);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: true,
+    });
     log.write(&[blocked(HOUR + 1, Some("now.example."), 2)]);
     log.fold();
-    log.privacy.set(true, true);
+    log.privacy.set(crate::Privacy::STORE_ALL);
     log.write(&[blocked(HOUR + 2, Some("new.example."), 2)]);
     assert_eq!(
         missing(&log, back(1), HOUR, NOW),
@@ -513,10 +540,13 @@ fn an_uncounted_current_hour_answers_from_its_bucket() {
         let log = log_with(Live::bounded(1));
         log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
         log.fold();
-        log.privacy.set(names, true);
+        log.privacy.set(crate::Privacy {
+            store_names: names,
+            store_clients: true,
+        });
         log.write(&[blocked(HOUR + 1, Some("now.example."), 2)]);
         log.fold();
-        log.privacy.set(true, true);
+        log.privacy.set(crate::Privacy::STORE_ALL);
         log.write(&[
             blocked(HOUR + 2, Some("a.example."), 2),
             blocked(HOUR + 3, Some("b.example."), 2),
@@ -551,7 +581,10 @@ fn an_hour_with_no_blocked_question_misses_no_blocked_name() {
     let log = log();
     log.write(&[blocked(back(2) + 1, Some("ads.example."), 1)]);
     log.fold();
-    log.privacy.set(false, true);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: true,
+    });
     log.write(&[allowed(back(1) + 1)]);
     log.fold();
     assert_eq!(since(&log, 0, i64::MAX, LATER)[2], Some(back(2)), "control");
@@ -560,7 +593,10 @@ fn an_hour_with_no_blocked_question_misses_no_blocked_name() {
     let log = super::live_tests::log();
     log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
     log.fold();
-    log.privacy.set(false, true);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: true,
+    });
     log.write(&[allowed(HOUR + 1)]);
     assert_eq!(missing(&log, back(1), HOUR, NOW), [true, false, false]);
 }
@@ -592,10 +628,13 @@ fn a_cut_list_is_not_exact_and_misses_no_name() {
 #[test]
 fn an_hour_before_names_since_with_no_blocked_question_keeps_the_list_exact() {
     let log = log();
-    log.privacy.set(false, true);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: true,
+    });
     log.write(&[asked(back(2) + 1, 1, 1, 0, Source::Forwarded)]);
     log.fold();
-    log.privacy.set(true, true);
+    log.privacy.set(crate::Privacy::STORE_ALL);
     log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
     log.fold();
     assert_eq!(log.buckets(), 2, "control: both hours have their buckets");

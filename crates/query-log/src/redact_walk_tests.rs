@@ -153,7 +153,10 @@ fn the_walk_follows_the_passes_of_the_fold() {
             log.write(&in_hour(HOUR - back * HOUR_MS, 5));
         }
         log.fold();
-        log.privacy.set(seeded.below(2) == 0, seeded.below(2) == 0);
+        log.privacy.set(crate::Privacy {
+            store_names: seeded.below(2) == 0,
+            store_clients: seeded.below(2) == 0,
+        });
         let many = 1 + seeded.below(300);
         let mut at = HOUR;
         let mut seen = vec![HOUR];
@@ -466,9 +469,12 @@ fn a_fold_that_rebuilds_an_hour_twice_stays_under_its_figure() {
     for hour in 0..25 {
         log.write(&long_named(HOUR - (40 - hour) * HOUR_MS, 200, 1000));
     }
-    log.privacy.set(false, true);
+    log.privacy.set(crate::Privacy {
+        store_names: false,
+        store_clients: true,
+    });
     fold_all(&log);
-    log.privacy.set(true, true);
+    log.privacy.set(crate::Privacy::STORE_ALL);
     for hour in 0..25 {
         log.write(&in_hour(HOUR - (40 - hour) * HOUR_MS + 900_000, 1));
     }

@@ -3743,7 +3743,9 @@ mod tests {
         let scrubbed = Gate::hold(&what.state_root, Point::Scrubbed).unwrap();
         let telemetry =
             ::query_log::TelemetryStore::open(&what.state_root, Default::default()).unwrap();
-        telemetry.store.reload(Default::default(), true, true);
+        telemetry
+            .store
+            .reload(Default::default(), ::query_log::Privacy::STORE_ALL);
         assert!(scrubbed.reached(outer), "the start's scrub never ended");
         drop(scrubbed);
         let marker = "zqarchivedpathvx";

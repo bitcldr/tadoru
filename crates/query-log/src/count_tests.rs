@@ -12,7 +12,7 @@ use super::live_tests::{EVERY, HOUR, NOW, asked, log, log_with, questions, seen}
 use super::*;
 
 /// A redaction of `name` on `connection`, as the writer thread runs it, with its answer.
-fn redact_names(connection: &Connection, log_live: &Arc<Live>, privacy: &Privacy) {
+fn redact_names(connection: &Connection, log_live: &Arc<Live>, privacy: &Switches) {
     let (done, answer) = mpsc::channel();
     do_work(
         connection,

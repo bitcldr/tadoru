@@ -399,7 +399,7 @@ impl Retention {
 /// `store_names` was turned off still carries a name, and a redaction that ran in
 /// between has been undone. Found by review.
 #[derive(Debug)]
-pub struct Privacy {
+pub(crate) struct Switches {
     /// Both switches in one value, as two bits. Two atomics let a row see a name
     /// allowed and a client refused when the operator had turned both off, which is
     /// a configuration that never existed. Found by review, and it is the same
@@ -407,16 +407,27 @@ pub struct Privacy {
     switches: AtomicU8,
 }
 
-/// What one row may carry, from one read of the switches.
+/// Which facts a row of the query log may hold: the settings `store_names` and `store_clients`,
+/// read together.
 ///
-/// Two fields rather than a call per column, because every column of one row must
-/// answer the same reading.
+/// One value and not two arguments, so a call site names each switch, and every column of one row
+/// answers the same reading of both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Reading {
-    /// Whether the question's name, and everything else that is a name, is written.
-    names: bool,
-    /// Whether who asked is written: the address, and the client name with it.
-    clients: bool,
+pub struct Privacy {
+    /// Whether a row holds the name that was asked for, and everything else that is a name: the
+    /// upstream, the rule, the name and the chain of a block, and the path.
+    pub store_names: bool,
+    /// Whether a row holds who asked: the address, the relay, the client name, the groups and the
+    /// transport.
+    pub store_clients: bool,
+}
+
+impl Privacy {
+    /// Both switches on, which is the default of `server.toml`.
+    pub const STORE_ALL: Self = Self {
+        store_names: true,
+        store_clients: true,
+    };
 }
 
 /// The bit that says a name may be written.
@@ -433,7 +444,7 @@ const CLIENTS: u8 = 0b010;
 /// would carry names the running configuration had turned off. Found by review.
 const KNOWN: u8 = 0b100;
 
-impl Default for Privacy {
+impl Default for Switches {
     /// Nothing, until a generation says otherwise.
     ///
     /// Fail closed. The store opens before the configuration is read, and its first
@@ -447,14 +458,14 @@ impl Default for Privacy {
     }
 }
 
-impl Privacy {
+impl Switches {
     /// Write these from the next row on.
-    pub fn set(&self, names: bool, clients: bool) {
+    pub(crate) fn set(&self, privacy: Privacy) {
         let mut switches = KNOWN;
-        if names {
+        if privacy.store_names {
             switches |= NAMES;
         }
-        if clients {
+        if privacy.store_clients {
             switches |= CLIENTS;
         }
         self.switches.store(switches, Ordering::Relaxed);
@@ -465,11 +476,11 @@ impl Privacy {
     /// One row asks once. Two reads can straddle a change, and a switch covers several
     /// columns, so two reads wrote a row that held the address of a client and dropped
     /// its name. Found by review.
-    fn reading(&self) -> Reading {
+    fn reading(&self) -> Privacy {
         let switches = self.switches.load(Ordering::Relaxed);
-        Reading {
-            names: switches & NAMES != 0,
-            clients: switches & CLIENTS != 0,
+        Privacy {
+            store_names: switches & NAMES != 0,
+            store_clients: switches & CLIENTS != 0,
         }
     }
 
@@ -1546,7 +1557,7 @@ pub struct TelemetryStore {
     /// without a restart.
     limits: Arc<Limits>,
     /// What the writer may write, shared for the same reason.
-    privacy: Arc<Privacy>,
+    privacy: Arc<Switches>,
     /// Whether the database is open yet. A read before it is answers `Starting`.
     stage: Arc<Stage>,
     /// What the live read shares: its bound, and the newest row that the writer wrote per hour.
@@ -2652,7 +2663,7 @@ impl TelemetryStore {
         let dropped = Arc::new(Dropped::default());
         let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let limits = Arc::new(Limits::new(retention));
-        let privacy = Arc::new(Privacy::default());
+        let privacy = Arc::new(Switches::default());
         let live = Arc::new(Live::default());
         let stage = Arc::new(match &opened {
             Opened::Now(_, at) => Stage::ready_at(at.effective()),
@@ -2835,9 +2846,9 @@ impl TelemetryStore {
     /// leaves out what is turned off as it makes the row, and this is the last point
     /// before the disk, which is where a query that read the old settings and
     /// finished after the change is caught.
-    pub fn reload(&self, retention: Retention, store_names: bool, store_clients: bool) {
+    pub fn reload(&self, retention: Retention, privacy: Privacy) {
         self.limits.set(retention);
-        self.privacy.set(store_names, store_clients);
+        self.privacy.set(privacy);
     }
 
     /// What the writer is pruning to now.
@@ -2910,7 +2921,7 @@ impl TelemetryStore {
 pub struct Reader {
     connection: mount::ReadOnly,
     /// The switches of the writer, so a live read of an hour follows them as the folding does.
-    privacy: Arc<Privacy>,
+    privacy: Arc<Switches>,
     /// What the live read shares with the writer and the other readers of the store.
     live: Arc<Live>,
 }
@@ -3276,7 +3287,7 @@ fn write_rows(
     waiting: &std::sync::mpsc::Receiver<Work>,
     dropped: &Arc<Dropped>,
     retention: &Arc<Limits>,
-    privacy: &Arc<Privacy>,
+    privacy: &Arc<Switches>,
     live: &Live,
     file: &mount::StoreFile,
     stopping: &Arc<std::sync::atomic::AtomicBool>,
@@ -4001,7 +4012,7 @@ fn write_and_clear(
     connection: &Connection,
     batch: &mut Vec<QueryRow>,
     dropped: &Arc<Dropped>,
-    privacy: &Privacy,
+    privacy: &Switches,
     live: &Live,
 ) {
     write_and_clear_as(connection, batch, dropped, privacy, live, false);
@@ -4013,7 +4024,7 @@ fn write_and_clear_as(
     connection: &Connection,
     batch: &mut Vec<QueryRow>,
     dropped: &Arc<Dropped>,
-    privacy: &Privacy,
+    privacy: &Switches,
     live: &Live,
     in_memory: bool,
 ) -> bool {
@@ -4115,7 +4126,7 @@ pub(crate) mod written_batches {
 struct Sink<'a> {
     connection: &'a Connection,
     dropped: &'a Arc<Dropped>,
-    privacy: &'a Privacy,
+    privacy: &'a Switches,
     live: &'a Live,
     memory: Option<&'a mount::Held>,
     stage: &'a Stage,
@@ -4365,7 +4376,7 @@ fn batch_was_full(error: &StoreError) -> bool {
 fn do_work(
     connection: &Connection,
     work: Work,
-    privacy: &Privacy,
+    privacy: &Switches,
     scrub: &mut scrub::Scrub,
     folding: &mut folding::Folding,
     path: &Path,
@@ -4402,7 +4413,7 @@ type FoldRoom<'a> = &'a dyn Fn(&Connection, &[HourFold]) -> Result<(), StoreErro
 fn do_work_checked(
     connection: &Connection,
     work: Work,
-    privacy: &Privacy,
+    privacy: &Switches,
     scrub: &mut scrub::Scrub,
     folding: &mut folding::Folding,
     path: &Path,
@@ -4550,7 +4561,7 @@ fn redact_column(
     purge: bool,
     who: &str,
     at: i64,
-    privacy: &Privacy,
+    privacy: &Switches,
 ) -> Result<usize, StoreError> {
     // One transaction, so the rows and the record of the redaction cannot disagree about whether it
     // happened. Clearing the name clears every column that holds one. The rule a block matched, the
@@ -4666,7 +4677,7 @@ fn purge_lists(connection: &Connection, column: Column) -> Result<(), StoreError
 /// row that the redaction clears. A fold after it adds them to what the rows carry then, and so
 /// never lowers them. The maintainer chose to keep them,
 /// because they name no machine.
-fn keep_counts(connection: &Connection, privacy: &Privacy) -> Result<(), StoreError> {
+fn keep_counts(connection: &Connection, privacy: &Switches) -> Result<(), StoreError> {
     fold_pending(connection, privacy)?;
     connection
         .execute(
@@ -4778,7 +4789,7 @@ const DRAIN_PASSES: usize = QUEUE_DEPTH / BATCH + 4;
 fn write_batch(
     connection: &Connection,
     rows: &[QueryRow],
-    privacy: &Privacy,
+    privacy: &Switches,
     live: &Live,
 ) -> Result<(), StoreError> {
     let write = |connection: &Connection| -> rusqlite::Result<()> {
@@ -4796,7 +4807,10 @@ fn write_batch(
             // several columns, and a change that lands between two reads of it wrote a row
             // that held the address and not the name of the same client. One row now
             // answers from one reading, and the next row sees the change. Found by review.
-            let Reading { names, clients } = privacy.reading();
+            let Privacy {
+                store_names: names,
+                store_clients: clients,
+            } = privacy.reading();
             // The last point before the disk. A query that read the old settings
             // and finished after the change reaches here with a value the operator
             // has turned off, and this is where it goes. Found by review.
@@ -5629,7 +5643,7 @@ mod tests {
     /// say what it allows records rows with the sensitive columns empty.
     fn opened(state_root: &std::path::Path, retention: Retention) -> Telemetry {
         let telemetry = TelemetryStore::open(state_root, retention).unwrap();
-        telemetry.store.reload(retention, true, true);
+        telemetry.store.reload(retention, crate::Privacy::STORE_ALL);
         telemetry
     }
 
@@ -6099,7 +6113,7 @@ mod tests {
         let store = TelemetryStore {
             file: Arc::new(std::sync::OnceLock::from(mount::StoreFile::at(path))),
             limits: Arc::new(Limits::new(Retention::default())),
-            privacy: Arc::new(Privacy::default()),
+            privacy: Arc::new(Switches::default()),
             stage: Arc::new(Stage::new(Lifecycle::Ready)),
             live: Arc::default(),
         };
@@ -6336,7 +6350,13 @@ mod tests {
         assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 0);
 
         // Clients off, then a row made while they were on.
-        telemetry.store.reload(Retention::default(), true, false);
+        telemetry.store.reload(
+            Retention::default(),
+            crate::Privacy {
+                store_names: true,
+                store_clients: false,
+            },
+        );
         telemetry.log.record(alone(1_100));
         drop(telemetry.writer);
         let rows = reader.between(0, 2_000, None, 10).unwrap().rows;
@@ -6759,7 +6779,10 @@ mod tests {
     fn extended_errors_read_back_in_their_order() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
-        telemetry.store.privacy.set(false, false);
+        telemetry.store.privacy.set(crate::Privacy {
+            store_names: false,
+            store_clients: false,
+        });
         telemetry.log.record(QueryRow {
             extended_errors: Some(vec![6, 3, 15]),
             block_origin: Some(BlockOrigin::Source),
@@ -6791,7 +6814,7 @@ mod tests {
 
         // The client filter is a second SELECT with its own column list. With `store_clients`
         // off no row holds an address, so this reads with the switch on again.
-        telemetry.store.privacy.set(true, true);
+        telemetry.store.privacy.set(crate::Privacy::STORE_ALL);
         telemetry.log.record(QueryRow {
             extended_errors: Some(vec![9]),
             ..row(1_800, "192.0.2.11", "broken.example.com")
@@ -6961,7 +6984,7 @@ mod tests {
                 &connection,
                 &mut batch,
                 &Arc::default(),
-                &Privacy::default(),
+                &Switches::default(),
                 &Live::default(),
             );
             assert!(batch.is_empty(), "the batch is spent either way");
@@ -6992,7 +7015,7 @@ mod tests {
                 .unwrap();
         }
 
-        let (dropped, privacy, live) = (Arc::default(), Privacy::default(), Live::default());
+        let (dropped, privacy, live) = (Arc::default(), Switches::default(), Live::default());
         let stage = Stage::new(Lifecycle::Ready);
         let sink = Sink {
             connection: &connection,
@@ -7102,7 +7125,7 @@ mod tests {
             max_bytes: 1024,
             stats_max_age: Duration::from_secs(120),
         };
-        telemetry.store.reload(tighter, true, true);
+        telemetry.store.reload(tighter, crate::Privacy::STORE_ALL);
         assert_eq!(telemetry.store.retention(), tighter);
     }
 
@@ -7236,7 +7259,13 @@ mod tests {
         assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 0);
 
         // Clients off, then a row made while they were on.
-        telemetry.store.reload(Retention::default(), true, false);
+        telemetry.store.reload(
+            Retention::default(),
+            crate::Privacy {
+                store_names: true,
+                store_clients: false,
+            },
+        );
         telemetry.log.record(QueryRow {
             via: Some(balancer),
             ..QueryRow::new(1_400, 1, 0, Source::Cache)
@@ -7318,6 +7347,26 @@ mod tests {
         assert_eq!(telemetry.store.carrying(Column::Name).unwrap(), 0);
     }
 
+    /// The switches give back each of the four values of `Privacy` that they were set to, from
+    /// one read, and say that a generation spoke. Breaks: swap the two bits in `set`, and the two
+    /// values with one switch on fail.
+    #[test]
+    fn the_switches_give_back_the_privacy_they_were_set_to() {
+        let switches = Switches::default();
+        assert!(!switches.known(), "the switches start closed");
+        for (store_names, store_clients) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let privacy = Privacy {
+                store_names,
+                store_clients,
+            };
+            switches.set(privacy);
+            assert_eq!(switches.reading(), privacy);
+            assert!(switches.known());
+        }
+    }
+
     /// A column label this build does not know is refused rather than guessed at.
     #[test]
     fn a_column_this_build_does_not_know_is_refused() {
@@ -7361,7 +7410,13 @@ mod tests {
         let telemetry = opened(dir.path(), Retention::default());
 
         // Names off, then a row that still carries one.
-        telemetry.store.reload(Retention::default(), false, true);
+        telemetry.store.reload(
+            Retention::default(),
+            crate::Privacy {
+                store_names: false,
+                store_clients: true,
+            },
+        );
         telemetry.log.record(QueryRow {
             // In two cases, so a fold that runs past the switch writes a name it brings back.
             name: Some(String::from("Example.TEST.")),
@@ -7410,7 +7465,13 @@ mod tests {
 
         // Clients off, then a row made before the change, carrying the group.
         let early = opened(dir.path(), Retention::default());
-        early.store.reload(Retention::default(), true, false);
+        early.store.reload(
+            Retention::default(),
+            crate::Privacy {
+                store_names: true,
+                store_clients: false,
+            },
+        );
         early.log.record(QueryRow {
             block_group: Some(String::from("kids")),
             ..QueryRow::new(1000, 1, 0, Source::Blocked)
@@ -7526,7 +7587,13 @@ mod tests {
         // Clients off: the row of the queue at the switch is written without its group.
         let dir = tempfile::tempdir().unwrap();
         let early = opened(dir.path(), Retention::default());
-        early.store.reload(Retention::default(), true, false);
+        early.store.reload(
+            Retention::default(),
+            crate::Privacy {
+                store_names: true,
+                store_clients: false,
+            },
+        );
         early.log.record(grouped());
         wait_for_rows(&early.store.reader().unwrap(), 1);
         let rows = stored(&early);
@@ -7539,7 +7606,13 @@ mod tests {
         // Names off and clients on: the group is kept.
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
-        telemetry.store.reload(Retention::default(), false, true);
+        telemetry.store.reload(
+            Retention::default(),
+            crate::Privacy {
+                store_names: false,
+                store_clients: true,
+            },
+        );
         telemetry.log.record(grouped());
         wait_for_rows(&telemetry.store.reader().unwrap(), 1);
         assert_eq!(stored(&telemetry)[0].client_group.as_deref(), Some("kids"));
@@ -7605,7 +7678,13 @@ mod tests {
         // Names off while the row waits for the writer: it is written without its upstream.
         let dir = tempfile::tempdir().unwrap();
         let off = opened(dir.path(), Retention::default());
-        off.store.reload(Retention::default(), false, true);
+        off.store.reload(
+            Retention::default(),
+            crate::Privacy {
+                store_names: false,
+                store_clients: true,
+            },
+        );
         off.log.record(answered());
         wait_for_rows(&off.store.reader().unwrap(), 1);
         let rows = stored(&off);
@@ -7618,7 +7697,13 @@ mod tests {
         // Names on and clients off: the upstream is kept, and counted under the name.
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
-        telemetry.store.reload(Retention::default(), true, false);
+        telemetry.store.reload(
+            Retention::default(),
+            crate::Privacy {
+                store_names: true,
+                store_clients: false,
+            },
+        );
         telemetry.log.record(answered());
         wait_for_rows(&telemetry.store.reader().unwrap(), 1);
         assert_eq!(
@@ -7687,7 +7772,13 @@ mod tests {
         // Names off while the row waits for the writer: it is written without its path.
         let dir = tempfile::tempdir().unwrap();
         let off = opened(dir.path(), Retention::default());
-        off.store.reload(Retention::default(), false, true);
+        off.store.reload(
+            Retention::default(),
+            crate::Privacy {
+                store_names: false,
+                store_clients: true,
+            },
+        );
         off.log.record(answered());
         wait_for_rows(&off.store.reader().unwrap(), 1);
         let rows = stored(&off);
@@ -7697,7 +7788,13 @@ mod tests {
         // Names on and clients off: the path is kept, and counted under the name alone.
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
-        telemetry.store.reload(Retention::default(), true, false);
+        telemetry.store.reload(
+            Retention::default(),
+            crate::Privacy {
+                store_names: true,
+                store_clients: false,
+            },
+        );
         telemetry.log.record(answered());
         wait_for_rows(&telemetry.store.reader().unwrap(), 1);
         assert_eq!(stored(&telemetry)[0].path.as_deref(), Some(PATH));
@@ -7953,9 +8050,9 @@ mod tests {
         let (_dir, telemetry) = folded();
         let reader = telemetry.store.reader().unwrap();
         let hour = 400 * 24 * HOUR_MS;
-        let both = Reading {
-            names: true,
-            clients: true,
+        let both = Privacy {
+            store_names: true,
+            store_clients: true,
         };
         let list = |which, at, reading| -> Vec<(String, u64, u64)> {
             top_of(&reader.connection, at, which, reading)
@@ -7990,9 +8087,9 @@ mod tests {
             named(&[("192.0.2.2", 1, 0)])
         );
         // Names off: no list of names, but the clients stay.
-        let names_off = Reading {
-            names: false,
-            clients: true,
+        let names_off = Privacy {
+            store_names: false,
+            store_clients: true,
         };
         assert!(list(Top::Domains, hour, names_off).is_empty());
         assert!(!list(Top::Clients, hour, names_off).is_empty());
@@ -8321,7 +8418,13 @@ mod tests {
             ..QueryRow::new(hour + 10, 1, 0, Source::Forwarded)
         });
         // Names off, before the folding.
-        telemetry.store.reload(Retention::default(), false, true);
+        telemetry.store.reload(
+            Retention::default(),
+            crate::Privacy {
+                store_names: false,
+                store_clients: true,
+            },
+        );
         telemetry.store.fold_now(&telemetry.log).unwrap();
 
         let reader = telemetry.store.reader().unwrap();
@@ -8820,7 +8923,7 @@ impl Reader {
                 }
                 // With `store_clients` off, the fold keeps the count of devices that the bucket
                 // holds.
-                let devices = match seen.reading.clients {
+                let devices = match seen.reading.store_clients {
                     true => bucket.devices.map(i64::unsigned_abs),
                     false => held.and_then(|held| held.devices),
                 };
@@ -9481,14 +9584,14 @@ fn as_json(value: &impl serde::Serialize) -> Result<String, StoreError> {
 /// This runs on the writer, for [`TelemetryStore::fold_now`]. The passes of the writer loop read on
 /// a snapshot of their own thread, and the writer writes what they read (`folding.rs`).
 #[cfg(test)]
-fn aggregate(connection: &Connection, privacy: &Privacy) -> Result<Folded, StoreError> {
+fn aggregate(connection: &Connection, privacy: &Switches) -> Result<Folded, StoreError> {
     aggregate_within(connection, privacy, &|_, _| Ok(()))
 }
 
 /// [`aggregate`], publishing only where `room` lets the folds that it read go.
 fn aggregate_within(
     connection: &Connection,
-    privacy: &Privacy,
+    privacy: &Switches,
     room: FoldRoom<'_>,
 ) -> Result<Folded, StoreError> {
     // Not before a generation has said what may be written. The store opens before
@@ -9621,7 +9724,7 @@ fn watermark_of(connection: &Connection) -> Result<i64, StoreError> {
 /// that it keeps hold every row that it clears. Before the first reload of the switches it
 /// refuses rather than fold nothing, which kept no count of the rows that wait. The writer refuses
 /// such a redaction before it begins, so this guards a call that does not pass through it.
-fn fold_pending(connection: &Connection, privacy: &Privacy) -> Result<(), StoreError> {
+fn fold_pending(connection: &Connection, privacy: &Switches) -> Result<(), StoreError> {
     if !privacy.known() {
         return Err(StoreError::PrivacyNotRead);
     }
@@ -9650,7 +9753,7 @@ pub(crate) struct Bucket {
     pub p50_us: i64,
     pub p95_us: i64,
     pub p99_us: i64,
-    /// `None` where no question of the hour names a client, and where the `Reading` has
+    /// `None` where no question of the hour names a client, and where the `Privacy` has
     /// `store_clients` off.
     pub devices: Option<i64>,
     pub breakdown: Breakdown,
@@ -9672,7 +9775,7 @@ pub(crate) struct Bucket {
 pub(crate) fn bucket_of(
     connection: &Connection,
     hour: i64,
-    reading: Reading,
+    reading: Privacy,
 ) -> Result<Bucket, StoreError> {
     let ends = hour_end(hour);
     // The parts of "How answered" are disjoint by source: `authoritative` is `local` with the AA
@@ -9739,7 +9842,7 @@ pub(crate) fn bucket_of(
     // A device is a name of `clients.toml`, or an address with no name. The two carry a prefix
     // each, so a client named `192.0.2.7` and the unnamed address 192.0.2.7 are two devices. A
     // count of 0 means that no question named a client, which is no count at all.
-    let devices = match reading.clients {
+    let devices = match reading.store_clients {
         false => None,
         true => connection
             .query_row(
@@ -9783,7 +9886,7 @@ pub(crate) fn bucket_of(
         None => (devices, breakdown),
         Some((kept_devices, kept)) => {
             let rows = breakdown.transports;
-            let devices = match (reading.clients, devices, kept_devices) {
+            let devices = match (reading.store_clients, devices, kept_devices) {
                 (false, ..) | (true, None, None) => None,
                 (true, now, before) => Some(now.unwrap_or(0) + before.unwrap_or(0)),
             };
@@ -9991,11 +10094,11 @@ pub(crate) fn top_of(
     connection: &Connection,
     hour: i64,
     which: Top,
-    reading: Reading,
+    reading: Privacy,
 ) -> Result<Vec<Ranked>, StoreError> {
     let (column, allowed) = match which {
-        Top::Domains => ("name", reading.names),
-        Top::Clients => ("client", reading.clients),
+        Top::Domains => ("name", reading.store_names),
+        Top::Clients => ("client", reading.store_clients),
     };
     if !allowed {
         return Ok(Vec::new());
@@ -10206,9 +10309,9 @@ pub(crate) fn tally_of(
 pub(crate) fn blocked_of(
     connection: &Connection,
     hour: i64,
-    reading: Reading,
+    reading: Privacy,
 ) -> Result<Vec<BlockedRanked>, StoreError> {
-    if !reading.names {
+    if !reading.store_names {
         return Ok(Vec::new());
     }
     let ends = hour_end(hour);
@@ -10273,12 +10376,12 @@ pub(crate) fn blocked_of(
 
 /// Rebuild each hour's buckets, and move the watermark. Inside a transaction.
 ///
-/// One `Reading` for the whole pass, so every hour of it follows the same switches.
+/// One `Privacy` for the whole pass, so every hour of it follows the same switches.
 fn fold_hours(
     connection: &Connection,
     hours: &[i64],
     newest: i64,
-    privacy: &Privacy,
+    privacy: &Switches,
 ) -> Result<(), StoreError> {
     fold_hours_within(connection, hours, newest, privacy, &|_, _| Ok(()))
 }
@@ -10288,7 +10391,7 @@ fn fold_hours_within(
     connection: &Connection,
     hours: &[i64],
     newest: i64,
-    privacy: &Privacy,
+    privacy: &Switches,
     room: FoldRoom<'_>,
 ) -> Result<(), StoreError> {
     let reading = privacy.reading();
@@ -10443,21 +10546,21 @@ struct Names {
 /// The top lists, and only for what is stored. A list built from older rows after the setting was
 /// turned off would put back what the setting removed, so a switch that
 /// is off reads no list, and the write leaves the list as it is.
-fn read_hour(connection: &Connection, hour: i64, reading: Reading) -> Result<HourFold, StoreError> {
+fn read_hour(connection: &Connection, hour: i64, reading: Privacy) -> Result<HourFold, StoreError> {
     let bucket = bucket_of(connection, hour, reading)?;
     if bucket.queries == 0 {
         return Ok(HourFold::Empty { hour });
     }
     #[cfg(test)]
     folding_tests::held::stop(folding_tests::held::Stop::InHour);
-    let names = match reading.names {
+    let names = match reading.store_names {
         true => Some(Names {
             domains: top_of(connection, hour, Top::Domains, reading)?,
             blocked: blocked_of(connection, hour, reading)?,
         }),
         false => None,
     };
-    let clients = match reading.clients {
+    let clients = match reading.store_clients {
         true => Some(top_of(connection, hour, Top::Clients, reading)?),
         false => None,
     };

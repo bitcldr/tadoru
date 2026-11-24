@@ -38,7 +38,7 @@ use rusqlite::Connection;
 #[cfg(test)]
 use super::folding_tests::held::{self, Stop};
 use super::{
-    AGGREGATE_EVERY, HourFold, Limits, Privacy, Reading, StoreError, checkpoint_without_waiting,
+    AGGREGATE_EVERY, HourFold, Limits, Privacy, StoreError, Switches, checkpoint_without_waiting,
     pending, prune, read_hour, wal_bytes, watermark_of, write_folds,
 };
 
@@ -167,7 +167,7 @@ impl std::fmt::Debug for Running {
 struct Pass {
     generation: u64,
     /// The switches that the thread reads with.
-    reading: Reading,
+    reading: Privacy,
     started: Instant,
 }
 
@@ -338,7 +338,7 @@ impl Folding {
 
     /// [`Self::turn_if`] where a pass may start, for the tests.
     #[cfg(test)]
-    pub(super) fn turn(&mut self, connection: &Connection, privacy: &Privacy) -> bool {
+    pub(super) fn turn(&mut self, connection: &Connection, privacy: &Switches) -> bool {
         self.turn_if(connection, privacy, true)
     }
 
@@ -351,7 +351,7 @@ impl Folding {
     pub(super) fn turn_if(
         &mut self,
         connection: &Connection,
-        privacy: &Privacy,
+        privacy: &Switches,
         may_start: bool,
     ) -> bool {
         self.release(connection);
@@ -517,7 +517,7 @@ impl Folding {
         }
     }
 
-    fn take_answer(&mut self, connection: &Connection, privacy: &Privacy) -> bool {
+    fn take_answer(&mut self, connection: &Connection, privacy: &Switches) -> bool {
         let State::Reading(running) = &mut self.state else {
             return false;
         };
@@ -562,7 +562,7 @@ impl Folding {
     fn publish(
         &mut self,
         connection: &Connection,
-        privacy: &Privacy,
+        privacy: &Switches,
         pass: Pass,
         read: &Read,
     ) -> bool {
@@ -669,7 +669,7 @@ impl Folding {
     fn write(
         &self,
         connection: &Connection,
-        privacy: &Privacy,
+        privacy: &Switches,
         pass: Pass,
         read: &Read,
     ) -> Result<Published, StoreError> {
@@ -708,7 +708,7 @@ impl Folding {
     /// Start a pass on its own thread. A pass waits for a generation to say what may be folded,
     /// as [`super::aggregate`] does. A thread that cannot start is a warning, and the next pass
     /// tries again at the interval: the writer never runs the pass itself.
-    fn start(&mut self, privacy: &Privacy) {
+    fn start(&mut self, privacy: &Switches) {
         self.last = Instant::now();
         if !privacy.known() {
             self.more = true;
@@ -866,7 +866,7 @@ fn cancelled(cancel: &AtomicBool) -> Result<(), StoreError> {
 /// closed before the answer goes, so an answer proves that the snapshot is released.
 fn read_pass(
     file: &super::mount::StoreFile,
-    reading: Reading,
+    reading: Privacy,
     cancel: &Arc<AtomicBool>,
     interrupt: &Mutex<Option<rusqlite::InterruptHandle>>,
     hours: usize,
@@ -907,7 +907,7 @@ fn read_pass(
 /// the snapshot, and every read after it sees that state of the file.
 fn read_hours(
     connection: &Connection,
-    reading: Reading,
+    reading: Privacy,
     cancel: &AtomicBool,
     hours: usize,
 ) -> Result<Option<Read>, StoreError> {

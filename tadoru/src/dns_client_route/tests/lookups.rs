@@ -347,7 +347,10 @@ fn reloaded(service: &DnsService, rebinding: bool, store_names: bool) {
         service.revision() + 1,
         pipeline::Settings {
             rebinding: tadoru_core::Rebinding::new(rebinding, Vec::new(), Vec::new(), Vec::new()),
-            store_names,
+            privacy: query_log::Privacy {
+                store_names,
+                ..query_log::Privacy::STORE_ALL
+            },
             ..service.settings()
         },
     );
