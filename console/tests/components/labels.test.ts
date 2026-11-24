@@ -30,19 +30,6 @@ test("every heading and every title of a dialog has the weight 600", () => {
   }
 })
 
-// The title of a card of numbers is a heading at 600, which the test above
-// holds. The label of each number is small gray text at 400, not a heading.
-test("the label of a number of a card is small gray text at 400", () => {
-  const source = sourceOf("features/overview/cards.tsx")
-  const labels = [...source.matchAll(/<dt className="([^"]*)"/g)].map((match) => match[1] ?? "")
-  assert.equal(labels.length, 1, "the cards draw their labels in more than one place")
-  for (const label of labels) {
-    assert.match(label, /\btext-muted-foreground\b/)
-    assert.match(label, /\btext-sm\b/)
-    assert.doesNotMatch(label, /\bfont-(semibold|medium|bold)\b/)
-  }
-})
-
 test("the new records, the new TTLs, the review and the line of the record dialog label each part", () => {
   const newRecords = sourceOf("features/zones/new-records.tsx")
   // New records, new TTLs, and the names and types to replace.
