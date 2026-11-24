@@ -10,6 +10,8 @@ import { test, vi } from "vitest"
 import { BlockedTable, TopTable } from "@/features/overview/top-table"
 import type { TopRow } from "@/lib/top-rows"
 
+import { english } from "../../helpers.ts"
+
 vi.mock("@/components/nav/link", () => ({
   NavLink: ({ children, className }: { children: ReactNode; className?: string }) => (
     <a href="/queries/" className={className}>
@@ -92,4 +94,77 @@ test("the top blocked names are a table that its panel names", () => {
     ["a-very-long-name.cdn.provider.example.net", "0"],
     ["192.0.2.10", "400"],
   ])
+})
+
+// The notes under a list say which hours it does not name. Each note is a gray line of its own
+// under the rows. A list with no row has one note at most, and shows it in place of the line of
+// an empty list.
+const SINCE = { key: "overview.top.reachSince", values: { time: "06:00" } }
+const MISSING = { key: "overview.top.reachMissing", values: { time: "06:00" } }
+const NONE = { key: "overview.top.reachNone", values: {} }
+const text = (key: string) => String(english(key)).replace("{{time}}", "06:00")
+const linesOf = (title: string) =>
+  [...(screen.getByRole("heading", { name: title }).closest("section")?.querySelectorAll("p") ?? [])].map((line) => [
+    line.textContent,
+    line.classList.contains("text-muted-foreground"),
+  ])
+
+test("each note of a top list is a gray line of its own under its rows", () => {
+  render(
+    <TopTable
+      title="Top names"
+      list="names"
+      panel={{ data: TOP, problem: null }}
+      notes={[SINCE, MISSING]}
+      range="24h"
+      retry={RETRY}
+    />,
+  )
+  const table = screen.getByRole("table", { name: "Top names" })
+  const first = screen.getByText(text(SINCE.key))
+  assert.equal(Boolean(table.compareDocumentPosition(first) & Node.DOCUMENT_POSITION_FOLLOWING), true)
+  assert.deepEqual(linesOf("Top names"), [
+    [text(SINCE.key), true],
+    [text(MISSING.key), true],
+  ])
+})
+
+test("a top list with no row shows its note in place of the line of an empty list", () => {
+  const view = render(
+    <TopTable
+      title="Top names"
+      list="names"
+      panel={{ data: [], problem: null }}
+      notes={[NONE]}
+      range="24h"
+      retry={RETRY}
+    />,
+  )
+  assert.deepEqual(
+    linesOf("Top names").map(([line]) => line),
+    [text(NONE.key)],
+  )
+  view.unmount()
+  render(
+    <TopTable
+      title="Top names"
+      list="names"
+      panel={{ data: [], problem: null }}
+      notes={[]}
+      range="24h"
+      retry={RETRY}
+    />,
+  )
+  assert.deepEqual(
+    linesOf("Top names").map(([line]) => line),
+    [text("overview.noQueries")],
+  )
+})
+
+test("the top blocked names with no row say that the range blocked nothing", () => {
+  render(<BlockedTable panel={{ data: [], problem: null }} notes={[]} retry={RETRY} />)
+  assert.deepEqual(
+    linesOf(text("overview.top.blocked")).map(([line]) => line),
+    [text("overview.top.noBlocked")],
+  )
 })

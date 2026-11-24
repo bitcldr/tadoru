@@ -11,7 +11,7 @@ import {
   pointAt,
   uncountedSpans,
 } from "../../../features/overview/device-series.ts"
-import { axisTicks, Y_AXIS_WIDTH } from "../../../features/overview/series.ts"
+import { axisTicks } from "../../../features/overview/series.ts"
 import { english, withZone } from "../../helpers.ts"
 
 const HOUR_MS = 3_600_000
@@ -33,8 +33,6 @@ function hour(time: number, counts: Partial<Hour>): Hour {
     ...counts,
   }
 }
-
-const source = (file: string) => readFileSync(new URL(`../../../features/overview/${file}`, import.meta.url), "utf8")
 
 test("the devices have one point per hour from `from` to `to`", () => {
   const hours = [hour(at(1), { queries: 30, devices: 4 })]
@@ -99,16 +97,6 @@ test("pointAt gives the point of the active hour, also for an hour that was not 
   assert.equal(pointAt(points, at(9)), undefined)
 })
 
-test("the chart gives its tip from the label, and keeps the entry of an hour that was not counted", () => {
-  const chart = source("devices-chart.tsx")
-  // Recharts drops an entry with a null value by default, and then hides the tip.
-  assert.match(chart, /<Tooltip[\s\S]*?filterNull=\{false\}/)
-  assert.match(
-    chart,
-    /content=\{\(\{ active, label \}\) => <Tip active=\{active\} point=\{pointAt\(points, label\)\} \/>\}/,
-  )
-})
-
 test("devicesSummary gives the busiest hour and the count of hours that were not counted", () => {
   withZone("UTC", () => {
     const hours = [
@@ -137,29 +125,13 @@ test("the time axis of the devices names the same hours as the chart of queries"
   })
 })
 
-// Both charts take one width of the axis of counts, so their hours line up.
-test("both charts take the time axis and the width of the axis of counts of series.ts", () => {
-  assert.equal(typeof Y_AXIS_WIDTH, "number")
-  for (const file of ["devices-chart.tsx", "queries-chart.tsx"]) {
-    assert.match(source(file), /<XAxis \{\.\.\.timeAxis\(points, range, lang\)\} \/>/, file)
-    assert.match(source(file), /<YAxis\s+width=\{Y_AXIS_WIDTH\}/, file)
-  }
-})
-
-test("the chart of devices has its color, its legend, its bands and its name", () => {
-  const chart = source("devices-chart.tsx")
-  assert.match(chart, /<Bar dataKey="devices" fill="var\(--series-devices\)"/)
-  assert.match(chart, /bg-series-devices/)
-  assert.match(chart, /<ReferenceArea[^>]*fill="var\(--muted\)"/)
-  assert.match(chart, /<PanelSection title=\{title\} aside=\{<Legend/)
-  assert.match(chart, /title=\{title\}/)
-  assert.match(chart, /className="sr-only"/)
+// The bars of the devices take the color token --series-devices. The style sheet, which happy-dom
+// does not apply, gives the token a gray in each theme and a color class for the legend.
+test("the color of the devices is a token of the style sheet in both themes", () => {
   const css = readFileSync(new URL("../../../app/globals.css", import.meta.url), "utf8")
   assert.match(css, /--series-devices: #525252;/)
   assert.match(css, /--series-devices: #d4d4d4;/)
   assert.match(css, /--color-series-devices: var\(--series-devices\);/)
-  const page = readFileSync(new URL("../../../features/overview/page.tsx", import.meta.url), "utf8")
-  assert.match(page, /<DevicesChart panel=\{activeDevices\}/)
 })
 
 test("each line of the summary of the devices has a text with a place for each of its values", () => {

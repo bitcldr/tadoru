@@ -1,5 +1,4 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import type { Hour } from "../../../lib/api/stats.ts"
@@ -200,16 +199,6 @@ test("each line of the summary of the chart has a text with a place for each of 
   })
 })
 
-// The chart has the title of its panel as its name, and a line for a screen reader sums it up, as
-// the chart of devices does.
-test("the chart of queries has the title of its panel as its name, and a line for a screen reader", () => {
-  const chart = readFileSync(new URL("../../../features/overview/queries-chart.tsx", import.meta.url), "utf8")
-  assert.match(chart, /const title = t\("overview\.chart\.title"\)/)
-  assert.match(chart, /<PanelSection title=\{title\} aside=\{<Legend \/>\}/)
-  assert.match(chart, /<BarChart\s+data=\{points\}\s+title=\{title\}/)
-  assert.match(chart, /<p className="sr-only">\s*\{queriesSummary\(points, range\)/)
-})
-
 // An hour that is only being counted is up to 10 seconds behind the query log,
 // so it gives no note. An hour that is behind gives only what the last fold
 // counted.
@@ -246,35 +235,4 @@ test("chartBehind names the oldest hour that is behind, else says the newest hou
   assert.deepEqual(chartBehind([hour(START, { queries: 4 })], START, to, true), { kind: "newest" })
   assert.deepEqual(chartBehind([], START, to, true), { kind: "newest" })
   assert.equal(chartBehind([hour(START, { queries: 4, counting: true })], START, to, false), null)
-})
-
-// The note sits under the panel state, so it shows under the bars and under the line of an empty
-// range, once the hours are read. The time of the hour does not wrap, as the time of the note of
-// Response time. The page gives the chart the note of chartBehind, with `behind` of the times.
-test("the chart of queries notes the counts that can be behind, also in an empty range", () => {
-  const chart = readFileSync(new URL("../../../features/overview/queries-chart.tsx", import.meta.url), "utf8")
-  const state = chart.indexOf("</PanelState>")
-  const note = chart.indexOf("<BehindNote behind={behind} range={range} />")
-  assert.ok(state > 0 && note > state, "the note is not under the state of the panel")
-  assert.match(
-    chart,
-    /\{panel\.data !== null && behind !== null \? <BehindNote behind=\{behind\} range=\{range\} \/> : null\}/,
-  )
-  assert.match(
-    chart,
-    /if \(behind\.kind === "newest"\)\s*return <p className="text-muted-foreground text-sm">\{t\("overview\.chart\.behindNewest"\)\}<\/p>/,
-  )
-  assert.match(
-    chart,
-    /<p className="text-muted-foreground text-sm tabular-nums">\s*<Trans\s*i18nKey="overview\.chart\.behind"/,
-  )
-  assert.match(
-    chart,
-    /values=\{\{ time: hourTime\(behind\.hour, range\) \}\}\s*components=\{\{ time: <span className="whitespace-nowrap" \/> \}\}/,
-  )
-  assert.match(String(english("overview.chart.behind")), /<time>\{\{time\}\}<\/time>/)
-  const page = readFileSync(new URL("../../../features/overview/page.tsx", import.meta.url), "utf8")
-  assert.match(page, /const latencyBehind = latencyRead\.data\?\.behind === true/)
-  assert.match(page, /chartBehind\(hoursData\.hours, hoursData\.from, hoursData\.to, latencyBehind\)/)
-  assert.match(page, /<QueriesChart panel=\{series\} range=\{range\} behind=\{behind\} retry=\{retry\} \/>/)
 })

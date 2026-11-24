@@ -10,6 +10,8 @@ import { screen, waitFor, within } from "@testing-library/react"
 import { test } from "vitest"
 
 import { Overview } from "@/features/overview/page"
+import i18n from "@/i18n"
+import { formatHour } from "@/lib/format"
 
 import { english, json } from "../../helpers.ts"
 import {
@@ -154,5 +156,25 @@ test("the link of the failed queries keeps the range and picks the result Failed
   await drawn(words("overview.donut.answered"), (section) => {
     const link = within(section).getByRole("link", { name: words("overview.parts.showFailed") })
     assert.equal(link.getAttribute("href"), "/queries/?range=7d&result=failed")
+  })
+})
+
+test("each top list shows the notes of its read, and the chart and the card the note of times behind", async () => {
+  notedServer()
+  renderPage(Overview, { route: "/", at: "/" })
+  const time = formatHour(Math.floor(Date.now() / HOUR_MS) * HOUR_MS)
+  const missing = i18n.t("overview.top.reachMissing", { time })
+  for (const title of ["overview.top.names", "overview.top.devices"]) {
+    await drawn(words(title), (section) => assert.equal(within(section).queryByText(missing) !== null, true, title))
+  }
+  await drawn(words("overview.top.blocked"), (section) => {
+    assert.equal(within(section).queryByText(words("overview.top.blockedInexact")) !== null, true)
+  })
+  // The hours are not behind, but the times are, so the chart names the newest hours.
+  await drawn(words("overview.chart.title"), (section) => {
+    assert.equal(within(section).queryByText(words("overview.chart.behindNewest")) !== null, true)
+  })
+  await drawn(words("overview.cards.responseTime"), (section) => {
+    assert.equal(within(section).queryByText(words("overview.cards.latencyBehind")) !== null, true)
   })
 })

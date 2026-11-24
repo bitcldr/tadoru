@@ -1,5 +1,4 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import type { Hour } from "../../../lib/api/stats.ts"
@@ -147,21 +146,6 @@ test("a list whose hours are not read gives the note of names_missing alone", ()
       { key: "overview.top.reachMissing", values: { time: "06:00" } },
     ])
   })
-})
-
-test("each top list shows the notes of its rule", () => {
-  const page = readFileSync(new URL("../../../features/overview/page.tsx", import.meta.url), "utf8")
-  assert.match(page, /list="names"[^>]*notes=\{listNotes\(names\.data\?\.read, hoursData\?\.hours, range\)\}/)
-  assert.match(page, /list="devices"[^>]*notes=\{listNotes\(devices\.data\?\.read, hoursData\?\.hours, range\)\}/)
-  const table = readFileSync(new URL("../../../features/overview/top-table.tsx", import.meta.url), "utf8")
-  // Each note is a line of its own under the rows. A list with no row has one note at most, and
-  // shows it in place of "No queries in this range".
-  assert.match(table, /noteTexts\.map\(\(text\) => \(\s*<p key=\{text\}/)
-  assert.match(table, /text: noteTexts\[0\] \?\? empty/)
-  assert.match(table, /empty=\{t\("overview\.noQueries"\)\}/)
-  // The top blocked names show the notes of blockedListNotes, and their own empty line.
-  assert.match(page, /<BlockedTable[^>]*notes=\{blockedListNotes\(blocked\.data\?\.read, hoursData\?\.hours, range\)\}/)
-  assert.match(table, /empty=\{t\("overview\.top\.noBlocked"\)\}/)
 })
 
 test("each key of the note has a text", () => {
