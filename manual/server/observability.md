@@ -18,40 +18,49 @@ The log goes to standard output, so whatever started the server keeps it:
 
 By default the server keeps no log file of its own, and it rotates nothing. Rotation and retention
 belong to the journal or to the container runtime. `log_file_days` in `node.toml` turns on a file
-for each day in the [state root](glossary.md#state-root), as [The log file](#the-log-file) says. No line holds a password or a private key. The setup token
-of the first start goes to a terminal alone, and never to the journal or to `docker logs`.
+for each day in the [state root](glossary.md#state-root), as [The log file](#the-log-file) says.
+
+No line holds a password or a private key. The setup token of the first start goes to a terminal
+alone, and never to the journal or to `docker logs`.
 
 Each line is best effort, at every level, at the start, at the stop and for errors. A line first
 waits in a queue of 16 384 lines and 8 MiB, the pipe. One thread, `log`, takes each line from the
-pipe and hands it to a second queue of 16 384 lines and 8 MiB, which a second thread, `log-out`,
-writes to standard output. The thread `log` also keeps the recent lines of the log in memory, in a
-ring of 10,000 lines or 4 MiB, whichever comes first, and a restart empties it. A line longer than
-64 KiB is kept there as its first 64 KiB, with the mark `[cut at 64 KiB]` at its end. The two queues and the ring
+pipe. It hands the line to a second queue of 16 384 lines and 8 MiB. A second thread, `log-out`,
+writes that queue to standard output.
+
+The thread `log` also keeps the recent lines of the log in memory. It keeps them in a ring of 10,000
+lines or 4 MiB, whichever comes first, and a restart empties it. A line longer than 64 KiB is kept
+there as its first 64 KiB, with the mark `[cut at 64 KiB]` at its end. The two queues and the ring
 take up to about 24 MiB of memory: 20 MiB of lines, and about 4 MiB of slots, entries and headers.
-A reader that stops reading, such as a paused terminal or a stuck
-log collector, holds `log-out` alone. The thread `log` and the pipe go on, the server goes on
-answering, and a stop still ends. Where the queue of standard output is full, a new line is dropped
-whole for standard output, and is not written later. When that queue has room again, the log says
-how many lines it dropped, with the line `the log dropped lines, because standard output did not
-take them`. A stop waits, for 2 seconds at most, until standard output took each line still in its
-queue when the stop came. A full queue does not keep the stop out. A second signal ends the stop
-half a second after it at most, where that comes first, and then the exit status is 1. Lines that
-still wait then are lost, and no counter counts them. The users and the changes of the
-configuration are not log lines: `auth.sqlite` and the command [ledger](glossary.md#ledger) keep them whatever happens
-to the log.
+
+A reader that stops reading, such as a paused terminal or a stuck log collector, holds `log-out`
+alone. The thread `log` and the pipe go on, the server goes on answering, and a stop still ends.
+Where the queue of standard output is full, a new line is dropped whole for standard output, and is
+not written later. When that queue has room again, the log says how many lines it dropped, with the
+line `the log dropped lines, because standard output did not take them`.
+
+A stop waits, for 2 seconds at most, until standard output took each line still in its queue when
+the stop came. A full queue does not keep the stop out. A second signal ends the stop half a second
+after it at most, where that comes first, and then the exit status is 1. Lines that still wait then
+are lost, and no counter counts them. The users and the changes of the configuration are not log
+lines. `auth.sqlite` and the command [ledger](glossary.md#ledger) keep them whatever happens to the
+log.
 
 Standard error is outside the queue. A panic message and the last error of a start that fails go
-to it through a thread of their own, `errors`, and wait 1 second at most for it. A reader that
-stops reading standard error then costs a thread that panics one second at most, and a start that
+to it through a thread of their own, `errors`. That thread waits 1 second at most for it. A reader that
+stops reading standard error then costs a thread that panics one second at most. A start that
 fails still ends with status 1. Where standard error does not take a message within its second,
-the message waits while the process lives, and the exit loses it. Nine messages at most are held
-at once. A message past them is dropped, and the next message that is made says how many were
-dropped before it, on a line of its own. A message longer than 64 KiB is cut, and ends with
-`[the message was cut at 64 KiB]`. The message has the form of Rust: the thread, its id, the place
-in the code and the reason, and with `RUST_BACKTRACE=1` the short backtrace, which starts at the
-code that panicked. A panic inside a task names the task too, as `in the task 42`, and the line of
-the log that says the task ended, `the task 42 panicked; its message is on standard error`, names
-the same number. The commands other than the server write standard error at once, as before.
+the message waits while the process lives, and the exit loses it.
+
+Nine messages at most are held at once. A message past them is dropped. The next message that is
+made says how many were dropped before it, on a line of its own. A message longer than 64 KiB is
+cut, and ends with `[the message was cut at 64 KiB]`.
+
+The message has the form of Rust: the thread, its id, the place in the code and the reason. With
+`RUST_BACKTRACE=1` it also holds the short backtrace, which starts at the code that panicked. A
+panic inside a task names the task too, as `in the task 42`. The line of the log that says the task
+ended, `the task 42 panicked; its message is on standard error`, names the same number. The commands
+other than the server write standard error at once, as before.
 
 ### What a line never holds
 
@@ -63,8 +72,8 @@ the recent lines in memory, in the ring, and an operator reads them through the 
 - A URL shows its scheme and its host alone, such as `https://lists.example`, never its path, its
   query or a user and a password.
 - A problem of an ACME authority names its step and its type, never its detail.
-- A failed TLS handshake names the kind of the failure, such as `the name does not match`, never a
-  name that the certificate of the peer presents.
+- A failed TLS handshake names the kind of the failure, such as `the name does not match`. It never
+  names a name that the certificate of the peer presents.
 - A task that panicked or stopped is named by its id, as `the task 42 panicked; its message is on
   standard error`. The message of the panic goes to standard error alone, as the paragraph above
   says.
@@ -72,31 +81,31 @@ the recent lines in memory, in the ring, and an operator reads them through the 
   otherwise. It never holds a password.
 - A line of the DNS client of the API names the outcome of each attempt. It holds the problem of
   an attempt only where the server wrote that text itself. The reason of a failed TLS handshake,
-  the type of an HTTP reply and the text of a broken rule of HTTP/2 stay out, and the answer of the
-  route holds them. The name of the question, the host name of the target and the problems of the
-  attempts come only where `store_names` was on as the query started and is on as the line is
-  written. The outcome of the line is that of the network part: the conversion of the
-  reply can still answer `too-large`, `malformed` or `timeout`.
+  the type of an HTTP reply and the text of a broken rule of HTTP/2 stay out. The answer of the
+  route holds them. Three things come only where `store_names` was on as the query started and is on
+  as the line is written: the name of the question, the host name of the target and the problems of
+  the attempts. The outcome of the line is that of the network part. The conversion of the reply can
+  still answer `too-large`, `malformed` or `timeout`.
 - The ring takes the lines of the server alone. A line of a library, such as rustls, hyper or
   quinn, never reaches the ring, at any level.
 - A span of a library exists only where `TADORU_LOG` names that library, or names a span. A
-  `log_level` or a `TADORU_LOG` of `debug` or `trace` alone makes no span of a library, so each
+  `log_level` or a `TADORU_LOG` of `debug` or `trace` alone makes no span of a library. So each
   line of the server reaches the ring at those levels too. Where a span of a library exists, a line
   of the server inside it stays out of the ring. Standard output keeps such lines, because the
   operator of the machine asked for them there, and they can hold what a peer sent.
 
-An error that stops the start goes to standard error whole, as the message of a panic does, and
-never to standard output or the ring.
+An error that stops the start goes to standard error whole, as the message of a panic does. It never
+goes to standard output or the ring.
 
 ## Read the recent lines
 
-An operator or an admin reads the lines of the ring with `GET /api/logs`. A viewer gets `403`. On the socket the route needs a token or a
-session too, because the lines hold the names of accounts, the addresses of clients and the paths
-of files.
+An operator or an admin reads the lines of the ring with `GET /api/logs`. A viewer gets `403`. On
+the socket the route needs a token or a session too. The lines hold the names of accounts, the
+addresses of clients and the paths of files.
 
-- The ring holds what the log writes, at the levels that `log_level` and `TADORU_LOG` let through, and
-  without the four lines that `log_resolution_errors = false` drops ([Drop the lines about a failed
-  resolution](#drop-the-lines-about-a-failed-resolution)).
+- The ring holds what the log writes, at the levels that `log_level` and `TADORU_LOG` let through.
+  It holds none of the four lines that `log_resolution_errors = false` drops
+  ([Drop the lines about a failed resolution](#drop-the-lines-about-a-failed-resolution)).
 - `level`, `since` and `until` filter the lines. `before` reads a page of the past, and `after`
   reads the lines that came since the last poll.
 - `reset: true` says that the server started again since the cursor, and the page holds the
@@ -104,48 +113,52 @@ of files.
 - Two reads run at once for the whole server. A third gets `429 logs-busy`, with
   `Retry-After: 1`.
 - A page holds up to 1000 lines. It stops at the first line that takes its JSON to 1 MiB or past
-  it, so it can hold that line more, about 1.38 MiB at most.
-- A page that the client does not take within 30 seconds of its build loses its bytes, and its
+  it. So it can hold that line more, about 1.38 MiB at most.
+- A page that the client does not take within 30 seconds of its build loses its bytes. Its
   connection closes gracefully: on HTTP/2 the other streams of that connection finish within 10
   seconds, and then it ends. The deadline bounds how long the server keeps the page, from its
-  build. A client that reads less than about 47 KiB a second can lose a page of 1.38 MiB, and asks
+  build. A client that reads less than about 47 KiB a second can lose a page of 1.38 MiB. It asks
   for fewer lines with `limit`.
 - With `store_names` off, a line at `info` or `warn` names no query. At `debug` and `trace` the log
   names queries whatever `store_names` says, and the route shows what the log wrote.
 
-[API reference](api.md) gives each parameter and the fields of the answer.
+[API Reference](api.md) gives each parameter and the fields of the answer.
 
 ## The log file
 
-Set `log_file_days` in `node.toml` to a number of days, from 1 to 365, and the server writes the
-log to a file for each day as well: `STATE/logs/tadoru-YYYY-MM-DD.log`. The day is the day in UTC,
-or the day in the time zone of the machine where `log_local_time` is on (see
+Set `log_file_days` in `node.toml` to a number of days, from 1 to 365. The server then writes the
+log to a file for each day as well: `STATE/logs/tadoru-YYYY-MM-DD.log`. The day is the day in UTC.
+Where `log_local_time` is on, it is the day in the time zone of the machine (see
 [Write the time in the zone of the machine](#write-the-time-in-the-zone-of-the-machine)).
-`log_file_mib`, 256 MiB by default, is the most room that the files take in all. A [revision](glossary.md#revision) applies
-both at once, with no restart.
+`log_file_mib`, 256 MiB by default, is the most room that the files take in all. A
+[revision](glossary.md#revision) applies both at once, with no restart.
 
 - The directory is at mode 0700, and each file at mode 0600. A file holds the same lines as
   standard output, the lines of the libraries too, in the form of `log_format`.
 - When the file turns on, it first gets the lines that the ring of recent lines held since the
   start, oldest first, and then each new line. Then one line says what the file got: `the log file
   starts with the lines that the ring held since the start`, at `INFO`. Where some of those lines
-  are missing, the line is at `WARN` and says how many: `unavailable` for the lines that the ring no
-  longer held, `excluded` for those that the queue of the file had no room for, and `failed` for
-  those that the file did not take. This line obeys the level of the log, so `log_level = "error"`
-  hides it. It is best effort: new lines can come before it, and a full queue can drop it.
+  are missing, the line is at `WARN` and says how many:
+  - `unavailable` for the lines that the ring no longer held.
+  - `excluded` for those that the queue of the file had no room for.
+  - `failed` for those that the file did not take.
+
+  This line obeys the level of the log, so `log_level = "error"` hides it. It is best effort: new
+  lines can come before it, and a full queue can drop it.
 - The ring keeps no line of a library, so the first lines of the file hold only the lines of the
   server itself. A line longer than 64 KiB is in them as its first 64 KiB, with the mark `[cut at 64
   KiB]`.
 - `log_file_days = 0` turns the file off. The files stay as they are. A later revision that turns
   the file on again in the same run first writes the lines that the ring still holds from the time
-  the file was off, and no line twice.
-- The day of a line is the day at which the thread of the file takes it, so a line of an event just
+  the file was off. It writes no line twice.
+- The day of a line is the day at which the thread of the file takes it. So a line of an event just
   before midnight can be in the file of the next day.
 - The server deletes the oldest file other than that of the day where the files would pass
   `log_file_mib`. Where the file of the day alone is past it, the file takes no line for the rest of
-  the day, and the older files stay. The cap counts only the files with the name of a day that are
-  regular files of the server with one link. Any other entry of `logs/`, such as a link or a file of
-  another user with the name of a day, is left as it is, out of the count, with one warning.
+  the day, and the older files stay.
+- The cap counts only the files with the name of a day that are regular files of the server with one
+  link. Any other entry of `logs/` is left as it is, out of the count, with one warning. Such an
+  entry is a link, or a file of another user with the name of a day.
 - The cap can delete the files of earlier days of this run, but never the file of the day.
 - A file of an earlier day goes after `log_file_days` days, counted back from the newest file or
   from today, whichever is earlier. A file that this run wrote stays until `log_file_days` times 24
@@ -153,29 +166,32 @@ both at once, with no restart.
 - Before each line, the server checks that the file system of the state root keeps a floor of free
   room: 5% of it, or 256 MiB, whichever is smaller. Under the floor, the file takes no line for a
   minute, so the log never takes the room that the configuration and the databases need. This
-  check reserves no room: another program that writes to the same file system can still fill it.
+  check reserves no room. Another program that writes to the same file system can still fill it.
 - A panic message and the last error of a start that fails go to standard error alone, and are
   never in the file.
-- The file is best effort, as the rest of the log: the server syncs nothing, so a loss of power can
-  lose the lines of the last seconds. The queue of the file holds 4 096 lines and 4 MiB, so the log
+- The file is best effort, as the rest of the log. The server syncs nothing, so a loss of power can
+  lose the lines of the last seconds. The queue of the file holds 4 096 lines and 4 MiB. So the log
   takes about 34 MiB of memory at most with the file on.
 
-Each line that the file does not take is counted in `dns_log_dropped_total`, as `file_full`,
-`file_write_failed` or `file_queue_full`, and [Troubleshooting](troubleshooting.md#the-log-file-takes-no-line)
-has the warnings and what to do.
+`dns_log_dropped_total` counts each line that the file does not take, as `file_full`,
+`file_write_failed` or `file_queue_full`.
+[The log file takes no line](troubleshooting.md#the-log-file-takes-no-line) has the warnings and
+what to do.
 
 ## What a line looks like
 
-Each line holds five parts: the time in UTC (or in the zone of the machine, see below), the level, the part of the server that wrote it, the
-message, and the fields of the event:
+Each line holds five parts: the time, the level, the part of the server that wrote it, the message,
+and the fields of the event. The time is in UTC, or in the zone of the machine (see below):
 
 ```
 2026-10-17T03:04:05.123456Z  INFO tadoru: storage roots config=/etc/tadoru state=/var/lib/tadoru runtime=/run/tadoru
 ```
 
-The part before the colon is the target, which is the crate that wrote the line, or `resolution` for the four lines about a fault of one answer. Examples are
-`tadoru`, `pipeline` and `resolver`. A module can follow the crate, as in `resolver::iterate`. The fields are `name=value` pairs after the message. A field holds the
-details, so a message stays the same text from one event to the next, and you can search for it.
+The part before the colon is the target. It is the crate that wrote the line, or `resolution` for the
+four lines about a fault of one answer. Examples are `tadoru`, `pipeline` and `resolver`. A module
+can follow the crate, as in `resolver::iterate`. The fields are `name=value` pairs after the
+message. A field holds the details, so a message stays the same text from one event to the next, and
+you can search for it.
 
 The levels are, from the most to the least serious:
 
@@ -187,8 +203,8 @@ The levels are, from the most to the least serious:
 | `DEBUG` | The detail of one event, such as a forwarded suffix that answered nothing               |
 | `TRACE` | Every step, for one investigation at a time                                             |
 
-The text form has no color codes, on a terminal and in the journal or `docker logs` alike, so a line
-reads the same wherever it lands and a search or a parser sees no escape bytes. `NO_COLOR` changes
+The text form has no color codes, on a terminal and in the journal or `docker logs` alike. So a line
+reads the same wherever it lands, and a search or a parser sees no escape bytes. `NO_COLOR` changes
 nothing, because the server never writes color.
 
 ## Write the log as JSON
@@ -204,26 +220,30 @@ log_format = "json"
 
 The environment variable `TADORU_LOG_FORMAT` chooses the same form and wins over the file. The
 server reads the variable once at the start, so a new value needs a restart. Where the variable is
-set, a revision that changes `log_format` changes nothing, and the log says so once in a `WARN` line, where the level in force shows warnings. A value of the
-variable that is neither `text` nor `json` is ignored, and the server logs one `WARN` line at the
-start that names the value and the two choices. Then the file chooses.
+set, a revision that changes `log_format` changes nothing. The log says so once in a `WARN` line,
+where the level in force shows warnings. A value of the variable that is neither `text` nor `json`
+is ignored. The server logs one `WARN` line at the start that names the value and the two choices.
+Then the file chooses.
 
 With `json` each line is one JSON object. The message and each field of the event are keys of the
-object, beside `timestamp` (UTC, or the zone of the machine where `log_local_time` is on), `level` and `target`:
+object, beside `level` and `target`. The key `timestamp` is in UTC, or in the zone of the machine
+where `log_local_time` is on:
 
 ```json
 {"timestamp":"2026-10-17T03:04:05.123456Z","level":"INFO","message":"storage roots","config":"/etc/tadoru","state":"/var/lib/tadoru","runtime":"/run/tadoru","target":"tadoru"}
 ```
 
 Where `log_level` is `"trace"`, or `TADORU_LOG` turns on `trace` for `server`, a line that is
-written inside a query carries two more keys, `span` and `spans`, that hold the client and the transport of the query. The span of
-a query exists at `trace` level only, so at other levels these keys are absent.
+written inside a query carries two more keys, `span` and `spans`. They hold the client and the
+transport of the query. The span of a query exists at `trace` level only, so at other levels these
+keys are absent.
+
 The first line of a start is already in the form that `log_format` names. The server reads the
-`node.toml` of the [config root](glossary.md#config-root) before it writes that line. Where that file is missing or does not
-read, it reads the file of the configuration that ran last, and then it uses the defaults. A file
-that reads but that the start then refuses gives the first lines its form, and the first revision
-moves the log to the form of the configuration that runs. The log then says that the format
-changed.
+`node.toml` of the [config root](glossary.md#config-root) before it writes that line. Where that
+file is missing or does not read, it reads the file of the configuration that ran last, and then it
+uses the defaults. A file that reads but that the start then refuses gives the first lines its form.
+The first revision moves the log to the form of the configuration that runs. The log then says that
+the format changed.
 
 Where the deployment and not the file decides, such as a container image, set
 `TADORU_LOG_FORMAT` the way the server is run:
@@ -254,36 +274,49 @@ TADORU_LOG_FORMAT=json cargo run --release -- --data-dir ./data
 ```
 
 The journal stores a JSON line as text, as it stores any other line. `journalctl -u tadoru` shows
-the object whole, and it does not split the keys into fields of its own. A collector that reads the
-journal or `docker logs` and parses each line as JSON, such as Vector, Promtail or Fluent Bit, is
-what makes the keys searchable. `journalctl -u tadoru -o cat | jq .` reads them by hand.
+the object whole, and it does not split the keys into fields of its own. A collector, such as
+Vector, Promtail or Fluent Bit, makes the keys searchable. It reads the journal or `docker logs` and
+parses each line as JSON. `journalctl -u tadoru -o cat | jq .` reads them by hand.
 
 ## Drop the lines about a failed resolution
 
-Four lines report a fault of one answer, and each carries the target `resolution` in place of the
-path of its module. Three are about an alias chain: an answer whose chain is longer than the server
-tests, an answer with two aliases of one name, and an answer whose alias owns other data. The
-fourth is a reply that changed the case of the question. A line names the question only where
+Four lines report a fault of one answer. Each carries the target `resolution` in place of the path
+of its module. Three are about an alias chain:
+
+- An answer whose chain is longer than the server tests.
+- An answer with two aliases of one name.
+- An answer whose alias owns other data.
+
+The fourth is a reply that changed the case of the question. A line names the question only where
 `store_names` is on, and only for the question of the client and the steps of its walk.
 
 On a server that answers many clients, one bad name can write many such lines. Set
 `log_resolution_errors = false` in `node.toml` and the log drops the four, before any form writes
-them and before the ring holds them. A revision applies the setting at once, with no restart. The
-lines about the server itself stay: a route that strips the signatures of the root, a source address
-that a query cannot take, a forwarder that stays down, and a root or anchors that cannot be fetched.
-So do three lines about one resolution, which are security events or facts about a server: an answer
-that failed DNSSEC validation, the two refusals of rebinding, and a name server that answered for a
-zone it does not hold.
+them and before the ring holds them. A revision applies the setting at once, with no restart.
+
+The lines about the server itself stay:
+
+- A route that strips the signatures of the root.
+- A source address that a query cannot take.
+- A forwarder that stays down.
+- A root or anchors that cannot be fetched.
+
+Three lines about one resolution stay too. They are security events or facts about a server:
+
+- An answer that failed DNSSEC validation.
+- The two refusals of rebinding.
+- A name server that answered for a zone it does not hold.
 
 The environment variable `TADORU_LOG` wins over the setting, as it does for `log_level`. Where it is
-set, a revision that changes the setting, in either direction, changes nothing, and the log says so in a
-`WARN` line for each change. The line also comes where the variable already drops the four lines. To drop the lines under `TADORU_LOG`, add the directive: `TADORU_LOG=info,resolution=off`.
+set, a revision that changes the setting, in either direction, changes nothing. The log says so in a
+`WARN` line for each change. The line also comes where the variable already drops the four lines. To
+drop the lines under `TADORU_LOG`, add the directive: `TADORU_LOG=info,resolution=off`.
 
 A level for the module, such as `TADORU_LOG=pipeline=debug` or the `pipeline=debug` of
 `TADORU_LOG=info,pipeline=debug`, no longer covers these four lines.
 They follow `resolution=...`, such as `TADORU_LOG=info,resolution=warn`.
 
-The server applies the setting at the first revision after the start, so a line of this kind that
+The server applies the setting at the first revision after the start. So a line of this kind that
 the start itself writes before then is kept.
 
 ## Write the time in the zone of the machine
@@ -306,14 +339,16 @@ A revision applies the setting at once, with no restart.
   one.
 - The day of a log file follows the same zone, so the file of a day ends at local midnight. With the
   setting changed, the file of the day can change at once, to the day in the other zone. While the
-  setting is on, the cap and the removal of old files keep the file of the day in UTC as well as the
-  file of the local day, so the change deletes no file of a day that still runs in UTC.
-- A machine with no zone gives UTC. The server finds it by `TZ` unset and no `/etc/localtime`, or by
-  a `TZ` that names a file that is not there and is no rule of POSIX. `TZ` follows the rules of the
-  C library: a leading `:` is dropped, and `TZDIR`, where it is set, is the only place of the zone
-  files. With no zone the lines carry `+00:00`, and one `WARN` line says that the machine has no zone
-  that the server can read. A revision that turns the setting on says it again. The server asks only
-  at that revision, so a zone file that goes away later changes nothing until a restart.
+  setting is on, the cap and the removal of old files keep two files. These are the file of the day
+  in UTC and the file of the local day. So the change deletes no file of a day that still runs in
+  UTC.
+- A machine with no zone gives UTC. The server finds it in one of two ways. Either `TZ` is unset
+  and there is no `/etc/localtime`, or `TZ` names a file that is not there and is no rule of POSIX.
+  `TZ` follows the rules of the C library. A leading `:` is dropped. Where `TZDIR` is set, it is the
+  only place of the zone files. With no zone the lines carry `+00:00`. One `WARN` line says
+  that the machine has no zone that the server can read. A revision that turns the setting on says it
+  again. The server asks only at that revision, so a zone file that goes away later changes nothing
+  until a restart.
 - `GET /api/logs` is not changed. Its `at_ms` and its filters stay in UTC whatever the setting. Only
   the text of a line shows the local time.
 
@@ -322,13 +357,14 @@ A revision applies the setting at once, with no restart.
 The setting `log_level` in `node.toml` chooses what is logged. The default is `"info"`, which shows
 `INFO`, `WARN` and `ERROR` lines from every part of the server. The other levels are `"error"`,
 `"warn"`, `"debug"` and `"trace"`. A new value takes effect with the revision that holds it, and
-the server needs no restart. The log says when the level changes, in an `INFO` line. The first
-lines of a start use the louder of two levels: the one in the file, and the one of the configuration
-that ran last. So a refusal of an edit that asks for `"error"` still shows, where the configuration that ran last
-shows warnings. A warning about `TADORU_LOG`, `TADORU_LOG_FORMAT` or `RUST_LOG` raises the first
-lines to `warn` as well, so the warning shows. The quieter level then
-takes effect with the first revision. A change to a
+the server needs no restart. The log says when the level changes, in an `INFO` line. A change to a
 quieter level says it before the change takes effect, where the old level shows `INFO` lines.
+
+The first lines of a start use the louder of two levels. One is the level in the file. The other
+is the level of the configuration that ran last. So a refusal of an edit that asks for `"error"` still shows, where the
+configuration that ran last shows warnings. A warning about `TADORU_LOG`, `TADORU_LOG_FORMAT` or
+`RUST_LOG` raises the first lines to `warn` as well, so the warning shows. The quieter level then
+takes effect with the first revision.
 
 ```toml
 log_level = "debug"
@@ -336,29 +372,29 @@ log_level = "debug"
 
 The environment variable `TADORU_LOG` chooses what is logged too, and it wins over the file. The
 server reads the variable once at the start, so a new value needs a restart. Where the variable is
-set, a revision that changes `log_level` changes nothing, and the log says so once in a `WARN` line, where the level in force shows warnings. A value that
-does not read is ignored, and the server logs one `WARN` line at the start that names the value.
-Then the file chooses.
+set, a revision that changes `log_level` changes nothing. The log says so once in a `WARN` line,
+where the level in force shows warnings. A value that does not read is ignored. The server logs one
+`WARN` line at the start that names the value. Then the file chooses.
 
-The server does not read `RUST_LOG`, which many programs written in Rust read, so a value meant for
+The server does not read `RUST_LOG`, which many programs written in Rust read. So a value meant for
 another program of the host changes nothing here. Where `RUST_LOG` is set and `TADORU_LOG` is not,
 the server logs one warning at the start that says so.
 
 The HTTP and QUIC libraries stay at `INFO` where the level for every part is louder. This holds for
 `log_level` and for `TADORU_LOG` alike: at `"debug"` and `"trace"`, the log leaves out their debug
 and trace lines. Those lines dump each frame and each packet, and they hide the lines of the
-server. The names are `h2`, `h3`, `hyper`, `quinn`, `rustls`, `tokio_rustls` and `tower`, and a
-name covers each target that starts with it: `quinn` covers `quinn_proto` and `quinn_udp`, `hyper`
-covers `hyper_util`, and `tower` covers `tower_http`. Their `WARN` and `ERROR` lines still show.
-The rule leaves out `mio` and `notify`, which are not HTTP or QUIC libraries.
+server. The names are `h2`, `h3`, `hyper`, `quinn`, `rustls`, `tokio_rustls` and `tower`. A name
+covers each target that starts with it: `quinn` covers `quinn_proto` and `quinn_udp`, `hyper` covers
+`hyper_util`, and `tower` covers `tower_http`. Their `WARN` and `ERROR` lines still show. The rule
+leaves out `mio` and `notify`, which are not HTTP or QUIC libraries.
 
 To get the lines of a library back, name it in `TADORU_LOG`, such as `TADORU_LOG=debug,h2=debug`.
 A name also brings back its family: `quinn=debug` brings back `quinn_proto`, and `quinn_proto=debug`
 brings back `quinn` as well. Only a name of the library does it. A level for one span, such as
 `[request]=trace`, does not. `log_level` has no such name, so it cannot bring a library back.
 
-`log_level` takes one level for everything else. `TADORU_LOG` takes one level for everything, a level per
-target, or both, in the syntax of `RUST_LOG`. A comma separates the parts, and the most specific
+`log_level` takes one level for everything else. `TADORU_LOG` takes one level for everything, a level
+per target, or both, in the syntax of `RUST_LOG`. A comma separates the parts, and the most specific
 part wins:
 
 | `TADORU_LOG`                        | What it logs                                                      |
@@ -422,14 +458,16 @@ A level of `debug` or `trace` for `pipeline`, `server` or `resolver` writes line
 On a busy server that is a lot of disk in the journal. Turn it on for one investigation, and set it
 back after.
 
-The log follows `store_names` where it can. The warning `a server's reply changed the case of the
-question` and the debug line `a shortened name failed` name the question only where `store_names`
-is on. Without it each line says the same and leaves the name out. The warning names the question
+The log follows `store_names` where it can. Two lines name the question only where `store_names` is
+on: the warning `a server's reply changed the case of the question` and the debug line `a shortened
+name failed`. Without it each line says the same and leaves the name out. The warning names the question
 only for the client's own question and the steps of its walk. A question that the server asks for
-itself, such as a check of signatures, the address of a name server, a probe or the priming, never
-names it. At `trace` the log names every query, whatever `store_names` says, and so do its ring and
-its file. The zone name of a refused zone transfer is logged at `debug`. Where names must stay out of
-the log, keep `resolver` and `pipeline` below `debug`, and keep `log_level` below `trace`.
+itself never names it. Examples are a check of signatures, the address of a name server, a probe or
+the priming.
+
+At `trace` the log names every query, whatever `store_names` says, and so do its ring and its file.
+The zone name of a refused zone transfer is logged at `debug`. Where names must stay out of the log,
+keep `resolver` and `pipeline` below `debug`, and keep `log_level` below `trace`.
 
 ## Lines to look for
 
@@ -449,19 +487,19 @@ These lines say that a part of the server is not working, while the rest goes on
 | `TADORU_LOG is set, so log_level = "..." in node.toml changes nothing` | The variable wins over the file. The line also appears where the file repeats the value of the variable. Otherwise take the variable out of the environment of the server, and restart it |
 | `TADORU_LOG is set, so log_resolution_errors = ... in node.toml changes nothing` | The variable wins over the file, in both directions, so the four lines of the target `resolution` stay or go as the variable says. The line also appears where the variable already drops them. To drop them, add `resolution=off` to the variable, such as `TADORU_LOG=info,resolution=off`, or take the variable out of the environment of the server, and restart it |
 | `TADORU_LOG_FORMAT is set, so log_format = "..." in node.toml changes nothing` | The variable wins over the file. The line also appears where the file repeats the value of the variable. Otherwise take the variable out of the environment of the server, and restart it |
-| `the query log could not be opened, so nothing is recorded`                              | Look at the free space and the owner of the state root. After an upgrade, the `error` can name the free space that the copy of the log needs, or an object that depends on its table. [Troubleshooting](troubleshooting.md) has "The query log is off after an upgrade" |
-| `could not read the free space of the state root, so the upgrade of the query log runs without the check` | Nothing to do. The copy runs, and a disk that fills during it undoes it. [Troubleshooting](troubleshooting.md) has "The query log is off after an upgrade" |
-| `the query log was still opening at the stop. A step of its upgrade that had not committed runs again at the next start, a give-back of free space that had not ended goes on at the next start, and the rows of this start are counted as lost` | Nothing to do. The next start runs that step again, or goes on with the give-back. Let it finish before you stop the server again. [Troubleshooting](troubleshooting.md) has "The query log answers query-log-starting" |
+| `the query log could not be opened, so nothing is recorded`                              | Look at the free space and the owner of the state root. After an upgrade, the `error` can name the free space that the copy of the log needs, or an object that depends on its table. Read [The query log is off after an upgrade](troubleshooting.md#the-query-log-is-off-after-an-upgrade) |
+| `could not read the free space of the state root, so the upgrade of the query log runs without the check` | Nothing to do. The copy runs, and a disk that fills during it undoes it. Read [The query log is off after an upgrade](troubleshooting.md#the-query-log-is-off-after-an-upgrade) |
+| `the query log was still opening at the stop. A step of its upgrade that had not committed runs again at the next start, a give-back of free space that had not ended goes on at the next start, and the rows of this start are counted as lost` | Nothing to do. The next start runs that step again, or goes on with the give-back. Let it finish before you stop the server again. Read [The query log answers query-log-starting](troubleshooting.md#the-query-log-answers-query-log-starting) |
 | `could not give back free space of the query log, so part of it stays in the file until the next prune` | Look at the `error`, and at the disk of the state root. The log opens anyway. The prune, once a minute, tries again while much of the file is free |
 | `could not fold the query log's write-ahead log into its file, so part of its free space stays in the file until the next prune` | Look at the disk of the state root. The log opens anyway. The prune, once a minute, tries again while much of the file is free. `stays_bytes` says how much stays |
 | `the blocklist refresh task stopped, and no source will be fetched again`               | Restart the server. The lists it holds keep serving until then |
-| `a blocklist source could not be reached, so it keeps the content it had`               | Look at the source URL from this machine. [Blocking](blocking.md) says what to alert on |
+| `a blocklist source could not be reached, so it keeps the content it had`               | Look at the source URL from this machine. Alert on `dns_blocklist_check_age_seconds`, as [Reading a list now, and taking one this server refused](blocking.md#reading-a-list-now-and-taking-one-this-server-refused) says |
 | `no root server answered the priming query`                                              | Look at the outbound network of the machine on port 53        |
 | `the cache snapshot could not be written`                                               | Look at the free space of the state root. The next stop tries again |
 | `the TLS certificate did not reload, and the old one keeps serving`                     | Look at the certificate files that `node.toml` names          |
-| `an ACME order failed`                                                                  | [Encrypted DNS](encrypted-dns.md) has the steps of an order   |
-| `the clock reads earlier than this build, so no signature can be judged and signed names outside the grace names fail` | Set the clock, or start the time client. [DNSSEC](dnssec.md) explains the grace names |
-| `reads of auth.sqlite ran past their budget, so their requests answered 503 accounts-busy` | `place`, `thread` and `read` count the late reads since the last such line, which comes once a minute at most. [Troubleshooting](troubleshooting.md) has "The API answers accounts-busy" |
+| `an ACME order failed`                                                                  | [A certificate from ACME](encrypted-dns.md#a-certificate-from-acme) has the steps of an order   |
+| `the clock reads earlier than this build, so no signature can be judged and signed names outside the grace names fail` | Set the clock, or start the time client. [The time client](install.md#the-time-client) explains the grace names |
+| `reads of auth.sqlite ran past their budget, so their requests answered 503 accounts-busy` | `place`, `thread` and `read` count the late reads since the last such line, which comes once a minute at most. Read [The API answers accounts-busy](troubleshooting.md#the-api-answers-accounts-busy) |
 | `cannot watch the configuration directory; falling back to the timer`                   | A change to a file takes effect at the next pass, at most 30 seconds later |
 | `a record is too large for a zone transfer`                                             | A record of the zone fits no message, so each transfer of the zone ends with SERVFAIL. Make the record smaller. The line names its owner and its type |
 | `a write of the serial witness failed, so the change of a zone is refused`              | Look at the disk of the state root. The `error` says what failed. [A zone that the serial witness stops](troubleshooting.md#a-zone-that-the-serial-witness-stops) has the rest |
@@ -469,10 +507,10 @@ These lines say that a part of the server is not working, while the rest goes on
 | `a query of the DNS client failed`                                                      | A task of the DNS client panicked or was cancelled. The line names the task by its id, and the message of a panic is on standard error. That query gets no answer from the task. Another query can run once every socket of the failed query has closed |
 | `a socket of a query of the DNS client is still open, so the DNS client stays busy`     | A socket of a query outlived its deadline by 10 seconds. The DNS client takes no other query until the socket closes, and a restart ends it |
 
-The first start after an upgrade copies the query log once, and then gives the space of the old
-copy back to the disk, before the log is ready. While much of the file is still free space after
-that, the prune gives the rest back, once a minute, and so does a later start. One of these `INFO`
-lines says how it ended:
+The first start after an upgrade copies the query log once. Then it gives the space of the old copy
+back to the disk, before the log is ready. While much of the file is still free space after that,
+the prune gives the rest back once a minute. A later start does so too. One of these `INFO` lines
+says how it ended:
 
 | Line                                                                                   | What it means                                                 |
 | -------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -503,7 +541,7 @@ Descriptions do not create samples. A metric appears only after the server recor
 value, so an unused metric stays absent from the output.
 
 `metrics_listen` in `node.toml` names the address, and an empty string turns the endpoint off.
-[Configuration](configuration.md) has the setting. The server installs the endpoint once in the life
+[`node.toml`: what this machine does](configuration.md#nodetoml-what-this-machine-does) has the setting. The server installs the endpoint once in the life
 of the process:
 
 - An address that a running server did not serve yet takes effect at once.
@@ -562,10 +600,10 @@ These alerts catch what goes wrong most often:
 | `dns_blocklist_check_age_seconds > 172800`                         | A source has not been read for two days, with the default refresh of 24 hours, and its list grows old |
 | `dns_tls_certificate_expiry_seconds - time() < 7 * 86400`          | The certificate of DNS over TLS expires within a week          |
 | `time() - dns_cache_snapshot_last_write_timestamp_seconds > 7200`  | The cache snapshot, written every 15 minutes by default, has not been written for two hours. That is most often a full disk |
-| `rate(dns_querylog_dropped_total{reason!="log_off"}[15m]) > 0`     | The query log loses rows. The label `reason` says why. `queue_full` is load, a slow turn of the writer, or a log that still opens: the line `a turn of the query log writer took N ms` names slow turns, and a warning after `the query log is open` counts the rows lost while it opened. `write_failed` comes with the line `could not write query log rows`. [Troubleshooting](troubleshooting.md) has "The query log answers query-log-starting" |
+| `rate(dns_querylog_dropped_total{reason!="log_off"}[15m]) > 0`     | The query log loses rows. The label `reason` says why. `queue_full` is load, a slow turn of the writer, or a log that still opens: the line `a turn of the query log writer took N ms` names slow turns, and a warning after `the query log is open` counts the rows lost while it opened. `write_failed` comes with the line `could not write query log rows`. Read [The query log answers query-log-starting](troubleshooting.md#the-query-log-answers-query-log-starting) |
 | `increase(dns_querylog_dropped_total{reason="log_off"}[15m]) > 0`  | The query log is off. Either its database did not open, and the line `the query log could not be opened, so nothing is recorded` says why, or a query log in memory is off, and `telemetry.off` of the health says why, or its writer ended in a panic, whose message goes to standard error only |
 | `increase(dns_querylog_dropped_total{reason=~"store_full\|store_unmeasured"}[15m]) > 0` | A query log in memory writes no row for want of room, or because its room could not be measured. `telemetry.full` or `telemetry.unmeasured` of the health says why |
-| `rate(dns_auth_reads_late_total[5m]) > 0`                         | Reads of the accounts wait past their budget, and their requests answer 503 `accounts-busy`. The label `stage` says where they waited. [Troubleshooting](troubleshooting.md) has "The API answers accounts-busy" |
+| `rate(dns_auth_reads_late_total[5m]) > 0`                         | Reads of the accounts wait past their budget, and their requests answer 503 `accounts-busy`. The label `stage` says where they waited. Read [The API answers accounts-busy](troubleshooting.md#the-api-answers-accounts-busy) |
 | `increase(dns_log_dropped_total{reason="stdout_full"}[15m]) > 0`  | The log loses lines, because standard output does not take them as fast as the log writes them. Look at what reads it: the journal, the log driver of the container, or a paused terminal. Before this reason came, such a line counted as `queue_full`, so move an alert on `queue_full` for a stalled reader to this one |
 | `increase(dns_log_dropped_total{reason="queue_full"}[15m]) > 0`   | The thread `log` does not take the lines as fast as the server makes them, which is a machine short of processor time, or a log at `trace` under load. A stalled standard output does not count here |
 | `increase(dns_log_dropped_total{reason="too_large"}[15m]) > 0`    | A line was larger than 8 MiB, and the log dropped it whole |
@@ -581,8 +619,8 @@ These alerts catch what goes wrong most often:
 | `rate(dns_listener_errors_total[5m]) > 0`                          | A listener fails to read or accept, which is most often a machine out of file descriptors |
 | `rate(dns_udp_kernel_drops_total[5m]) > 0`                         | The kernel drops queries because a UDP socket is full, so clients see timeouts that no log line explains. Linux only |
 
-[Blocking](blocking.md) says more about the blocklist numbers, and [Encrypted DNS](encrypted-dns.md)
-about the numbers of the encrypted transports.
+[Reading a list now, and taking one this server refused](blocking.md#reading-a-list-now-and-taking-one-this-server-refused) says more about the blocklist numbers.
+[Encrypted DNS](encrypted-dns.md) says more about the numbers of the encrypted transports.
 
 ## Every metric
 
@@ -626,30 +664,36 @@ a point in time is a Unix time in seconds.
 | `dns_designation_answers_total`  | counter   | `transport`           | Answers at `_dns.resolver.arpa` that name the encrypted endpoints of this server |
 | `dns_listener_errors_total`      | counter   | `transport`           | Reads and accepts of a listener that failed                     |
 
-The label `transport` names DNS over HTTPS on HTTP/3 `h3`, apart from `https`, which is DNS over
-HTTPS on HTTP/2 or HTTP/1.1 and the local socket. Older versions counted HTTP/3 under `https`, so a
-dashboard that sums `transport="https"` counts less from the upgrade on: add `h3` to it.
+The label `transport` names DNS over HTTPS on HTTP/3 `h3`. That is apart from `https`, which is DNS
+over HTTPS on HTTP/2 or HTTP/1.1 and the local socket. Older versions counted HTTP/3 under `https`.
+So a dashboard that sums `transport="https"` counts less from the upgrade on: add `h3` to it.
 
-A zone transfer that reaches its last message logs `sent a zone transfer` at the level `info`,
-with the zone, its serial, the client, the records, the messages, the octets and the seconds. A
-transfer that ends early logs `cut a zone transfer` with its reason, and [A transfer that stops
-part way](troubleshooting.md#a-transfer-that-stops-part-way) says what each reason means.
-`dns_transfers_total` counts a transfer of a stopped zone as `failed`, and one past a limit as
-`busy`. An IXFR adds `from`, the serial of the secondary, to the line, with `kind` as
-`ixfr-incremental` and the count of `differences`, or as `ixfr-whole` and its `reason`. An IXFR
-answered with the SOA alone logs `answered an IXFR with the SOA` at the level `debug`, once the
-SOA went out: an SOA too large for the client over UDP goes as TC with no record, and logs nothing.
-After `tadoru zone witness reset`, `accept` or `raise`, the first time an apex serves inside its
-whole-zone time, at the start or later, the server logs `an apex sends whole zones after a new
-history` once for that apex, at the level `info`, with the end of the time and the old serials. A
-zone that is stopped or turned off serves nothing, so it logs it once it serves. Where no serial
-can pass the old serials, `way_out` names `tadoru zone witness raise` with `--old-serials`.
-The records of a cut and `dns_transfer_bytes_total` count each message as the transfer
-queues it, so a cut counts up to 10 messages that never reached the client.
+A zone transfer that reaches its last message logs `sent a zone transfer` at the level `info`. The
+line holds the zone, its serial, the client, the records, the messages, the octets and the seconds.
+A transfer that ends early logs `cut a zone transfer` with its reason.
+[A transfer that stops part way](troubleshooting.md#a-transfer-that-stops-part-way) says what each
+reason means. `dns_transfers_total` counts a transfer of a stopped zone as `failed`, and one past a
+limit as `busy`.
 
-A NOTIFY to a secondary ([Zones](zones.md#notify)) logs `notified a secondary` at the level `info`
-at the first answer of that secondary after a start or after a failure, and at `debug` after that.
-A secondary that does not take it gets one warning while it stays in that state, so one that is
+An IXFR adds `from`, the serial of the secondary, to the line. The line then has one of two forms:
+`kind` as `ixfr-incremental` and the count of `differences`, or `kind` as `ixfr-whole` and its
+`reason`. An IXFR answered with the SOA alone logs `answered an IXFR with the SOA` at the level
+`debug`, once the SOA went out. An SOA too large for the client over UDP goes as TC with no record,
+and logs nothing.
+
+After `tadoru zone witness reset`, `accept` or `raise`, an apex serves inside its whole-zone time,
+at the start or later. The first time it does, the server logs `an apex sends whole zones after a
+new history` once for that apex. The line is at the level `info`, with the end of the time and the
+old serials. A zone that is stopped or turned off serves nothing, so it logs the line once it
+serves. Where no serial can pass the old serials, `way_out` names `tadoru zone witness raise` with
+`--old-serials`.
+
+The records of a cut and `dns_transfer_bytes_total` count each message as the transfer queues it.
+So a cut counts up to 10 messages that never reached the client.
+
+A NOTIFY to a secondary ([NOTIFY](zones.md#notify)) logs `notified a secondary`. The level is `info`
+at the first answer of that secondary after a start or after a failure, and `debug` after that.
+A secondary that does not take it gets one warning while it stays in that state. So one that is
 down for a day writes one line. `dns_notify_rounds_total` counts every NOTIFY, also those the log
 names at `debug`, and a stop counts none of those that it cuts. `dns_notify_waiting` reads 0 once
 the sending of NOTIFY ends.
@@ -670,12 +714,14 @@ of the worker among those of that address, from 0.
 A `silent` datagram is most often one that does not read, or one from a client over a rate limit.
 `dns_malformed_packets_total` and `dns_rate_limited_total` say which. A datagram that the kernel
 dropped never reaches a worker, so it is in the third metric alone. The server reads that number
-from `/proc/net/udp` every ten seconds, so it trails the kernel by up to ten seconds. **Only Linux
-has it.** On another system the metric has no series, which means unknown, not zero. When the
-number rises, most often the queue of a socket filled faster than the worker read it, and the first
-thing to check is whether the host is short of CPU. The kernel also counts here a datagram with a
-bad checksum, and one that a socket filter refused. A listener that ends, for example when a new
-revision removes its address, loses what the kernel dropped since the last read, up to ten seconds.
+from `/proc/net/udp` every ten seconds. So it trails the kernel by up to ten seconds. **Only Linux
+has it.** On another system the metric has no series, which means unknown, not zero.
+
+When the number rises, most often the queue of a socket filled faster than the worker read it. The
+first thing to check is whether the host is short of CPU. The kernel also counts here a datagram
+with a bad checksum, and one that a socket filter refused. A listener that ends loses what the
+kernel dropped since the last read, up to ten seconds. One example is a new revision that removes
+its address.
 
 ### Connections and encrypted transports
 
@@ -800,10 +846,14 @@ the server serves has two series, one per action, and the series of the other ac
 list that the configuration names reads 0 for the other action from the first sample, before any
 read of it. So when the action of a list changes, its old count reads 0 within ten seconds.
 
-A list keeps its last count in two cases: a list that you take out of the file, and a list whose
-settings changed while the set compiled under the new settings is not ready yet. The value stays
-until the next read of the list, or until the server restarts for a list that you took out. So a
-sum over the lists can count rules that no longer serve. The health line says which lists serve.
+A list keeps its last count in two cases:
+
+- A list that you take out of the file.
+- A list whose settings changed, while the set compiled under the new settings is not ready yet.
+
+The value stays until the next read of the list. For a list that you took out, it stays until the
+server restarts. So a sum over the lists can count rules that no longer serve. The health line says
+which lists serve.
 
 ### DNSSEC and the clock
 
@@ -850,10 +900,11 @@ sum over the lists can count rules that no longer serve. The health line says wh
 minute, and at each resume. So a metrics endpoint that a later revision turns on reads it within a
 minute. An open outage of a stopped server alone reads 0.
 
-`dns_record_expiry_blocked` is set each time the server looks at the zones with `record_expiry`:
-after each change of the zones, each event of the zone clock, each sweep, and at the time of the
-next record. So a metrics endpoint that a later revision turns on reads it at the next look. A zone
-has a series at 1 only while a record of it is past its expiry time and still in the zone, and
+`dns_record_expiry_blocked` is set each time the server looks at the zones with `record_expiry`.
+It looks after each change of the zones, each event of the zone clock, each sweep, and at the time
+of the next record. So a metrics endpoint that a later revision turns on reads it at the next look.
+
+A zone has a series at 1 only while a record of it is past its expiry time and still in the zone.
 `reason` says the first reason that holds it, as `GET /api/zones/{id}` does. The reason `state`
 stands for every state of the zone that the sweep passes over, so the series of a zone stay seven at
 most. A clean stop of the server sets each series to 0. A zone that a revision deletes reads 0
@@ -864,43 +915,52 @@ until the server stops, because the exporter removes no series by name. The coun
 `home-arpa`, and not the name of the zone. A count that grows says that a zone takes updates and no
 checkpoint, and the next start replays that many. A frozen zone takes no checkpoint until its thaw,
 so its count grows with its updates by design. A zone with no journal reads 0. A count that the
-server cannot know keeps its last value, or has no series yet: a journal that does not read, one
-damaged before its end or written for another zone, a journal missing for a moment while it is
-replaced, and a zone that the running revision lists with no anchor. A zone that a revision deletes reads 0 until the server
-stops, because the exporter removes no series by name.
+server cannot know keeps its last value, or has no series yet. Four cases are such:
+
+- A journal that does not read.
+- A journal damaged before its end or written for another zone.
+- A journal missing for a moment while it is replaced.
+- A zone that the running revision lists with no anchor.
+
+A zone that a revision deletes reads 0 until the server stops, because the exporter removes no
+series by name.
 
 The prunes of the record changes run at each tick of the checkpoints, once a minute, and once at a
-start. A batch counts its rows after its commit, and a batch that fails before it commits counts
-once as a failure. While a kind fails, the server logs one warning an hour for it, "the prune of
-the record changes (window) failed, and the next tick tries again", with the error. A batch that
-commits starts the hour again. A batch that stops with an error of the program logs "the prunes of
-a tick stopped, and the next tick tries again". Read the error to know what to do:
+start. A batch counts its rows after its commit. A batch that fails before it commits counts once as
+a failure.
+
+While a kind fails, the server logs one warning an hour for it: `the prune of the record changes
+(window) failed, and the next tick tries again`, with the error. A batch that commits starts the
+hour again. A batch that stops with an error of the program logs `the prunes of a tick stopped, and
+the next tick tries again`. Read the error to know what to do:
 
 - For `window`, the error is of the disk or of the lock of `control.sqlite`.
 - For `audit`, the prune reads the journals of the running revision to know which commands a
-  journal still needs, and it keeps every command until it can. Each kind of error has its own
-  way out:
-  - The record of the running revision does not read. The error says "the record of revision N
-    does not read" and names no zone. The record lives in the state root with the generation, so
+  journal still needs. It keeps every command until it can. Each kind of error has its own way out:
+  - The record of the running revision does not read. The error says `the record of revision N
+    does not read` and names no zone. The record lives in the state root with the generation. So
     restore the state root from a backup, or roll back to a revision whose record reads.
-  - A journal of a zone does not read. The error names the zone, and `tadoru zone list` and the
-    health report name it too. A checkpoint, or `tadoru zone journal cut` or `remake` with the
-    server stopped, repairs it.
+  - A journal of a zone does not read. The error names the zone. `tadoru zone list` and the
+    health report name it too. A checkpoint repairs it, and so does `tadoru zone journal cut` or
+    `remake` with the server stopped.
 
   Until then the audit keeps every command, and its bound holds through the starts.
 
 The prune of the ledger runs in the same ticks and shares their budget. A command of a dynamic
-update, of ACME or of aging that made no revision stays in `control.sqlite`, so that a repeat of
-its id gets its first answer. A batch stamps each such command after it finishes, from a clock of
-the server process. It deletes a command once that clock is more than 7 days and 1 hour past the
-stamp, at most 100 commands a batch. The clock starts at the first batch after a start, and no
-command goes in the first 7 days and 1 hour: `dns_ledger_prune_start_hold` reads 1 from the start
-until then, and 0 after it. The gauge is the state of the hold at the last batch, and each batch
-sets it from that clock, also a batch that fails.
-The hold is not a failure. A batch counts its rows after its commit. A batch that fails counts
-once in `dns_ledger_prune_failures_total`. While the batches fail, the server logs one warning an
-hour, "the prune of the ledger failed, and the next tick tries again", with the error. A batch
-that commits starts the hour again, also when it changed no row.
+update, of ACME or of aging that made no revision stays in `control.sqlite`. So a repeat of its id
+gets its first answer.
+
+A batch stamps each such command after it finishes, from a clock of the server process. It deletes a
+command once that clock is more than 7 days and 1 hour past the stamp, at most 100 commands a batch.
+The clock starts at the first batch after a start, and no command goes in the first 7 days and 1
+hour. `dns_ledger_prune_start_hold` reads 1 from the start until then, and 0 after it. The gauge is
+the state of the hold at the last batch. Each batch sets it from that clock, also a batch that
+fails.
+
+The hold is not a failure. A batch counts its rows after its commit. A batch that fails counts once
+in `dns_ledger_prune_failures_total`. While the batches fail, the server logs one warning an hour:
+`the prune of the ledger failed, and the next tick tries again`, with the error. A batch that
+commits starts the hour again, also when it changed no row.
 [A ledger that keeps growing](troubleshooting.md#a-ledger-that-keeps-growing) says what to do.
 
 ### The serial witness
@@ -921,13 +981,15 @@ not a fault: the server keeps the serial of a zone ahead of what its secondaries
 of `same-serial-other-records` say that somebody edits the records and keeps the serial.
 
 `dns_zone_witness_stops` is set at each change of the state of the zones, with all five reasons, 0
-included. It counts a zone of yours whose stop the health report shows with a reason of the witness:
-the reason starts with one of the five words, or holds `The serial witness stops it too:` and then
+included. It counts a zone of yours whose stop the health report shows with a reason of the witness.
+That reason starts with one of the five words, or holds `The serial witness stops it too:` and then
 one of them. A zone that `zone.toml` turns off is not counted, because it serves nothing whatever
-the witness holds. A value above 0 says that a zone answers SERVFAIL. [A zone that the serial
-witness stops](troubleshooting.md#a-zone-that-the-serial-witness-stops) gives the way out of each
-reason. Alert on it, and on a rise of `dns_zone_witness_failures_total`: a write that fails refuses
-the change of a zone. A sync that takes long makes every change of a zone slow, because each change
+the witness holds. A value above 0 says that a zone answers SERVFAIL.
+[A zone that the serial witness stops](troubleshooting.md#a-zone-that-the-serial-witness-stops)
+gives the way out of each reason.
+
+Alert on it, and on a rise of `dns_zone_witness_failures_total`: a write that fails refuses the
+change of a zone. A sync that takes long makes every change of a zone slow, because each change
 writes the witness first. Look at the disk of the state root then.
 
 ### The query log and the configuration
@@ -948,9 +1010,11 @@ writes the witness first. Look at the disk of the state root then.
 ### The doors of the API
 
 These count the addresses of `api_listen` and of `console_listen`. `door` is `api` or `console`.
-The socket `api.sock` counts in none of them. A connection over HTTP/3 of `console_http3` counts in
-`dns_api_connections_open` and `dns_api_tls_handshake_failures_total` under `console`, with the
-reasons `timeout` and `protocol`, and the four metrics of QUIC count the UDP [door](glossary.md#door)s alone.
+The socket `api.sock` counts in none of them.
+
+A connection over HTTP/3 of `console_http3` counts in `dns_api_connections_open` and
+`dns_api_tls_handshake_failures_total` under `console`, with the reasons `timeout` and `protocol`.
+The four metrics of QUIC count the UDP [doors](glossary.md#door) alone.
 
 | Metric                                 | Type    | Labels           | What it counts                                              |
 | -------------------------------------- | ------- | ---------------- | ----------------------------------------------------------- |
