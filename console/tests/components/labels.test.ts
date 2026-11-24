@@ -83,15 +83,6 @@ test("the Blocklists and Rules pages show a refusal that names no row with its f
   )
 })
 
-// The token that the server shows once has a label on the screen, as each
-// field has, and not only a name for a screen reader.
-test("the new token has a label on the screen", () => {
-  const source = sourceOf("features/accounts/new-token.tsx")
-  assert.match(source, /<FieldLabel htmlFor=\{tokenId\}>\{t\("tokens\.token"\)\}<\/FieldLabel>/)
-  assert.match(source, /<Input\s+id=\{tokenId\}/)
-  assert.doesNotMatch(source, /aria-label=\{t\("tokens\.token"\)\}/)
-})
-
 // Each new TTL of the zone page says that its number is a TTL, as the
 // review of the records does: LabeledRecord labels it with its tip.
 test("the new TTLs of a zone label their number", () => {

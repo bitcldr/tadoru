@@ -72,138 +72,20 @@ const TOKEN_SOURCES = [
   "features/accounts/tokens.tsx",
 ]
 
-// The source of a file with no comments, so a key named only in a comment
-// does not count. These scans are a guard against a key that the code no
-// longer uses, not a proof that the page shows it: a key that a variable
-// builds is not found, and a review checks that.
+// The source of a file with no comments, so a word named only in a comment
+// does not count.
 function readSource(path: string): string {
   return readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8")
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/(^|[^:])\/\/.*$/gm, "$1")
 }
 
-// The keys that the tabs and the password part of Your account name in
-// their source.
-test("Your account uses the keys of the table", () => {
-  const source = [
-    "features/accounts/your-account.tsx",
-    "features/accounts/own-password.tsx",
-    "features/accounts/tabs.ts",
-  ]
-    .map(readSource)
-    .join("\n")
-  const used = [
-    "yourAccount.title",
-    "yourAccount.who",
-    "yourAccount.tabs",
-    "yourAccount.password",
-    "yourAccount.tokensTab",
-    "yourAccount.current",
-    "yourAccount.new",
-    "yourAccount.newHelp",
-    "yourAccount.again",
-    "yourAccount.endsSessions",
-    "yourAccount.change",
-    "yourAccount.changed",
-  ]
-  for (const key of used) {
-    assert.ok(source.includes(`"${key}"`), `Your account does not use ${key}`)
-  }
-})
-
-// The keys that the tokens part of Your account names in its source.
-test("the tokens of Your account use the keys of the table", () => {
-  const source = TOKEN_SOURCES.map(readSource).join("\n")
-  const used = [
-    "yourAccount.noTokens",
-    "yourAccount.newToken",
-    "yourAccount.tokenLabel",
-    "yourAccount.tokenLabelHelp",
-    "yourAccount.makeToken",
-    "yourAccount.tokenOnce",
-    "yourAccount.copy",
-    "yourAccount.copied",
-    "tokens.revokeTitle",
-    "tokens.revokeAction",
-    "tokens.revoked",
-  ]
-  for (const key of used) {
-    assert.ok(source.includes(`"${key}"`), `the tokens of Your account do not use ${key}`)
-  }
-})
-
-// A new token is shown once, and goes to no storage and no log.
+// A new token is shown once, and goes to no storage and no log. This scan holds a
+// hard rule over every file of the tokens, which no rendered test can see, so it stays.
 test("the new token goes to no storage and no log", () => {
   const source = TOKEN_SOURCES.map(readSource).join("\n")
   for (const word of ["localStorage", "sessionStorage", "indexedDB", "document.cookie", "console."]) {
     assert.ok(!source.includes(word), `the tokens of Your account use ${word}`)
-  }
-})
-
-// The keys that the page and its dialogs name in their source.
-test("the page and its dialogs use the keys of the table", () => {
-  const source = [
-    "features/accounts/page.tsx",
-    "features/accounts/form.tsx",
-    "features/accounts/table.tsx",
-    "features/accounts/new-form.tsx",
-    "features/accounts/edit-form.tsx",
-    "features/accounts/password-form.tsx",
-    "features/accounts/tokens.tsx",
-    "features/accounts/history.tsx",
-  ]
-    .map(readSource)
-    .join("\n")
-  const used = [
-    "accounts.title",
-    "accounts.readAgain",
-    "accounts.new",
-    "accounts.name",
-    "accounts.nameHelp",
-    "accounts.display",
-    "accounts.displayHelp",
-    "accounts.role",
-    "accounts.password",
-    "accounts.changed",
-    "accounts.yourAccount",
-    "accounts.actions",
-    "accounts.edit",
-    "accounts.setPassword",
-    "accounts.setPasswordOf",
-    "accounts.remove",
-    "accounts.newPassword",
-    "accounts.passwordAgain",
-    "accounts.sessionsEnd",
-    "accounts.create",
-    "accounts.saveEdit",
-    "accounts.created",
-    "accounts.noPassword",
-    "accounts.edited",
-    "accounts.passwordDone",
-    "accounts.removeTitle",
-    "accounts.removeDescription",
-    "accounts.removeAction",
-    "accounts.removed",
-    "accounts.history",
-    "accounts.historyWhen",
-    "accounts.historyWho",
-    "accounts.historyWhat",
-    "accounts.historyEmpty",
-    "accounts.historyOlder",
-    "accounts.historyOldest",
-    "tokens.title",
-    "tokens.token",
-    "tokens.label",
-    "tokens.account",
-    "tokens.made",
-    "tokens.empty",
-    "tokens.revoke",
-    "tokens.revokeTitle",
-    "tokens.revokeAction",
-    "tokens.revoked",
-  ]
-  for (const key of used) {
-    assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
   }
 })
 
