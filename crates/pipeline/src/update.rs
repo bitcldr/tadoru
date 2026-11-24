@@ -209,12 +209,7 @@ impl Pending {
             counter!(crate::telemetry::UPDATES, "result" => answer.result.label()).increment(1);
         }
         if let Some((log, row)) = self.row {
-            log.record(answered(
-                row,
-                self.received_at,
-                answer.rcode.value(),
-                Vec::new(),
-            ));
+            log.record(answered(row, self.received_at, answer.rcode, Vec::new()));
         }
     }
 }
@@ -826,7 +821,7 @@ pub(crate) fn result_of(verdict: Verdict, rcode: Rcode) -> UpdateResult {
 /// update that did not read. Type 6, SOA, which is the type of every zone section that reads, and
 /// the code and the Extended DNS Errors of the answer. `source` is `local`, because this server
 /// answered, and `policy` is `applied`, which means nothing for an update: blocking reads no
-/// update. The redaction happens here, as for a question.
+/// update. [`query_log::QueryRow::new`] applies the privacy settings, as for a question.
 pub(crate) fn row(
     update: Option<&Update<'_>>,
     answer: &[u8],
@@ -837,16 +832,18 @@ pub(crate) fn row(
     // as a message with no question, and a header that does not read keeps the low bits.
     let (rcode, extended_errors) = match Message::parse(answer) {
         Ok(message) => (
-            message.rcode().value(),
+            message.rcode(),
             message.edns.as_ref().map_or_else(Vec::new, |edns| {
                 edns.extended_errors()
                     .filter_map(Result::ok)
-                    .map(|error| error.code().value())
+                    .map(|error| error.code())
                     .collect()
             }),
         ),
+        // Four bits are always a code, so the fallback never runs.
         Err(_) => (
-            answer.get(3).map_or(0, |byte| u16::from(byte & 0x0f)),
+            Rcode::new(answer.get(3).map_or(0, |byte| u16::from(byte & 0x0f)))
+                .unwrap_or(Rcode::SERVFAIL),
             Vec::new(),
         ),
     };
@@ -864,6 +861,7 @@ fn unanswered(
     ctx: &crate::QueryContext,
     settings: &crate::Settings,
 ) -> query_log::QueryRow {
+    // The lookup of the client runs only for a row that keeps it.
     let client = settings.privacy.store_clients.then(|| {
         let mut delegated = tadoru_core::Delegated::default();
         if let Some(address) = ctx.claimed_address() {
@@ -873,49 +871,48 @@ fn unanswered(
             tadoru_core::Identity::from_observed(ctx.observed()).with_delegated(delegated);
         settings.clients.of_identity(&identity)
     });
-    query_log::QueryRow {
-        client: settings.privacy.store_clients.then(|| ctx.client_ip()),
-        client_group: client.map(|client| settings.group_of(client).name.as_str().to_owned()),
+    let facts = query_log::QueryFacts {
+        client: Some(ctx.client_ip()),
+        client_group: client.map(|client| settings.group_of(client).name.clone()),
         client_name: client.map(|client| {
-            settings.clients.name(client).map_or_else(
-                || String::from(tadoru_core::ClientName::FALLBACK),
-                ToString::to_string,
-            )
+            settings
+                .clients
+                .name(client)
+                .cloned()
+                .unwrap_or_else(tadoru_core::ClientName::fallback)
         }),
         via: ctx
             .claimed_address()
-            .filter(|_| settings.privacy.store_clients)
             .filter(|_| !matches!(ctx.relays, crate::Relays::UnixSocket { .. }))
             .map(|_| ctx.client.ip()),
-        name: update
-            .filter(|_| settings.privacy.store_names)
-            .map(|update| update.zone().name.to_string()),
+        // Borrowed: the constructor writes it out only for a row that keeps names.
+        name: update.map(|update| update.zone().name.borrowed()),
         kind: query_log::Kind::Update,
-        // The transport of the update, under `store_clients` as for a question, and no AA bit:
-        // the answer to an update carries none.
-        transport: settings.privacy.store_clients.then_some(ctx.transport),
+        // The transport of the update, as for a question, and no AA bit: the answer to an
+        // update carries none.
+        transport: Some(ctx.transport),
         authoritative: Some(false),
-        ..query_log::QueryRow::new(0, RecordType::SOA.value(), 0, query_log::Source::Local)
-    }
+        ..query_log::QueryFacts::new(
+            0,
+            Some(RecordType::SOA),
+            Rcode::NOERROR,
+            query_log::Source::Local,
+        )
+    };
+    query_log::QueryRow::new(facts, settings.privacy)
 }
 
 /// `row` with the time from `received_at` to now, and the code and the codes of its answer.
 fn answered(
     row: query_log::QueryRow,
     received_at: std::time::Instant,
-    rcode: u16,
-    extended_errors: Vec<u16>,
+    rcode: Rcode,
+    extended_errors: Vec<InfoCode>,
 ) -> query_log::QueryRow {
     let waited = received_at.elapsed();
     let arrived =
         crate::unix_millis().saturating_sub(i64::try_from(waited.as_millis()).unwrap_or(0));
-    query_log::QueryRow {
-        at: arrived,
-        rcode,
-        elapsed_us: u64::try_from(waited.as_micros()).unwrap_or(u64::MAX),
-        extended_errors: Some(extended_errors),
-        ..row
-    }
+    row.with_answer(arrived, rcode, waited, extended_errors)
 }
 
 /// Whether `query` is an update: a request whose header reads and carries opcode 5. A response
@@ -2130,7 +2127,12 @@ mod tests {
             assert!(!reached, "nothing reached the channel, {transport:?}");
             let read = Update::parse(query).unwrap();
             let ctx = context("192.0.2.1", transport);
-            let logged = row(Some(&read), &out, &ctx, &crate::Settings::default());
+            let logged = query_log::testing::stored(row(
+                Some(&read),
+                &out,
+                &ctx,
+                &crate::Settings::default(),
+            ));
             let codes = match transport {
                 Transport::Udp => vec![],
                 _ if query == &plain => vec![],
@@ -2206,7 +2208,12 @@ mod tests {
             assert_eq!(found, errors, "{transport:?}");
             let read = Update::parse(&query).unwrap();
             let ctx = context("192.0.2.1", transport);
-            let logged = row(Some(&read), &out, &ctx, &crate::Settings::default());
+            let logged = query_log::testing::stored(row(
+                Some(&read),
+                &out,
+                &ctx,
+                &crate::Settings::default(),
+            ));
             assert_eq!(logged.extended_errors, Some(codes), "{transport:?}");
         }
     }
@@ -2471,7 +2478,7 @@ mod tests {
     }
 
     /// The rows of the query log that `service` wrote, newest first, once there are `want`.
-    fn rows_of(store: &query_log::TelemetryStore, want: usize) -> Vec<query_log::QueryRow> {
+    fn rows_of(store: &query_log::TelemetryStore, want: usize) -> Vec<query_log::StoredRow> {
         for _ in 0..40 {
             let rows = store
                 .reader()
@@ -2713,7 +2720,9 @@ mod tests {
     /// The rows of `store` once the row of the [`SENTINEL`] is there, and their codes in order.
     /// The writer keeps the order of the rows it is given, so every row given before that one is
     /// there too.
-    fn rows_to_sentinel(store: &query_log::TelemetryStore) -> (Vec<query_log::QueryRow>, Vec<u16>) {
+    fn rows_to_sentinel(
+        store: &query_log::TelemetryStore,
+    ) -> (Vec<query_log::StoredRow>, Vec<u16>) {
         for _ in 0..40 {
             let rows = store
                 .reader()

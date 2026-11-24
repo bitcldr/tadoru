@@ -3284,7 +3284,7 @@ mod tests {
         }
 
         /// The rows the query log holds once `want` arrived.
-        fn rows(store: &query_log::TelemetryStore, want: usize) -> Vec<query_log::QueryRow> {
+        fn rows(store: &query_log::TelemetryStore, want: usize) -> Vec<query_log::StoredRow> {
             for _ in 0..40 {
                 let rows = store
                     .reader()

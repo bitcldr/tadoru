@@ -4,6 +4,8 @@ use dns_proto::Name;
 use rusqlite::{Connection, OpenFlags};
 
 use super::{Filter, MAX_VALUES, NameFilter, NamePart, Values};
+use crate::QueryFacts;
+use crate::testing as t;
 use crate::{
     Cursor, Kind, Live, PolicyState, QueryRow, Reader, Retention, Source, Switches, TelemetryStore,
     write_batch,
@@ -61,8 +63,8 @@ fn name(text: &str) -> Name<'static> {
     Name::from_text(text).unwrap()
 }
 
-fn row(at: i64, qtype: u16, rcode: u16, source: Source) -> QueryRow {
-    QueryRow::new(at, qtype, rcode, source)
+fn row(at: i64, qtype: u16, rcode: u16, source: Source) -> QueryFacts<'static> {
+    t::facts(at, qtype, rcode, source)
 }
 
 /// Each filter alone matches the rows that hold its value, a list matches any of its values, and
@@ -71,25 +73,25 @@ fn row(at: i64, qtype: u16, rcode: u16, source: Source) -> QueryRow {
 #[test]
 fn each_filter_matches_what_it_names_and_nothing_else() {
     let (_dir, reader) = written(&[
-        QueryRow {
-            name: Some("www.example.com.".to_string()),
+        t::row(QueryFacts {
+            name: Some(t::name("www.example.com.")),
             client: Some("192.0.2.1".parse().unwrap()),
-            client_group: Some("kids".to_string()),
-            client_name: Some("tablet".to_string()),
+            client_group: Some(t::group("kids")),
+            client_name: Some(t::client("tablet")),
             ..row(10, 1, 0, Source::Forwarded)
-        },
-        QueryRow {
-            name: Some("mail.example.org.".to_string()),
+        }),
+        t::row(QueryFacts {
+            name: Some(t::name("mail.example.org.")),
             client: Some("192.0.2.2".parse().unwrap()),
-            client_group: Some("adults".to_string()),
-            client_name: Some("laptop".to_string()),
+            client_group: Some(t::group("adults")),
+            client_name: Some(t::client("laptop")),
             policy: PolicyState::Bypassed,
             ..row(20, 28, 2, Source::Cache)
-        },
-        QueryRow {
+        }),
+        t::row(QueryFacts {
             policy: PolicyState::GroupOff,
             ..row(30, 16, 3, Source::Blocked)
-        },
+        }),
     ]);
     let values = |list: Vec<u16>| Values::new(list);
     let (a, b) = ("192.0.2.1".parse().ok(), "192.0.2.2".parse().ok());
@@ -146,16 +148,16 @@ fn each_filter_matches_what_it_names_and_nothing_else() {
 #[test]
 fn failure_is_the_failed_of_the_console() {
     let (_dir, reader) = written(&[
-        row(1, 1, 2, Source::Forwarded),
-        row(2, 1, 5, Source::Recursed),
-        row(3, 1, 23, Source::Forwarded),
-        row(4, 1, 2, Source::Blocked),
-        QueryRow {
+        t::row(row(1, 1, 2, Source::Forwarded)),
+        t::row(row(2, 1, 5, Source::Recursed)),
+        t::row(row(3, 1, 23, Source::Forwarded)),
+        t::row(row(4, 1, 2, Source::Blocked)),
+        t::row(QueryFacts {
             kind: Kind::Update,
             ..row(5, 6, 5, Source::Local)
-        },
-        row(6, 1, 0, Source::Cache),
-        row(7, 1, 3, Source::Forwarded),
+        }),
+        t::row(row(6, 1, 0, Source::Cache)),
+        t::row(row(7, 1, 3, Source::Forwarded)),
     ]);
     assert_eq!(
         matched(&reader, &with(|f| f.failure = Some(true))),
@@ -184,18 +186,30 @@ fn subtree_keeps_to_labels() {
         "_dmarc.example.com.",
         "ax.example.com.",
         "a\\\\.example.com.",
-        // Not a name: a backslash and one digit. It reads as no name, so it is under no zone.
-        "\\9.example.com.",
     ];
     let rows: Vec<QueryRow> = (0..)
         .zip(names)
-        .map(|(at, name)| QueryRow {
-            name: Some(name.to_string()),
-            client: Some("192.0.2.1".parse().unwrap()),
-            ..row(at, 1, 0, Source::Forwarded)
+        .map(|(at, name)| {
+            t::row(QueryFacts {
+                name: Some(t::name(name)),
+                client: Some("192.0.2.1".parse().unwrap()),
+                ..row(at, 1, 0, Source::Forwarded)
+            })
         })
         .collect();
-    let (_dir, reader) = written(&rows);
+    let (dir, reader) = written(&rows);
+    // Not a name: a backslash and one digit. It reads as no name, so it is under no zone. No row
+    // that the query path records holds one, so it is written by SQL, as an older tool could.
+    Connection::open(dir.path().join(crate::FILE))
+        .unwrap()
+        .execute(
+            "INSERT INTO queries (at, client, name, qtype, rcode, answers, elapsed_us, source,
+                 kind, policy)
+             VALUES (7, x'c0000201', '\\9.example.com.', 1, 0, 0, 0, 'forwarded', 'query',
+                 'applied')",
+            [],
+        )
+        .unwrap();
     let subtree = |zone, client: bool| Filter {
         name: NameFilter::subtree(&name(zone)),
         client: client.then(|| "192.0.2.1".parse().unwrap()),
@@ -284,9 +298,11 @@ fn name_contains_matches_the_text_of_the_name() {
     ];
     let rows: Vec<QueryRow> = (0..)
         .zip(names)
-        .map(|(at, name)| QueryRow {
-            name: name.map(str::to_string),
-            ..row(at, 1, 0, Source::Forwarded)
+        .map(|(at, name)| {
+            t::row(QueryFacts {
+                name: name.map(t::name),
+                ..row(at, 1, 0, Source::Forwarded)
+            })
         })
         .collect();
     let (_dir, reader) = written(&rows);
@@ -326,10 +342,12 @@ fn name_contains_combines_with_the_other_filters() {
     ]
     .into_iter()
     .zip(0..)
-    .map(|((name, client, qtype), at)| QueryRow {
-        name: Some(name.to_string()),
-        client,
-        ..row(at, qtype, 0, Source::Forwarded)
+    .map(|((name, client, qtype), at)| {
+        t::row(QueryFacts {
+            name: Some(t::name(name)),
+            client,
+            ..row(at, qtype, 0, Source::Forwarded)
+        })
     })
     .collect();
     let (_dir, reader) = written(&rows);
@@ -382,17 +400,16 @@ fn name_contains_combines_with_the_other_filters() {
 #[test]
 fn a_duration_window_with_name_contains_gives_full_pages() {
     let rows: Vec<QueryRow> = (0..30)
-        .map(|at| QueryRow {
-            name: Some(
-                if at % 3 == 0 {
+        .map(|at| {
+            t::row(QueryFacts {
+                name: Some(t::name(if at % 3 == 0 {
                     "ads.example."
                 } else {
                     "www.example."
-                }
-                .to_string(),
-            ),
-            elapsed_us: u64::try_from(at * 10).unwrap(),
-            ..row(at, 1, 0, Source::Forwarded)
+                })),
+                elapsed: std::time::Duration::from_micros(u64::try_from(at * 10).unwrap()),
+                ..row(at, 1, 0, Source::Forwarded)
+            })
         })
         .collect();
     let (_dir, reader) = written(&rows);

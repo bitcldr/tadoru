@@ -11,6 +11,8 @@ use std::time::Duration;
 use super::folding::Folding;
 use super::live_tests::{HOUR, Log, asked, log};
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 use held::Stop;
 
 /// The second hour of the tests.
@@ -90,6 +92,7 @@ fn keys(connection: &Connection, table: &str, hour: i64) -> Vec<String> {
 fn questions(hour: i64, from: u8, to: u8) -> Vec<QueryRow> {
     (from..=to)
         .map(|client| asked(hour + i64::from(client), client, 1, 0, Source::Forwarded))
+        .map(t::row)
         .collect()
 }
 
@@ -166,10 +169,12 @@ fn every_pass_with_rows_goes_to_the_thread() {
     let log = log();
     let rows: Vec<QueryRow> = (0..25)
         .map(|hour| asked(HOUR + hour * HOUR_MS, 1, 1, 0, Source::Forwarded))
+        .map(t::row)
         .collect();
     log.write(&rows);
     let busy: Vec<QueryRow> = (0..60_000)
         .map(|at| asked(HOUR + 100 + at, 2, 1, 0, Source::Forwarded))
+        .map(t::row)
         .collect();
     log.write(&busy);
     let held = held::at(&log.path, &[Stop::Opened]);
@@ -205,11 +210,11 @@ fn a_pass_reads_one_snapshot_and_publishes_its_last_row() {
     folding.turn(&log.writer, &log.privacy);
     held.reached(Stop::InHour);
     log.write(&[
-        QueryRow {
-            name: Some(String::from("late.example.")),
+        t::row(QueryFacts {
+            name: Some(t::name("late.example.")),
             ..asked(HOUR + 50, 9, 1, 0, Source::Forwarded)
-        },
-        asked(NEXT + 50, 90, 1, 0, Source::Forwarded),
+        }),
+        t::row(asked(NEXT + 50, 90, 1, 0, Source::Forwarded)),
     ]);
     held.go();
     assert_eq!(answered(&mut folding, &log), "written");
@@ -433,9 +438,11 @@ fn a_publication_counts_the_pages_of_the_lists() {
     let log = log();
     let named = |hour: i64, many: i64| -> Vec<QueryRow> {
         (0..many)
-            .map(|at| QueryRow {
-                name: Some(format!("n{at}.{}.example.", "x".repeat(80))),
-                ..asked(hour + at, 1, 1, 0, Source::Forwarded)
+            .map(|at| {
+                t::row(QueryFacts {
+                    name: Some(t::name(&format!("n{at}.{}.example.", "x".repeat(80)))),
+                    ..asked(hour + at, 1, 1, 0, Source::Forwarded)
+                })
             })
             .collect()
     };
@@ -571,9 +578,11 @@ fn released(folding: &mut Folding, log: &Log) {
 fn a_cancel_between_two_statements_ends_the_next_one() {
     let log = log();
     let rows: Vec<QueryRow> = (0..20_000)
-        .map(|at| QueryRow {
-            name: Some(format!("n{at}.example.")),
-            ..asked(HOUR + at, 1, 1, 0, Source::Forwarded)
+        .map(|at| {
+            t::row(QueryFacts {
+                name: Some(t::name(&format!("n{at}.example."))),
+                ..asked(HOUR + at, 1, 1, 0, Source::Forwarded)
+            })
         })
         .collect();
     log.write(&rows);
@@ -658,9 +667,11 @@ fn a_writer_that_stops_waits_for_its_pass() {
 fn held_at_its_size(log: &Log) -> (Folding, Retention, held::Held) {
     let now = now_millis();
     let rows: Vec<QueryRow> = (0..2000)
-        .map(|at| QueryRow {
-            name: Some(format!("n{at}.{}.example.", "x".repeat(100))),
-            ..asked(now - 10_000 + at, 1, 1, 0, Source::Forwarded)
+        .map(|at| {
+            t::row(QueryFacts {
+                name: Some(t::name(&format!("n{at}.{}.example.", "x".repeat(100)))),
+                ..asked(now - 10_000 + at, 1, 1, 0, Source::Forwarded)
+            })
         })
         .collect();
     log.write(&rows);
@@ -1047,9 +1058,14 @@ fn a_cut_of_the_lists_moves_no_page_under_a_fold_snapshot() {
     let log = log();
     for hour in 0..4 {
         let rows: Vec<QueryRow> = (0..300)
-            .map(|at| QueryRow {
-                name: Some(format!("h{hour}n{at}.{}.example.", "x".repeat(80))),
-                ..asked(HOUR + hour * HOUR_MS + at, 1, 1, 0, Source::Forwarded)
+            .map(|at| {
+                t::row(QueryFacts {
+                    name: Some(t::name(&format!(
+                        "h{hour}n{at}.{}.example.",
+                        "x".repeat(80)
+                    ))),
+                    ..asked(HOUR + hour * HOUR_MS + at, 1, 1, 0, Source::Forwarded)
+                })
             })
             .collect();
         log.write(&rows);
@@ -1123,13 +1139,13 @@ fn the_writer_prunes_beside_the_log_of_its_pass() {
     let reader = telemetry.store.reader().unwrap();
     for round in 0..6 {
         for at in 0..5 {
-            telemetry.log.record(asked(
+            telemetry.log.record(t::row(asked(
                 now_millis(),
                 1 + round * 5 + at,
                 1,
                 0,
                 Source::Forwarded,
-            ));
+            )));
         }
         let deadline = Instant::now() + Duration::from_secs(10);
         while reader.count().unwrap() < 2000 + 5 * (u64::from(round) + 1) {
@@ -1222,6 +1238,7 @@ fn a_fold_of_the_writer_after_a_cancel_sets_when_the_next_pass_is_due() {
     let log = super::live_tests::log();
     let rows: Vec<QueryRow> = (0..26)
         .map(|hour| asked(HOUR + hour * HOUR_MS, 1, 1, 0, Source::Forwarded))
+        .map(t::row)
         .collect();
     log.write(&rows);
     let held = held::at(&log.path, &[Stop::Pending]);
@@ -1311,17 +1328,17 @@ fn the_writer_cancels_a_pass_past_its_allowance_before_its_prune() {
     let ran = prune_now::ask(&path, BATCH);
     let now = now_millis();
     for at in 0..512 {
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             client: Some(IpAddr::from([
                 10,
                 1,
                 (at * 37 % 250) as u8,
                 (at % 250) as u8,
             ])),
-            name: Some(format!("r{}.example.", at * 7919 % 100_000)),
-            elapsed_us: (at * 104_729 % 100_000) as u64,
-            ..QueryRow::new(now, 1, 0, Source::Forwarded)
-        });
+            name: Some(t::name(&format!("r{}.example.", at * 7919 % 100_000))),
+            elapsed: std::time::Duration::from_micros((at * 104_729 % 100_000) as u64),
+            ..t::facts(now, 1, 0, Source::Forwarded)
+        }));
     }
     ran.recv_timeout(Duration::from_secs(10))
         .expect("the writer did not prune");

@@ -11,6 +11,8 @@ use std::path::PathBuf;
 use super::gate::{Gate, Point};
 use super::mount::{AfterMake, Figures, fake};
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 const OUTER: Duration = Duration::from_secs(60);
 pub(super) const MIB: u64 = 1024 * 1024;
@@ -82,10 +84,10 @@ pub(super) fn unplaced() -> Telemetry {
     telemetry
 }
 
-fn named(at: i64) -> QueryRow {
-    QueryRow {
-        name: Some(String::from("www.example.com.")),
-        ..QueryRow::new(at, 1, 0, Source::Forwarded)
+fn named(at: i64) -> QueryFacts<'static> {
+    QueryFacts {
+        name: Some(t::name("www.example.com.")),
+        ..t::facts(at, 1, 0, Source::Forwarded)
     }
 }
 
@@ -116,7 +118,7 @@ fn a_store_in_memory_opens_and_writes_in_its_directory() {
     let mut telemetry = unplaced();
     telemetry.writer.place(memory(&roots, ID));
     assert_eq!(settled(&telemetry.store), Lifecycle::Ready);
-    telemetry.log.record(named(1_000));
+    telemetry.log.record(t::row(named(1_000)));
     assert_eq!(rows(&telemetry.store, 1), 1);
     assert_eq!(
         telemetry.store.path().unwrap(),
@@ -139,7 +141,7 @@ fn a_place_that_does_not_settle_turns_the_log_off_with_its_reason() {
     });
     assert_eq!(settled(&telemetry.store), Lifecycle::Failed);
     assert_eq!(telemetry.store.off(), Some(Off::NoStoreId));
-    telemetry.log.record(named(1_000));
+    telemetry.log.record(t::row(named(1_000)));
     let began = Instant::now();
     while telemetry.log.dropped() == 0 && began.elapsed() < OUTER {
         std::thread::sleep(Duration::from_millis(20));
@@ -175,7 +177,7 @@ fn counts_that_do_not_fit_turn_the_log_off_with_unfit() {
 fn a_stop_before_the_place_ends_the_wait_at_once() {
     let telemetry = unplaced();
     let log = telemetry.log.clone();
-    log.record(named(1_000));
+    log.record(t::row(named(1_000)));
     let _ = gave_up::take();
     drop(telemetry.writer);
     assert!(!gave_up::take(), "the stop waited for an open");
@@ -199,7 +201,7 @@ fn the_log_waits_while_its_place_settles() {
         Err(StoreError::Starting)
     ));
     assert!(!directory(&roots, ID).exists(), "settled before the gate");
-    telemetry.log.record(named(1_000));
+    telemetry.log.record(t::row(named(1_000)));
     gate.release();
     assert_eq!(settled(&telemetry.store), Lifecycle::Ready);
     assert_eq!(rows(&telemetry.store, 1), 1);
@@ -322,10 +324,10 @@ fn a_restart_on_the_same_mount_keeps_telemetry_on_and_its_rows() {
     telemetry.writer.place(memory(&roots, ID));
     assert_eq!(settled(&telemetry.store), Lifecycle::Ready);
     for at in 0..2_000 {
-        telemetry.log.record(QueryRow {
-            name: Some(format!("host-{at}.example.com.")),
+        telemetry.log.record(t::row(QueryFacts {
+            name: Some(t::name(&format!("host-{at}.example.com."))),
             ..named(1_000 + at)
-        });
+        }));
     }
     assert_eq!(rows(&telemetry.store, 2_000), 2_000);
     drop(telemetry);
@@ -368,9 +370,9 @@ fn two_state_roots_on_one_runtime_root_keep_their_own_rows() {
     assert_eq!(settled(&first.store), Lifecycle::Ready);
     assert_eq!(settled(&second.store), Lifecycle::Ready);
     for at in 0..3 {
-        first.log.record(named(1_000 + at));
+        first.log.record(t::row(named(1_000 + at)));
     }
-    second.log.record(named(5_000));
+    second.log.record(t::row(named(5_000)));
     assert_eq!(rows(&first.store, 3), 3);
     assert_eq!(rows(&second.store, 1), 1);
     drop(first.writer);
@@ -416,7 +418,7 @@ fn the_bound_of_a_store_in_memory_holds_through_every_reload() {
     );
     assert_eq!(telemetry.store.retention().max_bytes, 16 * MIB);
 
-    telemetry.log.record(named(1_000));
+    telemetry.log.record(t::row(named(1_000)));
     assert_eq!(rows(&telemetry.store, 1), 1);
     drop(telemetry.writer);
     let name: Option<String> = rusqlite::Connection::open(telemetry.store.path().unwrap())

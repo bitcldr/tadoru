@@ -3735,7 +3735,7 @@ mod tests {
     #[test]
     fn an_archive_holds_the_query_log_as_the_backup_copied_it() {
         use ::query_log::gate::{Gate, Point};
-        use ::query_log::{Column, QueryRow, Source};
+        use ::query_log::{Column, Source};
 
         let outer = std::time::Duration::from_secs(60);
         let (dir, mut what) = a_server();
@@ -3750,11 +3750,13 @@ mod tests {
         drop(scrubbed);
         let marker = "zqarchivedpathvx";
         for _ in 0..10 {
-            telemetry.log.record(QueryRow {
-                name: Some(String::from("zqarchivednamevx.example.")),
-                path: Some(format!("[{{\"zone\":\"{}{marker}\"}}]", "s".repeat(6000))),
-                ..QueryRow::new(1, 1, 0, Source::Forwarded)
-            });
+            telemetry
+                .log
+                .record(::query_log::testing::row(::query_log::QueryFacts {
+                    name: Some(::query_log::testing::name("zqarchivednamevx.example.")),
+                    path: Some(format!("[{{\"zone\":\"{}{marker}\"}}]", "s".repeat(6000))),
+                    ..::query_log::testing::facts(1, 1, 0, Source::Forwarded)
+                }));
         }
         let reader = telemetry.store.reader().unwrap();
         while reader.count().unwrap() < 10 {

@@ -295,7 +295,12 @@ fn a_log_at_19_migrates_and_reads_the_same_rows() {
     // A new row takes an id past the sequence that the copy kept.
     telemetry
         .log
-        .record(QueryRow::new(5 * HOUR_MS, 1, 0, Source::Forwarded));
+        .record(crate::testing::row(crate::testing::facts(
+            5 * HOUR_MS,
+            1,
+            0,
+            Source::Forwarded,
+        )));
     let began = Instant::now();
     while connection
         .query_row("SELECT MAX(id) FROM queries", [], |row| {

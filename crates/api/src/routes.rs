@@ -15633,10 +15633,12 @@ mod tests {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
         let log = state.query_log.clone().expect("a query log");
         let record = |at: i64, name: &str| {
-            log.record(query_log::QueryRow {
-                name: Some(name.to_string()),
-                ..query_log::QueryRow::new(at, 1, 0, query_log::Source::Forwarded)
-            });
+            log.record(query_log::testing::row(query_log::QueryFacts {
+                name: (Some(name.to_string()))
+                    .as_deref()
+                    .map(query_log::testing::name),
+                ..query_log::testing::facts(at, 1, 0, query_log::Source::Forwarded)
+            }));
         };
         for (at, name) in [
             (3000, "c.example."),
@@ -15716,11 +15718,13 @@ mod tests {
         let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Viewer);
         let log = state.query_log.clone().expect("a query log");
         let record = |at: i64, elapsed_us: u64, name: &str| {
-            log.record(query_log::QueryRow {
-                name: Some(name.to_string()),
-                elapsed_us,
-                ..query_log::QueryRow::new(at, 1, 0, query_log::Source::Forwarded)
-            });
+            log.record(query_log::testing::row(query_log::QueryFacts {
+                name: (Some(name.to_string()))
+                    .as_deref()
+                    .map(query_log::testing::name),
+                elapsed: std::time::Duration::from_micros(elapsed_us),
+                ..query_log::testing::facts(at, 1, 0, query_log::Source::Forwarded)
+            }));
         };
         // The two rows of the test server took 0 µs, at 1000 and 2000.
         for (at, elapsed_us, name) in [(3000, 50, "c."), (1500, 900, "b."), (2500, 50, "d.")] {
@@ -15832,10 +15836,12 @@ mod tests {
         )
         .unwrap();
         let record = |at: i64, name: &str| {
-            log.record(query_log::QueryRow {
-                name: Some(name.to_string()),
-                ..query_log::QueryRow::new(at, 1, 0, query_log::Source::Forwarded)
-            });
+            log.record(query_log::testing::row(query_log::QueryFacts {
+                name: (Some(name.to_string()))
+                    .as_deref()
+                    .map(query_log::testing::name),
+                ..query_log::testing::facts(at, 1, 0, query_log::Source::Forwarded)
+            }));
         };
         // Now, and two seconds on: a clock of the read that is a second behind still misses one.
         record(now, "now.example.");
@@ -16630,10 +16636,12 @@ mod tests {
         let telemetry = with_started_log(&mut state, root.path());
         assert!(gate.reached(LOG_OUTER));
         for at in [1_000, 2_000] {
-            telemetry.log.record(query_log::QueryRow {
-                name: Some(String::from("www.example.com.")),
-                ..query_log::QueryRow::new(at, 1, 0, query_log::Source::Forwarded)
-            });
+            telemetry
+                .log
+                .record(query_log::testing::row(query_log::QueryFacts {
+                    name: Some(query_log::testing::name("www.example.com.")),
+                    ..query_log::testing::facts(at, 1, 0, query_log::Source::Forwarded)
+                }));
         }
         let router = crate::testing::router(state, crate::Door::Socket);
 
@@ -16666,10 +16674,12 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let telemetry = with_started_log(&mut state, root.path());
         assert_eq!(settled(&telemetry.store).await, query_log::Lifecycle::Ready);
-        telemetry.log.record(query_log::QueryRow {
-            name: Some(String::from("www.example.com.")),
-            ..query_log::QueryRow::new(1_000, 1, 0, query_log::Source::Forwarded)
-        });
+        telemetry
+            .log
+            .record(query_log::testing::row(query_log::QueryFacts {
+                name: Some(query_log::testing::name("www.example.com.")),
+                ..query_log::testing::facts(1_000, 1, 0, query_log::Source::Forwarded)
+            }));
         let router = crate::testing::router(state, crate::Door::Socket);
         wait_for_rows(&router, 1).await;
         {
@@ -16717,10 +16727,12 @@ mod tests {
                 query_log::Retention::default(),
                 query_log::Privacy::STORE_ALL,
             );
-            earlier.log.record(query_log::QueryRow {
-                client: Some(std::net::IpAddr::from([192, 0, 2, 1])),
-                ..query_log::QueryRow::new(1_000, 1, 0, query_log::Source::Forwarded)
-            });
+            earlier
+                .log
+                .record(query_log::testing::row(query_log::QueryFacts {
+                    client: Some(std::net::IpAddr::from([192, 0, 2, 1])),
+                    ..query_log::testing::facts(1_000, 1, 0, query_log::Source::Forwarded)
+                }));
             let began = std::time::Instant::now();
             while earlier.store.carrying(query_log::Column::Client).unwrap() < 1 {
                 assert!(began.elapsed() < LOG_OUTER, "the row was never written");
@@ -17001,10 +17013,10 @@ mod tests {
             .query_log
             .as_ref()
             .expect("a query log")
-            .record(query_log::QueryRow {
-                upstream: Some(String::from("192.0.2.54:53")),
-                ..query_log::QueryRow::new(3_000, 1, 0, query_log::Source::Forwarded)
-            });
+            .record(query_log::testing::row(query_log::QueryFacts {
+                upstream: Some(query_log::testing::upstream("192.0.2.54:53")),
+                ..query_log::testing::facts(3_000, 1, 0, query_log::Source::Forwarded)
+            }));
         let router = crate::testing::router(state, crate::Door::Socket);
         wait_for_rows(&router, 3).await;
 
@@ -17090,12 +17102,12 @@ mod tests {
 
         call(&router, patch(r#"{"store_names":false}"#)).await;
         // A new hour, after the hour of the fixture.
-        log.record(query_log::QueryRow::new(
+        log.record(query_log::testing::row(query_log::testing::facts(
             3_600_000 + 1,
             1,
             0,
             query_log::Source::Blocked,
-        ));
+        )));
         tokio::task::spawn_blocking(move || store.fold_now(&log))
             .await
             .unwrap()
@@ -17326,12 +17338,12 @@ mod tests {
         tokio::time::sleep(query_log::BATCH_WAIT * 2).await;
         let now = now_seconds().saturating_mul(1000);
         for _ in 0..3 {
-            log.record(query_log::QueryRow::new(
+            log.record(query_log::testing::row(query_log::testing::facts(
                 now,
                 1,
                 0,
                 query_log::Source::Forwarded,
-            ));
+            )));
         }
         wait_for_rows(&router, 5).await;
 
@@ -17403,16 +17415,16 @@ mod tests {
             );
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        log.record(query_log::QueryRow {
-            name: Some(String::from("secret.example.")),
+        log.record(query_log::testing::row(query_log::QueryFacts {
+            name: Some(query_log::testing::name("secret.example.")),
             client: Some(std::net::IpAddr::from([192, 0, 2, 7])),
-            ..query_log::QueryRow::new(
+            ..query_log::testing::facts(
                 now_seconds().saturating_mul(1000),
                 1,
                 0,
                 query_log::Source::Blocked,
             )
-        });
+        }));
         wait_for_rows(&router, 3).await;
         let purge = |column: &str| {
             signed()
@@ -17613,14 +17625,14 @@ mod tests {
             } else {
                 (None, [198, 51, 100, 1 + at % 8])
             };
-            log.record(query_log::QueryRow {
+            log.record(query_log::testing::row(query_log::QueryFacts {
                 client: Some(std::net::IpAddr::from(client)),
-                client_name,
-                name: Some(String::from("example.com.")),
+                client_name: (client_name).as_deref().map(query_log::testing::client),
+                name: Some(query_log::testing::name("example.com.")),
                 transport,
                 authoritative: Some(aa),
-                ..query_log::QueryRow::new(hour + i64::from(at), 1, rcode, source)
-            });
+                ..query_log::testing::facts(hour + i64::from(at), 1, rcode, source)
+            }));
             written += 1;
         }
         assert_eq!(written, 85);
@@ -17862,22 +17874,22 @@ mod tests {
                     .flat_map(|(rcode, many)| std::iter::repeat_n(*rcode, *many)),
             );
         for (at, (qtype, rcode)) in (0..).zip(rows) {
-            log.record(query_log::QueryRow::new(
+            log.record(query_log::testing::row(query_log::testing::facts(
                 hour + at,
                 qtype,
                 rcode,
                 query_log::Source::Forwarded,
-            ));
+            )));
         }
         let wide = hour + 3_600_000;
         for qtype in 1..=40_u16 {
             for at in 0..(41 - qtype) {
-                log.record(query_log::QueryRow::new(
+                log.record(query_log::testing::row(query_log::testing::facts(
                     wide + i64::from(qtype) * 100 + i64::from(at),
                     qtype,
                     0,
                     query_log::Source::Forwarded,
-                ));
+                )));
             }
         }
         tokio::task::spawn_blocking(move || store.fold_now(&log))
@@ -17938,12 +17950,12 @@ mod tests {
         // Hours of the future, which no prune of the rows reaches, one row in each of 745.
         let start = (now_seconds().saturating_mul(1000) / hour + 1000) * hour;
         for at in 0..=744 {
-            log.record(query_log::QueryRow::new(
+            log.record(query_log::testing::row(query_log::testing::facts(
                 start + at * hour,
                 1,
                 0,
                 query_log::Source::Forwarded,
-            ));
+            )));
         }
         tokio::task::spawn_blocking(move || while store.fold_now(&log).unwrap().more {})
             .await
@@ -17995,12 +18007,12 @@ mod tests {
         let half = hour / 2;
         let start = (now_seconds().saturating_mul(1000) / hour + 1000) * hour;
         for at in 0..=800 {
-            log.record(query_log::QueryRow::new(
+            log.record(query_log::testing::row(query_log::testing::facts(
                 start + at * hour,
                 1,
                 0,
                 query_log::Source::Forwarded,
-            ));
+            )));
         }
         tokio::task::spawn_blocking(move || while store.fold_now(&log).unwrap().more {})
             .await
@@ -18077,12 +18089,12 @@ mod tests {
         let now = now_seconds().saturating_mul(1000);
         let to = now - now.rem_euclid(hour) - 10 * hour + hour / 2;
         for (back, qtype) in [(1, 1), (743, 28), (744, 2), (746, 15)] {
-            log.record(query_log::QueryRow::new(
+            log.record(query_log::testing::row(query_log::testing::facts(
                 to - back * hour,
                 qtype,
                 0,
                 query_log::Source::Forwarded,
-            ));
+            )));
         }
         tokio::task::spawn_blocking(move || store.fold_now(&log))
             .await

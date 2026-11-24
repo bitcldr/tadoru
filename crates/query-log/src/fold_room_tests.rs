@@ -11,6 +11,8 @@ use std::path::PathBuf;
 use super::admit::{self, hook};
 use super::mount::{Figures, fake};
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 const OUTER: Duration = Duration::from_secs(120);
 const MIB: u64 = 1024 * 1024;
@@ -92,9 +94,14 @@ fn rows_in_hours(connection: &Connection, privacy: &Switches, hours: i64, names:
     let start = 10 * HOUR_MS;
     for hour in 0..hours {
         let rows: Vec<QueryRow> = (0..names)
-            .map(|n| QueryRow {
-                name: Some(format!("{hour:03}-{n:05}-{}.example.", "x".repeat(180))),
-                ..QueryRow::new(start + hour * HOUR_MS + n, 1, 0, Source::Forwarded)
+            .map(|n| {
+                t::row(QueryFacts {
+                    name: Some(t::name(&format!(
+                        "{hour:03}-{n:05}-{}.example.",
+                        "x".repeat(180)
+                    ))),
+                    ..t::facts(start + hour * HOUR_MS + n, 1, 0, Source::Forwarded)
+                })
             })
             .collect();
         write_batch(connection, &rows, privacy, &Live::default()).unwrap();
@@ -269,18 +276,20 @@ fn a_busy_hour_at_the_bound_of_the_least_room_publishes() {
     let (mut run, mut longest) = (0, 0);
     for turn in 0..200 {
         let mut rows: Vec<QueryRow> = (0..256)
-            .map(|n| QueryRow {
-                name: Some(format!(
-                    "{:04}{}.example.",
-                    (turn * 256 + n) % 1_500,
-                    "n".repeat(190)
-                )),
-                ..QueryRow::new(
-                    hour + i64::from(turn) * 256 + i64::from(n),
-                    1,
-                    0,
-                    Source::Forwarded,
-                )
+            .map(|n| {
+                t::row(QueryFacts {
+                    name: Some(t::name(&format!(
+                        "{:04}{}.example.",
+                        (turn * 256 + n) % 1_500,
+                        "n".repeat(190)
+                    ))),
+                    ..t::facts(
+                        hour + i64::from(turn) * 256 + i64::from(n),
+                        1,
+                        0,
+                        Source::Forwarded,
+                    )
+                })
             })
             .collect();
         sink.write(&mut rows);
@@ -372,10 +381,10 @@ fn the_bound_of_a_publication_counts_the_lists_that_it_deletes() {
             "small" => {
                 write_batch(
                     &connection,
-                    &[QueryRow {
-                        name: Some(String::from("one.example.")),
-                        ..QueryRow::new(hour + 5, 1, 0, Source::Forwarded)
-                    }],
+                    &[t::row(QueryFacts {
+                        name: Some(t::name("one.example.")),
+                        ..t::facts(hour + 5, 1, 0, Source::Forwarded)
+                    })],
                     &privacy,
                     &Live::default(),
                 )
@@ -411,17 +420,17 @@ fn a_publication_of_the_longest_names_into_new_trees_stays_within_its_bound() {
     let (_fake, placed, connection) = placed(&roots);
     let privacy = everything();
     let hour = 50 * HOUR_MS;
-    // Labels of 63, 63, 63 and 61 octets of `\000` escapes: a name of 255 octets on the wire is
-    // 1,004 of text.
-    let label = "\\000".repeat(63);
-    let last = "\\000".repeat(61);
+    // Labels of 63, 63, 63 and 61 octets, each written as an escape: a name of 255 octets on the
+    // wire is 1,004 of text.
     let rows: Vec<QueryRow> = (0..1_001)
         .flat_map(|n| {
-            let name = format!("{n:04}{}.{label}.{label}.{last}.", &label[4..]);
-            assert_eq!(name.len(), 1_004);
-            [Source::Forwarded, Source::Blocked].map(|source| QueryRow {
-                name: Some(name.clone()),
-                ..QueryRow::new(hour + n, 1, 0, source)
+            let name = t::longest_name(u32::try_from(n).unwrap());
+            assert_eq!(name.to_string().len(), 1_004);
+            [Source::Forwarded, Source::Blocked].map(|source| {
+                t::row(QueryFacts {
+                    name: Some(name.clone()),
+                    ..t::facts(hour + n, 1, 0, source)
+                })
             })
         })
         .collect();

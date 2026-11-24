@@ -10,6 +10,8 @@ use super::gate::{Gate, Point};
 #[cfg(target_os = "linux")]
 use super::place_start_tests::{ID, MIB, directory, memory, roots, settled, tmpfs, unplaced};
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 /// How long a test waits for the writer at most.
 const OUTER: Duration = Duration::from_secs(60);
@@ -30,10 +32,10 @@ fn started(state_root: &Path) -> Telemetry {
 
 /// A row with a name of its own, at `n` milliseconds.
 fn named(n: usize) -> QueryRow {
-    QueryRow {
-        name: Some(format!("row-{n}.example.")),
-        ..QueryRow::new(1_000 + i64::try_from(n).unwrap(), 1, 0, Source::Forwarded)
-    }
+    t::row(QueryFacts {
+        name: Some(t::name(&format!("row-{n}.example."))),
+        ..t::facts(1_000 + i64::try_from(n).unwrap(), 1, 0, Source::Forwarded)
+    })
 }
 
 /// A redaction of the names on a thread of its own, and where its answer comes.

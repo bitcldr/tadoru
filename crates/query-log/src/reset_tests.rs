@@ -12,6 +12,7 @@ use super::gate::{Gate, Point};
 use super::mount::{Figures, fake};
 use super::reset::{self, MARKER};
 use super::*;
+use crate::testing as t;
 
 const OUTER: Duration = Duration::from_secs(120);
 const MIB: u64 = 1024 * 1024;
@@ -160,7 +161,7 @@ fn a_copy_that_does_not_fit_the_room_starts_the_store_empty() {
     assert!(!dir.join(MARKER).exists());
     telemetry
         .log
-        .record(QueryRow::new(1_000, 1, 0, Source::Forwarded));
+        .record(t::row(t::facts(1_000, 1, 0, Source::Forwarded)));
     let reader = telemetry.store.reader().unwrap();
     let began = Instant::now();
     while reader.count().unwrap() == 0 && began.elapsed() < OUTER {
@@ -305,7 +306,7 @@ fn side_files_with_no_main_file_go_before_the_new_store() {
     let privacy = Switches::default();
     privacy.set(crate::Privacy::STORE_ALL);
     let rows: Vec<QueryRow> = (0..50)
-        .map(|at| QueryRow::new(at, 1, 0, Source::Forwarded))
+        .map(|at| t::row(t::facts(at, 1, 0, Source::Forwarded)))
         .collect();
     write_batch(&writer, &rows, &privacy, &Live::default()).unwrap();
     let roots = roots();
@@ -448,7 +449,7 @@ fn a_marker_that_does_not_go_keeps_telemetry_off_and_a_later_start_keeps_its_row
         assert!(!dir.join(MARKER).exists(), "{step}");
         telemetry
             .log
-            .record(QueryRow::new(1_000, 1, 0, Source::Forwarded));
+            .record(t::row(t::facts(1_000, 1, 0, Source::Forwarded)));
         let reader = telemetry.store.reader().unwrap();
         let began = Instant::now();
         while reader.count().unwrap() == 0 && began.elapsed() < OUTER {

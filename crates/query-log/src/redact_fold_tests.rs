@@ -10,6 +10,8 @@ use super::redact_room_tests::{long_named, redact, redactions, root, sizes};
 use super::room::redaction::tests::{exact_figure, quick_figure};
 use super::room::redaction::{Figure, needed};
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 /// The pages of the three lists and their indexes, as SQLite counts them.
 fn list_pages(log: &Log) -> u64 {
@@ -39,9 +41,11 @@ fn know_the_lists(log: &Log) -> u64 {
 /// `many` updates in `hour`, which wait for the fold.
 fn updates(hour: i64, many: i64) -> Vec<QueryRow> {
     (0..many)
-        .map(|row| QueryRow {
-            kind: Kind::Update,
-            ..asked(hour + 5000 + row, 2, 6, 0, Source::Local)
+        .map(|row| {
+            t::row(QueryFacts {
+                kind: Kind::Update,
+                ..asked(hour + 5000 + row, 2, 6, 0, Source::Local)
+            })
         })
         .collect()
 }
@@ -163,7 +167,15 @@ fn the_count_tables_of_empty_hours_count() {
         let at = HOUR - (hours - hour) * HOUR_MS;
         log.write(
             &(0..10u16)
-                .map(|row| asked(at + i64::from(row), 1, row + 1, row % 6, Source::Forwarded))
+                .map(|row| {
+                    t::row(asked(
+                        at + i64::from(row),
+                        1,
+                        row + 1,
+                        row % 6,
+                        Source::Forwarded,
+                    ))
+                })
                 .collect::<Vec<_>>(),
         );
     }
@@ -416,6 +428,7 @@ fn a_fold_into_dense_count_trees_stays_under_its_figure() {
                     )
                 })
             })
+            .map(t::row)
             .collect();
         log.write(&rows);
     }
@@ -437,7 +450,7 @@ fn a_fold_into_dense_count_trees_stays_under_its_figure() {
     // Packed pages, so the inserts of the fold split them.
     log.writer.execute_batch("VACUUM").unwrap();
     for hour in (0..hours).step_by(10) {
-        log.write(&[asked(start(hour) + 100, 1, 1, 0, Source::Forwarded)]);
+        log.write(&[t::row(asked(start(hour) + 100, 1, 1, 0, Source::Forwarded))]);
     }
     know_the_lists(&log);
     room::checkpoint_now(&log.writer, &log.path);

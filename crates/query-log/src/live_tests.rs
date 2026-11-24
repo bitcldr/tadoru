@@ -7,6 +7,8 @@
 
 use super::live::Known;
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 /// The start of the hour of the tests, in milliseconds since the Unix epoch.
 pub(super) const HOUR: i64 = 400 * 24 * HOUR_MS;
@@ -108,14 +110,20 @@ impl Log {
 }
 
 /// A question at `at` from `client`, of `qtype`, answered by `source` with `rcode` over UDP.
-pub(super) fn asked(at: i64, client: u8, qtype: u16, rcode: u16, source: Source) -> QueryRow {
-    QueryRow {
+pub(super) fn asked(
+    at: i64,
+    client: u8,
+    qtype: u16,
+    rcode: u16,
+    source: Source,
+) -> QueryFacts<'static> {
+    QueryFacts {
         client: Some(IpAddr::from([192, 0, 2, client])),
-        name: Some(format!("host{client}.example.")),
+        name: Some(t::name(&format!("host{client}.example."))),
         transport: Some(Transport::Udp),
         authoritative: Some(false),
-        elapsed_us: u64::from(client) * 100,
-        ..QueryRow::new(at, qtype, rcode, source)
+        elapsed: std::time::Duration::from_micros(u64::from(client) * 100),
+        ..t::facts(at, qtype, rcode, source)
     }
 }
 
@@ -129,11 +137,11 @@ pub(super) fn asked(at: i64, client: u8, qtype: u16, rcode: u16, source: Source)
 fn the_current_hour_is_counted_from_the_rows() {
     let log = log();
     log.write(&[
-        asked(HOUR + 1, 1, 1, 0, Source::Forwarded),
-        asked(HOUR + 2, 2, 28, 0, Source::Cache),
-        asked(HOUR + 3, 2, 1, 2, Source::Recursed),
-        asked(HOUR + 4, 3, 65, 3, Source::Blocked),
-        asked(HOUR + 5, 3, 1, 0, Source::Stale),
+        t::row(asked(HOUR + 1, 1, 1, 0, Source::Forwarded)),
+        t::row(asked(HOUR + 2, 2, 28, 0, Source::Cache)),
+        t::row(asked(HOUR + 3, 2, 1, 2, Source::Recursed)),
+        t::row(asked(HOUR + 4, 3, 65, 3, Source::Blocked)),
+        t::row(asked(HOUR + 5, 3, 1, 0, Source::Stale)),
     ]);
     let watermark = log.watermark();
 
@@ -170,15 +178,15 @@ fn the_current_hour_is_counted_from_the_rows() {
 fn only_the_two_clock_hours_are_counted_from_the_rows() {
     let log = log();
     let ago = |hours: i64| HOUR - hours * HOUR_MS;
-    log.write(&[asked(ago(3) + 1, 1, 1, 0, Source::Forwarded)]);
+    log.write(&[t::row(asked(ago(3) + 1, 1, 1, 0, Source::Forwarded))]);
     log.fold();
     // The row of two hours ago is written last, late into its hour, so the walk from the first
     // row of the two clock hours meets it.
     log.write(&[
-        asked(ago(3) + 2, 1, 1, 0, Source::Forwarded),
-        asked(ago(1) + 1, 1, 1, 0, Source::Forwarded),
-        asked(ago(1) + 2, 2, 1, 0, Source::Forwarded),
-        asked(ago(2) + 1, 1, 1, 0, Source::Forwarded),
+        t::row(asked(ago(3) + 2, 1, 1, 0, Source::Forwarded)),
+        t::row(asked(ago(1) + 1, 1, 1, 0, Source::Forwarded)),
+        t::row(asked(ago(1) + 2, 2, 1, 0, Source::Forwarded)),
+        t::row(asked(ago(2) + 1, 1, 1, 0, Source::Forwarded)),
     ]);
 
     // Two minutes into the hour, which holds no row yet.
@@ -201,8 +209,8 @@ fn only_the_two_clock_hours_are_counted_from_the_rows() {
 fn a_fold_during_the_read_does_not_reach_it() {
     let log = log();
     log.write(&[
-        asked(HOUR + 1, 1, 1, 0, Source::Forwarded),
-        asked(HOUR + 2, 2, 1, 0, Source::Forwarded),
+        t::row(asked(HOUR + 1, 1, 1, 0, Source::Forwarded)),
+        t::row(asked(HOUR + 2, 2, 1, 0, Source::Forwarded)),
     ]);
     let writer = Connection::open(&log.path).unwrap();
     let privacy = Arc::clone(&log.privacy);
@@ -226,8 +234,8 @@ fn a_fold_during_the_read_does_not_reach_it() {
 fn a_live_hour_keeps_its_devices_with_the_clients_switch_off() {
     let log = log();
     log.write(&[
-        asked(HOUR + 1, 1, 1, 0, Source::Forwarded),
-        asked(HOUR + 2, 2, 1, 0, Source::Forwarded),
+        t::row(asked(HOUR + 1, 1, 1, 0, Source::Forwarded)),
+        t::row(asked(HOUR + 2, 2, 1, 0, Source::Forwarded)),
     ]);
     log.fold();
     log.privacy.set(crate::Privacy {
@@ -235,8 +243,8 @@ fn a_live_hour_keeps_its_devices_with_the_clients_switch_off() {
         store_clients: false,
     });
     log.write(&[
-        asked(HOUR - HOUR_MS + 1, 4, 1, 0, Source::Forwarded),
-        asked(HOUR + 3, 3, 1, 0, Source::Forwarded),
+        t::row(asked(HOUR - HOUR_MS + 1, 4, 1, 0, Source::Forwarded)),
+        t::row(asked(HOUR + 3, 3, 1, 0, Source::Forwarded)),
     ]);
 
     let hours = log.reader.hourly_at(HOUR - HOUR_MS, HOUR, NOW).unwrap();
@@ -259,10 +267,10 @@ fn a_live_hour_of_updates_alone_is_absent() {
             params![HOUR],
         )
         .unwrap();
-    log.write(&[QueryRow {
+    log.write(&[t::row(QueryFacts {
         kind: Kind::Update,
-        ..QueryRow::new(HOUR + 1, 6, 0, Source::Local)
-    }]);
+        ..t::facts(HOUR + 1, 6, 0, Source::Local)
+    })]);
     assert_eq!(log.reader.hourly_at(HOUR, HOUR, NOW).unwrap(), []);
     log.fold();
     assert_eq!(log.buckets(), 0, "control: the fold deletes the bucket");
@@ -277,7 +285,7 @@ fn a_live_hour_of_updates_alone_is_absent() {
 fn a_late_row_makes_a_folded_hour_live_again() {
     let log = log();
     let before = HOUR - HOUR_MS;
-    log.write(&[asked(before + 1, 1, 1, 0, Source::Forwarded)]);
+    log.write(&[t::row(asked(before + 1, 1, 1, 0, Source::Forwarded))]);
     log.fold();
     let seen = |log: &Log, now: i64| -> Vec<(u64, bool)> {
         log.reader
@@ -288,7 +296,7 @@ fn a_late_row_makes_a_folded_hour_live_again() {
             .collect()
     };
     assert_eq!(seen(&log, NOW), [(1, false)]);
-    log.write(&[asked(before + 2, 2, 1, 0, Source::Forwarded)]);
+    log.write(&[t::row(asked(before + 2, 2, 1, 0, Source::Forwarded))]);
     assert_eq!(seen(&log, NOW + EVERY), [(2, true)]);
 }
 
@@ -314,6 +322,7 @@ pub(super) fn questions(log: &Log, start: i64, n: usize) {
                 Source::Forwarded,
             )
         })
+        .map(t::row)
         .collect();
     log.write(&rows);
 }
@@ -394,7 +403,7 @@ fn the_work_of_a_read_has_a_bound() {
     let (answer, taken) = steps(&log, NOW);
     assert_eq!(answer, [(HOUR, 5_000, true)]);
     assert!(taken < bound, "a folded log took {taken} steps");
-    log.write(&[asked(HOUR + 9_000, 1, 1, 0, Source::Forwarded)]);
+    log.write(&[t::row(asked(HOUR + 9_000, 1, 1, 0, Source::Forwarded))]);
     let (answer, taken) = steps(&log, NOW);
     assert_eq!(
         answer,
@@ -416,6 +425,7 @@ fn an_hour_past_the_bound_that_is_folded_reads_as_folded() {
     let rows = |start: i64| -> Vec<QueryRow> {
         (0..11)
             .map(|at| asked(start + at, 1, 1, 0, Source::Blocked))
+            .map(t::row)
             .collect()
     };
     let log = log_with(Live::bounded(10));
@@ -498,6 +508,7 @@ fn a_folded_hour_with(case: impl FnOnce(&Log, i64)) -> Vec<(i64, u64, bool)> {
     let log = log_with(Live::bounded(10));
     let rows: Vec<QueryRow> = (0..11)
         .map(|at| asked(before + 1 + at, 1, 1, 0, Source::Blocked))
+        .map(t::row)
         .collect();
     log.write(&rows);
     log.fold();
@@ -507,7 +518,7 @@ fn a_folded_hour_with(case: impl FnOnce(&Log, i64)) -> Vec<(i64, u64, bool)> {
 
 /// A row of an older hour that waits.
 fn older(at: i64) -> QueryRow {
-    asked(HOUR - 5 * HOUR_MS + at, 2, 1, 0, Source::Forwarded)
+    t::row(asked(HOUR - 5 * HOUR_MS + at, 2, 1, 0, Source::Forwarded))
 }
 
 /// A row of the hour that the writer wrote down before its commit, which the snapshot does not hold
@@ -537,6 +548,7 @@ fn a_batch_that_does_not_commit_puts_back_what_it_wrote_down() {
         let rows: Vec<QueryRow> = (0..3)
             .map(|at| asked(before + 100 + at, 1, 1, 0, Source::Blocked))
             .chain([asked(7, 1, 1, 0, Source::Blocked)])
+            .map(t::row)
             .collect();
         assert!(log.try_write(&rows).is_err(), "control: the batch failed");
         log.writer.execute_batch("DROP TRIGGER refused").unwrap();
@@ -554,7 +566,7 @@ fn a_batch_that_does_not_commit_puts_back_what_it_wrote_down() {
 #[test]
 fn a_pruned_row_that_the_writer_wrote_down_does_not_wait() {
     let read = a_folded_hour_with(|log, before| {
-        log.write(&[asked(before + 100, 1, 1, 0, Source::Blocked)]);
+        log.write(&[t::row(asked(before + 100, 1, 1, 0, Source::Blocked))]);
         log.writer
             .execute("DELETE FROM queries WHERE id = 12", [])
             .unwrap();
@@ -661,16 +673,16 @@ fn behind_marks_a_clock_hour_that_answers_its_bucket() {
     let before = HOUR - HOUR_MS;
     let log = log_with(Live::bounded(2));
     log.write(&[
-        asked(older + 1, 1, 1, 0, Source::Forwarded),
-        asked(before + 1, 1, 1, 0, Source::Forwarded),
+        t::row(asked(older + 1, 1, 1, 0, Source::Forwarded)),
+        t::row(asked(before + 1, 1, 1, 0, Source::Forwarded)),
     ]);
     log.fold();
     // Three more rows of the hour before, past the bound of two, and one of the hour of now.
     log.write(&[
-        asked(before + 2, 1, 1, 0, Source::Forwarded),
-        asked(before + 3, 1, 1, 0, Source::Forwarded),
-        asked(before + 4, 1, 1, 0, Source::Forwarded),
-        asked(HOUR + 1, 1, 1, 0, Source::Forwarded),
+        t::row(asked(before + 2, 1, 1, 0, Source::Forwarded)),
+        t::row(asked(before + 3, 1, 1, 0, Source::Forwarded)),
+        t::row(asked(before + 4, 1, 1, 0, Source::Forwarded)),
+        t::row(asked(HOUR + 1, 1, 1, 0, Source::Forwarded)),
     ]);
     assert_eq!(
         flags(&log.reader, older, HOUR, NOW),
@@ -730,16 +742,16 @@ fn a_folded_hour_past_the_bound_can_read_behind_after_a_restart() {
     let earlier = Live::default();
     let write = |rows: &[QueryRow]| write_batch(&log.writer, rows, &log.privacy, &earlier).unwrap();
     write(&[
-        asked(before + 1, 1, 1, 0, Source::Forwarded),
-        asked(before + 2, 1, 1, 0, Source::Forwarded),
-        asked(before + 3, 1, 1, 0, Source::Forwarded),
+        t::row(asked(before + 1, 1, 1, 0, Source::Forwarded)),
+        t::row(asked(before + 2, 1, 1, 0, Source::Forwarded)),
+        t::row(asked(before + 3, 1, 1, 0, Source::Forwarded)),
     ]);
     log.fold();
     // Three rows of an older hour past the watermark: more than the walk of two reads.
     write(&[
-        asked(older + 1, 1, 1, 0, Source::Forwarded),
-        asked(older + 2, 1, 1, 0, Source::Forwarded),
-        asked(older + 3, 1, 1, 0, Source::Forwarded),
+        t::row(asked(older + 1, 1, 1, 0, Source::Forwarded)),
+        t::row(asked(older + 2, 1, 1, 0, Source::Forwarded)),
+        t::row(asked(older + 3, 1, 1, 0, Source::Forwarded)),
     ]);
     assert_eq!(
         flags(&log.reader, before, before, NOW),

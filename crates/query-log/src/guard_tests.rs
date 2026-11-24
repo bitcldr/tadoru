@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use super::guard::{Guard, READ_WAIT, READERS, limit_for_tests, resident_for_tests};
 use super::mount::{Figures, fake};
 use super::*;
+use crate::testing as t;
 
 const OUTER: Duration = Duration::from_secs(60);
 const MIB: u64 = 1024 * 1024;
@@ -203,7 +204,7 @@ fn a_sort_past_its_guard_is_stopped_and_the_store_goes_on() {
     drop(reader);
     telemetry
         .log
-        .record(QueryRow::new(1_000, 1, 0, Source::Forwarded));
+        .record(t::row(t::facts(1_000, 1, 0, Source::Forwarded)));
     let reader = telemetry.store.reader().unwrap();
     let began = Instant::now();
     while reader.count().unwrap() < 1 && began.elapsed() < OUTER {

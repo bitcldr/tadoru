@@ -6,7 +6,7 @@ use rusqlite::OptionalExtension;
 use rusqlite::types::Value;
 
 use super::filter::{Filter, Sql, TIME_INDEX};
-use super::{QueryRow, Reader, read_query_row};
+use super::{Reader, StoredRow, read_query_row};
 use crate::error::StoreError;
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
@@ -142,7 +142,7 @@ impl Position {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Logged {
     pub id: i64,
-    pub row: QueryRow,
+    pub row: StoredRow,
 }
 
 /// What one page answered.
@@ -865,7 +865,7 @@ struct Read {
     /// The column of the duration sort, for the order of a page of the newer read too, which
     /// walks `id`.
     elapsed_us: i64,
-    row: Result<QueryRow, StoreError>,
+    row: Result<StoredRow, StoreError>,
 }
 
 /// One row of [`COLUMNS`]: `at` is column 0, `elapsed_us` column 6, and `id` column 25.

@@ -13,6 +13,8 @@ use super::prune::Pruning;
 use super::recount::Recount;
 use super::share::{Lists, hold_lists, lists_bytes_until, measures};
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 use held::Held;
 
 /// The pages of the three lists and their keys, read by the test itself.
@@ -43,9 +45,11 @@ fn roomy() -> Retention {
 fn folded_hour(log: &Log, back: i64, tag: &str, many: i64) {
     let hour = HOUR - back * HOUR_MS;
     let rows: Vec<QueryRow> = (0..many)
-        .map(|at| QueryRow {
-            name: Some(format!("{tag}{at}.{}.example.", "x".repeat(60))),
-            ..asked(hour + 1 + at, 1, 1, 0, Source::Blocked)
+        .map(|at| {
+            t::row(QueryFacts {
+                name: Some(t::name(&format!("{tag}{at}.{}.example.", "x".repeat(60)))),
+                ..asked(hour + 1 + at, 1, 1, 0, Source::Blocked)
+            })
         })
         .collect();
     log.write(&rows);
@@ -313,6 +317,7 @@ fn over_its_size() -> (Log, Limits) {
     }
     let rows: Vec<QueryRow> = (0..20_000)
         .map(|at| asked(HOUR - 20 * HOUR_MS + at, 2, 1, 0, Source::Forwarded))
+        .map(t::row)
         .collect();
     log.write(&rows);
     log.writer

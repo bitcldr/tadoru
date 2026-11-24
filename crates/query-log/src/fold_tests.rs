@@ -6,14 +6,16 @@
 
 use super::live_tests::{HOUR, asked, log};
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 /// Four questions of one hour, from 192.0.2.1 to .4, which `asked` gives 100 to 400 µs.
 fn four_questions() -> Vec<QueryRow> {
     vec![
-        asked(HOUR + 1, 1, 1, 0, Source::Forwarded),
-        asked(HOUR + 2, 2, 1, 0, Source::Cache),
-        asked(HOUR + 3, 3, 28, 0, Source::Blocked),
-        asked(HOUR + 4, 4, 1, 0, Source::Blocked),
+        t::row(asked(HOUR + 1, 1, 1, 0, Source::Forwarded)),
+        t::row(asked(HOUR + 2, 2, 1, 0, Source::Cache)),
+        t::row(asked(HOUR + 3, 3, 28, 0, Source::Blocked)),
+        t::row(asked(HOUR + 4, 4, 1, 0, Source::Blocked)),
     ]
 }
 
@@ -62,10 +64,10 @@ fn a_read_of_an_hour_writes_nothing() {
 #[test]
 fn a_read_of_an_hour_of_updates_alone_is_empty() {
     let log = log();
-    log.write(&[QueryRow {
+    log.write(&[t::row(QueryFacts {
         kind: Kind::Update,
         ..asked(HOUR + 1, 1, 6, 0, Source::Local)
-    }]);
+    })]);
     assert_eq!(
         read_hour(
             &log.writer,

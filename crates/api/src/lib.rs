@@ -1383,19 +1383,19 @@ pub(crate) mod testing {
             (2_000, "two.example.", query_log::Source::Forwarded),
         ] {
             let blocked = source == query_log::Source::Blocked;
-            telemetry.log.record(query_log::QueryRow {
+            telemetry.log.record(query_log::testing::row(query_log::QueryFacts {
                 client: Some(std::net::IpAddr::from([192, 0, 2, 7])),
                 // The name of that client as well as its address, so a test about the
                 // client column is a test about both columns the switch covers. Without
                 // it, a redaction that left the name behind still passed. Found by review.
-                client_name: Some(String::from("kids-tablet")),
-                client_group: Some(String::from("kids")),
+                client_name: Some(query_log::testing::client("kids-tablet")),
+                client_group: Some(query_log::testing::group("kids")),
                 // The load balancer that relayed it, the third column of who asked.
                 via: Some(std::net::IpAddr::from([10, 0, 0, 5])),
-                name: Some(name.to_string()),
+                name: Some(query_log::testing::name(name)),
                 answers: 1,
                 block_origin: blocked.then_some(query_log::BlockOrigin::Group),
-                block_group: blocked.then(|| String::from("kids")),
+                block_group: blocked.then(|| query_log::testing::group("kids")),
                 block_rule: blocked.then(|| String::from("*.one.example")),
                 // The two columns a cloaked block adds, so a test about the answer's `chain`
                 // has a chain to read. The column holds JSON text and the answer holds a list,
@@ -1403,9 +1403,9 @@ pub(crate) mod testing {
                 block_name: blocked.then(|| String::from("tracker.adtech.test.")),
                 chain: blocked.then(|| String::from(r#"["one.example.","tracker.adtech.test."]"#)),
                 // A code on the blocked row alone, so a route that drops the column fails.
-                extended_errors: Some(if blocked { vec![15] } else { Vec::new() }),
+                extended_errors: Some(query_log::testing::codes(if blocked { vec![15] } else { Vec::new() })),
                 // The upstream on the forwarded row alone, which the name covers.
-                upstream: (!blocked).then(|| String::from("192.0.2.53:53")),
+                upstream: (!blocked).then(|| query_log::testing::upstream("192.0.2.53:53")),
                 // A path of two steps on the forwarded row, one with a zone and one without, and
                 // a text that does not read on the blocked row, which answers no path.
                 path: Some(if blocked {
@@ -1423,9 +1423,8 @@ pub(crate) mod testing {
                 // The transport and the AA bit on the forwarded row, and neither on the blocked
                 // row, which reads as a row of an older build.
                 transport: (!blocked).then_some(tadoru_core::Transport::Https),
-                authoritative: (!blocked).then_some(false),
-                ..query_log::QueryRow::new(at, 1, 0, source)
-            });
+                authoritative: (!blocked).then_some(false), ..query_log::testing::facts(at, 1, 0, source)
+            }));
         }
         let writer = telemetry.writer;
 

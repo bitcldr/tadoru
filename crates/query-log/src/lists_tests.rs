@@ -4,6 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 /// The start of an hour, in milliseconds since the Unix epoch.
 const HOUR: i64 = 400 * 24 * HOUR_MS;
@@ -425,11 +427,11 @@ fn beside(telemetry: &Telemetry) -> Connection {
 }
 
 /// A question of `hour` with this type, code, source and name.
-fn question(at: i64, qtype: u16, rcode: u16, source: Source, name: &str) -> QueryRow {
-    QueryRow {
+fn question(at: i64, qtype: u16, rcode: u16, source: Source, name: &str) -> QueryFacts<'static> {
+    QueryFacts {
         client: Some(IpAddr::from([192, 0, 2, 1])),
-        name: Some(name.to_owned()),
-        ..QueryRow::new(at, qtype, rcode, source)
+        name: Some(t::name(name)),
+        ..t::facts(at, qtype, rcode, source)
     }
 }
 
@@ -501,12 +503,12 @@ fn two_hours(telemetry: &Telemetry) {
         question(HOUR + 3, 28, 0, Source::Blocked, "ads.example."),
         question(HOUR + HOUR_MS + 1, 15, 2, Source::Blocked, "mx.example."),
     ] {
-        telemetry.log.record(row);
+        telemetry.log.record(t::row(row));
     }
-    telemetry.log.record(QueryRow {
+    telemetry.log.record(t::row(QueryFacts {
         kind: Kind::Update,
         ..question(HOUR + 4, 6, 5, Source::Local, "zone.example.")
-    });
+    }));
     telemetry.store.fold_now(&telemetry.log).unwrap();
 }
 
@@ -559,10 +561,10 @@ fn an_hour_of_updates_alone_keeps_no_list() {
             [HOUR + HOUR_MS],
         )
         .unwrap();
-    telemetry.log.record(QueryRow {
+    telemetry.log.record(t::row(QueryFacts {
         kind: Kind::Update,
         ..question(HOUR + 9, 6, 0, Source::Local, "zone.example.")
-    });
+    }));
     telemetry.store.fold_now(&telemetry.log).unwrap();
     for table in ["stats_qtypes", "stats_rcodes", "stats_blocked"] {
         assert!(list_of(&connection, table, HOUR).is_empty(), "{table}");
@@ -640,9 +642,13 @@ fn a_fold_that_fails_changes_no_list() {
              BEGIN SELECT RAISE(ABORT, 'injected'); END;",
         )
         .unwrap();
-    telemetry
-        .log
-        .record(question(HOUR + 5, 65, 2, Source::Blocked, "new.example."));
+    telemetry.log.record(t::row(question(
+        HOUR + 5,
+        65,
+        2,
+        Source::Blocked,
+        "new.example.",
+    )));
     telemetry.store.fold_now(&telemetry.log).unwrap_err();
     let after: Vec<String> = snapshot(&connection)
         .into_iter()
@@ -738,7 +744,7 @@ fn a_purge_that_fails_changes_nothing() {
     );
     telemetry
         .log
-        .record(QueryRow::new(HOUR + 8, 1, 0, Source::Forwarded));
+        .record(t::row(t::facts(HOUR + 8, 1, 0, Source::Forwarded)));
     telemetry.store.fold_now(&telemetry.log).unwrap();
     assert_eq!(count("SELECT COUNT(*) FROM queries"), 6);
 }
@@ -760,8 +766,8 @@ fn names_off_keeps_the_blocked_names_that_are_there() {
     );
     let third = HOUR + 2 * HOUR_MS;
     for row in [
-        QueryRow::new(HOUR + 6, 33, 0, Source::Blocked),
-        QueryRow::new(third + 1, 33, 0, Source::Blocked),
+        t::row(t::facts(HOUR + 6, 33, 0, Source::Blocked)),
+        t::row(t::facts(third + 1, 33, 0, Source::Blocked)),
     ] {
         telemetry.log.record(row);
     }
@@ -834,7 +840,7 @@ fn an_hour_is_exact_only_where_its_list_sums_to_its_blocks() {
     let off = HOUR + 6 * HOUR_MS;
     telemetry
         .log
-        .record(QueryRow::new(off + 1, 1, 0, Source::Blocked));
+        .record(t::row(t::facts(off + 1, 1, 0, Source::Blocked)));
     telemetry.store.fold_now(&telemetry.log).unwrap();
     assert_eq!(exact(off), (false, true));
     telemetry
@@ -902,13 +908,13 @@ fn the_buckets_and_their_lists_are_read_in_one_snapshot() {
     two_hours(&telemetry);
     let (log, store) = (telemetry.log.clone(), telemetry.store.clone());
     between_reads::set(move || {
-        log.record(question(
+        log.record(t::row(question(
             HOUR + 7,
             99,
             5,
             Source::Forwarded,
             "late.example.",
-        ));
+        )));
         store.fold_now(&log).unwrap();
     });
     let reader = telemetry.store.reader().unwrap();
@@ -1118,7 +1124,7 @@ fn exact_says_whether_every_hour_of_the_range_holds_its_whole_list() {
     let off = hours(6);
     telemetry
         .log
-        .record(QueryRow::new(off + 1, 1, 0, Source::Blocked));
+        .record(t::row(t::facts(off + 1, 1, 0, Source::Blocked)));
     telemetry.store.fold_now(&telemetry.log).unwrap();
     telemetry
         .store
@@ -1145,7 +1151,13 @@ fn the_blocked_names_and_the_totals_are_read_in_one_snapshot() {
     two_hours(&telemetry);
     let (log, store) = (telemetry.log.clone(), telemetry.store.clone());
     between_reads::set(move || {
-        log.record(question(HOUR + 7, 1, 0, Source::Blocked, "late.example."));
+        log.record(t::row(question(
+            HOUR + 7,
+            1,
+            0,
+            Source::Blocked,
+            "late.example.",
+        )));
         store.fold_now(&log).unwrap();
     });
     let reader = telemetry.store.reader().unwrap();

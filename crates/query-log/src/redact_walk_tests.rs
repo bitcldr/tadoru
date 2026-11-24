@@ -16,6 +16,8 @@ use super::room::redaction::tests::{
 };
 use super::room::redaction::{Backlog, Figure, Waiting, needed};
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 /// Fold every row that waits, pass after pass.
 fn fold_all(log: &Log) {
@@ -26,6 +28,7 @@ fn fold_all(log: &Log) {
 fn in_hour(hour: i64, many: i64) -> Vec<QueryRow> {
     (0..many)
         .map(|row| asked(hour + row, 1, 1, 0, Source::Forwarded))
+        .map(t::row)
         .collect()
 }
 
@@ -166,11 +169,11 @@ fn the_walk_follows_the_passes_of_the_fold() {
                 seen.push(at);
                 let row = asked(at, 1, 1, 0, Source::Forwarded);
                 match seeded.below(4) {
-                    0 => QueryRow {
+                    0 => t::row(QueryFacts {
                         kind: Kind::Update,
                         ..row
-                    },
-                    _ => row,
+                    }),
+                    _ => t::row(row),
                 }
             })
             .collect();
@@ -246,7 +249,7 @@ fn rows_at_the_ends_of_time_measure_and_fold() {
     let ends = |log: &Log| {
         log.write(
             &[i64::MIN, -1, 0, i64::MAX - 1, i64::MAX]
-                .map(|at| asked(at, 1, 1, 0, Source::Forwarded)),
+                .map(|at| t::row(asked(at, 1, 1, 0, Source::Forwarded))),
         );
     };
     let log = log();
@@ -319,7 +322,7 @@ fn a_walk_past_its_bound_counts_from_the_ends_of_the_log() {
     let log = log();
     log.write(
         &(0..10)
-            .map(|row| asked([-3_600_000, -1][row % 2], 1, 1, 0, Source::Forwarded))
+            .map(|row| t::row(asked([-3_600_000, -1][row % 2], 1, 1, 0, Source::Forwarded)))
             .collect::<Vec<_>>(),
     );
     log.writer
@@ -586,12 +589,14 @@ fn measure_the_quick_figure_of_a_redaction() {
     let log = log();
     let rows = |first: i64, many: i64| -> Vec<QueryRow> {
         (0..many)
-            .map(|row| QueryRow {
-                path: Some(format!(
-                    r#"{{"steps":[{{"server":"192.0.2.53:53","name":"{}"}}]}}"#,
-                    "p".repeat(path_bytes)
-                )),
-                ..asked(first + row * 10, 1, 1, 0, Source::Forwarded)
+            .map(|row| {
+                t::row(QueryFacts {
+                    path: Some(format!(
+                        r#"{{"steps":[{{"server":"192.0.2.53:53","name":"{}"}}]}}"#,
+                        "p".repeat(path_bytes)
+                    )),
+                    ..asked(first + row * 10, 1, 1, 0, Source::Forwarded)
+                })
             })
             .collect()
     };

@@ -7,6 +7,8 @@ use super::live_tests::{HOUR, Log, asked, log};
 use super::room::redaction::shape;
 use super::room::redaction::tests::{backlog_of, pages_of_a_list, quick_figure};
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 /// A long path, so the row of a question takes overflow pages, which the redaction frees.
 pub(super) fn long_path(row: usize) -> String {
@@ -19,16 +21,18 @@ pub(super) fn long_path(row: usize) -> String {
 /// `many` questions in `hour`, each of a name of its own, every third with a long path.
 pub(super) fn questions(hour: i64, many: usize) -> Vec<QueryRow> {
     (0..many)
-        .map(|row| QueryRow {
-            name: Some(format!("host{row}.example.")),
-            path: (row % 3 == 0).then(|| long_path(row)),
-            ..asked(
-                hour + i64::try_from(row).unwrap(),
-                u8::try_from(row % 200).unwrap(),
-                1,
-                0,
-                Source::Forwarded,
-            )
+        .map(|row| {
+            t::row(QueryFacts {
+                name: Some(t::name(&format!("host{row}.example."))),
+                path: (row % 3 == 0).then(|| long_path(row)),
+                ..asked(
+                    hour + i64::try_from(row).unwrap(),
+                    u8::try_from(row % 200).unwrap(),
+                    1,
+                    0,
+                    Source::Forwarded,
+                )
+            })
         })
         .collect()
 }
@@ -121,26 +125,32 @@ fn the_rows_of_the_waiting_hours_are_probed() {
     let log = log();
     log.write(
         &(0..2000)
-            .map(|row| asked(HOUR - 5 * HOUR_MS + row, 1, 1, 0, Source::Forwarded))
+            .map(|row| t::row(asked(HOUR - 5 * HOUR_MS + row, 1, 1, 0, Source::Forwarded)))
             .collect::<Vec<_>>(),
     );
     log.fold();
     log.write(
         &(0..600)
-            .map(|row| asked(HOUR - HOUR_MS + row, 1, 1, 0, Source::Forwarded))
+            .map(|row| t::row(asked(HOUR - HOUR_MS + row, 1, 1, 0, Source::Forwarded)))
             .collect::<Vec<_>>(),
     );
     log.write(
         &(0..400)
-            .map(|row| asked(HOUR + row, 1, 1, 0, Source::Forwarded))
+            .map(|row| t::row(asked(HOUR + row, 1, 1, 0, Source::Forwarded)))
             .collect::<Vec<_>>(),
     );
     assert_eq!(backlog_of(&log.writer).hour_rows, 600);
-    log.write(&[asked(HOUR + 30 * HOUR_MS, 1, 1, 0, Source::Forwarded)]);
+    log.write(&[t::row(asked(
+        HOUR + 30 * HOUR_MS,
+        1,
+        1,
+        0,
+        Source::Forwarded,
+    ))]);
     assert_eq!(backlog_of(&log.writer).hour_rows, 600);
     log.write(
         &(2..=23)
-            .map(|hour| asked(HOUR + hour * HOUR_MS, 1, 1, 0, Source::Forwarded))
+            .map(|hour| t::row(asked(HOUR + hour * HOUR_MS, 1, 1, 0, Source::Forwarded)))
             .collect::<Vec<_>>(),
     );
     let probed = backlog_of(&log.writer);
@@ -157,13 +167,13 @@ fn the_shape_of_the_file_is_seeks() {
         log.write(
             &(0..rows)
                 .map(|row| {
-                    asked(
+                    t::row(asked(
                         HOUR + i64::try_from(row).unwrap(),
                         1,
                         1,
                         0,
                         Source::Forwarded,
-                    )
+                    ))
                 })
                 .collect::<Vec<_>>(),
         );

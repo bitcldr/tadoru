@@ -10,13 +10,15 @@ use rand::{Rng, SeedableRng};
 use super::live::HourState;
 use super::live_tests::{EVERY, HOUR, Log, NOW, asked, log, log_with};
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 /// A question for `name` at `at` from `client`, answered by `source`.
 fn named(at: i64, name: &str, client: u8, source: Source) -> QueryRow {
-    QueryRow {
-        name: Some(name.to_owned()),
+    t::row(QueryFacts {
+        name: Some(t::name(name)),
         ..asked(at, client, 1, 0, source)
-    }
+    })
 }
 
 /// A top list as key, questions and blocked questions.
@@ -177,9 +179,9 @@ fn a_live_hour_keeps_its_folded_names_with_the_switch_off() {
 #[test]
 fn a_live_hour_keeps_its_folded_clients_with_the_switch_off() {
     let log = log();
-    log.write(&[asked(HOUR + 1, 1, 1, 0, Source::Forwarded)]);
+    log.write(&[t::row(asked(HOUR + 1, 1, 1, 0, Source::Forwarded))]);
     log.fold();
-    log.write(&[asked(HOUR + 2, 2, 1, 0, Source::Forwarded)]);
+    log.write(&[t::row(asked(HOUR + 2, 2, 1, 0, Source::Forwarded))]);
     assert_eq!(
         top(&log, Top::Clients, HOUR, HOUR, 10, NOW),
         [row("192.0.2.1", 1, 0), row("192.0.2.2", 1, 0)],

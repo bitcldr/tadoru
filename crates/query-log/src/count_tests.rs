@@ -10,6 +10,7 @@ use std::sync::mpsc;
 use super::live::while_counting;
 use super::live_tests::{EVERY, HOUR, NOW, asked, log, log_with, questions, seen};
 use super::*;
+use crate::testing as t;
 
 /// A redaction of `name` on `connection`, as the writer thread runs it, with its answer.
 fn redact_names(connection: &Connection, log_live: &Arc<Live>, privacy: &Switches) {
@@ -76,7 +77,7 @@ fn a_new_clock_hour_counts_again() {
         seen(&log.reader, HOUR, next, next - 1000),
         [(HOUR, 1, true)]
     );
-    log.write(&[asked(next + 1, 1, 1, 0, Source::Forwarded)]);
+    log.write(&[t::row(asked(next + 1, 1, 1, 0, Source::Forwarded))]);
     assert_eq!(
         seen(&log.reader, HOUR, next, next + 1000),
         [(HOUR, 1, true), (next, 1, true)]
@@ -90,14 +91,15 @@ fn a_new_clock_hour_counts_again() {
 #[test]
 fn a_fold_that_stops_short_still_ends_the_count() {
     let log = log();
-    log.write(&[asked(HOUR + 1, 1, 1, 0, Source::Forwarded)]);
+    log.write(&[t::row(asked(HOUR + 1, 1, 1, 0, Source::Forwarded))]);
     // 23 other hours, then a 25th, all days before the clock hours.
     let rows: Vec<QueryRow> = (3..=26)
         .map(|back| asked(HOUR - back * HOUR_MS, 1, 1, 0, Source::Forwarded))
+        .map(t::row)
         .collect();
     log.write(&rows);
     assert_eq!(seen(&log.reader, HOUR, HOUR, NOW), [(HOUR, 1, true)]);
-    log.write(&[asked(HOUR + 2, 1, 1, 0, Source::Forwarded)]);
+    log.write(&[t::row(asked(HOUR + 2, 1, 1, 0, Source::Forwarded))]);
     let folded = aggregate(&log.writer, &log.privacy).unwrap();
     assert!(folded.more, "control: the pass stopped at its bound");
     assert_eq!(

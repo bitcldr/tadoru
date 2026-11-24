@@ -6,6 +6,8 @@
 use super::bands::*;
 use super::live_tests::{HOUR, asked, log};
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 /// The fold counts each time in its band, edges and the ends included. The bands are written out
 /// here from the edges, and not from [`band_of`], so a wrong rule of the band fails. Break: count
@@ -22,15 +24,17 @@ fn the_fold_counts_each_time_in_its_band() {
     let rows: Vec<QueryRow> = times
         .iter()
         .enumerate()
-        .map(|(place, &(elapsed, _))| QueryRow {
-            elapsed_us: elapsed.unsigned_abs(),
-            ..asked(
-                HOUR + i64::try_from(place).unwrap(),
-                1,
-                1,
-                0,
-                Source::Forwarded,
-            )
+        .map(|(place, &(elapsed, _))| {
+            t::row(QueryFacts {
+                elapsed: std::time::Duration::from_micros(elapsed.unsigned_abs()),
+                ..asked(
+                    HOUR + i64::try_from(place).unwrap(),
+                    1,
+                    1,
+                    0,
+                    Source::Forwarded,
+                )
+            })
         })
         .collect();
     log.write(&rows);
@@ -78,8 +82,8 @@ fn the_bands_follow_the_bucket_and_no_redaction() {
         .reload(Retention::default(), crate::Privacy::STORE_ALL);
     let times: [i64; 5] = [5, 120, 120, 4_000, 250_000];
     for (place, elapsed) in times.iter().enumerate() {
-        telemetry.log.record(QueryRow {
-            elapsed_us: elapsed.unsigned_abs(),
+        telemetry.log.record(t::row(QueryFacts {
+            elapsed: std::time::Duration::from_micros(elapsed.unsigned_abs()),
             ..asked(
                 HOUR + i64::try_from(place).unwrap(),
                 1,
@@ -87,7 +91,7 @@ fn the_bands_follow_the_bucket_and_no_redaction() {
                 0,
                 Source::Forwarded,
             )
-        });
+        }));
     }
     telemetry.store.fold_now(&telemetry.log).unwrap();
     let raw = Connection::open(telemetry.store.path().unwrap()).unwrap();
@@ -106,10 +110,10 @@ fn the_bands_follow_the_bucket_and_no_redaction() {
         .unwrap();
     assert_eq!(stored(&raw, HOUR).as_ref(), Some(&first));
 
-    telemetry.log.record(QueryRow {
-        elapsed_us: 7_000_000,
+    telemetry.log.record(t::row(QueryFacts {
+        elapsed: std::time::Duration::from_micros(7_000_000),
         ..asked(HOUR + 100, 2, 1, 0, Source::Forwarded)
-    });
+    }));
     telemetry.store.fold_now(&telemetry.log).unwrap();
     let mut more = times.to_vec();
     more.push(7_000_000);
@@ -124,12 +128,18 @@ fn the_bands_follow_the_bucket_and_no_redaction() {
 #[test]
 fn the_bands_go_with_their_bucket() {
     let log = log();
-    log.write(&[asked(HOUR + 1, 1, 1, 0, Source::Forwarded)]);
-    log.write(&[asked(HOUR + HOUR_MS + 1, 1, 1, 0, Source::Forwarded)]);
-    log.write(&[QueryRow {
+    log.write(&[t::row(asked(HOUR + 1, 1, 1, 0, Source::Forwarded))]);
+    log.write(&[t::row(asked(
+        HOUR + HOUR_MS + 1,
+        1,
+        1,
+        0,
+        Source::Forwarded,
+    ))]);
+    log.write(&[t::row(QueryFacts {
         kind: Kind::Update,
         ..asked(HOUR + 2 * HOUR_MS + 1, 2, 6, 0, Source::Local)
-    }]);
+    })]);
     log.fold();
     let rows: i64 = log
         .writer

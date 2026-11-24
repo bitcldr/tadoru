@@ -12,6 +12,8 @@ use super::admit::{self, Admission, Budget, Kind, Measure, hook};
 use super::mount::{Figures, fake};
 use super::tests::Tally as Counters;
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 const OUTER: Duration = Duration::from_secs(120);
 const MIB: u64 = 1024 * 1024;
@@ -145,22 +147,27 @@ fn text(rng: &mut rand::rngs::StdRng, most: usize) -> Option<String> {
 
 /// A row with random fields, each up to its limit.
 fn random_row(rng: &mut rand::rngs::StdRng, at: i64) -> QueryRow {
-    QueryRow {
+    t::row(QueryFacts {
         client: Some(IpAddr::from([10, rng.random(), rng.random(), rng.random()])),
-        name: text(rng, MAX_NAME_TEXT).or_else(|| Some(String::from("a."))),
-        upstream: text(rng, MAX_ROW_TEXT),
-        dnssec: text(rng, MAX_ROW_TEXT),
-        block_group: text(rng, MAX_ROW_TEXT),
+        // A typed fact holds at most what its type holds: the longest name, the longest upstream,
+        // the longest word of a state, and a client or group name of its most octets.
+        name: Some(match rng.random_range(0..3) {
+            0 => t::longest_name(rng.random()),
+            _ => t::name(&format!("h{}.example.", rng.random::<u32>())),
+        }),
+        upstream: rng.random::<bool>().then(t::longest_upstream),
+        dnssec: rng.random::<bool>().then(|| t::dnssec("indeterminate")),
+        block_group: (text(rng, ClientName::MAX)).as_deref().map(t::group),
         block_list: text(rng, MAX_ROW_TEXT),
         block_rule: text(rng, MAX_RULE_TEXT),
         block_name: text(rng, MAX_NAME_TEXT),
-        client_name: text(rng, MAX_ROW_TEXT),
-        client_group: text(rng, MAX_ROW_TEXT),
+        client_name: (text(rng, ClientName::MAX)).as_deref().map(t::client),
+        client_group: (text(rng, ClientName::MAX)).as_deref().map(t::group),
         chain: text(rng, MAX_CHAIN_TEXT),
         path: text(rng, MAX_PATH_TEXT),
-        elapsed_us: rng.random_range(0..10_000_000),
-        ..QueryRow::new(at, 1, 0, Source::Forwarded)
-    }
+        elapsed: std::time::Duration::from_micros(rng.random_range(0..10_000_000)),
+        ..t::facts(at, 1, 0, Source::Forwarded)
+    })
 }
 
 fn size_of(path: &Path) -> u64 {
@@ -245,26 +252,29 @@ fn the_bound_holds_for_rows_at_their_limits_in_scattered_order() {
     let privacy = everything();
     let live = Live::default();
     let wal = dir.path().join("telemetry.sqlite-wal");
-    let full_row = |at: i64, key: u64| QueryRow {
-        client: Some(IpAddr::from([
-            10,
-            (key >> 16) as u8,
-            (key >> 8) as u8,
-            key as u8,
-        ])),
-        name: Some(format!("{key:08}{}", "n".repeat(MAX_NAME_TEXT - 8))),
-        upstream: Some("u".repeat(MAX_ROW_TEXT)),
-        dnssec: Some("d".repeat(MAX_ROW_TEXT)),
-        block_group: Some("g".repeat(MAX_ROW_TEXT)),
-        block_list: Some("l".repeat(MAX_ROW_TEXT)),
-        block_rule: Some("r".repeat(MAX_RULE_TEXT)),
-        block_name: Some("b".repeat(MAX_NAME_TEXT)),
-        client_name: Some("c".repeat(MAX_ROW_TEXT)),
-        client_group: Some("k".repeat(MAX_ROW_TEXT)),
-        chain: Some("h".repeat(MAX_CHAIN_TEXT)),
-        path: Some("p".repeat(MAX_PATH_TEXT)),
-        elapsed_us: key * 7919 % 1_000_003,
-        ..QueryRow::new(at, 1, 0, Source::Forwarded)
+    let full_row = |at: i64, key: u64| {
+        t::row(QueryFacts {
+            client: Some(IpAddr::from([
+                10,
+                (key >> 16) as u8,
+                (key >> 8) as u8,
+                key as u8,
+            ])),
+            // Each typed fact at the most that its type holds, and each text at its bound.
+            name: Some(t::longest_name(u32::try_from(key).unwrap())),
+            upstream: Some(t::longest_upstream()),
+            dnssec: Some(t::dnssec("indeterminate")),
+            block_group: Some(t::group(&"g".repeat(ClientName::MAX))),
+            block_list: Some("l".repeat(MAX_ROW_TEXT)),
+            block_rule: Some("r".repeat(MAX_RULE_TEXT)),
+            block_name: Some("b".repeat(MAX_NAME_TEXT)),
+            client_name: Some(t::client(&"c".repeat(ClientName::MAX))),
+            client_group: Some(t::group(&"k".repeat(ClientName::MAX))),
+            chain: Some("h".repeat(MAX_CHAIN_TEXT)),
+            path: Some("p".repeat(MAX_PATH_TEXT)),
+            elapsed: std::time::Duration::from_micros(key * 7919 % 1_000_003),
+            ..t::facts(at, 1, 0, Source::Forwarded)
+        })
     };
     // Keys spread by a step prime to the count, so each new key falls between two old ones.
     let key = |n: u64| n * 7919 % 100_003;
@@ -367,11 +377,11 @@ fn taken(roots: &Roots) -> u64 {
 
 /// A row with a long alias chain, so a few hundred rows take megabytes.
 fn long(at: i64) -> QueryRow {
-    QueryRow {
-        name: Some(format!("host-{at}.example.")),
+    t::row(QueryFacts {
+        name: Some(t::name(&format!("host-{at}.example."))),
         chain: Some("c".repeat(MAX_CHAIN_TEXT)),
-        ..QueryRow::new(at, 1, 0, Source::Forwarded)
-    }
+        ..t::facts(at, 1, 0, Source::Forwarded)
+    })
 }
 
 /// A fold whose work the queue does not take, or whose answer does not come, gives up at its
@@ -473,7 +483,7 @@ fn a_pinned_snapshot_stops_the_writer_at_the_room_and_its_end_lets_it_go_on() {
     }
     assert_eq!(store.stall(), None, "the stall did not end");
     let before = count_rows(&store.connection);
-    turns.rows(vec![QueryRow::new(at, 1, 0, Source::Forwarded)]);
+    turns.rows(vec![t::row(t::facts(at, 1, 0, Source::Forwarded))]);
     assert_eq!(count_rows(&store.connection), before + 1);
 }
 
@@ -738,7 +748,7 @@ fn on_a_real_tmpfs_of_16_mib_a_pinned_snapshot_ends_and_the_writer_goes_on() {
     let before = reader.count().unwrap();
     telemetry
         .log
-        .record(QueryRow::new(at, 1, 0, Source::Forwarded));
+        .record(t::row(t::facts(at, 1, 0, Source::Forwarded)));
     wait_until("a row after the reader ended", || {
         reader.count().unwrap() > before
     });
@@ -868,7 +878,7 @@ fn a_checkpoint_that_fails_stops_the_writer_within_the_room_and_its_end_lets_it_
     }
     assert_eq!(store.stall(), None, "the stall did not end");
     let before = count_rows(&store.connection);
-    turns.rows(vec![QueryRow::new(at, 1, 0, Source::Forwarded)]);
+    turns.rows(vec![t::row(t::facts(at, 1, 0, Source::Forwarded))]);
     assert_eq!(count_rows(&store.connection), before + 1);
 }
 
@@ -1163,15 +1173,15 @@ fn the_prune_by_size_keeps_up_with_the_rows_in_memory() {
         let rows = (0..256)
             .map(|_| {
                 at += 1;
-                QueryRow {
-                    name: Some(format!(
+                t::row(QueryFacts {
+                    name: Some(t::name(&format!(
                         "{:016x}{}.example.",
                         rng.random::<u64>(),
                         "n".repeat(180)
-                    )),
+                    ))),
                     client: Some(IpAddr::from([10, 0, rng.random(), rng.random()])),
-                    ..QueryRow::new(at, 1, 0, Source::Forwarded)
-                }
+                    ..t::facts(at, 1, 0, Source::Forwarded)
+                })
             })
             .collect();
         let folded = turns.fold(rows);
@@ -1218,13 +1228,12 @@ fn every_path_that_writes_stays_within_the_room() {
     // prune between them cuts the lists to their share, and the delete at once then fits the room.
     for hour in 0..40 {
         let rows = (0..100)
-            .map(|n| QueryRow {
-                name: Some(format!(
-                    "h{hour}-{n}-{:08x}-{}.example.",
-                    rng.random::<u32>(),
-                    "l".repeat(600)
-                )),
-                ..QueryRow::new(now - (41 - hour) * HOUR_MS + n, 1, 0, Source::Forwarded)
+            .map(|n| {
+                t::row(QueryFacts {
+                    // 155 octets, 623 characters of text.
+                    name: Some(t::escaped_name(rng.random::<u32>(), 155)),
+                    ..t::facts(now - (41 - hour) * HOUR_MS + n, 1, 0, Source::Forwarded)
+                })
             })
             .collect();
         let folded = turns.fold_in_pass(rows);
@@ -1377,10 +1386,10 @@ fn a_room_cut_below_the_cut_of_the_oldest_hour_lets_rows_go_on() {
         let rows = (0..256)
             .map(|_| {
                 at += 1;
-                QueryRow {
-                    name: Some(format!("{at:016x}{}.example.", "n".repeat(180))),
-                    ..QueryRow::new(at, 1, 0, Source::Forwarded)
-                }
+                t::row(QueryFacts {
+                    name: Some(t::name(&format!("{at:016x}{}.example.", "n".repeat(180)))),
+                    ..t::facts(at, 1, 0, Source::Forwarded)
+                })
             })
             .collect();
         let _ = turns.fold(rows);

@@ -7,6 +7,8 @@
 
 use super::gate::{self, Gate, Point};
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 /// How long a test waits for a signal.
 const OUTER: Duration = Duration::from_secs(60);
@@ -21,11 +23,11 @@ fn started(state_root: &Path) -> Telemetry {
 }
 
 fn named(at: i64) -> QueryRow {
-    QueryRow {
-        name: Some(String::from("www.example.com.")),
+    t::row(QueryFacts {
+        name: Some(t::name("www.example.com.")),
         client: Some(IpAddr::from([192, 0, 2, 7])),
-        ..QueryRow::new(at, 1, 0, Source::Forwarded)
-    }
+        ..t::facts(at, 1, 0, Source::Forwarded)
+    })
 }
 
 /// Run `work` on a thread of its own, and give back where its answer comes.
@@ -146,7 +148,7 @@ fn the_drops_of_the_start_are_recorded_once_the_log_is_ready() {
     let Telemetry { log, store, writer } = started(dir.path());
     assert!(gate.reached(OUTER));
     for at in 0..QUEUE_DEPTH as i64 + 10 {
-        log.record(QueryRow::new(1_000 + at, 1, 0, Source::Forwarded));
+        log.record(t::row(t::facts(1_000 + at, 1, 0, Source::Forwarded)));
     }
 
     gate.release();
@@ -215,7 +217,7 @@ fn every_row_sent_to_a_log_that_is_off_is_counted() {
                     let mut sent = 0_u64;
                     while !enough.load(Ordering::Relaxed) {
                         sent += 1;
-                        log.record(QueryRow::new(1, 1, 0, Source::Forwarded));
+                        log.record(t::row(t::facts(1, 1, 0, Source::Forwarded)));
                         // Slower than the writer, so the queue runs empty while they send: the
                         // moment a writer that closes its queue would lose a row in.
                         for _ in 0..200 {
@@ -278,7 +280,7 @@ fn a_stop_just_before_the_open_ends_writes_the_queue() {
     } = started(dir.path());
     assert!(gate.reached(OUTER));
     for at in [1_000, 2_000, 3_000] {
-        log.record(QueryRow::new(at, 1, 0, Source::Forwarded));
+        log.record(t::row(t::facts(at, 1, 0, Source::Forwarded)));
     }
 
     let stopped = aside(move || writer.stop_within(OUTER));
@@ -303,7 +305,7 @@ fn a_stop_that_gives_up_commits_nothing_and_writes_nothing() {
     } = started(dir.path());
     assert!(gate.reached(OUTER));
     for at in [1_000, 2_000, 3_000] {
-        log.record(QueryRow::new(at, 1, 0, Source::Forwarded));
+        log.record(t::row(t::facts(at, 1, 0, Source::Forwarded)));
     }
 
     writer.stop_within(SHORT);

@@ -10,7 +10,9 @@ use super::{
     Bound, Cursor, Direction, Edge, Filter, MAX_PAGE, Order, Page, Position, Range, Sort, Walk,
     edge, rows as between, window_count, window_rows,
 };
+use crate::QueryFacts;
 use crate::error::StoreError;
+use crate::testing as t;
 use crate::{
     Live, NameFilter, NamePart, QueryRow, Reader, Retention, Source, Switches, TelemetryStore,
     Values, write_batch,
@@ -70,10 +72,14 @@ impl Log {
     fn write(&self, rows: &[(i64, &str)]) -> Vec<i64> {
         let rows: Vec<QueryRow> = rows
             .iter()
-            .map(|&(at, client)| QueryRow {
-                client: Some(client.parse().unwrap()),
-                name: NAMES[usize::try_from(at.rem_euclid(5)).unwrap()].map(str::to_string),
-                ..QueryRow::new(at, if at % 3 == 0 { 28 } else { 1 }, 0, Source::Forwarded)
+            .map(|&(at, client)| {
+                t::row(QueryFacts {
+                    client: Some(client.parse().unwrap()),
+                    name: (NAMES[usize::try_from(at.rem_euclid(5)).unwrap()].map(str::to_string))
+                        .as_deref()
+                        .map(t::name),
+                    ..t::facts(at, if at % 3 == 0 { 28 } else { 1 }, 0, Source::Forwarded)
+                })
             })
             .collect();
         write_batch(&self.writer, &rows, &self.privacy, &Live::default()).unwrap();
@@ -705,11 +711,15 @@ impl Log {
     fn write_timed(&self, rows: &[(i64, &str, u64)]) -> Vec<i64> {
         let rows: Vec<QueryRow> = rows
             .iter()
-            .map(|&(at, client, elapsed_us)| QueryRow {
-                client: Some(client.parse().unwrap()),
-                name: NAMES[usize::try_from(at.rem_euclid(5)).unwrap()].map(str::to_string),
-                elapsed_us,
-                ..QueryRow::new(at, if at % 3 == 0 { 28 } else { 1 }, 0, Source::Forwarded)
+            .map(|&(at, client, elapsed_us)| {
+                t::row(QueryFacts {
+                    client: Some(client.parse().unwrap()),
+                    name: (NAMES[usize::try_from(at.rem_euclid(5)).unwrap()].map(str::to_string))
+                        .as_deref()
+                        .map(t::name),
+                    elapsed: std::time::Duration::from_micros(elapsed_us),
+                    ..t::facts(at, if at % 3 == 0 { 28 } else { 1 }, 0, Source::Forwarded)
+                })
             })
             .collect();
         write_batch(&self.writer, &rows, &self.privacy, &Live::default()).unwrap();

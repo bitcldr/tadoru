@@ -24,14 +24,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use dns_proto::{InfoCode, RecordType};
 use rusqlite::{Connection, OptionalExtension, params};
 use sqlite_base::error;
-use tadoru_core::{ClientName, Transport};
+use tadoru_core::{ClientName, GroupName, Transport, Validation};
+
+use crate::row::NameFacts;
 
 pub use crate::error::StoreError;
 #[cfg(test)]
 use crate::open::open;
 use crate::open::{Durability, Freed, Migration, Steps, open_committing_with};
+pub use crate::row::{QueryFacts, QueryRow};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
 /// `manual/server/observability.md` names.
@@ -45,6 +49,11 @@ mod bands_fold_tests;
 mod bands_tests;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub mod gate;
+mod row;
+#[cfg(test)]
+mod row_tests;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 
 pub(crate) mod admit;
 #[cfg(all(test, target_os = "linux"))]
@@ -779,16 +788,14 @@ impl BlockOrigin {
     }
 }
 
-/// One answered query, as it is recorded.
+/// One row of the log as a read gives it back: the columns as the store holds them.
 ///
-/// Owned, because it outlives the query that made it: the query path hands it to
-/// a queue and goes back to answering.
-///
-/// `client`, `client_name` and `name` are `Option` because the privacy switches can leave them out.
-/// What is not written cannot leak, so the redaction happens before a row reaches here rather than
-/// when it is read.
+/// The query path records a [`QueryRow`], and this is what a page, a range and every route read.
+/// Nothing turns one of these into a row to record, so building one outside this crate writes
+/// nothing. A column is `None` where the privacy settings left it out when the row was written,
+/// where an older build wrote no such column, or where a redaction cleared it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueryRow {
+pub struct StoredRow {
     /// When the query arrived, in milliseconds since the Unix epoch.
     pub at: i64,
     pub client: Option<IpAddr>,
@@ -860,7 +867,7 @@ pub struct QueryRow {
     /// where no resolution sent anything, and for a row from before migration 13.
     ///
     /// `store_names` covers it, because the steps name the zones that a walk crossed and the
-    /// servers of a `[[forward]]` name a suffix. Past [`MAX_PATH_TEXT`], [`QueryLog::record`]
+    /// servers of a `[[forward]]` name a suffix. Past [`MAX_PATH_TEXT`], [`QueryRow::new`]
     /// leaves it out whole, because a cut JSON object is a column that no reader can parse.
     pub path: Option<String>,
     /// The transport that the query came over. A query on `doh.sock` came over HTTPS. `None` for
@@ -875,40 +882,6 @@ pub struct QueryRow {
     /// from before migration 14. Under neither privacy switch: it names neither a machine nor a
     /// name.
     pub authoritative: Option<bool>,
-}
-
-impl QueryRow {
-    /// A row with everything optional left out, for a caller that fills what it
-    /// knows.
-    pub fn new(at: i64, qtype: u16, rcode: u16, source: Source) -> Self {
-        Self {
-            at,
-            client: None,
-            client_name: None,
-            client_group: None,
-            via: None,
-            name: None,
-            qtype,
-            rcode,
-            answers: 0,
-            elapsed_us: 0,
-            source,
-            upstream: None,
-            dnssec: None,
-            policy: PolicyState::default(),
-            block_group: None,
-            block_origin: None,
-            block_list: None,
-            block_rule: None,
-            block_name: None,
-            chain: None,
-            extended_errors: None,
-            kind: Kind::Query,
-            path: None,
-            transport: None,
-            authoritative: None,
-        }
-    }
 }
 
 /// What kind of request a row records: a question, or a dynamic update (opcode 5).
@@ -2076,7 +2049,7 @@ pub const MAX_CHAIN_TEXT: usize = 4096;
 ///
 /// The writer of the path drops steps from its end until the text fits, and counts them in its
 /// `left_out`. So a path past this
-/// comes only from a bug, and [`QueryLog::record`] leaves it out whole.
+/// comes only from a bug, and [`QueryRow::new`] leaves it out whole.
 pub const MAX_PATH_TEXT: usize = 8192;
 
 /// The most the rule column holds, which is longer because a rule is not always a name.
@@ -2221,41 +2194,10 @@ impl QueryLog {
     ///
     /// Never waits. This is the most important sentence in this file: the log
     /// exists to explain the server, not to stop it.
-    pub fn record(&self, mut row: QueryRow) {
-        // The queue bounds rows, and this is what makes it bound memory as well.
-        // What they stop is a caller handing over something arbitrary and four
-        // thousand of those sitting in the queue. Found by review.
-        //
-        // A column holding a name has the wider bound, because the presentation
-        // form of one name is longer than the wire form and an honest row carries
-        // all of it. The rest are ids and addresses.
-        cut(&mut row.name, MAX_NAME_TEXT);
-        cut(&mut row.upstream, MAX_ROW_TEXT);
-        cut(&mut row.dnssec, MAX_ROW_TEXT);
-        cut(&mut row.block_group, MAX_ROW_TEXT);
-        cut(&mut row.block_list, MAX_ROW_TEXT);
-        cut(&mut row.block_rule, MAX_RULE_TEXT);
-        cut(&mut row.block_name, MAX_NAME_TEXT);
-        cut(&mut row.client_name, MAX_ROW_TEXT);
-        cut(&mut row.client_group, MAX_ROW_TEXT);
-        cut(&mut row.chain, MAX_CHAIN_TEXT);
-        // Left out whole rather than cut: a cut JSON object is a column that no reader can parse.
-        // The writer of the path keeps it under the bound, so this is the net under a bug.
-        if row
-            .path
-            .as_ref()
-            .is_some_and(|path| path.len() > MAX_PATH_TEXT)
-        {
-            row.path = None;
-        }
-        // Rebuilt rather than truncated, for the reason `cut` gives.
-        if let Some(codes) = &mut row.extended_errors
-            && codes.len() > MAX_ROW_CODES
-        {
-            *codes = codes[..MAX_ROW_CODES].to_vec();
-        }
-
-        let at = row.at;
+    pub fn record(&self, row: QueryRow) {
+        // The queue bounds rows, and the bounds of the texts that `QueryRow::new` cuts make it
+        // bound memory as well.
+        let at = row.at();
         let lost = match self.rows.try_send(Work::Row(row)) {
             Ok(()) => return,
             Err(std::sync::mpsc::TrySendError::Full(_)) => Loss::QueueFull,
@@ -2943,7 +2885,7 @@ impl Reader {
 /// What a range query answered, and whether it is the whole answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Answered {
-    pub rows: Vec<QueryRow>,
+    pub rows: Vec<StoredRow>,
     /// How many rows were dropped inside the interval asked for.
     ///
     /// Not zero means the answer is incomplete, and by how much. A log with gaps
@@ -4803,78 +4745,79 @@ fn write_batch(
                      ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
         )?;
         for row in rows {
-            // One read for the whole row rather than one per column. A switch covers
-            // several columns, and a change that lands between two reads of it wrote a row
-            // that held the address and not the name of the same client. One row now
-            // answers from one reading, and the next row sees the change. Found by review.
-            let Privacy {
-                store_names: names,
-                store_clients: clients,
-            } = privacy.reading();
-            // The last point before the disk. A query that read the old settings
-            // and finished after the change reaches here with a value the operator
-            // has turned off, and this is where it goes. Found by review.
+            // One read of the switches for each row, just before its insert, rather than one a
+            // batch or one a column. A switch covers several columns, and a change that lands
+            // between two reads of it wrote a row that held the address and not the name of the
+            // same client. One row answers from one reading, and the next row sees the change.
+            // Found by review.
+            //
+            // The last point before the disk. A query that read the old settings and finished
+            // after the change reaches here with a group the operator has turned off, and this is
+            // where it goes. Found by review. Which switch covers which column is the shape of
+            // the row (`row.rs`), so this names no field.
+            let (names, clients) = row.covered(privacy.reading());
+            let named = |field: fn(&NameFacts) -> Option<&str>| names.and_then(field);
             statement.execute(params![
                 row.at,
                 // The bytes of the address, which the row holds from version 20.
-                row.client.filter(|_| clients).map(address::Packed::of),
+                clients
+                    .and_then(|clients| clients.address)
+                    .map(address::Packed::of),
                 // In lower case, as migration 10 wrote the older rows, so a name compares with
                 // `=`.
-                row.name.as_deref().filter(|_| names).map(lower_case),
-                row.qtype,
-                row.rcode,
+                named(|names| names.name.as_deref()).map(lower_case),
+                // 0 for a query with no question, as before the type was an `Option`.
+                row.qtype.map_or(0, RecordType::value),
+                row.rcode.value(),
                 row.answers,
                 // A microsecond count past what SQLite holds is not a real
                 // measurement, and saturating keeps the row rather than losing it.
-                i64::try_from(row.elapsed_us).unwrap_or(i64::MAX),
+                i64::try_from(row.elapsed.as_micros()).unwrap_or(i64::MAX),
                 row.source.label(),
-                // The upstream that answered names part of the name: a `[[forward]]` sends one
-                // suffix to its own servers. So it follows the same switch as `name`.
-                row.upstream.as_deref().filter(|_| names),
-                row.dnssec,
-                // The group follows the same switch as the address, because a group of one
-                // machine is that machine's name.
-                // The request path
-                // leaves it out already, and this is the row that was in the queue when the
-                // operator turned the setting off. Found by review.
-                row.block_group.as_deref().filter(|_| clients),
+                // Formatted here, on the writer thread, rather than on the query path.
+                names
+                    .and_then(|names| names.upstream.as_ref())
+                    .map(ToString::to_string),
+                row.dnssec.map(Validation::word),
+                clients
+                    .and_then(|clients| clients.block_group.as_ref())
+                    .map(GroupName::as_str),
                 row.block_list,
-                // A rule is a name and so is the name a chain matched, so both follow the same
-                // switch as `name`. Filtering `name` alone let a blocked query that started
-                // before the setting changed write the name it matched. Found by review.
-                row.block_rule.as_deref().filter(|_| names),
-                row.block_name.as_deref().filter(|_| names),
-                row.chain.as_deref().filter(|_| names),
+                named(|names| names.block_rule.as_deref()),
+                named(|names| names.block_name.as_deref()),
+                named(|names| names.chain.as_deref()),
                 row.policy.label(),
-                // Who asked, by name, so it follows the same switch as the address. A name
-                // is a client fact and not a question fact, which is why it is
-                // `Column::Client` rather than `Column::Name`.
-                row.client_name.as_deref().filter(|_| clients),
-                // Under neither switch. It names a kind of rule, and neither the machine that
-                // asked nor the name it asked for. With `store_names` off, `block_rule` is
-                // empty and this still says what matched.
+                // Who asked, by name. A name is a client fact and not a question fact, which is
+                // why it is `Column::Client` rather than `Column::Name`.
+                clients
+                    .and_then(|clients| clients.name.as_ref())
+                    .map(ClientName::as_str),
+                // Under neither switch: a kind of rule, neither the machine that asked nor the
+                // name it asked for. With `store_names` off, `block_rule` is empty and this still
+                // says what matched.
                 row.block_origin.map(BlockOrigin::label),
-                // Under neither switch, like the origin. A code is a number, and neither the
-                // machine that asked nor the name it asked for.
+                // Under neither switch, like the origin: a code is a number.
                 row.extended_errors.as_deref().map(codes_text),
-                // The relay follows the same switch as the address, because the address of a
-                // load balancer can name one machine as well.
-                row.via.filter(|_| clients).map(address::Packed::of),
+                clients
+                    .and_then(|clients| clients.via)
+                    .map(address::Packed::of),
                 // Under neither switch: a kind of request, and neither a machine nor a name.
                 row.kind.label(),
-                // The group of every query follows the address, for the reason `block_group`
-                // gives.
-                row.client_group.as_deref().filter(|_| clients),
-                // The path follows `store_names`, for the reason the upstream gives: its steps
-                // name the servers of a `[[forward]]` and the zones that a walk crossed.
-                row.path.as_deref().filter(|_| names),
+                clients
+                    .and_then(|clients| clients.group.as_ref())
+                    .map(GroupName::as_str),
+                named(|names| names.path.as_deref()),
                 // The transport follows the address: on a network with one client of DNS over
                 // HTTPS, `https` names that machine. The maintainer chose this on 2026-11-02. The
                 // AA bit is under neither switch: it says where the answer came from, and neither
                 // the machine nor the name.
-                row.transport.filter(|_| clients).map(Transport::label),
+                clients
+                    .and_then(|clients| clients.transport)
+                    .map(Transport::label),
                 row.authoritative,
             ])?;
+            #[cfg(test)]
+            row_tests::hook::after_a_row(connection);
             live.wrote(
                 row.at.div_euclid(HOUR_MS).saturating_mul(HOUR_MS),
                 connection.last_insert_rowid(),
@@ -5456,7 +5399,7 @@ fn now_millis() -> i64 {
 }
 
 /// One row back, or a refusal when it says something this build does not know.
-fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, StoreError>> {
+fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<StoredRow, StoreError>> {
     let at: i64 = row.get(0)?;
     let client = address::read(row.get_ref(1)?);
     let via = address::read(row.get_ref(19)?);
@@ -5535,7 +5478,7 @@ fn read_query_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QueryRow, 
         },
         None => None,
     };
-    Ok(Ok(QueryRow {
+    Ok(Ok(StoredRow {
         at,
         // An address a newer build wrote in a shape this one cannot read is left
         // out rather than refused: the row is a log line, and losing one field of
@@ -5609,10 +5552,10 @@ fn transport_of(label: &str) -> Option<Transport> {
 }
 
 /// The codes as the column holds them: numbers separated by commas, and empty for none.
-fn codes_text(codes: &[u16]) -> String {
+fn codes_text(codes: &[InfoCode]) -> String {
     codes
         .iter()
-        .map(u16::to_string)
+        .map(|code| code.value().to_string())
         .collect::<Vec<_>>()
         .join(",")
 }
@@ -5637,6 +5580,7 @@ pub mod telemetry;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::testing as t;
 
     /// A query log that may write everything, the way a running server's first
     /// commit leaves it. The store opens knowing nothing, so a test that does not
@@ -5647,13 +5591,13 @@ mod tests {
         telemetry
     }
 
-    fn row(at: i64, client: &str, name: &str) -> QueryRow {
-        QueryRow {
+    fn row(at: i64, client: &str, name: &str) -> QueryFacts<'static> {
+        QueryFacts {
             client: Some(client.parse().unwrap()),
-            name: Some(name.to_string()),
+            name: Some(t::name(name)),
             answers: 1,
-            elapsed_us: 1234,
-            ..QueryRow::new(at, 1, 0, Source::Forwarded)
+            elapsed: std::time::Duration::from_micros(1234),
+            ..t::facts(at, 1, 0, Source::Forwarded)
         }
     }
 
@@ -5679,13 +5623,13 @@ mod tests {
 
         telemetry
             .log
-            .record(row(1_000, "192.0.2.10", "example.com"));
+            .record(t::row(row(1_000, "192.0.2.10", "example.com.")));
         let reader = telemetry.store.reader().unwrap();
         wait_for_rows(&reader, 1);
 
         let answered = reader.between(0, 2_000, None, 10).unwrap();
         assert_eq!(answered.rows.len(), 1);
-        assert_eq!(answered.rows[0].name.as_deref(), Some("example.com"));
+        assert_eq!(answered.rows[0].name.as_deref(), Some("example.com."));
         assert_eq!(answered.rows[0].source, Source::Forwarded);
         assert_eq!(answered.rows[0].policy, PolicyState::Applied);
         assert_eq!(answered.dropped_in_range, 0);
@@ -5699,24 +5643,26 @@ mod tests {
     fn the_writer_writes_every_name_in_lower_case() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
-        let question = |at: i64, name: Option<&str>| QueryRow {
-            name: name.map(String::from),
-            ..QueryRow::new(at, 1, 0, Source::Forwarded)
+        let question = |at: i64, name: Option<&str>| QueryFacts {
+            name: name.map(t::name),
+            ..t::facts(at, 1, 0, Source::Forwarded)
         };
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             block_name: Some(String::from("Ads.Example.")),
             ..question(1, Some("WWW.Example.COM."))
-        });
-        telemetry.log.record(QueryRow {
-            name: Some(String::from("Home.Arpa.")),
+        }));
+        telemetry.log.record(t::row(QueryFacts {
+            name: Some(t::name("Home.Arpa.")),
             kind: Kind::Update,
-            ..QueryRow::new(2, 6, 0, Source::Local)
-        });
-        telemetry.log.record(question(3, Some(r"A\.B.\195X\$.")));
+            ..t::facts(2, 6, 0, Source::Local)
+        }));
         telemetry
             .log
-            .record(question(4, Some("\u{dc}N\u{cf}.Example.")));
-        telemetry.log.record(question(5, None));
+            .record(t::row(question(3, Some(r"A\.B.\195X\$."))));
+        telemetry
+            .log
+            .record(t::row(question(4, Some("\u{dc}N\u{cf}.Example."))));
+        telemetry.log.record(t::row(question(5, None)));
         drop(telemetry.writer);
 
         let connection = rusqlite::Connection::open(telemetry.store.path().unwrap()).unwrap();
@@ -5735,7 +5681,9 @@ mod tests {
                 (name("www.example.com."), name("Ads.Example.")),
                 (name("home.arpa."), None),
                 (name(r"a\.b.\195x\$."), None),
-                (name("\u{dc}n\u{cf}.example."), None),
+                // A byte outside ASCII is written as its escape, as a name from the wire is, and
+                // the letter between stays the only one folded.
+                (name(r"\195\156n\195\143.example."), None),
                 (None, None),
             ]
         );
@@ -5771,63 +5719,80 @@ mod tests {
         }
     }
 
-    /// Every string a caller hands over is cut to the bound before it joins the queue.
+    /// Every string a caller hands over is cut to the bound before it joins the queue, and a
+    /// typed fact is bounded by its type: the longest name, a client or group name of its most
+    /// octets, an upstream and a state word are stored whole.
     ///
     /// The bound is what makes a full queue bound memory, so a column added without a
     /// `cut` is a column a caller can fill the queue with. `client_name` was that column
     /// for one revision of this file. Found by review. The path is left out whole past its
-    /// bound, because a cut would leave JSON that does not parse.
+    /// bound, because a cut would leave JSON that does not parse. Break: drop a `cut` from
+    /// `QueryRow::new`, and its column comes back whole.
     #[test]
     fn a_caller_cannot_queue_a_string_past_the_bound() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
-        // Past the wider of the two bounds, so one string tests every column.
+        // Past the wider of the two bounds, so one string tests every column of text.
         let huge = "a".repeat(MAX_CHAIN_TEXT * 2);
+        let most = "a".repeat(ClientName::MAX);
 
-        telemetry.log.record(QueryRow {
-            client_name: Some(huge.clone()),
-            client_group: Some(huge.clone()),
-            upstream: Some(huge.clone()),
-            dnssec: Some(huge.clone()),
-            block_group: Some(huge.clone()),
+        telemetry.log.record(t::row(QueryFacts {
+            client: Some(std::net::IpAddr::from([192, 0, 2, 10])),
+            name: Some(t::longest_name(0)),
+            client_name: Some(t::client(&most)),
+            client_group: Some(t::group(&most)),
+            upstream: Some(t::upstream(&format!("{}.example:853", "h".repeat(63)))),
+            dnssec: Some(t::dnssec("indeterminate")),
+            block_group: Some(t::group(&most)),
             block_list: Some(huge.clone()),
             block_rule: Some(huge.clone()),
             block_name: Some(huge.clone()),
             chain: Some(huge.clone()),
             // Past the bound of the path, which is left out whole rather than cut.
             path: Some("a".repeat(MAX_PATH_TEXT + 1)),
-            ..row(1_000, "192.0.2.10", &huge)
-        });
+            ..t::facts(1_000, 1, 0, Source::Forwarded)
+        }));
         let reader = telemetry.store.reader().unwrap();
         wait_for_rows(&reader, 1);
 
         let answered = reader.between(0, 2_000, None, 10).unwrap();
         let stored = &answered.rows[0];
-        for (column, held) in [
-            ("client_name", stored.client_name.as_deref()),
-            ("client_group", stored.client_group.as_deref()),
-            ("upstream", stored.upstream.as_deref()),
-            ("dnssec", stored.dnssec.as_deref()),
-            ("block_group", stored.block_group.as_deref()),
-            ("block_list", stored.block_list.as_deref()),
+        for (column, held, whole) in [
+            ("name", stored.name.as_deref(), 1004),
+            (
+                "client_name",
+                stored.client_name.as_deref(),
+                ClientName::MAX,
+            ),
+            (
+                "client_group",
+                stored.client_group.as_deref(),
+                ClientName::MAX,
+            ),
+            ("upstream", stored.upstream.as_deref(), 63 + 12),
+            ("dnssec", stored.dnssec.as_deref(), "indeterminate".len()),
+            (
+                "block_group",
+                stored.block_group.as_deref(),
+                ClientName::MAX,
+            ),
         ] {
             assert_eq!(
                 held.map(str::len),
-                Some(MAX_ROW_TEXT),
-                "{column} was not cut to the bound"
+                Some(whole),
+                "{column} was not stored whole"
             );
         }
-        // The two columns that hold one name each, which have the wider bound.
-        for (column, held) in [
-            ("name", stored.name.as_deref()),
-            ("block_name", stored.block_name.as_deref()),
-        ] {
-            assert_eq!(
-                held.map(str::len),
-                Some(MAX_NAME_TEXT),
-                "{column} was not cut to the name bound"
-            );
-        }
+        assert_eq!(
+            stored.block_list.as_deref().map(str::len),
+            Some(MAX_ROW_TEXT),
+            "block_list was not cut to the bound"
+        );
+        assert_eq!(
+            stored.block_name.as_deref().map(str::len),
+            Some(MAX_NAME_TEXT),
+            "block_name was not cut to the name bound"
+        );
         assert_eq!(stored.chain.as_deref().map(str::len), Some(MAX_CHAIN_TEXT));
         assert_eq!(stored.path, None, "a path past its bound was queued");
         // The rule holds a pattern, which is longer than a name.
@@ -5847,10 +5812,10 @@ mod tests {
         let telemetry = opened(dir.path(), Retention::default());
         let pattern = format!("^{}$", "a".repeat(MAX_RULE_TEXT - 2));
 
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             block_rule: Some(pattern.clone()),
             ..row(1_000, "192.0.2.10", "ads.example.com")
-        });
+        }));
         let reader = telemetry.store.reader().unwrap();
         wait_for_rows(&reader, 1);
 
@@ -5887,10 +5852,10 @@ mod tests {
             "the name bound holds the longest name whole"
         );
 
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             block_name: Some(escaped.clone()),
             ..row(1_000, "192.0.2.10", &escaped)
-        });
+        }));
         let reader = telemetry.store.reader().unwrap();
         wait_for_rows(&reader, 1);
 
@@ -5905,10 +5870,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
 
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             policy: PolicyState::Bypassed,
             ..row(1_000, "192.0.2.10", "example.com")
-        });
+        }));
         let reader = telemetry.store.reader().unwrap();
         wait_for_rows(&reader, 1);
 
@@ -5925,13 +5890,13 @@ mod tests {
 
         telemetry
             .log
-            .record(row(1_000, "192.0.2.10", "one.example"));
+            .record(t::row(row(1_000, "192.0.2.10", "one.example.")));
         telemetry
             .log
-            .record(row(2_000, "192.0.2.11", "two.example"));
+            .record(t::row(row(2_000, "192.0.2.11", "two.example.")));
         telemetry
             .log
-            .record(row(3_000, "192.0.2.10", "three.example"));
+            .record(t::row(row(3_000, "192.0.2.10", "three.example.")));
         let reader = telemetry.store.reader().unwrap();
         wait_for_rows(&reader, 3);
 
@@ -5943,7 +5908,7 @@ mod tests {
             .iter()
             .filter_map(|row| row.name.clone())
             .collect();
-        assert_eq!(names, ["three.example", "one.example"], "newest first");
+        assert_eq!(names, ["three.example.", "one.example."], "newest first");
 
         let narrow = reader
             .between(2_500, 4_000, Some("192.0.2.10".parse().unwrap()), 10)
@@ -5967,7 +5932,7 @@ mod tests {
         };
 
         for at in 0..100 {
-            log.record(row(at, "192.0.2.10", "flood.example"));
+            log.record(t::row(row(at, "192.0.2.10", "flood.example")));
         }
 
         assert!(log.dropped() >= 90, "it dropped {}", log.dropped());
@@ -5989,7 +5954,7 @@ mod tests {
         }
         telemetry
             .log
-            .record(row(now_millis(), "192.0.2.10", "after.example"));
+            .record(t::row(row(now_millis(), "192.0.2.10", "after.example")));
 
         let reader = telemetry.store.reader().unwrap();
         wait_for_rows(&reader, 1);
@@ -6017,8 +5982,10 @@ mod tests {
         let now = now_millis();
         telemetry
             .log
-            .record(row(now - 120_000, "192.0.2.10", "old.example"));
-        telemetry.log.record(row(now, "192.0.2.10", "new.example"));
+            .record(t::row(row(now - 120_000, "192.0.2.10", "old.example.")));
+        telemetry
+            .log
+            .record(t::row(row(now, "192.0.2.10", "new.example.")));
         let reader = telemetry.store.reader().unwrap();
         wait_for_rows(&reader, 2);
 
@@ -6047,7 +6014,7 @@ mod tests {
             .iter()
             .filter_map(|row| row.name.clone())
             .collect();
-        assert_eq!(names, ["new.example"], "the old row was kept or both went");
+        assert_eq!(names, ["new.example."], "the old row was kept or both went");
     }
 
     /// A gap is recorded against the interval it fell in, not the moment the
@@ -6066,7 +6033,7 @@ mod tests {
         telemetry.log.dropped.record(1_500);
         telemetry
             .log
-            .record(row(now_millis(), "192.0.2.10", "after.example"));
+            .record(t::row(row(now_millis(), "192.0.2.10", "after.example")));
 
         let reader = telemetry.store.reader().unwrap();
         wait_for_rows(&reader, 1);
@@ -6100,7 +6067,7 @@ mod tests {
             for at in 0..50 {
                 telemetry
                     .log
-                    .record(row(1_000 + at, "192.0.2.10", "closing.example"));
+                    .record(t::row(row(1_000 + at, "192.0.2.10", "closing.example")));
             }
             let path = telemetry.store.path().unwrap().to_path_buf();
             // The log goes first, which closes the queue, and then the writer is
@@ -6141,7 +6108,7 @@ mod tests {
         for n in 0..3_000 {
             telemetry
                 .log
-                .record(row(now - i64::from(n), "192.0.2.10", &name));
+                .record(t::row(row(now - i64::from(n), "192.0.2.10", &name)));
         }
         let reader = telemetry.store.reader().unwrap();
         wait_for_rows(&reader, 3_000);
@@ -6222,10 +6189,10 @@ mod tests {
         }
 
         let telemetry = opened(dir.path(), Retention::default());
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             kind: Kind::Update,
-            ..QueryRow::new(1_500, 6, 5, Source::Local)
-        });
+            ..t::facts(1_500, 6, 5, Source::Local)
+        }));
         let reader = telemetry.store.reader().unwrap();
         wait_for_rows(&reader, 2);
         let rows = reader.between(0, 2_000, None, 10).unwrap().rows;
@@ -6276,24 +6243,29 @@ mod tests {
             Transport::Quic,
             Transport::Http3,
         ];
-        let mut sent = Vec::new();
+        let mut expected = Vec::new();
         for (at, transport) in (1_000..).zip(transports) {
-            sent.push(QueryRow {
+            telemetry.log.record(t::row(QueryFacts {
                 transport: Some(transport),
                 authoritative: Some(at % 2 == 0),
-                ..QueryRow::new(at, 1, 0, Source::Local)
-            });
+                ..t::facts(at, 1, 0, Source::Local)
+            }));
+            expected.push((Some(transport), Some(at % 2 == 0)));
         }
-        sent.push(QueryRow::new(1_006, 1, 0, Source::Forwarded));
-        for row in &sent {
-            telemetry.log.record(row.clone());
-        }
+        telemetry
+            .log
+            .record(t::row(t::facts(1_006, 1, 0, Source::Forwarded)));
+        expected.push((None, None));
 
         let reader = telemetry.store.reader().unwrap();
         wait_for_rows(&reader, 7);
         let mut read = reader.between(0, 2_000, None, 10).unwrap().rows;
         read.reverse();
-        assert_eq!(read, sent);
+        let between: Vec<(Option<Transport>, Option<bool>)> = read
+            .iter()
+            .map(|row| (row.transport, row.authoritative))
+            .collect();
+        assert_eq!(between, expected);
         let page = reader
             .page(0, 2_000, None, Cursor::Newest, 10)
             .unwrap()
@@ -6302,10 +6274,6 @@ mod tests {
             .iter()
             .rev()
             .map(|logged| (logged.row.transport, logged.row.authoritative))
-            .collect();
-        let expected: Vec<(Option<Transport>, Option<bool>)> = sent
-            .iter()
-            .map(|row| (row.transport, row.authoritative))
             .collect();
         assert_eq!(paged, expected);
     }
@@ -6333,10 +6301,12 @@ mod tests {
     fn the_transport_follows_the_switch_that_the_client_follows() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
-        let alone = |at| QueryRow {
-            transport: Some(Transport::Https),
-            authoritative: Some(true),
-            ..QueryRow::new(at, 1, 0, Source::Local)
+        let alone = |at| {
+            t::row(QueryFacts {
+                transport: Some(Transport::Https),
+                authoritative: Some(true),
+                ..t::facts(at, 1, 0, Source::Local)
+            })
         };
         telemetry.log.record(alone(1_000));
         let reader = telemetry.store.reader().unwrap();
@@ -6650,12 +6620,12 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             block_origin: Some(BlockOrigin::Group),
             block_rule: Some(String::from("*.ads.example.com")),
-            client_name: Some(String::from("kids-tablet")),
+            client_name: Some(t::client("kids-tablet")),
             ..row(1_000, "192.0.2.10", "ads.example.com")
-        });
+        }));
         let reader = telemetry.store.reader().unwrap();
         wait_for_rows(&reader, 1);
         let rows = reader.between(0, 2_000, None, 10).unwrap().rows;
@@ -6762,10 +6732,10 @@ mod tests {
         }
 
         let telemetry = opened(dir.path(), Retention::default());
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             via: Some(std::net::IpAddr::from([10, 0, 0, 5])),
             ..row(1_500, "192.0.2.10", "www.example.com")
-        });
+        }));
         let reader = telemetry.store.reader().unwrap();
         wait_for_rows(&reader, 2);
         let rows = reader.between(0, 2_000, None, 10).unwrap().rows;
@@ -6783,15 +6753,15 @@ mod tests {
             store_names: false,
             store_clients: false,
         });
-        telemetry.log.record(QueryRow {
-            extended_errors: Some(vec![6, 3, 15]),
+        telemetry.log.record(t::row(QueryFacts {
+            extended_errors: Some(t::codes(vec![6, 3, 15])),
             block_origin: Some(BlockOrigin::Source),
             ..row(1_000, "192.0.2.10", "ads.example.com")
-        });
-        telemetry.log.record(QueryRow {
-            extended_errors: Some(Vec::new()),
+        }));
+        telemetry.log.record(t::row(QueryFacts {
+            extended_errors: Some(t::codes(Vec::new())),
             ..row(1_500, "192.0.2.10", "www.example.com")
-        });
+        }));
         let reader = telemetry.store.reader().unwrap();
         wait_for_rows(&reader, 2);
 
@@ -6815,15 +6785,15 @@ mod tests {
         // The client filter is a second SELECT with its own column list. With `store_clients`
         // off no row holds an address, so this reads with the switch on again.
         telemetry.store.privacy.set(crate::Privacy::STORE_ALL);
-        telemetry.log.record(QueryRow {
-            extended_errors: Some(vec![9]),
+        telemetry.log.record(t::row(QueryFacts {
+            extended_errors: Some(t::codes(vec![9])),
             ..row(1_800, "192.0.2.11", "broken.example.com")
-        });
+        }));
         // A caller that hands over more codes than a row holds gets the first of them.
-        telemetry.log.record(QueryRow {
-            extended_errors: Some((0..1000).collect()),
+        telemetry.log.record(t::row(QueryFacts {
+            extended_errors: Some(t::codes((0..1000).collect())),
             ..row(1_900, "192.0.2.12", "many.example.com")
-        });
+        }));
         wait_for_rows(&reader, 4);
         let filtered = reader
             .between(0, 2_000, Some("192.0.2.11".parse().unwrap()), 10)
@@ -6851,7 +6821,7 @@ mod tests {
         assert_eq!(codes_of("6,,3"), None);
         assert_eq!(codes_of("6,70000"), None, "past a u16");
         assert_eq!(codes_text(&[]), "");
-        assert_eq!(codes_text(&[33, 33]), "33,33");
+        assert_eq!(codes_text(&t::codes(vec![33, 33])), "33,33");
 
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
@@ -6969,16 +6939,16 @@ mod tests {
             };
             // The first fills the queue, and the next two find it full.
             for at in [1, 2, 3] {
-                log.record(QueryRow::new(at, 1, 0, Source::Forwarded));
+                log.record(t::row(t::facts(at, 1, 0, Source::Forwarded)));
             }
             // The writer has ended, so the next one has nothing to go to.
             drop(waiting);
-            log.record(QueryRow::new(4, 1, 0, Source::Forwarded));
+            log.record(t::row(t::facts(4, 1, 0, Source::Forwarded)));
 
             let mut batch = vec![
-                QueryRow::new(5, 1, 0, Source::Forwarded),
-                QueryRow::new(6, 1, 0, Source::Forwarded),
-                QueryRow::new(7, 1, 0, Source::Forwarded),
+                t::row(t::facts(5, 1, 0, Source::Forwarded)),
+                t::row(t::facts(6, 1, 0, Source::Forwarded)),
+                t::row(t::facts(7, 1, 0, Source::Forwarded)),
             ];
             write_and_clear(
                 &connection,
@@ -7011,7 +6981,7 @@ mod tests {
         connection.execute_batch("DROP TABLE queries").unwrap();
         let (rows, waiting) = std::sync::mpsc::sync_channel(4);
         for at in [1, 2] {
-            rows.send(Work::Row(QueryRow::new(at, 1, 0, Source::Forwarded)))
+            rows.send(Work::Row(t::row(t::facts(at, 1, 0, Source::Forwarded))))
                 .unwrap();
         }
 
@@ -7090,10 +7060,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
         for name in ["first", "second", "third"] {
-            telemetry.log.record(QueryRow {
-                name: Some(name.to_string()),
-                ..QueryRow::new(1000, 1, 0, Source::Cache)
-            });
+            telemetry.log.record(t::row(QueryFacts {
+                name: Some(t::name(name)),
+                ..t::facts(1000, 1, 0, Source::Cache)
+            }));
         }
         drop(telemetry.writer);
 
@@ -7139,17 +7109,17 @@ mod tests {
     fn what_is_still_stored_counts_every_name_bearing_column() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             name: None,
             block_rule: Some(String::from("*.ads.example.com")),
             block_list: Some(String::from("ours")),
-            ..QueryRow::new(1000, 1, 0, Source::Blocked)
-        });
-        telemetry.log.record(QueryRow {
+            ..t::facts(1000, 1, 0, Source::Blocked)
+        }));
+        telemetry.log.record(t::row(QueryFacts {
             name: None,
             chain: Some(String::from("[\"alias.example.test.\"]")),
-            ..QueryRow::new(2000, 1, 0, Source::Forwarded)
-        });
+            ..t::facts(2000, 1, 0, Source::Forwarded)
+        }));
         wait_for_rows(&telemetry.store.reader().unwrap(), 2);
 
         assert_eq!(
@@ -7175,11 +7145,11 @@ mod tests {
     fn what_is_still_stored_counts_the_client_name_too() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             client: None,
-            client_name: Some(String::from("kids-tablet")),
-            ..QueryRow::new(1000, 1, 0, Source::Cache)
-        });
+            client_name: Some(t::client("kids-tablet")),
+            ..t::facts(1000, 1, 0, Source::Cache)
+        }));
         wait_for_rows(&telemetry.store.reader().unwrap(), 1);
 
         assert_eq!(
@@ -7213,13 +7183,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
         let balancer = std::net::IpAddr::from([10, 0, 0, 5]);
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             via: Some(balancer),
             ..row(1_000, "192.0.2.10", "www.example.com")
-        });
+        }));
         telemetry
             .log
-            .record(row(1_100, "192.0.2.11", "www.example.com"));
+            .record(t::row(row(1_100, "192.0.2.11", "www.example.com")));
         let reader = telemetry.store.reader().unwrap();
         wait_for_rows(&reader, 2);
         let rows = reader.between(0, 2_000, None, 10).unwrap().rows;
@@ -7232,19 +7202,19 @@ mod tests {
         assert_eq!(filtered[0].via, Some(balancer), "the client SELECT lost it");
 
         // A row whose only client column is `via` still names a machine.
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             via: Some(balancer),
-            ..QueryRow::new(1_200, 1, 0, Source::Cache)
-        });
+            ..t::facts(1_200, 1, 0, Source::Cache)
+        }));
         wait_for_rows(&reader, 3);
         telemetry
             .log
             .redact(Column::Client, false, "alice", 3000)
             .unwrap();
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             via: Some(balancer),
-            ..QueryRow::new(1_300, 1, 0, Source::Cache)
-        });
+            ..t::facts(1_300, 1, 0, Source::Cache)
+        }));
         wait_for_rows(&reader, 4);
         // Counted after the redaction, so the one row it counts is the one written since.
         assert_eq!(
@@ -7266,10 +7236,10 @@ mod tests {
                 store_clients: false,
             },
         );
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             via: Some(balancer),
-            ..QueryRow::new(1_400, 1, 0, Source::Cache)
-        });
+            ..t::facts(1_400, 1, 0, Source::Cache)
+        }));
         drop(telemetry.writer);
         let rows = reader.between(0, 2_000, None, 10).unwrap().rows;
         assert_eq!(rows.len(), 5, "a row went with its relay");
@@ -7286,12 +7256,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
         for at in [1000, 2000] {
-            telemetry.log.record(QueryRow {
-                name: Some(String::from("example.test.")),
+            telemetry.log.record(t::row(QueryFacts {
+                name: Some(t::name("example.test.")),
                 client: Some(std::net::IpAddr::from([192, 0, 2, 9])),
                 answers: 1,
-                ..QueryRow::new(at, 1, 0, Source::Cache)
-            });
+                ..t::facts(at, 1, 0, Source::Cache)
+            }));
         }
 
         assert_eq!(
@@ -7332,10 +7302,10 @@ mod tests {
     fn a_row_on_the_queue_is_redacted_too() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
-        telemetry.log.record(QueryRow {
-            name: Some(String::from("example.test.")),
-            ..QueryRow::new(1000, 1, 0, Source::Cache)
-        });
+        telemetry.log.record(t::row(QueryFacts {
+            name: Some(t::name("example.test.")),
+            ..t::facts(1000, 1, 0, Source::Cache)
+        }));
         // No wait between the two: the row is still on the queue.
         assert_eq!(
             telemetry
@@ -7417,9 +7387,9 @@ mod tests {
                 store_clients: true,
             },
         );
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             // In two cases, so a fold that runs past the switch writes a name it brings back.
-            name: Some(String::from("Example.TEST.")),
+            name: Some(t::name("Example.TEST.")),
             client: Some(std::net::IpAddr::from([192, 0, 2, 9])),
             // Three more names by another road: a rule is a name, a pattern rule is a name in
             // an expression, and a chain is the names a CNAME walked. Review asked for the rule
@@ -7429,8 +7399,8 @@ mod tests {
             block_name: Some(String::from("ads.example.com.")),
             chain: Some(String::from("a.example.test. b.example.test.")),
             block_origin: Some(BlockOrigin::Regex),
-            ..QueryRow::new(1000, 1, 0, Source::Cache)
-        });
+            ..t::facts(1000, 1, 0, Source::Cache)
+        }));
         drop(telemetry.writer);
 
         let rows = telemetry
@@ -7472,10 +7442,10 @@ mod tests {
                 store_clients: false,
             },
         );
-        early.log.record(QueryRow {
-            block_group: Some(String::from("kids")),
-            ..QueryRow::new(1000, 1, 0, Source::Blocked)
-        });
+        early.log.record(t::row(QueryFacts {
+            block_group: Some(t::group("kids")),
+            ..t::facts(1000, 1, 0, Source::Blocked)
+        }));
         drop(early.writer);
         let rows = early
             .store
@@ -7493,10 +7463,10 @@ mod tests {
         // With the switch on, the group is stored, counted and then cleared.
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
-        telemetry.log.record(QueryRow {
-            block_group: Some(String::from("kids")),
-            ..QueryRow::new(1000, 1, 0, Source::Blocked)
-        });
+        telemetry.log.record(t::row(QueryFacts {
+            block_group: Some(t::group("kids")),
+            ..t::facts(1000, 1, 0, Source::Blocked)
+        }));
         wait_for_rows(&telemetry.store.reader().unwrap(), 1);
         assert_eq!(
             telemetry.store.carrying(Column::Client).unwrap(),
@@ -7529,16 +7499,46 @@ mod tests {
     fn a_group_is_written_and_read_back() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
-        let written = QueryRow {
+        let written = t::row(QueryFacts {
+            client: Some(std::net::IpAddr::from([192, 0, 2, 10])),
+            client_name: Some(t::client("kids-tablet")),
+            client_group: Some(t::group("kids")),
+            via: Some(std::net::IpAddr::from([192, 0, 2, 1])),
+            name: Some(t::name("ads.example.")),
+            answers: 2,
+            elapsed: std::time::Duration::from_micros(1234),
+            upstream: Some(t::upstream("192.0.2.53:53")),
+            dnssec: Some(t::dnssec("secure")),
+            block_group: Some(t::group("kids-block")),
+            block_origin: Some(BlockOrigin::Regex),
+            block_list: Some(String::from("list")),
+            block_rule: Some(String::from("rule")),
+            block_name: Some(String::from("Cdn.Example.")),
+            chain: Some(String::from("[\"x.example.\"]")),
+            extended_errors: Some(t::codes(vec![15, 17])),
+            path: Some(String::from("{\"steps\":[],\"left_out\":3}")),
+            ..t::facts(1000, 28, 3, Source::Blocked)
+        });
+        telemetry.log.record(written);
+        let reader = telemetry.store.reader().unwrap();
+        wait_for_rows(&reader, 1);
+
+        // Written out by hand: what the read gives back of the row above.
+        let read = StoredRow {
+            at: 1000,
             client: Some(std::net::IpAddr::from([192, 0, 2, 10])),
             client_name: Some(String::from("kids-tablet")),
             client_group: Some(String::from("kids")),
             via: Some(std::net::IpAddr::from([192, 0, 2, 1])),
             name: Some(String::from("ads.example.")),
+            qtype: 28,
+            rcode: 3,
             answers: 2,
             elapsed_us: 1234,
+            source: Source::Blocked,
             upstream: Some(String::from("192.0.2.53:53")),
             dnssec: Some(String::from("secure")),
+            policy: PolicyState::Applied,
             block_group: Some(String::from("kids-block")),
             block_origin: Some(BlockOrigin::Regex),
             block_list: Some(String::from("list")),
@@ -7546,20 +7546,18 @@ mod tests {
             block_name: Some(String::from("Cdn.Example.")),
             chain: Some(String::from("[\"x.example.\"]")),
             extended_errors: Some(vec![15, 17]),
+            kind: Kind::Query,
             path: Some(String::from("{\"steps\":[],\"left_out\":3}")),
-            ..QueryRow::new(1000, 28, 3, Source::Blocked)
+            transport: None,
+            authoritative: None,
         };
-        telemetry.log.record(written.clone());
-        let reader = telemetry.store.reader().unwrap();
-        wait_for_rows(&reader, 1);
-
         let between = reader.between(0, 2_000, None, 10).unwrap().rows;
-        assert_eq!(between, std::slice::from_ref(&written));
+        assert_eq!(between, std::slice::from_ref(&read));
         let page = reader
             .page(0, 2_000, None, page::Cursor::Newest, 10)
             .unwrap();
         assert_eq!(page.rows.len(), 1);
-        assert_eq!(page.rows[0].row, written);
+        assert_eq!(page.rows[0].row, read);
     }
 
     /// The group of every query follows `store_clients` and not `store_names`, in the writer, the
@@ -7570,9 +7568,11 @@ mod tests {
     /// count is 0.
     #[test]
     fn the_group_of_every_query_follows_the_switch_that_the_client_follows() {
-        let grouped = || QueryRow {
-            client_group: Some(String::from("kids")),
-            ..QueryRow::new(1000, 1, 0, Source::Forwarded)
+        let grouped = || {
+            t::row(QueryFacts {
+                client_group: Some(t::group("kids")),
+                ..t::facts(1000, 1, 0, Source::Forwarded)
+            })
         };
         let stored = |telemetry: &Telemetry| {
             telemetry
@@ -7661,9 +7661,11 @@ mod tests {
     /// redaction, and it stays. Leave it out of `carrying`, and the count is 0.
     #[test]
     fn the_upstream_follows_the_switch_that_the_name_follows() {
-        let answered = || QueryRow {
-            upstream: Some(String::from("192.0.2.53:53")),
-            ..QueryRow::new(1000, 1, 0, Source::Forwarded)
+        let answered = || {
+            t::row(QueryFacts {
+                upstream: Some(t::upstream("192.0.2.53:53")),
+                ..t::facts(1000, 1, 0, Source::Forwarded)
+            })
         };
         let stored = |telemetry: &Telemetry| {
             telemetry
@@ -7755,9 +7757,11 @@ mod tests {
     #[test]
     fn the_path_follows_the_switch_that_the_name_follows() {
         const PATH: &str = r#"{"steps":[{"server":"192.0.2.53:53"}],"left_out":0}"#;
-        let answered = || QueryRow {
-            path: Some(String::from(PATH)),
-            ..QueryRow::new(1000, 1, 0, Source::Recursed)
+        let answered = || {
+            t::row(QueryFacts {
+                path: Some(String::from(PATH)),
+                ..t::facts(1000, 1, 0, Source::Recursed)
+            })
         };
         let stored = |telemetry: &Telemetry| {
             telemetry
@@ -7837,14 +7841,14 @@ mod tests {
             )
         };
         assert_eq!(path(MAX_PATH_TEXT).len(), MAX_PATH_TEXT);
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             path: Some(path(MAX_PATH_TEXT)),
-            ..QueryRow::new(1000, 1, 0, Source::Recursed)
-        });
-        telemetry.log.record(QueryRow {
+            ..t::facts(1000, 1, 0, Source::Recursed)
+        }));
+        telemetry.log.record(t::row(QueryFacts {
             path: Some(path(MAX_PATH_TEXT + 1)),
-            ..QueryRow::new(2000, 1, 0, Source::Recursed)
-        });
+            ..t::facts(2000, 1, 0, Source::Recursed)
+        }));
         let reader = telemetry.store.reader().unwrap();
         wait_for_rows(&reader, 2);
 
@@ -7861,10 +7865,10 @@ mod tests {
     fn a_redaction_is_written_down() {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             client: Some(std::net::IpAddr::from([192, 0, 2, 9])),
-            ..QueryRow::new(1000, 1, 0, Source::Cache)
-        });
+            ..t::facts(1000, 1, 0, Source::Cache)
+        }));
         telemetry
             .log
             .redact(Column::Client, false, "alice", 5000)
@@ -7899,30 +7903,30 @@ mod tests {
             (hour + 30, "two.example.", Source::Blocked, 0, 5),
             (hour + 40, "three.example.", Source::Forwarded, 2, 50_000),
         ] {
-            telemetry.log.record(QueryRow {
+            telemetry.log.record(t::row(QueryFacts {
                 client: Some(std::net::IpAddr::from([192, 0, 2, 1])),
-                name: Some(name.to_string()),
-                elapsed_us: elapsed,
-                ..QueryRow::new(at, 1, rcode, source)
-            });
+                name: Some(t::name(name)),
+                elapsed: std::time::Duration::from_micros(elapsed),
+                ..t::facts(at, 1, rcode, source)
+            }));
         }
         // The next hour: one query.
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             client: Some(std::net::IpAddr::from([192, 0, 2, 2])),
-            name: Some(String::from("four.example.")),
-            elapsed_us: 7,
-            ..QueryRow::new(hour + HOUR_MS + 10, 1, 0, Source::Forwarded)
-        });
+            name: Some(t::name("four.example.")),
+            elapsed: std::time::Duration::from_micros(7),
+            ..t::facts(hour + HOUR_MS + 10, 1, 0, Source::Forwarded)
+        }));
         // And a dynamic update in the first hour, the fastest of it and failed, from a client and
         // for a zone of its own. It counts in no bucket, in no percentile and in no top list, so
         // every count below holds without it.
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             client: Some(std::net::IpAddr::from([192, 0, 2, 9])),
-            name: Some(String::from("update.example.")),
-            elapsed_us: 1,
+            name: Some(t::name("update.example.")),
+            elapsed: std::time::Duration::from_micros(1),
             kind: Kind::Update,
-            ..QueryRow::new(hour + 50, 6, 2, Source::Local)
-        });
+            ..t::facts(hour + 50, 6, 2, Source::Local)
+        }));
 
         let folded = telemetry.store.fold_now(&telemetry.log).unwrap();
         assert_eq!(folded.hours, 2);
@@ -7963,12 +7967,12 @@ mod tests {
                  VALUES ({lonely}, '192.0.2.3', 1, 0);"
         ))
         .unwrap();
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             client: Some(std::net::IpAddr::from([192, 0, 2, 9])),
-            name: Some(String::from("update.example.")),
+            name: Some(t::name("update.example.")),
             kind: Kind::Update,
-            ..QueryRow::new(lonely + 10, 6, 0, Source::Local)
-        });
+            ..t::facts(lonely + 10, 6, 0, Source::Local)
+        }));
 
         let folded = telemetry.store.fold_now(&telemetry.log).unwrap();
         assert_eq!(folded.hours, 1, "the hour of the update is read once");
@@ -8155,18 +8159,31 @@ mod tests {
         let telemetry = opened(dir.path(), Retention::default());
         let hour = 400 * 24 * HOUR_MS;
         let mut at = hour;
+        // `other` has three questions, so it sits inside the list, one of them blocked. A name
+        // the query path records ends in a dot, so no recorded row reads `other`: these three are
+        // written by SQL, as a store from elsewhere could hold them.
+        {
+            let writer = Connection::open(telemetry.store.path().unwrap()).unwrap();
+            for source in [Source::Blocked, Source::Forwarded, Source::Forwarded] {
+                at += 1;
+                writer
+                    .execute(
+                        "INSERT INTO queries (at, client, name, qtype, rcode, answers, elapsed_us,
+                             source, kind, policy)
+                         VALUES (?1, x'c0000201', ?2, 1, 0, 0, 0, ?3, 'query', 'applied')",
+                        params![at, OTHER, source.label()],
+                    )
+                    .unwrap();
+            }
+        }
         let mut ask = |name: Option<String>, source: Source| {
             at += 1;
-            telemetry.log.record(QueryRow {
+            telemetry.log.record(t::row(QueryFacts {
                 client: Some(std::net::IpAddr::from([192, 0, 2, 1])),
-                name,
-                ..QueryRow::new(at, 1, 0, source)
-            });
+                name: name.as_deref().map(t::name),
+                ..t::facts(at, 1, 0, source)
+            }));
         };
-        // `other` has three questions, so it sits inside the list, one of them blocked.
-        for source in [Source::Blocked, Source::Forwarded, Source::Forwarded] {
-            ask(Some(OTHER.to_string()), source);
-        }
         // 1005 names of one question each. n0000 is blocked and inside the list. The last six
         // fall outside it, and two of them are blocked.
         for number in 0..1005 {
@@ -8199,7 +8216,7 @@ mod tests {
         // other (3, 1 blocked) + six names (2 blocked) + two of no name (1 blocked).
         assert_eq!((other.1, other.2), (11, 4));
         assert_eq!(
-            rows.iter().find(|row| row.0 == "n0000").map(|row| row.2),
+            rows.iter().find(|row| row.0 == "n0000.").map(|row| row.2),
             Some(1)
         );
         let bucket = reader.hourly(0, i64::MAX).unwrap().swap_remove(0);
@@ -8218,7 +8235,7 @@ mod tests {
             .filter(|key| *key != OTHER)
             .collect();
         assert_eq!(names.len(), 999);
-        assert!(names.contains(&"n0998") && !names.contains(&"n0999"));
+        assert!(names.contains(&"n0998.") && !names.contains(&"n0999."));
         let watermark: i64 = reader
             .connection
             .query_row("SELECT folded_rowid FROM stats_watermark", [], |row| {
@@ -8268,10 +8285,10 @@ mod tests {
         let telemetry = opened(dir.path(), Retention::default());
         let hour = 400 * 24 * HOUR_MS;
         for (at, name) in [(hour, "WWW.Example.COM."), (hour + 1, "www.example.com.")] {
-            telemetry.log.record(QueryRow {
-                name: Some(String::from(name)),
-                ..QueryRow::new(at, 1, 0, Source::Forwarded)
-            });
+            telemetry.log.record(t::row(QueryFacts {
+                name: Some(t::name(name)),
+                ..t::facts(at, 1, 0, Source::Forwarded)
+            }));
         }
         telemetry.store.fold_now(&telemetry.log).unwrap();
 
@@ -8335,15 +8352,15 @@ mod tests {
         // More distinct names than the list keeps.
         let names = TOP_PER_HOUR + 500;
         for n in 0..names {
-            telemetry.log.record(QueryRow {
-                name: Some(format!("name{n}.example.")),
-                ..QueryRow::new(
+            telemetry.log.record(t::row(QueryFacts {
+                name: Some(t::name(&format!("name{n}.example."))),
+                ..t::facts(
                     hour + i64::try_from(n).unwrap_or(0),
                     1,
                     0,
                     Source::Forwarded,
                 )
-            });
+            }));
         }
         telemetry.store.fold_now(&telemetry.log).unwrap();
 
@@ -8412,11 +8429,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
         let hour = 400 * 24 * HOUR_MS;
-        telemetry.log.record(QueryRow {
-            name: Some(String::from("one.example.")),
+        telemetry.log.record(t::row(QueryFacts {
+            name: Some(t::name("one.example.")),
             client: Some(std::net::IpAddr::from([192, 0, 2, 1])),
-            ..QueryRow::new(hour + 10, 1, 0, Source::Forwarded)
-        });
+            ..t::facts(hour + 10, 1, 0, Source::Forwarded)
+        }));
         // Names off, before the folding.
         telemetry.store.reload(
             Retention::default(),
@@ -8453,11 +8470,11 @@ mod tests {
         let telemetry = opened(dir.path(), Retention::default());
         let hour = 400 * 24 * HOUR_MS;
 
-        telemetry.log.record(QueryRow {
-            name: Some(String::from("fast.example.")),
-            elapsed_us: 10,
-            ..QueryRow::new(hour + 5000, 1, 0, Source::Forwarded)
-        });
+        telemetry.log.record(t::row(QueryFacts {
+            name: Some(t::name("fast.example.")),
+            elapsed: std::time::Duration::from_micros(10),
+            ..t::facts(hour + 5000, 1, 0, Source::Forwarded)
+        }));
         telemetry.store.fold_now(&telemetry.log).unwrap();
         assert_eq!(
             telemetry
@@ -8472,11 +8489,11 @@ mod tests {
 
         // The slow query arrived first and finished last, so its row is written now
         // with an older time.
-        telemetry.log.record(QueryRow {
-            name: Some(String::from("slow.example.")),
-            elapsed_us: 2_000_000,
-            ..QueryRow::new(hour + 1000, 1, 0, Source::Forwarded)
-        });
+        telemetry.log.record(t::row(QueryFacts {
+            name: Some(t::name("slow.example.")),
+            elapsed: std::time::Duration::from_micros(2_000_000),
+            ..t::facts(hour + 1000, 1, 0, Source::Forwarded)
+        }));
         let folded = telemetry.store.fold_now(&telemetry.log).unwrap();
         assert_eq!(folded.hours, 1, "a row written late was skipped");
 
@@ -8500,17 +8517,17 @@ mod tests {
         let telemetry = opened(dir.path(), Retention::default());
         let start = 400 * 24 * HOUR_MS;
         for hour in 0..25 {
-            telemetry.log.record(QueryRow::new(
+            telemetry.log.record(t::row(t::facts(
                 start + hour * HOUR_MS + 10,
                 1,
                 0,
                 Source::Forwarded,
-            ));
+            )));
         }
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             kind: Kind::Update,
-            ..QueryRow::new(start + 20, 6, 0, Source::Local)
-        });
+            ..t::facts(start + 20, 6, 0, Source::Local)
+        }));
 
         let first = telemetry.store.fold_now(&telemetry.log).unwrap();
         assert_eq!((first.hours, first.more), (24, true), "{first:?}");
@@ -8535,10 +8552,10 @@ mod tests {
         let telemetry = opened(dir.path(), Retention::default());
         let hour = 400 * 24 * HOUR_MS;
         for (at, elapsed) in [(hour + 10, 100), (hour + 20, 900)] {
-            telemetry.log.record(QueryRow {
-                elapsed_us: elapsed,
-                ..QueryRow::new(at, 1, 0, Source::Forwarded)
-            });
+            telemetry.log.record(t::row(QueryFacts {
+                elapsed: std::time::Duration::from_micros(elapsed),
+                ..t::facts(at, 1, 0, Source::Forwarded)
+            }));
         }
         telemetry.store.fold_now(&telemetry.log).unwrap();
 
@@ -8562,15 +8579,15 @@ mod tests {
         // Five names, with a different number of queries each.
         for (n, name) in ["a", "b", "c", "d", "e"].into_iter().enumerate() {
             for q in 0..=n {
-                telemetry.log.record(QueryRow {
-                    name: Some(format!("{name}.example.")),
-                    ..QueryRow::new(
+                telemetry.log.record(t::row(QueryFacts {
+                    name: Some(t::name(&format!("{name}.example."))),
+                    ..t::facts(
                         hour + i64::try_from(n * 10 + q).unwrap_or(0),
                         1,
                         0,
                         Source::Forwarded,
                     )
-                });
+                }));
             }
         }
         telemetry.store.fold_now(&telemetry.log).unwrap();
@@ -8597,11 +8614,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
         let hour = 400 * 24 * HOUR_MS;
-        telemetry.log.record(QueryRow {
-            name: Some(String::from("one.example.")),
+        telemetry.log.record(t::row(QueryFacts {
+            name: Some(t::name("one.example.")),
             client: Some(std::net::IpAddr::from([192, 0, 2, 1])),
-            ..QueryRow::new(hour + 10, 1, 0, Source::Forwarded)
-        });
+            ..t::facts(hour + 10, 1, 0, Source::Forwarded)
+        }));
         telemetry.store.fold_now(&telemetry.log).unwrap();
         assert!(
             telemetry
@@ -8644,10 +8661,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let telemetry = opened(dir.path(), Retention::default());
         let hour = 400 * 24 * HOUR_MS;
-        telemetry.log.record(QueryRow {
-            name: Some(String::from("one.example.")),
-            ..QueryRow::new(hour + 10, 1, 0, Source::Forwarded)
-        });
+        telemetry.log.record(t::row(QueryFacts {
+            name: Some(t::name("one.example.")),
+            ..t::facts(hour + 10, 1, 0, Source::Forwarded)
+        }));
         telemetry.store.fold_now(&telemetry.log).unwrap();
 
         // The row goes, the way a redaction takes a name.
@@ -8656,10 +8673,10 @@ mod tests {
             .redact(Column::Name, false, "alice", 3000)
             .unwrap();
         // And a new row makes the hour dirty again, so it is rebuilt.
-        telemetry.log.record(QueryRow {
-            name: Some(String::from("two.example.")),
-            ..QueryRow::new(hour + 20, 1, 0, Source::Forwarded)
-        });
+        telemetry.log.record(t::row(QueryFacts {
+            name: Some(t::name("two.example.")),
+            ..t::facts(hour + 20, 1, 0, Source::Forwarded)
+        }));
         telemetry.store.fold_now(&telemetry.log).unwrap();
 
         let domains = telemetry

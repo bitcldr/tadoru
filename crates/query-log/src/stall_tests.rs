@@ -12,6 +12,8 @@ use std::sync::atomic::AtomicUsize;
 use super::folding_tests::prune_now;
 use super::prune::Pruning;
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -56,15 +58,33 @@ pub(super) mod in_a_chunk {
 
 /// A row of a client and a name of fixed length, both from `n`, scattered by a fixed permutation, so
 /// the indexes of the client and of the name touch most of their pages in each delete chunk.
-fn scattered(at: i64, n: u32) -> QueryRow {
+/// The columns of a row that the writes by SQL of these tests set.
+struct Scattered {
+    at: i64,
+    client: std::net::IpAddr,
+    name: String,
+}
+
+fn scattered(at: i64, n: u32) -> Scattered {
     // 7919 is prime to 65,536, so this visits every value once.
     let key = n.wrapping_mul(7919) % 65_536;
-    QueryRow {
-        client: Some(format!("10.0.{}.{}", key / 256, key % 256).parse().unwrap()),
-        name: Some(format!("n{key:05}.example.")),
-        answers: 1,
-        elapsed_us: 1234,
-        ..QueryRow::new(at, 1, 0, Source::Forwarded)
+    Scattered {
+        at,
+        client: format!("10.0.{}.{}", key / 256, key % 256).parse().unwrap(),
+        name: format!("n{key:05}.example."),
+    }
+}
+
+impl Scattered {
+    /// The row that the writer writes for it.
+    fn row(&self) -> QueryRow {
+        t::row(QueryFacts {
+            client: Some(self.client),
+            name: Some(t::name(&self.name)),
+            answers: 1,
+            elapsed: Duration::from_micros(1234),
+            ..t::facts(self.at, 1, 0, Source::Forwarded)
+        })
     }
 }
 
@@ -87,7 +107,7 @@ fn fill(telemetry: &Telemetry, first: u32, rows: u32, at: i64) {
     let had = telemetry.store.reader().unwrap().count().unwrap();
     for start in (first..first + rows).step_by(2000) {
         for n in start..(start + 2000).min(first + rows) {
-            telemetry.log.record(scattered(at + i64::from(n), n));
+            telemetry.log.record(scattered(at + i64::from(n), n).row());
         }
         let written = u64::from((start + 2000).min(first + rows) - first);
         wait_for_count(telemetry, had + written);
@@ -146,7 +166,7 @@ fn a_reader_that_holds_the_log_at_its_size_drops_no_row() {
             chunks.fetch_add(1, Ordering::Relaxed);
             if arriving.load(Ordering::Relaxed) {
                 for n in 0..300 {
-                    log.record(scattered(now_millis(), 40_000 + n));
+                    log.record(scattered(now_millis(), 40_000 + n).row());
                 }
             }
         });
@@ -177,7 +197,7 @@ fn a_reader_that_holds_the_log_at_its_size_drops_no_row() {
         for n in 0..200 {
             telemetry
                 .log
-                .record(scattered(now_millis(), 50_000 + round * 200 + n));
+                .record(scattered(now_millis(), 50_000 + round * 200 + n).row());
         }
         wait_for_count(&telemetry, before + 200);
         prune_now::ask(&path, 0)
@@ -228,14 +248,14 @@ fn grow_with_old_rows(connection: &Connection, path: &Path, bytes: u64) {
     }
 }
 
-fn write_one(connection: &Connection, row: &QueryRow) {
+fn write_one(connection: &Connection, row: &Scattered) {
     connection
         .execute(
             "INSERT INTO queries (at, client, name, qtype, rcode, answers, elapsed_us, source, kind)
              VALUES (?1, ?2, ?3, 1, 0, 1, 1, 'forwarded', 'query')",
             params![
                 row.at,
-                row.client.map(address::Packed::of),
+                address::Packed::of(row.client),
                 row.name
             ],
         )
@@ -560,7 +580,7 @@ impl InMemory {
         connection.execute_batch("BEGIN").unwrap();
         for n in 0..2000 {
             let mut row = scattered(now_millis() - 10_000 + i64::from(n), n);
-            row.name = Some(format!("{}.n{n}.example.", "x".repeat(100)));
+            row.name = format!("{}.n{n}.example.", "x".repeat(100));
             write_one(&connection, &row);
         }
         connection.execute_batch("COMMIT").unwrap();
@@ -674,7 +694,7 @@ fn rows_by_sql(connection: &Connection, first: u32, count: u32, at: i64, long: u
     for n in first..first + count {
         let mut row = scattered(at + i64::from(n), n);
         if long > 0 {
-            row.name = Some(format!("{}.n{n}.example.", "x".repeat(long)));
+            row.name = format!("{}.n{n}.example.", "x".repeat(long));
         }
         write_one(connection, &row);
     }
@@ -1403,7 +1423,7 @@ fn the_ready_line_counts_the_rows_lost_while_the_log_opened() {
         "the open did not end"
     );
     for n in 0..5000 {
-        telemetry.log.record(scattered(now_millis(), n));
+        telemetry.log.record(scattered(now_millis(), n).row());
     }
     ready.release();
     let stop = Instant::now() + Duration::from_secs(30);

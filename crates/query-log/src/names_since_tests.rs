@@ -9,6 +9,8 @@ use super::live_tests::{HOUR, Log, NOW, asked, log, log_with};
 use super::recount::Recount;
 use super::share::{Lists, hold_lists, lists_bytes};
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 /// A moment far past every hour of the tests, so no hour of a range is a clock hour.
 const LATER: i64 = HOUR + 100 * HOUR_MS;
@@ -19,9 +21,9 @@ const fn back(hours: i64) -> i64 {
 }
 
 /// A blocked question for `name` at `at` from 192.0.2.`client`.
-fn blocked(at: i64, name: Option<&str>, client: u8) -> QueryRow {
-    QueryRow {
-        name: name.map(str::to_owned),
+fn blocked(at: i64, name: Option<&str>, client: u8) -> QueryFacts<'static> {
+    QueryFacts {
+        name: name.map(t::name),
         ..asked(at, client, 1, 0, Source::Blocked)
     }
 }
@@ -71,16 +73,16 @@ fn no_list_that_names_a_key_answers_none() {
         store_names: false,
         store_clients: false,
     });
-    log.write(&[blocked(back(3) + 1, Some("ads.example."), 1)]);
+    log.write(&[t::row(blocked(back(3) + 1, Some("ads.example."), 1))]);
     log.fold();
     assert_eq!(log.buckets(), 1, "control: the hour has its bucket");
     assert_eq!(since(&log, 0, i64::MAX, LATER), [None; 3]);
 
     log.privacy.set(crate::Privacy::STORE_ALL);
-    log.write(&[QueryRow {
+    log.write(&[t::row(QueryFacts {
         client: None,
         ..blocked(back(2) + 1, None, 1)
-    }]);
+    })]);
     log.fold();
     for table in ["stats_domains", "stats_clients", "stats_blocked"] {
         assert_eq!(hours_of(&log, table), [back(2)], "control: {table}");
@@ -102,6 +104,7 @@ fn the_share_moves_names_since_to_the_oldest_hour_it_kept() {
                 let name = format!("n{at}.{}.ads.example.", "x".repeat(40));
                 blocked(hour + 1 + at, Some(&name), client)
             })
+            .map(t::row)
             .collect();
         log.write(&rows);
     }
@@ -132,16 +135,16 @@ fn each_list_answers_the_oldest_hour_of_its_own() {
         store_names: false,
         store_clients: true,
     });
-    log.write(&[blocked(back(3) + 1, Some("ads.example."), 1)]);
+    log.write(&[t::row(blocked(back(3) + 1, Some("ads.example."), 1))]);
     log.fold();
     log.privacy.set(crate::Privacy::STORE_ALL);
-    log.write(&[blocked(back(2) + 1, Some("ads.example."), 1)]);
+    log.write(&[t::row(blocked(back(2) + 1, Some("ads.example."), 1))]);
     log.fold();
     log.privacy.set(crate::Privacy {
         store_names: true,
         store_clients: false,
     });
-    log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
+    log.write(&[t::row(blocked(back(1) + 1, Some("ads.example."), 1))]);
     log.fold();
 
     let names = Some(back(2));
@@ -162,8 +165,8 @@ fn each_list_answers_the_oldest_hour_of_its_own() {
 fn a_purge_of_names_answers_none_until_a_later_hour_holds_names() {
     let log = log();
     log.write(&[
-        blocked(back(3) + 1, Some("ads.example."), 1),
-        blocked(back(2) + 1, Some("ads.example."), 1),
+        t::row(blocked(back(3) + 1, Some("ads.example."), 1)),
+        t::row(blocked(back(2) + 1, Some("ads.example."), 1)),
     ]);
     log.fold();
     redact_column(
@@ -178,7 +181,7 @@ fn a_purge_of_names_answers_none_until_a_later_hour_holds_names() {
     .unwrap();
     assert_eq!(since(&log, 0, i64::MAX, LATER), [None, Some(back(3)), None]);
 
-    log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
+    log.write(&[t::row(blocked(back(1) + 1, Some("ads.example."), 1))]);
     log.fold();
     assert_eq!(
         since(&log, 0, i64::MAX, LATER),
@@ -192,7 +195,7 @@ fn a_purge_of_names_answers_none_until_a_later_hour_holds_names() {
 #[test]
 fn the_current_hour_gives_names_since_from_its_rows() {
     let log = log();
-    log.write(&[blocked(HOUR + 1, Some("ads.example."), 1)]);
+    log.write(&[t::row(blocked(HOUR + 1, Some("ads.example."), 1))]);
     let range = (back(3), HOUR);
     assert_eq!(since(&log, range.0, range.1, NOW), [Some(HOUR); 3]);
     assert_eq!(
@@ -201,9 +204,9 @@ fn the_current_hour_gives_names_since_from_its_rows() {
         "control: no clock hour"
     );
 
-    log.write(&[blocked(back(3) + 1, Some("old.example."), 2)]);
+    log.write(&[t::row(blocked(back(3) + 1, Some("old.example."), 2))]);
     log.fold();
-    log.write(&[blocked(HOUR + 2, Some("ads.example."), 1)]);
+    log.write(&[t::row(blocked(HOUR + 2, Some("ads.example."), 1))]);
     log.live.void();
     assert_eq!(since(&log, range.0, range.1, NOW), [Some(back(3)); 3]);
 }
@@ -214,13 +217,13 @@ fn the_current_hour_gives_names_since_from_its_rows() {
 #[test]
 fn a_live_hour_with_names_off_keeps_its_folded_names() {
     let log = log();
-    log.write(&[blocked(HOUR + 1, Some("ads.example."), 1)]);
+    log.write(&[t::row(blocked(HOUR + 1, Some("ads.example."), 1))]);
     log.fold();
     log.privacy.set(crate::Privacy {
         store_names: false,
         store_clients: true,
     });
-    log.write(&[blocked(HOUR + 2, Some("new.example."), 1)]);
+    log.write(&[t::row(blocked(HOUR + 2, Some("new.example."), 1))]);
     assert_eq!(since(&log, HOUR, HOUR, NOW), [Some(HOUR); 3]);
     assert!(
         log.reader
@@ -241,7 +244,7 @@ fn a_live_hour_with_names_off_keeps_its_folded_names() {
 #[test]
 fn a_live_list_that_names_nothing_replaces_the_folded_names() {
     let log = log();
-    log.write(&[blocked(HOUR + 1, Some("ads.example."), 1)]);
+    log.write(&[t::row(blocked(HOUR + 1, Some("ads.example."), 1))]);
     log.fold();
     redact_column(
         &log.writer,
@@ -260,7 +263,7 @@ fn a_live_list_that_names_nothing_replaces_the_folded_names() {
     );
 
     log.live.void();
-    log.write(&[blocked(HOUR + 2, None, 1)]);
+    log.write(&[t::row(blocked(HOUR + 2, None, 1))]);
     let live = [None, Some(HOUR), None];
     assert_eq!(since(&log, HOUR, HOUR, NOW), live);
     log.fold();
@@ -275,8 +278,8 @@ fn a_live_list_that_names_nothing_replaces_the_folded_names() {
 fn a_range_answers_the_oldest_hour_inside_it() {
     let log = log();
     log.write(&[
-        blocked(back(3) + 1, Some("ads.example."), 1),
-        blocked(back(2) + 1, Some("ads.example."), 1),
+        t::row(blocked(back(3) + 1, Some("ads.example."), 1)),
+        t::row(blocked(back(2) + 1, Some("ads.example."), 1)),
     ]);
     log.fold();
     assert_eq!(since(&log, back(3) + 1, back(3) + 2, LATER), [None; 3]);
@@ -343,16 +346,16 @@ fn a_later_hour_counted_with_a_switch_off_is_missing() {
         (true, false, [false, true, false]),
     ] {
         let log = log();
-        log.write(&[blocked(back(3) + 1, Some("ads.example."), 1)]);
+        log.write(&[t::row(blocked(back(3) + 1, Some("ads.example."), 1))]);
         log.fold();
         log.privacy.set(crate::Privacy {
             store_names: names,
             store_clients: clients,
         });
-        log.write(&[blocked(back(2) + 1, Some("ads.example."), 1)]);
+        log.write(&[t::row(blocked(back(2) + 1, Some("ads.example."), 1))]);
         log.fold();
         log.privacy.set(crate::Privacy::STORE_ALL);
-        log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
+        log.write(&[t::row(blocked(back(1) + 1, Some("ads.example."), 1))]);
         log.fold();
 
         assert_eq!(
@@ -379,10 +382,10 @@ fn an_hour_before_names_since_is_not_missing() {
         store_names: false,
         store_clients: true,
     });
-    log.write(&[blocked(back(3) + 1, Some("ads.example."), 1)]);
+    log.write(&[t::row(blocked(back(3) + 1, Some("ads.example."), 1))]);
     log.fold();
     log.privacy.set(crate::Privacy::STORE_ALL);
-    log.write(&[blocked(back(2) + 1, Some("ads.example."), 1)]);
+    log.write(&[t::row(blocked(back(2) + 1, Some("ads.example."), 1))]);
     log.fold();
     let control = since(&log, 0, i64::MAX, LATER);
     assert_eq!([control[0], control[2]], [Some(back(2)); 2], "control");
@@ -401,8 +404,8 @@ fn an_hour_before_names_since_is_not_missing() {
 fn an_hour_that_a_purge_cleared_is_missing() {
     let log = log();
     log.write(&[
-        blocked(back(3) + 1, Some("ads.example."), 1),
-        blocked(back(2) + 1, Some("ads.example."), 1),
+        t::row(blocked(back(3) + 1, Some("ads.example."), 1)),
+        t::row(blocked(back(2) + 1, Some("ads.example."), 1)),
     ]);
     log.fold();
     redact_column(
@@ -420,7 +423,7 @@ fn an_hour_that_a_purge_cleared_is_missing() {
         [false; 3],
         "no names_since"
     );
-    log.write(&[blocked(back(3) + 2, Some("late.example."), 1)]);
+    log.write(&[t::row(blocked(back(3) + 2, Some("late.example."), 1))]);
     log.fold();
     let control = since(&log, 0, i64::MAX, LATER);
     assert_eq!([control[0], control[2]], [Some(back(3)); 2], "control");
@@ -433,9 +436,9 @@ fn an_hour_that_a_purge_cleared_is_missing() {
 #[test]
 fn an_hour_whose_list_holds_other_alone_is_missing() {
     let log = log();
-    log.write(&[blocked(back(3) + 1, Some("ads.example."), 1)]);
+    log.write(&[t::row(blocked(back(3) + 1, Some("ads.example."), 1))]);
     log.fold();
-    log.write(&[blocked(back(2) + 1, None, 1)]);
+    log.write(&[t::row(blocked(back(2) + 1, None, 1))]);
     log.fold();
     for table in ["stats_domains", "stats_blocked"] {
         assert_eq!(
@@ -462,28 +465,28 @@ fn an_hour_whose_list_holds_other_alone_is_missing() {
 fn the_current_hour_answers_from_its_rows() {
     for (names, expected) in [(false, [true, false, true]), (true, [false; 3])] {
         let log = log();
-        log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
+        log.write(&[t::row(blocked(back(1) + 1, Some("ads.example."), 1))]);
         log.fold();
         log.privacy.set(crate::Privacy {
             store_names: names,
             store_clients: true,
         });
-        log.write(&[blocked(HOUR + 1, Some("now.example."), 2)]);
+        log.write(&[t::row(blocked(HOUR + 1, Some("now.example."), 2))]);
         assert_eq!(missing(&log, back(1), HOUR, NOW), expected, "names {names}");
     }
 
     // Folded with names, counted with the switch off: the folded list stays.
     let log = super::live_tests::log();
     log.write(&[
-        blocked(back(1) + 1, Some("ads.example."), 1),
-        blocked(HOUR + 1, Some("now.example."), 2),
+        t::row(blocked(back(1) + 1, Some("ads.example."), 1)),
+        t::row(blocked(HOUR + 1, Some("now.example."), 2)),
     ]);
     log.fold();
     log.privacy.set(crate::Privacy {
         store_names: false,
         store_clients: true,
     });
-    log.write(&[blocked(HOUR + 2, Some("new.example."), 2)]);
+    log.write(&[t::row(blocked(HOUR + 2, Some("new.example."), 2))]);
     assert_eq!(
         missing(&log, back(1), HOUR, NOW),
         [false; 3],
@@ -492,16 +495,16 @@ fn the_current_hour_answers_from_its_rows() {
 
     // Folded with the switch off, counted with it on: the list from the rows names a key.
     let log = super::live_tests::log();
-    log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
+    log.write(&[t::row(blocked(back(1) + 1, Some("ads.example."), 1))]);
     log.fold();
     log.privacy.set(crate::Privacy {
         store_names: false,
         store_clients: true,
     });
-    log.write(&[blocked(HOUR + 1, Some("now.example."), 2)]);
+    log.write(&[t::row(blocked(HOUR + 1, Some("now.example."), 2))]);
     log.fold();
     log.privacy.set(crate::Privacy::STORE_ALL);
-    log.write(&[blocked(HOUR + 2, Some("new.example."), 2)]);
+    log.write(&[t::row(blocked(HOUR + 2, Some("new.example."), 2))]);
     assert_eq!(
         missing(&log, back(1), HOUR, NOW),
         [false; 3],
@@ -511,9 +514,9 @@ fn the_current_hour_answers_from_its_rows() {
     // Counted with the switch on from rows that name nothing: the lists from the rows hold `other`
     // alone.
     let log = super::live_tests::log();
-    log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
+    log.write(&[t::row(blocked(back(1) + 1, Some("ads.example."), 1))]);
     log.fold();
-    log.write(&[blocked(HOUR + 1, None, 2)]);
+    log.write(&[t::row(blocked(HOUR + 1, None, 2))]);
     assert_eq!(
         missing(&log, back(1), HOUR, NOW),
         [true, false, true],
@@ -521,12 +524,12 @@ fn the_current_hour_answers_from_its_rows() {
     );
 
     let log = super::live_tests::log();
-    log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
+    log.write(&[t::row(blocked(back(1) + 1, Some("ads.example."), 1))]);
     log.fold();
-    log.write(&[QueryRow {
+    log.write(&[t::row(QueryFacts {
         kind: Kind::Update,
         ..blocked(HOUR + 1, None, 1)
-    }]);
+    })]);
     assert_eq!(missing(&log, back(1), HOUR, NOW), [false; 3]);
 }
 
@@ -538,19 +541,19 @@ fn the_current_hour_answers_from_its_rows() {
 fn an_uncounted_current_hour_answers_from_its_bucket() {
     for (names, expected) in [(false, [true, false, true]), (true, [false; 3])] {
         let log = log_with(Live::bounded(1));
-        log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
+        log.write(&[t::row(blocked(back(1) + 1, Some("ads.example."), 1))]);
         log.fold();
         log.privacy.set(crate::Privacy {
             store_names: names,
             store_clients: true,
         });
-        log.write(&[blocked(HOUR + 1, Some("now.example."), 2)]);
+        log.write(&[t::row(blocked(HOUR + 1, Some("now.example."), 2))]);
         log.fold();
         log.privacy.set(crate::Privacy::STORE_ALL);
         log.write(&[
-            blocked(HOUR + 2, Some("a.example."), 2),
-            blocked(HOUR + 3, Some("b.example."), 2),
-            blocked(HOUR + 4, Some("c.example."), 2),
+            t::row(blocked(HOUR + 2, Some("a.example."), 2)),
+            t::row(blocked(HOUR + 3, Some("b.example."), 2)),
+            t::row(blocked(HOUR + 4, Some("c.example."), 2)),
         ]);
         assert_eq!(missing(&log, back(1), HOUR, NOW), expected, "names {names}");
     }
@@ -564,8 +567,8 @@ fn a_range_with_no_hole_misses_nothing() {
     let log = log();
     assert_eq!(missing(&log, 0, i64::MAX, LATER), [false; 3]);
     log.write(&[
-        blocked(back(4) + 1, Some("ads.example."), 1),
-        blocked(back(2) + 1, Some("ads.example."), 1),
+        t::row(blocked(back(4) + 1, Some("ads.example."), 1)),
+        t::row(blocked(back(2) + 1, Some("ads.example."), 1)),
     ]);
     log.fold();
     assert_eq!(missing(&log, 0, i64::MAX, LATER), [false; 3]);
@@ -579,25 +582,25 @@ fn a_range_with_no_hole_misses_nothing() {
 fn an_hour_with_no_blocked_question_misses_no_blocked_name() {
     let allowed = |at| asked(at, 1, 1, 0, Source::Forwarded);
     let log = log();
-    log.write(&[blocked(back(2) + 1, Some("ads.example."), 1)]);
+    log.write(&[t::row(blocked(back(2) + 1, Some("ads.example."), 1))]);
     log.fold();
     log.privacy.set(crate::Privacy {
         store_names: false,
         store_clients: true,
     });
-    log.write(&[allowed(back(1) + 1)]);
+    log.write(&[t::row(allowed(back(1) + 1))]);
     log.fold();
     assert_eq!(since(&log, 0, i64::MAX, LATER)[2], Some(back(2)), "control");
     assert_eq!(missing(&log, 0, i64::MAX, LATER), [true, false, false]);
 
     let log = super::live_tests::log();
-    log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
+    log.write(&[t::row(blocked(back(1) + 1, Some("ads.example."), 1))]);
     log.fold();
     log.privacy.set(crate::Privacy {
         store_names: false,
         store_clients: true,
     });
-    log.write(&[allowed(HOUR + 1)]);
+    log.write(&[t::row(allowed(HOUR + 1))]);
     assert_eq!(missing(&log, back(1), HOUR, NOW), [true, false, false]);
 }
 
@@ -612,6 +615,7 @@ fn a_cut_list_is_not_exact_and_misses_no_name() {
             let at = i64::try_from(at).unwrap();
             blocked(back(1) + 1 + at, Some(&format!("n{at}.example.")), 1)
         })
+        .map(t::row)
         .collect();
     log.write(&rows);
     log.fold();
@@ -632,10 +636,10 @@ fn an_hour_before_names_since_with_no_blocked_question_keeps_the_list_exact() {
         store_names: false,
         store_clients: true,
     });
-    log.write(&[asked(back(2) + 1, 1, 1, 0, Source::Forwarded)]);
+    log.write(&[t::row(asked(back(2) + 1, 1, 1, 0, Source::Forwarded))]);
     log.fold();
     log.privacy.set(crate::Privacy::STORE_ALL);
-    log.write(&[blocked(back(1) + 1, Some("ads.example."), 1)]);
+    log.write(&[t::row(blocked(back(1) + 1, Some("ads.example."), 1))]);
     log.fold();
     assert_eq!(log.buckets(), 2, "control: both hours have their buckets");
     let top = blocked_top(&log, 0, i64::MAX, LATER);
@@ -650,7 +654,7 @@ fn an_hour_before_names_since_with_no_blocked_question_keeps_the_list_exact() {
 #[test]
 fn an_hour_that_an_older_build_folded_is_missing() {
     let log = log();
-    log.write(&[blocked(back(2) + 1, Some("ads.example."), 1)]);
+    log.write(&[t::row(blocked(back(2) + 1, Some("ads.example."), 1))]);
     log.fold();
     assert_eq!(missing(&log, 0, i64::MAX, LATER), [false; 3], "control");
     log.writer

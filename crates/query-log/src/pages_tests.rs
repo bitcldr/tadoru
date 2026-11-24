@@ -15,6 +15,8 @@ use super::pages::{Count, Layout};
 use super::recount::Recount;
 use super::share::{Lists, hold_lists, measures};
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 /// The bytes of the pages of the three lists and their keys, read by the test itself.
 fn dbstat_bytes(connection: &Connection) -> u64 {
@@ -89,19 +91,21 @@ fn store(page_size: u64, pointer_maps: bool) -> Log {
 /// Rows of `many` blocked questions in `hour`, of names from `names`.
 fn rows_in(hour: i64, many: usize, names: &[String], client: u8) -> Vec<QueryRow> {
     (0..many)
-        .map(|at| QueryRow {
-            name: Some(names[at % names.len()].clone()),
-            ..asked(
-                hour + 1 + i64::try_from(at).unwrap(),
-                client.wrapping_add(u8::try_from(at % 200).unwrap()),
-                1,
-                0,
-                if at % 3 == 0 {
-                    Source::Blocked
-                } else {
-                    Source::Forwarded
-                },
-            )
+        .map(|at| {
+            t::row(QueryFacts {
+                name: Some(t::name(&names[at % names.len()].clone())),
+                ..asked(
+                    hour + 1 + i64::try_from(at).unwrap(),
+                    client.wrapping_add(u8::try_from(at % 200).unwrap()),
+                    1,
+                    0,
+                    if at % 3 == 0 {
+                        Source::Blocked
+                    } else {
+                        Source::Forwarded
+                    },
+                )
+            })
         })
         .collect()
 }
@@ -174,10 +178,10 @@ fn step(log: &Log, rng: &mut StdRng, pool: &[String]) -> Step {
                     params![hour, hour + HOUR_MS],
                 )
                 .unwrap();
-            log.write(&[QueryRow {
+            log.write(&[t::row(QueryFacts {
                 kind: Kind::Update,
                 ..asked(hour + 7, 1, 6, 0, Source::Local)
-            }]);
+            })]);
             log.fold();
         }
         Step::PurgeNames | Step::PurgeClients => {
@@ -486,12 +490,15 @@ fn a_log_of_migration_16_measures_its_lists_once() {
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![
                         row.at,
-                        row.client.map(|client| client.to_string()),
-                        row.name,
-                        row.qtype,
-                        row.rcode,
+                        row.clients
+                            .as_ref()
+                            .and_then(|clients| clients.address)
+                            .map(|client| client.to_string()),
+                        row.names.as_ref().and_then(|names| names.name.clone()),
+                        row.qtype.map_or(0, dns_proto::RecordType::value),
+                        row.rcode.value(),
                         row.answers,
-                        i64::try_from(row.elapsed_us).unwrap(),
+                        i64::try_from(row.elapsed.as_micros()).unwrap(),
                         row.source.label()
                     ],
                 )

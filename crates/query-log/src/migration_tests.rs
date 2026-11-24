@@ -19,6 +19,8 @@
 
 use super::gate::{self, Gate, Point, Reported, Room};
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 /// How long a test waits for a signal. Only a hung test meets it.
 const OUTER: Duration = Duration::from_secs(60);
@@ -512,10 +514,10 @@ fn an_empty_log_past_its_watermark_gives_identifiers_past_it() {
     );
 
     let telemetry = opened(dir.path());
-    telemetry.log.record(QueryRow {
-        name: Some(String::from("www.example.com.")),
-        ..QueryRow::new(HOUR + 10, 1, 0, Source::Forwarded)
-    });
+    telemetry.log.record(t::row(QueryFacts {
+        name: Some(t::name("www.example.com.")),
+        ..t::facts(HOUR + 10, 1, 0, Source::Forwarded)
+    }));
     let reader = telemetry.store.reader().unwrap();
     let began = Instant::now();
     while reader.count().unwrap() < 1 && began.elapsed() < OUTER {
@@ -1484,8 +1486,8 @@ fn a_stop_during_the_give_back_leaves_version_10_and_the_rest_for_the_next_start
     // The chunk has committed, so a connection of the test's own reads it.
     let after_one_chunk = free_pages(dir.path());
     assert!(after_one_chunk > 0);
-    log.record(QueryRow::new(1_000, 1, 0, Source::Forwarded));
-    log.record(QueryRow::new(2_000, 1, 0, Source::Forwarded));
+    log.record(t::row(t::facts(1_000, 1, 0, Source::Forwarded)));
+    log.record(t::row(t::facts(2_000, 1, 0, Source::Forwarded)));
     writer.stop_within(SHORT);
     gate.release();
     assert_eq!(store.stage.wait_while_opening(OUTER), Lifecycle::Failed);
@@ -1700,8 +1702,8 @@ fn a_stop_within_its_wait_ends_the_give_back_and_writes_the_queue() {
     let scrub = Gate::hold(dir.path(), Point::ScrubChunk).unwrap();
     let Telemetry { log, store, writer } = TelemetryStore::start(dir.path(), Retention::default());
     assert!(gate.reached(OUTER), "the give-back never ran");
-    log.record(QueryRow::new(1_000, 1, 0, Source::Forwarded));
-    log.record(QueryRow::new(2_000, 1, 0, Source::Forwarded));
+    log.record(t::row(t::facts(1_000, 1, 0, Source::Forwarded)));
+    log.record(t::row(t::facts(2_000, 1, 0, Source::Forwarded)));
     let stopping = Arc::clone(&writer.stopping);
     let stop = std::thread::spawn(move || {
         let mut writer = writer;
@@ -2284,11 +2286,11 @@ fn a_log_at_version_13_gains_the_transport_with_no_room_to_spare() {
         }
         let telemetry = opened(dir.path());
         assert_eq!(gate::version(dir.path()).unwrap(), LATEST);
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             transport: Some(Transport::Tls),
             authoritative: Some(true),
-            ..QueryRow::new(HOUR + 100, 1, 0, Source::Local)
-        });
+            ..t::facts(HOUR + 100, 1, 0, Source::Local)
+        }));
         let reader = telemetry.store.reader().unwrap();
         let deadline = Instant::now() + OUTER;
         while reader.count().unwrap() < 51 {
@@ -2419,12 +2421,12 @@ fn a_log_at_version_14_gains_the_counts_of_an_hour_with_no_room_to_spare() {
             (3, None, None)
         );
 
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             client: Some(IpAddr::from([192, 0, 2, 9])),
             transport: Some(Transport::Udp),
             authoritative: Some(false),
-            ..QueryRow::new(HOUR + HOUR_MS + 1, 1, 0, Source::Forwarded)
-        });
+            ..t::facts(HOUR + HOUR_MS + 1, 1, 0, Source::Forwarded)
+        }));
         telemetry.store.fold_now(&telemetry.log).unwrap();
         let both = hourly(&telemetry);
         assert_eq!(both.len(), 2);
@@ -2437,12 +2439,12 @@ fn a_log_at_version_14_gains_the_counts_of_an_hour_with_no_room_to_spare() {
             Some((1, 1))
         );
 
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             client: Some(IpAddr::from([192, 0, 2, 9])),
             transport: Some(Transport::Tcp),
             authoritative: Some(false),
-            ..QueryRow::new(HOUR + 4, 1, 0, Source::Forwarded)
-        });
+            ..t::facts(HOUR + 4, 1, 0, Source::Forwarded)
+        }));
         telemetry.store.fold_now(&telemetry.log).unwrap();
         let rebuilt = hourly(&telemetry).swap_remove(0);
         assert_eq!((rebuilt.queries, rebuilt.devices), (4, Some(4)));
@@ -2599,10 +2601,10 @@ fn a_log_at_version_15_gains_the_lists_of_an_hour_with_no_room_to_spare() {
             .unwrap();
         assert_eq!((old.len(), old[0].queries, old[0].blocked), (1, 3, 1));
 
-        telemetry.log.record(QueryRow {
-            name: Some(String::from("d.example.")),
-            ..QueryRow::new(HOUR + HOUR_MS + 1, 16, 3, Source::Blocked)
-        });
+        telemetry.log.record(t::row(QueryFacts {
+            name: Some(t::name("d.example.")),
+            ..t::facts(HOUR + HOUR_MS + 1, 16, 3, Source::Blocked)
+        }));
         telemetry.store.fold_now(&telemetry.log).unwrap();
         assert!(lists_of(&raw(dir.path()), HOUR).is_empty());
         let next = |text: &str, count| (String::from(text), count);
@@ -2618,10 +2620,10 @@ fn a_log_at_version_15_gains_the_lists_of_an_hour_with_no_room_to_spare() {
             ]
         );
 
-        telemetry.log.record(QueryRow {
-            name: Some(String::from("b.example.")),
-            ..QueryRow::new(HOUR + 4, 28, 0, Source::Blocked)
-        });
+        telemetry.log.record(t::row(QueryFacts {
+            name: Some(t::name("b.example.")),
+            ..t::facts(HOUR + 4, 28, 0, Source::Blocked)
+        }));
         telemetry.store.fold_now(&telemetry.log).unwrap();
         assert_eq!(
             lists_of(&raw(dir.path()), HOUR)
@@ -2765,10 +2767,10 @@ fn a_log_at_version_17_gains_the_bands_of_time_with_no_room_to_spare() {
         );
         assert_eq!(bands_blob(&raw(dir.path()), HOUR), None);
 
-        telemetry.log.record(QueryRow {
-            elapsed_us: 5,
-            ..QueryRow::new(HOUR + 4, 1, 0, Source::Cache)
-        });
+        telemetry.log.record(t::row(QueryFacts {
+            elapsed: std::time::Duration::from_micros(5),
+            ..t::facts(HOUR + 4, 1, 0, Source::Cache)
+        }));
         telemetry.store.fold_now(&telemetry.log).unwrap();
         let blob = bands_blob(&raw(dir.path()), HOUR).expect("the rebuilt hour has bands");
         let mut counts = [0; bands::BANDS];
@@ -2962,12 +2964,12 @@ fn a_log_at_version_18_gains_the_count_of_http3_with_no_room_to_spare() {
             .unwrap();
         assert_eq!(transport, "https", "an old row keeps its word");
 
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             client: Some(IpAddr::from([192, 0, 2, 9])),
             transport: Some(Transport::Http3),
             authoritative: Some(false),
-            ..QueryRow::new(HOUR + 4, 1, 0, Source::Forwarded)
-        });
+            ..t::facts(HOUR + 4, 1, 0, Source::Forwarded)
+        }));
         telemetry.store.fold_now(&telemetry.log).unwrap();
         let rebuilt = hourly(&telemetry).swap_remove(0);
         assert_eq!(

@@ -27,6 +27,8 @@ use super::scrub::{
 };
 use super::test_pages::{pages_holding, pages_in_use};
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 /// How long a test waits for the writer. Only a hung test meets it.
 const OUTER: Duration = Duration::from_secs(60);
@@ -53,12 +55,12 @@ fn marked(at: i64, row: usize, long: bool) -> QueryRow {
     } else {
         String::new()
     };
-    QueryRow {
+    t::row(QueryFacts {
         client: Some(IpAddr::from([192, 0, 2, 1])),
-        client_name: Some(marker("clientname", row)),
-        client_group: Some(marker("clientgroup", row)),
-        name: Some(format!("{}.example.", marker("name", row))),
-        upstream: Some(marker("upstream", row)),
+        client_name: Some(t::client(&marker("clientname", row))),
+        client_group: Some(t::group(&marker("clientgroup", row))),
+        name: Some(t::name(&format!("{}.example.", marker("name", row)))),
+        upstream: Some(t::upstream(&marker("upstream", row))),
         block_list: Some(marker(KEPT, row)),
         block_rule: Some(marker("rule", row)),
         block_name: Some(marker("blockname", row)),
@@ -68,8 +70,8 @@ fn marked(at: i64, row: usize, long: bool) -> QueryRow {
             marker("path", row)
         )),
         answers: 1,
-        ..QueryRow::new(at, 1, 0, Source::Forwarded)
-    }
+        ..t::facts(at, 1, 0, Source::Forwarded)
+    })
 }
 
 /// Whether `bytes` holds `marker`.
@@ -952,10 +954,12 @@ fn dbstat_pages(connection: &Connection) -> u64 {
 /// Rows of the old hour `hour`, each with a name of its own, folded into the lists.
 fn fold_an_hour(connection: &Connection, hour: i64, names: usize) {
     let rows: Vec<QueryRow> = (0..names)
-        .map(|row| QueryRow {
-            client: Some(IpAddr::from([192, 0, 2, u8::try_from(row % 200).unwrap()])),
-            name: Some(format!("h{hour}n{row}.example.")),
-            ..QueryRow::new(hour * HOUR_MS + 1, 1, 0, Source::Forwarded)
+        .map(|row| {
+            t::row(QueryFacts {
+                client: Some(IpAddr::from([192, 0, 2, u8::try_from(row % 200).unwrap()])),
+                name: Some(t::name(&format!("h{hour}n{row}.example."))),
+                ..t::facts(hour * HOUR_MS + 1, 1, 0, Source::Forwarded)
+            })
         })
         .collect();
     write(connection, &rows);
@@ -1120,24 +1124,24 @@ fn a_reused_overflow_page_can_keep_a_cleared_name_only_in_a_page_in_use() {
     let old = now_millis() - 40 * 24 * HOUR_MS;
     write(
         &connection,
-        &[QueryRow {
-            client_name: Some(name.clone()),
+        &[t::row(QueryFacts {
+            client_name: Some(t::client(&name.clone())),
             chain: Some("c".repeat(3825)),
-            ..QueryRow::new(old, 1, 0, Source::Forwarded)
-        }],
+            ..t::facts(old, 1, 0, Source::Forwarded)
+        })],
     );
     prune(&connection, Retention::default(), &path);
     write(
         &connection,
         &[
-            QueryRow {
+            t::row(QueryFacts {
                 path: Some("p".repeat(4029)),
-                ..QueryRow::new(now_millis(), 1, 0, Source::Forwarded)
-            },
-            QueryRow {
-                client_name: Some(name.clone()),
-                ..QueryRow::new(now_millis(), 1, 0, Source::Forwarded)
-            },
+                ..t::facts(now_millis(), 1, 0, Source::Forwarded)
+            }),
+            t::row(QueryFacts {
+                client_name: Some(t::client(&name.clone())),
+                ..t::facts(now_millis(), 1, 0, Source::Forwarded)
+            }),
         ],
     );
     let (done, answer) = std::sync::mpsc::channel();
@@ -1626,16 +1630,21 @@ fn the_cost_of_a_redaction_and_its_scrub() {
                         "s".repeat(rng.random_range(200..6000))
                     )
                 });
-                QueryRow {
+                t::row(QueryFacts {
                     client: Some(IpAddr::from([10, 0, rng.random(), rng.random()])),
-                    client_name: Some(format!("host-{}", rng.random_range(0..500))),
-                    client_group: Some(String::from("default")),
-                    name: Some(format!("n{}.example.", rng.random_range(0..200_000))),
-                    upstream: path.as_ref().map(|_| String::from("192.0.2.53:53")),
+                    client_name: Some(t::client(&format!("host-{}", rng.random_range(0..500)))),
+                    client_group: Some(t::group("default")),
+                    name: Some(t::name(&format!(
+                        "n{}.example.",
+                        rng.random_range(0..200_000)
+                    ))),
+                    upstream: (path.as_ref().map(|_| String::from("192.0.2.53:53")))
+                        .as_deref()
+                        .map(t::upstream),
                     path,
                     answers: 1,
-                    ..QueryRow::new(now_millis(), 1, 0, Source::Forwarded)
-                }
+                    ..t::facts(now_millis(), 1, 0, Source::Forwarded)
+                })
             })
             .collect();
         write(&connection, &batch);

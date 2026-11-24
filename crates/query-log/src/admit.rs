@@ -79,32 +79,12 @@ const fn frame() -> u64 {
 /// The bound of one row of a batch, in octets: the frames of the pages that it can touch in the
 /// write-ahead log, and the new pages that a checkpoint adds to the main file for it.
 pub(crate) fn row_bound(row: &QueryRow) -> u64 {
-    let texts = [
-        row.client_name.as_deref(),
-        row.client_group.as_deref(),
-        row.name.as_deref(),
-        row.upstream.as_deref(),
-        row.dnssec.as_deref(),
-        row.block_group.as_deref(),
-        row.block_list.as_deref(),
-        row.block_rule.as_deref(),
-        row.block_name.as_deref(),
-        row.chain.as_deref(),
-        row.path.as_deref(),
-    ];
-    let text: u64 = texts
-        .iter()
-        .flatten()
-        .map(|text| text.len() as u64)
-        .sum::<u64>()
+    let text: u64 = row
+        .text_bytes()
         // The address of the client and of the proxy at the length of their text, more than their
         // bytes, the labels, and the codes as text.
         .saturating_add(2 * 45 + 64)
-        .saturating_add(
-            row.extended_errors
-                .as_ref()
-                .map_or(0, |codes| codes.len() as u64 * 6),
-        );
+        .saturating_add(row.code_count() as u64 * 6);
     let payload = text.saturating_add(ROW_OVERHEAD);
     let overflow = match payload > TABLE_LOCAL {
         true => payload.div_ceil(PAGE - 4),

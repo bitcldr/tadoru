@@ -11,24 +11,26 @@ use rand::{Rng, SeedableRng};
 use super::bands::{Band, Bands, EDGES_US, nearest_rank};
 use super::live_tests::{HOUR, NOW, asked, log, log_with};
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 /// The hour before [`HOUR`], the other clock hour at [`NOW`].
 const BEFORE: i64 = HOUR - HOUR_MS;
 
 /// A question at `at` that took `elapsed` µs.
 fn took(at: i64, elapsed: u64) -> QueryRow {
-    QueryRow {
-        elapsed_us: elapsed,
+    t::row(QueryFacts {
+        elapsed: std::time::Duration::from_micros(elapsed),
         ..asked(at, 1, 1, 0, Source::Forwarded)
-    }
+    })
 }
 
 /// A dynamic update at `at`.
 fn update(at: i64) -> QueryRow {
-    QueryRow {
+    t::row(QueryFacts {
         kind: Kind::Update,
         ..asked(at, 2, 6, 0, Source::Local)
-    }
+    })
 }
 
 /// Clear the bands of the bucket of `hour`, as a build before migration 18 left it.

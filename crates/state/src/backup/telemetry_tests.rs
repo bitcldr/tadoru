@@ -15,10 +15,14 @@ fn with_a_query_log(name: &str) -> (tempfile::TempDir, What) {
     telemetry
         .store
         .reload(Default::default(), ::query_log::Privacy::STORE_ALL);
-    telemetry.log.record(::query_log::QueryRow {
-        name: Some(name.to_string()),
-        ..::query_log::QueryRow::new(1, 1, 0, ::query_log::Source::Forwarded)
-    });
+    telemetry
+        .log
+        .record(::query_log::testing::row(::query_log::QueryFacts {
+            name: (Some(name.to_string()))
+                .as_deref()
+                .map(::query_log::testing::name),
+            ..::query_log::testing::facts(1, 1, 0, ::query_log::Source::Forwarded)
+        }));
     let reader = telemetry.store.reader().unwrap();
     let began = std::time::Instant::now();
     while reader.count().unwrap() < 1 && began.elapsed() < std::time::Duration::from_secs(60) {

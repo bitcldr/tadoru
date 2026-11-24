@@ -4,6 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 /// The start of an hour, in milliseconds since the Unix epoch.
 const HOUR: i64 = 400 * 24 * HOUR_MS;
@@ -36,12 +38,12 @@ fn asked(
     rcode: u16,
     authoritative: bool,
     transport: Transport,
-) -> QueryRow {
-    QueryRow {
+) -> QueryFacts<'static> {
+    QueryFacts {
         client: Some(IpAddr::from([192, 0, 2, 1])),
         transport: Some(transport),
         authoritative: Some(authoritative),
-        ..QueryRow::new(at, 1, rcode, source)
+        ..t::facts(at, 1, rcode, source)
     }
 }
 
@@ -106,18 +108,18 @@ fn the_parts_of_how_answered_are_disjoint_by_source() {
         .iter()
         .flat_map(|&(source, rcode, aa, count)| std::iter::repeat_n((source, rcode, aa), count));
     for (place, (source, rcode, aa)) in (0..).zip(rows) {
-        telemetry.log.record(QueryRow {
+        telemetry.log.record(t::row(QueryFacts {
             client: Some(IpAddr::from([192, 0, 2, 1])),
             transport: transports.get(place).copied(),
             authoritative: aa,
-            ..QueryRow::new(HOUR + 1 + i64::try_from(place).unwrap(), 1, rcode, source)
-        });
+            ..t::facts(HOUR + 1 + i64::try_from(place).unwrap(), 1, rcode, source)
+        }));
     }
-    telemetry.log.record(QueryRow {
+    telemetry.log.record(t::row(QueryFacts {
         kind: Kind::Update,
-        client_name: Some(String::from("laptop")),
+        client_name: Some(t::client("laptop")),
         ..asked(HOUR + 100, Source::Local, 2, true, Transport::Udp)
-    });
+    }));
     telemetry.store.fold_now(&telemetry.log).unwrap();
 
     let hour = bucket(&telemetry, HOUR);
@@ -195,10 +197,12 @@ fn the_parts_of_how_answered_are_disjoint_by_source() {
 fn devices_count_a_name_once_and_each_unnamed_address_once() {
     let dir = tempfile::tempdir().unwrap();
     let telemetry = opened(dir.path());
-    let from = |at: i64, address: Option<[u8; 4]>, name: Option<&str>| QueryRow {
-        client: address.map(IpAddr::from),
-        client_name: name.map(String::from),
-        ..QueryRow::new(at, 1, 0, Source::Forwarded)
+    let from = |at: i64, address: Option<[u8; 4]>, name: Option<&str>| {
+        t::row(QueryFacts {
+            client: address.map(IpAddr::from),
+            client_name: name.map(t::client),
+            ..t::facts(at, 1, 0, Source::Forwarded)
+        })
     };
     let hour = |n: i64| HOUR + n * HOUR_MS;
     for row in [
@@ -208,7 +212,6 @@ fn devices_count_a_name_once_and_each_unnamed_address_once() {
         from(hour(0) + 4, Some([192, 0, 2, 4]), None),
         from(hour(0) + 5, Some([192, 0, 2, 5]), None),
         from(hour(0) + 6, Some([192, 0, 2, 5]), None),
-        from(hour(1) + 1, Some([192, 0, 2, 9]), Some("192.0.2.7")),
         from(hour(1) + 2, Some([192, 0, 2, 7]), None),
         from(hour(1) + 3, Some([192, 0, 2, 8]), Some("default")),
         from(hour(2) + 1, None, None),
@@ -219,6 +222,18 @@ fn devices_count_a_name_once_and_each_unnamed_address_once() {
     ] {
         telemetry.log.record(row);
     }
+    // A client name that reads like an address. A name of `clients.toml` holds no dot, so no
+    // row that the query path records has one: it goes in by SQL, as an older build could
+    // write it.
+    Connection::open(telemetry.store.path().unwrap())
+        .unwrap()
+        .execute(
+            "INSERT INTO queries (at, client, client_name, qtype, rcode, answers, elapsed_us,
+                 source, kind, policy)
+             VALUES (?1, x'c0000209', '192.0.2.7', 1, 0, 0, 0, 'forwarded', 'query', 'applied')",
+            [hour(1) + 1],
+        )
+        .unwrap();
     telemetry.store.fold_now(&telemetry.log).unwrap();
 
     let devices: Vec<Option<u64>> = (0..5)
@@ -300,11 +315,13 @@ fn devices_follow_the_clients_switch() {
 #[test]
 fn a_redaction_of_clients_before_the_first_reload_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let from = |at: i64, last: u8, transport: Transport| QueryRow {
-        client: Some(IpAddr::from([192, 0, 2, last])),
-        name: Some(String::from("www.example.com.")),
-        transport: Some(transport),
-        ..QueryRow::new(at, 1, 0, Source::Forwarded)
+    let from = |at: i64, last: u8, transport: Transport| {
+        t::row(QueryFacts {
+            client: Some(IpAddr::from([192, 0, 2, last])),
+            name: Some(t::name("www.example.com.")),
+            transport: Some(transport),
+            ..t::facts(at, 1, 0, Source::Forwarded)
+        })
     };
     {
         let last_run = opened(dir.path());
@@ -398,10 +415,12 @@ fn a_redaction_of_clients_keeps_the_counts_of_an_hour() {
     // the redaction and by nothing else.
     std::thread::sleep(BATCH_WAIT * 3);
     let reader = telemetry.store.reader().unwrap();
-    let from = |at: i64, last: u8, transport: Transport| QueryRow {
-        client: Some(IpAddr::from([192, 0, 2, last])),
-        transport: Some(transport),
-        ..QueryRow::new(at, 1, 0, Source::Forwarded)
+    let from = |at: i64, last: u8, transport: Transport| {
+        t::row(QueryFacts {
+            client: Some(IpAddr::from([192, 0, 2, last])),
+            transport: Some(transport),
+            ..t::facts(at, 1, 0, Source::Forwarded)
+        })
     };
     telemetry.log.record(from(HOUR + 1, 1, Transport::Https));
     telemetry.log.record(from(HOUR + 2, 2, Transport::Https));
@@ -427,7 +446,7 @@ fn a_redaction_of_clients_keeps_the_counts_of_an_hour() {
     assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 0);
     telemetry
         .log
-        .record(QueryRow::new(HOUR + 4, 1, 0, Source::Forwarded));
+        .record(t::row(t::facts(HOUR + 4, 1, 0, Source::Forwarded)));
     telemetry.store.fold_now(&telemetry.log).unwrap();
     let after = bucket(&telemetry, HOUR);
     assert_eq!((after.queries, after.devices), (4, Some(2)));
@@ -472,10 +491,12 @@ fn a_redaction_of_clients_keeps_the_count_of_http3() {
     // As above: past the first passes of the writer, only the calls of the test fold.
     std::thread::sleep(BATCH_WAIT * 3);
     let reader = telemetry.store.reader().unwrap();
-    let from = |at: i64, last: u8, transport: Transport| QueryRow {
-        client: Some(IpAddr::from([192, 0, 2, last])),
-        transport: Some(transport),
-        ..QueryRow::new(at, 1, 0, Source::Forwarded)
+    let from = |at: i64, last: u8, transport: Transport| {
+        t::row(QueryFacts {
+            client: Some(IpAddr::from([192, 0, 2, last])),
+            transport: Some(transport),
+            ..t::facts(at, 1, 0, Source::Forwarded)
+        })
     };
     telemetry.log.record(from(HOUR + 1, 1, Transport::Http3));
     telemetry.log.record(from(HOUR + 2, 2, Transport::Https));
@@ -525,7 +546,7 @@ fn a_redaction_of_clients_keeps_the_count_of_http3() {
         .unwrap();
     telemetry
         .log
-        .record(QueryRow::new(HOUR + 5, 1, 0, Source::Forwarded));
+        .record(t::row(t::facts(HOUR + 5, 1, 0, Source::Forwarded)));
     telemetry.store.fold_now(&telemetry.log).unwrap();
     assert_eq!(transports(&telemetry), Some((1, 3)), "the second redaction");
 }

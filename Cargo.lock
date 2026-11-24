@@ -1959,6 +1959,7 @@ dependencies = [
  "dns-proto",
  "metrics",
  "metrics-exporter-prometheus",
+ "pipeline",
  "query-log",
  "resolver",
  "rustls",

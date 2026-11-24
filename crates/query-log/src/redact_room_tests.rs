@@ -14,6 +14,8 @@ use super::redaction_steps::{self, Step};
 use super::room::redaction::tests::{BUDGET, exact_figure, quick_figure};
 use super::room::redaction::{Figure, Found, TempDisk, disk_of, needed};
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 /// The state root of `log`.
 pub(super) fn root(log: &Log) -> std::path::PathBuf {
@@ -419,15 +421,17 @@ fn the_fold_frees_the_lists_that_its_hours_hold() {
     // Rows with no name wait in the same hours, so the lists of the fold are of `other` alone.
     for back in 0..3 {
         let rows: Vec<QueryRow> = (0..50)
-            .map(|row| QueryRow {
-                name: None,
-                ..super::live_tests::asked(
-                    HOUR - back * HOUR_MS + 5000 + row,
-                    3,
-                    1,
-                    0,
-                    Source::Forwarded,
-                )
+            .map(|row| {
+                t::row(QueryFacts {
+                    name: None,
+                    ..super::live_tests::asked(
+                        HOUR - back * HOUR_MS + 5000 + row,
+                        3,
+                        1,
+                        0,
+                        Source::Forwarded,
+                    )
+                })
             })
             .collect();
         log.write(&rows);
@@ -461,9 +465,11 @@ fn a_backlog_of_updates_counts_its_sort() {
         )
         .unwrap();
     let updates: Vec<QueryRow> = (0..40)
-        .map(|row| QueryRow {
-            kind: Kind::Update,
-            ..super::live_tests::asked(HOUR + row, 2, 6, 0, Source::Local)
+        .map(|row| {
+            t::row(QueryFacts {
+                kind: Kind::Update,
+                ..super::live_tests::asked(HOUR + row, 2, 6, 0, Source::Local)
+            })
         })
         .collect();
     log.write(&updates);
@@ -622,22 +628,28 @@ enum Way {
     Reader,
 }
 
-/// The names of `many` questions in `hour`, each its own, of `length` bytes.
+/// The names of `many` questions in `hour`, each its own. A `length` past what a name can hold
+/// takes the longest name, of 1004 octets of text.
 pub(super) fn long_named(hour: i64, many: usize, length: usize) -> Vec<QueryRow> {
     (0..many)
-        .map(|row| QueryRow {
-            name: Some(format!("{row:06}{}", "n".repeat(length - 6))),
-            ..super::live_tests::asked(
-                hour + i64::try_from(row).unwrap(),
-                u8::try_from(row % 200).unwrap(),
-                1,
-                0,
-                if row % 3 == 0 {
-                    Source::Blocked
-                } else {
-                    Source::Forwarded
-                },
-            )
+        .map(|row| {
+            t::row(QueryFacts {
+                name: Some(match length {
+                    0..=200 => t::name(&format!("{row:06}{}.", "n".repeat(length - 7))),
+                    _ => t::longest_name(u32::try_from(row).unwrap()),
+                }),
+                ..super::live_tests::asked(
+                    hour + i64::try_from(row).unwrap(),
+                    u8::try_from(row % 200).unwrap(),
+                    1,
+                    0,
+                    if row % 3 == 0 {
+                        Source::Blocked
+                    } else {
+                        Source::Forwarded
+                    },
+                )
+            })
         })
         .collect()
 }

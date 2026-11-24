@@ -14,6 +14,8 @@ use super::place_file::{
 };
 use super::placing::boot_for_tests;
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 pub(super) const OUTER: Duration = Duration::from_secs(60);
 const MIB: u64 = 1024 * 1024;
@@ -83,10 +85,10 @@ pub(super) fn started(asked: Asked) -> Telemetry {
 }
 
 pub(super) fn named(at: i64) -> QueryRow {
-    QueryRow {
-        name: Some(String::from("www.example.com.")),
-        ..QueryRow::new(at, 1, 0, Source::Forwarded)
-    }
+    t::row(QueryFacts {
+        name: Some(t::name("www.example.com.")),
+        ..t::facts(at, 1, 0, Source::Forwarded)
+    })
 }
 
 /// The rows of a store once the writer wrote `want` of them.

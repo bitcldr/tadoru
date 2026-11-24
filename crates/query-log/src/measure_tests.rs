@@ -12,6 +12,8 @@ use super::live_tests::{HOUR, NOW, log};
 use super::recount::Recount;
 use super::share::{hold_lists, lists_bytes, measures};
 use super::*;
+use crate::QueryFacts;
+use crate::testing as t;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -331,9 +333,11 @@ fn time_a_recount(log: &super::live_tests::Log, how: &str) {
     let step = hold_lists(connection, roomy, &log.path, &mut recount).unwrap();
     assert_eq!(step, super::share::Lists::Counting);
     let rows: Vec<QueryRow> = (0..20_000)
-        .map(|at| QueryRow {
-            name: Some(format!("busy-{}.example.", at % 2000)),
-            ..super::live_tests::asked(HOUR - 3 * HOUR_MS + at, 1, 1, 0, Source::Forwarded)
+        .map(|at| {
+            t::row(QueryFacts {
+                name: Some(t::name(&format!("busy-{}.example.", at % 2000))),
+                ..super::live_tests::asked(HOUR - 3 * HOUR_MS + at, 1, 1, 0, Source::Forwarded)
+            })
         })
         .collect();
     let mut folds = Vec::new();
@@ -528,11 +532,13 @@ fn the_fold_on_a_snapshot_under_ingestion() {
             while !stop.load(Ordering::Relaxed) {
                 let due = u64::try_from(base.elapsed().as_millis()).unwrap() * rate / 1000;
                 while sent < due {
-                    log.record(QueryRow {
-                        name: Some(format!("r{sent}.example.")),
-                        elapsed_us: u64::try_from(base.elapsed().as_micros()).unwrap(),
-                        ..QueryRow::new(now_millis(), 1, 0, Source::Forwarded)
-                    });
+                    log.record(t::row(QueryFacts {
+                        name: Some(t::name(&format!("r{sent}.example."))),
+                        elapsed: std::time::Duration::from_micros(
+                            u64::try_from(base.elapsed().as_micros()).unwrap(),
+                        ),
+                        ..t::facts(now_millis(), 1, 0, Source::Forwarded)
+                    }));
                     sent += 1;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(1));
@@ -625,16 +631,16 @@ fn the_publication_of_a_full_pass() {
                     u8::try_from(at % 250).unwrap()
                 }]);
                 [
-                    QueryRow {
+                    t::row(QueryFacts {
                         client: Some(client),
-                        name: Some(long('f', hour, at)),
-                        ..QueryRow::new(start + at, 1, 0, Source::Forwarded)
-                    },
-                    QueryRow {
+                        name: Some(t::name(&long('f', hour, at))),
+                        ..t::facts(start + at, 1, 0, Source::Forwarded)
+                    }),
+                    t::row(QueryFacts {
                         client: Some(client),
-                        name: Some(long('b', hour, at)),
-                        ..QueryRow::new(start + 2000 + at, 1, 0, Source::Blocked)
-                    },
+                        name: Some(t::name(&long('b', hour, at))),
+                        ..t::facts(start + 2000 + at, 1, 0, Source::Blocked)
+                    }),
                 ]
             })
             .collect()

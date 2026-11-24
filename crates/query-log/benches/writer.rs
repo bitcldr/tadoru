@@ -60,9 +60,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use dns_proto::{Name, Rcode, RecordType};
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 use query_log::{
-    AGGREGATE_EVERY, FILE, QueryRow, Retention, Source, Telemetry, TelemetryStore, telemetry,
+    AGGREGATE_EVERY, FILE, Privacy, QueryFacts, QueryRow, Retention, Source, Telemetry,
+    TelemetryStore, telemetry,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 use tracing_subscriber::EnvFilter;
@@ -171,13 +173,22 @@ fn row(seq: u64, at: i64) -> QueryRow {
             (host % 250) as u8 + 1,
         )),
     };
-    QueryRow {
-        client: Some(client),
-        name: Some(format!("host{:05}.r{seq:09}.bench.example.", seq % NAMES)),
-        answers: 1,
-        elapsed_us: 300 + seq % 5000,
-        ..QueryRow::new(at, 1 + (seq % 3) as u16 * 27, 0, source)
-    }
+    let name = format!("host{:05}.r{seq:09}.bench.example.", seq % NAMES);
+    QueryRow::new(
+        QueryFacts {
+            client: Some(client),
+            name: Some(Name::from_text(&name).expect("a name")),
+            answers: 1,
+            elapsed: Duration::from_micros(300 + seq % 5000),
+            ..QueryFacts::new(
+                at,
+                Some(RecordType::new(1 + (seq % 3) as u16 * 27)),
+                Rcode::NOERROR,
+                source,
+            )
+        },
+        Privacy::STORE_ALL,
+    )
 }
 
 fn now_ms() -> i64 {

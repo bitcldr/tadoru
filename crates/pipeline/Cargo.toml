@@ -53,6 +53,16 @@ zone = { workspace = true, features = ["test-support"] }
 # The walk's test routing, so a test serves a root on loopback (`crates/resolver/src/iterate.rs`).
 resolver = { workspace = true, features = ["test-routes", "test-signing", "test-flight"] }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "test-util"] }
+# The rows that the tests make, read back as the writer writes them (`query_log::testing`), and the
+# gate that holds the writer of the query log in the count of `tests/allocations_logged.rs`.
+query-log = { workspace = true, features = ["test-support"] }
+# Itself with `test-support`, so `tests/allocations_logged.rs` measures the helper that takes the
+# upstream of an answer, which no ordinary build exports.
+pipeline = { path = ".", features = ["test-support"] }
+
+[features]
+# The entry points that the tests of this crate measure, in a build with debug assertions only.
+test-support = []
 
 # `harness = false` because criterion runs the cases itself.
 [[bench]]

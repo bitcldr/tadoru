@@ -3558,6 +3558,14 @@ fn upstream_of(path: Option<&resolver::Path>) -> Option<tadoru_core::Destination
         .map(|step| step.server.clone())
 }
 
+/// [`upstream_of`], for the count of allocations of `tests/allocations_logged.rs`. A build with
+/// debug assertions and `test-support` only.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+#[doc(hidden)]
+pub fn upstream_of_for_tests(path: &resolver::Path) -> Option<tadoru_core::Destination> {
+    upstream_of(Some(path))
+}
+
 /// The upstream of an answer that joins `prefix` and the half `chased` after it. A half whose
 /// path holds a step that a server replied to speaks for itself, with its own upstream: `None`
 /// where the answer is this server's failure or its path left steps out. A half that no server
@@ -12362,19 +12370,27 @@ fn row_for(
     // is read here and the wait is taken off it, because a slow query recorded at
     // the moment it finished lands in the wrong minute. Found by review.
     let arrived = unix_millis().saturating_sub(i64::try_from(waited.as_millis()).unwrap_or(0));
-    query_log::QueryRow {
+    let privacy = settings.privacy;
+    let (block_origin, block_list, block_rule, block_name, chain) = match blocked {
+        Some(blocked) => (
+            Some(blocked.origin),
+            blocked.list,
+            blocked.rule,
+            blocked.name,
+            blocked.chain,
+        ),
+        None => (None, None, None, None, None),
+    };
+    let facts = query_log::QueryFacts {
         kind: query_log::Kind::Query,
         // A row without the address is still a row, so the totals stay right and
         // only the machine is removed.
-        client: settings.privacy.store_clients.then(|| ctx.client_ip()),
+        client: Some(ctx.client_ip()),
         // The peer, where a header named the client, so a row behind a load balancer still says
-        // which relay carried it. It follows the same switch, because the address of a relay
-        // can name one machine as well. A peer
-        // on `doh.sock` has no address, and `client` holds a placeholder for it, so its row has
-        // no relay. Found by review.
+        // which relay carried it. A peer on `doh.sock` has no address, and `client` holds a
+        // placeholder for it, so its row has no relay. Found by review.
         via: ctx
             .claimed_address()
-            .filter(|_| settings.privacy.store_clients)
             .filter(|_| !matches!(ctx.relays, Relays::UnixSocket { .. }))
             .map(|_| ctx.client.ip()),
         // Who asked, by the name the operator wrote. The id was
@@ -12385,79 +12401,53 @@ fn row_for(
         // The name and not `Option`: the table answers for every query, and a query
         // nothing matches is the `default` client. Only a question gets here: an update has
         // its row from `update::row`. So a row with the address stored and
-        // no name means an older build wrote it.
-        client_name: settings.privacy.store_clients.then(|| {
+        // no name means an older build wrote it. A clone of a name shares its text.
+        client_name: Some(
             settings
                 .clients
                 .name(asker.client)
-                .map_or_else(|| String::from(ClientName::FALLBACK), ToString::to_string)
-        }),
+                .cloned()
+                .unwrap_or_else(ClientName::fallback),
+        ),
         // The group that client runs under, for every query and not only a blocked one, so the
-        // log answers which policy applied. It follows `store_clients` like `block_group`
-        // below: a group of one machine is that machine's name.
-        client_group: settings
-            .privacy
-            .store_clients
-            .then(|| asker.group.name.as_str().to_owned()),
-        name: settings
-            .privacy
-            .store_names
-            .then(|| question.map(|question| question.name.to_string()))
-            .flatten(),
+        // log answers which policy applied.
+        client_group: Some(asker.group.name.clone()),
+        name: question.map(|question| question.name.borrowed()),
+        qtype: question.map(|question| question.qtype),
+        rcode: response.rcode(),
         answers: u32::try_from(response.answers.len()).unwrap_or(u32::MAX),
-        elapsed_us: u64::try_from(waited.as_micros()).unwrap_or(u64::MAX),
-        // The servers of a `[[forward]]` name the suffix that the name is under, so the upstream
-        // follows `store_names` as the name does.
-        upstream: upstream
-            .filter(|_| settings.privacy.store_names)
-            .map(|upstream| upstream.to_string()),
-        // The steps name the zones that a walk crossed, and the servers of a `[[forward]]` name a
-        // suffix, so the path follows `store_names` too. A forward with names off builds none, and
-        // this holds the rule where a path came anyway.
-        path: path
-            .filter(|_| settings.privacy.store_names)
-            .and_then(|path| path_text::path_json(&path)),
+        elapsed: waited,
+        source,
+        upstream,
+        // A path is built where names are kept: a forward with names off builds none, so its
+        // text is seldom made for a row that leaves it out. Where one came anyway, the
+        // constructor leaves it out with the other names.
+        path: path.and_then(|path| path_text::path_json(&path)),
+        dnssec: validation,
         policy,
-        // Which list and which rule, for the operator asking why a name was blocked. The rule
-        // is a name, so it follows `store_names`: a server told not to store the name asked
-        // for must not store the name that matched it either.
-        // Which kind of rule it was, beside the list. Under neither switch: it names a kind of
-        // rule, and neither the machine that asked nor the name it asked for. With
-        // `store_names` off, `block_rule` is empty and this still says what matched.
-        block_origin: blocked.as_ref().map(|blocked| blocked.origin),
-        block_list: blocked.as_ref().and_then(|blocked| blocked.list.clone()),
-        block_rule: blocked.as_ref().and_then(|blocked| blocked.rule.clone()),
-        // Which name in the answer matched, and the chain it sits in. Both are names, so both
-        // are cleared with the rule above, and both are empty for a block on the name asked for.
-        block_name: blocked.as_ref().and_then(|blocked| blocked.name.clone()),
-        chain: blocked.as_ref().and_then(|blocked| blocked.chain.clone()),
-        // Whose policy blocked it. It follows `store_clients` rather than `store_names`: a group of
-        // one machine is that machine's name, which is why the address and the client name follow
-        // `store_clients` too.
-        block_group: blocked
-            .as_ref()
-            .filter(|_| settings.privacy.store_clients)
-            .map(|_| asker.group.name.as_str().to_owned()),
-        // The state the chain of trust judged, in one word. Empty for an answer this server wrote
-        // itself and for a server with validation off.
-        dnssec: validation.map(|state| state.word().to_owned()),
+        // Whose policy blocked it, under the same switch as the client: a group of one machine
+        // is that machine's name.
+        block_group: block_origin.map(|_| asker.group.name.clone()),
+        // Which kind of rule it was, beside the list, and which list. With `store_names` off the
+        // rule, the name it matched and the chain are left out, and this still says what
+        // matched.
+        block_origin,
+        block_list,
+        block_rule,
+        block_name,
+        chain,
         // The numbers under neither switch: a code is neither the machine nor the name. The
         // text is not kept, because it holds the list, the rule or the note that the columns
         // above hold under the switches.
-        extended_errors: Some(extended_errors),
-        // The transport that the query came over, under `store_clients` as `via` is: on a network
-        // with one client of DNS over HTTPS, `https` names that machine. And the AA bit of the
-        // response that the client got, a failure that replaced the answer included, under
-        // neither switch.
-        transport: settings.privacy.store_clients.then_some(ctx.transport),
+        extended_errors: Some(extended_errors.into_iter().map(InfoCode::new).collect()),
+        transport: Some(ctx.transport),
+        // The AA bit of the response that the client got, a failure that replaced the answer
+        // included.
         authoritative: Some(response.flags.authoritative()),
-        ..query_log::QueryRow::new(
-            arrived,
-            question.map_or(0, |question| question.qtype.value()),
-            response.rcode().value(),
-            source,
-        )
-    }
+        ..query_log::QueryFacts::new(arrived, None, response.rcode(), source)
+    };
+    // Which switch covers which column is the shape of the row, so this names no field.
+    query_log::QueryRow::new(facts, privacy)
 }
 
 /// Now, in milliseconds since the Unix epoch.
@@ -29390,8 +29380,9 @@ mod tests {
     }
 
     /// `row_for` leaves the upstream out where the settings of the query have `store_names` off,
-    /// before the row reaches the writer, and keeps it with names on, the control. Break: drop its
-    /// filter.
+    /// before the row reaches the writer, and keeps it with names on, the control. The row goes
+    /// through a writer with both switches on, so what is missing was left out by the row. Break:
+    /// build the group of the names in `QueryRow::new` whatever the switch says.
     #[test]
     fn row_for_leaves_out_the_upstream_with_names_off() {
         let request = Message::parse(&query_for(b"\x03www\x07example\x00", RecordType::A))
@@ -29431,14 +29422,16 @@ mod tests {
                 outcome(),
                 Duration::ZERO,
             );
+            // Through the writer with both switches on, so what is missing was left out here.
+            let row = query_log::testing::stored(row);
             assert_eq!(row.upstream.as_deref(), upstream, "names {store_names}");
         }
     }
 
     /// `row_for` writes the path of the answer as its text where the settings of the query have
     /// `store_names` on, and leaves it out with names off, before the row reaches the writer.
-    /// Breaks: drop its filter, and the second row has a path. Leave the path out, and the first
-    /// has none.
+    /// Breaks: build the group of the names in `QueryRow::new` whatever the switch says, and the
+    /// second row has a path. Leave the path out of the facts, and the first has none.
     #[test]
     fn row_for_writes_the_path_under_store_names() {
         let request = Message::parse(&query_for(b"\x03www\x07example\x00", RecordType::A))
@@ -29489,6 +29482,7 @@ mod tests {
                 },
                 Duration::ZERO,
             );
+            let row = query_log::testing::stored(row);
             assert_eq!(row.path.as_deref(), expected, "names {store_names}");
         }
     }
@@ -38346,7 +38340,7 @@ mod tests {
     }
 
     /// The rows the log holds, read the way the API reads them.
-    fn read_rows(store: &query_log::TelemetryStore) -> Vec<query_log::QueryRow> {
+    fn read_rows(store: &query_log::TelemetryStore) -> Vec<query_log::StoredRow> {
         store
             .reader()
             .expect("a reader")
@@ -38359,7 +38353,7 @@ mod tests {
     pub(crate) fn wait_for_rows(
         store: &query_log::TelemetryStore,
         want: usize,
-    ) -> Vec<query_log::QueryRow> {
+    ) -> Vec<query_log::StoredRow> {
         for _ in 0..40 {
             let rows = read_rows(store);
             if rows.len() >= want {
