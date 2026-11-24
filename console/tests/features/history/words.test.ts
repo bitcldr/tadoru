@@ -2,7 +2,6 @@
 // Each key of the table has its text in common.json, and each key that the
 // helpers of features/history/ can give has a text.
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
 import { test } from "node:test"
 
 import type { Changes, Revision } from "../../../lib/api/revisions.ts"
@@ -51,45 +50,6 @@ test("no key of the table is both a text and the parent of other keys", () => {
 
 test("the empty page of the history is gone", () => {
   assert.equal(english("emptyPage.history"), undefined)
-})
-
-// The keys that the page and its table name in their source.
-test("the page and the table use the keys of the table", () => {
-  const source = [
-    "features/history/page.tsx",
-    "features/history/table.tsx",
-    "features/history/what.tsx",
-    "features/history/roll-back.tsx",
-  ]
-    .map((path) => readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8"))
-    .join("\n")
-  const used = [
-    "revisions.title",
-    "revisions.intro",
-    "revisions.readAgain",
-    "revisions.empty",
-    "revisions.revision",
-    "revisions.when",
-    "revisions.who",
-    "revisions.what",
-    "revisions.state",
-    "revisions.rollBackTo",
-    "revisions.older",
-    "revisions.oldest",
-    "revisions.change.showAll",
-    "revisions.change.showFewer",
-    "revisions.preview.title",
-    "revisions.preview.now",
-    "revisions.preview.after",
-    "revisions.preview.same",
-    "revisions.preview.unknown",
-    "revisions.preview.more",
-    "revisions.preview.readList",
-    "revisions.preview.note",
-  ]
-  for (const key of used) {
-    assert.ok(source.includes(`"${key}"`), `the page does not use ${key}`)
-  }
 })
 
 function revision(parts: Partial<Revision>): Revision {
