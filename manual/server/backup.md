@@ -643,7 +643,7 @@ closes them at once, whatever their time. A settled answer of the archive is nev
 its key. A change of the archive that was still pending never replays its answer. The commands
 of those changes stay in the audit by its own rules.
 
-Closing the answer of a key is not the end of its change. A change of the archive that was still
+Closing the answer of a key is not the end of its change: a change of the archive that was still
 pending stays pending after the restore. The archive carries no journal, so the restored
 configuration does not read the journal of the change, and nothing says whether it landed. Its zone
 takes none of these until a later build of this server settles the change: an update, a change of
@@ -750,7 +750,7 @@ reason.
 ### Going back to an older build
 
 An older build does not run on the state root of this build. This build writes schema 24 of
-`control.sqlite`. A build before schema 24 refuses that `control.sqlite` at the open, and names
+`control.sqlite`, and a build before schema 24 refuses its `control.sqlite` at the open, and names
 both versions. An older build also refuses the new settings of `zone.toml`, and reads a journal frame
 with notes as damage. So the way back takes the older binary and a fresh state root:
 
