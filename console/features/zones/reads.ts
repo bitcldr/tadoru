@@ -30,7 +30,7 @@ import { sendKeyed, type SentOutcome } from "../../lib/drafts/save.ts"
 import type { ReadZone } from "./change.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import type { ZoneAction } from "./outcome.ts"
-import { firstPage, nextPage, recordsMoved } from "./paging.ts"
+import { firstPage, nextPage, recordsMoved } from "./records/paging.ts"
 import { type AfterZoneRead, afterZoneRead } from "./remove.ts"
 
 // send and now are the fetch and the clock of a test. They do not change what a read means, so

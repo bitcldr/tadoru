@@ -14,7 +14,7 @@ import { notify } from "@/lib/feedback/toast"
 import type { NsTtlStep } from "@/features/zones/ns-ttl"
 import { runZoneChange, zoneChange } from "@/features/zones/reads"
 import { noTagProblem } from "@/features/zones/remove"
-import { transfersPendingAfter, type TransfersStep } from "@/features/zones/transfers"
+import { transfersPendingAfter, type TransfersStep } from "@/features/zones/transfers/transfers"
 
 type Step = TransfersStep | NsTtlStep
 

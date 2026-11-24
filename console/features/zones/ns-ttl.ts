@@ -12,7 +12,7 @@ import type { NsTtlRow, ZoneRow } from "../../lib/api/zones.ts"
 import { rulesOf } from "../../lib/drafts/rules.ts"
 import type { SentOutcome } from "../../lib/drafts/save.ts"
 import type { Phrase } from "../../lib/phrase.ts"
-import { type TransfersStep, transfersStep } from "./transfers.ts"
+import { type TransfersStep, transfersStep } from "./transfers/transfers.ts"
 
 // The row of the panel. A primary zone read by its id carries `ns_ttl`. A
 // stub has none, so it gets no panel.

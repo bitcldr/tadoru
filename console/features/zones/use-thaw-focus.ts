@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from "react"
 
 import { useFocusTarget } from "@/hooks/use-focus-target"
-import type { TransfersEdit } from "@/features/zones/transfers"
+import type { TransfersEdit } from "@/features/zones/transfers/transfers"
 
 // The keys of the two controls of a panel among its focus targets.
 const EDIT = "edit"

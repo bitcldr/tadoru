@@ -5,7 +5,7 @@ import type { NewImport, NewStubServer, NewZone, NewZoneKind, SerialScheme } fro
 import type { Pending } from "../../lib/drafts/draft.ts"
 import { keyFor, pendingAfter } from "../../lib/drafts/key.ts"
 import type { SentOutcome } from "../../lib/drafts/save.ts"
-import { nameFromFile } from "./import.ts"
+import { nameFromFile } from "./import/import.ts"
 import type { ZoneAction } from "./outcome.ts"
 import { idFromName, insideZone, needsAddresses } from "./view.ts"
 

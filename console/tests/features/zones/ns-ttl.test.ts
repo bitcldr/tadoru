@@ -22,7 +22,7 @@ import {
   nsTtlStep,
   nsTtlValue,
 } from "../../../features/zones/ns-ttl.ts"
-import { transfersPendingAfter } from "../../../features/zones/transfers.ts"
+import { transfersPendingAfter } from "../../../features/zones/transfers/transfers.ts"
 import { english, readFixture } from "../../helpers.ts"
 
 const fixture = readFixture()

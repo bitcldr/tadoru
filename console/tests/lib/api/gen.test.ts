@@ -41,8 +41,8 @@ test("no file outside lib/api/ imports lib/api/gen/", () => {
   const files = [...sourceFiles(), ...sourceFiles(join(ROOT, "tests"))]
     .map((path) => relative(ROOT, path))
     .filter((path) => !path.startsWith(`lib${sep}api${sep}`) && !LOADERS.includes(path))
-  assert.ok(files.includes(join("features", "zones", "stub.ts")), "the scan found no file of features/")
-  assert.ok(files.includes(join("tests", "features", "zones", "stub.test.ts")), "the scan found no test")
+  assert.ok(files.includes(join("features", "zones", "stub", "stub.ts")), "the scan found no file of features/")
+  assert.ok(files.includes(join("tests", "features", "zones", "stub", "stub.test.ts")), "the scan found no test")
   const importers = files.filter((path) => GEN_IMPORT.test(readFileSync(join(ROOT, path), "utf8")))
   assert.deepEqual(importers, [])
 })

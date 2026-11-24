@@ -32,7 +32,7 @@ import {
   nsTtlStep,
   nsTtlValue,
 } from "@/features/zones/ns-ttl"
-import { transfersEdit } from "@/features/zones/transfers"
+import { transfersEdit } from "@/features/zones/transfers/transfers"
 import { useThawFocus } from "@/features/zones/use-thaw-focus"
 import { useZoneSettingsSave } from "@/features/zones/use-zone-settings-save"
 

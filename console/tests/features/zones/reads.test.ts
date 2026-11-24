@@ -4,8 +4,8 @@ import { test } from "node:test"
 
 import { InfiniteQueryObserver, MutationObserver, QueryObserver } from "@tanstack/query-core"
 
-import { recordsMoved } from "../../../features/zones/paging.ts"
-import { PAGE_SIZES, pagerShows, placePhrase } from "../../../features/zones/record-pages.ts"
+import { recordsMoved } from "../../../features/zones/records/paging.ts"
+import { PAGE_SIZES, pagerShows, placePhrase } from "../../../features/zones/records/record-pages.ts"
 import {
   askRemoval,
   changeOf,
@@ -23,8 +23,8 @@ import type { Change } from "../../../lib/api/keys.ts"
 import type { SentOutcome } from "../../../lib/drafts/save.ts"
 import { makeQueryClient } from "../../../lib/api/query-client.ts"
 import { pagePlace } from "../../../lib/pages.ts"
-import { withEdit } from "../../../features/zones/records-draft.ts"
-import { initialRecords, startSave, withShownRead } from "../../../features/zones/records-save.ts"
+import { withEdit } from "../../../features/zones/records/records-draft.ts"
+import { initialRecords, startSave, withShownRead } from "../../../features/zones/records/records-save.ts"
 import { type RecordLine, type ZoneRow, zonesQuery } from "../../../lib/api/zones.ts"
 import * as session from "../../../lib/session/store.ts"
 import { headersOf, heldFetch, json, problem, stubFetch } from "../../helpers.ts"

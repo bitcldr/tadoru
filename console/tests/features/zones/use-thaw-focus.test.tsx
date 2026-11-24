@@ -7,7 +7,7 @@ import { render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { test } from "vitest"
 
-import type { TransfersEdit } from "@/features/zones/transfers"
+import type { TransfersEdit } from "@/features/zones/transfers/transfers"
 import { useThawFocus } from "@/features/zones/use-thaw-focus"
 
 // A panel as ns-ttl-panel.tsx and transfers-panel.tsx draw it: "Edit", or the line in its place.
