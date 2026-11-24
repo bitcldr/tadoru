@@ -1,4 +1,5 @@
-//! Shared domain types: cache keys, query context pieces, config snapshot types.
+//! Shared domain types: cache keys, access lists, clients, command ids, the clock gate and the
+//! destinations of a query.
 //!
 //! This crate exists to keep dependency arrows pointing one way (for example, cache keys live here
 //! so `resolver` can depend on `cache` and never the reverse).

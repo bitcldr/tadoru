@@ -2,9 +2,9 @@
 //!
 //! Every read answers from the published snapshot, which is what the server is
 //! running. Every change becomes a command and goes through
-//! the one write path. No handler writes a file or a
-//! database row, which is what keeps the single-writer rule true rather than
-//! aspirational.
+//! the one write path. No handler writes a file of the config root, which
+//! keeps the single-writer rule true. The handlers of accounts and setup write
+//! their own rows of `auth.sqlite` and the setup token file.
 //!
 //! The default listener is a socket in the runtime directory, not a port. That
 //! makes the default reachable by a local administrator and by nothing on the
