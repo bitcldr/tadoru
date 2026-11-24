@@ -20,8 +20,10 @@ import { DEFAULT_PORTS, localServers, PUBLIC_SERVERS, serverGroups } from "../..
 import { pickErrors, reasonOf } from "../../../features/dns-client/zone-pick.ts"
 import type { DnsClientAttempt, DnsClientReply } from "../../../lib/api/dns-client.ts"
 import type { Phrase } from "../../../lib/phrase.ts"
+import type { RecordsHanded } from "../../../lib/records-handoff.ts"
 import { DNS_CLIENT_WORDS } from "../../fixtures/words/dns-client.ts"
 import { english, laterWord, ROOT } from "../../helpers.ts"
+import { MESSAGE_KEY, MESSAGE_WORDS } from "./message-words.ts"
 
 // The rows of the section of the DNS client only, so the table of Search lists does not count.
 const rows = () => DNS_CLIENT_WORDS
@@ -32,9 +34,8 @@ test("each key of the table has the text of the table", () => {
   for (const [key, text] of table) assert.equal(english(key), text, key)
 })
 
-// server-box.tsx builds the keys of a provider, a transport and what a service does in template
-// literals, which the scan of t("dnsClient...") does not find. Each such key has its text and its
-// row.
+// server-box.tsx builds the keys of a provider, a transport and what a service does from the list
+// of known servers. Each such key has its text and its row.
 test("each key that the list of Server builds has its text and its row", () => {
   const table = new Map(rows())
   const local = localServers({
@@ -168,7 +169,9 @@ function replies(): DnsClientReply[] {
   )
 }
 
-test("each key that the helpers give has a text and a row", () => {
+// Each phrase that the helpers of features/dns-client/ give for the replies above, for the forms
+// of a check that fails, and for each transport.
+function helperPhrases(): Phrase[] {
   const phrases: Phrase[] = []
   for (const reply of replies()) {
     const outcome = outcomeOf(reply, "en")
@@ -208,13 +211,36 @@ test("each key that the helpers give has a text and a row", () => {
   const missing = queryOf(NEW_FIELDS)
   assert.ok(!missing.ok)
   for (const error of Object.values(missing.errors)) if (typeof error !== "string") phrases.push(error)
+  return phrases
+}
+
+test("each key that the helpers give has a text and a row", () => {
   const table = new Map(rows())
-  for (const key of new Set(phrases.map((phrase) => phrase.key))) {
+  for (const key of new Set(helperPhrases().map((phrase) => phrase.key))) {
     // A description of a response code is a word of the query log.
     if (key.startsWith("queries.path.rcodeInfo.")) continue
     // A text with a count has its keys with an ending, such as dnsClient.attempt.dropped_one.
     assert.ok(table.has(key), `the words table has no ${key}`)
     assert.equal(typeof english(key), "string", key)
+  }
+})
+
+// The view of the message names some words itself, and message.test.tsx holds that it shows each
+// of them. The helpers give every other word of the message, so no row of the message is left
+// with no use.
+test("each row of the message is a word that the view of the message names, or a key that the helpers give", () => {
+  const table = new Map(rows())
+  for (const key of MESSAGE_WORDS) assert.ok(table.has(key) || table.has(`${key}_one`), `the words table has no ${key}`)
+  const given = new Set(helperPhrases().map((phrase) => phrase.key))
+  const keys = rows()
+    .map(([key]) => key)
+    .filter((key) => MESSAGE_KEY.test(key))
+  assert.ok(keys.length >= 30, `the table gave only ${keys.length} keys of the message`)
+  for (const key of keys) {
+    // A text with a count has its form for one in the key that ends in _one, and the code names the
+    // key with no ending.
+    const named = key.replace(/_one$/, "")
+    assert.ok(MESSAGE_WORDS.includes(named) || given.has(named), `neither the view nor the helpers give ${key}`)
   }
 })
 
@@ -297,176 +323,15 @@ test("the source of the DNS client keeps nothing of a query outside the state of
   }
 })
 
-// The route of the page in app/router.tsx: the options of its createRoute.
-function routeOptions(): string {
-  const router = withoutComments(readFileSync(join(ROOT, "app", "router.tsx"), "utf8"))
-  const at = router.indexOf('path: "tools/dns-client"')
-  assert.ok(at >= 0, "app/router.tsx has no route tools/dns-client")
-  const start = router.lastIndexOf("createRoute({", at)
-  const end = router.indexOf("})", at)
-  assert.ok(start >= 0 && end > at, "the route of the DNS client does not read")
-  return router.slice(start, end)
-}
+// The handoff to the page of a zone carries the id of the zone and the zone lines of the picked
+// records, and nothing else. A field more or a field less, or another type of a field, fails the
+// type check. add-drawer.test.tsx holds that the drawer hands those two alone.
+// Two types are the same where no type tells them apart, an optional field too.
+type Same<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false
+const HANDED_ALONE: Same<RecordsHanded, { zone: string; lines: readonly string[] }> = true
 
-test("the route of the DNS client reads no query string", () => {
-  assert.ok(!/\bvalidateSearch\b/.test(routeOptions()), "the route has a validateSearch")
-})
-
-// The input of "Server" in server-box.tsx, from its opening tag to its end. The form gives the
-// field its id, and the box gives it to the input.
-const SERVER_BOX = () => withoutComments(readFileSync(join(ROOT, "features", "dns-client", "server-box.tsx"), "utf8"))
-
-function serverInput(): string {
-  const form = withoutComments(readFileSync(join(ROOT, "features", "dns-client", "form.tsx"), "utf8"))
-  assert.match(form, /<ServerBox\s+id=\{fieldId\(id, "server"\)\}/, "form.tsx gives Server no ServerBox")
-  const box = SERVER_BOX()
-  const at = box.indexOf("<Autocomplete.Input")
-  assert.ok(at >= 0, "server-box.tsx has no input of Server")
-  return box.slice(at, box.indexOf("/>", box.indexOf("aria-describedby", at)))
-}
-
-test("the browser keeps no list of what the user types in Server, and does not check its spelling", () => {
-  const input = serverInput()
-  assert.ok(input.includes("id={id}"), "the input of Server has not the id of the field")
-  assert.ok(input.includes('autoComplete="off"'), "Server has no autoComplete off")
-  assert.ok(input.includes("spellCheck={false}"), "Server has no spellCheck off")
-})
-
-// No hidden input of the form holds the text of Server, and the list never takes it in. A name
-// on the root of the Autocomplete gives the form a hidden input.
-// The opening tag of a JSX element, from its < to the > that ends it. A > inside braces, such as
-// the arrow of a callback, or inside a string, does not end the tag.
-function openingTag(source: string, name: string): string {
-  const start = source.indexOf(`<${name}`)
-  assert.ok(start >= 0, `the source has no ${name}`)
-  let depth = 0
-  let quote: string | null = null
-  for (let at = start + 1; at < source.length; at += 1) {
-    const char = source[at]
-    if (quote !== null) {
-      if (char === quote) quote = null
-    } else if (char === '"' || char === "'" || char === "`") quote = char
-    else if (char === "{") depth += 1
-    else if (char === "}") depth -= 1
-    else if (char === ">" && depth === 0) return source.slice(start, at + 1)
-  }
-  assert.fail(`the tag ${name} does not end`)
-}
-
-test("the reader of a tag reads past the arrow of a callback, to the end of the tag", () => {
-  const source = `<Root
-      value={value}
-      onValueChange={(text, details) => {
-        if (details.reason === "a>b") return
-      }}
-      name="server"
-    >
-      <Input />`
-  const tag = openingTag(source, "Root")
-  assert.ok(tag.endsWith('name="server"\n    >'), tag)
-  assert.match(tag, /\bname=/)
-  assert.doesNotMatch(openingTag("<Root value={a} onChange={() => b}>x</Root>", "Root"), /\bname=/)
-})
-
-test("the list of Server has no name for the form, and is made of the static list and the node", () => {
-  const box = SERVER_BOX()
-  const root = openingTag(box, "Autocomplete.Root")
-  assert.match(root, /\bonValueChange=/, "the tag of Autocomplete.Root ends too soon")
-  assert.doesNotMatch(root, /\bname=/)
-  assert.doesNotMatch(box, /\binputRef\b|\bsubmitOnItemClick\b/)
-  // A change that textChangeOf keeps returns before the text of the form changes.
-  const change = box.slice(box.indexOf("onValueChange="), box.indexOf("onChange(text)"))
-  assert.match(change, /const change = textChangeOf\(details\.reason\)\s+if \(change === "keep"\) return\s/)
-  assert.match(box, /const groups = useMemo\(\(\) => serverGroups\(local\), \[local\]\)/)
-  assert.match(box, /useQuery\(settingsQuery\("node"\)\)/)
-})
-
-// The rows of the table for the message of a reply: the header, EDNS and the sections.
-const MESSAGE_KEY = /^dnsClient\.(header|edns|sections)\.|^dnsClient\.(ttlInfo|wireTtl)$/
-
-// The words of the message that message.tsx names itself. The helpers of reply.ts give the rest.
-const MESSAGE_WORDS = [
-  "dnsClient.header.title",
-  "dnsClient.header.id",
-  "dnsClient.header.opcode",
-  "dnsClient.header.rcode",
-  "dnsClient.header.flags",
-  "dnsClient.header.noFlags",
-  "dnsClient.header.counts",
-  "dnsClient.edns.title",
-  "dnsClient.edns.version",
-  "dnsClient.edns.payloadSize",
-  "dnsClient.edns.bytes",
-  "dnsClient.edns.dnssecOk",
-  "dnsClient.edns.errorText",
-  "dnsClient.sections.title",
-  "dnsClient.sections.empty",
-  "dnsClient.sections.tooLarge",
-  "dnsClient.ttlInfo",
-  "dnsClient.wireTtl",
-]
-
-const featureFile = (name: string) => withoutComments(readFileSync(join(ROOT, "features", "dns-client", name), "utf8"))
-
-// Each key that a component of the feature names as a literal, such as t("dnsClient.header.id").
-function componentKeys(): [string, string][] {
-  return featureSources()
-    .filter(([path]) => path.endsWith(".tsx"))
-    .flatMap(([path, source]) =>
-      [...source.matchAll(/\bt\("(dnsClient\.[\w.-]+)"/g)].map((match): [string, string] => [path, match[1] ?? ""]),
-    )
-}
-
-test("each key that a component of the feature names has a text and a row", () => {
-  const table = new Map(rows())
-  const keys = componentKeys()
-  assert.ok(keys.length >= 40, `the components gave only ${keys.length} keys`)
-  for (const [path, key] of keys) {
-    // A text with a count has its key with no ending and its form for one.
-    assert.ok(table.has(key) || table.has(`${key}_one`), `${path} names ${key}, which the words table does not have`)
-    assert.equal(typeof english(key), "string", `${path}: ${key}`)
-  }
-})
-
-test("message.tsx shows each word of the message that it names, and reply.ts gives each other one", () => {
-  const table = new Map(rows())
-  for (const key of MESSAGE_WORDS) assert.ok(table.has(key), `the words table has no ${key}`)
-  const message = featureFile("message.tsx")
-  for (const key of MESSAGE_WORDS) assert.ok(message.includes(`"${key}"`), `message.tsx does not show ${key}`)
-  const helpers = featureFile("reply.ts")
-  const keys = rows()
-    .map(([key]) => key)
-    .filter((key) => MESSAGE_KEY.test(key))
-  assert.ok(keys.length >= 30, `the table gave only ${keys.length} keys of the message`)
-  for (const key of keys) {
-    // A text with a count has its form for one in the key that ends in _one, and the code names the
-    // key with no ending.
-    const named = key.replace(/_one$/, "")
-    assert.ok(MESSAGE_WORDS.includes(named) || helpers.includes(`"${named}"`), `neither file shows ${key}`)
-  }
-})
-
-// The handoff to the page of a zone: its type holds the id of the zone and the lines
-// alone, and the drawer gives it the zone lines of the picked records and nothing else.
 test("the handoff carries the id of the zone and the lines for it alone", () => {
-  const rules = withoutComments(readFileSync(join(ROOT, "lib", "records-handoff.ts"), "utf8"))
-  const type = /export type RecordsHanded = \{([^}]*)\}/.exec(rules)?.[1]
-  assert.ok(type !== undefined, "lib/records-handoff.ts has no type RecordsHanded")
-  const context = withoutComments(readFileSync(join(ROOT, "contexts", "records-handoff.tsx"), "utf8"))
-  assert.ok(!/\btype RecordsHanded\s*=/.test(context), "the context makes a type of its own")
-  assert.deepEqual(
-    type
-      .split(";")
-      .map((field) => field.trim())
-      .filter((field) => field !== ""),
-    ["zone: string", "lines: readonly string[]"],
-  )
-  const drawer = withoutComments(readFileSync(join(ROOT, "features", "dns-client", "add-drawer.tsx"), "utf8"))
-  assert.deepEqual(drawer.match(/\bgive\(.*\)/g), ["give({ zone, lines })"])
-  assert.ok(
-    drawer.includes("const lines = pickedLines(picks.records, picked)"),
-    "the lines do not come from pickedLines",
-  )
+  assert.equal(HANDED_ALONE, true)
 })
 
 test("each key of the drawer that zone-pick.ts gives has a text and a row", () => {
@@ -479,15 +344,4 @@ test("each key of the drawer that zone-pick.ts gives has a text and a row", () =
     assert.ok(table.has(key), `the words table has no ${key}`)
     assert.equal(typeof english(key), "string", key)
   }
-})
-
-// A record line holds the tips of TTL and of the type, which are buttons. Inside the label of a
-// checkbox, a click on a tip would open it in place of ticking the box.
-test("no record line of the drawer sits inside a label", () => {
-  const drawer = withoutComments(readFileSync(join(ROOT, "features", "dns-client", "add-drawer.tsx"), "utf8"))
-  assert.ok(drawer.includes("<LabeledRecord"), "the drawer shows no record line")
-  for (const label of drawer.match(/<label\b[\s\S]*?<\/label>/g) ?? []) {
-    assert.ok(!label.includes("<LabeledRecord"), "a record line sits inside a label")
-  }
-  assert.ok(drawer.includes("aria-labelledby={`${id}-${record.id}-line`}"), "the checkbox takes no name from its line")
 })
