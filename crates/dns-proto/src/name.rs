@@ -547,11 +547,24 @@ impl PartialEq for Name<'_> {
 
 impl Eq for Name<'_> {}
 
-/// Must agree with `PartialEq`, so hash the case-folded bytes.
+/// Must agree with `PartialEq`, so hash the case-folded bytes: `to_ascii_lowercase` folds the same
+/// letters that `eq_ignore_ascii_case` folds, and no other byte.
+///
+/// The bytes are folded into a buffer on the stack and go to the hasher in one `write`. A write for
+/// each byte cost a call into the hasher for each byte, and the cache hashes the name of each
+/// query. A name is never longer than the buffer, so the loop runs once. The chunks keep each slice
+/// inside the buffer whatever the length, so no index can panic. Two names that are `==` have the
+/// same length, so they give the hasher the same writes. No length goes first, because the wire
+/// form ends in the root byte and so no name is the start of another.
 impl core::hash::Hash for Name<'_> {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
-        for byte in self.bytes.iter() {
-            state.write_u8(byte.to_ascii_lowercase());
+        let mut folded = [0u8; limit::NAME];
+        for chunk in self.bytes.chunks(limit::NAME) {
+            let out = &mut folded[..chunk.len()];
+            for (to, from) in out.iter_mut().zip(chunk) {
+                *to = from.to_ascii_lowercase();
+            }
+            state.write(out);
         }
     }
 }
@@ -1034,6 +1047,120 @@ mod tests {
             hash_of(b"\x07example\x03com\x00"),
             hash_of(b"\x07EXAMPLE\x03Com\x00")
         );
+    }
+
+    /// The hash of `name` under a hasher with a fixed key.
+    fn fixed_hash(name: &Name<'_>) -> u64 {
+        use std::hash::{BuildHasher, BuildHasherDefault};
+        BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(name)
+    }
+
+    /// Every pair of names of one label of one byte, all 65,536 of them: two that are `==` hash
+    /// the same. The equal pairs are each byte with itself and the 26 letters with their other
+    /// case both ways, 256 + 52, so the loop checks each pair that the folding makes equal.
+    /// Break: fold `A..Z` without `Z` in the hash.
+    #[test]
+    fn equal_names_hash_the_same_for_every_pair_of_bytes() {
+        let names: Vec<Name<'static>> = (0..=u8::MAX)
+            .map(|byte| Name::parse(&[1, byte, 0], 0).unwrap().0.into_owned())
+            .collect();
+        let hashes: Vec<u64> = names.iter().map(fixed_hash).collect();
+        let mut equal = 0;
+        for (one, one_hash) in names.iter().zip(&hashes) {
+            for (two, two_hash) in names.iter().zip(&hashes) {
+                if one == two {
+                    equal += 1;
+                    assert_eq!(one_hash, two_hash, "{one} and {two} are equal");
+                }
+            }
+        }
+        assert_eq!(equal, 308);
+    }
+
+    /// Names of random labels, with every byte value and up to the limit of 255 bytes, each beside
+    /// a copy with the case of some of its letters flipped: the two are `==` and hash the same.
+    /// Break: hash the raw bytes, with no fold.
+    #[test]
+    fn equal_names_hash_the_same_over_mixed_case() {
+        // xorshift64, from a fixed seed, so a failure repeats.
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut flipped = 0;
+        for _ in 0..20_000 {
+            let mut wire = Vec::new();
+            let room = 1 + (next() % 254) as usize;
+            while wire.len() + 2 <= room {
+                let length = (1 + next() % 63) as usize;
+                let length = length.min(room - wire.len() - 1);
+                wire.push(length as u8);
+                wire.extend((0..length).map(|_| next() as u8));
+            }
+            wire.push(0);
+            let mut other = wire.clone();
+            let mut at = 0;
+            while other[at] != 0 {
+                let end = at + 1 + usize::from(other[at]);
+                for byte in &mut other[at + 1..end] {
+                    if byte.is_ascii_alphabetic() && next() % 2 == 0 {
+                        *byte ^= 0x20;
+                    }
+                }
+                at = end;
+            }
+            if other != wire {
+                flipped += 1;
+            }
+            let (one, _) = Name::parse(&wire, 0).unwrap();
+            let (two, _) = Name::parse(&other, 0).unwrap();
+            assert_eq!(one, two, "{one} and {two}");
+            assert_eq!(fixed_hash(&one), fixed_hash(&two), "{one} and {two}");
+        }
+        assert!(
+            flipped > 10_000,
+            "only {flipped} names had a letter flipped"
+        );
+    }
+
+    /// A hasher that keeps each write it was given.
+    #[derive(Default)]
+    struct Writes(Vec<Vec<u8>>);
+
+    impl std::hash::Hasher for Writes {
+        fn write(&mut self, bytes: &[u8]) {
+            self.0.push(bytes.to_vec());
+        }
+
+        fn finish(&self) -> u64 {
+            0
+        }
+    }
+
+    fn writes_of(name: &Name<'_>) -> Vec<Vec<u8>> {
+        use std::hash::Hash;
+        let mut writes = Writes::default();
+        name.hash(&mut writes);
+        writes.0
+    }
+
+    /// The hasher gets the wire form in lower case, in one write, from the root to a name of 255
+    /// bytes. Break: the loop of one `write_u8` for each byte.
+    #[test]
+    fn a_name_hashes_its_folded_bytes_in_one_write() {
+        let mixed = Name::from_text("ExAmPlE.COM.").unwrap();
+        assert_eq!(writes_of(&mixed), [b"\x07example\x03com\x00".to_vec()]);
+        assert_eq!(writes_of(&Name::root()), [vec![0]]);
+        let label = "A".repeat(63);
+        let longest =
+            Name::from_text(&format!("{label}.{label}.{label}.{}.", "B".repeat(61))).unwrap();
+        assert_eq!(longest.wire_len(), 255);
+        let writes = writes_of(&longest);
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0], longest.wire().to_ascii_lowercase());
     }
 
     #[test]

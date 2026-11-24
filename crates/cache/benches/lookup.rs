@@ -15,6 +15,8 @@
 //! The two show what the shard count costs and gains, so they run under `taskset -c 0-7`, where the
 //! cache counts eight cores, one for each thread.
 //!
+//! `name/hash-*` time the seeded hash of a name that picks the shard, at three lengths.
+//!
 //! The numbers go in the benchmark record with the commit hash:
 //!
 //! ```bash
@@ -218,5 +220,29 @@ fn lookups(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, lookups);
+/// The seeded hash of one name, the hash that picks the shard and the counters of the sketch, at
+/// three lengths: a short host name, a name of about 60 bytes, and one of 250 bytes, near the limit.
+fn name_hashes(c: &mut Criterion) {
+    use std::hash::BuildHasher;
+    let hasher = std::collections::hash_map::RandomState::new();
+    let label = "a".repeat(62);
+    let names = [
+        ("short", "host1.example.test.".to_string()),
+        ("60", format!("{label}.test.")),
+        (
+            "250",
+            format!("{label}.{label}.{label}.{}.", "b".repeat(59)),
+        ),
+    ];
+    let mut group = c.benchmark_group("name");
+    for (case, text) in names {
+        let name = Name::from_text(&text).expect("a name");
+        group.bench_function(format!("hash-{case}"), |b| {
+            b.iter(|| black_box(hasher.hash_one(black_box(&name))))
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(benches, lookups, name_hashes);
 criterion_main!(benches);
