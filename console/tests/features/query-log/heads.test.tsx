@@ -209,6 +209,17 @@ test("a click on the head Name opens its field, with no box, and a line that say
   assert.deepEqual(onMove, ["name"])
 })
 
+test("Enter in the field of the head Device with no entry picked applies the typed address", async () => {
+  const user = userEvent.setup()
+  const { onMove } = mount()
+  await user.click(head(words("queries.device")))
+  await user.type(await screen.findByPlaceholderText(words("queries.deviceAny")), "192.168.1.20{Enter}")
+  await waitFor(() => assert.equal(moves.length, 1))
+  assert.equal(moves[0]?.device, "192.168.1.20")
+  assert.deepEqual(onMove, ["device"])
+  await waitFor(() => assert.ok(screen.queryByRole("listbox") === null, "the list of Device is still open"))
+})
+
 test("the list of the head Result gives the meaning of each word", async () => {
   const user = userEvent.setup()
   mount()

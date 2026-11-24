@@ -1,7 +1,8 @@
+import type { BaseUIEvent } from "@base-ui/react/types"
 import { RiArrowDownSLine } from "@remixicon/react"
 import { useQuery } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
-import { type FormEvent, useId, useMemo, useState } from "react"
+import { type FormEvent, type KeyboardEvent, useId, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -325,6 +326,15 @@ function DeviceHead({ filters, refusals, focus, chip }: HeadProps) {
     applyText(appliedText(text, offered))
   }
 
+  // Enter with no device highlighted applies the text here. Base UI would close the list first,
+  // and the close drops the typed text before the form sends, so its own handler does not run.
+  function onEnter(event: BaseUIEvent<KeyboardEvent<HTMLInputElement>>) {
+    if (event.key !== "Enter" || event.currentTarget.hasAttribute("aria-activedescendant")) return
+    event.preventDefault()
+    event.preventBaseUIHandler()
+    applyText(appliedText(text, offered))
+  }
+
   return (
     <Combobox
       items={groups}
@@ -351,9 +361,10 @@ function DeviceHead({ filters, refusals, focus, chip }: HeadProps) {
         <HeadLabel label={t("queries.device")} filtered={filtered} />
       </ComboboxTrigger>
       <ComboboxContent align="start" className="w-80">
-        {/* The form holds the field and Apply, so Enter in the field applies
-            the text. The field is not a child of the list, so it takes the
-            margins of a search box of the list here. */}
+        {/* The form holds the field and Apply, so Apply sends the text, and
+            Enter in the field applies it too (onEnter). The field is not a
+            child of the list, so it takes the margins of a search box of the
+            list here. */}
         <form onSubmit={onSubmit}>
           <ComboboxInput
             id={`${id}-device`}
@@ -365,6 +376,7 @@ function DeviceHead({ filters, refusals, focus, chip }: HeadProps) {
             className="border-input/30 bg-input/30 m-1 mb-0 h-8 w-auto font-mono shadow-none"
             aria-invalid={errorId === null ? undefined : true}
             aria-describedby={errorId ?? undefined}
+            onKeyDown={onEnter}
           />
           <ComboboxEmpty>{t("queries.offered.none")}</ComboboxEmpty>
           <ComboboxList>
