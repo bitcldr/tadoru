@@ -1,15 +1,11 @@
-// Every value on a page has a label or a heading that says what it is, and
-// every heading has the weight 600. The first test holds the rule of the weight
-// over every file, and stays. The others read the source of one page each, and
-// go once a rendered test holds the same rule.
+// Every heading has the weight 600, on every page. The test reads every file
+// for this rule, which no rendered test of one page can hold.
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { relative } from "node:path"
 import { test } from "node:test"
 
 import { ROOT, sourceFiles } from "../helpers.ts"
-
-const sourceOf = (file: string) => readFileSync(`${ROOT}/${file}`, "utf8")
 
 // The headings of the pages, and the titles of the dialogs, the sheets and
 // the drawers. The shadcn files give a title the weight 500, so each title
@@ -28,23 +24,4 @@ test("every heading and every title of a dialog has the weight 600", () => {
       assert.match(match[2] ?? "", SEMIBOLD, `${file}: ${match[0]}`)
     }
   }
-})
-
-// A refusal that names no row shows above the table of Blocklists and above
-// the tabs of Rules, with the file and the setting of RefusalLines. A refusal
-// that names a row shows under the row alone, so refusalAbove picks it.
-test("the Blocklists and Rules pages show a refusal that names no row with its file and its setting", () => {
-  assert.match(sourceOf("components/forms/list-parts.tsx"), /^export function RefusalLines\(/m)
-  for (const file of ["features/blocklists/page.tsx", "features/rules/page.tsx"]) {
-    const source = sourceOf(file)
-    assert.ok(source.includes("const above = refusalAbove(state)"), `${file} does not pick the refusal above`)
-    assert.ok(source.includes("<RefusalLines problem={above.problem} />"), `${file} draws no RefusalLines`)
-    assert.doesNotMatch(source, /<ProblemLines problem=\{[^}]*refusal/, `${file} draws a refusal without its place`)
-  }
-  // The link to the Devices page stays under a refusal of clients.toml.
-  const blocklists = sourceOf("features/blocklists/page.tsx")
-  assert.match(
-    blocklists,
-    /<RefusalLines problem=\{above\.problem\} \/>\s*\{aboutDevices\(above\) \? \(\s*<NavLink to="\/devices\/"/,
-  )
 })

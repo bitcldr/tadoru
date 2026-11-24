@@ -90,8 +90,9 @@ const KNOWN: KnownList[] = [
 type Server = { settings: Record<string, unknown>; revision: number; delete?: () => Response }
 
 // blocking.toml as `settings` holds it, with the tag of its revision, the reports of REPORTS, the
-// known lists, and the answer of a delete where a test gives one. Each other call is 404.
-function mount(settings: Record<string, unknown> = {}, remove?: () => Response) {
+// known lists, and the answer of a delete and of a save where a test gives one. Each other call is
+// 404.
+function mount(settings: Record<string, unknown> = {}, remove?: () => Response, patch?: () => Response) {
   address.reset()
   const server: Server = { settings: { source: SOURCES, block: [], allow: [], regex: [], ...settings }, revision: 3 }
   const calls = serve(({ method, url }) => {
@@ -101,6 +102,7 @@ function mount(settings: Record<string, unknown> = {}, remove?: () => Response) 
     if (method === "GET" && url === "/api/blocking/catalog") return json(KNOWN)
     if (method === "GET" && url === "/api/clients") return json({ clients: [], file: {}, groups: [] })
     if (method === "DELETE" && remove) return remove()
+    if (method === "PATCH" && url === "/api/blocking" && patch) return patch()
     return problem(404, { type: "about:blank", title: "Not Found" })
   })
   render(
@@ -229,4 +231,51 @@ test("a delete with an unknown outcome sends its key again, and a read with a ne
   await waitFor(() => assert.equal(deletes().length, 3))
   assert.notEqual(headersOf(deletes()[2]).get("idempotency-key"), first, "a new read takes a new key")
   assert.equal(headersOf(deletes()[2]).get("if-match"), serverTag(4))
+})
+
+// The pairs of the list of places of a refusal, as label and value.
+const placesOf = (root: ParentNode) =>
+  [...root.querySelectorAll("dl > div")].map(
+    (pair) => `${pair.querySelector("dt")?.textContent}: ${pair.querySelector("dd")?.textContent}`,
+  )
+
+// The removal of ads, then a save that the server refuses with the problem, and then Back.
+async function refusedSave(file: string, setting: string, detail: string) {
+  const user = userEvent.setup()
+  const refused = { type: "/problems/invalid-configuration", title: "The file is not valid", status: 422 }
+  mount({}, undefined, () => problem(422, { ...refused, detail, file, setting }))
+  await user.click(await screen.findByRole("button", { name: "Actions of ads" }))
+  await user.click(await screen.findByRole("menuitem", { name: "Remove" }))
+  const question = await screen.findByRole("alertdialog")
+  await user.click(within(question).getByRole("button", { name: "Remove" }))
+  await user.click(await screen.findByRole("button", { name: "Review and save" }))
+  const review = await screen.findByRole("dialog")
+  await user.click(within(review).getByRole("button", { name: "Save changes" }))
+  await within(review).findByText(detail, { exact: false })
+  await user.click(within(review).getByRole("button", { name: "Back" }))
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true, "the review closed"))
+}
+
+// A refusal that names no row of the table shows above the table, with its file and its setting.
+// A refusal of clients.toml keeps the link to the Devices page under it.
+test("a refusal of clients.toml that names no row shows above the table with its places and the link to Devices", async () => {
+  const detail = "The group kids names the list ads."
+  await refusedSave("config/clients.toml", "groups.kids.blocklists", detail)
+  const places = document.querySelector("dl")
+  assert.ok(places, "the refusal shows no places")
+  assert.deepEqual(placesOf(document), ["File: clients.toml", "Setting: groups.kids.blocklists"])
+  assert.equal(text().split(detail).length - 1, 1, "the refusal shows once")
+  const table = screen.getByRole("table")
+  assert.equal(Boolean(places.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING), true)
+  const link = screen.getByRole("link", { name: String(english("blocklists.toDevices")) })
+  assert.equal(link.getAttribute("href"), "/devices/")
+  assert.equal(Boolean(places.compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING), true)
+  assert.equal(Boolean(link.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING), true)
+})
+
+test("a refusal of blocking.toml that names no row shows above the table with no link to Devices", async () => {
+  const detail = "The lists hold more names than the server takes."
+  await refusedSave("config/blocking.toml", "limits.names", detail)
+  assert.deepEqual(placesOf(document), ["File: blocking.toml", "Setting: limits.names"])
+  assert.equal(screen.queryByRole("link", { name: String(english("blocklists.toDevices")) }) === null, true)
 })

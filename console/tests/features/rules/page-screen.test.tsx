@@ -172,3 +172,30 @@ test("a refusal of the import shows its line, its file and its setting in the re
     )
   }
 })
+
+// A refusal that names no row of a list shows above the tabs, with the words of the server, then
+// its file and its setting.
+test("a refusal that names no row shows above the tabs with its file and its setting", async () => {
+  const user = userEvent.setup()
+  const detail = "The lists hold more names than the server takes."
+  mount({ patch: () => problem(422, { ...NOT_A_NAME, detail, file: "config/blocking.toml", setting: "limits.names" }) })
+  await user.click(await screen.findByRole("button", { name: "Actions of ads.example" }))
+  await user.click(await screen.findByRole("menuitem", { name: "Remove" }))
+  const question = await screen.findByRole("alertdialog")
+  await user.click(within(question).getByRole("button", { name: "Remove" }))
+  await user.click(await screen.findByRole("button", { name: "Review and save" }))
+  const review = await screen.findByRole("dialog")
+  await user.click(within(review).getByRole("button", { name: "Save changes" }))
+  await within(review).findByText(detail, { exact: false })
+  await user.click(within(review).getByRole("button", { name: "Back" }))
+  await waitFor(() => assert.equal(screen.queryByRole("dialog") === null, true, "the review closed"))
+  assert.equal((document.body.textContent ?? "").split(detail).length - 1, 1, "the refusal shows once")
+  const places = document.querySelector("dl")
+  assert.ok(places, "the refusal shows no places")
+  assert.deepEqual(pairs(places.parentElement as HTMLElement), [
+    ["File", "blocking.toml"],
+    ["Setting", "limits.names"],
+  ])
+  assert.equal(before(textOf(detail), places), true)
+  assert.equal(before(places, screen.getByRole("tablist")), true)
+})
