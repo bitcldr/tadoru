@@ -1,22 +1,23 @@
 import { RiArrowLeftSLine, RiArrowRightSLine } from "@remixicon/react"
-import { useId, useMemo, useRef, useState } from "react"
+import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
+import { createContext, useContext, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { CodeTip } from "@/components/feedback/code-tip"
 import { ChoiceBox } from "@/components/forms/choice-box"
+import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import { PhoneLabel } from "@/components/tables/phone-label"
 import { Button } from "@/components/ui/button"
 import { type DataField, dataView, durationText } from "@/features/zones/data-fields"
 import { RecordType } from "@/components/records/labeled-record"
 import { RecordActions } from "@/features/zones/record-actions"
-import { useIsMobile } from "@/hooks/use-mobile"
 import type { RecordLine } from "@/lib/api/zones"
 import { textOf } from "@/lib/phrase"
 import { pageMoves, pageOfStart, pagePlace } from "@/lib/pages"
 import { changedPages, PAGE_SIZES, pagerShows, placePhrase } from "@/features/zones/record-pages"
 import { editedData, editOnto, type RecordEdit, setOfLine } from "@/features/zones/records-draft"
-import { rowMark } from "@/features/zones/row-marks"
-import { noteLines, notesOfLine } from "@/features/zones/notes"
+import { rowMark, type RowMark } from "@/features/zones/row-marks"
+import { type NoteLine, noteLines, notesOfLine } from "@/features/zones/notes"
 import { RowNotes } from "@/features/zones/row-notes"
 import type { RecordMenuItem } from "@/features/zones/view"
 import { splitRecord } from "@/lib/record-line"
@@ -49,8 +50,7 @@ export type RecordsEditing = {
 // it. The table pages over the records that the page loaded, so the draft
 // sees every loaded line (record-pages.ts). Names, types, TTLs and data use
 // the mono face, and the data shows as labeled fields where its type has
-// them (data-fields.ts). On a phone, each record stacks in two lines in one
-// cell. With `editing`, a last column holds the change of a row, "Undo" and
+// them (data-fields.ts). On a phone, each record stacks in two lines. With `editing`, a last column holds the change of a row, "Undo" and
 // the menu, and a line under the table offers each other page that holds a
 // change.
 //
@@ -80,7 +80,6 @@ export function RecordsTable({
   editing?: RecordsEditing
 }) {
   const { t } = useTranslation()
-  const phone = useIsMobile()
   const box = useRef<HTMLDivElement>(null)
   const table = useRef<HTMLDivElement>(null)
   const sizeId = useId()
@@ -105,7 +104,7 @@ export function RecordsTable({
   }
   return (
     <div ref={box} className="flex scroll-mt-4 flex-col gap-3">
-      <Rows ref={table} lines={lines} apex={apex} phone={phone} editing={editing} readAt={readAt} records={records} />
+      <Rows ref={table} lines={lines} apex={apex} editing={editing} readAt={readAt} records={records} />
       {pagerShows(records.length, more) ? (
         <nav
           aria-label={t("zones.pages.label")}
@@ -173,13 +172,60 @@ export function RecordsTable({
   )
 }
 
+type ColumnId = "owner" | "type" | "ttl" | "data" | "actions"
+
+// What one row draws: the parts of its line, its change in the draft, and the notes under its data.
+type RecordRow = Line & {
+  edit: RecordEdit | undefined
+  mark: RowMark | null
+  removed: boolean
+  // An edit shows the old value struck through, and the new one under it.
+  next: { data: string | null; ttl: number | null }
+  notes: NoteLine[]
+}
+
+// The class of the header and of the cells of each column. A fixed layout takes the widths of the
+// header row. On a phone, the header goes and each row stacks in two lines: the owner, the type
+// and the actions, centered on their line, then the TTL and the data. An empty element after the
+// actions (the "after" of the row) breaks the line. A long owner breaks inside its line, and long
+// data breaks beside the TTL, so each row keeps its two lines.
+const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
+  owner: {
+    head: "w-44",
+    cell: "wrap-anywhere max-md:order-1 max-md:min-w-0 max-md:grow max-md:basis-0 max-md:max-w-fit max-md:self-center",
+  },
+  type: { head: "w-24", cell: "max-md:order-1 max-md:shrink-0 max-md:self-center max-md:text-muted-foreground" },
+  ttl: {
+    head: "w-24 text-right",
+    cell: "text-right [&>span]:items-end max-md:order-3 max-md:mt-0.5 max-md:flex max-md:shrink-0 max-md:items-baseline max-md:text-left max-md:[&>span]:items-start",
+  },
+  data: { cell: "max-md:order-3 max-md:mt-0.5 max-md:min-w-0 max-md:flex-1" },
+  actions: { head: "w-52", cell: "py-1 max-md:order-1 max-md:ml-auto max-md:self-center" },
+}
+
+const ROW_CLASS =
+  "font-mono max-md:flex-wrap max-md:items-baseline max-md:gap-x-3 max-md:after:order-2 max-md:after:h-0 max-md:after:basis-full"
+
+const features = tableFeatures({})
+const helper = createColumnHelper<typeof features, RecordRow>()
+
+// What the cells take from the table. The page makes new callbacks at each render, so the cells
+// read them here, and the columns stay the same. Each cell then stays mounted, with an open menu.
+type RowParts = { apex: string; editing: RecordsEditing | undefined }
+const RowPartsOf = createContext<RowParts | null>(null)
+
+function useRowParts(): RowParts {
+  const parts = useContext(RowPartsOf)
+  if (parts === null) throw new Error("A cell of the records table needs its RecordsTable.")
+  return parts
+}
+
 // The rows of one page. The page scrolls, so the table has no scroll box of
 // its own. The box takes the focus after a move to another page.
 function Rows({
   ref,
   lines,
   apex,
-  phone,
   editing,
   readAt,
   records,
@@ -189,11 +235,69 @@ function Rows({
   // Every loaded line, for new data that another record of the zone has.
   records: readonly RecordLine[]
   apex: string
-  phone: boolean
   editing?: RecordsEditing
   readAt: number
 }) {
   const { t } = useTranslation()
+  const writer = editing !== undefined
+  const columns = useMemo(
+    () =>
+      helper.columns([
+        helper.accessor("owner", {
+          id: "owner" satisfies ColumnId,
+          header: t("zones.owner"),
+          cell: ({ row }) => (
+            <span className={row.original.removed ? "line-through" : undefined}>{row.original.owner}</span>
+          ),
+        }),
+        helper.display({
+          id: "type" satisfies ColumnId,
+          header: t("zones.type"),
+          cell: ({ row }) => (
+            <>
+              <PhoneLabel text={t("zones.type")} />
+              <RecordType type={row.original.type} />
+            </>
+          ),
+        }),
+        helper.display({
+          id: "ttl" satisfies ColumnId,
+          header: () => <CodeTip info={t("zones.ttlInfo")}>{t("zones.ttl")}</CodeTip>,
+          cell: ({ row }) => <TtlCell row={row.original} />,
+        }),
+        helper.display({
+          id: "data" satisfies ColumnId,
+          header: t("zones.data"),
+          cell: ({ row }) => <DataCell row={row.original} />,
+        }),
+        ...(writer
+          ? [
+              helper.display({
+                id: "actions" satisfies ColumnId,
+                header: () => <span className="sr-only">{t("zones.actions")}</span>,
+                cell: ({ row }) => <ActionsCell row={row.original} />,
+              }),
+            ]
+          : []),
+      ]),
+    [t, writer],
+  )
+  const data = useMemo<RecordRow[]>(
+    () =>
+      lines.map((line) => {
+        const edit = editing?.edits.get(line.source.record)
+        const mark = editing ? rowMark(edit, editing.replaced.has(line.source.record)) : null
+        const removed = mark?.struck === true
+        const set = editing ? setOfLine(line.source.record) : null
+        // A row that leaves with a replace takes no new TTL.
+        const setTtl = set === null || mark?.undo === "replace" ? undefined : editing?.setTtls.get(set)
+        const next = { data: edit?.kind === "edit" ? editedData(edit) : null, ttl: setTtl ?? null }
+        const notes = noteLines(notesOfLine(line.source), edit, readAt, removed || editOnto(edit, records))
+        return { ...line, edit, mark, removed, next, notes }
+      }),
+    [lines, editing, readAt, records],
+  )
+  const table = useTable({ features, columns, data, getRowId: (row) => row.source.record })
   return (
     <div
       ref={ref}
@@ -202,132 +306,77 @@ function Rows({
       aria-label={t("zones.records")}
       className="focus-visible:ring-ring overflow-clip rounded-lg border outline-none focus-visible:ring-2"
     >
-      <table className="w-full table-fixed text-sm" aria-label={t("zones.records")}>
-        {phone ? null : (
-          <>
-            <colgroup>
-              <col className="w-44" />
-              <col className="w-24" />
-              <col className="w-24" />
-              <col />
-              {editing ? <col className="w-52" /> : null}
-            </colgroup>
-            <thead className="bg-background text-muted-foreground sticky top-0 z-10 text-left">
-              <tr className="h-10 border-b">
-                <th scope="col" className="px-3 font-normal">
-                  {t("zones.owner")}
-                </th>
-                <th scope="col" className="px-3 font-normal">
-                  {t("zones.type")}
-                </th>
-                <th scope="col" className="px-3 text-right font-normal">
-                  <CodeTip info={t("zones.ttlInfo")}>{t("zones.ttl")}</CodeTip>
-                </th>
-                <th scope="col" className="px-3 font-normal">
-                  {t("zones.data")}
-                </th>
-                {editing ? (
-                  <th scope="col" className="px-3 font-normal">
-                    <span className="sr-only">{t("zones.actions")}</span>
-                  </th>
-                ) : null}
-              </tr>
-            </thead>
-          </>
-        )}
-        <tbody>
-          {lines.map((line) => {
-            const edit = editing?.edits.get(line.source.record)
-            const mark = editing ? rowMark(edit, editing.replaced.has(line.source.record)) : null
-            const removed = mark?.struck === true
-            const muted = line.off || removed ? "text-muted-foreground" : ""
-            const struck = removed ? "line-through" : ""
-            // An edit shows the old value struck through, and the new one
-            // under it.
-            const set = editing ? setOfLine(line.source.record) : null
-            // A row that leaves with a replace takes no new TTL.
-            const setTtl = set === null || mark?.undo === "replace" ? undefined : editing?.setTtls.get(set)
-            const next = { data: edit?.kind === "edit" ? editedData(edit) : null, ttl: setTtl ?? null }
-            const data = (
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <DataValue
-                  type={line.type}
-                  apex={apex}
-                  data={line.data}
-                  labeled={phone}
-                  className={next.data ? "text-muted-foreground line-through" : struck}
-                />
-                {next.data ? <DataValue type={line.type} apex={apex} data={next.data} /> : null}
-                <RowNotes
-                  lines={noteLines(notesOfLine(line.source), edit, readAt, removed || editOnto(edit, records))}
-                />
-              </div>
-            )
-            const ttl = (
-              <span className="flex flex-col gap-1">
-                <Seconds value={line.ttl} className={next.ttl != null ? "text-muted-foreground line-through" : ""} />
-                {next.ttl != null ? <Seconds value={String(next.ttl)} /> : null}
-              </span>
-            )
-            const off = line.off ? (
-              <span className="text-muted-foreground shrink-0 font-sans">{t("zones.off")}</span>
-            ) : null
-            const actions = editing ? (
-              <RecordActions
-                line={line.source}
-                owner={line.owner}
-                type={line.type}
-                menu={editing.menu(line.source)}
-                mark={mark}
-                recordExpiry={editing.recordExpiry}
-                onAction={editing.onAction}
-                onUndo={editing.onUndo}
-                onUndoReplace={editing.onUndoReplace}
-              />
-            ) : null
-            return (
-              <tr key={line.source.record} className={`border-b align-top font-mono last:border-b-0 ${muted}`}>
-                {phone ? (
-                  <td className="flex flex-col gap-0.5 px-3 py-2">
-                    <div className="flex items-center gap-3">
-                      <span className={`min-w-0 wrap-anywhere ${struck}`}>{line.owner}</span>
-                      <span className="text-muted-foreground shrink-0">
-                        <PhoneLabel text={t("zones.type")} />
-                        <RecordType type={line.type} />
-                      </span>
-                      {actions ? <div className="ml-auto">{actions}</div> : null}
-                    </div>
-                    <div className="flex items-baseline gap-3">
-                      <span className="flex shrink-0 items-baseline">
-                        <PhoneLabel text={t("zones.ttl")} info={t("zones.ttlInfo")} />
-                        {ttl}
-                      </span>
-                      {data}
-                      {off}
-                    </div>
-                  </td>
-                ) : (
-                  <>
-                    <td className={`px-3 py-2 wrap-anywhere ${struck}`}>{line.owner}</td>
-                    <td className="px-3 py-2">
-                      <RecordType type={line.type} />
-                    </td>
-                    <td className="px-3 py-2 text-right [&>span]:items-end">{ttl}</td>
-                    <td className="px-3 py-2">
-                      <div className="flex items-baseline gap-3">
-                        {data}
-                        {off}
-                      </div>
-                    </td>
-                    {actions ? <td className="px-3 py-1">{actions}</td> : null}
-                  </>
-                )}
-              </tr>
-            )
+      <RowPartsOf value={{ apex, editing }}>
+        <DataTable
+          table={table}
+          label={t("zones.records")}
+          phone="stack"
+          size="wrap"
+          columns={COLUMN_CLASS}
+          box=""
+          tableClass="table-fixed"
+          headClass="bg-background sticky top-0 z-10"
+          rowClass={ROW_CLASS}
+          group={(row) => ({
+            className: row.original.source.off || row.original.removed ? "text-muted-foreground" : undefined,
           })}
-        </tbody>
-      </table>
+        />
+      </RowPartsOf>
     </div>
+  )
+}
+
+function TtlCell({ row }: { row: RecordRow }) {
+  const { t } = useTranslation()
+  const { ttl } = row.next
+  return (
+    <>
+      <PhoneLabel text={t("zones.ttl")} info={t("zones.ttlInfo")} />
+      <span className="flex flex-col gap-1">
+        <Seconds value={row.ttl} className={ttl != null ? "text-muted-foreground line-through" : ""} />
+        {ttl != null ? <Seconds value={String(ttl)} /> : null}
+      </span>
+    </>
+  )
+}
+
+function DataCell({ row }: { row: RecordRow }) {
+  const { t } = useTranslation()
+  const { apex } = useRowParts()
+  const { data } = row.next
+  return (
+    <div className="flex items-baseline gap-3">
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <DataValue
+          type={row.type}
+          apex={apex}
+          data={row.data}
+          labeled
+          className={data ? "text-muted-foreground line-through" : row.removed ? "line-through" : ""}
+        />
+        {data ? <DataValue type={row.type} apex={apex} data={data} /> : null}
+        <RowNotes lines={row.notes} />
+      </div>
+      {row.source.off ? <span className="text-muted-foreground shrink-0 font-sans">{t("zones.off")}</span> : null}
+    </div>
+  )
+}
+
+function ActionsCell({ row }: { row: RecordRow }) {
+  const { editing } = useRowParts()
+  if (editing === undefined) return null
+  return (
+    <RecordActions
+      line={row.source}
+      owner={row.owner}
+      type={row.type}
+      menu={editing.menu(row.source)}
+      mark={row.mark}
+      recordExpiry={editing.recordExpiry}
+      onAction={editing.onAction}
+      onUndo={editing.onUndo}
+      onUndoReplace={editing.onUndoReplace}
+    />
   )
 }
 
