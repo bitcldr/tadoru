@@ -236,6 +236,29 @@ test("the size of a row that wraps sets its cells at the top, with the padding o
   assert.deepEqual([has(row(), "max-md:pt-2.5"), has(row(), "max-md:py-2.5")], [true, false])
 })
 
+// A cell that names its row is a header of the row, so a screen reader reads it with each other
+// cell of the row. A class of the header row goes on that row alone.
+test("the cell of a row header column names its row, and the header row takes its own class", () => {
+  render(<Fruits phone="keep" rowHeader="name" headRowClass="max-md:grid" rowClass="max-md:flex" />)
+  const names = screen.getAllByRole("rowheader")
+  assert.deepEqual(texts(names), ["apple", "pear", "plum"])
+  assert.deepEqual(
+    names.map((name) => [name.tagName, name.getAttribute("scope"), has(name, "text-left"), has(name, "font-normal")]),
+    Array.from({ length: 3 }, () => ["TH", "row", true, true]),
+  )
+  // The other cells of a row stay cells, after the header of the row.
+  assert.deepEqual(
+    bodyRows().map((row) => within(row).getAllByRole("cell").length),
+    [2, 2, 2],
+  )
+  const [head, ...rows] = screen.getAllByRole("row")
+  assert.deepEqual([has(head ?? null, "max-md:grid"), has(head ?? null, "max-md:flex")], [true, false])
+  assert.deepEqual(
+    rows.map((row) => has(row, "max-md:grid")),
+    [false, false, false],
+  )
+})
+
 test("a cell stays mounted when the table draws again with new functions", async () => {
   const user = userEvent.setup()
   const view = render(<Fruits group={() => ({ under: null })} rowClass="a" />)

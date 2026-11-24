@@ -77,6 +77,35 @@ test("the width guard finds a width with a prefix", () => {
   for (const name of ["px-3", "font-normal", "max-md:hidden", "break-words"]) assert.doesNotMatch(name, WIDTH, name)
 })
 
+// Each change is a row of the table: the label of the setting as the header of its row, then the
+// old value and the new value, in the order of the changes. A setting that applies only after a
+// restart says so under its label.
+test("each change is a row named by its setting, with its old and its new value", async () => {
+  const table = await opened([LIST, { ...SHORT, restart: true }])
+  assert.equal(table.getAttribute("aria-label"), words("settings.reviewTitle"))
+  const rows = within(table)
+    .getAllByRole("row")
+    .filter((row) => within(row).queryAllByRole("rowheader").length > 0)
+  assert.deepEqual(
+    rows.map((row) => within(row).getByRole("rowheader").textContent),
+    [
+      words("settingsFields.server.forwarders.label"),
+      `${words("settingsFields.server.max_retries.label")}${words("settings.restartRow")}`,
+    ],
+  )
+  assert.deepEqual(
+    rows.map((row) =>
+      within(row)
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent),
+    ),
+    [
+      ["192.0.2.1", "192.0.2.1tls://dns.example (192.0.2.2)"],
+      ["2", "5"],
+    ],
+  )
+})
+
 // From the width of md, a fixed layout gives each of the three columns a third of the table,
 // whatever the others hold. The table is as wide as the drawer, so nothing overflows.
 test("on a wide drawer the review table gives each column its own third", async () => {

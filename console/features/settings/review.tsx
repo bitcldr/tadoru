@@ -5,10 +5,12 @@ import {
   RiTimeFill,
   type RemixiconComponentType,
 } from "@remixicon/react"
-import { Fragment, useEffect, useRef, useState } from "react"
+import { createColumnHelper, tableFeatures, useTable } from "@tanstack/react-table"
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { ProblemLines } from "@/components/feedback/states"
+import { type ColumnClass, DataTable } from "@/components/tables/data-table"
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
 import { ValueView } from "@/features/settings/value"
 import { Button } from "@/components/ui/button"
@@ -78,7 +80,6 @@ export function Review(props: ReviewProps) {
   const reviewable = changes.length > 0 && !blocked
   const restart = restartLine(file, check, changes)
   const lines = checkLines(check, changes.length)
-  const refused = check?.kind === "refused" ? check : null
   // A refusal with no row of this list, and a failed check, show the words
   // of the server above the list. A refused field with no row gives its label
   // before them.
@@ -153,60 +154,7 @@ export function Review(props: ReviewProps) {
               </p>
             )}
             {restart ? <p className="text-sm">{t(restart.key, restart.values)}</p> : null}
-            {/* Each column takes a third of the table, whatever the others
-                hold. A value breaks at any letter, so with an automatic
-                layout a long list or refusal squeezed a short value to one
-                letter, such as "24/5" and "6". On a phone, the
-                label takes its own line over the two values, so each value
-                has half of the drawer. A refusal takes its own row under its
-                change, as wide as the table. */}
-            <div className="overflow-x-auto rounded-lg border">
-              <table className="w-full table-fixed text-sm max-md:block">
-                <thead className="bg-muted/50 text-left max-md:block">
-                  <tr className="max-md:grid max-md:grid-cols-2">
-                    <th scope="col" className="px-3 py-1.5 font-normal max-md:sr-only">
-                      {t("settings.reviewSetting")}
-                    </th>
-                    <th scope="col" className="px-3 py-1.5 font-normal">
-                      {t("settings.reviewOld")}
-                    </th>
-                    <th scope="col" className="px-3 py-1.5 font-normal">
-                      {t("settings.reviewNew")}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="max-md:block">
-                  {changes.map((change) => (
-                    <Fragment key={change.key}>
-                      <tr className="border-t align-top max-md:grid max-md:grid-cols-2">
-                        <th
-                          scope="row"
-                          className="px-3 py-2 text-left font-normal break-words max-md:col-span-2 max-md:pb-0"
-                        >
-                          <span className="block">{t(`settingsFields.${file}.${change.key}.label`)}</span>
-                          {waitsForRestart(file, check, change) ? (
-                            <span className="text-muted-foreground block text-xs">{t("settings.restartRow")}</span>
-                          ) : null}
-                        </th>
-                        <td className="px-3 py-2">
-                          <ValueView value={change.old} field={reviewField(fields, change.key)} entry={ENTRY} />
-                        </td>
-                        <td className="px-3 py-2">
-                          <ValueView value={change.new} field={reviewField(fields, change.key)} entry={ENTRY} sent />
-                        </td>
-                      </tr>
-                      {refused?.field === change.key ? (
-                        <tr className="max-md:block">
-                          <td colSpan={3} className="text-crimson px-3 pb-2 text-xs break-words max-md:block">
-                            {problemText(refused.problem, t)}
-                          </td>
-                        </tr>
-                      ) : null}
-                    </Fragment>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <ReviewTable file={file} fields={fields} changes={changes} check={check} />
           </FormDrawerBody>
           <FormDrawerFooter {...reviewFooter(saving)}>
             <FormDrawerCancel word="back" />
@@ -222,5 +170,117 @@ export function Review(props: ReviewProps) {
         </div>
       </FormDrawer>
     </>
+  )
+}
+
+type ColumnId = "setting" | "old" | "new"
+
+// Each column takes a third of the table, whatever the others hold. A value breaks at any letter,
+// so with an automatic layout a long list or refusal squeezed a short value to one letter, such as
+// "24/5" and "6". On a phone, the label takes its own line over the two values, so each value has
+// half of the drawer, and the head "Setting" is for a screen reader alone.
+const COLUMN_CLASS: Readonly<Record<ColumnId, ColumnClass>> = {
+  setting: { head: "px-3 max-md:sr-only", cell: "px-3 py-2 break-words max-md:col-span-2 max-md:pb-0" },
+  old: { head: "px-3", cell: "px-3 py-2" },
+  new: { head: "px-3", cell: "px-3 py-2" },
+}
+
+const GRID = "max-md:grid max-md:grid-cols-2"
+
+// On a phone the header is a block, so its background is under the line of its row. The row then
+// takes the background inside its line, and the line stays the color of the other lines.
+const HEAD_ROW = `${GRID} max-md:bg-muted/50 max-md:bg-clip-padding`
+
+const features = tableFeatures({})
+const helper = createColumnHelper<typeof features, Change>()
+
+// What the cells take from the review. The answer of the check comes after the review opens, so
+// the cells read it here, and the columns stay the same.
+type ReviewParts = { file: SettingsFile; fields: readonly Field[]; check: Check | null }
+const ReviewPartsOf = createContext<ReviewParts | null>(null)
+
+function useReviewParts(): ReviewParts {
+  const parts = useContext(ReviewPartsOf)
+  if (parts === null) throw new Error("A cell of the review needs its ReviewTable.")
+  return parts
+}
+
+// The changes, one row each: the label of the setting, the old value and the new value. A refusal
+// takes its own row under its change, as wide as the table.
+function ReviewTable({ file, fields, changes, check }: ReviewParts & { changes: Change[] }) {
+  const { t } = useTranslation()
+  const refused = check?.kind === "refused" ? check : null
+  const columns = useMemo(
+    () =>
+      helper.columns([
+        helper.display({
+          id: "setting" satisfies ColumnId,
+          header: t("settings.reviewSetting"),
+          cell: ({ row }) => <SettingCell change={row.original} />,
+        }),
+        helper.display({
+          id: "old" satisfies ColumnId,
+          header: t("settings.reviewOld"),
+          cell: ({ row }) => <ValueCell change={row.original} side="old" />,
+        }),
+        helper.display({
+          id: "new" satisfies ColumnId,
+          header: t("settings.reviewNew"),
+          cell: ({ row }) => <ValueCell change={row.original} side="new" />,
+        }),
+      ]),
+    [t],
+  )
+  const table = useTable({ features, columns, data: changes, getRowId: (change) => change.key })
+  return (
+    <ReviewPartsOf value={{ file, fields, check }}>
+      <DataTable
+        table={table}
+        label={t("settings.reviewTitle")}
+        phone="keep"
+        size="list"
+        columns={COLUMN_CLASS}
+        rowHeader={"setting" satisfies ColumnId}
+        box="overflow-x-auto rounded-lg border"
+        tableClass="table-fixed max-md:block"
+        headClass="bg-muted/50 text-foreground max-md:block max-md:bg-transparent"
+        headRowClass={HEAD_ROW}
+        rowClass={GRID}
+        group={(row) => ({
+          className: "max-md:block",
+          after:
+            refused?.field === row.original.key ? (
+              <tr className="max-md:block">
+                <td colSpan={3} className="text-crimson px-3 pb-2 text-xs break-words max-md:block">
+                  {problemText(refused.problem, t)}
+                </td>
+              </tr>
+            ) : null,
+        })}
+      />
+    </ReviewPartsOf>
+  )
+}
+
+function SettingCell({ change }: { change: Change }) {
+  const { t } = useTranslation()
+  const { file, check } = useReviewParts()
+  return (
+    <>
+      <span className="block">{t(`settingsFields.${file}.${change.key}.label`)}</span>
+      {waitsForRestart(file, check, change) ? (
+        <span className="text-muted-foreground block text-xs">{t("settings.restartRow")}</span>
+      ) : null}
+    </>
+  )
+}
+
+function ValueCell({ change, side }: { change: Change; side: "old" | "new" }) {
+  const { fields } = useReviewParts()
+  const field = reviewField(fields, change.key)
+  return side === "old" ? (
+    <ValueView value={change.old} field={field} entry={ENTRY} />
+  ) : (
+    <ValueView value={change.new} field={field} entry={ENTRY} sent />
   )
 }

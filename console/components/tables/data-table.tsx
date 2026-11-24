@@ -100,6 +100,11 @@ type DataTableProps<TFeatures extends TableFeatures, TData extends RowData> = {
   tableClass?: string
   // The class of the header row group, such as a sticky header.
   headClass?: string
+  // The class of the header row, such as a grid on a phone.
+  headRowClass?: string
+  // The id of the column whose cell names its row. That cell is a header of its row (<th
+  // scope="row">), so a screen reader reads it with each other cell of the row.
+  rowHeader?: string
   // False leaves the header row out, as a table of one cell per row on a phone does.
   withHead?: boolean
   // What a header cell shows in place of the header of its column, such as a button that sorts.
@@ -133,6 +138,8 @@ export function DataTable<TFeatures extends TableFeatures, TData extends RowData
   boxRef,
   tableClass,
   headClass,
+  headRowClass,
+  rowHeader,
   withHead = true,
   heading,
   sortOf,
@@ -149,19 +156,23 @@ export function DataTable<TFeatures extends TableFeatures, TData extends RowData
 
   // The cells of one row. Where lines follow under the row, the cells have no padding at the bottom.
   const cells = (row: Row<TFeatures, TData>, under: boolean, extra?: RowGroup["cellClass"]) =>
-    row.getAllCells().map((cell: Cell<TFeatures, TData>) => (
-      <td
-        key={cell.id}
-        className={cn(
-          under ? pad.above : pad.cell,
-          stack && "max-md:block max-md:p-0",
-          extra?.(cell.column.id),
-          columns[cell.column.id]?.cell,
-        )}
-      >
-        <FlexRender cell={cell} />
-      </td>
-    ))
+    row.getAllCells().map((cell: Cell<TFeatures, TData>) => {
+      const className = cn(
+        under ? pad.above : pad.cell,
+        stack && "max-md:block max-md:p-0",
+        extra?.(cell.column.id),
+        columns[cell.column.id]?.cell,
+      )
+      return cell.column.id === rowHeader ? (
+        <th key={cell.id} scope="row" className={cn("text-left font-normal", className)}>
+          <FlexRender cell={cell} />
+        </th>
+      ) : (
+        <td key={cell.id} className={className}>
+          <FlexRender cell={cell} />
+        </td>
+      )
+    })
 
   // The row of the cells. On a phone, the stacked row has the padding that its cells drop.
   const line = (row: Row<TFeatures, TData>, under: boolean, className: string | undefined, children: ReactNode) => (
@@ -180,7 +191,7 @@ export function DataTable<TFeatures extends TableFeatures, TData extends RowData
         {withHead ? (
           <thead className={cn("text-muted-foreground text-left", stack && "max-md:hidden", headClass)}>
             {table.getHeaderGroups().map((headerGroup) => (
-              <tr key={headerGroup.id} className={cn(pad.headRow, "border-b")}>
+              <tr key={headerGroup.id} className={cn(pad.headRow, "border-b", headRowClass)}>
                 {headerGroup.headers.map((header) => (
                   <th
                     key={header.id}
