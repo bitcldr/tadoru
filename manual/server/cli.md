@@ -1,17 +1,17 @@
 # The command line
 
-`tadoru` with no subcommand runs the server. Every subcommand reads or changes something
-and then exits. Most of them work whether or not a server is running. Some need it running:
-`health`, `cache show`, the `blocking` commands, `secret list`, and the `zone` commands `list`, `records`, `change`, `create`, `delete`, `enable` and `disable`,
-which work on the zones of the running server. A `config`
-command that changes something goes through the server's socket where a server answers, and
-takes the [state root](glossary.md#state-root)'s lock where none does. The `accounts` commands let the database order
-the writers, and a backup copies a live state root. `config validate` asks a running server to
-check `server.toml`, `node.toml`, `blocking.toml` and `clients.toml`, and reads a file on its own
-where no server answers. `config show` asks nothing and reads on its own. `blocklist import`
-goes through the socket where a server answers, and takes the state root's lock where none does.
-Some need the server stopped, such as `restore` and `rewrite`, because they replace the files the
-server is reading.
+`tadoru` with no subcommand runs the server. Every subcommand reads or changes something and then
+exits. Most of them work whether or not a server is running. Some need it running: `health`, `cache
+show`, the `blocking` commands and `secret list`. So do the `zone` commands `list`, `records`,
+`change`, `create`, `delete`, `enable` and `disable`, which work on the zones of the running server.
+A `config` command that changes something goes through the server's socket where a server answers,
+and takes the [state root](glossary.md#state-root)'s lock where none does. The `accounts` commands
+let the database order the writers, and a backup copies a live state root. `config validate` asks a
+running server to check `server.toml`, `node.toml`, `blocking.toml` and `clients.toml`, and reads a
+file on its own where no server answers. `config show` asks nothing and reads on its own. `blocklist
+import` goes through the socket where a server answers, and takes the state root's lock where none
+does. Some need the server stopped, such as `restore` and `rewrite`, because they replace the files
+the server is reading.
 
 ```
 tadoru [--data-dir DIR] [--config-dir DIR] [--state-dir DIR] [--runtime-dir DIR]
@@ -107,12 +107,11 @@ last-administrator rule still holds, because the check and the change are one
 transaction.
 
 A restore can replace `auth.sqlite`, so it keeps the `accounts` commands out while it runs. Each
-command holds `auth.lock` in the state root shared, `list` included, and a restore holds it
-exclusive, behind `auth.gate`, which keeps a new command out while the restore waits for one that
-runs. A `tadoru rewrite` of `auth.sqlite` holds them the same way. A command that finds a restore
-or a rewrite there refuses at once and reads and changes no account. Run it again when that has
-finished. After a restore that stopped half-way, the commands refuse
-until the same archive runs again.
+command holds `auth.lock` in the state root shared, `list` included. A restore holds it exclusive,
+behind `auth.gate`. That gate keeps a new command out while the restore waits for one that runs. A
+`tadoru rewrite` of `auth.sqlite` holds them the same way. A command that finds a restore or a
+rewrite there refuses at once and reads and changes no account. Run it again when that has finished.
+After a restore that stopped half-way, the commands refuse until the same archive runs again.
 
 What proves the command to a running server is the kernel. The uid on the other end of the
 socket arrives with the connection, and a server accepts its own uid and root. There is no
@@ -174,11 +173,12 @@ A zone is two files, so `validate` takes the zone's directory and reads both:
 cannot be read without the name that `zone.toml` declares.
 
 With a server running, `validate` sends `server.toml`, `node.toml`, `blocking.toml` or
-`clients.toml` to the server's dry run (`POST /api/server/check`, `POST /api/node/check`,
-`POST /api/blocking/check` or `POST /api/clients/check` in [the API](api.md)). The server checks the
-file as it would check `config apply` of the same file, against the configuration that runs, and
-changes nothing. So it finds what the file alone cannot show, for example a forward that points at
-this node. The answer says that the server checked it, and against which revision:
+`clients.toml` to the server's dry run. The routes are `POST /api/server/check`, `POST
+/api/node/check`, `POST /api/blocking/check` or `POST /api/clients/check`, in [API
+Reference](api.md). The server checks the file as it would check `config apply` of the same file,
+against the configuration that runs, and changes nothing. So it finds what the file alone cannot
+show, for example a forward that points at this node. The answer says that the server checked it,
+and against which revision:
 
 ```
 ./new/node.toml: valid. The running server checked it against revision 41
@@ -196,35 +196,35 @@ The check binds no listener, so a port in use, or a port that the server may not
   and `validate` says that the running server did not check the file. A save keeps at least four
   places, so `config apply` still goes through. Run `validate` again in a moment.
 
-With the server stopped, `config apply` and `config edit` hold the forwarders of `server.toml` to
-the proxy settings of the `node.toml` of the active configuration, not of the config root,
-because that is the `node.toml` that the write pairs the file with. So an encrypted forwarder with
-no addresses passes where the active configuration sends the forwarders through a SOCKS5 proxy.
-An active configuration whose `node.toml` is gone, or differs from what was recorded for it, is
-refused. `validate` takes no lock, so with no server to ask, and with `--alone`, it checks the
-file alone, and leaves the routes of the forwarders to the write. With no server to ask, it says
-so on the line after `valid`. With a server running,
-`config apply` and `config edit` leave that check to the server, which makes it under the lock of
-its write.
+With the server stopped, `config apply` and `config edit` check the forwarders of `server.toml`
+against proxy settings. Those are the proxy settings of the `node.toml` of the active configuration,
+not of the config root. That is the `node.toml` that the write pairs the file with. So an encrypted
+forwarder with no addresses passes where the active configuration sends the forwarders through a
+SOCKS5 proxy. An active configuration whose `node.toml` is gone, or differs from what was recorded
+for it, is refused. `validate` takes no lock. So with no server to ask, and with `--alone`, it
+checks the file alone. It leaves the routes of the forwarders to the write. With no server to ask,
+it says so on the line after `valid`. With a server running, `config apply` and `config edit` leave
+that check to the server, which makes it under the lock of its write.
 
 A refusal of the server is a failure, with the file, the setting and the line. Where the server
 names its own copy of the file, the message names the file that you passed instead. A server that
-will not check now, for example one that is stopping or busy, is a failure too, and the answer says
-`The running server did not check` the file, because nothing checked it.
+will not check now, for example one that is stopping or busy, is a failure too. The answer says `The
+running server did not check` the file, because nothing checked it.
 
 A server that does not let your user check is not a refusal of the file. The socket admits the
 server's own user and root. For any other user the file is read alone, and the answer says that the
 server did not let this user check.
 
-The file is read alone, as with no server installed, when no server answers on the socket, when the
-socket cannot be reached, or when the server takes the request and closes it, or gives no answer in
-40 seconds. A server from before the dry run, an old process during an upgrade, has no dry run of
-the file, and then the file is read alone too. A server without the dry run of `blocking.toml`
-reads that file alone in the same way. A file other than these four, such as `zone.toml`, is
-always read alone. So is every file with `--alone`. Use it for a file of another node, which the
-configuration of this server must not decide, and for a check of the file without the running
-server. The answer then says `valid. Read alone, because` and the reason. The exit code does not
-depend on who checked the file: 0 for a pass, and 1 for a refusal or a file that nothing checked.
+The file is read alone, as with no server installed, when no server answers on the socket. It is
+also read alone when the socket cannot be reached. The same holds when the server takes the request
+and closes it, or gives no answer in 40 seconds. A server from before the dry run, an old process
+during an upgrade, has no dry run of the file. Then the file is read alone too. A server without the
+dry run of `blocking.toml` reads that file alone in the same way. A file other than these four, such
+as `zone.toml`, is always read alone. So is every file with `--alone`. Use it for a file of another
+node, which the configuration of this server must not decide. Use it also for a check of the file
+without the running server. The answer then says `valid. Read alone, because` and the reason. The
+exit code does not depend on who checked the file. It is 0 for a pass, and 1 for a refusal or a file
+that nothing checked.
 
 `--json` prints one object. `checked_by` is `server` or `file`. A pass of the server holds the
 answer of the dry run: `revision`, `unchanged`, `waits_for_restart` and `results_owed`, with
@@ -232,11 +232,11 @@ answer of the dry run: `revision`, `unchanged`, `waits_for_restart` and `results
 `problem` and `results_owed`. A server that did not check the file gives `checked: false` in place
 of `valid`, with `status`, `type` and `problem`. A file read alone holds `read_alone`, the reason.
 
-`validate` reads a zone alone. A zone can also hold dynamic updates in its journal in the
-state root, and `validate` does not read that journal. The server checks each zone with the updates
-of its journal when you apply the change, and a change that it refuses writes nothing. So an edit
-that `validate` passes can still be refused by `config apply`, for example an MX record at a name
-that an update made an alias.
+`validate` reads a zone alone. A zone can also hold dynamic updates in its journal in the state
+root, and `validate` does not read that journal. The server checks each zone with the updates of its
+journal when you apply the change, and a change that it refuses writes nothing. So `config apply`
+can still refuse an edit that `validate` passes. An example is an MX record at a name that an update
+made an alias.
 
 The name decides how a file is read, so a copy has to keep it. `server.toml` works, and
 `server.toml.new` is refused with a message naming the files this build checks. A refusal
@@ -264,18 +264,18 @@ A new `tadoru config edit clients.toml` opens the text that runs, and not this c
 what you typed is at /run/tadoru/edit-4242-1761480000-0-clients.toml
 ```
 
-Where a change landed while you typed, the server refuses the save, and `apply` of the copy is not
-the way back, because it replaces that change. The message says to run `tadoru config edit` again
-and to carry your change over from the copy:
+Where a change landed while you typed, the server refuses the save. `apply` of the copy is not the
+way back, because it replaces that change. The message says to run `tadoru config edit` again and to
+carry your change over from the copy:
 
 ```
 The configuration changed while you typed. Run `tadoru config edit clients.toml` again, and carry your change over from the copy
 what you typed is at /run/tadoru/edit-4242-1761480000-0-clients.toml
 ```
 
-A refused change is checked again when you send it again, so fix what refused it first: the text,
-or the machine, such as a port in use or a certificate file that is not there yet. A change that
-landed is not applied twice: the same text sent again prints that the file is unchanged.
+A refused change is checked again when you send it again. So fix what refused it first. That can be
+the text, or the machine, such as a port in use or a certificate file that is not there yet. A
+change that landed is not applied twice: the same text sent again prints that the file is unchanged.
 
 `rollback` writes the old content as a new revision rather than moving a pointer
 backwards. The history keeps going forwards, so it loses nothing about which revision ran.
@@ -290,81 +290,82 @@ It is the way out of a record that does not read. A save of a list that is not t
 of `blocking.toml` that takes its source away, is applied as two changes. The server records the
 list in `pending-lists.toml` before the first, so a stop between the two does not lose it. Where
 that record is damaged, larger than 4 MiB, or of another history, the server applies no edit of a
-file and says so. After `recover-pending`, the list is a file that no source names: it enters once
-a path source names it, and the next change writes the running list over it and keeps its bytes in
+file and says so. After `recover-pending`, the list is a file that no source names. It enters once a
+path source names it. The next change writes the running list over it and keeps its bytes in
 `overwritten/`.
 
 A rollback keeps the serial of each zone going forward, so that a secondary takes the zone that it
-puts back. It counts from the serial witness, `serials.sqlite`: the last serial that the name of
-the zone, its apex, served under any zone id, and each serial that the apex serves now, under any
-zone id. The served serials are these:
+puts back. It counts from the last serial that the apex served under any zone id, which the serial
+witness `serials.sqlite` holds, and from each serial that the apex serves now, under any zone id.
+The served serials are these:
 
 - the serial of each zone at the apex in the running server, a stopped zone with the SOA of its
   files
 - the serial of the files of each zone of the running revision at the apex
-- for a dynamic zone, the serial after the last whole update in its journal, where the running
-  revision marks that journal and does not list the zone as unmarked
+- for a dynamic zone, the serial after the last whole update in its journal. This applies where the
+  running revision marks that journal and does not list the zone as unmarked
 
-Where one of them is ahead of the serial witness, and the old `records.zone` of the zone has a
-serial behind it, the rollback writes the next serial by the `serial` scheme of the zone into the
-SOA line of that file. It counts from the served serial that is ahead of the others. Where the
-serial witness is ahead of each, or equal, the rollback keeps the serial of the old revision, and
-the revision moves it past the serial witness as it serves the zone, once, with no change of a
-record. A serial that is the same as the served one moves too, where the records differ. The rest of the
-file stays as the old revision wrote it. Where an `$INCLUDE` line splits the file, the rollback
-writes the whole zone into `records.zone`, and the log has a warning. The file that the line named
-stays, and nothing reads it. A `records.zone` that ends in a backslash that escapes nothing is
-written whole too, with the same records and without the backslash. A `records.zone` with a
-backslash right before a CRLF line end keeps its layout: the rollback writes each such backslash as
-`\013`, so the word keeps the CR and the warning goes.
+Take the case where one of them is ahead of the serial witness and the old `records.zone` of the
+zone has a serial behind it. There the rollback writes the next serial by the `serial` scheme of the
+zone into the SOA line of that file. It counts from the served serial that is ahead of the others.
+Where the serial witness is ahead of each, or equal, the rollback keeps the serial of the old
+revision. The revision then moves it past the serial witness as it serves the zone, once, with no
+change of a record. A serial that is the same as the served one moves too, where the records differ.
+The rest of the file stays as the old revision wrote it. Where an `$INCLUDE` line splits the file,
+the rollback writes the whole zone into `records.zone`, and the log has a warning. The file that the
+line named stays, and nothing reads it. A `records.zone` that ends in a backslash that escapes
+nothing is written whole too, with the same records and without the backslash. A `records.zone` with
+a backslash right before a CRLF line end keeps its layout. The rollback writes each such backslash
+as `\013`, so the word keeps the CR and the warning goes.
 
 A zone that the running revision does not hold, such as one deleted since, counts from the serial
-witness of its apex, which still holds the serials that the zone served. A zone whose name changed
-since counts from the name that the old revision gives it: the serials of the other name do not
-count.
+witness of its apex. The witness still holds the serials that the zone served. A zone whose name
+changed since counts from the name that the old revision gives it: the serials of the other name do
+not count.
 
 A serial never refuses a rollback. Where no serial can be chosen, the rollback lands, and the zone
-stops: it answers SERVFAIL for every name with the reason `witness`, and the health report names
-it. That happens where no serial is ahead of every serial that the apex served or serves now, or
-where the file with the new serial passes the size bound of one file or of the whole
-configuration, or cannot take the serial. A restart lifts the stop: the start judges the zone
-against the serial witness alone, and moves its serial past it.
+stops. It answers SERVFAIL for every name with the reason `witness`, and the health report names it.
+That happens where no serial is ahead of every serial that the apex served or serves now. It happens
+also where the file with the new serial passes the size bound of one file or of the whole
+configuration. It happens where the file cannot take the serial, too. A restart lifts the stop: the
+start judges the zone against the serial witness alone, and moves its serial past it.
 
-A rollback with the server stopped holds no serial witness, and an apex with no row has nothing
-in it to count from. Such a rollback counts from what the zone serves now alone. With the server
-stopped, where it cannot choose a serial, it keeps the serial of the old revision with a warning
-in the log, and the zone does not stop: the next start judges the zone against the serial witness,
-and moves its serial past it.
+A rollback with the server stopped holds no serial witness, and an apex with no row has nothing in
+it to count from. Such a rollback counts from what the zone serves now alone. With the server
+stopped, where it cannot choose a serial, it keeps the serial of the old revision with a warning in
+the log. The zone does not stop. The next start judges the zone against the serial witness, and
+moves its serial past it.
 
-It reaches the ten revisions before the one running now. Their content stays on disk, and
-each change deletes what is older than that. The history is longer than the content, because
-the audit row for a change outlives its files. `GET /api/revisions` lists the history,
-`GET /api/revisions/N/difference` says what a rollback to revision N changes, and a rollback to a
-revision whose content is gone is refused with the name of the missing directory.
+It reaches the ten revisions before the one running now. Their content stays on disk, and each
+change deletes what is older than that. The history is longer than the content, because the audit
+row for a change outlives its files. `GET /api/revisions` lists the history. `GET
+/api/revisions/N/difference` says what a rollback to revision N changes. A rollback to a revision
+whose content is gone is refused with the name of the missing directory.
 
 A rollback that changes a stub zone which holds the journal of a primary zone, or turns it into a
-primary, is refused with `this stub holds the journal of a primary zone, and this rollback changes
-it`, whether or not that journal ends in a freeze. A rollback that removes the stub, or leaves it as
-it is, goes through. Delete the stub with `tadoru zone delete` while the server runs, or, with the
-server stopped, roll back first to a revision that does not hold the stub. Then roll back: the
-rollback makes the zone again. Before the start has read the journals, a rollback that makes a zone over a journal
-that ends in a freeze is refused as for a frozen zone, so wait for the start, then roll back.
+primary, is refused. This holds whether or not that journal ends in a freeze. The refusal says `this
+stub holds the journal of a primary zone, and this rollback changes it`. A rollback that removes the
+stub, or leaves it as it is, goes through. Delete the stub with `tadoru zone delete` while the
+server runs. Or, with the server stopped, roll back first to a revision that does not hold the stub.
+Then roll back: the rollback makes the zone again. Before the start has read the journals, a
+rollback that makes a zone over a journal that ends in a freeze is refused as for a frozen zone. So
+wait for the start, then roll back.
 
 While the server runs, each run of `rollback` sends one random `Idempotency-Key` of its own, and no
 message shows it. The command sends the same rollback again, with the same key, where the answer is
-lost, where the server answers `503`, except `503 stopping`, and where it answers `500`. It tries
-four times at most, a second apart. The server answers a try after one that landed with the answer
-of that one, so one run makes one rollback at most. A try after one that was refused gets the reason
-of the first, from a `409` with the type `/problems/already-refused`. Where no try settles, the
-command says that the rollback can have landed, and `GET /api/revisions` shows whether it did. It
-says the same, and stops at once, where the server stops or names a change that it has not settled
-after a try whose answer was lost, because that try can have landed. A new run has a new key, so
-where the first run landed, a new run makes a second revision with the same content.
+lost. It does so also where the server answers `503`, except `503 stopping`, and where it answers
+`500`. It tries four times at most, a second apart. The server answers a try after one that landed
+with the answer of that one, so one run makes one rollback at most. A try after one that was refused
+gets the reason of the first, from a `409` with the type `/problems/already-refused`. Where no try
+settles, the command says that the rollback can have landed, and `GET /api/revisions` shows whether
+it did. It says the same, and stops at once, in two cases after a try whose answer was lost. The
+server stops, or it names a change that it has not settled. That try can have landed. A new run has
+a new key, so where the first run landed, a new run makes a second revision with the same content.
 
-`apply` means "make this file the configuration", whatever is current, so a change that
-landed since you read the file is replaced. `edit` is the stricter one: it sends the
-revision it started from, and a change that arrived while you were typing is refused with
-the revision that moved. Your typing is kept, and the message says where.
+`apply` means "make this file the configuration", whatever is current, so a change that landed since
+you read the file is replaced. `edit` is the stricter one. It sends the revision it started from,
+and a change that arrived while you were typing is refused with the revision that moved. Your typing
+is kept, and the message says where.
 
 Nothing here writes a configuration file by itself. Every change goes through the same
 write path the API uses, which is what keeps one writer, one audit log and one sequence of
@@ -451,22 +452,23 @@ tadoru blocklist refresh hagezi-pro
 tadoru blocklist accept hagezi-pro --checksum 8f14e45fceea167a5a36dedd4bea2543474d7b1a5bfe6d3f6b2f1a3d7ba7f9c1
 ```
 
-All three work while the server runs: they ask it over its socket, the same way
-`tadoru config apply` does, and they need no token on the machine itself. With the server
-stopped they take the state root's lock and do the work themselves, which for `status` means
-reading what the server wrote last, and for the other two means fetching the list here and
-now. A list with a `path` is read from the running revision, as the server reads it, not from
-the config root. Where you edited the file or `blocking.toml` by hand while the server was
-stopped, `refresh` says that the edit waits for the next start. Before the first start no
-revision runs, so `refresh` of a list with a `path` is refused: start the server once. With the
-server stopped, `refresh` fetches through the outbound proxy of the running revision, with the
-password in `secrets/node/`, as the server does, and never direct where the proxy fails.
+All three work while the server runs. They ask it over its socket, the same way `tadoru config
+apply` does. They need no token on the machine itself. With the server stopped they take the state
+root's lock and do the work themselves. For `status` that means reading what the server wrote last.
+For the other two it means fetching the list here and now. A list with a `path` is read from the
+running revision, as the server reads it, not from the config root. Where you edited the file or
+`blocking.toml` by hand while the server was stopped, `refresh` says that the edit waits for the
+next start. Before the first start no revision runs, so `refresh` of a list with a `path` is
+refused: start the server once. With the server stopped, `refresh` fetches through the outbound
+proxy of the running revision, with the password in `secrets/node/`, as the server does. It never
+fetches direct where the proxy fails.
 
-`status` prints a block per list: where it reads from, its action, what it is serving, when the
-body arrived, what the last pass did, how often it is read, and the problem where there is one. A
-refused body is printed with the command that accepts it, so you can copy the line. The action is
-`block` or `allow`, and the count of rules beside `serving` counts the rules of that action. So
-for a list that blocks, which is every list today, the `@@` lines of the list are not in it.
+`status` prints a block per list. The block says where the list reads from, its action, what it is
+serving, and when the body arrived. It also says what the last pass did, how often it is read, and
+the problem where there is one. A refused body is printed with the command that accepts it, so you
+can copy the line. The action is `block` or `allow`, and the count of rules beside `serving` counts
+the rules of that action. So for a list that blocks, which is every list today, the `@@` lines of
+the list are not in it.
 
 `refresh` does not change when the list is next read on its own. It is an extra read, not a
 new schedule. One pass runs at a time, so a refresh asked for while the server is reading its
@@ -519,23 +521,23 @@ two changes, and both are in the audit trail.
 
 ### An import while the server runs
 
-Where a server answers on the socket of the runtime directory, the import goes to it, as
-`POST /api/blocking/import`. The socket of `--runtime-dir` chooses the server, whatever
-`--config-dir` and `--state-dir` say. Those two choose where an import with no server writes. The
-command reads the file first, with the same reader, so a bad line is refused with the same words
-and nothing is sent. The server reads `blocking.toml` of the revision that runs, not the file in the
-config root, and the change lands as one revision with the uid of the command in its audit row. On
-its socket the server takes the word of root and of the user that it runs as, and of no other user.
+Where a server answers on the socket of the runtime directory, the import goes to it, as `POST
+/api/blocking/import`. The socket of `--runtime-dir` chooses the server, whatever `--config-dir` and
+`--state-dir` say. Those two choose where an import with no server writes. The command reads the
+file first, with the same reader, so a bad line is refused with the same words and nothing is sent.
+The server reads `blocking.toml` of the revision that runs, not the file in the config root. The
+change lands as one revision with the uid of the command in its audit row. On its socket the server
+takes the word of root and of the user that it runs as, and of no other user.
 
 Each run makes one random `Idempotency-Key`. Where an answer is lost, or is a 503 or a 500 that
-settles nothing, the command sends the import again, with the same key and the same bytes. It
-tries at most four times, the first included, a second or more apart. A wait past 40 seconds
-for an answer counts as a lost answer. It waits what `Retry-After` asks for, up to 10 seconds, and
-stops where the server asks for more. A try after one that landed gets the answer of that one, so
-one run makes one revision. The line then says that a try whose answer was lost made it, and
-gives no count, because the server keeps none. The server keeps the key in its [ledger](glossary.md#ledger), in its state
-root, so this holds across a restart of the same server over the same roots. A server over other
-roots at the same socket never saw the first try, and takes the import as a new one.
+settles nothing, the command sends the import again. It uses the same key and the same bytes. It
+tries at most four times, the first included, a second or more apart. A wait past 40 seconds for an
+answer counts as a lost answer. It waits what `Retry-After` asks for, up to 10 seconds, and stops
+where the server asks for more. A try after one that landed gets the answer of that one, so one run
+makes one revision. The line then says that a try whose answer was lost made it, and gives no count,
+because the server keeps none. The server keeps the key in its [ledger](glossary.md#ledger), in its
+state root. So this holds across a restart of the same server over the same roots. A server over
+other roots at the same socket never saw the first try, and takes the import as a new one.
 
 The key makes a record of each import. So a file that adds nothing still makes a revision of its
 own, with the same `blocking.toml`, and the line says so:
@@ -545,20 +547,20 @@ revision 12 records this import: every one of the 3 names were already in the bl
 ```
 
 Where no answer settles the run, the command says that the import can have landed. It then reads
-what runs over the same socket, says how many of the names of the file the running revision
+what runs over the same socket. It says how many of the names of the file the running revision
 holds, and names any command that an answer named. What runs now is not what the run did: another
-change can have added or taken out the same names. The message ends with the command to run again,
-with each root of this run, `--config-dir`, `--state-dir` and `--runtime-dir`, and the file, each
-as an absolute path. So a run again works from any directory and reaches the same installation, also
-where the server stopped meanwhile and the run again takes the path with no server. A run again is safe: an import only adds, and where nothing is missing it
-makes one more revision. A refusal that the server keeps under the key, such as a bad line or a
-list past its bound, says that nothing was imported.
+change can have added or taken out the same names. The message ends with the command to run again.
+The command has each root of this run, `--config-dir`, `--state-dir` and `--runtime-dir`, and the
+file, each as an absolute path. So a run again works from any directory and reaches the same
+installation. This holds also where the server stopped meanwhile and the run again takes the path
+with no server. A run again is safe: an import only adds, and where nothing is missing it makes one
+more revision. A refusal that the server keeps under the key, such as a bad line or a list past its
+bound, says that nothing was imported.
 
-An export writes your entries and nothing from a published source. The names in a source
-belong to that source, and a copy of two million of them is somebody else's list with the
-provenance stripped off. A note beside an entry is written as a `#` comment above the name,
-so you keep it and read it. It goes nowhere on the way back in, because a comment is a
-comment.
+An export writes your entries and nothing from a published source. The names in a source belong to
+that source. A copy of two million of them is somebody else's list with the provenance stripped off.
+A note beside an entry is written as a `#` comment above the name, so you keep it and read it. It
+goes nowhere on the way back in, because a comment is a comment.
 
 `export` reads the file in the config root, so it works while the server runs.
 
@@ -620,15 +622,21 @@ the one to look at first.
 
 ## `tadoru zone`
 
-Print a record that a tool computes, list the zones of the running server, print the records of
-one, make a zone in it, delete one or turn one on or off, take a zone out of the configuration as
-one master file, put one in, write the updates of a zone into its files, freeze a zone for a hand
-edit and thaw it, make the journal of a zone again, state whether a zone was frozen, read and
-write the serial witness, or resume the zone clock.
+Use `tadoru zone` to do these things:
+
+- print a record that a tool computes;
+- list the zones of the running server, and print the records of one;
+- make a zone in the running server, delete one, or turn one on or off;
+- take a zone out of the configuration as one master file, and put one in;
+- write the updates of a zone into its files;
+- freeze a zone for a hand edit, and thaw it;
+- make the journal of a zone again, and state whether a zone was frozen;
+- read and write the serial witness;
+- resume the zone clock.
 
 `zone tlsa` prints the TLSA record that matches a certificate. A DANE client compares the
-certificate that a TLS server shows with this record, and a wrong hash makes it refuse the
-server, so the command takes the hash from the certificate itself.
+certificate that a TLS server shows with this record. A wrong hash makes it refuse the server. So
+the command takes the hash from the certificate itself.
 
 ```bash
 tadoru zone tlsa /etc/tadoru/certificate.pem --name dns.home.arpa
@@ -671,14 +679,14 @@ tadoru zone tlsa certificate.pem --port 853
 | `--name`     | none       | The host name. Without it the line starts with `_443._tcp` |
 
 The command reads the first certificate of the file and prints one line. Paste it into the
-`records.zone` of the zone that holds the name. Without `--name`, the owner is the two labels of
-the port, which the zone file completes with its own name. The defaults, `3 1 1`, name the public
-key of the server's own certificate. A certificate that renews with the same key keeps the record
-valid. One that renews with a new key needs a new record beside the old one, and the new
-certificate serves only after a client's cached TLSA set has expired: wait the lifetime of the set
-before you switch, then delete the old record (RFC 7671 section 8.1). The command hashes the first
-certificate of the file. For `dane-ta` or `pkix-ta`, give the file of the issuing certificate. The
-command takes no lock and reads no root, so it works with or without a server.
+`records.zone` of the zone that holds the name. Without `--name`, the owner is the two labels of the
+port, which the zone file completes with its own name. The defaults, `3 1 1`, name the public key of
+the server's own certificate. A certificate that renews with the same key keeps the record valid.
+One that renews with a new key needs a new record beside the old one. The new certificate serves
+only after a client's cached TLSA set has expired. Wait the lifetime of the set before you switch,
+then delete the old record (RFC 7671 section 8.1). The command hashes the first certificate of the
+file. For `dane-ta` or `pkix-ta`, give the file of the issuing certificate. The command takes no
+lock and reads no root, so it works with or without a server.
 
 `zone export` prints a zone as one master file. BIND reads the text, and so does `zone import`. A
 record with a refresh time ends its line with its `;refreshed=` mark, which another server reads as
@@ -687,36 +695,33 @@ record](zones.md#the-comment-of-a-record)). A zone with ANAME records prints the
 command names them on standard error, because this server alone reads those lines.
 
 Run `zone export` as the user of the server or as root. It asks the server over its socket, or it
-takes the lock of the state root and reads `control.sqlite`, and each of them is the server's
-alone:
+takes the lock of the state root and reads `control.sqlite`. Each of them is the server's alone:
 
 ```
 sudo -u tadoru tadoru zone export home-arpa > home.arpa.zone
 ```
 
 With the server stopped, the command takes the lock of the state root and prints the zone at its
-head: the files with the updates of its journal applied, as the server serves them after a start.
-It reads every file of the running revision, each checked against what was recorded for it, as
-the start reads them, so a damaged file of any zone stops it as it stops the start. It writes no
-file of the state root and makes none. It reads `control.sqlite` as a file that
-nothing changes, so a `control.sqlite` that is missing is refused and stays missing. A log that
-the last run left beside it, an older schema, a command that the last run did not finish, and a
-thaw that waits for its append are each refused with the advice to start the server once. A zone
-that the start would stop, for its journal or for the checks across the files, is refused with
-the reason. A journal that ends in a torn append is read up to it, and the command says so on
-standard error. A frozen zone prints the zone at its freeze, and an edit of its files in the
-config root is not in it until the thaw.
+head. That is the files with the updates of its journal applied, as the server serves them after a
+start. It reads every file of the running revision, each checked against what was recorded for it,
+as the start reads them. So a damaged file of any zone stops it as it stops the start. It writes no
+file of the state root and makes none. It reads `control.sqlite` as a file that nothing changes, so
+a `control.sqlite` that is missing is refused and stays missing. A log that the last run left beside
+it is refused with the advice to start the server once. So are an older schema, a command that the
+last run did not finish, and a thaw that waits for its append. A zone that the start would stop, for
+its journal or for the checks across the files, is refused with the reason. A journal that ends in a
+torn append is read up to it, and the command says so on standard error. A frozen zone prints the
+zone at its freeze. An edit of its files in the config root is not in it until the thaw.
 
-While the export holds the lock, a start of the server fails with the lock refusal, and the
-command says on standard error that it holds the lock. Start the server again once the export
-ends.
+While the export holds the lock, a start of the server fails with the lock refusal. The command says
+on standard error that it holds the lock. Start the server again once the export ends.
 
-While the server runs, the command asks it over its socket for the zone at its head, as it
-serves it, with every update that it accepted. A refusal of the server is the refusal of the
-command, with what the server said: a zone that it does not hold answers 404, and a zone that it
-stops for its journal answers 503. The command then reads nothing else. Where another command
-line holds the state root, such as a restore, and no server answers, the export refuses. So does
-a state root that a restore did not finish.
+While the server runs, the command asks it over its socket for the zone at its head. It asks for the
+zone as the server serves it, with every update that it accepted. A refusal of the server is the
+refusal of the command, with what the server said. A zone that it does not hold answers 404. A zone
+that it stops for its journal answers 503. The command then reads nothing else. Where another
+command line holds the state root, such as a restore, and no server answers, the export refuses. So
+does a state root that a restore did not finish.
 
 `zone import` makes a zone from a master file, or replaces the records of a zone, in one revision.
 `--name` makes a new zone that answers for that name, with its `zone.toml` and its `records.zone`.
@@ -729,11 +734,11 @@ that zone. The file must hold all the records of the zone, so an `$INCLUDE` in i
 command keeps the text of the file as it is, with its comments. The file is up to 16 MiB, the bound
 of one master file.
 
-While the server runs, the import goes to it over the socket, as the user of the server or as root,
-and the server checks the file and applies it. `--replace` reads the zone first, and sends the
-entity tag of that read, so a change that lands between the two is not written over. Each run sends
-one key of its own with the import. Where an answer is lost, or the server says that it has not
-settled, the command sends the same import again with the same key, up to four times. The server
+While the server runs, the import goes to it over the socket, as the user of the server or as root.
+The server checks the file and applies it. `--replace` reads the zone first, and sends the entity
+tag of that read, so a change that lands between the two is not written over. Each run sends one key
+of its own with the import. Where an answer is lost, or the server says that it has not settled, the
+command sends the same import again, with the same key. It tries up to four times. The server
 answers a try after one that landed with the answer of that one. So a retry never writes over a
 change that landed after it, and a zone that exists for `--name` is never one this run made. With
 the key, the same file again is a revision of its own, with the same files. The command waits 40
@@ -745,7 +750,7 @@ the file to `zones/<id>/records.zone` in the configuration root, then run `tador
 refusal says so.
 
 With the server stopped, the import takes the lock of the state root. Where the files of the zone in
-the config root differ from the running configuration, it refuses: the root holds an edit that the
+the config root differ from the running configuration, it refuses. The root holds an edit that the
 server has not applied, or misses a revision that the server has not written into it. Start the
 server, which settles the two, and import again.
 
@@ -759,19 +764,18 @@ tadoru zone import lab --name lab.example.org --serial date lab.zone
 The export can be larger than the files of the zone, because it writes every name in full. An
 export of more than 16 MiB, which is what one master file holds, does not import.
 
-`--merge` adds the records of a file to a zone that exists, and keeps the other records of the
-zone. It goes into the journal of the zone as one change of records, as `zone change` does, and
-moves the serial at most once. The names of the file are relative to the name of the zone. Each record of
-the file is an add, with the lifetime that the file gives it. The file is up to 1 MiB, with 10,000
-records at most, and an `$INCLUDE` line is refused. The SOA records of the file and its `;off`
-lines are skipped and counted, because the zone keeps its own SOA. A record that the zone does not
-serve takes the comment and the expiry time that the file gives it, and a record that the zone
-serves keeps its own.
+`--merge` adds the records of a file to a zone that exists, and keeps the other records of the zone.
+It goes into the journal of the zone as one change of records, as `zone change` does, and moves the
+serial at most once. The names of the file are relative to the name of the zone. Each record of the
+file is an add, with the lifetime that the file gives it. The file is up to 1 MiB, with 10,000
+records at most, and an `$INCLUDE` line is refused. The SOA records of the file and its `;off` lines
+are skipped and counted, because the zone keeps its own SOA. A record that the zone does not serve
+takes the comment and the expiry time that the file gives it. A record that the zone serves keeps
+its own.
 
-`--merge --replace-sets` also replaces each set that the file names. The records of such a set
-that the file does not hold leave the zone, and each record of the set takes the notes of the file,
-so a note that the file does not give is cleared. The sets that the file does not name stay as
-they are.
+`--merge --replace-sets` also replaces each set that the file names. The records of such a set that
+the file does not hold leave the zone. Each record of the set takes the notes of the file, so a note
+that the file does not give is cleared. The sets that the file does not name stay as they are.
 
 ```bash
 tadoru zone import lab --merge more.zone
@@ -785,24 +789,24 @@ $ tadoru zone import lab --merge more.zone
 zone lab: every record of more.zone is in effect already, 1 skipped. The serial stays 9
 ```
 
-A merge needs the server running, as the user of the server or as root, because only the running
-server writes the journal of the zone. With the server stopped, the command refuses before it reads
-the file, and names `--replace` for a file that holds every record of the zone. The command reads
-the version of the records first, and sends the merge against it with a key of its own, with the
-tries of `zone change`. So a merge whose answer was lost is never applied twice. If the records
-moved in between, the server refuses the merge with `409`, and nothing of the run landed. A
-refusal at a record of the file names the line of the file where the record starts, such as `line
-3 of more.zone`, with the text of the line.
+A merge needs the server running, as the user of the server or as root. Only the running server
+writes the journal of the zone. With the server stopped, the command refuses before it reads the
+file, and names `--replace` for a file that holds every record of the zone. The command reads the
+version of the records first. It sends the merge against it with a key of its own, with the tries of
+`zone change`. So a merge whose answer was lost is never applied twice. If the records moved in
+between, the server refuses the merge with `409`, and nothing of the run landed. A refusal at a
+record of the file names the line of the file where the record starts. The name reads like `line 3
+of more.zone`, and the text of the line follows.
 
-`zone list` prints one line for each zone of the running server: its id, its name, its kind, its
-state, its serial and its count of records, with how many of them `;off` lines turn off. The kind is
-`primary`, or `stub` for a stub zone where the server lists those, with no serial and no count. The
-state is `dynamic` for a zone with an update policy, `frozen` with the time of the freeze in UTC, or
-`static`. Where a zone does not answer as usual, the line ends with what it answers and why: `off`
-for a zone turned off, `stopped` for one that the server stops for its journal, `at_files` and
-`unsettled`.
-[A zone that answers SERVFAIL, or takes no update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update)
-says what each means. `--json` prints the answer of the server, one object for each zone.
+`zone list` prints one line for each zone of the running server. The line holds its id, its name,
+its kind and its state. It holds its serial and its count of records, with how many of them `;off`
+lines turn off. The kind is `primary`, or `stub` for a stub zone where the server lists those, with
+no serial and no count. The state is `dynamic` for a zone with an update policy, `frozen` with the
+time of the freeze in UTC, or `static`. Where a zone does not answer as usual, the line ends with
+what it answers and why: `off` for a zone turned off, `stopped` for one that the server stops for
+its journal, `at_files` and `unsettled`. [A zone that answers SERVFAIL, or takes no
+update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update) says what each means.
+`--json` prints the answer of the server, one object for each zone.
 
 ```
 $ tadoru zone list
@@ -812,16 +816,17 @@ old        old.test.      primary  static                                serial 
 corp       corp.example.  stub     static
 ```
 
-`zone records` prints the records of a zone of the running server, one line of a master file each,
-as the server serves them, with every update applied. A record that an `;off` line turns off prints
-as that line. `--json` prints the answer of the server, with the records of every page in one list.
-The server gives the records in pages of up to a thousand, in the order of their owners and types.
-Where the version of the records of the zone moves between two pages, the command reads the records
-again from the first page. An update, a checkpoint and an edit of a file of the zone move it, also
-an edit that changes no record, such as a comment. A change of another zone does not. Where that
-happens at each of three reads, the command says so. Run it again. A page that does not read is refused, and the command prints nothing of the zone. It needs
-the server running, as the user of the server or as root. A stub zone holds no records of its own, and the command says that its servers are in the
-files of its directory under `zones/` in the configuration root.
+`zone records` prints the records of a zone of the running server, one line of a master file each.
+They are as the server serves them, with every update applied. A record that an `;off` line turns
+off prints as that line. `--json` prints the answer of the server, with the records of every page in
+one list. The server gives the records in pages of up to a thousand, in the order of their owners
+and types. Where the version of the records of the zone moves between two pages, the command reads
+the records again from the first page. An update, a checkpoint and an edit of a file of the zone
+move it. So does an edit that changes no record, such as a comment. A change of another zone does
+not. Where that happens at each of three reads, the command says so. Run it again. A page that does
+not read is refused, and the command prints nothing of the zone. It needs the server running, as the
+user of the server or as root. A stub zone holds no records of its own. The command says that its
+servers are in the files of its directory under `zones/` in the configuration root.
 
 ```
 $ tadoru zone records lab
@@ -834,10 +839,10 @@ ns.lab.test. 300 IN A 192.0.2.53 ; changed 2026-11-01T10:00:00Z
 A record whose last change this server saw ends its line with a comment, `; changed <time>`, in UTC.
 A master file reads it as a comment, so the output still reads as a master file. If you import the
 output into a zone, each such text becomes the comment of its record, as `changed <time>`. Delete
-the comments first where you do not want them. A record with no known time has no comment: a record
-from before the server kept times, every record after a restore of a backup, every record of a zone
-changed while the server was stopped, and a zone where the server could not keep a time exact
-([Change times of records that are not
+the comments first where you do not want them. A record with no known time has no comment. That
+holds for a record from before the server kept times, and for every record after a restore of a
+backup. It holds for every record of a zone changed while the server was stopped. It holds also for
+a zone where the server could not keep a time exact ([Change times of records that are not
 known](troubleshooting.md#change-times-of-records-that-are-not-known)). Each machine keeps its own
 times. `--json` gives the time of each record as `modified_at`, in seconds since 1970, and leaves
 the field out where there is no time.
@@ -863,12 +868,12 @@ Four options change the notes of a record. Each one takes the record as a master
   zone with `record_expiry = true` takes an expiry time.
 - `--no-expires RECORD` clears the expiry time, so the record stays.
 
-The options of one record go to the server as one note, so a comment and an expiry time of one record
-are one line of the report. Two options that set one field of one record, such as `--comment` and
-`--no-comment`, are refused before the command sends anything. The command matches a record by its
-text. Two spellings of one record, such as with and without the lifetime, make two notes, and the
-server refuses them as `named-twice`. A note changes no record, so a change of notes alone keeps the
-serial.
+The options of one record go to the server as one note. So a comment and an expiry time of one
+record are one line of the report. Two options that set one field of one record, such as `--comment`
+and `--no-comment`, are refused before the command sends anything. The command matches a record by
+its text. Two spellings of one record, such as with and without the lifetime, make two notes, and
+the server refuses them as `named-twice`. A note changes no record, so a change of notes alone keeps
+the serial.
 
 ```bash
 tadoru zone change lab --add "www.lab.test. IN A 192.0.2.9" --remove "old.lab.test. IN A 192.0.2.8"
@@ -914,21 +919,21 @@ A new run makes a new key, so a refusal that the server kept for an earlier run 
 A refusal of a rule names the rule, the option and the number of the line, such as `line 2 of
 --off`. A refusal at a note names the record of the note, such as `the note of www.lab.test. IN A
 192.0.2.10`. The command needs the server running, as the user of the server or as root. The server
-refuses a frozen zone, a zone that is turned off, a stub zone, and a zone that is not a primary in
-one file (`kind`).
+refuses a frozen zone and a zone that is turned off. It refuses a stub zone, and a zone that is not
+a primary in one file (`kind`).
 
-`zone create` makes a primary zone in the running server, in one revision: its `zone.toml`, and a
-`records.zone` of the defaults with the SOA record and the NS record of one name server.
-`--name-server` names that server, and without it the command takes `zones.name_server` of
-`server.toml`. Give `--address` once for each address of the name server, where the name server is
-inside the zone. `zone delete` deletes the directory of a zone, in one revision. It refuses a frozen
-zone, so thaw it first. `zone enable` and `zone disable` set `enabled` in the `zone.toml` of a zone.
-A zone turned off answers no name, and its names go to the next route. The two commands read the
-zone, and send the change with the revision that they read. A zone that is on or off already
-changes nothing, and the command says so. `zone delete` deletes a stub zone too, with its files,
-and `zone enable` and `zone disable` turn a stub zone on and off. A stub that holds the journal of
-a primary zone refuses them, and the command gives the words of the server. `zone create` and
-`zone change` do not make or change a stub zone.
+`zone create` makes a primary zone in the running server, in one revision. The revision holds its
+`zone.toml` and a `records.zone`. That file holds the defaults, with the SOA record and the NS
+record of one name server. `--name-server` names that server, and without it the command takes
+`zones.name_server` of `server.toml`. Give `--address` once for each address of the name server,
+where the name server is inside the zone. `zone delete` deletes the directory of a zone, in one
+revision. It refuses a frozen zone, so thaw it first. `zone enable` and `zone disable` set `enabled`
+in the `zone.toml` of a zone. A zone turned off answers no name, and its names go to the next route.
+The two commands read the zone, and send the change with the revision that they read. A zone that is
+on or off already changes nothing, and the command says so. `zone delete` deletes a stub zone too,
+with its files, and `zone enable` and `zone disable` turn a stub zone on and off. A stub that holds
+the journal of a primary zone refuses them, and the command gives the words of the server. `zone
+create` and `zone change` do not make or change a stub zone.
 
 ```bash
 tadoru zone create lab --name lab.test --name-server ns.lab.test --address 192.0.2.53
@@ -937,23 +942,23 @@ tadoru zone enable lab
 tadoru zone delete lab
 ```
 
-The five commands need the server running, and go to it over the socket, as the user of the
-server or as root. With no server, each says so and changes nothing. Start the server, then run
-the command again. Each change is one revision, and the server refuses what it refuses for the
-same edit of the files, such as a change of a frozen zone. Where the answer of a change is lost,
-such as when the command is stopped, run it again:
+The five commands need the server running, and go to it over the socket, as the user of the server
+or as root. With no server, each says so and changes nothing. Start the server, then run the command
+again. Each change is one revision. The server refuses what it refuses for the same edit of the
+files, such as a change of a frozen zone. Where the answer of a change is lost, such as when the
+command is stopped, run it again:
 
 - A create of a zone that exists is refused. The refusal says that the create sent before can have
   landed, and `zone list` shows the zone. The id can also name a stub zone, and the refusal says
   that too.
-- A delete of a zone that is not there is refused, and the refusal says that the delete sent
-  before can have landed. `zone delete` deletes a stub zone too, so the refusal names no stub. An
-  older server that does not delete a stub answers with a refusal that names it, and the command
-  then says that the id names a stub zone.
+- A delete of a zone that is not there is refused, and the refusal says that the delete sent before
+  can have landed. `zone delete` deletes a stub zone too, so the refusal names no stub. An older
+  server that does not delete a stub answers with a refusal that names it. The command then says
+  that the id names a stub zone.
 - `zone enable` and `zone disable` read the zone again. Where the change sent before landed, the
-  server finds that the change changes nothing, and the command says that the zone is on or off
-  already. Where the configuration moved between the read and the change, the server refuses the
-  change, and the command says so. Run it again, which reads the zone again.
+  server finds that the change changes nothing. The command says that the zone is on or off already.
+  Where the configuration moved between the read and the change, the server refuses the change, and
+  the command says so. Run it again, which reads the zone again.
 - A change that the server has not settled when it answers can have landed. The refusal says so,
   and `zone list` shows whether it did. These commands send no `Idempotency-Key`, so the advice of
   the server to send the same key again does not apply to them.
@@ -1018,32 +1023,32 @@ files of the zone, it first writes them into `records.zone`, as a new revision. 
 freeze to the journal. A zone whose files hold every update gets no new revision. The freeze records
 the serial of the zone. The zone then answers as before, but it takes no update and no checkpoint
 until its thaw. A zone with no journal gets one that holds the freeze alone. A second run on a
-frozen zone writes nothing and says so. The command refuses a zone that the server stops, whose last
-update did not settle, that the configuration does not hold, or that its configuration turns off. It
-refuses a zone that serves its files, because nothing says which updates its files hold, and the
-refusal names the way out for its reason. Where the reason is `the journal is missing, and the next
-update makes it again`, make one update of the zone first: a change of its records through
-`POST /api/zones/{id}/records`, or an RFC 2136 update that its update policy allows. A zone that
-`$INCLUDE` splits over more than one file takes no change through the records route, so only the
-RFC 2136 update works there. The update makes the journal again, and then the freeze works.
-[Troubleshooting](troubleshooting.md) lists the other reasons. It also
-refuses while a command waits that the next start settles. While the server runs, the command goes
-to it over the socket, and the server first waits for the updates of the zone that it already took,
-at most for the deadline of a query, so they apply before the freeze. There a second run on a
-frozen zone is refused, because a freeze whose answer was lost can have landed. With the server
-stopped, the command takes the state root itself. While the zone is frozen, `config edit`, `config
-apply` and `zone import --replace` refuse to change its files: edit them in the configuration root
-with an editor instead.
+frozen zone writes nothing and says so. The command refuses a zone that the server stops, or whose
+last update did not settle. It refuses a zone that the configuration does not hold, or that its
+configuration turns off. It refuses a zone that serves its files, because nothing says which updates
+its files hold. The refusal names the way out for its reason. Where the reason is `the journal is
+missing, and the next update makes it again`, make one update of the zone first. Make a change of
+its records through `POST /api/zones/{id}/records`, or an RFC 2136 update that its update policy
+allows. A zone that `$INCLUDE` splits over more than one file takes no change through the records
+route, so only the RFC 2136 update works there. The update makes the journal again, and then the
+freeze works. [Troubleshooting](troubleshooting.md) lists the other reasons. It also refuses while a
+command waits that the next start settles. While the server runs, the command goes to it over the
+socket. The server first waits for the updates of the zone that it already took, at most for the
+deadline of a query. So they apply before the freeze. There a second run on a frozen zone is
+refused, because a freeze whose answer was lost can have landed. With the server stopped, the
+command takes the state root itself. While the zone is frozen, `config edit`, `config apply` and
+`zone import --replace` refuse to change its files. Edit them in the configuration root with an
+editor instead.
 
 `zone clock resume` ends a hold of the zone clock, the clock that the expiry sweep of a record
 reads. A step of the wall clock and a start after a crash hold that clock. So do a lost or damaged
-`aging.clock` and a failed write of it. No record expires while it holds. The resume trusts the wall clock
-as it is, so set the clock of the host first. A wall clock that reads earlier than this build is
-refused. The resume also ends the outage of a stopped server, so the clock holds back no record
+`aging.clock` and a failed write of it. No record expires while it holds. The resume trusts the wall
+clock as it is, so set the clock of the host first. A wall clock that reads earlier than this build
+is refused. The resume also ends the outage of a stopped server. So the clock holds back no record
 whose expiry time fell while the server was stopped. While the server runs, the command goes to it
-over the socket. With the server stopped, the command takes the state root and writes
-`aging.clock` itself. A damaged `aging.clock` goes to `aging.clock.damaged` first. A resume makes no
-command in the ledger: its record is a line of the log.
+over the socket. With the server stopped, the command takes the state root and writes `aging.clock`
+itself. A damaged `aging.clock` goes to `aging.clock.damaged` first. A resume makes no command in
+the ledger: its record is a line of the log.
 
 ```bash
 tadoru zone clock resume
@@ -1056,35 +1061,40 @@ tadoru zone freeze home-arpa
 ```
 
 `zone thaw` ends the freeze. It reads every file of the directory of the zone in the configuration
-root, checks the zone that they make, and makes it the zone in a new revision, and appends the thaw
-to the journal. The zone then takes updates again. Where the records changed, the serial in the SOA
-record must be ahead of the serial of the freeze, so a secondary takes the change. The command
+root, and checks the zone that they make. It makes that the zone in a new revision, and appends the
+thaw to the journal. The zone then takes updates again. Where the records changed, the serial in the
+SOA record must be ahead of the serial of the freeze, so a secondary takes the change. The command
 refuses a change at the serial of the freeze, and names both serials. With `--serial-bump`, it moves
-the serial for you instead: the SOA line of `records.zone` takes the next serial by the `serial`
-scheme of the zone, and the rest of the file stays as you wrote it. A `records.zone` with an
-`$INCLUDE` line takes no bump, so raise its serial by hand.
+the serial for you instead. The SOA line of `records.zone` takes the next serial by the `serial`
+scheme of the zone. The rest of the file stays as you wrote it. A `records.zone` with an `$INCLUDE`
+line takes no bump, so raise its serial by hand.
 
-The thaw keeps the serial ahead of the serial witness too: the last serial that the apex of the
-zone served, which an update or a move of the zone while it was frozen, or an earlier zone at that
-apex, can put ahead of the serial of the freeze. A thaw with no `--serial-bump` whose serial is not
-ahead of it is refused, and the refusal names the serial that `--serial-bump` writes. With
-`--serial-bump`, the serial moves past the serial witness, with no change of a record needed. Where
-no serial lies one step ahead of the serial of the freeze and ahead of the serial witness, inside
-2^31 from the first serial of the apex, no thaw can move past it, and the refusal names the way
-out: `tadoru zone witness reset` with the server stopped, a start and the thaw again, or
-`tadoru zone thaw --serial-bump` with the server stopped, whose next start moves the serial past it
-in more than one step. A `records.zone` that ends in a
-backslash that escapes nothing takes no bump either, and the command names its line. A thaw refuses
-a `.zone` file of the zone that you changed and that holds a backslash right before a CRLF line end,
-with the bump and without it, and names its line. It refuses a file that does not read,
-and names the line. It refuses a zone that is not frozen, an edit that turns the zone off, and a
-directory without a `zone.toml` or a `records.zone`. It refuses what the freeze refuses too. A
-refused thaw leaves the zone frozen and its edit in the configuration root, so you can correct the
-edit and run it again. Where the new revision is made and the thaw cannot be written to the journal,
-the command says so and fails: the zone does not serve, and no other change of the configuration is
-taken until the next start, which writes the thaw. While the server runs, the command goes to it over
-the socket, and a thaw of a zone that is not frozen is refused there, because a thaw whose answer was
-lost can have landed. With the server stopped, the command takes the state root itself.
+The thaw keeps the serial ahead of the serial witness too. The witness holds the last serial that
+the apex of the zone served. An update or a move of the zone while it was frozen can put that serial
+ahead of the serial of the freeze. So can an earlier zone at that apex. A thaw with no
+`--serial-bump` whose serial is not ahead of it is refused, and the refusal names the serial that
+`--serial-bump` writes. With `--serial-bump`, the serial moves past the serial witness, with no
+change of a record needed. Where no serial inside 2^31 from the first serial of the apex lies one
+step ahead of the serial of the freeze and ahead of the serial witness, no thaw can move past it.
+The refusal names the way out for its case. Where a thaw from the serial of the freeze can reach
+past the witness, the way out is a reset. Stop the server, run `tadoru zone witness reset <apex>`,
+start the server, and thaw again. Where the apex served the last serial inside that bound, the way
+out is a reset and a bump. Stop the server, run the reset, then run `tadoru zone thaw --serial-bump`
+with the server stopped. Where the zone is frozen out of reach of the witness, the way out is a
+bump. Stop the server, and run `tadoru zone thaw --serial-bump` with the server stopped. In both of
+the last two cases, the next start moves the serial past the witness in more than one step. A
+`records.zone` that ends in a backslash that escapes nothing takes no bump either, and the command
+names its line. A thaw refuses a `.zone` file of the zone that you changed and that holds a
+backslash right before a CRLF line end. It does so with the bump and without it, and names its line.
+It refuses a file that does not read, and names the line. It refuses a zone that is not frozen, an
+edit that turns the zone off, and a directory without a `zone.toml` or a `records.zone`. It refuses
+what the freeze refuses too. A refused thaw leaves the zone frozen and its edit in the configuration
+root, so you can correct the edit and run it again. Where the new revision is made and the thaw
+cannot be written to the journal, the command says so and fails. The zone does not serve. No other
+change of the configuration is taken until the next start, which writes the thaw. While the server
+runs, the command goes to it over the socket. A thaw of a zone that is not frozen is refused there,
+because a thaw whose answer was lost can have landed. With the server stopped, the command takes the
+state root itself.
 
 ```bash
 # Edit the records and raise the serial, then:
@@ -1102,19 +1112,19 @@ and the command says how many the server knew of. It names each update that wait
 leaves it to the next start. It moves the old file to `updates.jnl.replaced`, and records the remake
 in the audit. It needs the server stopped. Any other zone is refused, for example one whose missing
 journal the next update makes again on its own. A journal that ends in a freeze is refused too,
-because the new journal would drop the freeze, unless the running revision thaws the zone, the
-journal lacks the thaw, and the freeze is the one that the thaw follows. For a frozen zone with a
-damaged tail, `zone journal cut` at the freeze is the way back. Where a run stops partway,
+because the new journal would drop the freeze. The exception is where the running revision thaws the
+zone, the journal lacks the thaw, and the freeze is the one that the thaw follows. For a frozen zone
+with a damaged tail, `zone journal cut` at the freeze is the way back. Where a run stops partway,
 the next run finishes it and makes no other. Where the write of the new journal fails, the run
-records nothing and says so, and the next run decides afresh. Where the record in the ledger
-fails, the ledger may hold the remake or not, and the next run finishes it or decides afresh.
-Where a move of a journal fails after that, the error says what the remake drops, and the next
-run finishes it and names the new journal alone. Where the record in place fails, the new journal
-is in place: the error says what the remake drops, and a run again or a start of the server
-records it in place where the ledger did not. A run again that finds it recorded is refused,
-because the zone then replays. A new remake is also refused where the zones that the
-next start serves after it break a rule of a set of zones or a check across the files. The refusal
-names the rule, and "A target that is an alias" in `troubleshooting.md` says what to change.
+records nothing and says so, and the next run decides afresh. Where the record in the ledger fails,
+the ledger may hold the remake or not, and the next run finishes it or decides afresh. Where a move
+of a journal fails after that, the error says what the remake drops. The next run finishes it and
+names the new journal alone. Where the record in place fails, the new journal is in place. The error
+says what the remake drops. A run again or a start of the server records it in place where the
+ledger did not. A run again that finds it recorded is refused, because the zone then replays. A new
+remake is also refused where the zones that the next start serves after it break a rule. The rule
+can be one of a set of zones, or a check across the files. The refusal names the rule, and [A target
+that is an alias](troubleshooting.md#a-target-that-is-an-alias) says what to change.
 
 ```bash
 tadoru zone journal remake home-arpa
@@ -1132,20 +1142,20 @@ It names each update that waits for the zone, and leaves it to the next start.
 
 It moves the old file to `updates.jnl.replaced`, and records the cut in the audit. It needs the
 server stopped. It refuses a zone whose journal the server can use. Where the good frames end in a
-freeze, it cuts at the freeze and keeps it: the next start finds the zone frozen, and `zone thaw`
-ends the freeze as usual. That is the way back for a frozen zone with a damaged tail. It refuses
-any other point of such a journal, because the zone would thaw with no thaw. It refuses a cut that
-keeps a freeze whose thaw waits for the start: start the server, which appends the thaw first. For a journal that has no good frame, `zone
-journal remake` makes a new, empty journal. Where a run stops partway, the next run finishes it and
-makes no other. Where the write of the new journal fails, the run records nothing and says so, and
-the next run decides afresh. Where the record in the ledger fails, the ledger may hold the cut or
-not, and the next run finishes it or decides afresh. Where a move of a journal fails after that,
-the error says what the cut drops, and the next run finishes it and names the new journal and the
-point alone. Where the record in place fails, the new journal is in place: the error says what the
-cut drops, and a run again or a start of the server records it in place where the ledger did not.
-A run again that finds it recorded is refused, because the zone then replays. A new cut is also
-refused where the zones that the next start serves after it break a rule of a set of zones or a
-check across the files, as a remake is.
+freeze, it cuts at the freeze and keeps it. The next start finds the zone frozen, and `zone thaw`
+ends the freeze as usual. That is the way back for a frozen zone with a damaged tail. It refuses any
+other point of such a journal, because the zone would thaw with no thaw. It refuses a cut that keeps
+a freeze whose thaw waits for the start: start the server, which appends the thaw first. For a
+journal that has no good frame, `zone journal remake` makes a new, empty journal. Where a run stops
+partway, the next run finishes it and makes no other. Where the write of the new journal fails, the
+run records nothing and says so, and the next run decides afresh. Where the record in the ledger
+fails, the ledger may hold the cut or not, and the next run finishes it or decides afresh. Where a
+move of a journal fails after that, the error says what the cut drops. The next run finishes it and
+names the new journal and the point alone. Where the record in place fails, the new journal is in
+place. The error says what the cut drops. A run again or a start of the server records it in place
+where the ledger did not. A run again that finds it recorded is refused, because the zone then
+replays. A new cut is also refused where the zones that the next start serves after it break a rule.
+The rule can be one of a set of zones, or a check across the files, as for a remake.
 
 ```bash
 # Keep up to the last good frame
@@ -1159,9 +1169,9 @@ tadoru zone journal cut home-arpa --at 1
 # cut the journal of zone home-arpa at update 1 as journal 5f0c…. Start the server
 ```
 
-A cut or a remake that could not read the journal that it replaces, such as a damaged one, cannot
-say whether the zone was frozen. It prints a last line that says so, and the next start stops the
-zone as `freeze-uncertain` until you state it:
+A cut or a remake can fail to read the journal that it replaces, such as a damaged one. Then it
+cannot say whether the zone was frozen. It prints a last line that says so, and the next start stops
+the zone as `freeze-uncertain` until you state it:
 
 ```text
 the freeze state of zone home-arpa is not certain after this cut, so the next start stops the zone with freeze-uncertain. Before that start, state it with `tadoru zone journal settle-freeze home-arpa --not-frozen`, or with `tadoru zone journal settle-freeze home-arpa --frozen-at <serial>` and the serial at the head of its journal where the zone was frozen
@@ -1171,25 +1181,26 @@ the freeze state of zone home-arpa is not certain after this cut, so the next st
 frozen, so that the next start serves it. It takes exactly one of two flags, and refuses neither
 and both with `state one of --not-frozen or --frozen-at <serial>`, before it reads anything:
 
-- `--not-frozen` states that no freeze stands. It writes no frame into the journal. Where an edit
-  of the files of the zone waits in the configuration root, the command says so: the next start
-  takes it in as an edit of a zone that is not frozen.
-- `--frozen-at <SERIAL>` states that the zone is frozen at the serial at the head of its journal,
-  and appends one freeze frame there, as `zone freeze` writes one. Where the journal ends in that
-  freeze already, it writes no frame and records the statement alone. The serial is the check that
-  you froze the version that the zone holds now. A thaw then compares your edit with it.
+- `--not-frozen` states that no freeze stands. It writes no frame into the journal. Where an edit of
+  the files of the zone waits in the configuration root, the command says so. The next start takes
+  it in as an edit of a zone that is not frozen.
+- `--frozen-at <SERIAL>` states that the zone is frozen at the serial at the head of its journal. It
+  appends one freeze frame there, as `zone freeze` writes one. Where the journal ends in that freeze
+  already, it writes no frame and records the statement alone. The serial is the check that you
+  froze the version that the zone holds now. A thaw then compares your edit with it.
 
 The server cannot check what you state. A zone that you froze and did not thaw is frozen; one that
 you never froze, or thawed, is not. [The freeze state of a zone is not
-certain](troubleshooting.md#the-freeze-state-of-a-zone-is-not-certain) says how to tell. The
-command needs the server stopped, and records the statement in the audit with the uid of the
-process, as `uid:1000`. It refuses a zone whose freeze state is certain, a journal that does not
-read with either flag, so cut or remake it first, and `--not-frozen` on a journal that ends in a
-freeze that stands. It refuses `--frozen-at` on a journal that is gone, on a zone that serves its
-files, on a journal that holds updates past its files, at a serial that is not the serial at the
-head of the journal, and where no thaw from that serial can move past the serial witness. It
-refuses while an update, another command or a thaw of the zone waits for the next start. A run
-that finds the statement of an earlier run that did not finish settles it, and says so.
+certain](troubleshooting.md#the-freeze-state-of-a-zone-is-not-certain) says how to tell. The command
+needs the server stopped, and records the statement in the audit with the uid of the process, as
+`uid:1000`. It refuses a zone whose freeze state is certain. It refuses a journal that does not
+read, with either flag, so cut or remake it first. It refuses `--not-frozen` on a journal that ends
+in a freeze that stands. It refuses `--frozen-at` on a journal that is gone or on a zone that serves
+its files. It refuses it on a journal that holds updates past its files. It refuses it at a serial
+that is not the serial at the head of the journal. It refuses it where no thaw from that serial can
+move past the serial witness. It refuses while an update, another command or a thaw of the zone
+waits for the next start. A run that finds the statement of an earlier run that did not finish
+settles it, and says so.
 
 ```bash
 tadoru zone journal settle-freeze home-arpa --not-frozen
@@ -1201,11 +1212,11 @@ tadoru zone journal settle-freeze home-arpa --not-frozen
 ### The serial witness
 
 A secondary server follows a zone by its serial, and takes a serial only where it is ahead of the
-one it holds. So a serial that goes back, or one serial with two sets of records, splits a
-secondary from this server with no word in a log. The server keeps `serials.sqlite` in the state
-root to prevent that: for the apex of each zone, the first and the last serial that the zone served,
-and a digest of its records. Every change of a zone counts from it. Where it cannot say which
-serials a zone served, the zone stops: it answers SERVFAIL for every name until a command of
+one it holds. So a serial that goes back splits a secondary from this server with no word in a log.
+So does one serial with two sets of records. The server keeps `serials.sqlite` in the state root to
+prevent that. It holds, for the apex of each zone, the first and the last serial that the zone
+served, and a digest of its records. Every change of a zone counts from it. Where it cannot say
+which serials a zone served, the zone stops. It answers SERVFAIL for every name until a command of
 `zone witness` names it, as [A zone that the serial witness
 stops](troubleshooting.md#a-zone-that-the-serial-witness-stops) says.
 
@@ -1217,11 +1228,12 @@ line for it. Where the witness is lost, the first of these commands makes it aga
 of a lost history, as a start does. Where no start of this build made the witness yet, `accept`,
 `raise` and `reset` refuse, and `list` says so: start the server once first.
 
-`zone witness list` prints each row: the apex, the first and the last serial, whether it holds a
-digest, its state, the id of its zone, the time and the largest SOA EXPIRE that it served. Then each
-row at or past 2^31 from its first serial with its way out, and the end of the whole-zone time of
-each apex that has one, with the serials that its zone must serve past. It writes nothing, not even the log beside the file, which the next start
-or command folds in, so it lists no row while one waits.
+`zone witness list` prints each row. A row says the apex, the first and the last serial, and whether
+it holds a digest. It says its state and the id of its zone. It says the time and the largest SOA
+EXPIRE that it served. Then the command prints each row at or past 2^31 from its first serial, with
+its way out. It prints also the end of the whole-zone time of each apex that has one, with the
+serials that its zone must serve past. It writes nothing, not even the log beside the file, which
+the next start or command folds in. So it lists no row while one waits.
 
 ```bash
 tadoru zone witness list
@@ -1230,29 +1242,30 @@ tadoru zone witness list
 ```
 
 `zone witness accept` writes a row for each zone of the running revision that the witness stops as
-fenced or with a lost history, from the serial and the records of the zone now, and lifts those
-stops. Run it where no secondary holds a serial ahead of the one each zone serves now. It keeps the
-first serial of a row that exists. It leaves a zone out, with its reason and its way out, where its
-serial is behind its row or too far ahead of it, where its serial equals its row with other
-records, and where a frozen zone lies too far behind its row for a thaw to pass it. It writes the
-others in one command, and then exits 1. It changes nothing, and exits 0, where no zone is stopped
-so. On a zone that is frozen or `freeze-uncertain`, it writes the serial at the head of the journal.
+fenced or with a lost history. It writes the row from the serial and the records of the zone now,
+and lifts those stops. Run it where no secondary holds a serial ahead of the one each zone serves
+now. It keeps the first serial of a row that exists. It leaves a zone out, with its reason and its
+way out, in three cases. Its serial is behind its row or too far ahead of it. Its serial equals its
+row with other records. Or a frozen zone lies too far behind its row for a thaw to pass it. It
+writes the others in one command, and then exits 1. It changes nothing, and exits 0, where no zone
+is stopped so. On a zone that is frozen or `freeze-uncertain`, it writes the serial at the head of
+the journal.
 
 `zone witness raise <APEX> <SERIAL>` writes the row of one apex at a serial ahead of its row, with
-no digest. Run it with the serial that the secondaries of the apex hold, which you read from a
-secondary, as with `dig soa @secondary home.arpa`: the server cannot check it. The next start moves
-the zone at the apex past it. For an apex with no row, the serial is its first and its last serial.
-For an apex with a row, the first serial stays, and the serial must leave one more serial inside
-2^31 from it: from a first serial of 0, the highest that it takes is 2^31 - 2. On a zone that is
-frozen or `freeze-uncertain`, the serial must also stay less than 2^31 - 1 ahead of the head of its
-journal, and the refusal names the thaw first. It refuses a row at or past 2^31 from its first
-serial, and names `reset`.
+no digest. Run it with the serial that the secondaries of the apex hold. Read it from a secondary,
+as with `dig soa @secondary home.arpa`. The server cannot check it. The next start moves the zone at
+the apex past it. For an apex with no row, the serial is its first and its last serial. For an apex
+with a row, the first serial stays, and the serial must leave one more serial inside 2^31 from it.
+From a first serial of 0, the highest that it takes is 2^31 - 2. On a zone that is frozen or
+`freeze-uncertain`, the serial must also stay less than 2^31 - 1 ahead of the head of its journal.
+The refusal names the thaw first. It refuses a row at or past 2^31 from its first serial, and names
+`reset`.
 
-`zone witness reset <APEX>` starts the history of one apex again on purpose: the first serial of its
+`zone witness reset <APEX>` starts the history of one apex again on purpose. The first serial of its
 row becomes its last serial, which lifts a stop at the end of its history. Where no zone of the
-running revision holds the apex, the row goes. A secondary that holds a serial of the history
-before the reset can take the next serials for older ones, so the command prints what it needs: a
-fresh transfer of the whole zone, or a wait until its copy expires.
+running revision holds the apex, the row goes. A secondary that holds a serial of the history before
+the reset can take the next serials for older ones. So the command prints what it needs: a fresh
+transfer of the whole zone, or a wait until its copy expires.
 
 ```bash
 tadoru zone witness raise home.arpa 2026110204
@@ -1263,30 +1276,33 @@ tadoru zone witness raise home.arpa 2026110204
 
 `--max-expire <SECONDS>` of `accept` and `raise` is the largest SOA EXPIRE that a secondary of the
 zone can hold. Each of the three commands writes the time until which this node answers every
-incremental transfer of the apex with the whole zone: the time of the command plus that EXPIRE, or
-the largest EXPIRE that the row served, whichever is later. Left out, `accept` and `raise` take the
-EXPIRE of the SOA of the zone at the apex in the running revision. A `raise` of an apex that no zone
-holds needs the flag, and is refused without it. After a lost witness, no row says what EXPIRE this
-node gave out, so give the largest that any copy of the zone carried. The server cannot check it.
+incremental transfer of the apex with the whole zone. That time is the time of the command plus that
+EXPIRE, or the largest EXPIRE that the row served, whichever is later. Left out, `accept` and
+`raise` take the EXPIRE of the SOA of the zone at the apex in the running revision. A `raise` of an
+apex that no zone holds needs the flag, and is refused without it. After a lost witness, no row says
+what EXPIRE this node gave out, so give the largest that any copy of the zone carried. The server
+cannot check it.
 
-The whole-zone time also waits for a serial. A secondary that can reach this node, or one that
-comes back before the deadline, finds a serial equal to its own or behind it and keeps its old
-copy. So the apex also sends the whole zone until both the zone before a change and the zone after
-it serve a serial ahead of every serial that a secondary can still hold of the old history. `reset`
-counts the first and the last serial of the history that it ends, with the serials of an earlier
-whole-zone time of the apex. `accept`, `raise` with no `--old-serials`, and a `reset` of a fenced
-row or of a row from a restore or from a build before this one cannot know them, so they count
-every serial: the apex then sends whole zones until `raise` names them. The line of each command,
-and `zone witness list`, say what ends the wait.
+The whole-zone time also waits for a serial. A secondary that can reach this node finds a serial
+equal to its own or behind it, and keeps its old copy. So does one that comes back before the
+deadline. So the apex also sends the whole zone until two things are true. First, the zone before a
+change serves a serial ahead of every serial that a secondary can still hold of the old history.
+Second, the zone after the change does too. `reset` counts the first and the last serial of the
+history that it ends, with the serials of an earlier whole-zone time of the apex. Some commands
+cannot know them: `accept`, `raise` with no `--old-serials`, and a `reset` of a fenced row. A
+`reset` of a row from a restore or from a build before this one cannot know them either. So they
+count every serial. The apex then sends whole zones until `raise` names them. The line of each
+command, and `zone witness list`, say what ends the wait.
 
-`--old-serials <A..B>` of `raise` names them: every serial that a secondary of the apex can still
-hold of its old history, reachable or cut off, from A forward to B, such as `--old-serials
-2026110100..2026110204`. Read each secondary for it, as for the serial of `raise`, and give the
-range that holds them all: the server cannot check it. The range takes the place of the one that
-stands. It is refused where it spans 2^31 - 1 serials or more, since no serial is ahead of it, where
-it leaves out the serial that the row of the apex holds before the command, and where it leaves out
-an end of a range that stands and that a serial can pass, which the server knows already. Run it
-after `accept`, once for each apex, and after a `reset` that counted every serial.
+`--old-serials <A..B>` of `raise` names them. It names every serial that a secondary of the apex can
+still hold of its old history, reachable or cut off. The range runs from A forward to B, such as
+`--old-serials 2026110100..2026110204`. Read each secondary for it, as for the serial of `raise`,
+and give the range that holds them all: the server cannot check it. The range takes the place of the
+one that stands. It is refused where it spans 2^31 - 1 serials or more, since no serial is ahead of
+it. It is refused where it leaves out the serial that the row of the apex holds before the command.
+It is refused where it leaves out an end of a range that stands and that a serial can pass, which
+the server knows already. Run it after `accept`, once for each apex, and after a `reset` that
+counted every serial.
 
 ```bash
 tadoru zone witness raise home.arpa 2026110205 --old-serials 2026110100..2026110204
@@ -1323,11 +1339,11 @@ timed disable longer than a day is refused, with the bound in the message.
 Each of the three prints three lines: the switch, the setting `enabled` of `blocking.toml`, and
 whether blocking is in force. Blocking is in force where the switch is on and the setting is true.
 Where it is not, the third line says what keeps it off. So an `enable` while the setting is false
-turns the switch on and then prints that the setting keeps blocking off. A server of an older
-build reports the switch alone, until its restart after an upgrade, and the second line says so.
-A part of the answer that the command does not understand comes after the lines that it can read,
-as a refusal, and the command exits non-zero. After `disable` or `enable`, the refusal says that
-the server took the change of the switch, so the command need not be sent again.
+turns the switch on and then prints that the setting keeps blocking off. A server of an older build
+reports the switch alone, until its restart after an upgrade, and the second line says so. A part of
+the answer that the command does not understand comes after the lines that it can read, as a
+refusal. The command exits non-zero. After `disable` or `enable`, the refusal says that the server
+took the change of the switch, so the command need not be sent again.
 
 None of these three has an offline form. The switch lives in the memory of a running server
 and nothing else. A server that is not running has no switch for a command to reach.
@@ -1363,7 +1379,7 @@ tadoru cache flush --all
 `--limit` takes 1 to 1000 labels, and it is 100 where it is left out. A longer list goes on over
 more pages, and each page ends with the `--after` of the next one.
 
-A flush also removes what answers the name from above: a denial of a name above it, and the
+A flush also removes what answers the name from above. That is a denial of a name above it, and the
 closest zone cut above it, unless that cut is the root's. So a domain that moved to a new provider
 is asked about again at its new name servers. The command prints how many names, tailored answers
 and zone cuts went.
@@ -1388,13 +1404,13 @@ sudo systemctl start tadoru
 | ------------------------- | -------- | ------- |
 | `acme rotate-account-key` | None     | None    |
 
-The command asks the authority that `acme_directory` names in the configuration that is running.
-It needs the server stopped, and it refuses where `node.toml` names no `acme_names`, or where the
+The command asks the authority that `acme_directory` names in the configuration that is running. It
+needs the server stopped, and it refuses where `node.toml` names no `acme_names`, or where the
 server has made no account yet. Its requests take the outbound proxy of the configuration that is
-running, not of the config root, with the password in `secrets/node/`, as the requests of the
+running, not of the config root. They take the password in `secrets/node/`, as the requests of the
 server do. A password that does not read, or that the proxy cannot carry, fails the command, and no
-request goes direct. The authority checks the new key with the old one, so after it
-answers, the old key signs nothing for the account.
+request goes direct. The authority checks the new key with the old one, so after it answers, the old
+key signs nothing for the account.
 
 The new key is written to the disk before the authority is asked. A refusal of the authority
 deletes it, and the old key keeps signing. If the command stops in the middle, or the authority
@@ -1445,14 +1461,14 @@ The commands go over the socket, as root or as the user of the server, and need 
 server takes the word of the operating system for these two users on the socket, as for an admin
 on these routes alone ([Accounts](accounts.md)). Another user is refused by the server.
 
-- The command finds a running server in two ways. Run as the user that owns the state root, it
-  takes the lock of the state root first, and asks the socket only where a server holds the lock.
-  Run as another user, such as root, it takes no lock and asks the socket.
+- The command finds a running server in two ways. Run as the user that owns the state root, it takes
+  the lock of the state root first. It asks the socket only where a server holds the lock. Run as
+  another user, such as root, it takes no lock and asks the socket.
 - Before anything goes out, it checks the process that answers on the socket. Its user must be the
   owner of the state root, and it must be the process that holds the lock of the state root. So a
   process on the socket beside a stopped server, or a server of another state root, gets nothing,
   for root too. Each request after goes over that one connection.
-- `secret set` asks for the list first, so a server that refuses this user, or knows no secret of
+- `secret set` asks for the list first. So a server that refuses this user, or knows no secret of
   that name, refuses before the value is asked. Then the server tries the value on a certificate
   source that reads it, writes it, and reloads.
 - Once the command has asked the server, it never writes the file itself, whatever the answer.
@@ -1466,17 +1482,17 @@ Each change prints what the server did with it:
 | `No source of the running configuration reads it`        | Nothing reads the secret now. The next source that does reads it         |
 | `and that stays, but the reload after it failed`         | The value is in place, and the old certificate keeps serving. The command ends with 1 |
 
-`secret list` prints one line for each secret, such as
-`tls_pkcs12_password: set, changed 2026-11-18 10:00:00 UTC`. A secret that the server cannot read
-says `unreadable`, with the word of the health report, as
-[Troubleshooting](troubleshooting.md#a-secret-of-the-node-that-is-unreadable) gives it. With the
-server stopped, `secret list` refuses, because the list comes from the server.
+`secret list` prints one line for each secret, such as `tls_pkcs12_password: set, changed 2026-11-18
+10:00:00 UTC`. A secret that the server cannot read says `unreadable`, with the word of the health
+report. [A secret of the node that is
+unreadable](troubleshooting.md#a-secret-of-the-node-that-is-unreadable) gives it. With the server
+stopped, `secret list` refuses, because the list comes from the server.
 
-A change that the server refuses, or never gets, says `nothing changed` and why, in the words of
-the command: it never prints the words of the server, which could hold what it was sent. A change
-whose answer did not come says `it is not known whether` it changed. Then run it again: the same
-command ends in the same state, also over a change that another admin made in between.
-`secret list` shows whether the secret is set and readable, but not which value is in place.
+A change that the server refuses, or never gets, says `nothing changed` and why, in the words of the
+command. It never prints the words of the server, which could hold what it was sent. A change whose
+answer did not come says `it is not known whether` it changed. Then run it again: the same command
+ends in the same state, also over a change that another admin made in between. `secret list` shows
+whether the secret is set and readable, but not which value is in place.
 
 ### With the server stopped
 
@@ -1487,14 +1503,14 @@ sudo systemctl start tadoru
 ```
 
 No request tries the value, and the next start reads it. A write of `outbound_proxy_password` is
-held to the kind of the proxy of the active configuration, as the server holds it: a password that
+held to the kind of the proxy of the active configuration, as the server holds it. A password that
 the proxy cannot carry is refused, and nothing is written. The configuration is read in the state
-root that the command locked. Every other value meets only the rule of a value above. Both
-commands need the state root to themselves:
+root that the command locked. Every other value meets only the rule of a value above. Both commands
+need the state root to themselves:
 
 - They run as the account that owns the state root, usually `tadoru`. Run as root, or as another
-  user, over a state root of `tadoru`, they refuse, because a file of another owner stops the next
-  start again.
+  user, over a state root of `tadoru`, they refuse. A file of another owner stops the next start
+  again.
 - They take the lock of the state root before they read the value, and hold it until they end. So a
   start of the server while `secret set` waits for the value is refused.
 - They refuse a state root with no `owner.sqlite`. A start of the server makes the state root and
@@ -1506,11 +1522,11 @@ commands need the state root to themselves:
 
 ### Exit codes
 
-Each command ends with exit code 0 where the change is in place and synced, where a clear finds
-nothing to clear, and where the list came. It ends with exit code 1 where a change failed, was
-refused, or is not certain, and where the reload after a change failed. Run it again then: the same
-change again ends in the same state. A cancel at the question ends with 130, and a name that is not
-a secret with 2.
+Each command ends with exit code 0 where the change is in place and synced. It ends with exit code 0
+where a clear finds nothing to clear, and where the list came. It ends with exit code 1 where a
+change failed, was refused, or is not certain, and where the reload after a change failed. Run it
+again then: the same change again ends in the same state. A cancel at the question ends with 130,
+and a name that is not a secret with 2.
 
 ## `tadoru health`
 
@@ -1530,7 +1546,7 @@ ok, revision 12, 3 of 3 blocklists serving, query log ready
 ```
 
 Zero means the socket answered. That is the whole of it, and it is the only thing a server can
-honestly report about itself: a server that cannot answer this does not answer a query either.
+honestly report about itself. A server that cannot answer this does not answer a query either.
 Anything else is non-zero, which is no server answering or a socket that is not there.
 
 It says nothing about whether a client can reach your DNS port. A published port that is wrong,
@@ -1549,12 +1565,13 @@ ever, because of one bad edit. A blocklist serving no rules does not either, bec
 keeps answering and the list keeps whatever it held. The line says each where it is there, so you
 read them without the exit code changing.
 
-The line names the state of the query log after the blocklists, and the `query_log` field of `--json`
-holds the same word. `opening` means the server is still opening the log database, which after an
-upgrade can take minutes, and the rows of those queries wait in memory. `ready` means the database is open and the routes of the log answer. A later write that fails shows as lost rows in the server log, not in this field.
-`off` means the database did not open, so nothing is written until the next start, and the log
-routes answer 503. The exit code stays zero in all three, because DNS answers without the log. [The
-query log](query-log.md#while-the-log-opens) says more.
+The line names the state of the query log after the blocklists, and the `query_log` field of
+`--json` holds the same word. `opening` means the server is still opening the log database, which
+after an upgrade can take minutes. The rows of those queries wait in memory. `ready` means the
+database is open and the routes of the log answer. A later write that fails shows as lost rows in
+the server log, not in this field. `off` means the database did not open, so nothing is written
+until the next start, and the log routes answer 503. The exit code stays zero in all three, because
+DNS answers without the log. [While the log opens](query-log.md#while-the-log-opens) says more.
 
 A query log in memory says so, and a log that is off says why, in the word of
 `telemetry.off.reason` of `--json`:
@@ -1564,12 +1581,12 @@ ok, revision 12, 3 of 3 blocklists serving, query log ready in memory
 ok, revision 12, 3 of 3 blocklists serving, query log off: not_memory
 ```
 
-The line adds `query log full` while a query log in memory writes no row for want of room,
-`query log unmeasured` while it writes none because its room cannot be measured, and `an old copy
-of the query log at` its directory while a change of `telemetry_storage` left one. A word that
-this build does not know, from a later server, reads as `other`.
-The `telemetry` object of `--json` holds the whole report: the place that `node.toml` asks for,
-the place where the log runs, and each reason. None of them changes the exit code.
+The line adds `query log full` while a query log in memory writes no row for want of room. It adds
+`query log unmeasured` while it writes none because its room cannot be measured. It adds `an old
+copy of the query log at` its directory while a change of `telemetry_storage` left one. A word that
+this build does not know, from a later server, reads as `other`. The `telemetry` object of `--json`
+holds the whole report: the place that `node.toml` asks for, the place where the log runs, and each
+reason. None of them changes the exit code.
 
 The line also names the clock, where no time client set it yet or where it reads earlier than this
 build:
@@ -1591,42 +1608,43 @@ ok, revision 12, 3 of 3 blocklists serving, query log ready, 1 zone stopped
 ```
 
 A zone turned off answers no name, because its `zone.toml` sets `enabled = false`. A stopped zone
-answers SERVFAIL for every name in it. A zone that the line names as serving files
-answers from its files, and the answers of an unsettled zone can hold an update that did not
-finish. A frozen zone answers as before until its thaw. The line says how many frozen zones have
-been frozen for more than a day, because a freeze that was forgotten refuses every update of a DHCP
-server with no other sign. None of them takes a dynamic update. The `zones` list of `--json` names
-each zone and the reason. A zone frozen for more than a day also carries a `note`, in its own entry
-or in the entry of another state that it is in too. `tadoru zone list` gives the time of the
-freeze. The exit code stays zero, because the rest of the server answers.
-[A zone that answers SERVFAIL, or takes no update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update)
-says what each state means.
+answers SERVFAIL for every name in it. A zone that the line names as serving files answers from its
+files. The answers of an unsettled zone can hold an update that did not finish. A frozen zone
+answers as before until its thaw. The line says how many frozen zones have been frozen for more than
+a day. A freeze that was forgotten refuses every update of a DHCP server with no other sign. None of
+them takes a dynamic update. The `zones` list of `--json` names each zone and the reason. A zone
+frozen for more than a day also carries a `note`. The note is in its own entry or in the entry of
+another state that it is in too. `tadoru zone list` gives the time of the freeze. The exit code
+stays zero, because the rest of the server answers. [A zone that answers SERVFAIL, or takes no
+update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update) says what each state
+means.
 
 The line also counts each listener with a device whose sockets do not hold the device of its name,
-as the server last read them, every 10 seconds:
+as the server last read them. The server reads them every 10 seconds:
 
 ```
 ok, revision 12, 1 listener with sockets on a device index that no device has now
 ok, revision 12, 1 listener whose device has another name now
 ```
 
-The first is a device that is gone, or that was deleted and made again under its name, such as by
-`wg-quick down` and `wg-quick up`. Those sockets take no query. Where the device is gone, restart
-the server once it is back. Where it was made again, a restart binds the sockets to the device that
-has the name now. The second is a device that was renamed, whose sockets take its queries under its
-new name. A restart binds the device that `node.toml` names, so it fails until a device has that
-name. A listener with sockets in both states counts in both parts, and a state from a later server
-counts as `in another device state`. The `listener_devices` list of `--json` names each listener,
-its list, each state with its sockets, and the entry that a restart binds. The exit code stays
-zero, because the command says whether the server answers on its socket, and it does. Whether to
-restart is a separate choice: a start while the device is still missing fails, and every other
-listener stops with it.
-[A listener on a device that answers nothing](troubleshooting.md#a-listener-on-a-device-that-answers-nothing)
-says what to do for each state.
+The first is a device that is gone. It can also be a device that was deleted and made again under
+its name, such as by `wg-quick down` and `wg-quick up`. Those sockets take no query. Where the
+device is gone, restart the server once it is back. Where it was made again, a restart binds the
+sockets to the device that has the name now. The second is a device that was renamed, whose sockets
+take its queries under its new name. A restart binds the device that `node.toml` names, so it fails
+until a device has that name. A listener with sockets in both states counts in both parts, and a
+state from a later server counts as `in another device state`. The `listener_devices` list of
+`--json` names each listener, its list, each state with its sockets, and the entry that a restart
+binds. The exit code stays zero, because the command says whether the server answers on its socket,
+and it does. Whether to restart is a separate choice: a start while the device is still missing
+fails, and every other listener stops with it. [A listener on a device that answers
+nothing](troubleshooting.md#a-listener-on-a-device-that-answers-nothing) says what to do for each
+state.
 
-The line also says what holds a record past its expiry time in a zone with `record_expiry`: the
-zone clock, the [clock gate](glossary.md#clock-gate), and the count of the zones whose last removal a check refused or that
-failed. A failed write of `aging.clock` comes with what to change before the resume:
+The line also says what holds a record past its expiry time in a zone with `record_expiry`. It names
+the zone clock and the [clock gate](glossary.md#clock-gate). It gives the count of the zones whose
+last removal a check refused or that failed. A failed write of `aging.clock` comes with what to
+change before the resume:
 
 ```
 ok, revision 12, zone clock held until the resume, aging.clock not written (directory-sync): put the state root on a file system that syncs a directory, then run `tadoru zone clock resume`, 1 zone with a refused expiry sweep
@@ -1637,8 +1655,8 @@ The exit code stays zero, because DNS answers all the same.
 [A record past its expiry time is still there](troubleshooting.md#a-record-past-its-expiry-time-is-still-there)
 says what to do for each reason.
 
-With `tls_self_signed = true`, the line gives the state of the certificate that the server made
-and its two fingerprints, which you compare with what a browser or a client shows. Before its first
+With `tls_self_signed = true`, the line gives the state of the certificate that the server made and
+its two fingerprints. You compare them with what a browser or a client shows. Before its first
 certificate serves, the line gives the state alone:
 
 ```
@@ -1647,7 +1665,8 @@ ok, revision 12, self-signed certificate renewal_failing, and none serves yet
 ```
 
 The `certificates` list of `--json` holds the `problem` and the `fingerprints`. The exit code stays
-zero. [Encrypted DNS](encrypted-dns.md#a-certificate-that-the-server-makes) says what to compare.
+zero. [A certificate that the server makes](encrypted-dns.md#a-certificate-that-the-server-makes)
+says what to compare.
 
 So this answers "is it running", and the endpoint answers "is it doing its job". Read
 `blocking.ok` from `--json`, or the health route over the API, for the second question. A
@@ -1706,29 +1725,29 @@ tadoru dig --json www.example.com
 | `--timeout MS`         | The time of one attempt in milliseconds, 100 to 5000. 3000 without it         |
 | `--json`               | Print the answer as `POST /api/dns-client` gives it                           |
 
-A transport that you name must agree with the server: an address takes `udp` or `tcp`, and a
-server with a scheme takes the transport of its scheme alone.
+A transport that you name must agree with the server. An address takes `udp` or `tcp`. A server with
+a scheme takes the transport of its scheme alone.
 
-A server is an address with a port or without one, an address after `tcp://`, an entry in the form
-of `forwarders` after `tls://`, `https://`, `quic://` or `h3://`, or a host name, alone or after a
-scheme. A host name is looked up through the resolver of this machine, as any program here looks a
-name up, and the query goes to the first address that it gives. Every attempt, the retry over TCP
-too, goes to that address. A lookup that gives no address is `unresolved`, and one that does not
-end in the time of one attempt is `timeout`, and neither sends a query. The route answers a name
-under `.local` or `home.arpa` as `unresolved` where no zone of yours holds it, and this command
-finds it where the machine does. A name under `.onion` is refused. The DNS client never goes
-through the outbound proxy.
+A server is an address with a port or without one, or an address after `tcp://`. It is an entry in
+the form of `forwarders` after `tls://`, `https://`, `quic://` or `h3://`. It is also a host name,
+alone or after a scheme. A host name is looked up through the resolver of this machine, as any
+program here looks a name up. The query goes to the first address that it gives. Every attempt, the
+retry over TCP too, goes to that address. A lookup that gives no address is `unresolved`, and one
+that does not end in the time of one attempt is `timeout`. Neither sends a query. The route answers
+a name under `.local` or `home.arpa` as `unresolved` where no zone of yours holds it. This command
+finds it where the machine does. A name under `.onion` is refused. The DNS client never goes through
+the outbound proxy.
 
-Without a server, it asks the first address of `listen` in `node.toml` of the config root that
-names no device. An entry with `@` and a device is skipped, because that listener answers only what
-comes in on its device. `--config-dir` and `--data-dir` say where the config root is, and
-`bootstrap.toml` is not read. Without a `node.toml` there, it asks `127.0.0.1:53`. A `node.toml`
-that does not read, a `listen` that is empty, and a `listen` whose every entry names a device are
-refused, and the message says to name the server with `--server`.
+Without a server, it asks the first address of `listen` in `node.toml` of the config root that names
+no device. An entry with `@` and a device is skipped, because that listener answers only what comes
+in on its device. `--config-dir` and `--data-dir` say where the config root is, and `bootstrap.toml`
+is not read. Without a `node.toml` there, it asks `127.0.0.1:53`. A `node.toml` that does not read,
+a `listen` that is empty, and a `listen` whose every entry names a device are refused. The message
+says to name the server with `--server`.
 
-It reads the trust store of this machine only for `tls`, `https`, `quic` and `h3`, after the
-options pass their checks, so a plain query never reads it. The read takes only regular files, up
-to a cap, and standard error names each file it refuses, one line each before the rest, as
+It reads the trust store of this machine only for `tls`, `https`, `quic` and `h3`, after the options
+pass their checks. So a plain query never reads it. The read takes only regular files, up to a cap.
+Standard error names each file it refuses, one line each before the rest, as
 [Troubleshooting](troubleshooting.md) says.
 
 It speaks for the person who runs it, as any DNS tool on the machine does. So the limits of the
@@ -1736,9 +1755,9 @@ route do not apply: it asks any address, loopback and link-local included, and a
 run. It checks each certificate against the trust store of this machine and the name of the server,
 and nothing turns that off. A certificate for another name is `tls`.
 
-The output names the server, each attempt with its outcome and its time, the outcome of the query,
-the header of the message, its OPT record with each Extended DNS Error and its text, and each
-section with a record on a line:
+The output names the server, and each attempt with its outcome and its time. It names the outcome of
+the query and the header of the message. It names its OPT record with each Extended DNS Error and
+its text. Then it names each section with a record on a line:
 
 ```
 ;; server 9.9.9.9 port 853 over tls, certificate dns.quad9.net
@@ -1758,26 +1777,26 @@ example.com. 86400 IN MX 0 .
 A server can write anything in a text, such as the text of an Extended DNS Error. So each control
 character in the output, such as an escape or a line end, is written as `\x` and two hex digits:
 `\x1b` and `\x0a`. Each format character, which changes how the text around it looks, such as
-U+202E, which turns its direction, is written as `\u{202e}`. These are the Unicode categories Cf,
-Zl and Zp. The text of an error, of a problem and of a content type stands in quotes, with `\\`
-and `\"` for a backslash and a quote in it. Names and data are in their presentation form, as a
-zone file writes them.
+U+202E, which turns its direction, is written as `\u{202e}`. These are the Unicode categories Cf, Zl
+and Zp. The text of an error, of a problem and of a content type stands in quotes. It has `\\` and
+`\"` for a backslash and a quote in it. Names and data are in their presentation form, as a zone
+file writes them.
 
-`--json` writes the answer as JSON writes it: `\n`, `\t`, `\r`, `\b` and `\f` for those five
-control characters, and a `\u` escape for each other C0 character. It also writes DEL, each C1
-character and each format character as a `\u` escape, which JSON does not need, so the value is
-the same as the answer of the route.
+`--json` writes the answer as JSON writes it: `\n`, `\t`, `\r`, `\b` and `\f` for those five control
+characters, and a `\u` escape for each other C0 character. It also writes DEL, each C1 character and
+each format character as a `\u` escape, which JSON does not need. So the value is the same as the
+answer of the route.
 
-The path of a DoH server is in the output as you wrote it, and it can hold a token, so keep the
-output as you keep the command. While the command runs, its command line, with a token in
-`--server`, shows to the other users of this machine, such as in the list of processes.
+The path of a DoH server is in the output as you wrote it, and it can hold a token. So keep the
+output as you keep the command. While the command runs, its command line shows to the other users of
+this machine, such as in the list of processes. This includes a token in `--server`.
 
-The exit code is 0 where the outcome is `answered`, whatever the response code, so an `NXDOMAIN`
-is 0. It is 1 for every other outcome, such as `timeout`, `tls`, `too-large` or `unresolved`, and a
-missing trust store of this machine gives `tls`. Standard error then says the outcome and its
-problem. It is 1 too where the reply could not be converted. It is 2 where the command refused to
-run: a flag that does not parse, an option that the checks refuse, or a default server that does
-not read. Standard error says why.
+The exit code is 0 where the outcome is `answered`, whatever the response code. So the exit code of
+an `NXDOMAIN` is 0. It is 1 for every other outcome, such as `timeout`, `tls`, `too-large` or
+`unresolved`, and a missing trust store of this machine gives `tls`. Standard error then says the
+outcome and its problem. It is 1 too where the reply could not be converted. It is 2 where the
+command refused to run. That happens for a flag that does not parse, an option that the checks
+refuse, or a default server that does not read. Standard error says why.
 
 ## `tadoru backup` and `tadoru restore`
 
@@ -1807,23 +1826,23 @@ server running and says so in its output. Such an archive carries the revisions 
 checked, rather than every one on disk. [Backup and restore](backup.md) has the difference.
 
 Run `restore` as the user of the server. Run as root, it refuses a state root that another user
-owns, before it makes a root or takes the lock, because the files it writes would be root's and the
-server could not open them.
+owns, before it makes a root or takes the lock. The files it writes would be root's, and the server
+could not open them.
 
 `backup` carries a copy of the serial witness, `serials.sqlite`, and `restore` merges it into the
-witness of the node, as [Backup and restore](backup.md#the-serial-witness) says. A restore of an
+witness of the node, as [The serial witness](backup.md#the-serial-witness) says. A restore of an
 archive with no copy, from an older build, keeps the witness of the node as it is.
 
-`restore --passphrase-file` refuses an archive that carries no MAC, before it unpacks anything: one
-written without a passphrase, one that a version before the MAC wrote, or one whose MAC somebody
-removed. `--without-mac` restores such an archive. Use it only for
-an archive whose origin you know. A MAC that the archive carries is checked all the same, and
-[Backup and restore](backup.md#the-passphrase) says what the MAC proves.
+`restore --passphrase-file` refuses an archive that carries no MAC, before it unpacks anything. Such
+an archive is one written without a passphrase, one that a version before the MAC wrote, or one
+whose MAC somebody removed. `--without-mac` restores such an archive. Use it only for an archive
+whose origin you know. A MAC that the archive carries is checked all the same, and [The
+passphrase](backup.md#the-passphrase) says what the MAC proves.
 
-`restore` without `--yes` lists the files it replaces and the files it deletes, and
-replaces nothing. That is the preview, and reading it is the point of having one. It does
-make the three roots and take the state root's lock before it prints, so a preview against
-a path that does not exist creates it.
+`restore` without `--yes` lists the files it replaces and the files it deletes, and replaces
+nothing. That is the preview, and reading it is the point of having one. It does make the three
+roots and take the state root's lock before it prints. So a preview against a path that does not
+exist creates it.
 
 ## `tadoru rewrite`
 
@@ -1849,14 +1868,15 @@ A store is one of these, and the rewrite takes them in this order:
 | `record-times` | `record_times.sqlite` |
 | `telemetry`    | `telemetry.sqlite`    |
 
-SQLite leaves copies of old values inside the pages of a file that stay in use: a page that it
-rebuilds, a free page that comes back as part of the free list, the end of a page that a new row
-reuses. A redaction of the query log and the removal of an account zero what they free, and these
-copies still stay ([The query log](query-log.md) and [Accounts](accounts.md) say which). A release
-before those fixes left more. `rewrite` writes each store again as a new file that holds its rows
-and nothing else, checks it against the old file row by row, and puts it in place. Every row stays,
-with its number, so a cursor of the history of the accounts still works, and nobody is logged out.
-A store also gets incremental auto-vacuum, where it had none.
+SQLite leaves copies of old values inside the pages of a file that stay in use. Such copies sit in a
+page that it rebuilds. They sit in a free page that comes back as part of the free list. They sit in
+the end of a page that a new row reuses. A redaction of the query log and the removal of an account
+zero what they free. These copies still stay ([The query log](query-log.md) and
+[Accounts](accounts.md) say which). A release before those fixes left more. `rewrite` writes each
+store again as a new file that holds its rows and nothing else. It checks it against the old file
+row by row, and puts it in place. Every row stays, with its number, so a cursor of the history of
+the accounts still works, and nobody is logged out. A store also gets incremental auto-vacuum, where
+it had none.
 
 Run it as the user of the server, with the server stopped. It takes the lock of the state root, and
 refuses while the server or another command holds it. Where `auth.sqlite` is chosen, it also waits
@@ -1866,14 +1886,14 @@ it says so and ends.
 The command trusts its own process and the folders of the state root and the folders above it. It
 notices a folder that somebody moved by hand, or another `tadoru` command, and refuses. It does not
 protect a store from a program that can write those folders and changes them on purpose while it
-runs, such as another program of the user of the server or of root. Keep other programs out of the
-state root while it runs.
+runs. Such a program can be another program of the user of the server or of root. Keep other
+programs out of the state root while it runs.
 
-Before it writes anything, it prints the figures of each store: the main file, its write-ahead
-log, its free pages, and about how large it is after. Then it prints the room that the largest
-store needs, about the size of that store after the rewrite, and the free room of the state root.
-Where the room is short, it rewrites nothing. The figures are estimates. While a large store is
-copied, standard error says how far the copy is every 5 seconds.
+Before it writes anything, it prints the figures of each store. They are the main file, its
+write-ahead log, its free pages, and about how large it is after. Then it prints the room that the
+largest store needs, which is about the size of that store after the rewrite. It prints the free
+room of the state root. Where the room is short, it rewrites nothing. The figures are estimates.
+While a large store is copied, standard error says how far the copy is every 5 seconds.
 
 ```
 auth.sqlite: main file 212.0 KiB, free pages 96.0 KiB; about 116.0 KiB after the rewrite
@@ -1884,28 +1904,31 @@ rewrote telemetry.sqlite: 1.9 GiB to 1.2 GiB, in 41.0 s, and it has auto-vacuum 
 ```
 
 A store whose file is not there is skipped. A copy that an earlier rewrite left, such as
-`auth.sqlite.rewrite`, is deleted first, and the start of the server deletes one too. A rewrite
-that stopped while it put its copy in place can leave a file under a name such as
+`auth.sqlite.rewrite`, is deleted first, and the start of the server deletes one too. A rewrite that
+stopped while it put its copy in place can leave a file under a name such as
 `auth.sqlite.rewrite-aside-...`. The next rewrite and the next start sort it out where they can
 prove which file holds the rows. Where they cannot, both files stay, the rewrite refuses that store,
-and the server does not start until you keep one of them. The first
-store that refuses stops the run. The refusal says whether that store is unchanged or holds the
-same rows, and the run lists the stores that it rewrote and the stores that it did not reach. A
-second run is safe, and rewrites every store again. [Troubleshooting](troubleshooting.md#tadoru-rewrite-refuses)
-has each refusal.
+and the server does not start until you keep one of them. The first store that refuses stops the
+run. The refusal says whether that store is unchanged or holds the same rows. The run lists the
+stores that it rewrote and the stores that it did not reach. A second run is safe, and rewrites
+every store again. [`tadoru rewrite` refuses](troubleshooting.md#tadoru-rewrite-refuses) has each
+refusal.
 
-The query log is rewritten only in the state root. Where `telemetry.place` names the [runtime root](glossary.md#runtime-root),
-the query log is in memory, and a rewrite that chooses it refuses before it writes anything: the
-files of the query log in the state root are then the old copy of a change, and stay as they are.
-Where `telemetry.place` does not read, the rewrite refuses the query log too. Run it with `--only`
-for the other stores.
+The query log is rewritten only in the state root. Where `telemetry.place` names the [runtime
+root](glossary.md#runtime-root), the query log is in memory. A rewrite that chooses it refuses
+before it writes anything. The files of the query log in the state root are then the old copy of a
+change, and stay as they are. Where `telemetry.place` does not read, the rewrite refuses the query
+log too. Run it with `--only` for the other stores.
 
-A store at an older schema is refused until a start of the server has brought it up: stop the
-server again, and run the rewrite. That start serves, so the query log can take new rows
-meanwhile, and the rewrite keeps them as rows.
+A store at an older schema is refused until a start of the server has brought it up. Stop the server
+again, and run the rewrite. That start serves, so the query log can take new rows meanwhile, and the
+rewrite keeps them as rows.
 
-What stays out of reach: the blocks of the disk that held the old file, which a file system, a
-snapshot or a solid-state disk can keep; an archive taken before, which a restore brings back, so
-run the rewrite after a restore too; and what the server writes after the rewrite. Run it when it
-matters, such as after a redaction, after an account was removed, and before a backup that leaves
-the machine.
+What stays out of reach:
+
+- the blocks of the disk that held the old file, which a file system, a snapshot or a solid-state disk can keep;
+- an archive taken before, which a restore brings back, so run the rewrite after a restore too;
+- what the server writes after the rewrite.
+
+Run it when it matters, such as after a redaction, after an account was removed, and before a backup
+that leaves the machine.
