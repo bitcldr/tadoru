@@ -18,13 +18,16 @@ import { english } from "../helpers.ts"
 
 const words = (key: string, name = "") => String(english(key)).replace("{{name}}", name)
 
-// The hook with a count of the renders, so a test sees a render that a set during render adds.
+// The hook with a count of the renders, so a test sees a render that a set during render adds,
+// and what the hook gave in each render, so a test sees a value that only one render showed.
 function kept<T>(value: T | null, same?: (kept: T, value: T) => boolean) {
-  const renders = { count: 0 }
+  const renders = { count: 0, gave: [] as (T | null)[] }
   const hook = renderHook(
     ({ value }) => {
       renders.count += 1
-      return useKept(value, same)
+      const given = useKept(value, same)
+      renders.gave.push(given)
+      return given
     },
     { initialProps: { value } },
   )
@@ -42,9 +45,10 @@ test("useKept gives null until a value comes, then keeps the last value through 
   assert.equal(result.current, "eve", "a new value takes the place of the kept one")
 })
 
-test("useKept gives a value of the first render at once", () => {
-  const { result } = kept("bob")
-  assert.equal(result.current, "bob")
+test("useKept gives a value of the first render in that render, and in each render after it", () => {
+  const { rerender, renders } = kept<string>("bob")
+  rerender({ value: null })
+  assert.deepEqual(renders.gave, ["bob", "bob"], "a render showed no name")
 })
 
 test("useKept keeps the value that it has where `same` finds the new one the same", () => {
@@ -90,10 +94,15 @@ test("useShown counts each open, and keeps the item through a null", () => {
   assert.equal(shown()?.opens, 2, "an open during the slide starts a new form")
 })
 
-test("useShown gives an item of the first render at once", () => {
-  const { result } = renderHook(() => useShown({ kind: "edit" }))
-  assert.equal(result.current?.item.kind, "edit")
+test("useShown gives an item of the first render in that render", () => {
+  const gave: string[] = []
+  const { result } = renderHook(() => {
+    const shown = useShown({ kind: "edit" })
+    gave.push(shown === null ? "none" : `${shown.item.kind} ${String(shown.opens)}`)
+    return shown
+  })
   assert.equal(result.current?.opens, 1)
+  assert.equal(gave[0], "edit 1", "the first render showed no form")
 })
 
 const BOB: AccountRow = {
