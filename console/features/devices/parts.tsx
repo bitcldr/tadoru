@@ -1,8 +1,7 @@
-import { RiArrowLeftSLine, RiArrowRightSLine, RiCloseLine, RiSearchLine } from "@remixicon/react"
-import { useId } from "react"
+import { RiCloseLine, RiSearchLine } from "@remixicon/react"
 import { useTranslation } from "react-i18next"
 
-import { ChoiceBox } from "@/components/forms/choice-box"
+import { Pager } from "@/components/tables/pager"
 import { Button } from "@/components/ui/button"
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from "@/components/ui/input-group"
 import { PAGE_SIZES, type PageSize, placePhrase } from "@/features/devices/search"
@@ -75,58 +74,22 @@ type PagerProps = {
   onPage: (index: number) => void
 }
 
-// The place of the page in the list, "51–100 of 128", the choice of the rows
-// a page, and "Previous" and "Next".
-export function Pager({ place, size, onSize, onPage }: PagerProps) {
+// The pager of the core under the devices table: the choice of the rows a
+// page, the place of the page in the list, "51–100 of 128", and "Previous"
+// and "Next".
+export function DevicePager({ place, size, onSize, onPage }: PagerProps) {
   const { t } = useTranslation()
-  const sizeId = useId()
-  const moves = pageMoves(place)
+  const { previous, next } = pageMoves(place)
   return (
-    <nav aria-label={t("devices.pages.label")} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-      <p aria-live="polite" className="text-muted-foreground text-sm tabular-nums">
-        {textOf(placePhrase(place), t)}
-      </p>
-      {/* The choice of the size and the two buttons wrap as two groups on a
-          phone, so "Next" never stands alone on a line. */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <span className="flex items-center gap-2">
-          <label htmlFor={sizeId} className="text-muted-foreground text-sm">
-            {t("devices.pages.size")}
-          </label>
-          <ChoiceBox
-            id={sizeId}
-            size="sm"
-            className="tabular-nums"
-            value={String(size)}
-            choices={PAGE_SIZES.map((each) => ({ value: String(each), label: String(each) }))}
-            onValueChange={(word) => {
-              const next = PAGE_SIZES.find((each) => String(each) === word)
-              if (next !== undefined) onSize(next)
-            }}
-          />
-        </span>
-        <span className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={moves.previous === null}
-            onClick={() => moves.previous !== null && onPage(moves.previous)}
-          >
-            <RiArrowLeftSLine aria-hidden="true" data-icon="inline-start" />
-            {t("devices.pages.previous")}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={moves.next === null}
-            onClick={() => moves.next !== null && onPage(moves.next)}
-          >
-            {t("devices.pages.next")}
-            <RiArrowRightSLine aria-hidden="true" data-icon="inline-end" />
-          </Button>
-        </span>
-      </div>
-    </nav>
+    <Pager
+      words={{ label: t("devices.pages.label"), size: t("devices.pages.size") }}
+      place={textOf(placePhrase(place), t)}
+      sizes={PAGE_SIZES}
+      size={size}
+      onSize={onSize}
+      onNewer={previous === null ? null : () => onPage(previous)}
+      onOlder={next === null ? null : () => onPage(next)}
+    />
   )
 }
 

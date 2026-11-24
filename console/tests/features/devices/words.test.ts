@@ -44,8 +44,6 @@ const WORDS: readonly (readonly [string, string])[] = [
   ["devices.pages.label", "Pages of devices"],
   ["devices.pages.place", "{{first, number}}–{{last, number}} of {{total, number}}"],
   ["devices.pages.size", "Rows per page"],
-  ["devices.pages.previous", "Previous"],
-  ["devices.pages.next", "Next"],
   ["devices.pages.changed", "Changes on pages"],
   ["devices.pages.goTo", "Go to page {{page}}"],
   ["devices.groups.devicesOf", "{{count, number}} devices in {{name}}"],

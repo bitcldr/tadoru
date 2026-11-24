@@ -73,12 +73,13 @@ of the first such device.
 
 ### Pages
 
-A page holds 50 devices. Under the table, a line says where you are, such as "51–100 of 128", with
-"Rows per page" (25, 50 or 100), "Previous" and "Next". These show only when more than 25 devices
-show, after the search. A new number of rows per page keeps the first device of the page on the
-screen. After a move to another page, the top of the table comes into view, and the table takes
-the focus of the keyboard. When another page holds a change or a refusal, a line under the table
-says "Changes on pages", with a button for each such page.
+A page holds 50 devices. Under the table, the pager has "Rows per page" (25, 50 or 100) at the left.
+At the right, it says where you are, such as "51–100 of 128", with "Previous" and "Next". On the
+first page "Previous" is gray, and on the last page "Next" is gray. The pager shows only when more
+than 25 devices show, after the search. A new number of rows per page keeps the first device of the
+page on the screen. After a move to another page, the top of the table comes into view, and the
+table takes the focus of the keyboard. When another page holds a change or a refusal, a line under
+the table says "Changes on pages", with a button for each such page.
 
 The search, the group and the page are in the address, as `?q=tv&group=kids&page=2&size=100`. A
 link to the page, a reload and Back to the page keep them. A page past the last one shows the last

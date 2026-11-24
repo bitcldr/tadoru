@@ -2775,8 +2775,6 @@
       "label": "Pages of devices",
       "place": "{{first, number}}–{{last, number}} of {{total, number}}",
       "size": "Rows per page",
-      "previous": "Previous",
-      "next": "Next",
       "changed": "Changes on pages",
       "changed_one": "Changes on page",
       "goTo": "Go to page {{page}}"

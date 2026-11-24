@@ -12,36 +12,52 @@ type PagerProps<Size extends number> = {
   size: Size
   onSize: (size: Size) => void
   // The user just picked a size, and the panel mounted again, so the choice
-  // box of the size takes the focus. `onFocused` ends that.
-  focus: boolean
-  onFocused: () => void
+  // box of the size takes the focus. `onFocused` ends that. A list whose
+  // panel stays mounted keeps the focus on the box, and leaves both out.
+  focus?: boolean
+  onFocused?: () => void
+  // The place of the page in a list that the console holds whole, such as
+  // "51–100 of 128", beside the moves. A screen reader reads it after each move.
+  place?: string
   // The rows come newest first, so the buttons say "Newer" and "Older".
-  byTime: boolean
+  byTime?: boolean
   // Each move is null where the pager cannot make it.
   onNewer: (() => void) | null
   onOlder: (() => void) | null
-  onNewest: (() => void) | null
+  // "Back to newest" or "Back to the first page", for a list that the server
+  // walks with cursors. Without it the pager has no such button: the place
+  // says where the page is.
+  onNewest?: (() => void) | null
   // The newest page reads again, so "Back to newest" waits.
-  busy: boolean
+  busy?: boolean
 }
 
-// The pager under a list that walks its pages with the cursors of the server,
-// as the pager of the records of a zone: the size of a page at the
-// left, and the moves at the right. After a move, the panel sends the focus
-// to the rows one frame later. Until then, a button that turns off keeps the
-// focus.
+// A button that is off stays in the tab order (focusableWhenDisabled), so it
+// has no `disabled` attribute, and the look of shadcn for an off button does
+// not apply. Base UI marks it with data-disabled. Its words and its arrow turn
+// gray, and the button itself stays opaque, so the ring of the focus keeps
+// its full strength on a button that is off.
+const MOVE = "data-disabled:pointer-events-none data-disabled:text-muted-foreground"
+
+// The pager under a list: the size of a page at the left, and the place and
+// the moves at the right. A list that the server walks with its cursors, such
+// as the query log, has "Back to newest" and no place. A list that the console
+// holds whole, such as the devices or the records of a zone, has its place and
+// only "Previous" and "Next". After a move, the panel sends the focus to the
+// rows. Until then, a button that turns off keeps the focus.
 export function Pager<Size extends number>({
   words,
   sizes,
   size,
   onSize,
-  focus,
+  focus = false,
   onFocused,
-  byTime,
+  place,
+  byTime = false,
   onNewer,
   onOlder,
   onNewest,
-  busy,
+  busy = false,
 }: PagerProps<Size>) {
   const { t } = useTranslation()
   const sizeId = useId()
@@ -68,36 +84,50 @@ export function Pager<Size extends number>({
           }}
         />
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={onNewest === null || busy}
-          focusableWhenDisabled
-          onClick={() => onNewest?.()}
-        >
-          {t(byTime ? "pages.newest" : "pages.first")}
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={onNewer === null}
-          focusableWhenDisabled
-          onClick={() => onNewer?.()}
-        >
-          <RiArrowLeftSLine aria-hidden="true" data-icon="inline-start" />
-          {t(byTime ? "pages.newer" : "pages.previous")}
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={onOlder === null}
-          focusableWhenDisabled
-          onClick={() => onOlder?.()}
-        >
-          {t(byTime ? "pages.older" : "pages.next")}
-          <RiArrowRightSLine aria-hidden="true" data-icon="inline-end" />
-        </Button>
+      {/* The place and the buttons wrap as two groups on a phone, so the
+          buttons stay together on their line. */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        {place === undefined ? null : (
+          <p aria-live="polite" className="text-muted-foreground text-sm tabular-nums">
+            {place}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center gap-2">
+          {onNewest === undefined ? null : (
+            <Button
+              variant="outline"
+              size="sm"
+              className={MOVE}
+              disabled={onNewest === null || busy}
+              focusableWhenDisabled
+              onClick={() => onNewest?.()}
+            >
+              {t(byTime ? "pages.newest" : "pages.first")}
+            </Button>
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            className={MOVE}
+            disabled={onNewer === null}
+            focusableWhenDisabled
+            onClick={() => onNewer?.()}
+          >
+            <RiArrowLeftSLine aria-hidden="true" data-icon="inline-start" />
+            {t(byTime ? "pages.newer" : "pages.previous")}
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className={MOVE}
+            disabled={onOlder === null}
+            focusableWhenDisabled
+            onClick={() => onOlder?.()}
+          >
+            {t(byTime ? "pages.older" : "pages.next")}
+            <RiArrowRightSLine aria-hidden="true" data-icon="inline-end" />
+          </Button>
+        </div>
       </div>
     </nav>
   )

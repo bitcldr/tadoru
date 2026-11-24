@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next"
 import { DeviceForm } from "@/features/devices/device-form"
 import { GroupForm } from "@/features/devices/group-form"
 import { InUseDialog } from "@/features/devices/in-use-dialog"
-import { ChangedPages, GroupChip, HiddenLine, Pager, SearchField } from "@/features/devices/parts"
+import { ChangedPages, DevicePager, GroupChip, HiddenLine, SearchField } from "@/features/devices/parts"
 import {
   changedPages,
   hiddenChanges,
@@ -499,7 +499,7 @@ export function Devices() {
                   </div>
                 )}
                 {pagerShows(page.place.total) ? (
-                  <Pager
+                  <DevicePager
                     place={page.place}
                     size={view.size}
                     onPage={goToPage}

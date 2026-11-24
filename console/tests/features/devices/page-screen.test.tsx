@@ -211,7 +211,7 @@ test("60 devices show the pager, and a change on another page shows the line of 
   const user = userEvent.setup()
   mount(MANY)
   await screen.findByRole("button", { name: "Actions of device-1" })
-  shows(["devices.pages.label", "devices.pages.size", "devices.pages.previous", "devices.pages.next"])
+  shows(["devices.pages.label", "devices.pages.size", "pages.previous", "pages.next"])
   await user.click(screen.getByRole("button", { name: "Next" }))
   await user.click(await screen.findByRole("button", { name: "Actions of device-55" }))
   await user.click(await screen.findByRole("menuitem", { name: "Remove" }))
@@ -221,6 +221,36 @@ test("60 devices show the pager, and a change on another page shows the line of 
   await screen.findByRole("button", { name: "Actions of device-1" })
   shows(["devices.pages.changed_one"])
   assert.equal(screen.queryByRole("button", { name: "Go to page 2" }) !== null, true)
+})
+
+test("the pager of 60 devices says the place of its page, and turns off the move past each end", async () => {
+  const user = userEvent.setup()
+  mount(MANY)
+  await screen.findByRole("button", { name: "Actions of device-1" })
+  const nav = screen.getByRole("navigation", { name: word("devices.pages.label") })
+  const off = (name: string) => within(nav).getByRole("button", { name }).getAttribute("aria-disabled")
+  assert.equal(nav.querySelector("[aria-live]")?.textContent, "1–50 of 60")
+  assert.deepEqual([off("Previous"), off("Next")], ["true", "false"])
+  assert.equal(within(nav).queryByRole("button", { name: word("pages.first") }), null)
+  await user.click(within(nav).getByRole("button", { name: "Next" }))
+  await screen.findByRole("button", { name: "Actions of device-51" })
+  assert.equal(nav.querySelector("[aria-live]")?.textContent, "51–60 of 60")
+  assert.deepEqual([off("Previous"), off("Next")], ["false", "true"])
+  // A new size keeps the first device of the page on the screen. At 25 a page, device-51 opens
+  // page 3, and at 50 a page it is on page 2, not on the first page.
+  const size = async (count: string) => {
+    await user.click(within(nav).getByRole("combobox", { name: word("devices.pages.size") }))
+    await user.click(await screen.findByRole("option", { name: count }))
+  }
+  await size("25")
+  await waitFor(() => assert.equal(nav.querySelector("[aria-live]")?.textContent, "51–60 of 60"))
+  assert.deepEqual([off("Previous"), off("Next")], ["false", "true"])
+  await size("50")
+  await waitFor(() => assert.equal(nav.querySelector("[aria-live]")?.textContent, "51–60 of 60"))
+  assert.deepEqual([off("Previous"), off("Next")], ["false", "true"])
+  await size("100")
+  await waitFor(() => assert.equal(nav.querySelector("[aria-live]")?.textContent, "1–60 of 60"))
+  assert.deepEqual([off("Previous"), off("Next")], ["true", "true"])
 })
 
 test("a viewer of a file with no device gets the words of a viewer and no Add a device", async () => {
