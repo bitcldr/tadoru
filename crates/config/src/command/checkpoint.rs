@@ -349,7 +349,7 @@ impl ConfigManager {
                         .serve(std::sync::Arc::new(zone::Zones::default())),
                 ),
             };
-            if let Err(problem) = preflight(&snapshot) {
+            if let Err(problem) = preflight.preflight(&snapshot) {
                 return Err(refused(
                     self,
                     zone,

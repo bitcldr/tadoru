@@ -1743,7 +1743,7 @@ fn a_journal_made_after_a_publish_that_did_not_return_is_not_marked() {
         let armed = Arc::clone(&armed);
         manager
             .with_live(Arc::clone(&live))
-            .with_commit(Box::new(move |_| {
+            .with_commit(Box::new(move |_: &crate::Snapshot| {
                 if armed.swap(false, Ordering::SeqCst) {
                     panic!("a commit hook that fails once");
                 }
@@ -2339,7 +2339,9 @@ fn invalid(refused: Result<impl std::fmt::Debug, CommandError>) -> String {
 fn a_dry_run_says_what_the_save_says() {
     crate::command::hand_edit::uncheck_hand_edits();
     let refuses = |snapshot: &crate::live::Snapshot| match snapshot.server.max_retries() {
-        7 => Err("the certificate does not read".to_string()),
+        7 => Err(crate::MachineRefusal::Certificate(
+            "the certificate does not read".to_string(),
+        )),
         _ => Ok(()),
     };
     // The revision of each snapshot that the hook of the dry run sees.
@@ -2348,7 +2350,7 @@ fn a_dry_run_says_what_the_save_says() {
     let (_dir, manager, _live) = serving_with(|manager| {
         manager
             .with_preflight(Box::new(refuses))
-            .with_check(Box::new(move |snapshot| {
+            .with_check(Box::new(move |snapshot: &crate::Snapshot| {
                 seen.lock().unwrap().push(snapshot.revision);
                 refuses(snapshot)
             }))
@@ -3560,9 +3562,11 @@ fn a_checkpoint_that_failed_after_its_row_is_tried_again() {
     let (_dir, manager, _live) = serving();
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let failing = Arc::clone(&fail);
-    let manager = manager.with_preflight(Box::new(move |_| {
+    let manager = manager.with_preflight(Box::new(move |_: &crate::Snapshot| {
         if failing.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            return Err("a preflight that fails once".to_string());
+            return Err(crate::MachineRefusal::Bind(
+                "a preflight that fails once".to_string(),
+            ));
         }
         Ok(())
     }));
@@ -4088,7 +4092,11 @@ fn a_checkpoint_with_the_server_stopped_runs_the_preflight_before_its_row() {
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
         .unwrap()
         .with_live(Arc::clone(&live))
-        .with_preflight(Box::new(|_| Err("no listener binds here".to_string())));
+        .with_preflight(Box::new(|_: &crate::Snapshot| {
+            Err(crate::MachineRefusal::Bind(
+                "no listener binds here".to_string(),
+            ))
+        }));
     let before = manager.generations.current().unwrap();
     let error = stopped_checkpoint(&manager, 300).unwrap_err().to_string();
     assert!(error.contains("no listener binds here"), "{error}");
@@ -4484,9 +4492,11 @@ fn failing() -> (
     let (dir, manager, live) = serving();
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let failing = Arc::clone(&fail);
-    let manager = manager.with_preflight(Box::new(move |_| {
+    let manager = manager.with_preflight(Box::new(move |_: &crate::Snapshot| {
         if failing.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err("a preflight that fails".to_string());
+            return Err(crate::MachineRefusal::Bind(
+                "a preflight that fails".to_string(),
+            ));
         }
         Ok(())
     }));
@@ -4903,7 +4913,7 @@ fn a_tick_that_panics_leaves_its_zone_due() {
     let (_dir, manager, _live) = serving();
     let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let panicking = Arc::clone(&armed);
-    let manager = manager.with_commit(Box::new(move |_| {
+    let manager = manager.with_commit(Box::new(move |_: &crate::Snapshot| {
         if panicking.swap(false, std::sync::atomic::Ordering::SeqCst) {
             panic!("a commit hook that panics once");
         }
@@ -8331,6 +8341,33 @@ fn submit_on_answers_a_repeat_first_and_records_nothing_where_its_base_moved() {
     assert_eq!(manager.generations.current().unwrap(), Some(base + 1));
 }
 
+/// A queue of updates that a test gives the manager, which answers each call by the closure of its
+/// name.
+struct Queue {
+    waiting: Box<dyn Fn(&zone::ZoneId) -> usize + Send + Sync>,
+    longest: Box<dyn Fn(&zone::ZoneId) -> std::time::Duration + Send + Sync>,
+    close: Box<dyn Fn(&zone::ZoneId) + Send + Sync>,
+    open: Box<dyn Fn(&zone::ZoneId) + Send + Sync>,
+}
+
+impl super::super::UpdatesWaiting for Queue {
+    fn waiting(&self, zone: &zone::ZoneId) -> usize {
+        (self.waiting)(zone)
+    }
+
+    fn longest(&self, zone: &zone::ZoneId) -> std::time::Duration {
+        (self.longest)(zone)
+    }
+
+    fn close(&self, zone: &zone::ZoneId) {
+        (self.close)(zone);
+    }
+
+    fn open(&self, zone: &zone::ZoneId) {
+        (self.open)(zone);
+    }
+}
+
 /// A freeze waits until the queue of updates of its zone is empty before it takes the lock of
 /// the applier: it asks the queue again until the queue says none, and then freezes. A queue
 /// that never empties holds it back for the longest wait of an update at most, and the freeze
@@ -8344,7 +8381,7 @@ fn a_freeze_waits_for_the_queue_of_its_zone() {
         let asked = Arc::clone(&asked);
         let (shut, opened) = (Arc::clone(&shut), Arc::clone(&opened));
         move |manager| {
-            manager.with_updates_waiting(super::super::UpdatesWaiting {
+            manager.with_updates_waiting(Box::new(Queue {
                 waiting: Box::new(move |zone: &zone::ZoneId| {
                     if zone.as_str() != "example-test" {
                         return 1;
@@ -8365,7 +8402,7 @@ fn a_freeze_waits_for_the_queue_of_its_zone() {
                         opened.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     }
                 }),
-            })
+            }))
         }
     });
     let id = zone::ZoneId::new("example-test").unwrap();
@@ -8422,12 +8459,12 @@ fn a_freeze_waits_for_the_queue_of_its_zone() {
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
 
     let (_dir, manager, _live) = serving_with(|manager| {
-        manager.with_updates_waiting(super::super::UpdatesWaiting {
+        manager.with_updates_waiting(Box::new(Queue {
             waiting: Box::new(|_: &zone::ZoneId| 1),
             longest: Box::new(|_: &zone::ZoneId| std::time::Duration::from_millis(100)),
             close: Box::new(|_: &zone::ZoneId| {}),
             open: Box::new(|_: &zone::ZoneId| {}),
-        })
+        }))
     });
     let started = std::time::Instant::now();
     let frozen = manager
@@ -10452,7 +10489,7 @@ fn a_freeze_whose_publish_panics_leaves_the_zone_unsettled() {
     let (_dir, manager, _live) = serving();
     let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let panicking = Arc::clone(&armed);
-    let manager = manager.with_zones_commit(Box::new(move |_| {
+    let manager = manager.with_zones_commit(Box::new(move |_: &std::sync::Arc<zone::Zones>| {
         if panicking.swap(false, std::sync::atomic::Ordering::SeqCst) {
             panic!("a zones hook that panics once");
         }
@@ -11399,7 +11436,9 @@ fn an_unsettled_head_witnesses_an_empty_journal() {
     let live = Arc::new(Live::starting());
     let manager = manager
         .with_live(Arc::clone(&live))
-        .with_zones_commit(Box::new(|_| panic!("a zones hook that fails")));
+        .with_zones_commit(Box::new(|_: &std::sync::Arc<zone::Zones>| {
+            panic!("a zones hook that fails")
+        }));
     let files = |name: &str, content: &str| Payload::CreateFile {
         path: std::path::PathBuf::from(format!("zones/example-test/{name}")),
         content: content.into(),
@@ -16819,7 +16858,7 @@ pub(in crate::command) fn unsettled_alias() -> (tempfile::TempDir, ConfigManager
 use std::sync::atomic::AtomicBool;
 
 /// A zones hook that panics once each time `armed` is set.
-fn armed_hook() -> (Arc<AtomicBool>, crate::command::ZonesCommitted) {
+fn armed_hook() -> (Arc<AtomicBool>, Box<dyn crate::command::ZonesCommitted>) {
     use std::sync::atomic::Ordering;
     let armed = Arc::new(AtomicBool::new(false));
     let set = Arc::clone(&armed);
@@ -19554,7 +19593,9 @@ fn an_unsettled_zone_is_named() {
     let live = Arc::new(Live::starting());
     let manager = manager
         .with_live(Arc::clone(&live))
-        .with_zones_commit(Box::new(|_| panic!("a zones hook that fails")));
+        .with_zones_commit(Box::new(|_: &std::sync::Arc<zone::Zones>| {
+            panic!("a zones hook that fails")
+        }));
     let files = |name: &str, content: &str| Payload::CreateFile {
         path: std::path::PathBuf::from(format!("zones/example-test/{name}")),
         content: content.into(),
@@ -19695,7 +19736,9 @@ fn the_start_recovers_and_then_replays_an_update() {
     let live = Arc::new(Live::starting());
     let manager = manager
         .with_live(Arc::clone(&live))
-        .with_zones_commit(Box::new(|_| panic!("a zones hook that fails")));
+        .with_zones_commit(Box::new(|_: &std::sync::Arc<zone::Zones>| {
+            panic!("a zones hook that fails")
+        }));
     let files = |name: &str, content: &str| Payload::CreateFile {
         path: std::path::PathBuf::from(format!("zones/example-test/{name}")),
         content: content.into(),
@@ -20335,10 +20378,10 @@ fn an_update_runs_the_zones_hook_alone() {
         let zone_commits = Arc::clone(&zone_commits);
         manager
             .with_live(Arc::clone(&live))
-            .with_commit(Box::new(move |_| {
+            .with_commit(Box::new(move |_: &crate::Snapshot| {
                 commits.fetch_add(1, Ordering::SeqCst);
             }))
-            .with_zones_commit(Box::new(move |_| {
+            .with_zones_commit(Box::new(move |_: &std::sync::Arc<zone::Zones>| {
                 zone_commits.fetch_add(1, Ordering::SeqCst);
             }))
     };
@@ -20849,7 +20892,7 @@ fn a_publish_that_did_not_return_stops_the_zone() {
         let panicked = Arc::clone(&panicked);
         manager
             .with_live(Arc::clone(&live))
-            .with_zones_commit(Box::new(move |_| {
+            .with_zones_commit(Box::new(move |_: &std::sync::Arc<zone::Zones>| {
                 if !panicked.swap(true, Ordering::SeqCst) {
                     panic!("a zones hook that fails once");
                 }
@@ -21262,7 +21305,7 @@ fn a_generation_whose_commit_panics_keeps_the_heads() {
         let armed = Arc::clone(&armed);
         manager
             .with_live(Arc::clone(&live))
-            .with_commit(Box::new(move |_| {
+            .with_commit(Box::new(move |_: &crate::Snapshot| {
                 if armed.swap(false, Ordering::SeqCst) {
                     panic!("a commit hook that fails once");
                 }
@@ -22339,7 +22382,9 @@ fn an_update_whose_publish_panicked_is_finished_at_the_next_start() {
     let live = Arc::new(Live::starting());
     let manager = manager
         .with_live(Arc::clone(&live))
-        .with_zones_commit(Box::new(|_| panic!("a zones hook that fails")));
+        .with_zones_commit(Box::new(|_: &std::sync::Arc<zone::Zones>| {
+            panic!("a zones hook that fails")
+        }));
     let files = |name: &str, content: &str| Payload::CreateFile {
         path: std::path::PathBuf::from(format!("zones/example-test/{name}")),
         content: content.into(),

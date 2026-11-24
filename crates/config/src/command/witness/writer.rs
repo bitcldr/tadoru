@@ -233,7 +233,7 @@ impl ConfigManager {
                 std::sync::Arc::new(published.zones.with_stopped(&stop)),
                 |zones| {
                     if let Some(commit) = &self.zones_commit {
-                        commit(zones);
+                        commit.commit_zones(zones);
                     }
                 },
             );

@@ -4278,7 +4278,7 @@ impl ConfigManager {
         self.set_head(id, Head::Unsettled { known: place });
         live.publish_zones(Arc::new(zones), |zones| {
             if let Some(commit) = &self.zones_commit {
-                commit(zones);
+                commit.commit_zones(zones);
             }
         });
         let head = Head::At {

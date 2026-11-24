@@ -424,7 +424,9 @@ async fn the_patch_of_console_http3_answers_with_no_alt_svc() {
             .unwrap()
             .with_live(Arc::clone(&live))
             .with_preflight(Box::new(move |snapshot: &Snapshot| {
-                binding.bind_for(snapshot, loaded(snapshot))
+                binding
+                    .bind_for(snapshot, loaded(snapshot))
+                    .map_err(config::MachineRefusal::Bind)
             }))
             .with_commit(Box::new(move |snapshot: &Snapshot| {
                 committing.commit(snapshot, &service);

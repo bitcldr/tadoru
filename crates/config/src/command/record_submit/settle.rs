@@ -249,7 +249,7 @@ impl ConfigManager {
                 Arc::new(published.zones.with_stopped(&[(id.clone(), reason)])),
                 |zones| {
                     if let Some(commit) = &self.zones_commit {
-                        commit(zones);
+                        commit.commit_zones(zones);
                     }
                 },
             );

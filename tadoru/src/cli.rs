@@ -9057,15 +9057,37 @@ fn open(roots: &Roots) -> Result<ConfigManager, String> {
 /// [`open`] over roots that are made already, such as those of [`Held`], whose state root is
 /// named through a descriptor, which the judge of a new root reads as a link.
 fn open_made(roots: &Roots) -> Result<ConfigManager, String> {
-    let root = roots.config.path.clone();
-    let trust = crate::trust_store::TrustStore::load();
     Ok(ConfigManager::open(roots)
         .map_err(|error| error.to_string())?
-        .with_preflight(Box::new(move |snapshot: &config::Snapshot| {
-            crate::node_refusals(&root, &snapshot.server, &snapshot.node, &snapshot.zones)?;
-            trust.refusal(&snapshot.server)
+        .with_preflight(Box::new(StoppedChecks {
+            root: roots.config.path.clone(),
+            trust: crate::trust_store::TrustStore::load(),
         }))
         .with_clock(crate::clock::gate(std::time::Duration::ZERO)))
+}
+
+/// The preflight of a revision that the command line makes current with the server stopped: the
+/// refusals of this node and of the trust store. It binds nothing, because no server runs.
+struct StoppedChecks {
+    /// The config root, which the rules across the files name.
+    root: PathBuf,
+    /// The trust store of the machine, for the refusal of an encrypted forwarder with no root.
+    trust: crate::trust_store::TrustStore,
+}
+
+impl config::command::Preflight for StoppedChecks {
+    fn preflight(&self, snapshot: &config::Snapshot) -> Result<(), config::MachineRefusal> {
+        crate::node_refusals(
+            &self.root,
+            &snapshot.server,
+            &snapshot.node,
+            &snapshot.zones,
+        )
+        .map_err(config::MachineRefusal::Node)?;
+        self.trust
+            .refusal(&snapshot.server)
+            .map_err(config::MachineRefusal::TrustStore)
+    }
 }
 
 #[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
@@ -11287,6 +11309,59 @@ mod tests {
                 "the revision that the next start serves"
             );
         }
+    }
+
+    /// The preflight of the command line refuses an outbound address that the machine does not
+    /// hold as a refusal of the node, and an encrypted forwarder where the trust store gave no root
+    /// as a refusal of the trust store. A revision with neither passes. The offline rollback below
+    /// shows that the command line installs it. Break: swap the variants of `StoppedChecks`.
+    #[test]
+    fn the_checks_of_the_command_line_refuse_by_cause() {
+        let checks = StoppedChecks {
+            root: PathBuf::from("/etc/tadoru"),
+            trust: crate::trust_store::TrustStore::Empty {
+                unparsed: 0,
+                errors: Vec::new(),
+            },
+        };
+        let snapshot = |node: &str, server: &str| {
+            let node: config::raw::Node = toml::from_str(node).unwrap();
+            let server: config::raw::Server = toml::from_str(server).unwrap();
+            config::Snapshot::new(
+                2,
+                config::Node::validate(node, Path::new("node.toml")).unwrap(),
+                config::Server::validate(server, Path::new("server.toml")).unwrap(),
+                config::Blocking::default(),
+                config::clients::Checked::default(),
+                std::collections::BTreeMap::new(),
+                std::sync::Arc::default(),
+            )
+        };
+        use config::command::Preflight as _;
+        match checks.preflight(&snapshot("outbound_addresses = [\"192.0.2.1\"]\n", "")) {
+            Err(config::MachineRefusal::Node(words)) => assert!(
+                words.starts_with(
+                    "node.toml: outbound_addresses names 192.0.2.1, and this machine cannot \
+                     send from it: "
+                ),
+                "{words}"
+            ),
+            other => panic!("not a refusal of the node: {other:?}"),
+        }
+        match checks.preflight(&snapshot(
+            "",
+            "forwarders = [\"tls://dns.quad9.net (9.9.9.9)\"]\n",
+        )) {
+            Err(config::MachineRefusal::TrustStore(words)) => assert_eq!(
+                words,
+                "server.toml: forwarders[0] is encrypted, and the trust store of this machine \
+                 holds no certificate this build can use, so no certificate of a forwarder can be \
+                 checked. Certificates that did not parse: 0. Install the CA bundle of the \
+                 system, such as the ca-certificates package, and restart the server"
+            ),
+            other => panic!("not a refusal of the trust store: {other:?}"),
+        }
+        assert_eq!(checks.preflight(&snapshot("", "")), Ok(()));
     }
 
     /// Two offline rollbacks to a revision that the machine refuses are two attempts, each judged

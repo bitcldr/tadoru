@@ -10,20 +10,34 @@ use tadoru_core::CommandState;
 use super::tests::{command, id, manager, replace};
 use super::{Applied, CheckedChange, CommandError, ConfigManager, Payload};
 
-/// A manager whose preflight and dry-run check both refuse while `refusing` holds, as a port in use
-/// or a certificate file that is not there yet refuses, with revision 1 adopted.
+/// A manager whose preflight and dry-run check both refuse while `refusing` holds, with revision 1
+/// adopted. The preflight refuses as a port in use does, and the check, which binds nothing, as a
+/// certificate file that is not there yet does.
 fn refusing_manager() -> (tempfile::TempDir, ConfigManager, Arc<AtomicBool>) {
     let (dir, manager) = manager();
     let refusing = Arc::new(AtomicBool::new(false));
     let saves = Arc::clone(&refusing);
     let checks = Arc::clone(&refusing);
-    let refused = |on: &AtomicBool| match on.load(Ordering::SeqCst) {
-        true => Err("the port is in use".to_string()),
+    let refused = |on: &AtomicBool, refusal: crate::MachineRefusal| match on.load(Ordering::SeqCst)
+    {
+        true => Err(refusal),
         false => Ok(()),
     };
     let manager = manager
-        .with_preflight(Box::new(move |_snapshot| refused(&saves)))
-        .with_check(Box::new(move |_snapshot| refused(&checks)));
+        .with_preflight(Box::new(move |_snapshot: &crate::Snapshot| {
+            refused(
+                &saves,
+                crate::MachineRefusal::Bind("the port is in use".to_string()),
+            )
+        }))
+        .with_check(Box::new(move |_snapshot: &crate::Snapshot| {
+            refused(
+                &checks,
+                crate::MachineRefusal::Certificate(
+                    "the certificate file is not there yet".to_string(),
+                ),
+            )
+        }));
     assert_eq!(manager.adopt(100).unwrap(), Some(1));
     (dir, manager, refusing)
 }
@@ -195,7 +209,10 @@ fn the_dry_run_reads_the_newest_attempt() {
         .outcome
         .unwrap_err();
     assert!(
-        checked.to_string().contains("port is in use") && !checked.to_string().contains("already"),
+        checked
+            .to_string()
+            .contains("the certificate file is not there yet")
+            && !checked.to_string().contains("already"),
         "{checked}"
     );
     refusing.store(false, Ordering::SeqCst);

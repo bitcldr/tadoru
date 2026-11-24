@@ -1063,23 +1063,19 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // settled before anything reads it.
     let manager = with_hooks(config::ConfigManager::open(&roots)?, &reload)
         .with_live(Arc::clone(&live))
-        .with_commit({
-            let reload = Arc::clone(&reload);
-            Box::new(move |snapshot: &config::Snapshot| reload.commit(snapshot))
-        })
+        .with_commit(Box::new(Served(Arc::clone(&reload))))
         // The zones that an update publishes, which reach the query path without a commit of a
         // generation.
-        .with_zones_commit({
-            let reload = Arc::clone(&reload);
-            let live = Arc::clone(&live);
-            Box::new(move |zones: &Arc<zone::Zones>| reload.commit_zones(&live, zones))
-        })
+        .with_zones_commit(Box::new(ZonesServed {
+            reload: Arc::clone(&reload),
+            live: Arc::clone(&live),
+        }))
         // The queue of updates that the query path let in, which a freeze waits for, at most until
         // the latest deadline of an update in it.
-        .with_updates_waiting(updates::waiting_on(
+        .with_updates_waiting(Box::new(updates::waiting_on(
             service.update_queue().unwrap_or_default(),
             ANSWER_ALLOWANCE,
-        ))
+        )))
         .with_clock(Arc::clone(&clock))
         // The differences of each zone, which the IXFR answers of the gate read.
         .with_difference_lists(lists_of(IXFR));
@@ -2799,15 +2795,43 @@ thread_local! {
 /// `manager` with the two hooks of `reload`: the preflight of a save, a recovery and a checkpoint,
 /// and the check of a dry run, which binds nothing.
 fn with_hooks(manager: config::ConfigManager, reload: &Arc<Reload>) -> config::ConfigManager {
-    let preflight = Arc::clone(reload);
-    let check = Arc::clone(reload);
     manager
-        .with_preflight(Box::new(move |snapshot: &config::Snapshot| {
-            preflight.bind_for(snapshot)
-        }))
-        .with_check(Box::new(move |snapshot: &config::Snapshot| {
-            check.check_for(snapshot).map(drop)
-        }))
+        .with_preflight(Box::new(Served(Arc::clone(reload))))
+        .with_check(Box::new(Served(Arc::clone(reload))))
+}
+
+/// What the config manager calls of the server for a generation: its preflight, its check and its
+/// commit.
+struct Served(Arc<Reload>);
+
+impl config::command::Preflight for Served {
+    fn preflight(&self, snapshot: &config::Snapshot) -> Result<(), config::MachineRefusal> {
+        self.0.bind_for(snapshot)
+    }
+}
+
+impl config::command::Check for Served {
+    fn check(&self, snapshot: &config::Snapshot) -> Result<(), config::MachineRefusal> {
+        self.0.check_for(snapshot).map(drop)
+    }
+}
+
+impl config::command::Committed for Served {
+    fn commit(&self, snapshot: &config::Snapshot) {
+        self.0.commit(snapshot);
+    }
+}
+
+/// What the config manager calls of the server to serve the zones of an update.
+struct ZonesServed {
+    reload: Arc<Reload>,
+    live: Arc<config::Live>,
+}
+
+impl config::command::ZonesCommitted for ZonesServed {
+    fn commit_zones(&self, zones: &Arc<zone::Zones>) {
+        self.reload.commit_zones(&self.live, zones);
+    }
 }
 
 impl Reload {
@@ -2828,7 +2852,7 @@ impl Reload {
 
     /// Bind what this generation needs, and refuse it when that fails: the check half, then the
     /// bind half, once each.
-    fn bind_for(&self, snapshot: &config::Snapshot) -> Result<(), String> {
+    fn bind_for(&self, snapshot: &config::Snapshot) -> Result<(), config::MachineRefusal> {
         let checked = self.check_for(snapshot)?;
         self.bind_checked(snapshot, checked)
     }
@@ -2838,7 +2862,7 @@ impl Reload {
     /// It holds no port: the trial bind of `outbound_addresses` and the probe of each device close
     /// their sockets at once. It leaves what an earlier preflight bound as it is, so a dry run
     /// moves nothing.
-    fn check_for(&self, snapshot: &config::Snapshot) -> Result<Checked, String> {
+    fn check_for(&self, snapshot: &config::Snapshot) -> Result<Checked, config::MachineRefusal> {
         #[cfg(test)]
         CHECKS.with(|checks| checks.set(checks.get() + 1));
         // Before the sockets, because this one is refused rather than bound.
@@ -2850,23 +2874,37 @@ impl Reload {
             &snapshot.server,
             &snapshot.node,
             &snapshot.zones,
-        )?;
-        self.trust.refusal(&snapshot.server)?;
+        )
+        .map_err(config::MachineRefusal::Node)?;
+        self.trust
+            .refusal(&snapshot.server)
+            .map_err(config::MachineRefusal::TrustStore)?;
         // Beside the bind rather than in `node_refusals`, because the owner rule asks which account
         // runs the server. The command line runs as whoever typed it, and it binds nothing either.
         // The files are judged whenever they are named, so a bad file is a refused revision rather
         // than a failed handshake.
-        let certificate = self.listeners.certificate_for(snapshot)?;
+        let certificate = self
+            .listeners
+            .certificate_for(snapshot)
+            .map_err(config::MachineRefusal::Certificate)?;
         // Each device that the binds of now do not hold, on port 0 and closed at once, so a dry
         // run probes it too.
-        self.listeners.probe_devices(&snapshot.node)?;
+        self.listeners
+            .probe_devices(&snapshot.node)
+            .map_err(config::MachineRefusal::Device)?;
         Ok(Checked { certificate })
     }
 
     /// Bind the listeners of this generation with what [`Reload::check_for`] built for it. It
     /// refuses only a bind.
-    fn bind_checked(&self, snapshot: &config::Snapshot, checked: Checked) -> Result<(), String> {
-        self.listeners.bind_checked(snapshot, checked.certificate)
+    fn bind_checked(
+        &self,
+        snapshot: &config::Snapshot,
+        checked: Checked,
+    ) -> Result<(), config::MachineRefusal> {
+        self.listeners
+            .bind_checked(snapshot, checked.certificate)
+            .map_err(config::MachineRefusal::Bind)
     }
 
     /// The settings for `snapshot`, with the recursive mode's store kept where its budget and its
@@ -4087,6 +4125,8 @@ fn refuse_a_lost_pointer(
 mod tests {
     use super::*;
 
+    /// Each stage of the checks of this machine refuses with the variant of its cause.
+    mod machine_refusals;
     /// The update check through the commit of a revision and the start.
     pub(crate) mod update_check;
     /// `recursion_parallel` through the binary. The routes of the walk need debug
@@ -4693,6 +4733,7 @@ mod tests {
             .unwrap()
             .with_preflight(Box::new(move |snapshot: &config::Snapshot| {
                 node_refusals(&root, &snapshot.server, &snapshot.node, &snapshot.zones)
+                    .map_err(config::MachineRefusal::Node)
             }));
         manager.adopt(100).unwrap();
         (dir, manager)
@@ -4807,7 +4848,7 @@ mod tests {
         let (release, released) = std::sync::mpsc::channel::<()>();
         let released = std::sync::Mutex::new(released);
         let manager = Arc::new(config::ConfigManager::open(&roots).unwrap().with_preflight(
-            Box::new(move |_| {
+            Box::new(move |_: &config::Snapshot| {
                 let _ = entered.send(());
                 let _ = released
                     .lock()
@@ -7273,7 +7314,8 @@ mod tests {
         );
         let refusal = reload
             .bind_for(&snapshot)
-            .expect_err("a key other users can read is refused");
+            .expect_err("a key other users can read is refused")
+            .to_string();
         assert!(refusal.contains("tls_private_key_file"), "{refusal}");
         assert!(refusal.contains("mode 0644"), "{refusal}");
 
@@ -7609,7 +7651,8 @@ mod tests {
         {
             let refusal = reload
                 .bind_for(&asked)
-                .expect_err("the console on a network address is refused");
+                .expect_err("the console on a network address is refused")
+                .to_string();
             assert!(refusal.contains("console_listen"), "{refusal}");
             assert!(
                 refusal.contains("Build with the console feature, or use api_listen"),

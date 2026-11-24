@@ -275,17 +275,35 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
 /// which is until the latest deadline of an update of the zone in the queue, and `allowance` more
 /// for the applier to answer it. A reload that moves the deadline does not move the deadline of an
 /// update that came before it.
-pub fn waiting_on(queue: UpdateQueue, allowance: std::time::Duration) -> config::UpdatesWaiting {
-    let (counting, timing, closing) = (queue.clone(), queue.clone(), queue.clone());
-    config::UpdatesWaiting {
-        waiting: Box::new(move |zone: &zone::ZoneId| counting.waiting(zone)),
-        longest: Box::new(move |zone: &zone::ZoneId| {
-            timing.latest_deadline(zone).map_or(allowance, |deadline| {
-                deadline.saturating_duration_since(tokio::time::Instant::now()) + allowance
+pub fn waiting_on(queue: UpdateQueue, allowance: std::time::Duration) -> QueueWaits {
+    QueueWaits { queue, allowance }
+}
+
+/// The queue of the query path, with the time that the applier takes to answer an update in it.
+pub struct QueueWaits {
+    queue: UpdateQueue,
+    allowance: std::time::Duration,
+}
+
+impl config::UpdatesWaiting for QueueWaits {
+    fn waiting(&self, zone: &zone::ZoneId) -> usize {
+        self.queue.waiting(zone)
+    }
+
+    fn longest(&self, zone: &zone::ZoneId) -> std::time::Duration {
+        self.queue
+            .latest_deadline(zone)
+            .map_or(self.allowance, |deadline| {
+                deadline.saturating_duration_since(tokio::time::Instant::now()) + self.allowance
             })
-        }),
-        close: Box::new(move |zone: &zone::ZoneId| closing.close(zone)),
-        open: Box::new(move |zone: &zone::ZoneId| queue.open(zone)),
+    }
+
+    fn close(&self, zone: &zone::ZoneId) {
+        self.queue.close(zone);
+    }
+
+    fn open(&self, zone: &zone::ZoneId) {
+        self.queue.open(zone);
     }
 }
 
@@ -294,7 +312,7 @@ pub fn waiting_on(queue: UpdateQueue, allowance: std::time::Duration) -> config:
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use config::{Decided, Live, Roots, Source};
+    use config::{Decided, Live, Roots, Source, UpdatesWaiting};
     use dns_proto::Update;
     use tokio::sync::oneshot;
 
@@ -327,15 +345,15 @@ mod tests {
     /// records below it, with its live pointer, as a started server holds them. `hook` is the
     /// zones hook, where a test needs one.
     fn served(
-        hook: Option<config::command::ZonesCommitted>,
+        hook: Option<Box<dyn config::command::ZonesCommitted>>,
     ) -> (tempfile::TempDir, Arc<ConfigManager>, Arc<Live>) {
         served_with(hook, None)
     }
 
     /// [`served`], with a preflight for each generation, where a test needs one.
     fn served_with(
-        hook: Option<config::command::ZonesCommitted>,
-        preflight: Option<config::command::Preflight>,
+        hook: Option<Box<dyn config::command::ZonesCommitted>>,
+        preflight: Option<Box<dyn config::command::Preflight>>,
     ) -> (tempfile::TempDir, Arc<ConfigManager>, Arc<Live>) {
         served_queued(hook, preflight, None)
     }
@@ -343,8 +361,8 @@ mod tests {
     /// [`served_with`], with the queue of the query path that a freeze waits for, as the binary
     /// hands it in.
     fn served_queued(
-        hook: Option<config::command::ZonesCommitted>,
-        preflight: Option<config::command::Preflight>,
+        hook: Option<Box<dyn config::command::ZonesCommitted>>,
+        preflight: Option<Box<dyn config::command::Preflight>>,
         queue: Option<UpdateQueue>,
     ) -> (tempfile::TempDir, Arc<ConfigManager>, Arc<Live>) {
         let dir = tempfile::tempdir().unwrap();
@@ -369,8 +387,10 @@ mod tests {
             manager = manager.with_preflight(preflight);
         }
         if let Some(queue) = queue {
-            manager = manager
-                .with_updates_waiting(waiting_on(queue, std::time::Duration::from_millis(500)));
+            manager = manager.with_updates_waiting(Box::new(waiting_on(
+                queue,
+                std::time::Duration::from_millis(500),
+            )));
         }
         manager.adopt(100).unwrap();
         let files = |file: &str, content: &str| config::Payload::CreateFile {
@@ -549,7 +569,7 @@ mod tests {
         let queue = UpdateQueue::default();
         let hook = waiting_on(queue.clone(), std::time::Duration::from_millis(500));
         let zone = zone::ZoneId::new("home-arpa").unwrap();
-        assert_eq!((hook.longest)(&zone), std::time::Duration::from_millis(500));
+        assert_eq!(hook.longest(&zone), std::time::Duration::from_millis(500));
         let held = queue
             .request(
                 zone.clone(),
@@ -559,15 +579,15 @@ mod tests {
                 tokio::time::Instant::now() + std::time::Duration::from_secs(20),
             )
             .expect("a place in the queue");
-        let longest = (hook.longest)(&zone);
+        let longest = hook.longest(&zone);
         assert!(
             longest > std::time::Duration::from_secs(20)
                 && longest <= std::time::Duration::from_millis(20_500),
             "{longest:?}"
         );
-        assert_eq!((hook.waiting)(&zone), 1);
+        assert_eq!(hook.waiting(&zone), 1);
         drop(held);
-        assert_eq!((hook.waiting)(&zone), 0);
+        assert_eq!(hook.waiting(&zone), 0);
     }
 
     /// With the queue of the query path as the binary hands it in, a freeze waits for an update
@@ -765,9 +785,9 @@ mod tests {
     #[tokio::test]
     async fn an_unsettled_zone_answers_servfail() {
         let panicked = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let hook: config::command::ZonesCommitted = {
+        let hook: Box<dyn config::command::ZonesCommitted> = {
             let panicked = Arc::clone(&panicked);
-            Box::new(move |_| {
+            Box::new(move |_: &Arc<zone::Zones>| {
                 if !panicked.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     panic!("a zones hook that fails once");
                 }
@@ -797,12 +817,13 @@ mod tests {
         let (release, released) = std::sync::mpsc::channel::<()>();
         let released = std::sync::Mutex::new(released);
         let waiting = Arc::clone(&armed);
-        let preflight: config::command::Preflight = Box::new(move |_| {
-            if waiting.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                let _ = released.lock().unwrap().recv();
-            }
-            Ok(())
-        });
+        let preflight: Box<dyn config::command::Preflight> =
+            Box::new(move |_: &config::Snapshot| {
+                if waiting.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    let _ = released.lock().unwrap().recv();
+                }
+                Ok(())
+            });
         let (_dir, manager, live) = served_with(None, Some(preflight));
         let add = update(&[], &[("a", &address(1))]);
         assert_eq!(answered(&manager, vec![request(add)]).await.len(), 1);
@@ -996,12 +1017,13 @@ mod tests {
         let (enter, entered) = std::sync::mpsc::channel::<()>();
         let released = std::sync::Mutex::new(released);
         let holding = Arc::clone(&held);
-        let hook: config::command::ZonesCommitted = Box::new(move |_| {
-            if holding.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                let _ = enter.send(());
-                let _ = released.lock().unwrap().recv();
-            }
-        });
+        let hook: Box<dyn config::command::ZonesCommitted> =
+            Box::new(move |_: &Arc<zone::Zones>| {
+                if holding.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    let _ = enter.send(());
+                    let _ = released.lock().unwrap().recv();
+                }
+            });
         let (dir, manager, live) = served(Some(hook));
         let add = update(&[], &[("a", &address(1))]);
         assert_eq!(answered(&manager, vec![request(add)]).await.len(), 1);

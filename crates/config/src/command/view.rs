@@ -1730,11 +1730,11 @@ mod tests {
                 .with_live(Arc::new(Live::starting()))
                 .with_commit(Box::new({
                     let stall = Arc::clone(&stall);
-                    move |_| stall.hold()
+                    move |_: &crate::Snapshot| stall.hold()
                 }))
                 .with_zones_commit(Box::new({
                     let stall = Arc::clone(&stall);
-                    move |_| stall.hold()
+                    move |_: &Arc<zone::Zones>| stall.hold()
                 }));
             manager.submit(add_zone(), 100).unwrap();
             let before = manager.zone_view().unwrap();
@@ -1802,7 +1802,9 @@ mod tests {
         let (_dir, manager) = manager();
         let manager = manager
             .with_live(Arc::new(Live::starting()))
-            .with_zones_commit(Box::new(|_| panic!("a zones hook that fails")));
+            .with_zones_commit(Box::new(|_: &std::sync::Arc<zone::Zones>| {
+                panic!("a zones hook that fails")
+            }));
         manager.submit(add_zone(), 100).unwrap();
         assert!(manager.zone_view().unwrap().zones().is_ok());
         let update = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

@@ -165,8 +165,8 @@ impl ConfigManager {
     /// Close the queue of updates of zone `zone` until the guard drops ([`super::UpdatesWaiting`]).
     /// Without the hook there is no queue to close.
     fn close_updates<'m>(&'m self, zone: &zone::ZoneId) -> Option<ClosedQueue<'m>> {
-        let updates = self.updates_waiting.as_ref()?;
-        (updates.close)(zone);
+        let updates = self.updates_waiting.as_deref()?;
+        updates.close(zone);
         Some(ClosedQueue {
             updates,
             zone: zone.clone(),
@@ -184,11 +184,11 @@ impl ConfigManager {
         let Some(updates) = &self.updates_waiting else {
             return;
         };
-        if (updates.waiting)(zone) == 0 {
+        if updates.waiting(zone) == 0 {
             return;
         }
-        let until = std::time::Instant::now() + (updates.longest)(zone);
-        while (updates.waiting)(zone) > 0 && std::time::Instant::now() < until {
+        let until = std::time::Instant::now() + updates.longest(zone);
+        while updates.waiting(zone) > 0 && std::time::Instant::now() < until {
             std::thread::sleep(UPDATES_POLL);
         }
     }
@@ -390,7 +390,7 @@ impl ConfigManager {
                 std::sync::Arc::new(published.zones.with_frozen(&[(zone.clone(), frozen)])),
                 |zones| {
                     if let Some(commit) = &self.zones_commit {
-                        commit(zones);
+                        commit.commit_zones(zones);
                     }
                 },
             );
@@ -706,13 +706,13 @@ impl ConfigManager {
 
 /// The queue of updates of a zone, closed for a freeze until this drops.
 struct ClosedQueue<'m> {
-    updates: &'m super::UpdatesWaiting,
+    updates: &'m dyn super::UpdatesWaiting,
     zone: zone::ZoneId,
 }
 
 impl Drop for ClosedQueue<'_> {
     fn drop(&mut self) {
-        (self.updates.open)(&self.zone);
+        self.updates.open(&self.zone);
     }
 }
 

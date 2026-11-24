@@ -49,7 +49,7 @@ fn kept_start_armed(
             .unwrap()
             .with_live(Arc::clone(&live))
             .with_difference_lists(DifferenceLists::Kept)
-            .with_zones_commit(Box::new(move |_| {
+            .with_zones_commit(Box::new(move |_: &std::sync::Arc<zone::Zones>| {
                 if armed.swap(false, Ordering::SeqCst) {
                     panic!("a zones hook that fails once");
                 }

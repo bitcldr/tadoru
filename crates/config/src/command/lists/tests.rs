@@ -530,7 +530,7 @@ fn a_zone_whose_head_did_not_settle_keeps_its_list_through_an_update_of_another(
     let manager = manager
         .with_live(Arc::clone(&live))
         .with_difference_lists(DifferenceLists::Kept)
-        .with_zones_commit(Box::new(move |_| {
+        .with_zones_commit(Box::new(move |_: &std::sync::Arc<zone::Zones>| {
             if hook.swap(false, Ordering::SeqCst) {
                 panic!("a zones hook that fails once");
             }

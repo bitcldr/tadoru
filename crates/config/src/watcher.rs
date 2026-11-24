@@ -1674,9 +1674,11 @@ mod tests {
         let refuses = Arc::clone(refusing);
         let manager = ConfigManager::open(&roots)
             .unwrap()
-            .with_preflight(Box::new(move |_snapshot| {
+            .with_preflight(Box::new(move |_snapshot: &crate::Snapshot| {
                 match refuses.load(std::sync::atomic::Ordering::SeqCst) {
-                    true => Err("the port is in use".to_string()),
+                    true => Err(crate::MachineRefusal::Bind(
+                        "the port is in use".to_string(),
+                    )),
                     false => Ok(()),
                 }
             }));
@@ -3503,9 +3505,11 @@ mod tests {
         let manager = Arc::new(
             ConfigManager::open(&roots)
                 .unwrap()
-                .with_preflight(Box::new(move |_snapshot| {
+                .with_preflight(Box::new(move |_snapshot: &crate::Snapshot| {
                     if failing.load(std::sync::atomic::Ordering::SeqCst) {
-                        Err("refused for a test".into())
+                        Err(crate::MachineRefusal::Bind(
+                            "refused for a test".to_string(),
+                        ))
                     } else {
                         Ok(())
                     }

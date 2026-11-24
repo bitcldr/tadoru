@@ -949,7 +949,7 @@ fn a_panic_inside_a_sweep_leaves_the_clock_whole() {
     let manager = ConfigManager::open(&roots_of(&dir))
         .unwrap()
         .with_live(Arc::clone(&live))
-        .with_zones_commit(Box::new(move |_| {
+        .with_zones_commit(Box::new(move |_: &std::sync::Arc<zone::Zones>| {
             if hook.swap(false, Ordering::SeqCst) {
                 panic!("a zones hook that fails once");
             }

@@ -530,6 +530,7 @@ mod remake;
 mod rollback;
 mod room;
 mod row_changes;
+mod seams;
 mod set_names;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -569,6 +570,7 @@ pub use record_prune::WINDOW_BATCH;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use remake::fail_journal_step_for_tests;
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
+pub use seams::{Check, Committed, MachineRefusal, Preflight, UpdatesWaiting, ZonesCommitted};
 pub use set_names::check_set_names;
 pub use statement::{
     NextStart, Stated, Statement, StatementDecision, StatementMade, stated_from_flags,
@@ -621,14 +623,13 @@ pub struct ConfigManager {
     /// must fail **before** anything is published: a snapshot promising a
     /// listener that does not exist is worse than a change that did not happen.
     ///
-    /// A closure rather than a trait, because there is one implementation and it
-    /// lives in the binary. `config` cannot call `server` (the crate map runs the
-    /// other way), so the binary hands the check in.
-    preflight: Option<Preflight>,
+    /// A trait at the seam, because `config` cannot call `server` (the crate map runs the other
+    /// way), so the binary hands the check in. The server and the command line each implement it.
+    preflight: Option<Box<dyn Preflight>>,
     /// What a dry run checks of a generation beside the checks of its set: every refusal of the
     /// preflight that binds nothing. The save never runs
     /// it, because the preflight runs each of those refusals itself.
-    check: Option<Check>,
+    check: Option<Box<dyn Check>>,
     /// Write a file under a name the walk skips, or a new name outside ASCII, as a build before
     /// those refusals did, so a test can make the revision such a build left behind
     /// ([`ConfigManager::older_build_for_tests`]).
@@ -651,17 +652,17 @@ pub struct ConfigManager {
     /// find it: the published pointer still holds the generation before this one
     /// until the hook returns. That order is deliberate, so that a revision a
     /// reader can see is a revision the query path is already running.
-    commit: Option<Committed>,
+    commit: Option<Box<dyn Committed>>,
     /// What makes the zones of an RFC 2136 update the ones being served, when the server is
     /// running. A second hook beside `commit`, because an update changes the zones alone: the
     /// commit of a generation reloads every part of the server and needs its preflight first.
     /// Review found an update that ran it without the preflight emptying the served certificate
     /// of an ACME source.
-    zones_commit: Option<ZonesCommitted>,
+    zones_commit: Option<Box<dyn ZonesCommitted>>,
     /// What a freeze asks of the updates that the query path let in and the applier has not
     /// answered, so it waits for them first. `None` for the command line
     /// offline: no server, so no queue, and a freeze waits for nothing.
-    updates_waiting: Option<UpdatesWaiting>,
+    updates_waiting: Option<Box<dyn UpdatesWaiting>>,
     /// Where the journal of each zone stood after the last transaction this process appended,
     /// or that an append did not settle. Under the lock of the applier
     /// (`command/updates.rs`).
@@ -766,70 +767,6 @@ pub struct ConfigManager {
     /// succeeds clears it. True at the open.
     owed_unconfirmed: std::sync::atomic::AtomicBool,
 }
-
-/// Run before the zones of an RFC 2136 update are published, to make them the ones being served.
-///
-/// An update changes the zones and nothing else, and it makes no revision. So this
-/// reloads the zones alone. Called with the config manager's lock held, under the same two rules as
-/// [`Committed`].
-pub type ZonesCommitted = Box<dyn Fn(&Arc<zone::Zones>) + Send + Sync>;
-
-/// The queue of updates of the query path, as a freeze reads it: how many updates of a zone the
-/// query path let in that the command applier has not answered, and how long one of them waits at
-/// most, which is the deadline of its query.
-///
-/// A hook beside `commit` and `zones_commit`, because `config` never depends on the query path.
-/// The binary hands it in from its queue. A freeze waits until the queue of its zone is empty, at
-/// most for that deadline, before it takes the lock of the applier, so an update that the query
-/// path let in before the freeze applies before it rather than meeting it
-/// ([`ConfigManager::freeze`]). Without the hook, as for the command line offline, there is no
-/// queue and the freeze waits for nothing.
-pub struct UpdatesWaiting {
-    /// How many updates of a zone wait for the command applier.
-    pub waiting: Box<dyn Fn(&zone::ZoneId) -> usize + Send + Sync>,
-    /// The longest that a freeze of a zone waits for its queue from now: until the latest
-    /// deadline of an update of the zone that holds a place, as its query took it.
-    pub longest: Box<dyn Fn(&zone::ZoneId) -> std::time::Duration + Send + Sync>,
-    /// Close the queue of a zone for a freeze that begins, so it takes no new update from then on
-    /// and its count can only fall. The query path refuses such an update as an update of a frozen
-    /// zone. Without it, an update let in after the count read zero would meet the freeze though
-    /// the query path let it in while the zone was thawed. Review found that.
-    pub close: Box<dyn Fn(&zone::ZoneId) + Send + Sync>,
-    /// End one `close` of the queue of a zone, whatever the freeze came to.
-    pub open: Box<dyn Fn(&zone::ZoneId) + Send + Sync>,
-}
-
-/// Checked after validation and before anything is written.
-///
-/// `Ok` means the change can be served. `Err` carries what to tell the operator,
-/// and the command is refused with it in the audit log.
-///
-/// Called with the config manager's lock held, so the same two rules as
-/// [`Committed`] apply: do not call back into the manager, and do not be slow.
-pub type Preflight = Box<dyn Fn(&Snapshot) -> Result<(), String> + Send + Sync>;
-
-/// The half of a [`Preflight`] that binds nothing, for a dry run, which holds no port.
-///
-/// `Ok` means the change can be served as far as a check that binds nothing can say. `Err`
-/// carries what to tell the operator. Called with the config manager's lock held, under the
-/// rules of [`Preflight`].
-pub type Check = Box<dyn Fn(&Snapshot) -> Result<(), String> + Send + Sync>;
-
-/// Run before the generation is published, to make it the one being served.
-///
-/// It returns nothing, because there is nothing it can refuse: what could fail
-/// was done by the preflight, and everything here is a pointer write or handing
-/// an already-bound socket to a task.
-///
-/// The snapshot arrives as the argument, and reading `Live` instead would find the
-/// generation before this one: the publish follows this, so that a revision a
-/// reader can see is a revision the query path is already running.
-///
-/// Called with the config manager's lock held. So it must not submit a command or
-/// reconcile, which would wait for a lock its own caller holds, and it must not
-/// do anything slow: a configuration change is rare, and this is the window in
-/// which no other change can be applied.
-pub type Committed = Box<dyn Fn(&Snapshot) + Send + Sync>;
 
 impl ConfigManager {
     /// Open the store and the generations under the roots, as their owner.
@@ -941,14 +878,14 @@ impl ConfigManager {
     /// Check this before a generation becomes current, and refuse the command
     /// when it fails.
     #[must_use]
-    pub fn with_preflight(mut self, preflight: Preflight) -> Self {
+    pub fn with_preflight(mut self, preflight: Box<dyn Preflight>) -> Self {
         self.preflight = Some(preflight);
         self
     }
 
     /// Check this in a dry run, in place of the preflight, and refuse the change when it fails.
     #[must_use]
-    pub fn with_check(mut self, check: Check) -> Self {
+    pub fn with_check(mut self, check: Box<dyn Check>) -> Self {
         self.check = Some(check);
         self
     }
@@ -991,13 +928,13 @@ impl ConfigManager {
 
     /// Run this after a generation is published, to start serving it.
     #[must_use]
-    pub fn with_commit(mut self, commit: Committed) -> Self {
+    pub fn with_commit(mut self, commit: Box<dyn Committed>) -> Self {
         self.commit = Some(commit);
         self
     }
 
     /// Hand in what makes the zones of an RFC 2136 update the ones being served.
-    pub fn with_zones_commit(mut self, zones_commit: ZonesCommitted) -> Self {
+    pub fn with_zones_commit(mut self, zones_commit: Box<dyn ZonesCommitted>) -> Self {
         self.zones_commit = Some(zones_commit);
         self
     }
@@ -1005,7 +942,7 @@ impl ConfigManager {
     /// Hand in the queue of updates of the query path, which a freeze waits for
     /// ([`UpdatesWaiting`]).
     #[must_use]
-    pub fn with_updates_waiting(mut self, updates_waiting: UpdatesWaiting) -> Self {
+    pub fn with_updates_waiting(mut self, updates_waiting: Box<dyn UpdatesWaiting>) -> Self {
         self.updates_waiting = Some(updates_waiting);
         self
     }
@@ -2330,11 +2267,11 @@ impl ConfigManager {
                     (commit, Some(live)) => {
                         live.publish_after(snapshot.clone(), |snapshot| {
                             if let Some(commit) = commit {
-                                commit(snapshot);
+                                commit.commit(snapshot);
                             }
                         });
                     }
-                    (Some(commit), None) => commit(&snapshot),
+                    (Some(commit), None) => commit.commit(&snapshot),
                     (None, None) => {}
                 }
                 // The lists that started empty, now that the generation serves.
@@ -2488,9 +2425,9 @@ impl ConfigManager {
         // serves, as the recovery runs it. A listener that cannot bind is a fact about the
         // machine, and it fails here rather than after a snapshot has promised it.
         if let Some(preflight) = &self.preflight
-            && let Err(problem) = preflight(&snapshot)
+            && let Err(problem) = preflight.preflight(&snapshot)
         {
-            return Err(self.hook_refusal(problem));
+            return Err(self.hook_refusal(&problem));
         }
         let staged = self
             .generations
@@ -2550,7 +2487,9 @@ impl ConfigManager {
     /// preflight.
     fn check_judged(&self, judged: &Judged) -> Result<(), CommandError> {
         match &self.check {
-            Some(check) => check(&judged.snapshot).map_err(|problem| self.hook_refusal(problem)),
+            Some(check) => check
+                .check(&judged.snapshot)
+                .map_err(|problem| self.hook_refusal(&problem)),
             None => Ok(()),
         }
     }
@@ -2600,11 +2539,11 @@ impl ConfigManager {
 
     /// The refusal of a change by the problem that a hook of the binary gave, the preflight or the
     /// check.
-    fn hook_refusal(&self, problem: String) -> CommandError {
+    fn hook_refusal(&self, problem: &MachineRefusal) -> CommandError {
         CommandError::Invalid(ConfigError::invalid(
             &self.roots.config.path,
             "configuration",
-            problem,
+            problem.to_string(),
         ))
     }
 
@@ -7613,9 +7552,9 @@ impl ConfigManager {
             (parent.as_ref(), &unchanged),
         )?;
         if let Some(preflight) = &self.preflight
-            && let Err(problem) = preflight(&snapshot)
+            && let Err(problem) = preflight.preflight(&snapshot)
         {
-            return Ok(Finished::Unservable(problem));
+            return Ok(Finished::Unservable(problem.to_string()));
         }
 
         self.generations.activate(staged)?;
@@ -8366,8 +8305,10 @@ mod tests {
         let live = Arc::new(Live::starting());
         let manager = manager
             .with_live(Arc::clone(&live))
-            .with_preflight(Box::new(|_snapshot| {
-                Err("127.0.0.1:53 is held by something else".to_string())
+            .with_preflight(Box::new(|_snapshot: &crate::Snapshot| {
+                Err(crate::MachineRefusal::Bind(
+                    "127.0.0.1:53 is held by something else".to_string(),
+                ))
             }));
 
         let error = manager
@@ -8529,9 +8470,9 @@ mod tests {
         let words = format!("the certificate file {certificate} does not read");
         let manager = ConfigManager::open(&roots)
             .unwrap()
-            .with_preflight(Box::new(move |snapshot| {
+            .with_preflight(Box::new(move |snapshot: &crate::Snapshot| {
                 match snapshot.server.max_retries() == 7 {
-                    true => Err(words.clone()),
+                    true => Err(crate::MachineRefusal::Certificate(words.clone())),
                     false => Ok(()),
                 }
             }));
@@ -8600,9 +8541,9 @@ mod tests {
         let words = format!("the certificate file {certificate} does not read");
         let manager = ConfigManager::open(&roots)
             .unwrap()
-            .with_preflight(Box::new(move |snapshot| {
+            .with_preflight(Box::new(move |snapshot: &crate::Snapshot| {
                 match snapshot.server.max_retries() == 7 {
-                    true => Err(words.clone()),
+                    true => Err(crate::MachineRefusal::Certificate(words.clone())),
                     false => Ok(()),
                 }
             }));
@@ -8643,9 +8584,9 @@ mod tests {
         let words = format!("the certificate file {certificate} does not read");
         let manager = ConfigManager::open(&roots)
             .unwrap()
-            .with_preflight(Box::new(move |snapshot| {
+            .with_preflight(Box::new(move |snapshot: &crate::Snapshot| {
                 match snapshot.server.max_retries() == 7 {
-                    true => Err(words.clone()),
+                    true => Err(crate::MachineRefusal::Certificate(words.clone())),
                     false => Ok(()),
                 }
             }));
@@ -8702,12 +8643,12 @@ mod tests {
             let words = rooted.clone();
             let manager = ConfigManager::open(&roots)
                 .unwrap()
-                .with_preflight(Box::new(move |snapshot| {
+                .with_preflight(Box::new(move |snapshot: &crate::Snapshot| {
                     match snapshot.server.max_retries() {
-                        7 => Err(String::from(
+                        7 => Err(crate::MachineRefusal::Certificate(String::from(
                             "the certificate file /etc/tadoru/cert.pem does not read",
-                        )),
-                        8 => Err(words.clone()),
+                        ))),
+                        8 => Err(crate::MachineRefusal::Certificate(words.clone())),
                         _ => Ok(()),
                     }
                 }));
@@ -8845,7 +8786,7 @@ mod tests {
         let (_dir, manager) = manager();
         let seen: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
         let recorder = Arc::clone(&seen);
-        let manager = manager.with_preflight(Box::new(move |snapshot| {
+        let manager = manager.with_preflight(Box::new(move |snapshot: &crate::Snapshot| {
             if let Ok(mut seen) = recorder.lock() {
                 seen.push(snapshot.revision);
             }
@@ -8878,16 +8819,18 @@ mod tests {
             Arc::clone(&refuse),
         );
         let manager = manager
-            .with_preflight(Box::new(move |_snapshot| {
+            .with_preflight(Box::new(move |_snapshot: &crate::Snapshot| {
                 counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(())
             }))
-            .with_check(Box::new(move |snapshot| {
+            .with_check(Box::new(move |snapshot: &crate::Snapshot| {
                 if let Ok(mut checked) = recorder.lock() {
                     checked.push((snapshot.revision, snapshot.server.max_retries()));
                 }
                 if refusing.load(std::sync::atomic::Ordering::SeqCst) {
-                    return Err("the certificate does not read".to_string());
+                    return Err(crate::MachineRefusal::Certificate(
+                        "the certificate does not read".to_string(),
+                    ));
                 }
                 Ok(())
             }));
@@ -9394,7 +9337,7 @@ mod tests {
         let pointer = store.join("current");
         let manager = ConfigManager::open(&roots_of(&dir))
             .unwrap()
-            .with_preflight(Box::new(move |_snapshot| {
+            .with_preflight(Box::new(move |_snapshot: &crate::Snapshot| {
                 if arm.swap(false, Ordering::SeqCst) {
                     std::fs::remove_file(&pointer).unwrap();
                     std::fs::create_dir_all(pointer.join("in-the-way")).unwrap();
@@ -10594,7 +10537,9 @@ mod tests {
 
         let manager = ConfigManager::open(&roots_of(&dir))
             .unwrap()
-            .with_preflight(Box::new(|_snapshot| Err("the port is taken".to_string())));
+            .with_preflight(Box::new(|_snapshot: &crate::Snapshot| {
+                Err(crate::MachineRefusal::Bind("the port is taken".to_string()))
+            }));
         let recovered = manager.recover(300).unwrap();
         assert_eq!(recovered.finished, vec![id("c2")]);
         assert!(recovered.unfinishable.is_empty(), "{recovered:?}");
@@ -11705,7 +11650,7 @@ mod tests {
         let (entered, inside) = mpsc::channel();
         let (release, released) = mpsc::channel::<()>();
         let released = Mutex::new(released);
-        let manager = Arc::new(manager.with_preflight(Box::new(move |_| {
+        let manager = Arc::new(manager.with_preflight(Box::new(move |_: &crate::Snapshot| {
             let _ = entered.send(());
             let _ = released
                 .lock()
@@ -11858,7 +11803,7 @@ mod tests {
         let (entered, inside) = mpsc::channel();
         let (release, released) = mpsc::channel::<()>();
         let released = Mutex::new(released);
-        let manager = Arc::new(manager.with_preflight(Box::new(move |_| {
+        let manager = Arc::new(manager.with_preflight(Box::new(move |_: &crate::Snapshot| {
             let _ = entered.send(());
             let _ = released
                 .lock()
@@ -13024,9 +12969,11 @@ mod tests {
         let (_dir, manager) = manager();
         let refusing = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let refuses = Arc::clone(&refusing);
-        let manager = manager.with_preflight(Box::new(move |_snapshot| {
+        let manager = manager.with_preflight(Box::new(move |_snapshot: &crate::Snapshot| {
             match refuses.load(std::sync::atomic::Ordering::SeqCst) {
-                true => Err("this build holds no console".to_string()),
+                true => Err(crate::MachineRefusal::Node(
+                    "this build holds no console".to_string(),
+                )),
                 false => Ok(()),
             }
         }));
@@ -13307,16 +13254,18 @@ mod tests {
         let entered = Arc::new(AtomicUsize::new(0));
         let called = Arc::new(AtomicBool::new(false));
         let (counting, waiting) = (Arc::clone(&entered), Arc::clone(&called));
-        let manager = Arc::new(manager.with_preflight(Box::new(move |_snapshot| {
-            if counting.fetch_add(1, Ordering::SeqCst) == 0 {
-                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-                while !waiting.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
-                    std::thread::yield_now();
+        let manager = Arc::new(manager.with_preflight(Box::new(
+            move |_snapshot: &crate::Snapshot| {
+                if counting.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                    while !waiting.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+                        std::thread::yield_now();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            }
-            Ok(())
-        })));
+                Ok(())
+            },
+        )));
 
         let second = {
             let manager = Arc::clone(&manager);
@@ -15114,7 +15063,9 @@ mod tests {
         // A preflight that refuses, which is what a port taken while the server was
         // down looks like.
         let manager = manager.with_preflight(Box::new(|_: &Snapshot| {
-            Err(String::from("127.0.0.1:5300 is already in use"))
+            Err(crate::MachineRefusal::Bind(
+                "127.0.0.1:5300 is already in use".to_string(),
+            ))
         }));
         let recovered = manager.recover(300).unwrap();
 

@@ -1238,7 +1238,7 @@ pub(crate) mod testing {
 
     impl Hold {
         /// The refusal of the preflight where `refusing` is set, of both halves alike.
-        fn refusal(&self, snapshot: &config::Snapshot) -> Result<(), String> {
+        fn refusal(&self, snapshot: &config::Snapshot) -> Result<(), config::MachineRefusal> {
             #[allow(clippy::panic)]
             if self.panicking.load(std::sync::atomic::Ordering::SeqCst)
                 && snapshot.server.max_retries() == 9
@@ -1248,7 +1248,9 @@ pub(crate) mod testing {
             if self.refusing.load(std::sync::atomic::Ordering::SeqCst)
                 && snapshot.server.max_retries() == 7
             {
-                return Err(String::from("the certificate file does not read"));
+                return Err(config::MachineRefusal::Certificate(String::from(
+                    "the certificate file does not read",
+                )));
             }
             Ok(())
         }
@@ -1286,7 +1288,7 @@ pub(crate) mod testing {
             ConfigManager::open(&roots)
                 .unwrap()
                 .with_live(Arc::clone(&live))
-                .with_preflight(Box::new(move |snapshot| {
+                .with_preflight(Box::new(move |snapshot: &config::Snapshot| {
                     hold.entered
                         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     if hold
@@ -1303,11 +1305,15 @@ pub(crate) mod testing {
                         .refuse_adoption
                         .swap(false, std::sync::atomic::Ordering::SeqCst)
                     {
-                        return Err(String::from("this build holds no console"));
+                        return Err(config::MachineRefusal::Node(String::from(
+                            "this build holds no console",
+                        )));
                     }
                     hold.refusal(snapshot)
                 }))
-                .with_check(Box::new(move |snapshot| checking.refusal(snapshot))),
+                .with_check(Box::new(move |snapshot: &config::Snapshot| {
+                    checking.refusal(snapshot)
+                })),
         );
         if adopting
             .refuse_adoption

@@ -19,7 +19,7 @@ const DAY_2: u64 = 1_790_899_200;
 
 /// A manager that serves the marked `example.test`, with `hook` run at each publish of the zones.
 fn serving_marked(
-    hook: Option<crate::command::ZonesCommitted>,
+    hook: Option<Box<dyn crate::command::ZonesCommitted>>,
 ) -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager) = manager();
     let live = Arc::new(Live::starting());
