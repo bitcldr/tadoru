@@ -871,22 +871,19 @@ fn read_pass(
     interrupt: &Mutex<Option<rusqlite::InterruptHandle>>,
     hours: usize,
 ) -> Result<Option<Read>, StoreError> {
-    let connection = file.read_only()?;
+    let mut connection = file.read_only()?;
     // A statement that runs when the cancel comes ends within `CHECK_EVERY` steps. In memory the
     // guard of its memory joins the check, every tenth call, as often as its own handler reads it
     // (`telemetry::guard`).
     let watching = Arc::clone(cancel);
     let guard = file.guard().map(super::guard::Guard::watch);
     let mut calls: u32 = 0;
-    connection.progress_handler(
-        CHECK_EVERY,
-        Some(move || {
-            calls = calls.wrapping_add(1);
-            watching.load(Ordering::Acquire)
-                || (calls.is_multiple_of(10)
-                    && guard.as_ref().is_some_and(super::guard::Watch::passed))
-        }),
-    );
+    super::guard::put_handler(&mut connection, CHECK_EVERY, move || {
+        calls = calls.wrapping_add(1);
+        watching.load(Ordering::Acquire)
+            || (calls.is_multiple_of(10) && guard.as_ref().is_some_and(super::guard::Watch::passed))
+    })
+    .map_err(|error| StoreError::failed("starting the read of a fold", &error))?;
     *interrupt.lock().unwrap_or_else(PoisonError::into_inner) =
         Some(connection.get_interrupt_handle());
     #[cfg(test)]

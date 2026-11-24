@@ -392,18 +392,18 @@ fn the_bound_of_the_walk_is_exact() {
 }
 
 /// The SQLite steps of the walk of `log`, at the bound set on this thread.
-fn steps_of_the_walk(log: &Log) -> u64 {
+fn steps_of_the_walk(log: &mut Log) -> u64 {
     let counted = Arc::new(AtomicU64::new(0));
     let seen = Arc::clone(&counted);
-    log.writer.progress_handler(
-        1,
-        Some(move || {
-            seen.fetch_add(1, Ordering::SeqCst);
-            false
-        }),
-    );
+    crate::guard::put_handler(&mut log.writer, 1, move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+        false
+    })
+    .unwrap();
     waiting_of(&log.writer);
-    log.writer.progress_handler(1, None::<fn() -> bool>);
+    log.writer
+        .progress_handler(1, None::<fn() -> bool>)
+        .unwrap();
     counted.load(Ordering::SeqCst)
 }
 
@@ -414,11 +414,11 @@ fn steps_of_the_walk(log: &Log) -> u64 {
 #[test]
 fn the_walk_reads_no_more_than_its_bound() {
     let beside = |folded: i64| {
-        let log = log();
+        let mut log = log();
         log.write(&in_hour(HOUR, folded));
         log.fold();
         log.write(&in_hour(HOUR + HOUR_MS, 10));
-        steps_of_the_walk(&log)
+        steps_of_the_walk(&mut log)
     };
     let (few, many) = (beside(100), beside(20_000));
     assert!(
@@ -426,10 +426,10 @@ fn the_walk_reads_no_more_than_its_bound() {
         "{few} steps beside 100 rows, {many} beside 20,000"
     );
     let waiting = |rows: i64| {
-        let log = log();
+        let mut log = log();
         log.write(&in_hour(HOUR, rows));
         WALK_ROWS.with(|bound| bound.set(Some(100)));
-        let steps = steps_of_the_walk(&log);
+        let steps = steps_of_the_walk(&mut log);
         WALK_ROWS.with(|bound| bound.set(None));
         steps
     };

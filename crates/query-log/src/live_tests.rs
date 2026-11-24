@@ -347,7 +347,7 @@ fn the_bound_holds_at_its_edge() {
 
 /// The steps of SQLite that one read takes, through the progress handler. The schema is read
 /// first, so its steps, which grow with each table of a migration, are not the read's.
-fn steps(log: &Log, now: i64) -> (Vec<(i64, u64, bool)>, usize) {
+fn steps(log: &mut Log, now: i64) -> (Vec<(i64, u64, bool)>, usize) {
     log.reader
         .connection
         .query_row("SELECT COUNT(*) FROM sqlite_schema", [], |row| {
@@ -356,17 +356,16 @@ fn steps(log: &Log, now: i64) -> (Vec<(i64, u64, bool)>, usize) {
         .unwrap();
     let steps = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = Arc::clone(&steps);
-    log.reader.connection.progress_handler(
-        1,
-        Some(move || {
-            counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            false
-        }),
-    );
+    crate::guard::put_handler(&mut log.reader.connection, 1, move || {
+        counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        false
+    })
+    .unwrap();
     let answer = seen(&log.reader, HOUR - HOUR_MS, HOUR, now);
     log.reader
         .connection
-        .progress_handler(1, None::<fn() -> bool>);
+        .progress_handler(1, None::<fn() -> bool>)
+        .unwrap();
     (answer, steps.load(std::sync::atomic::Ordering::Relaxed))
 }
 
@@ -391,20 +390,20 @@ fn the_work_of_a_read_has_a_bound() {
     let bound = 2_000;
 
     // Past the watermark at 0: 20 000 older rows, then 5000 in the hour of now.
-    let log = log_with(Live::bounded(100));
+    let mut log = log_with(Live::bounded(100));
     many(&log, HOUR - 5 * HOUR_MS, 20_000);
     many(&log, HOUR + 1, 5_000);
-    let (answer, taken) = steps(&log, NOW);
+    let (answer, taken) = steps(&mut log, NOW);
     assert_eq!(answer, [], "control: no bucket, and too many rows to count");
     assert!(taken < bound, "a watermark at 0 took {taken} steps");
 
     // Folded to the last row, and folded with one row waiting.
     log.fold();
-    let (answer, taken) = steps(&log, NOW);
+    let (answer, taken) = steps(&mut log, NOW);
     assert_eq!(answer, [(HOUR, 5_000, true)]);
     assert!(taken < bound, "a folded log took {taken} steps");
     log.write(&[t::row(asked(HOUR + 9_000, 1, 1, 0, Source::Forwarded))]);
-    let (answer, taken) = steps(&log, NOW);
+    let (answer, taken) = steps(&mut log, NOW);
     assert_eq!(
         answer,
         [(HOUR, 5_000, true)],

@@ -408,7 +408,10 @@ impl StoreFile {
             .map_err(|error| StoreError::unopenable(&self.path, &error))?;
         if let Some(guard) = self.guard() {
             in_memory(&connection, &self.path)?;
-            guard.watch().install(&mut connection);
+            guard
+                .watch()
+                .install(&mut connection)
+                .map_err(|error| StoreError::unopenable(&self.path, &error))?;
         }
         Ok(ReadOnly {
             connection,
@@ -441,6 +444,13 @@ impl std::ops::Deref for ReadOnly {
 
     fn deref(&self) -> &Connection {
         &self.connection
+    }
+}
+
+/// A progress handler is put on the connection through a mutable borrow.
+impl std::ops::DerefMut for ReadOnly {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.connection
     }
 }
 

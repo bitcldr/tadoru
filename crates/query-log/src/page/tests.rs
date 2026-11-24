@@ -1459,9 +1459,9 @@ fn which_reads_take_a_place() {
 }
 
 /// The work of one page in operations of SQLite, every statement of it counted.
-fn work(log: &Log, read: (i64, i64, &Filter, Order, Cursor)) -> u64 {
+fn work(log: &mut Log, read: (i64, i64, &Filter, Order, Cursor)) -> u64 {
     let (from, to, filter, order, cursor) = read;
-    work_of(log, || {
+    work_of(log, |log| {
         log.reader
             .sorted(from, to, filter, order, cursor, 10)
             .unwrap();
@@ -1469,20 +1469,19 @@ fn work(log: &Log, read: (i64, i64, &Filter, Order, Cursor)) -> u64 {
 }
 
 /// The work of `read` in operations of SQLite on the connection of the reader.
-fn work_of(log: &Log, read: impl FnOnce()) -> u64 {
+fn work_of(log: &mut Log, read: impl FnOnce(&Log)) -> u64 {
     let counted = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
     let sink = std::sync::Arc::clone(&counted);
-    log.reader.connection.progress_handler(
-        1,
-        Some(move || {
-            sink.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            false
-        }),
-    );
-    read();
+    crate::guard::put_handler(&mut log.reader.connection, 1, move || {
+        sink.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        false
+    })
+    .unwrap();
+    read(log);
     log.reader
         .connection
-        .progress_handler(1, None::<fn() -> bool>);
+        .progress_handler(1, None::<fn() -> bool>)
+        .unwrap();
     counted.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -1498,7 +1497,7 @@ fn work_of(log: &Log, read: impl FnOnce()) -> u64 {
 /// or the `after` of a `client` as cheap, and a row fails.
 #[test]
 fn reads_with_no_place_do_the_work_of_their_rows() {
-    let log = log();
+    let mut log = log();
     let rows = |from: i64, to: i64| -> Vec<(i64, &str)> {
         (from..to)
             .map(|at| (at, if at % 2 == 0 { A } else { B }))
@@ -1720,7 +1719,7 @@ fn reads_with_no_place_do_the_work_of_their_rows() {
     let small: Vec<u64> = reads(1_999)
         .into_iter()
         .map(|(_, (from, to), filter, order, cursor, _)| {
-            work(&log, (from, to, filter, order, cursor))
+            work(&mut log, (from, to, filter, order, cursor))
         })
         .collect();
     log.write(&rows(2_000, 8_000));
@@ -1729,7 +1728,7 @@ fn reads_with_no_place_do_the_work_of_their_rows() {
     {
         let place = cost != Cost::Free;
         assert_eq!(filter.scans(from, to, order, cursor), place, "{label}");
-        let large = work(&log, (from, to, filter, order, cursor));
+        let large = work(&mut log, (from, to, filter, order, cursor));
         if cost == Cost::Grows {
             assert!(
                 large >= small * 3,
@@ -1755,7 +1754,7 @@ fn reads_with_no_place_do_the_work_of_their_rows() {
 #[test]
 fn a_deep_page_in_one_millisecond_reads_only_its_rows() {
     const AT: i64 = 100;
-    let log = log();
+    let mut log = log();
     let name = Filter {
         name: Some(NameFilter::exact(&Name::from_text("example.").unwrap())),
         ..Filter::default()
@@ -1800,7 +1799,7 @@ fn a_deep_page_in_one_millisecond_reads_only_its_rows() {
         from: i64::MIN,
         to: i64::MAX,
     };
-    let measure = |rows: i64| -> Vec<u64> {
+    let measure = |log: &mut Log, rows: i64| -> Vec<u64> {
         let place = rows / 2 + 1;
         let mut work_done = Vec::new();
         for (index, filter, keeps, orders) in &reads {
@@ -1810,7 +1809,7 @@ fn a_deep_page_in_one_millisecond_reads_only_its_rows() {
                     value: if order.sort == Sort::Time { AT } else { 0 },
                     ..Position::newest_first(AT, place, rows)
                 });
-                let read = || {
+                let read = |log: &Log| {
                     log.reader
                         .walked(range, filter, order, cursor, 10, walked)
                         .unwrap()
@@ -1819,9 +1818,13 @@ fn a_deep_page_in_one_millisecond_reads_only_its_rows() {
                     Direction::Descending => (1..place).rev().filter(|&id| keeps(id)).collect(),
                     Direction::Ascending => (place + 1..=rows).filter(|&id| keeps(id)).collect(),
                 };
-                assert_eq!(ids(&read()), want[..10], "{index}, {order:?}, {rows} rows");
-                work_done.push(work_of(&log, || {
-                    read();
+                assert_eq!(
+                    ids(&read(log)),
+                    want[..10],
+                    "{index}, {order:?}, {rows} rows"
+                );
+                work_done.push(work_of(log, |log| {
+                    read(log);
                 }));
             }
         }
@@ -1829,9 +1832,9 @@ fn a_deep_page_in_one_millisecond_reads_only_its_rows() {
     };
     let rows = |count: usize| [(AT, A), (AT, B)].repeat(count / 2);
     log.write(&rows(1_000));
-    let small = measure(1_000);
+    let small = measure(&mut log, 1_000);
     log.write(&rows(99_000));
-    let large = measure(100_000);
+    let large = measure(&mut log, 100_000);
     let labels = reads
         .iter()
         .flat_map(|(index, _, _, orders)| orders.map(|order| (*index, order.direction)));
@@ -1859,27 +1862,28 @@ fn a_page_that_matches_nothing_reads_its_bound_in_one_millisecond() {
         qtype: Values::new(vec![99]),
         ..Filter::default()
     };
-    let spread = log();
+    let mut spread = log();
     let times: Vec<(i64, &str)> = (0..100_000)
         .map(|at| (at, if at % 2 == 0 { A } else { B }))
         .collect();
     spread.write(&times);
-    let tied = log();
+    let mut tied = log();
     tied.write(&[(AT, A), (AT, B)].repeat(50_000));
     let [newest, oldest, ..] = ORDERS;
     for order in [newest, oldest] {
-        let [(spread_work, spread_end), (tied_work, tied_end)] = [&spread, &tied].map(|log| {
-            let page = log
-                .reader
-                .sorted(i64::MIN, i64::MAX, &nothing, order, Cursor::Newest, 10)
-                .unwrap();
-            assert!(page.rows.is_empty(), "{order:?}");
-            let end = page.before.map(|position| position.id);
-            (
-                work(log, (i64::MIN, i64::MAX, &nothing, order, Cursor::Newest)),
-                end,
-            )
-        });
+        let [(spread_work, spread_end), (tied_work, tied_end)] =
+            [&mut spread, &mut tied].map(|log| {
+                let page = log
+                    .reader
+                    .sorted(i64::MIN, i64::MAX, &nothing, order, Cursor::Newest, 10)
+                    .unwrap();
+                assert!(page.rows.is_empty(), "{order:?}");
+                let end = page.before.map(|position| position.id);
+                (
+                    work(log, (i64::MIN, i64::MAX, &nothing, order, Cursor::Newest)),
+                    end,
+                )
+            });
         // Both read the same entries, `MAX_EXAMINED` of them, and stop at the same row.
         assert!(spread_end.is_some() && spread_end == tied_end, "{order:?}");
         assert!(

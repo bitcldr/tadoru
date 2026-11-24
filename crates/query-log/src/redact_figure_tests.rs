@@ -163,7 +163,7 @@ fn the_rows_of_the_waiting_hours_are_probed() {
 #[test]
 fn the_shape_of_the_file_is_seeks() {
     let steps = |rows: usize| -> u64 {
-        let log = log();
+        let mut log = log();
         log.write(
             &(0..rows)
                 .map(|row| {
@@ -179,15 +179,15 @@ fn the_shape_of_the_file_is_seeks() {
         );
         let counted = Arc::new(AtomicU64::new(0));
         let seen = Arc::clone(&counted);
-        log.writer.progress_handler(
-            1,
-            Some(move || {
-                seen.fetch_add(1, Ordering::SeqCst);
-                false
-            }),
-        );
+        crate::guard::put_handler(&mut log.writer, 1, move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+            false
+        })
+        .unwrap();
         shape(&log.writer).unwrap();
-        log.writer.progress_handler(1, None::<fn() -> bool>);
+        log.writer
+            .progress_handler(1, None::<fn() -> bool>)
+            .unwrap();
         counted.load(Ordering::SeqCst)
     };
     let (few, many) = (steps(100), steps(20_000));

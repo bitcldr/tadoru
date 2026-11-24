@@ -1443,3 +1443,104 @@ fn a_stall_that_flips_logs_once_a_minute() {
     }
     assert_eq!(stage.lines.load(Ordering::Relaxed), 2);
 }
+
+/// The writer of a store in memory with its guard on, as its open leaves it, through the guard of a
+/// room of 4 GiB, whose limit no growth of the process in a test reaches.
+fn with_its_guard(connection: &mut Connection, placed: &mount::Placed) {
+    let room = placed.file.held().unwrap().room();
+    let watch = guard::Guard::of(crate::Room::new(4096).unwrap()).watch();
+    in_memory(connection, placed.file.path(), room, Some(&watch)).unwrap();
+}
+
+/// A redaction of `name` on the queue, and what it answers.
+fn redaction() -> (Work, std::sync::mpsc::Receiver<Result<usize, StoreError>>) {
+    let (done, answer) = std::sync::mpsc::channel();
+    let work = Work::Redact {
+        column: Column::Name,
+        purge: false,
+        who: String::from("a test"),
+        at: 10,
+        live: Arc::default(),
+        done,
+    };
+    (work, answer)
+}
+
+/// The guard of the writer of a store in memory that does not go back after the measure of a
+/// redaction turns the log off, and the writer ends at once with `Ended::Off`: the stage is off
+/// with that reason, the redaction answers its error, and a row sent after it is counted as lost,
+/// as the thread counts the queue of a log that is off. The mount has no room, so the measure runs
+/// its exact figure. Break: let the writer go on after the redaction, and it ends as told to stop.
+#[test]
+fn a_writer_whose_guard_does_not_go_back_ends_off() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let (placed, mut connection) = placed(&roots);
+    with_its_guard(&mut connection, &placed);
+    let held = placed.file.held().unwrap();
+    let limits = Arc::new(Limits::new(retention(30)));
+    limits.set(retention(30));
+    limits.bound(held.room());
+    let stage = Stage::new(Lifecycle::Ready);
+    let (dropped, privacy, live) = (Arc::default(), Arc::new(everything()), Live::default());
+    // Told to stop already, so a writer that goes on drains the queue and ends, rather than wait.
+    let stopping = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (rows, waiting) = std::sync::mpsc::sync_channel(16);
+    let (work, answer) = redaction();
+    rows.send(work).unwrap();
+    hook::give_free(held.path(), 0);
+    // The deadline does not go on, and nor does the guard after it.
+    guard::failed_put::arm();
+    guard::failed_put::arm();
+    let ended = write_rows(
+        connection,
+        &waiting,
+        &dropped,
+        &limits,
+        &privacy,
+        &live,
+        &placed.file,
+        &stopping,
+        &stage,
+    );
+    hook::clear(held.path());
+    assert_eq!(ended, Ended::Off);
+    assert_eq!(stage.now(), Lifecycle::Failed);
+    match stage.off.get() {
+        Some(Off::StoreFile { problem, .. }) => assert!(problem.contains("guard"), "{problem}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(answer.try_recv().unwrap().is_err());
+    let before = dropped.total();
+    rows.send(Work::Row(long(1))).unwrap();
+    drop(rows);
+    count_while_off(&waiting, &dropped, &stopping, &stage);
+    assert_eq!(dropped.total(), before + 1);
+}
+
+/// The same in the drain of a stop: the drain ends at the redaction whose guard does not go back,
+/// the stage is off, and a row queued after the redaction is not written. Break: let the drain go
+/// on after the redaction, and it writes the row.
+#[test]
+fn a_drain_whose_guard_does_not_go_back_writes_no_more() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let store = Driven::new(&roots, 30);
+    with_its_guard(&mut store.connection.borrow_mut(), &store.placed);
+    let turns = store.turns();
+    let (rows, waiting) = std::sync::mpsc::sync_channel(16);
+    let (work, answer) = redaction();
+    rows.send(work).unwrap();
+    rows.send(Work::Row(long(1))).unwrap();
+    drop(rows);
+    let held = store.placed.file.held().unwrap();
+    hook::give_free(held.path(), 0);
+    guard::failed_put::arm();
+    guard::failed_put::arm();
+    turns.stop(&waiting);
+    hook::clear(held.path());
+    assert_eq!(store.stage.now(), Lifecycle::Failed);
+    assert!(matches!(store.stage.off.get(), Some(Off::StoreFile { .. })));
+    assert!(answer.try_recv().unwrap().is_err());
+    assert_eq!(count_rows(&store.connection.borrow()), 0);
+}

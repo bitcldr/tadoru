@@ -690,7 +690,7 @@ fn a_writer_that_waits_across_the_rename_loses_no_row_in_silence() {
             WAITED.store(0, std::sync::atomic::Ordering::SeqCst);
             let writer_path = path.clone();
             let writer = std::thread::spawn(move || -> rusqlite::Result<()> {
-                let connection = Connection::open(&writer_path)?;
+                let mut connection = Connection::open(&writer_path)?;
                 connection.busy_handler(Some(waits))?;
                 connection.execute_batch("BEGIN IMMEDIATE")?;
                 connection.execute("INSERT INTO keyed (k, v) VALUES ('WAITED', 'x')", [])?;

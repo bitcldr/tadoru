@@ -165,11 +165,7 @@ fn columns(telemetry: &Telemetry) -> Vec<Vec<(String, String)>> {
     let mut statement = connection
         .prepare("SELECT * FROM queries ORDER BY rowid")
         .unwrap();
-    let names: Vec<String> = statement
-        .column_names()
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+    let names: Vec<String> = statement.column_names().map(str::to_owned).collect();
     let rows = statement
         .query_map([], |row| {
             Ok(names

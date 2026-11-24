@@ -83,8 +83,9 @@ argon2 = "0.6"
 # Comparing a secret without leaking how much of it matched.
 subtle = "2"
 # State is SQLite. `bundled` compiles SQLite into the binary, so a deployment needs no system
-# library and every install runs one known version.
-rusqlite = { version = "0.37", features = ["bundled", "backup"] }
+# library and every install runs one known version. `fallible_uint` keeps the `u64` and `usize`
+# conversions, which refuse a value past `i64::MAX` rather than wrap it.
+rusqlite = { version = "0.41", features = ["bundled", "backup", "fallible_uint"] }
 # One archive per backup. `tar` writes the entries and `flate2` compresses the stream.
 tar = "0.4"
 flate2 = "1"

@@ -123,10 +123,62 @@ impl Watch {
         self.fired.load(Ordering::Relaxed)
     }
 
-    /// Put the guard on `connection` as its progress handler, through a mutable borrow.
-    pub(crate) fn install(&self, connection: &mut rusqlite::Connection) {
+    /// Put the guard on `connection` as its progress handler ([`put_handler`]).
+    pub(crate) fn install(&self, connection: &mut rusqlite::Connection) -> rusqlite::Result<()> {
         let watch = self.clone();
-        connection.progress_handler(STEPS, Some(move || watch.passed()));
+        put_handler(connection, STEPS, move || watch.passed())
+    }
+}
+
+/// Put `handler` on `connection` as its progress handler, called every `steps` steps of SQLite.
+///
+/// SQLite keeps the closure as data of the connection under one name, and the put fails only where
+/// that name has no entry yet and SQLite has no memory for one. rusqlite has set the callback then
+/// already, and SQLite has freed the closure that it reads, so a later statement would call freed
+/// memory. So a put that fails takes the callback off again at once; taking it off allocates
+/// nothing, and cannot fail. A put over an entry that is there replaces it: SQLite allocates
+/// nothing then, and the `Box` of the closure that rusqlite makes ends the process where Rust has
+/// no memory for it, as every allocation of Rust does.
+pub(crate) fn put_handler<F>(
+    connection: &mut rusqlite::Connection,
+    steps: i32,
+    handler: F,
+) -> rusqlite::Result<()>
+where
+    F: FnMut() -> bool + Send + 'static,
+{
+    let put = connection.progress_handler(steps, Some(handler));
+    #[cfg(test)]
+    let put = put.and_then(|()| failed_put::take());
+    if put.is_err() {
+        let _ = connection.progress_handler(0, None::<fn() -> bool>);
+    }
+    put
+}
+
+/// The next put of a handler on this thread fails after its callback is set, as a put fails where
+/// SQLite has no memory for its entry.
+#[cfg(test)]
+pub(crate) mod failed_put {
+    use std::cell::Cell;
+
+    thread_local! {
+        static LEFT: Cell<u32> = const { Cell::new(0) };
+    }
+
+    /// One more of the next puts fails.
+    pub(crate) fn arm() {
+        LEFT.with(|left| left.set(left.get() + 1));
+    }
+
+    pub(super) fn take() -> rusqlite::Result<()> {
+        match LEFT.with(|left| left.replace(left.get().saturating_sub(1))) {
+            0 => Ok(()),
+            _ => Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOMEM),
+                None,
+            )),
+        }
     }
 }
 
@@ -205,6 +257,9 @@ pub(crate) mod writer {
 
     thread_local! {
         static WATCH: RefCell<Option<Watch>> = const { RefCell::new(None) };
+        /// Why the guard is no longer on the connection of this thread's writer, which turns the
+        /// log off before its next statement.
+        static LOST: RefCell<Option<String>> = const { RefCell::new(None) };
     }
 
     pub(crate) fn set(watch: Watch) {
@@ -214,6 +269,17 @@ pub(crate) mod writer {
     /// Forget the watch of this thread's writer: its store turned off.
     pub(crate) fn let_go() {
         WATCH.with(|slot| *slot.borrow_mut() = None);
+        LOST.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    /// The guard could not be put back on the connection of this thread's writer, for `problem`.
+    pub(crate) fn lose(problem: String) {
+        LOST.with(|slot| *slot.borrow_mut() = Some(problem));
+    }
+
+    /// Why the guard is off the connection of this thread's writer, once.
+    pub(crate) fn take_lost() -> Option<String> {
+        LOST.with(|slot| slot.borrow_mut().take())
     }
 
     /// The watch of this thread's writer, where its store is in memory.

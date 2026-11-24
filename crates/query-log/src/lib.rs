@@ -3311,6 +3311,13 @@ fn write_rows(
                         _ => upkeep::Part::Fold,
                     };
                     do_work_within(&mut sink, work, &mut scrub, &mut folding, path);
+                    if off_unguarded(sink.stage, path) {
+                        folding.stop();
+                        scrub.leave_at_off(path);
+                        let_go_of_the_room();
+                        drop(connection);
+                        return Ended::Off;
+                    }
                     timing.lap(part);
                     pruning.lists_changed();
                 }
@@ -3376,6 +3383,28 @@ fn write_rows(
             return Ended::Stopped;
         }
     }
+}
+
+/// Whether the log turned off because the guard of the memory of a store in memory could not be
+/// put back on the writer after a piece of work. Then the writer runs no more statement on its
+/// connection: only telemetry pays, and DNS answers. Since the guard went, the piece of work ran
+/// only the `ROLLBACK` of its redaction and the setting back of `secure_delete` and `synchronous`,
+/// which sort nothing.
+fn off_unguarded(stage: &Stage, path: &Path) -> bool {
+    let Some(problem) = guard::writer::take_lost() else {
+        return false;
+    };
+    let off = Off::StoreFile {
+        path: path.to_path_buf(),
+        problem,
+    };
+    tracing::error!(target: TARGET,
+        reason = %off,
+        "telemetry is off from this pass until a restart, so no query and no statistic is \
+         recorded. The rows of the store stay. DNS answers"
+    );
+    stage.turn_off_running(off, path);
+    true
 }
 
 /// Empty what the writer's thread keeps of a store in memory: its room, its held directory and the
@@ -3816,7 +3845,7 @@ fn in_memory(
         })
         .map_err(failed)?;
     if let Some(watch) = watch {
-        watch.install(connection);
+        watch.install(connection).map_err(failed)?;
         guard::writer::set(watch.clone());
     }
     admit::writer::set(room);
@@ -4640,6 +4669,9 @@ fn drain(
                 Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
                     sink.write(&mut batch);
                     do_work_within(sink, work, scrub, folding, path);
+                    if off_unguarded(sink.stage, path) {
+                        return;
+                    }
                     empty = false;
                 }
                 Err(_) => break,

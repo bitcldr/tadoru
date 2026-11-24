@@ -64,8 +64,8 @@ fn dump(connection: &Connection, sql: &str, params: &[Value]) -> Vec<Vec<String>
         .query_map(rusqlite::params_from_iter(params), |row| {
             (0..columns)
                 .map(|index| {
-                    row.get_ref(index)
-                        .map(|value| format!("{:?}", Value::from(value)))
+                    let value = Value::try_from(row.get_ref(index)?)?;
+                    Ok(format!("{value:?}"))
                 })
                 .collect()
         })

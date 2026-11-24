@@ -1137,16 +1137,20 @@ mod tests {
         use std::sync::atomic::AtomicU64;
         static STEPS: AtomicU64 = AtomicU64::new(0);
         STEPS.store(0, Ordering::SeqCst);
-        let connection = store.lock_for_tests();
-        connection.progress_handler(
-            100,
-            Some(|| {
-                STEPS.fetch_add(100, Ordering::SeqCst);
-                false
-            }),
-        );
+        let mut connection = store.lock_for_tests();
+        connection
+            .progress_handler(
+                100,
+                Some(|| {
+                    STEPS.fetch_add(100, Ordering::SeqCst);
+                    false
+                }),
+            )
+            .unwrap();
         run(&connection);
-        connection.progress_handler(0, None::<fn() -> bool>);
+        connection
+            .progress_handler(0, None::<fn() -> bool>)
+            .unwrap();
         STEPS.load(Ordering::SeqCst)
     }
 

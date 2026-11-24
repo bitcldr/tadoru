@@ -1680,7 +1680,7 @@ const KEEP_ALL: Retention = Retention {
 /// [`a_prune_after_a_held_give_back_gives_the_rest_back_in_chunks`].
 static MOST_FRAMES: AtomicU64 = AtomicU64::new(0);
 
-fn count_frames(_: &rusqlite::hooks::Wal, frames: std::ffi::c_int) -> rusqlite::Result<()> {
+fn count_frames(_: &mut rusqlite::hooks::Wal, frames: std::ffi::c_int) -> rusqlite::Result<()> {
     MOST_FRAMES.fetch_max(u64::try_from(frames).unwrap_or(0), Ordering::Relaxed);
     Ok(())
 }
@@ -1749,7 +1749,7 @@ fn a_prune_after_a_held_give_back_gives_the_rest_back_in_chunks() {
     upgrade(dir.path());
     drop(reader);
 
-    let connection = raw(dir.path());
+    let mut connection = raw(dir.path());
     assert!(mostly_free(&connection), "the give-back was not held");
     let pages = pragma_number(&connection, "page_count");
     // The frames the held reader kept go first, so the hook counts the prune's alone.
@@ -1757,7 +1757,7 @@ fn a_prune_after_a_held_give_back_gives_the_rest_back_in_chunks() {
         room::checkpoint_now(&connection, &path),
         room::Checkpointed::Truncated
     );
-    connection.wal_hook(Some(count_frames));
+    connection.wal_hook(Some(count_frames)).unwrap();
     prune(&connection, KEEP_ALL, &path);
     assert_eq!(pragma_number(&connection, "freelist_count"), 0);
     let most = MOST_FRAMES.load(Ordering::Relaxed);

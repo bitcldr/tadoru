@@ -676,7 +676,16 @@ fn exact(
 ) -> Result<Option<(Figure, Found)>, StoreError> {
     let deadline = Instant::now() + budget();
     let out_of_time = || Instant::now() >= deadline;
-    connection.progress_handler(1000, Some(move || Instant::now() >= deadline));
+    // The guard of the writer's memory, where its store is in memory. The deadline replaces it for
+    // the measure, and it replaces the deadline after: a put over the entry that is there
+    // allocates nothing, so it cannot fail as the put of a new entry can (`guard::put_handler`).
+    let watch = crate::guard::writer::get();
+    let put = crate::guard::put_handler(connection, 1000, move || Instant::now() >= deadline);
+    if let Err(error) = put {
+        // The failed put took every handler off, the guard too.
+        guarded_again(connection, watch.as_ref())?;
+        return Err(StoreError::failed("measuring a redaction", &error));
+    }
     let measured = measured(
         connection,
         shape,
@@ -686,16 +695,40 @@ fn exact(
         waiting,
         &out_of_time,
     );
-    connection.progress_handler(1000, None::<fn() -> bool>);
-    // The guard of the writer's memory back, where its store is in memory.
-    if let Some(watch) = crate::guard::writer::get() {
-        watch.install(connection);
+    match &watch {
+        Some(_) => guarded_again(connection, watch.as_ref())?,
+        // Off on the disk, which has no guard: taking it off cannot fail.
+        None => {
+            let _ = connection.progress_handler(0, None::<fn() -> bool>);
+        }
     }
     match measured {
         Ok(found) => Ok(Some(found)),
         Err(_) if out_of_time() => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// `watch` back on the connection of the writer of a store in memory. Where SQLite has no memory to
+/// put it back, the writer keeps why (`guard::writer::lose`), and the log turns off once the
+/// redaction answers: only telemetry pays, and DNS answers. Before that, the connection runs only
+/// the `ROLLBACK` of the redaction and the setting back of `secure_delete` and `synchronous`, which
+/// sort nothing, so nothing that the guard bounds runs without it. The put replaces the deadline
+/// after a measure, which allocates nothing, so it fails only after a put that failed before it.
+fn guarded_again(
+    connection: &mut Connection,
+    watch: Option<&crate::guard::Watch>,
+) -> Result<(), StoreError> {
+    let Some(watch) = watch else {
+        return Ok(());
+    };
+    watch.install(connection).map_err(|error| {
+        crate::guard::writer::lose(format!(
+            "the guard of the memory of its writer could not be put back after the measure of a \
+             redaction: {error}"
+        ));
+        StoreError::failed("putting the guard of memory back on the writer", &error)
+    })
 }
 
 /// The exact measure, which ends with an error where `stopped` answers true or SQLite interrupts.

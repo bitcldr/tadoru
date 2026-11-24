@@ -124,6 +124,8 @@ macro_rules! off_reasons {
     ($($(#[$doc:meta])* $reason:ident,)*) => {
         /// Why telemetry is off. The set is closed.
         /// A client that meets a word that it does not know, from a later build, shows it as other.
+        /// `store_file` also names a store in memory whose writer could not put the guard of its
+        /// memory back after the measure of a redaction.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
         #[serde(rename_all = "snake_case")]
         pub enum OffReason {

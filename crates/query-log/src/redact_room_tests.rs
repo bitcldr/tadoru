@@ -181,6 +181,129 @@ fn the_time_of_the_measure_stops_a_statement_that_runs_past_it() {
     assert_eq!(measured.unwrap().measured.found, Found::OutOfTime);
 }
 
+const MIB: u64 = 1024 * 1024;
+
+/// A statement of about a million steps of SQLite, past the steps between two calls of a handler.
+const LONG: &str =
+    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000000)
+     SELECT count(*) FROM n";
+
+/// A log where no row carries a name any more, on a disk with no room, so a redaction of `name`
+/// runs the exact measure.
+fn measured_exactly() -> Log {
+    let mut log = filled(2_000);
+    {
+        let _room = Room::report(&root(&log), Reported::Free(u64::MAX)).unwrap();
+        redact(&mut log, Column::Name, false).unwrap();
+    }
+    log
+}
+
+/// A put of a handler that fails takes its callback off at once, as SQLite has freed the closure
+/// that it reads: after a deadline of the measure that does not go on, past its time, and after a
+/// guard that does not go on, whose measure of the size does not read, a long statement runs to
+/// its end. Break: leave the callback on after a put that fails, and the handler stops it.
+#[test]
+fn a_handler_whose_put_fails_is_taken_off() {
+    let mut log = measured_exactly();
+    let _room = Room::report(&root(&log), Reported::Free(0)).unwrap();
+    BUDGET.with(|budget| budget.set(Some(Duration::ZERO)));
+    guard::failed_put::arm();
+    let measured = room::redaction::room_of(&mut log.writer, &log.path, Column::Name, false);
+    BUDGET.with(|budget| budget.set(None));
+    assert!(measured.is_err(), "the put of the deadline failed");
+    let counted: i64 = log.writer.query_row(LONG, [], |row| row.get(0)).unwrap();
+    assert_eq!(counted, 1_000_000);
+
+    guard::resident_for_tests::give([Some(400 * MIB), None, None]);
+    let watch = guard::Guard::of(crate::Room::new(16).unwrap()).watch();
+    guard::failed_put::arm();
+    assert!(watch.install(&mut log.writer).is_err());
+    let counted: i64 = log.writer.query_row(LONG, [], |row| row.get(0)).unwrap();
+    assert_eq!(counted, 1_000_000);
+}
+
+/// The guard of the writer of a store in memory is back on its connection after the exact measure,
+/// in place of the deadline: a long statement whose growth passes the limit of the guard, a quarter
+/// of 16 MiB, is stopped. Control: before the measure, with no guard on the connection, the same
+/// statement runs to its end. Break: leave the deadline on after the measure, and the statement
+/// runs to its end.
+#[test]
+fn the_guard_is_back_on_the_writer_after_the_measure() {
+    let mut log = measured_exactly();
+    let _room = Room::report(&root(&log), Reported::Free(0)).unwrap();
+    let base = 400 * MIB;
+    guard::resident_for_tests::give([Some(base)]);
+    guard::writer::set(guard::Guard::of(crate::Room::new(16).unwrap()).watch());
+    let counted: i64 = log.writer.query_row(LONG, [], |row| row.get(0)).unwrap();
+    assert_eq!(counted, 1_000_000, "control");
+    let measured = room::redaction::room_of(&mut log.writer, &log.path, Column::Name, false);
+    assert_eq!(measured.unwrap().measured.found, Found::NothingToClear);
+    guard::resident_for_tests::give([Some(base + 4 * MIB + 1)]);
+    let stopped = log.writer.query_row(LONG, [], |row| row.get::<_, i64>(0));
+    guard::writer::let_go();
+    let error = stopped.expect_err("the guard stopped the statement");
+    assert!(error.to_string().contains("interrupt"), "{error}");
+}
+
+/// The writer of `log` as the writer of a store in memory runs it: its guard on its connection and
+/// in the slot of its thread, from the size `base`, with a limit of a quarter of 16 MiB.
+fn guarded(log: &mut Log, base: u64) {
+    guard::resident_for_tests::give([Some(base)]);
+    let watch = guard::Guard::of(crate::Room::new(16).unwrap()).watch();
+    watch.install(&mut log.writer).unwrap();
+    guard::writer::set(watch);
+}
+
+/// A deadline of the measure that does not go on took the guard off with it, and the measure puts
+/// the guard back before it answers its error: the writer stays on, and a long statement whose
+/// growth passes the limit of the guard is stopped. Break: answer the error with no guard put back,
+/// and the statement runs to its end.
+#[test]
+fn a_deadline_that_does_not_go_on_puts_the_guard_back() {
+    let mut log = measured_exactly();
+    let _room = Room::report(&root(&log), Reported::Free(0)).unwrap();
+    let base = 400 * MIB;
+    guarded(&mut log, base);
+    guard::failed_put::arm();
+    let measured = room::redaction::room_of(&mut log.writer, &log.path, Column::Name, false);
+    assert!(measured.is_err(), "the put of the deadline failed");
+    assert_eq!(guard::writer::take_lost(), None, "the guard went back");
+    guard::resident_for_tests::give([Some(base + 4 * MIB + 1)]);
+    let stopped = log.writer.query_row(LONG, [], |row| row.get::<_, i64>(0));
+    guard::writer::let_go();
+    let error = stopped.expect_err("the guard stopped the statement");
+    assert!(error.to_string().contains("interrupt"), "{error}");
+}
+
+/// A guard that does not go back after the measure turns the log off before the writer runs
+/// another statement: the measure answers its error, the writer keeps why, and the stage is off,
+/// with that reason, until a restart. Breaks: keep no reason where the put back fails, and the log
+/// stays on; let the writer go on, and the stage stays ready.
+#[test]
+fn a_guard_that_does_not_go_back_turns_the_log_off() {
+    let mut log = measured_exactly();
+    let _room = Room::report(&root(&log), Reported::Free(0)).unwrap();
+    guarded(&mut log, 400 * MIB);
+    // The deadline does not go on, and nor does the guard after it.
+    guard::failed_put::arm();
+    guard::failed_put::arm();
+    let measured = room::redaction::room_of(&mut log.writer, &log.path, Column::Name, false);
+    assert!(measured.is_err(), "the measure answered");
+    let stage = Stage::new(Lifecycle::Ready);
+    assert!(off_unguarded(&stage, &log.path), "the writer went on");
+    assert!(
+        !off_unguarded(&stage, &log.path),
+        "the reason is taken once"
+    );
+    guard::writer::let_go();
+    assert_eq!(stage.now(), Lifecycle::Failed);
+    match stage.off.get() {
+        Some(Off::StoreFile { problem, .. }) => assert!(problem.contains("guard"), "{problem}"),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// The free space is read again just before the decision: room that went while the redaction
 /// measured is room that it does not count. Break: decide on the free space read before the
 /// measure, and the redaction clears.
