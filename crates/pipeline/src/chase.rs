@@ -1,7 +1,24 @@
 //! The chase of an alias across routes: its state and budget, the holds of a failed chase, the alias
 //! chain and its rewrites.
 
-use super::*;
+use crate::forward::Forwarder;
+use crate::policy::Policy;
+use crate::route::{ChainRoute, Route, RouteKind, RouteWalk};
+use crate::row::chain_json;
+#[cfg(test)]
+use crate::tests;
+use crate::{
+    Answer, Asked, CUT_GRACE, Cost, Deciding, DnsService, Origin, Unjudged, bypassed, dnssec_ok,
+    flattened, from_cache, joined_verdict, late_at, outbound_subnet, telemetry, unvalidated,
+    walk_timed_out,
+};
+use dns_proto::{Class, InfoCode, Message, Name, Question, RData, Rcode, Record, RecordType};
+use metrics::counter;
+use query_log::Source;
+use resolver::Request;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tadoru_core::Generation;
 
 /// The name outside the stub at `apex` that the chain of `records` ends at, where the chain for
 /// `question` leaves the stub and holds no answer at its end. The walk of a stub gives such a

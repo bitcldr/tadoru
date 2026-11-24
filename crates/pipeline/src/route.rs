@@ -1,7 +1,22 @@
 //! Where a name goes: the routes of a policy, their build, and the answer of a zone, a stub or a
 //! route that reads the answer of another.
 
-use super::*;
+use crate::chase::{
+    AliasExit, ChaseState, LeadsTo, Rewrites, alias_step, alias_target, chain_failure,
+    dname_rewrites, held_within, joined_chain, joined_path, joined_upstream, kept_before,
+};
+use crate::forward::{Concurrency, Forwarder, Forwarding, forwarder_on};
+use crate::policy::Policy;
+use crate::{
+    Answer, Deciding, DnsService, Forbidden, LearnedStubs, Origin, RecursionList, Settings,
+    dnssec_ok, flattened, identity, joined_verdict, outbound_subnet, update,
+};
+use cache::Cache;
+use dns_proto::{Class, InfoCode, Message, Name, Question, RData, Rcode, Record, RecordType};
+use resolver::{Upstream, UpstreamHealth};
+use std::sync::Arc;
+use std::time::Instant;
+use tadoru_core::Generation;
 
 /// Where one chain question goes ([`Policy::chain_route`]).
 #[derive(Debug)]
@@ -1000,7 +1015,7 @@ impl Policy {
     /// zone of this server in an answer from outside is left to the guards that read such an
     /// answer, the stopped zones and the check of rebinding, as before. A stub stops at it, and the
     /// zone answers it.
-    pub(crate) fn crosses(
+    fn crosses(
         &self,
         name: &Name<'_>,
         qtype: RecordType,
@@ -1249,7 +1264,7 @@ impl Policy {
     /// that zone as well, because a zone above a narrowed zone does not answer for it. Review found
     /// the DS set of a narrowed child zone, or its absence, told to a client that the child
     /// refuses.
-    pub(crate) fn may_ask(
+    fn may_ask(
         &self,
         holder: &zone::Zone,
         name: &Name<'_>,

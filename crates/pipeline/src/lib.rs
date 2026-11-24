@@ -7,8 +7,33 @@
 //! The stages run as plain sequential code inside `handle`: decode, policy,
 //! route, answer, finalize. They are not a chain of handler objects.
 //!
-//! New work goes into a stage rather than into a layer of a stack. The cache and the forwarder are
-//! in `route`, and blocking is in `policy`.
+//! New work goes into a stage rather than into a layer of a stack.
+//!
+//! # Where each stage lives
+//!
+//! This file holds the front of a query and the rest of the recursion: `QueryContext`,
+//! `Settings`, `DnsService` and its build, `handle`, `answer` and `decide`, the cached path, the
+//! recursion (`recurse` and the joins of its verdict), the type `Answer` and the reply. The other
+//! stages are modules. A module sees the items of its neighbours through the named `use` lines at
+//! its head, and it shows an item to them as `pub(crate)` only where a neighbour or a test reads it.
+//!
+//! | Module      | Stage or part                                                                      |
+//! | ----------- | ---------------------------------------------------------------------------------- |
+//! | `policy`    | Policy: `Policy` and its build, the groups, the verdict of a block, a built-in name |
+//! | `route`     | Route: where a name goes, the suffix forwarders and stub routes, the answer of a zone |
+//! | `forward`   | Answer, forwarded: the forwarder, its race, the judge of an answer, its probe       |
+//! | `chase`     | Answer, chased: the alias chain across routes, its budget and the holds of a failure |
+//! | `row`       | Finalize: the row of the query log that an answered query makes                      |
+//! | `restore`   | The snapshot of the answer cache and its restore                                     |
+//! | `update`    | The branch of opcode 5, read and judged before `Message::parse`                      |
+//! | `transfer`  | A zone transfer: its decision and the stream that carries it                         |
+//! | `search`    | The blocking search, which asks the functions of the query path and writes nothing  |
+//!
+//! The rest are helpers of those stages: `rate` (the window of each client), `gate` (the
+//! admission of the queries of one connection), `scoped` (answers true for part of the
+//! internet), `flattened` (the address sets of ANAME owners), `designation` (the SVCB records of
+//! the resolver name), `identity` (the configuration a cached answer depends on), `meters`,
+//! `telemetry` and `path_text`.
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -39,12 +64,19 @@ pub use update::{
     Reply, UPDATES_PER_ZONE, UpdateAnswer, UpdateExtended, UpdateQueue, UpdateRequest, UpdateResult,
 };
 
-use chase::*;
-use forward::*;
-use policy::*;
-use route::*;
-use row::*;
-
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+use chase::upstream_of;
+use chase::{ChaseHolds, Spend, chain_exit_outside, chain_of};
+use forward::{Forwarder, build_ordinary, offer_of};
+use policy::{
+    Blocked, BuiltIn, Hit, Judged, Policy, Report, blocked_record, built_in, judged, report_of,
+    report_record, without_blocked_additionals,
+};
+use route::{
+    ChainRoute, Epochs, Route, RouteWalk, build_stub_routes, build_suffix_forwarders, renew_chains,
+    route_stub_servers, stubs_in_force_of,
+};
+use row::{row_for, unix_millis};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
@@ -54,11 +86,9 @@ use std::time::{Duration, Instant};
 use cache::{Cache, TtlLimits};
 use metrics::{counter, gauge};
 use query_log::Source;
-use resolver::{
-    Admitted, InFlight, RESOLUTION_TARGET, Request, Resolution, UpstreamHealth, assemble, cacheable,
-};
+use resolver::{Admitted, InFlight, Request, assemble};
 use tadoru_core::cached;
-use tadoru_core::{ClientName, Generation, NegativeAnswer, Observed, RecordSet, Via};
+use tadoru_core::{Generation, NegativeAnswer, Observed, RecordSet};
 
 // `with_upstreams` takes this type, so a caller that cannot name it cannot call
 // the function. Re-exported rather than duplicated, so there stays one
@@ -68,7 +98,7 @@ pub use resolver::Upstream;
 use dns_proto::{
     Ceiling, Class, ClientSubnet, Edns, ExtendedError, InfoCode, MAX_MESSAGE_LEN, Message,
     MessageKind, Name, Opcode, Padded, Padding, ProtoError, Question, RData, Rcode, Record,
-    RecordType, Ttl, TxtData, Written,
+    RecordType, Ttl, Written,
 };
 
 // `QueryContext` carries this type, so a transport that cannot name it cannot

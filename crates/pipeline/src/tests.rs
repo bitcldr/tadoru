@@ -19,8 +19,24 @@ mod reflection;
 mod walk_groups;
 
 use super::*;
-use dns_proto::Edns;
+use crate::chase::{
+    Chain, ChaseHold, Cut, MAX_CHAIN, MAX_DNAME_PROBES, Rebound, Rewrites, dname_rewrites,
+    ended_in_zone, held_to_stops, joined_chain, upstream_of_walk,
+};
+// Only the tests that need debug assertions read these.
+#[cfg(debug_assertions)]
+use crate::chase::{ChaseState, alias_step, chain_failure, held_within, kept_before};
+use crate::forward::{Failure, ForwardJudged, Judging, aged_to, fallback, forwarder_of};
+use crate::policy::tests_nothing;
+#[cfg(debug_assertions)]
+use crate::route::RouteKind;
+use crate::row::chain_json;
+use dns_proto::{Edns, TxtData};
+use resolver::Resolution;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tadoru_core::ClientName;
+#[cfg(debug_assertions)]
+use tadoru_core::Via;
 
 /// The socket address of `address`, for a test whose upstreams all have one.
 fn socket_at(address: &resolver::UpstreamAddress) -> std::net::SocketAddr {

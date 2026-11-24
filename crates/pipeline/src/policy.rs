@@ -1,7 +1,20 @@
 //! Blocking and the policy of one generation: the groups, the verdict of a block and the
 //! answer of a built-in name.
 
-use super::*;
+use crate::chase::{Cut, LeadsTo, MAX_CHAIN, chain_of};
+use crate::forward::Forwarder;
+use crate::route::{Route, StubRoute};
+use crate::row::{chain_json, origin_of};
+use crate::{
+    Answer, DnsService, QueryContext, Settings, designation, flattened, identity, telemetry,
+};
+use dns_proto::{Class, Name, Question, RData, Rcode, Record, RecordType, Ttl, TxtData};
+use metrics::counter;
+use query_log::Source;
+use resolver::{InFlight, RESOLUTION_TARGET};
+use std::sync::Arc;
+use std::time::Instant;
+use tadoru_core::Generation;
 
 /// The walk of a server, by where it starts.
 ///
@@ -583,7 +596,7 @@ pub(crate) fn blocked_record<'a>(
 /// behavior per machine where a group holds one machine. Found by review,
 /// twice. The second time was on the copy of this that `built_in_answer` held, which a
 /// later privacy change could have missed.
-pub(crate) fn count_blocked(source: &str, group: &Group, policy: &Policy) {
+fn count_blocked(source: &str, group: &Group, policy: &Policy) {
     counter!(
         blocklist::telemetry::BLOCKED,
         "group" => match policy.settings.privacy.store_clients {

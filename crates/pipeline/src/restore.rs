@@ -1,6 +1,13 @@
 //! The snapshot of the answer cache and its restore.
 
-use super::*;
+#[cfg(test)]
+use crate::tests;
+use crate::{DnsService, Kept};
+use dns_proto::{Name, RecordType};
+use metrics::counter;
+use std::sync::PoisonError;
+use std::time::Instant;
+use tadoru_core::cached;
 
 /// What a restore of the answer cache did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,6 +1,10 @@
 //! The row of the query log that one answered query makes.
 
-use super::*;
+use crate::chase::Chain;
+use crate::{Asker, Outcome, QueryContext, Relays, Settings, path_text};
+use dns_proto::{InfoCode, Message, Question};
+use std::time::Duration;
+use tadoru_core::ClientName;
 
 /// One answered query, as the log records it.
 ///
