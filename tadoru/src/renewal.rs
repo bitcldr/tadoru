@@ -157,7 +157,9 @@ struct Placing(Arc<config::Live>);
 impl acme::run::Dns01Place for Placing {
     fn place(&self, name: &str, value: &str) -> Result<acme::run::Dns01Placement, Dns01PlaceError> {
         let snapshot = self.0.snapshot();
-        let record = AcmeRecord::add(&snapshot, name, value)?;
+        let record = AcmeRecord::add(&snapshot, name, value).map_err(|error| {
+            Dns01PlaceError::Record(acme::run::RecordRefusal::new(error.to_string()))
+        })?;
         let Some(held) = snapshot
             .zones
             .iter()
@@ -701,19 +703,21 @@ mod tests {
         let place = place(Arc::clone(&live));
         assert_eq!(
             place.place("other.example.test", VALUE),
-            Err(Dns01PlaceError::Record(
+            Err(Dns01PlaceError::Record(acme::run::RecordRefusal::new(
                 config::command::acme::AcmeRecordError::NotAName {
                     name: String::from("other.example.test"),
                 }
-            ))
+                .to_string()
+            )))
         );
         assert_eq!(
             place.place("example.test", "short"),
-            Err(Dns01PlaceError::Record(
+            Err(Dns01PlaceError::Record(acme::run::RecordRefusal::new(
                 config::command::acme::AcmeRecordError::Value {
                     value: String::from("short"),
                 }
-            ))
+                .to_string()
+            )))
         );
     }
 

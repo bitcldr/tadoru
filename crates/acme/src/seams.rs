@@ -10,7 +10,6 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use config::command::acme::AcmeRecordError;
 use tadoru_core::acme::AcmeOutcome;
 
 use crate::run::{Dns01Placement, Dns01Request, Expect, Issuance, NameServer, Probed};
@@ -147,7 +146,7 @@ pub enum PublishError {
 
 /// Submits one try of a change of a DNS-01 record to the command applier.
 pub trait Dns01Submit: Send + Sync {
-    /// Submit `request`, and answer how it ended, as `config` types it. The applier syncs a ledger
+    /// Submit `request`, and answer how it ended, as `tadoru_core::acme` types it. The applier syncs a ledger
     /// and a journal, so the binary runs it on a blocking thread, and the future waits for it.
     fn submit(&self, request: Dns01Request) -> Pin<Box<dyn Future<Output = AcmeOutcome> + Send>>;
 }
@@ -185,13 +184,32 @@ where
 pub enum Dns01PlaceError {
     /// The configuration that runs makes no record of the name.
     #[error("{0}")]
-    Record(#[from] AcmeRecordError),
+    Record(RecordRefusal),
     /// The zone of the place is not one that the configuration that runs holds.
     #[error("zone {zone} is not held")]
     NotHeld { zone: String },
     /// The zone of the place has no SOA record, so no negative lifetime.
     #[error("zone {zone} has no SOA record")]
     NoSoa { zone: String },
+}
+
+/// The refusal of the record of a DNS-01 challenge by the configuration that runs, in the words of
+/// the command applier, which the binary gives. `Display` writes the words as they are, so the
+/// problem of the order reads as the refusal does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordRefusal(String);
+
+impl RecordRefusal {
+    /// The refusal in these words.
+    pub fn new(words: impl Into<String>) -> Self {
+        Self(words.into())
+    }
+}
+
+impl std::fmt::Display for RecordRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 /// Gives the name servers of a zone, for the wait of a DNS-01 record.
@@ -264,6 +282,7 @@ where
 mod tests {
     use std::sync::Arc;
 
+    use super::RecordRefusal;
     use super::{Dns01NameServersError, Dns01PlaceError, PublishError, TlsAlpnInsertError};
     use crate::order::{ChallengeKind, Plan};
     use crate::run::{Dns01Placement, Issuance, NameServer, Outcome, Run, RunError};
@@ -271,7 +290,6 @@ mod tests {
     use crate::testing::{
         Authority, Fixture, answers, dns01_answers, dns01_fixture, fixture, hook, plan, started,
     };
-    use config::command::acme::AcmeRecordError;
     use tokio_rustls::rustls;
 
     /// Each error of the seam reads as its words alone, by its literal. Break: give one variant a
@@ -280,9 +298,9 @@ mod tests {
     fn a_seam_error_reads_as_its_words_alone() {
         let cases: [(String, &str); 10] = [
             (
-                Dns01PlaceError::Record(AcmeRecordError::NotAName {
-                    name: String::from("other.example.test"),
-                })
+                Dns01PlaceError::Record(RecordRefusal::new(
+                    "\"other.example.test\" is not a name of acme_names",
+                ))
                 .to_string(),
                 "\"other.example.test\" is not a name of acme_names",
             ),

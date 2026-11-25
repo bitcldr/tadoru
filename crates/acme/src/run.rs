@@ -29,7 +29,7 @@ use crate::order::{ChallengeKind, Issued, Order, Plan, Problem, Step};
 use crate::responder::Http01Tokens;
 pub use crate::seams::{
     Dns01NameServers, Dns01NameServersError, Dns01Place, Dns01PlaceError, Dns01Probe, Dns01Submit,
-    Publish, PublishError, TlsAlpnInsert, TlsAlpnInsertError, TlsAlpnRemove,
+    Publish, PublishError, RecordRefusal, TlsAlpnInsert, TlsAlpnInsertError, TlsAlpnRemove,
 };
 use crate::store::{AccountRecord, ChallengeLine, OrderRecord, Store, StoreError};
 
