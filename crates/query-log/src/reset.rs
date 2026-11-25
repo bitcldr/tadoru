@@ -30,7 +30,7 @@ use std::io::{Read as _, Write as _};
 use rustix::fs::{AtFlags, Mode, OFlags};
 
 use super::FILE;
-use super::mount::Held;
+use super::mount::{Held, Off};
 
 /// The name of the marker in the directory of the store.
 pub const MARKER: &str = "telemetry.reset";
@@ -333,6 +333,33 @@ pub(crate) fn end(held: &Held) -> Result<(), String> {
     }
     hook::fail(held.path(), "sync")?;
     rustix::fs::fsync(held.directory()).map_err(|error| std::io::Error::from(error).to_string())
+}
+
+/// Remove the files of the store in `held`, and write the marker again with `removed = true`, each
+/// step under the lock that a stop takes to give up.
+pub(super) fn removed_and_marked(
+    stage: &super::Stage,
+    held: &Held,
+    emptied: Emptied,
+) -> Result<(), Stopped> {
+    remove_store(held, &|step| stage.remove_unless_given_up(step))?;
+    stage.remove_unless_given_up(&|| {
+        mark_removed(held, emptied).map_err(|problem| Stopped::Refused {
+            name: MARKER,
+            problem,
+        })
+    })
+}
+
+/// Why the log is off where the marker of a reset could not be removed: a store that reaches
+/// `Ready` never has a marker, since the next start would read it.
+pub(super) fn marker_stays(held: &Held, problem: &str) -> Off {
+    Off::StoreFile {
+        path: held.path().join(MARKER),
+        problem: format!(
+            "the marker of the reset could not be removed, so the store does not open: {problem}"
+        ),
+    }
 }
 
 /// The steps that a test fails, keyed by the directory of the store: `unlink` and `sync` of

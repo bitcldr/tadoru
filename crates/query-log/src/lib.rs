@@ -3564,7 +3564,7 @@ fn open_in_thread(
                 // the rows where it fits now.
                 reset::Removal::NotBegun => {
                     if let Err(problem) = reset::end(held) {
-                        return turned_off(stage, marker_stays(held, &problem));
+                        return turned_off(stage, reset::marker_stays(held, &problem));
                     }
                     tracing::info!(target: TARGET,
                         reason = %found.emptied,
@@ -3580,7 +3580,7 @@ fn open_in_thread(
                              its removal began, so the start finishes the reset"
                         );
                     }
-                    if let Err(stopped) = removed_and_marked(stage, held, found.emptied) {
+                    if let Err(stopped) = reset::removed_and_marked(stage, held, found.emptied) {
                         return reset_stopped(stage, held, stopped);
                     }
                     emptied = Some(found.emptied);
@@ -3673,7 +3673,7 @@ fn open_in_thread(
         if let Err(stopped) = begun {
             return reset_stopped(stage, held, stopped);
         }
-        if let Err(stopped) = removed_and_marked(stage, held, reason) {
+        if let Err(stopped) = reset::removed_and_marked(stage, held, reason) {
             return reset_stopped(stage, held, stopped);
         }
         if let Err(stopped) = make_unless_given_up(stage, held) {
@@ -3720,7 +3720,7 @@ fn open_in_thread(
             // that it took. So a marker that does not go turns telemetry off for this start.
             if let Err(problem) = reset::end(held) {
                 drop(opened);
-                return turned_off(stage, marker_stays(held, &problem));
+                return turned_off(stage, reset::marker_stays(held, &problem));
             }
         }
         if let Err(off) = before_ready() {
@@ -3890,33 +3890,6 @@ pub(crate) mod memory_settings {
             .rev()
             .find(|(seen, _)| seen == path)
             .map(|(_, settings)| *settings)
-    }
-}
-
-/// Remove the files of the store in `held`, and write the marker again with `removed = true`, each
-/// step under the lock that a stop takes to give up.
-fn removed_and_marked(
-    stage: &Stage,
-    held: &mount::Held,
-    emptied: Emptied,
-) -> Result<(), reset::Stopped> {
-    reset::remove_store(held, &|step| stage.remove_unless_given_up(step))?;
-    stage.remove_unless_given_up(&|| {
-        reset::mark_removed(held, emptied).map_err(|problem| reset::Stopped::Refused {
-            name: reset::MARKER,
-            problem,
-        })
-    })
-}
-
-/// Why the log is off where the marker of a reset could not be removed: a store that reaches
-/// `Ready` never has a marker, since the next start would read it.
-fn marker_stays(held: &mount::Held, problem: &str) -> Off {
-    Off::StoreFile {
-        path: held.path().join(reset::MARKER),
-        problem: format!(
-            "the marker of the reset could not be removed, so the store does not open: {problem}"
-        ),
     }
 }
 
