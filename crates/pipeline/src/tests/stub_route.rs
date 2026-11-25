@@ -6513,56 +6513,6 @@ mod dnssec {
             );
         }
 
-        /// A full table of holds first drops the holds that no longer stand, a moved epoch
-        /// or a moved generation, so a new hold finds a place. With every hold standing,
-        /// the new one is refused. Review found stale holds keeping their places until
-        /// their end.
-        #[test]
-        fn a_full_table_of_holds_drops_those_that_no_longer_stand() {
-            let now = Instant::now();
-            let seen = tadoru_core::Flushes::default().seen();
-            let first = Generation::new(1);
-            let key = |at: usize| {
-                (
-                    tadoru_core::Partition::from(first),
-                    name(&format!("q{at}.example")),
-                    RecordType::A,
-                    Class::IN,
-                    None,
-                )
-            };
-            let hold = |epochs: Vec<u64>, generation: Generation| ChaseHold {
-                until: now + Duration::from_secs(60),
-                seen,
-                epochs,
-                generation,
-                bogus: None,
-            };
-            let full = || {
-                let holds = ChaseHolds::default();
-                for at in 0..ChaseHolds::MOST {
-                    assert!(holds.hold(key(at), hold(vec![1], first), now, |_| true));
-                }
-                holds
-            };
-            let extra = ChaseHolds::MOST;
-            assert!(
-                !full().hold(key(extra), hold(vec![1], first), now, |_| true),
-                "a full table of standing holds"
-            );
-            assert!(
-                full().hold(key(extra), hold(vec![2], first), now, |old| old.epochs
-                    == vec![2]),
-                "a moved epoch"
-            );
-            let second = Generation::new(2);
-            assert!(
-                full().hold(key(extra), hold(vec![1], second), now, |old| old.generation
-                    == second),
-                "a moved generation"
-            );
-        }
-
         /// A hold is keyed by the client subnet option that a walk from the root sends for
         /// the client, so a failure held for one network is not read by another, which
         /// asks again. Review found a tailored Bogus target of one network served to the

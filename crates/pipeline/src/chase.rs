@@ -6,6 +6,8 @@ use crate::policy::Policy;
 use crate::route::{ChainRoute, Route, RouteKind, RouteWalk};
 use crate::row::chain_json;
 #[cfg(test)]
+mod holds_tests;
+#[cfg(test)]
 use crate::tests;
 use crate::{
     Answer, Asked, CUT_GRACE, Cost, Deciding, DnsService, Origin, Unjudged, bypassed, dnssec_ok,
@@ -279,9 +281,19 @@ pub(crate) fn chain_failure<'a>() -> Answer<'a> {
 /// a hold each retry asks the first route again, and RFC 9520 section 3.2 asks a resolver not to.
 #[derive(Debug, Default)]
 pub(crate) struct ChaseHolds {
-    held: std::sync::Mutex<std::collections::HashMap<HoldKey, ChaseHold>>,
+    held: std::sync::Mutex<std::collections::HashMap<HoldKey, Kept>>,
     /// The count of holds, read before the lock, so a question takes no lock where there is none.
     count: std::sync::atomic::AtomicUsize,
+    /// How often a full table was scanned to make room, so a test counts the passes.
+    #[cfg(test)]
+    scans: std::sync::atomic::AtomicUsize,
+}
+
+/// A hold in the table, and when it was written, which is what a full table drops by.
+#[derive(Debug)]
+struct Kept {
+    hold: ChaseHold,
+    written: Instant,
 }
 
 /// A held question: the part of the route that gave the alias, the name, the type, the class, and
@@ -311,13 +323,16 @@ pub(crate) struct ChaseHold {
 }
 
 impl ChaseHolds {
-    /// The most holds at once. A full table holds nothing more until an entry ends, so a flood of
-    /// failing aliases costs a bounded table and asks again.
+    /// The most holds at once. A full table makes room by dropping its older half, so a flood of
+    /// failing aliases costs a bounded table, and one scan for each half table of new holds.
     pub(crate) const MOST: usize = 4_096;
 
-    /// Hold `key` as `hold` says, where there is room. A full table first drops every hold that
-    /// no longer stands: past its end, or where `stands` says its flush count, its epochs or its
-    /// generation moved. Review found such holds keeping their places until their end.
+    /// Hold `key` as `hold` says, written at `now`. A full table first drops every hold that no
+    /// longer stands: past its end, or where `stands` says its flush count, its epochs or its
+    /// generation moved. Review found such holds keeping their places until their end. Where the
+    /// table is still full, the half written first goes in the same scan, so the next inserts find
+    /// room with no scan. A table that kept every hold that stood refused the new one and scanned
+    /// again at the next. `false` where the lock is poisoned alone.
     pub(crate) fn hold(
         &self,
         key: HoldKey,
@@ -328,13 +343,16 @@ impl ChaseHolds {
         let Ok(mut held) = self.held.lock() else {
             return false;
         };
-        if held.len() >= Self::MOST {
-            held.retain(|_, hold| hold.until > now && stands(hold));
-        }
         if held.len() >= Self::MOST && !held.contains_key(&key) {
-            return false;
+            #[cfg(test)]
+            self.scans
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            held.retain(|_, kept| kept.hold.until > now && stands(&kept.hold));
+            if held.len() >= Self::MOST {
+                crate::rate::drop_older_half(&mut held, |kept| kept.written);
+            }
         }
-        held.insert(key, hold);
+        held.insert(key, Kept { hold, written: now });
         self.count
             .store(held.len(), std::sync::atomic::Ordering::Relaxed);
         true
@@ -354,7 +372,7 @@ impl ChaseHolds {
             return None;
         }
         let mut held = self.held.lock().ok()?;
-        let hold = held.get(key)?;
+        let hold = &held.get(key)?.hold;
         if hold.until <= now || flushes.since(hold.seen) || hold.epochs != epochs() {
             held.remove(key);
             self.count

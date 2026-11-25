@@ -5,6 +5,7 @@
 //! IPv4 and a `/56` for IPv6 by default. Both have to pass. The window lasts `rate_window_minutes`.
 //! Queries have one count with two bars, one for plain UDP and one for the other transports.
 
+use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
@@ -1658,12 +1659,17 @@ impl Drop for Running {
 /// second is the floor RFC 9520 section 3.2 sets for a failure entry.
 pub const SUPPRESSION: Duration = Duration::from_secs(1);
 
-/// The most failures the suppression table holds. A flood of distinct failing names in one second
-/// fills it, and then the entry closest to its end goes.
+/// The most failures the suppression table holds, over all its shards. A flood of distinct failing
+/// names in one second fills it, and then the shard of the next hold drops the half of its holds
+/// that a query met least recently.
 const MOST_SUPPRESSED: usize = 4096;
 
-/// The key of one held failure: the prefix that asked, the name and the type.
-type HeldKey = (Prefix, Name<'static>, RecordType);
+/// The shard count of the suppression table where the machine cannot say how many cores it has.
+const FALLBACK_SHARDS: usize = 8;
+
+/// The key of one held failure: the prefix that asked, the name and the type. The table owns its
+/// names, and a lookup borrows the name of the query ([`find_held`]).
+type HeldKey<'a> = (Prefix, Name<'a>, RecordType);
 
 /// The names whose resolution failed at a cost a moment ago, per client prefix.
 ///
@@ -1675,88 +1681,261 @@ type HeldKey = (Prefix, Name<'static>, RecordType);
 /// failing name once per address. With `"32/128"` the
 /// prefix is the address.
 ///
-/// The grouping sits under the one mutex of the holds, so a hold always reads the grouping in force,
-/// whichever policy its query loaded. [`RateTable::set_shape_and`] sets it under the write side of
-/// the shape, so the lock order is the shape, then this. No call here takes the shape, and none
-/// holds the mutex across an await.
-#[derive(Debug, Default)]
+/// Every client miss asks this table, so it is split into shards by the hash of the name, as the
+/// answer cache is: a cold cache or a flood of random names asks many shards, not one lock. A
+/// call holds one shard and never two. The bound is one count over all the shards, so one failing
+/// name asked from many prefixes can take the whole table, as it could before the split: a share
+/// of one shard let those prefixes push each other out and walk the name again. Each shard keeps
+/// the grouping beside its holds, so a hold always reads one grouping, whichever policy its query
+/// loaded. [`RateTable::set_shape_and`] sets it in each shard in turn, under the write side of the
+/// shape, so the lock order is the shape, then one shard. No call here takes the shape, and none
+/// holds a shard across an await.
+#[derive(Debug)]
 pub struct Suppressed {
-    held: Mutex<Holds>,
+    shards: Box<[Mutex<Holds>]>,
+    /// The hash of a name that picks its shard, seeded for each table, so nobody outside can aim
+    /// names at one shard. A hasher of its own, apart from the one of each map.
+    hasher: RandomState,
+    /// The holds over all the shards. A new hold takes a place under the lock of its shard before
+    /// it goes in, and a drop gives the places back under the lock of its shard.
+    count: std::sync::atomic::AtomicUsize,
+    /// The most holds over all the shards, which is [`MOST_SUPPRESSED`] outside a test.
+    most: usize,
+    /// What a test runs once a cut of a full table has kept its place, with no shard held.
+    #[cfg(test)]
+    after_room: RoomHook,
 }
 
-/// The held failures, and the grouping their prefixes are of.
-#[derive(Debug, Default)]
+/// What a test runs at [`Suppressed`]'s `after_room`.
+#[cfg(test)]
+#[derive(Default)]
+struct RoomHook(Mutex<Option<Box<RoomFn>>>);
+
+/// The function of a [`RoomHook`].
+#[cfg(test)]
+type RoomFn = dyn FnOnce(&Suppressed) + Send;
+
+#[cfg(test)]
+impl std::fmt::Debug for RoomHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RoomHook")
+    }
+}
+
+/// What a cut of a full table drops from a shard: first the holds that ended, over every shard,
+/// and only then the least recently used half.
+#[derive(Debug, Clone, Copy)]
+enum Cut {
+    Ended,
+    Older,
+}
+
+impl Cut {
+    /// Drop from `map` what this cut drops at `now`, and say how many went.
+    fn apply(self, map: &mut HashMap<HeldKey<'static>, Hold>, now: Instant) -> usize {
+        let before = map.len();
+        match self {
+            Self::Ended => map.retain(|_, hold| hold.until > now),
+            Self::Older => drop_older_half(map, |hold| hold.used.get()),
+        }
+        before - map.len()
+    }
+}
+
+/// The held failures of one shard, and the grouping their prefixes are of.
+#[derive(Debug)]
 struct Holds {
     grouping: Grouping,
-    map: HashMap<HeldKey, Hold>,
+    map: HashMap<HeldKey<'static>, Hold>,
 }
 
 /// One held failure.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 struct Hold {
     until: Instant,
-    /// When a query last met it, which is what eviction reads.
-    used: Instant,
+    /// When a query last met it, which is what eviction reads. A cell, so a lookup writes it
+    /// through the shared view of the map that its borrowed key reads.
+    used: Cell<Instant>,
+}
+
+impl Default for Suppressed {
+    fn default() -> Self {
+        Self::grouped(Grouping::DEFAULT)
+    }
 }
 
 impl Suppressed {
     /// An empty table of holds whose prefixes are of `grouping`, for a service a builder makes.
     pub(crate) fn grouped(grouping: Grouping) -> Self {
+        Self::sharded(grouping, shard_count(), MOST_SUPPRESSED)
+    }
+
+    /// The same, over `shards` shards (a power of two at the least one) that hold `most` together.
+    fn sharded(grouping: Grouping, shards: usize, most: usize) -> Self {
+        let shards = shards.max(1).next_power_of_two();
         Self {
-            held: Mutex::new(Holds {
-                grouping,
-                map: HashMap::new(),
-            }),
+            shards: (0..shards)
+                .map(|_| {
+                    Mutex::new(Holds {
+                        grouping,
+                        map: HashMap::new(),
+                    })
+                })
+                .collect(),
+            hasher: RandomState::new(),
+            count: std::sync::atomic::AtomicUsize::new(0),
+            most: most.max(1),
+            #[cfg(test)]
+            after_room: RoomHook::default(),
         }
+    }
+
+    /// The index of the shard of `name`. The count is a power of two, so the mask is the modulo.
+    fn index(&self, name: &Name<'_>) -> usize {
+        usize::try_from(self.hasher.hash_one(name)).unwrap_or(0) & (self.shards.len() - 1)
     }
 
     /// Hold the failure of `question` for `client`'s prefix until [`SUPPRESSION`] from `now`.
+    ///
+    /// Where the table is full, room is made in two rounds, one shard lock at a time: first the
+    /// holds that ended, in the shard of the name and then in each other shard, and only where none
+    /// ended, the half met least recently, of the shard of the name first and then of the others.
+    /// So a live hold goes only where no ended hold is left to take its place. The round stops at
+    /// the first shard that gives up holds, and the caller keeps one of their places for itself,
+    /// so no other hold can take it before it goes in.
     pub fn hold(&self, client: IpAddr, question: &Question<'_>, now: Instant) {
+        // The one copy of the name, before the lock: the table keeps it.
         let name = question.name.clone().into_owned();
-        let mut held = lock_held(&self.held);
-        let key = (prefix_within(client, held.grouping), name, question.qtype);
-        if held.map.len() >= MOST_SUPPRESSED && !held.map.contains_key(&key) {
-            forget_held(&mut held.map, now);
+        let qtype = question.qtype;
+        let at = self.index(&name);
+        let fresh = Hold {
+            until: now + SUPPRESSION,
+            used: Cell::new(now),
+        };
+        let mut held = lock_held(&self.shards[at]);
+        let key = (prefix_within(client, held.grouping), name, qtype);
+        if let Some(old) = held.map.get_mut(&key) {
+            *old = fresh;
+            return;
         }
-        held.map.insert(
-            key,
-            Hold {
-                until: now + SUPPRESSION,
-                used: now,
-            },
-        );
+        if !self.take_place() {
+            let ended = Cut::Ended.apply(&mut held.map, now);
+            match ended.checked_sub(1) {
+                Some(rest) => self.give_back(rest),
+                None => {
+                    // This shard has nothing that ended: the others, with this one let go.
+                    drop(held);
+                    let placed = self.make_room(at, now);
+                    held = lock_held(&self.shards[at]);
+                    // The grouping can have moved while the shard was let go.
+                    let key = (prefix_within(client, held.grouping), key.1, qtype);
+                    if let Some(old) = held.map.get_mut(&key) {
+                        *old = fresh;
+                        self.give_back(usize::from(placed));
+                    } else if placed {
+                        held.map.insert(key, fresh);
+                    }
+                    return;
+                }
+            }
+        }
+        held.map.insert(key, fresh);
     }
 
-    /// Whether `client`'s prefix is held off `question` at `now`.
+    /// Make room in a full table for a hold of shard `at`, with no shard held, and keep one place
+    /// for it: the holds that ended in each other shard, then the half met least recently of shard
+    /// `at` and then of each other shard. `false` only where every shard is empty and every place
+    /// is kept by a hold on its way in, which a table of thousands of places does not meet.
+    fn make_room(&self, at: usize, now: Instant) -> bool {
+        let shards = self.shards.len();
+        let others = (1..shards).map(|step| (at + step) & (shards - 1));
+        let rounds = others.clone().map(|index| (index, Cut::Ended)).chain(
+            std::iter::once(at)
+                .chain(others)
+                .map(|index| (index, Cut::Older)),
+        );
+        for (index, cut) in rounds {
+            if self.take_place() {
+                return true;
+            }
+            let freed = {
+                let mut shard = lock_held(&self.shards[index]);
+                let freed = cut.apply(&mut shard.map, now);
+                // All but the one place this caller keeps go back under the lock of the shard.
+                self.give_back(freed.saturating_sub(1));
+                freed
+            };
+            if freed > 0 {
+                #[cfg(test)]
+                if let Some(hook) = lock_held(&self.after_room.0).take() {
+                    hook(self);
+                }
+                return true;
+            }
+        }
+        self.take_place()
+    }
+
+    /// A place in the bound for a new hold, where one is free.
+    fn take_place(&self) -> bool {
+        self.count
+            .try_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |count| (count < self.most).then_some(count + 1),
+            )
+            .is_ok()
+    }
+
+    /// Give back the places of `gone` holds.
+    fn give_back(&self, gone: usize) {
+        self.count
+            .fetch_sub(gone, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// Whether `client`'s prefix is held off `question` at `now`. The key borrows the name of the
+    /// question, so a lookup that finds nothing allocates nothing.
     pub fn holds(&self, client: IpAddr, question: &Question<'_>, now: Instant) -> bool {
-        let name = question.name.clone().into_owned();
-        let mut held = lock_held(&self.held);
-        let key = (prefix_within(client, held.grouping), name, question.qtype);
-        let Some(hold) = held.map.get_mut(&key) else {
+        let held = lock_held(&self.shards[self.index(&question.name)]);
+        let key = (
+            prefix_within(client, held.grouping),
+            question.name.borrowed(),
+            question.qtype,
+        );
+        let Some(hold) = find_held(&held.map, &key) else {
             return false;
         };
-        hold.used = now;
+        hold.used.set(now);
         hold.until > now
     }
 
     /// Group the holds by `grouping`. A change clears them: a hold lasts one second, so the cost
-    /// is one more walk of a failing name for each prefix at most, just after the change.
+    /// is one more walk of a failing name for each prefix at most, just after the change. Each
+    /// shard in turn: a hold that lands in a shard not yet reached is cleared when it is.
     pub(crate) fn regroup(&self, grouping: Grouping) {
-        let mut held = lock_held(&self.held);
-        if held.grouping != grouping {
-            held.grouping = grouping;
-            held.map.clear();
+        for shard in &self.shards {
+            let mut held = lock_held(shard);
+            if held.grouping != grouping {
+                held.grouping = grouping;
+                let gone = held.map.len();
+                held.map.clear();
+                self.give_back(gone);
+            }
         }
     }
 
-    /// The grouping in force, for a test.
+    /// The grouping in force, for a test: that of the first shard, which a regroup sets with the
+    /// rest.
     #[cfg(test)]
-    fn grouping(&self) -> Grouping {
-        lock_held(&self.held).grouping
+    pub(crate) fn grouping(&self) -> Grouping {
+        self.shards
+            .first()
+            .map_or(Grouping::DEFAULT, |shard| lock_held(shard).grouping)
     }
 
+    /// How many holds the table has, over all its shards.
     pub fn len(&self) -> usize {
-        lock_held(&self.held).map.len()
+        self.count.load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -1764,30 +1943,41 @@ impl Suppressed {
     }
 }
 
-/// Make room in a full suppression table: every hold that ended, and where none did, the least
-/// recently used half. Half at once, so a flood of new failures pays one pass for thousands of
-/// entries rather than one for each. The first version scanned the table for every new entry and
-/// took the one closest to its end, however often it was met. Found by review.
-fn forget_held(held: &mut HashMap<HeldKey, Hold>, now: Instant) {
-    held.retain(|_, hold| hold.until > now);
-    if held.len() < MOST_SUPPRESSED {
+/// The shard count of the suppression table, picked as the answer cache picks its own: one shard
+/// for each core, a power of two, and [`FALLBACK_SHARDS`] where the machine cannot say.
+fn shard_count() -> usize {
+    std::thread::available_parallelism()
+        .map_or(FALLBACK_SHARDS, std::num::NonZeroUsize::get)
+        .next_power_of_two()
+}
+
+/// The hold of `key` in `map`. The map owns its keys and `key` borrows its name, so the map is read
+/// here as a map of keys of the shorter life: a map is covariant in its key, so the owned keys read
+/// as borrowed ones and the borrowed key finds them, with no copy of the name.
+fn find_held<'k>(map: &'k HashMap<HeldKey<'k>, Hold>, key: &HeldKey<'k>) -> Option<&'k Hold> {
+    map.get(key)
+}
+
+/// Drop the older half of `map`, by the time that `at` reads of each entry: half of its entries,
+/// rounded up, so a map of one is emptied. One pass to find the time that cuts the half, and one or
+/// two to drop. Where many entries share the time of the cut, the strict test of the first pass
+/// drops too few, so the second takes the rest of the half at that time too.
+pub(crate) fn drop_older_half<K, V>(map: &mut HashMap<K, V>, at: impl Fn(&V) -> Instant) {
+    let Some(last) = map.len().div_ceil(2).checked_sub(1) else {
         return;
-    }
-    let mut used: Vec<Instant> = held.values().map(|hold| hold.used).collect();
-    let middle = used.len() / 2;
-    used.select_nth_unstable(middle);
-    let cut = used[middle];
+    };
+    let half = last + 1;
+    let mut times: Vec<Instant> = map.values().map(&at).collect();
+    let (_, &mut cut, _) = times.select_nth_unstable(last);
     let mut dropped = 0;
-    held.retain(|_, hold| {
-        let drop = hold.used < cut && dropped < middle;
+    map.retain(|_, value| {
+        let drop = at(value) < cut && dropped < half;
         dropped += usize::from(drop);
         !drop
     });
-    // Where most entries share one time of use, the strict test above drops too few, so the rest
-    // of the half goes by that time too.
-    if held.len() >= MOST_SUPPRESSED {
-        held.retain(|_, hold| {
-            let drop = hold.used <= cut && dropped < middle;
+    if dropped < half {
+        map.retain(|_, value| {
+            let drop = at(value) <= cut && dropped < half;
             dropped += usize::from(drop);
             !drop
         });
@@ -1800,6 +1990,9 @@ fn lock_held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         Err(poisoned) => poisoned.into_inner(),
     }
 }
+
+#[cfg(test)]
+mod suppressed_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
@@ -2209,7 +2402,7 @@ mod tests {
     /// for its second. Found by review.
     #[test]
     fn a_full_suppression_table_keeps_the_hold_in_use() {
-        let held = Suppressed::default();
+        let held = Suppressed::sharded(Grouping::DEFAULT, 1, MOST_SUPPRESSED);
         let now = Instant::now();
         let asked = question("slow.example.com");
         let busy = ip("203.0.113.1");
