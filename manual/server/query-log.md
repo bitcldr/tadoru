@@ -102,6 +102,49 @@ Where `telemetry.place` does not read, the place is not known. On the disk the l
 the state root. No backup carries it and no rewrite takes it until the file is reset. None of the
 three makes `tadoru health` fail, because the server answers DNS.
 
+### A damaged log before the upgrade
+
+A file of the log can be damaged, such as by a copy of the state root that was taken while the
+server ran and that has no `-wal` beside it. Such a file can open and answer for days, because no
+read takes the whole table. Then the copy of an upgrade reads one row twice, and the log stays off.
+
+So before an upgrade copies a table of the log, the server checks the whole file with
+`PRAGMA quick_check`. It first reads the file once from start to end, where the file fits in half of
+the free memory, so the check reads from memory. On a test machine with a network disk, the read and
+the check of a log of 1 GB took 6 seconds. Without the read first, the check took 132 seconds, and
+on an SD card it takes longer. The health says `opening` meanwhile.
+
+Where the check finds damage, the server moves the file aside as
+`telemetry.sqlite.damaged-<time>`, with the time in UTC, such as
+`telemetry.sqlite.damaged-20261124T101530Z`. Then it starts a new, empty log, as on a first start.
+One warning names the damage, the kept file, and the command that gets its rows back. Run that
+command as the account of the server:
+
+```bash
+sudo -u tadoru sh -c 'umask 077; sqlite3 /var/lib/tadoru/telemetry.sqlite.damaged-20261124T101530Z .recover | sqlite3 /var/lib/tadoru/telemetry.sqlite.damaged-20261124T101530Z.recovered'
+```
+
+`sudo -u tadoru` gives the new file the owner of the server, and `umask 077` keeps it readable by
+that account alone, as the store is.
+
+The server never reads or deletes the kept file, and it takes its full size on the disk until you
+delete it. [A damaged query log was moved aside](troubleshooting.md#a-damaged-query-log-was-moved-aside)
+says how to get its rows back.
+
+While a backup reads the log, or while another program holds the file open, the server does not move
+it. The log is then off for this start, and the next start tries again.
+
+The check has these limits:
+
+- It runs only before an upgrade copies a table, not at each start. A file that is damaged after its
+  upgrade stays hidden until a read meets the damage.
+- It does not run on a query log in memory. A damaged log there stays off until a reboot, or until
+  you delete it with the server stopped.
+- A file whose first page or schema is damaged does not open at all. The log is off with the error
+  of the open, and you move the file aside by hand, as the troubleshooting page says.
+- A check that cannot read a page, such as for an input error of the disk, says nothing about the
+  file. The log is then off for this start, and the file stays where it is.
+
 ## What a row holds
 
 A row holds six facts: when the query arrived, which client asked, what was asked for, what was

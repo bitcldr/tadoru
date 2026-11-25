@@ -4284,11 +4284,61 @@ restore tells these cases apart:
 | `the upgrade of this archive's query log did not finish in the staging directory D ...` | The upgrade stopped, for a cause such as a full disk or an error of the step. The file is whole at the last step that committed, which the note names. The restored server tries the upgrade again at its start. Read the error: if it names the disk, free space on the disk of `TMPDIR` and on the state root. If it fails again, the server log has the line `the query log could not be opened, so nothing is recorded`, and the table above applies |
 | `the upgrade of this archive's query log to version N found a schema that is not the one its version names ...` | Somebody changed the file by hand. A new try fails the same way. Move `telemetry.sqlite` out of the state root after the restore, and the server starts an empty log |
 | `the open of this archive's query log failed in the staging directory D ...`      | The open failed for a cause that is not the file, such as a full disk. The restored server tries again at its start. Free space on the disk of `TMPDIR` |
+| `this archive's query log failed the check before its upgrade copies it: ...` | The query log of the archive is damaged, as [A damaged query log was moved aside](#a-damaged-query-log-was-moved-aside) says. The restore goes on. The restored server moves the file aside at its start and records into a new log. The kept file keeps the rows of the archive |
 | `... is not one this build can read`                                              | The file is a newer version, damaged, or not a database. The restored server records no queries until you replace the file |
 
 Where the upgrade leaves part of its work in the log of the staging directory and the restore
 cannot fold it into the file, the restore stops with `could not be written whole in the staging
 directory`, replaces nothing, and says to free space on the disk of `TMPDIR` and run it again.
+
+## A damaged query log was moved aside
+
+The server log has the warning `the query log was damaged, so it was moved aside and a new, empty
+log starts`. Before an upgrade copied the log, a check of the file found damage, as
+[A damaged log before the upgrade](query-log.md#a-damaged-log-before-the-upgrade) says. `damage`
+says what the check found, `kept` names the kept file, and `recover` is the command that copies its
+rows into a new file. The new log takes the rows of each new query. DNS was never affected.
+
+To get the old rows back:
+
+1. Install the command line of SQLite. On Raspberry Pi OS Lite, run `sudo apt install sqlite3`.
+2. Run the command of `recover` as the account of the server, with `umask 077`, so the new file has
+   the owner and the mode of the store:
+
+   ```bash
+   sudo -u tadoru sh -c 'umask 077; sqlite3 /var/lib/tadoru/telemetry.sqlite.damaged-20261124T101530Z .recover | sqlite3 /var/lib/tadoru/telemetry.sqlite.damaged-20261124T101530Z.recovered'
+   ```
+
+3. To use the recovered rows in place of the new log, stop the server. Move `telemetry.sqlite` out of
+   the state root, with `telemetry.sqlite-wal` and `telemetry.sqlite-shm` beside it where they are
+   there. Rename the recovered file to `telemetry.sqlite`, and start the server. The start upgrades
+   it, and the rows of the new log are gone.
+4. When you are done, delete the kept file. It takes its full size on the disk until then.
+
+The kept file can also hold rows that you do not need. Then delete it, with the server running or
+not.
+
+These refusals keep the file where it is, and the log is off for this start:
+
+| The error says | What it means and what to do |
+| --- | --- |
+| `... another process holds it open now, so it was not moved aside. Restart the server once that process is gone` | A program, such as `sqlite3`, has the file open. Close it, and restart the server: the next start moves the file aside |
+| `... a backup holds the state root now, so it was not moved aside. Restart the server once that process is gone` | A `tadoru backup` ran for more than 5 seconds of the start. Let it end, and restart the server |
+| `... the lock that keeps a backup out was not taken: ...` | The server could not try `prune.lock` of the state root, for the error that it names. A missing `prune.lock` says `is missing`: the server makes it at its start, so restart the server. Otherwise fix the owner or the mode of the file, and restart the server |
+| `... a telemetry.sqlite-journal stands beside it, so it was not moved aside ...` | A `-journal` of the store stands, which no connection of the server makes and the open left. Stop the server, delete `telemetry.sqlite-journal`, and start the server: the next start moves the file aside |
+| `... its write-ahead log did not fold in: ...` | The server could not fold the `-wal` into the file before the move, for the error that it names, such as a full disk. Fix that, and restart the server |
+| `... the move aside failed: ...` | The rename failed, for the error that it names. Stop the server, and move `telemetry.sqlite` out of the state root by hand, with its `-wal` and its `-shm`. Run no program on those files while the server runs. The next start makes a new log |
+
+A query log in memory is not checked. A file whose first page or schema is damaged does not open at
+all, and the line `the query log could not be opened, so nothing is recorded` says `file is not a
+database` or `database disk image is malformed`. In both cases, stop the server, move the file out
+by hand as in step 3, and start the server: it makes a new log. You can still run `.recover` on the
+file that you moved.
+
+The server also moves aside a `-wal`, a `-shm` or a `-journal` of the query log that stands with no
+`telemetry.sqlite` beside it, under a name of its own, and warns `side files of the query log stood
+with no store beside them`. A crash, or a hand move of the main file alone, leaves them. A new log
+never opens beside them. Delete them once you do not need them.
 
 ## The place file of the query log
 

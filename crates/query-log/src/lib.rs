@@ -64,6 +64,9 @@ mod budget_tests;
 mod checks;
 #[cfg(test)]
 mod count_tests;
+mod damage;
+#[cfg(test)]
+mod damage_tests;
 #[cfg(test)]
 mod defer_tests;
 mod filter;
@@ -234,47 +237,11 @@ pub fn write_old_log(state_root: &Path, version: usize, rows: i64) {
 /// Outside the tests, and outside the feature `test-support` in a build with debug assertions, a
 /// gate does nothing.
 #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
-pub(crate) mod gate {
-    /// Where a gate holds the writer, in a build that has none.
-    #[derive(Debug, Clone, Copy)]
-    pub(crate) enum Point {
-        Settle,
-        BeforeOpen,
-        BeforeReady,
-        InStep,
-        Commit,
-        GiveBack,
-        Redacted,
-        ScrubChunk,
-        Scrubbed,
-        Reader,
-        BeforeReset,
-        BetweenRemovals,
-        BeforeMarker,
-        AfterRemovals,
-        AfterRecord,
-        AfterBounds,
-        MoveOff,
-        CopyCopied,
-        CopyDropped,
-        CopyRenamed,
-        CopyIndexed,
-        CopySequenced,
-    }
-
-    pub(crate) fn reach(_: Point, _: &std::path::Path) {}
-
-    /// No test gives the free space, so it comes from the file system.
-    #[allow(
-        clippy::unnecessary_wraps,
-        reason = "the same shape as the gate of the tests, which gives a value"
-    )]
-    pub(crate) fn reported(_: &std::path::Path) -> Option<std::io::Result<u64>> {
-        None
-    }
-}
+#[path = "gate_off.rs"]
+pub(crate) mod gate;
 
 pub use admit::{Full, Unmeasured};
+pub use damage::{DAMAGED_BEFORE_COPY, found_damaged};
 pub use filter::{Filter, MAX_VALUES, NameFilter, NamePart, Values};
 pub use keep_out::{Hold, KeepBackupsOut};
 pub use latency::Latency;
@@ -2559,6 +2526,7 @@ impl TelemetryStore {
     pub fn open(state_root: &Path, retention: Retention) -> Result<Telemetry, StoreError> {
         let path = state_root.join(FILE);
         gate::reach(gate::Point::BeforeOpen, &path);
+        let check = damage::Check::new(true);
         let connection = open_committing_with(
             &path,
             Durability::Relaxed,
@@ -2566,6 +2534,7 @@ impl TelemetryStore {
             MIGRATIONS,
             &Steps {
                 prepare: &|connection, version| {
+                    check.before_step(connection, &path, version, &|| false)?;
                     room::prepare(connection, &path, version, &|| false)
                 },
                 commit: &|commit| {
@@ -3537,13 +3506,14 @@ fn place_in_thread(
 /// `None` is a database that did not open, a directory that moved, or a stop that came first.
 /// The guard of the thread sets `Failed` for the last. Where a directory is held, nothing is
 /// written before SQLite is shown to hold the file of that directory, and the log is `Ready`, and
-/// says so, only after the directory is checked once more (`telemetry::mount`).
+/// says so, only after the directory is checked once more (`telemetry::mount`). `keep_out` is the
+/// hold of the server that keeps a backup out while a damaged file moves aside.
 fn open_in_thread(
     file: &mount::StoreFile,
     stage: &Stage,
     stopping: &std::sync::atomic::AtomicBool,
     before_ready: &dyn Fn() -> Result<(), Off>,
-    _keep_out: Option<&dyn KeepBackupsOut>,
+    keep_out: Option<&dyn KeepBackupsOut>,
 ) -> Option<Connection> {
     let path = file.path();
     let moved = || Off::Moved {
@@ -3622,13 +3592,14 @@ fn open_in_thread(
     // It counts each step of a migration from the start of that step, not from the open, while
     // the rest of the server comes up.
     let watch = file.guard().map(guard::Guard::watch);
+    let check = damage::Check::new(file.held().is_none());
     let prepare_step = |connection: &Connection, version: u32| {
         if let Some(watch) = &watch {
             watch.rebase();
         }
-        room::prepare(connection, path, version, &|| {
-            stage.cancelled.load(Ordering::Relaxed)
-        })
+        let cancelled = || stage.cancelled.load(Ordering::Relaxed);
+        check.before_step(connection, path, version, &cancelled)?;
+        room::prepare(connection, path, version, &cancelled)
     };
     let steps = Steps {
         prepare: &prepare_step,
@@ -3663,6 +3634,11 @@ fn open_in_thread(
             &|connection| within(held, connection),
         ),
     };
+    if file.held().is_none()
+        && let Err(off) = damage::sweep(path)
+    {
+        return turned_off(stage, off);
+    }
     let mut opened = open();
     // In memory, a migration that does not fit the room drops the store, which starts empty at the
     // new version. The connection that the step refused is closed already.
@@ -3694,6 +3670,22 @@ fn open_in_thread(
         }
         emptied = Some(reason);
         opened = open();
+    }
+    // On the disk, a file that the check found damaged moves aside, and a new log opens in its
+    // place, under the hold that keeps a backup out (`damage.rs`).
+    if let Some(damage) = check
+        .take_damaged()
+        .filter(|_| !stage.cancelled.load(Ordering::Relaxed))
+    {
+        match damage::set_aside(stage, path, &damage, keep_out) {
+            // The hold lasts until the new log has opened, past its first commit.
+            damage::SetAside::Moved(hold) => {
+                opened = open();
+                drop(hold);
+            }
+            damage::SetAside::Off(off) => return turned_off(stage, off),
+            damage::SetAside::GivenUp => return damage::given_up(stage),
+        }
     }
     // The give-back runs before the log is ready, so the routes answer `query-log-starting` for
     // its time too. It has the budget of a

@@ -331,3 +331,36 @@ fn the_note_of_a_query_log_tells_the_three_failures_apart() {
     assert!(other.contains("not one this build can read"), "{other}");
     assert!(!other.contains("staging directory"), "{other}");
 }
+
+/// A staged query log that the check before its upgrade finds damaged gives the note that the
+/// restored server sets it aside, and the probe of the restore moves nothing in the staging
+/// directory. The note names the damage once, and no path of the staging directory. Break: drop
+/// the arm, and the note says that the file is not one this build can read.
+#[test]
+fn a_damaged_archive_says_that_the_restored_server_sets_it_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    query_log::testing::damaged_at_nineteen(dir.path(), query_log::testing::Damage::LeafTwice);
+    let note = query_log_warning(dir.path()).unwrap().expect("a note");
+    assert!(
+        note.starts_with(
+            "this archive's query log failed the check before its upgrade copies it: "
+        ),
+        "{note}"
+    );
+    assert_eq!(note.matches("failed the check").count(), 1, "{note}");
+    assert!(
+        !note.contains(&dir.path().display().to_string()),
+        "no staging path: {note}"
+    );
+    assert!(
+        note.contains("sets this file aside at its start and records into a new log"),
+        "{note}"
+    );
+    assert!(!note.contains("not one this build can read"), "{note}");
+    assert!(dir.path().join(query_log::FILE).exists());
+    let aside = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .any(|entry| entry.file_name().to_string_lossy().contains(".damaged-"));
+    assert!(!aside, "the probe of the restore moved nothing");
+}

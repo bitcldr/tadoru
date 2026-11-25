@@ -102,6 +102,13 @@ pub enum Point {
     /// In the copy of version 20, after the sequence of the identifiers was written, the last
     /// statement of the step.
     CopySequenced,
+    /// In the read of the file before its check, before the first piece.
+    ReadFirst,
+    /// In the move aside of a damaged file, with the hold taken and no holder found, before the
+    /// rename.
+    SetAside,
+    /// In the move aside of a damaged file, after the rename and before the new log opens.
+    AfterSetAside,
 }
 
 impl Point {
@@ -129,6 +136,9 @@ impl Point {
             Self::CopyRenamed => "copy-renamed",
             Self::CopyIndexed => "copy-indexed",
             Self::CopySequenced => "copy-sequenced",
+            Self::ReadFirst => "read-first",
+            Self::SetAside => "set-aside",
+            Self::AfterSetAside => "after-set-aside",
         }
     }
 
@@ -157,6 +167,9 @@ impl Point {
             "copy-renamed" => Some(Self::CopyRenamed),
             "copy-indexed" => Some(Self::CopyIndexed),
             "copy-sequenced" => Some(Self::CopySequenced),
+            "read-first" => Some(Self::ReadFirst),
+            "set-aside" => Some(Self::SetAside),
+            "after-set-aside" => Some(Self::AfterSetAside),
             _ => None,
         }
     }

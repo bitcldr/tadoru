@@ -43,6 +43,10 @@ pub(super) const TALLIES: u32 = 18;
 /// The migration that copies `queries` again, with each address as its bytes and two indexes fewer.
 pub(super) const COMPACT: u32 = 20;
 
+/// The migrations that copy a table whole. The open checks the file before the first of them that
+/// is pending (`damage.rs`), and a test holds each copy of `MIGRATIONS` to this list.
+pub(super) const WHOLE_COPIES: [u32; 3] = [COPY, TALLIES, COMPACT];
+
 /// The trees of the two tables that migration 18 copies, as `dbstat` names them.
 const TALLY_TREES: [&str; 4] = [
     "stats_qtypes",
@@ -145,7 +149,7 @@ pub(super) fn prepare(
 }
 
 /// Whether the file is at `version` or past it, as its committed rows say now.
-fn applied(connection: &Connection, version: u32) -> bool {
+pub(super) fn applied(connection: &Connection, version: u32) -> bool {
     connection
         .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
             row.get::<_, Option<u32>>(0)

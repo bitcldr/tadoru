@@ -162,3 +162,96 @@ pub fn stored(row: QueryRow) -> StoredRow {
     let _ = std::fs::remove_dir_all(&dir);
     rows.pop().expect("the row")
 }
+
+/// How [`damaged_at_nineteen`] damages the table `queries`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Damage {
+    /// The root names one leaf twice, as a copy of a running state root taken without its `-wal`
+    /// can leave it: a scan of the table reads the rows of that leaf twice.
+    LeafTwice,
+    /// The root names two leaves in the wrong order: the identifiers go back, and no row is read
+    /// twice.
+    LeavesSwapped,
+}
+
+/// The rows that [`damaged_at_nineteen`] writes, enough that `queries` is a root over many leaves.
+pub const DAMAGED_ROWS: i64 = 3_000;
+
+/// A query log at version 19 under `state_root`, with [`DAMAGED_ROWS`] rows, whose table `queries`
+/// is damaged as `damage` says. The file is closed, so its `-wal` is folded in, and then the child
+/// pointers of the root of the table are written over.
+///
+/// # Panics
+///
+/// Where the root of the table is not an interior page with two cells of two different children:
+/// the bytes would not be the ones that the damage names.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn damaged_at_nineteen(state_root: &std::path::Path, damage: Damage) {
+    let (path, root) = whole_at_nineteen(state_root);
+    let mut bytes = std::fs::read(&path).expect("the file reads");
+    let page_size = match u16::from_be_bytes([bytes[16], bytes[17]]) {
+        1 => 65_536,
+        size => usize::from(size),
+    };
+    let page = (usize::try_from(root).expect("a page number") - 1) * page_size;
+    assert_eq!(bytes[page], 0x05, "the root of queries is an interior page");
+    let cells = u16::from_be_bytes([bytes[page + 3], bytes[page + 4]]);
+    assert!(cells >= 2, "the root holds two cells at least");
+    let cell = |index: usize| {
+        let at = page + 12 + 2 * index;
+        page + usize::from(u16::from_be_bytes([bytes[at], bytes[at + 1]]))
+    };
+    let (first, second) = (cell(0), cell(1));
+    let child = |at: usize| [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]];
+    let (one, two) = (child(first), child(second));
+    assert_ne!(one, two, "the first two cells name two children");
+    match damage {
+        Damage::LeafTwice => bytes[second..second + 4].copy_from_slice(&one),
+        Damage::LeavesSwapped => {
+            bytes[first..first + 4].copy_from_slice(&two);
+            bytes[second..second + 4].copy_from_slice(&one);
+        }
+    }
+    std::fs::write(&path, bytes).expect("the damaged file writes");
+}
+
+/// The file of [`damaged_at_nineteen`] before its damage: a whole query log at version 19 under
+/// `state_root` with [`DAMAGED_ROWS`] rows, closed, and the path of the file with the root page of
+/// `queries`.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn whole_at_nineteen(state_root: &std::path::Path) -> (std::path::PathBuf, u32) {
+    let path = state_root.join(crate::FILE);
+    let connection = crate::open::open(
+        &path,
+        crate::open::Durability::Relaxed,
+        &crate::MIGRATIONS[..19],
+    )
+    .expect("the schema of version 19 opens");
+    connection.execute_batch("BEGIN").expect("a transaction");
+    for id in 1..=DAMAGED_ROWS {
+        connection
+            .execute(
+                "INSERT INTO queries (id, at, name, qtype, rcode, answers, elapsed_us, source)
+                 VALUES (?1, ?2, ?3, 1, 0, 1, 10, 'forwarded')",
+                rusqlite::params![id, 3_600 + id, format!("host-{id:06}.example.")],
+            )
+            .expect("a row of version 19 writes");
+    }
+    connection.execute_batch("COMMIT").expect("the rows commit");
+    let root: u32 = connection
+        .query_row(
+            "SELECT rootpage FROM sqlite_master WHERE name = 'queries'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the root of queries");
+    drop(connection);
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    assert!(
+        !std::path::Path::new(&wal).exists(),
+        "the close folds the -wal in"
+    );
+
+    (path, root)
+}
