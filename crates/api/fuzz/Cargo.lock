@@ -450,6 +450,7 @@ dependencies = [
  "tracing",
  "utoipa",
  "zone",
+ "zone-store",
 ]
 
 [[package]]
@@ -2553,4 +2554,25 @@ dependencies = [
  "blake3",
  "dns-proto",
  "thiserror",
+]
+
+[[package]]
+name = "zone-store"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "blake3",
+ "dns-proto",
+ "file-io",
+ "metrics",
+ "rand 0.9.5",
+ "rustix",
+ "serde",
+ "state",
+ "tadoru-core",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tracing",
+ "zone",
 ]

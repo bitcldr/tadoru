@@ -147,7 +147,7 @@ pub struct ZoneMarks {
 /// A field of `N` bytes as the record holds it: exactly `N`, each a byte. The reader of a fixed
 /// array of serde takes a longer list without a word and keeps its first `N`, so the length is
 /// checked here. The test of the nonce found a list of 17 read.
-pub(crate) fn exactly<'de, D: serde::Deserializer<'de>, const N: usize>(
+pub fn exactly<'de, D: serde::Deserializer<'de>, const N: usize>(
     reader: D,
 ) -> Result<[u8; N], D::Error> {
     let bytes: Vec<u8> = Vec::deserialize(reader)?;
@@ -314,7 +314,7 @@ impl Journal {
     // Only tests call it. They are the tests of `config` now, and from the move to `zone-store` they
     // reach it across the crate line, which the feature `test-support` opens.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn create(zones: &Path, header: &Header) -> Result<Self, JournalFileError> {
+    pub fn create(zones: &Path, header: &Header) -> Result<Self, JournalFileError> {
         Self::create_named(zones, header, FILE)
     }
 
@@ -336,7 +336,7 @@ impl Journal {
     /// cut copies its frames as the file holds them with `Journal::copy_new`, so no caller writes
     /// the frames of a file again through the writer and its bound. An existing `updates.jnl.new`
     /// is an error. A write that fails takes the new file away again where it can.
-    pub(crate) fn write_new(zones: &Path, header: &Header) -> Result<(), JournalFileError> {
+    pub fn write_new(zones: &Path, header: &Header) -> Result<(), JournalFileError> {
         Self::create_named(zones, header, &format!("{FILE}.new")).map(drop)
     }
 
@@ -344,7 +344,7 @@ impl Journal {
     /// the journal: step 4 of the order of a new journal. A journal in place is an error, because
     /// only step 3 moves it. It reads the extent of the journal, because no caller takes more of
     /// it.
-    pub(crate) fn place(zones: &Path, zone: &ZoneId) -> Result<Self, JournalFileError> {
+    pub fn place(zones: &Path, zone: &ZoneId) -> Result<Self, JournalFileError> {
         let directory = zones.join(zone.as_str());
         let path = directory.join(FILE);
         if std::fs::symlink_metadata(&path).is_ok() {
@@ -452,7 +452,7 @@ impl Journal {
     // Only tests call it. They are the tests of `config` now, and from the move to `zone-store` they
     // reach it across the crate line, which the feature `test-support` opens.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn open_reading(
+    pub fn open_reading(
         zones: &Path,
         zone: &ZoneId,
     ) -> Result<(Self, zone::journal::Reading), JournalFileError> {
@@ -730,18 +730,18 @@ impl AppendStage {
 thread_local! {
     /// Set by a test to make the next append of this thread fail as a write to the disk fails,
     /// which no test can make the disk do.
-    pub(crate) static FAIL_NEXT_APPEND: std::cell::Cell<bool> =
+    pub static FAIL_NEXT_APPEND: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
     /// Set by a test to make the sync of the next append of this thread fail, after its write.
-    pub(crate) static FAIL_NEXT_SYNC: std::cell::Cell<bool> =
+    pub static FAIL_NEXT_SYNC: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
     /// Set by a test to make the next append of this thread write half of its frames, synced,
     /// and then fail as a write to the disk fails.
-    pub(crate) static TEAR_NEXT_APPEND: std::cell::Cell<bool> =
+    pub static TEAR_NEXT_APPEND: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
     /// Set by a test to make the next failed append of this thread leave what it wrote, as a
     /// crash right after the failure leaves it, with no cut back to the last whole transaction.
-    pub(crate) static KEEP_NEXT_TAIL: std::cell::Cell<bool> =
+    pub static KEEP_NEXT_TAIL: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
 }
 
@@ -940,7 +940,7 @@ fn offset(octets: usize) -> u64 {
 
 /// The first step of the digest of a journal, its history: the whole header as it is written,
 /// every field and its checksum.
-pub(crate) fn history_start(header: &Header) -> [u8; 32] {
+pub fn history_start(header: &Header) -> [u8; 32] {
     let mut encoded = Vec::new();
     header.write(&mut encoded);
     let mut hasher = blake3::Hasher::new();
@@ -950,7 +950,7 @@ pub(crate) fn history_start(header: &Header) -> [u8; 32] {
 }
 
 /// The step of the history of a journal over the transaction of `sequence` and `checksum`.
-pub(crate) fn history_step(history: [u8; 32], sequence: u64, checksum: &[u8; 32]) -> [u8; 32] {
+pub fn history_step(history: [u8; 32], sequence: u64, checksum: &[u8; 32]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(&history);
     hasher.update(&sequence.to_le_bytes());

@@ -137,7 +137,7 @@ pub fn remove_stray(zones: &Path, zone: &ZoneId) -> Result<bool, JournalFileErro
 /// Where a test makes the file side of a prune fail, which no test can make the disk do.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Fail {
+pub enum Fail {
     /// The sync of the copy as it is made.
     CopySync,
     /// An append of a delta to the copy.
@@ -153,32 +153,32 @@ pub(crate) enum Fail {
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 thread_local! {
     /// Set by a test to make the file side of the next prune of this thread fail at one step.
-    pub(crate) static FAIL_AT: std::cell::Cell<Option<Fail>> = const { std::cell::Cell::new(None) };
+    pub static FAIL_AT: std::cell::Cell<Option<Fail>> = const { std::cell::Cell::new(None) };
     /// Set by a test to run once in the middle of the next copy of this thread, after it read the
     /// journal, as a copy that takes long.
-    pub(crate) static DURING_COPY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+    pub static DURING_COPY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
     /// Set by a test to run once in the next delta of this thread, after it measured the file.
     pub(crate) static DURING_DELTA: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
     /// How many copies this thread began, for a test that counts the reads of a journal.
-    pub(crate) static MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub static MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Set by a test to run once on the renamed journal, before the check of it reads it.
-    pub(crate) static AFTER_RENAME: std::cell::RefCell<Option<OnFile>> =
+    pub static AFTER_RENAME: std::cell::RefCell<Option<OnFile>> =
         const { std::cell::RefCell::new(None) };
     /// Set by a test to run once on the renamed journal, after the check of it opened it and before
     /// it looks at the open file and at the name.
-    pub(crate) static AFTER_RENAMED_OPEN: std::cell::RefCell<Option<OnFile>> =
+    pub static AFTER_RENAMED_OPEN: std::cell::RefCell<Option<OnFile>> =
         const { std::cell::RefCell::new(None) };
     /// Set by a test to run once on the copy, before the check of the copy with this index reads
     /// it: 0 for the first check, which reads it whole.
-    pub(crate) static BEFORE_CHECK: std::cell::RefCell<Option<(usize, OnFile)>> =
+    pub static BEFORE_CHECK: std::cell::RefCell<Option<(usize, OnFile)>> =
         const { std::cell::RefCell::new(None) };
     /// Whether this thread holds the lock of the applier for a prune now, which the prune sets.
-    pub(crate) static LOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub static LOCKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The octets of frames that the readers of this file read while this thread held the lock
     /// of the applier for a prune: the delta, the append and the check of the copy.
-    pub(crate) static READ_UNDER_LOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub static READ_UNDER_LOCK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 // A build without debug assertions holds no hook above. A twin of its name makes such a build
@@ -215,7 +215,7 @@ fn note_read(octets: u64) {
 
 /// What a test runs on a file of a prune, at its path.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub(crate) type OnFile = Box<dyn FnOnce(&Path)>;
+pub type OnFile = Box<dyn FnOnce(&Path)>;
 
 /// Whether a test asked step `step` to fail, which takes the request.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]

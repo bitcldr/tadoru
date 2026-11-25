@@ -14,9 +14,7 @@ pub const SERIAL_MOVES: &str = "dns_zone_serial_moves_total";
 /// the reason of the stop: `witness-bound`, `witness-fenced`, `witness-history-lost`,
 /// `freeze-uncertain` or `witness`. Each publish of a new view of the zones sets all five.
 pub const WITNESS_STOPS: &str = "dns_zone_witness_stops";
-/// 1 while the zone clock is held, and 0 otherwise: no record expires while it holds. The clock
-/// sets it at its start, at each tick and at each resume.
-pub const ZONE_CLOCK_HELD: &str = "dns_zone_clock_held";
+pub use zone_store::telemetry::ZONE_CLOCK_HELD;
 /// The records that the expiry sweep removed, by zone id. The scheduler of the binary counts each
 /// removal.
 pub const RECORDS_EXPIRED: &str = "dns_records_expired_total";

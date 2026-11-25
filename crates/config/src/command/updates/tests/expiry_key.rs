@@ -4,7 +4,9 @@
 //! config.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
-use super::aging_chains::{checkpointed_text, files, frames_of, host};
+#[cfg(debug_assertions)]
+use super::aging_chains::frames_of;
+use super::aging_chains::{checkpointed_text, files, host};
 use dns_proto::Serial;
 // The writer of a journal by hand is a hook of a build with debug assertions alone.
 #[cfg(debug_assertions)]

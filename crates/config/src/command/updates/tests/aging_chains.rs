@@ -174,6 +174,7 @@ pub(super) fn rewrite(dir: &tempfile::TempDir, frames: &[Transaction], damaged: 
 }
 
 /// The frames of the journal of `dir`.
+#[cfg(debug_assertions)]
 pub(super) fn frames_of(dir: &tempfile::TempDir) -> Vec<Transaction> {
     let zones = dir.path().join("state").join(crate::zones::DIR);
     let (_, reading) = Journal::open_reading(&zones, &example_test()).unwrap();

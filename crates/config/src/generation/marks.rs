@@ -637,9 +637,13 @@ pub fn marks(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    // The journal that a test writes by hand needs a hook of a build with debug assertions.
+    #[cfg(debug_assertions)]
     use crate::journal::{Journal, new_id};
+    #[cfg(debug_assertions)]
     use dns_proto::{Class, Name, RData, Record, Ttl};
     use std::path::PathBuf;
+    #[cfg(debug_assertions)]
     use zone::journal::{Added, Addition, Kind, Transaction};
 
     fn zone() -> ZoneId {
@@ -671,6 +675,7 @@ mod tests {
         }))
     }
 
+    #[cfg(debug_assertions)]
     fn header() -> Header {
         Header {
             zone: zone(),
@@ -681,6 +686,7 @@ mod tests {
         }
     }
 
+    #[cfg(debug_assertions)]
     fn transaction(sequence: u64) -> Transaction {
         let name = Name::from_text("laptop.home.arpa").unwrap();
         let ttl = Ttl::new(300).unwrap();
@@ -740,6 +746,7 @@ mod tests {
     }
 
     /// The marks of a generation, each case held so that it fails without its own rule.
+    #[cfg(debug_assertions)]
     #[test]
     fn a_generation_marks_each_journal() {
         use crate::generation::{ConfigGeneration, JournalMark, ZoneMarks};

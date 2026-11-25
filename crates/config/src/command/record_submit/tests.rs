@@ -948,6 +948,7 @@ fn a_header_that_does_not_read_gives_no_bases() {
 }
 
 /// The journal file of zone `zone`, replaced by a journal of `journal` with the header alone.
+#[cfg(debug_assertions)]
 fn header_only(
     dir: &tempfile::TempDir,
     zone: &str,
@@ -1040,6 +1041,7 @@ fn a_journal_that_cannot_be_looked_at_holds_the_change_back() {
 
 /// A header in the journal file of a zone that names another zone does not read as that
 /// zone's: a start is a `503` that stores nothing and names both zones.
+#[cfg(debug_assertions)]
 #[test]
 fn a_header_of_another_zone_gives_no_bases() {
     let (dir, manager, _live) = serving();
@@ -1518,6 +1520,7 @@ fn an_unsettled_head_stores_nothing() {
 /// A zone that a rollback lists as unmarked with no anchor stores `zone-listed`, which names
 /// the checkpoint, and a journal that the marks name and that is gone stores `journal-lost`,
 /// which names the remake (step 6).
+#[cfg(debug_assertions)]
 #[test]
 fn a_listed_zone_and_a_lost_journal_are_stored() {
     let (_dir, manager, _live) = serving();
@@ -1709,6 +1712,7 @@ fn a_bare_wildcard_reads_no_version() {
 /// The first way out that the refusal of a freeze names for a zone whose journal is missing: a
 /// change of its records makes the journal again, and the freeze then lands. The control: the
 /// freeze before the change is refused. Break: refuse the freeze after the change.
+#[cfg(debug_assertions)]
 #[test]
 fn a_change_of_records_lets_a_zone_whose_journal_is_missing_freeze() {
     let (dir, manager, _live) = serving();
@@ -3215,6 +3219,7 @@ pub(super) fn pending_at(journal: [u8; 16]) -> state::RecordStart {
 /// zone where the ledger does not know the journal. A change of another zone goes on. The row
 /// is at sequence 3, past the end of the journal and the transaction after it, so the start
 /// leaves it pending.
+#[cfg(debug_assertions)]
 #[test]
 fn an_owed_row_holds_its_zone_alone_where_the_ledger_agrees() {
     for header in [false, true] {
@@ -3942,6 +3947,7 @@ fn a_zone_at_its_pinned_bound_is_noted_due_at_its_journal() {
 
 /// A journal at the highest sequence that the ledger keeps takes no change: the next sequence
 /// is a `500` with no row, and the journal is as it was.
+#[cfg(debug_assertions)]
 #[test]
 fn a_journal_at_the_highest_sequence_takes_no_change() {
     let (dir, manager, _live) = serving();

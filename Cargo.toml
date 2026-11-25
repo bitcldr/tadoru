@@ -223,6 +223,7 @@ zone = { path = "crates/zone" }
 tasks = { path = "crates/tasks" }
 file-io = { path = "crates/file-io" }
 cert-files = { path = "crates/cert-files" }
+zone-store = { path = "crates/zone-store" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

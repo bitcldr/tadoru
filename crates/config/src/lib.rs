@@ -17,8 +17,6 @@ pub mod defaults;
 pub mod error;
 pub mod generation;
 pub mod grants;
-pub mod journal;
-pub mod learned_stubs;
 pub mod list_import;
 pub mod live;
 pub mod logging;
@@ -36,7 +34,6 @@ pub mod toml_text;
 pub mod transfer;
 mod walk;
 pub mod watcher;
-pub mod zone_clock;
 pub mod zone_defaults;
 pub mod zone_import;
 pub mod zones;
@@ -49,6 +46,10 @@ mod peak;
 use std::path::Path;
 
 use tadoru_core::Routes;
+
+// The files of the zones in the state root, which `zone-store` holds, at their old paths.
+pub use zone_store::{CONFIG_FILE_MODE, DIRECTORY_MODE};
+pub use zone_store::{journal, learned_stubs, zone_clock};
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use blocking::without_list_path_refusals;
@@ -107,16 +108,6 @@ pub use tadoru_core::{ChangeOrigin, CommandId, Forwarder};
 // `state` for one type.
 pub use server::{Ipv6, Minimization, RatePrefix, Resolving, Server, Sha1};
 pub use state::Owner;
-
-/// The mode a config file is created with.
-///
-/// Readable by the service account and its group, and by nobody else. The
-/// config directory is 0750 for the same reason: what is in it is not secret,
-/// and it is nobody else's business.
-pub const CONFIG_FILE_MODE: u32 = 0o640;
-
-/// The mode a directory this crate creates is given.
-pub const DIRECTORY_MODE: u32 = 0o750;
 
 /// How large one configuration file may be.
 ///

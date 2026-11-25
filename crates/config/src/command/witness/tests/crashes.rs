@@ -4,7 +4,9 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::super::serial_move::{CRASH, MoveCrash};
-use super::waits::{add_lab, edit_lab, lab_transactions, waiting};
+#[cfg(debug_assertions)]
+use super::waits::lab_transactions;
+use super::waits::{add_lab, edit_lab, waiting};
 use super::*;
 use crate::command::updates::tests::{add, command};
 use dns_proto::Serial;
@@ -12,6 +14,7 @@ use dns_proto::Serial;
 /// The serial that `lab.test` serves, the transactions of its journal and the states of the moves
 /// in the ledger, after a start of `dir` at `now` and a run of the queue, with the wall clock
 /// `clock` where one is given.
+#[cfg(debug_assertions)]
 fn after_a_start_at(
     dir: &tempfile::TempDir,
     now: i64,
@@ -44,6 +47,7 @@ fn after_a_start_at(
 }
 
 /// [`after_a_start_at`] with the clock of the system.
+#[cfg(debug_assertions)]
 fn after_a_start(
     dir: &tempfile::TempDir,
     now: i64,
@@ -251,6 +255,7 @@ fn a_cut_at_each_octet_of_a_group_ends_in_a_zone_that_serves() {
 
 /// A stop of every zone at the start holds the move: the gate judges no zone,
 /// so no wait, no row and no frame. The control: the same start with no such stop waits.
+#[cfg(debug_assertions)]
 #[test]
 fn a_stop_of_every_zone_holds_the_move() {
     for every in [true, false] {
@@ -289,6 +294,7 @@ fn a_stop_of_every_zone_holds_the_move() {
 /// moves it nor writes a frame or a row: no `SerialMove` and no cut lifts the doubt. A statement of
 /// the freeze state brings the move back. The control is the start before the damage, which judges
 /// `Same`.
+#[cfg(debug_assertions)]
 #[test]
 fn a_cut_and_a_remake_before_the_start_each_stop_the_zone_freeze_uncertain() {
     for remake in [false, true] {
@@ -360,6 +366,7 @@ fn a_cut_and_a_remake_before_the_start_each_stop_the_zone_freeze_uncertain() {
 /// with the server stopped, then `--not-frozen`. The next start moves the zone past its row once,
 /// and a second start moves nothing. The control is the test above: with no statement, each start
 /// stops the zone with `freeze-uncertain`.
+#[cfg(debug_assertions)]
 #[test]
 fn a_cut_and_a_remake_each_followed_by_a_statement_lead_to_one_move() {
     for remake in [false, true] {

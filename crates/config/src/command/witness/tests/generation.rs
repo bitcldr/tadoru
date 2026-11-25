@@ -334,6 +334,7 @@ fn a_write_that_fails_after_its_commit_reads_its_rows_back() {
 /// A crash after the stage of a generation, before its rows or after them and before its flip,
 /// ends with one move: the start finishes the staged generation, writes its row where the crash
 /// came first, and serves the new serial, with no frame in the journal.
+#[cfg(debug_assertions)]
 #[test]
 fn a_crash_after_the_stage_ends_with_one_move() {
     use crate::command::CrashBefore;
@@ -781,6 +782,7 @@ fn a_text_moved_to_a_serial_reads_as_the_text_written_at_it() {
 /// in its text, serves it with no stopped window, and writes no frame (the maintainer's choice of
 /// 2026-10-30). The control of a zone whose journal adds changes past its base is
 /// `a_zone_that_serves_its_journal_waits_for_a_serial_move`.
+#[cfg(debug_assertions)]
 #[test]
 fn a_zone_whose_journal_holds_nothing_past_its_base_moves_in_its_text() {
     let (dir, manager, live) = running(1);
@@ -1358,6 +1360,7 @@ fn a_reconcile_after_a_failed_projection_takes_the_moved_edit_as_the_servers() {
 /// frame of it. The control is
 /// `a_reconcile_after_a_failed_projection_takes_the_moved_edit_as_the_servers`, with no generation
 /// between.
+#[cfg(debug_assertions)]
 #[test]
 fn an_unrelated_generation_keeps_the_binding_of_a_moved_edit() {
     let (dir, manager, live) = running(1);
@@ -1397,6 +1400,7 @@ fn an_unrelated_generation_keeps_the_binding_of_a_moved_edit() {
 /// no revision, no serial and no frame of it. The record of the second generation binds the first
 /// edit beside its own. The control is `an_unrelated_generation_keeps_the_binding_of_a_moved_edit`,
 /// where the second generation does not move the zone.
+#[cfg(debug_assertions)]
 #[test]
 fn a_zone_moved_again_keeps_the_binding_of_its_first_edit() {
     let (dir, manager, live) = running(1);

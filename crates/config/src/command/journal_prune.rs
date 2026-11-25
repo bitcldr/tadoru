@@ -160,7 +160,7 @@ impl<'a> Held<'a> {
         let applying = manager.hold_applying().ok()?;
         #[cfg(test)]
         LOCKED.with(|locked| locked.set(true));
-        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
         crate::journal::rewrite::LOCKED.with(|locked| locked.set(true));
         Some(Self {
             _applying: applying,
@@ -172,7 +172,7 @@ impl Drop for Held<'_> {
     fn drop(&mut self) {
         #[cfg(test)]
         LOCKED.with(|locked| locked.set(false));
-        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
         crate::journal::rewrite::LOCKED.with(|locked| locked.set(false));
     }
 }

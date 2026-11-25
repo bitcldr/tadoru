@@ -25,10 +25,11 @@ mod write;
 #[cfg(test)]
 pub(in crate::command) use sweep::NEXT_ID;
 #[cfg(test)]
-pub(in crate::command) use write::{
-    AFTER_PUBLISH, APPEND_REFUSES, BEFORE_ROW, CRASH, FINISH_FAILS, RECORD_FAILS, SETTLE_FAILS,
-    SweepCrash,
-};
+pub(in crate::command) use write::{APPEND_REFUSES, CRASH, FINISH_FAILS, RECORD_FAILS, SweepCrash};
+// Only the tests that also make a write of the journal fail read these, and those tests need debug
+// assertions.
+#[cfg(all(test, debug_assertions))]
+pub(in crate::command) use write::{AFTER_PUBLISH, BEFORE_ROW, SETTLE_FAILS};
 
 /// What one expiry sweep of a zone came to.
 #[derive(Debug, Clone, PartialEq, Eq)]

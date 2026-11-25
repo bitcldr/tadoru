@@ -1,0 +1,57 @@
+[package]
+name = "zone-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The files of the zones in the state root: the journal of each zone with its side files, what the stub zones learned, and the zone clock. It never names the configuration, and it holds no command and no lock of the writer that calls it."
+
+# Rule: never depends on `config`, and `state` never depends on it. Only `config` calls the writes of
+# a journal, under its gate or with the server stopped.
+[dependencies]
+# The format of the bytes of a journal, the ids of the zones, and the servers that a stub learned.
+zone.workspace = true
+# The apex of a stub zone and the serial of its SOA.
+dns-proto.workspace = true
+# The rows of the ledger that a chain of journals reads.
+state.workspace = true
+# The write that no reader sees half of, a TOML date as a moment, and the error of a file.
+file-io.workspace = true
+# The clock that a zone clock reads.
+tadoru-core.workspace = true
+serde = { workspace = true, features = ["derive"] }
+thiserror.workspace = true
+# The text of the file of the zone clock.
+toml.workspace = true
+# The random id of the journal of a zone, which a new journal of the zone must never share with
+# an old one.
+rand.workspace = true
+# The digest of the history of a journal.
+blake3.workspace = true
+# The boot-time clock of the zone clock, which counts a suspend of the host.
+rustix = { workspace = true, features = ["time"] }
+# The gauge of a zone clock that is held.
+metrics.workspace = true
+# The warning of a copy of a prune that cannot be deleted.
+tracing.workspace = true
+# The snapshot of the zone clock, read without a lock, and the signal of its changes.
+arc-swap.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+# The tests of a cut that keeps a frame past the bound of the writer, which lower the bound for
+# the length of a closure rather than write a frame of 512 MiB.
+zone = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+# The tests of the gauge of the zone clock read what it records, as `/metrics` serves it.
+metrics-exporter-prometheus.workspace = true
+
+[features]
+# The hooks that let a test of another crate make a write of a journal or of the zone clock fail.
+# Every one of them needs debug assertions too, so that no release build holds one, and a twin of
+# each name in a build without debug assertions fails that build where a hook lost the gate. On in
+# the tests of `config`, and through the feature of `config` in the tests of `tadoru` and `api`.
+test-support = []
+
+[lints]
+workspace = true

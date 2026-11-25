@@ -1856,6 +1856,7 @@ mod landing {
     /// An append whose write or sync fails owes its result: `503` `unsettled` with the command,
     /// the row pending, the stage kept, and the head `Unsettled` at the journal before the append.
     /// The next writers meet the barrier.
+    #[cfg(debug_assertions)]
     #[test]
     fn an_append_that_fails_owes_its_result() {
         for (hook, stage) in [

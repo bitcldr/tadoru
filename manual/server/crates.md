@@ -1,6 +1,6 @@
 # The crates
 
-The Tadoru workspace has 21 crates and one binary, and each one has one job. The binary, `tadoru`, wires the crates
+The Tadoru workspace has 22 crates and one binary, and each one has one job. The binary, `tadoru`, wires the crates
 together. One more crate, `xtask`, holds the release tasks and is not part of the server. This page says what
 each crate holds.
 
@@ -23,6 +23,7 @@ plain bytes.
 | `crates/resolver`          | The upstream client, retries and failover, the walk from the root, and DNSSEC validation |
 | `crates/config`            | The configuration manager: files, [revision](glossary.md#revision)s, the watcher and the write path              |
 | `crates/state`             | The SQLite stores but the query log, with the backup, the restore and the rewrite        |
+| `crates/zone-store`        | The zone files of the state root: the journals, the learned stubs and the zone clock     |
 | `crates/sqlite-base`       | What every SQLite store shares: the open and the migration of a file, and its error      |
 | `crates/query-log`         | The query log and its statistics: the writer, the folds, the reads, where the store runs |
 | `crates/pipeline`          | The request pipeline that every transport shares                                         |

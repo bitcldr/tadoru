@@ -37,6 +37,9 @@ tadoru-core.workspace = true
 # The write that no reader sees half of, the line where a TOML file stopped reading, a TOML date
 # as a moment, and the error of a file of the server.
 file-io.workspace = true
+# The files of the zones in the state root: the journal of each zone, what the stub zones learned,
+# and the zone clock. This crate names them at their old paths.
+zone-store.workspace = true
 # `blocking.toml` becomes the checked types of `blocklist` while a generation is checked,
 # so a bad source id is a refused revision rather than a value the refresh task defends
 # against.
@@ -58,9 +61,8 @@ arc-swap.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 # The open `std` does not offer: `O_NOFOLLOW`, so reading a configuration file cannot follow a
 # link that arrived between the directory entry and the open. A safe wrapper, so
-# `unsafe_code = deny` stands. `time` gives the boot-time clock of the zone clock, which counts a
-# suspend of the host.
-rustix = { workspace = true, features = ["time"] }
+# `unsafe_code = deny` stands.
+rustix.workspace = true
 
 [features]
 # The hooks that let a test of the binary make a zone due for a checkpoint, and make the limits of
@@ -72,8 +74,9 @@ rustix = { workspace = true, features = ["time"] }
 # `--all-targets` that turns this on for the binary. A twin of each name in a build without debug
 # assertions fails that build where a hook lost the gate. The stops of an audited command of the
 # serial witness, which make a write of `state` fail through its own hooks, so this turns those
-# on too. Off in every build but the tests of `tadoru` and `api`.
-test-support = ["state/test-support"]
+# on too, and the hooks of the journal and of the zone clock, which `zone-store` holds. Off in every
+# build but the tests of `tadoru` and `api`.
+test-support = ["state/test-support", "zone-store/test-support"]
 
 [dev-dependencies]
 # The tests that hold the answer that a start recovers to the answer of a landing start one change
@@ -82,6 +85,9 @@ state = { workspace = true, features = ["test-support"] }
 # The tests of a cut that keeps a frame past the bound of the writer, which lower the bound for
 # the length of a closure rather than write a frame of 512 MiB.
 zone = { workspace = true, features = ["test-support"] }
+# The hooks of the journal and of the zone clock, which the tests of the command applier set. Each
+# needs debug assertions too, so each test that sets one carries `#[cfg(debug_assertions)]`.
+zone-store = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 # The benchmark of a start with a full window of rows writes them through a connection of its own.
 rusqlite.workspace = true

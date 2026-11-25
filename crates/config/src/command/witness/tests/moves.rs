@@ -3,7 +3,9 @@
 // The tests of the seams build with debug assertions alone, and their helpers with them.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
-use super::waits::{add_lab, edit_lab, example_waiting, lab, lab_transactions, waiting};
+#[cfg(debug_assertions)]
+use super::waits::lab_transactions;
+use super::waits::{add_lab, edit_lab, example_waiting, lab, waiting};
 use super::*;
 use dns_proto::Serial;
 
@@ -15,6 +17,7 @@ const CLOCK: i64 = 2_000_000_000;
 /// serial to the next of its row, and the zone serves it. The ledger holds a command of origin
 /// `witness`, applied, which the audit shows. A second run of the queue moves nothing. The
 /// control: before the run, the zone has no journal.
+#[cfg(debug_assertions)]
 #[test]
 fn a_static_zone_gets_its_first_journal_from_its_move() {
     let (dir, manager, live) = waiting();
@@ -376,6 +379,7 @@ fn the_checks_of_a_move_replay_each_held_zone() {
 /// its serial moves in its text, the wait ends, and no frame goes into its journal. The controls:
 /// with no generation, the move moves the records that the start judged through its journal, and a
 /// wait for a restart stays through the same generation.
+#[cfg(debug_assertions)]
 #[test]
 fn a_generation_that_serves_a_waiting_zone_ends_its_wait() {
     for between in ["edit", "none", "failed"] {

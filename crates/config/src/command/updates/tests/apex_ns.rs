@@ -4,7 +4,9 @@
 //! a build from before the rule took it, and every check of the test runs outside it.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
-use super::aging_chains::{files, frames_of};
+use super::aging_chains::files;
+#[cfg(debug_assertions)]
+use super::aging_chains::frames_of;
 // The writer of a journal by hand and the hook of the rule are hooks of a build with debug
 // assertions alone.
 #[cfg(debug_assertions)]

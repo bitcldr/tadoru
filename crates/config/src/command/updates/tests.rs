@@ -203,6 +203,7 @@ fn holds_new(live: &Live) -> bool {
 /// names it `Off`, and an update that reaches the applier all the same is REFUSED, as the
 /// update of a name outside every zone, and writes no transaction and no row. Turned on again,
 /// it takes updates on the journal it had.
+#[cfg(debug_assertions)]
 #[test]
 fn a_zone_turned_off_is_held_named_and_takes_no_update() {
     let (dir, manager, live) = serving();
@@ -296,6 +297,7 @@ fn an_update_of_a_zone_not_held_is_answered_as_the_query_path_answers() {
 
 /// An update that applied and is sent again after its zone was turned off gets the answer of
 /// its row, and writes nothing new. A new update of that zone is refused.
+#[cfg(debug_assertions)]
 #[test]
 fn an_update_sent_again_to_a_zone_turned_off_gets_its_answer() {
     let (dir, manager, _live) = serving();
@@ -357,6 +359,7 @@ fn a_zone_turned_off_makes_no_journal_again() {
 
 /// An update appends one transaction, publishes the zone, makes no revision, and records its
 /// place in the ledger.
+#[cfg(debug_assertions)]
 #[test]
 fn an_update_is_journaled_published_and_makes_no_revision() {
     let (dir, manager, live) = serving();
@@ -411,6 +414,7 @@ fn an_update_is_journaled_published_and_makes_no_revision() {
 
 /// The same update twice: the second changes nothing and writes nothing. A repeated command
 /// gets its first answer.
+#[cfg(debug_assertions)]
 #[test]
 fn a_repeat_and_an_update_that_changes_nothing_write_nothing() {
     let (dir, manager, _live) = serving();
@@ -560,6 +564,7 @@ pub(in crate::command) fn journal(dir: &tempfile::TempDir) -> std::path::PathBuf
         .join(FILE)
 }
 
+#[cfg(debug_assertions)]
 fn transactions(dir: &tempfile::TempDir) -> Vec<(u64, u32, u32)> {
     let zones = dir.path().join("state").join(crate::zones::DIR);
     let (_, reading) =
@@ -807,6 +812,7 @@ fn a_crash_after_each_step_of_a_new_journal_is_finished() {
 /// revision 99, which does not run, so `bound` reads no chain. An update that `bound` refuses,
 /// because the zone served lacks a transaction of the journal, records nothing in place. Nor
 /// does a row of another zone with the id of the journal in the file.
+#[cfg(debug_assertions)]
 #[test]
 fn a_journal_of_a_zone_with_no_anchor_is_recorded_in_place_before_its_append() {
     for case in ["appended", "refused", "another zone"] {
@@ -908,6 +914,7 @@ fn a_new_journal_of_an_earlier_revision_is_moved_aside() {
 /// journal that the ledger records with no link, beside the journal in place, marked or not: it
 /// is not on the chain, which reads `updates.jnl` as the file. A new journal that cannot be read
 /// fails the update.
+#[cfg(debug_assertions)]
 #[test]
 fn the_finish_of_a_new_journal_over_a_journal_in_place() {
     for case in [
@@ -1088,6 +1095,7 @@ fn a_torn_create_is_moved_aside_by_the_next_update() {
 }
 
 /// Two changes in a row: the second appends after the first, from the serial it left.
+#[cfg(debug_assertions)]
 #[test]
 fn two_updates_in_a_row_follow_each_other() {
     let (dir, manager, _live) = serving();
@@ -1102,6 +1110,7 @@ fn two_updates_in_a_row_follow_each_other() {
 
 /// A journal cut back to a whole frame, below what this process appended or what the ledger
 /// holds, is refused as lost, and nothing is appended or published.
+#[cfg(debug_assertions)]
 #[test]
 fn a_journal_short_of_what_is_known_is_refused() {
     let (dir, manager, live) = serving();
@@ -1140,6 +1149,7 @@ fn a_journal_short_of_what_is_known_is_refused() {
 /// After a restart, a journal cut back to its header holds no transaction whose serial the
 /// update could compare, and the ledger still knows its highest sequence. It is refused as
 /// lost.
+#[cfg(debug_assertions)]
 #[test]
 fn a_journal_cut_to_its_header_is_refused_by_the_ledger() {
     let (dir, manager, _live) = serving();
@@ -1165,6 +1175,7 @@ fn a_journal_cut_to_its_header_is_refused_by_the_ledger() {
 /// A journal replaced by another one, with no transaction to compare, is refused: by the head
 /// this process wrote where no generation marks the journal yet, and after a restart by the
 /// marks of the running generation.
+#[cfg(debug_assertions)]
 #[test]
 fn a_replaced_journal_is_refused() {
     for marked in [false, true] {
@@ -1213,6 +1224,7 @@ fn a_journal_lost_before_any_generation_is_not_started_over() {
 /// A generation after an update serves the zone with its journal replayed, and the zone takes
 /// the next update. After a generation checked against its files alone, the zone served lacks
 /// the journal. The next update is then refused rather than journaled against the older zone.
+#[cfg(debug_assertions)]
 #[test]
 fn an_update_after_a_generation_follows_the_journal() {
     for files_alone in [false, true] {
@@ -1421,6 +1433,7 @@ fn a_generation_leaves_a_header_cut_short_of_an_anchored_zone() {
 /// that names the zone waits. A file that holds another empty journal of the zone is lost, and
 /// so is a header cut short in place while a command waits. A restore submits
 /// `Payload::Adopt` over the generation that it put back.
+#[cfg(debug_assertions)]
 #[test]
 fn a_rollback_and_a_restore_list_a_zone_whose_journal_is_lost() {
     // What stands in place of the journal at the rollback.
@@ -1581,6 +1594,7 @@ fn a_missing_journal_of_an_unmarked_zone_is_lost() {
 /// A write to the disk that fails leaves the row at `received` for the recovery by the command
 /// id, and the zone takes no further update in this process. The next row says why. The switch
 /// fails the write before it starts, so what this holds is the stop, not a frame left whole.
+#[cfg(debug_assertions)]
 #[test]
 fn a_zone_whose_append_did_not_settle_takes_no_update() {
     let (dir, manager, _live) = serving();
@@ -1607,6 +1621,7 @@ fn a_zone_whose_append_did_not_settle_takes_no_update() {
 /// A refusal of `append` that comes before anything is written is settled: the row says
 /// `failed`, and the zone is not stopped. A sequence past what the ledger records, and one
 /// past what a number holds, are both refused that way, and neither panics.
+#[cfg(debug_assertions)]
 #[test]
 fn a_refusal_of_the_journal_before_any_write_is_settled() {
     for base in [u64::try_from(i64::MAX).unwrap(), u64::MAX] {
@@ -1672,6 +1687,7 @@ fn a_journal_back_from_before_the_parent_is_not_marked() {
 
 /// A journal that the applier did not make keeps no first revision: an append to it records
 /// none, so the next generation lists its zone rather than marks it.
+#[cfg(debug_assertions)]
 #[test]
 fn an_append_to_a_journal_of_unknown_origin_records_no_first_revision() {
     let (dir, manager, _live) = serving();
@@ -1821,6 +1837,7 @@ fn marks_at(
 /// the head as both marks. The next generation keeps that base, a start replays nothing and
 /// serves the same records, and the next update appends after the head. The same checkpoint
 /// again is answered as the first.
+#[cfg(debug_assertions)]
 #[test]
 fn a_checkpoint_moves_the_base_to_the_head() {
     let (dir, manager, live) = serving();
@@ -1892,6 +1909,7 @@ fn text_bound(live: &Live) -> u64 {
 /// An update that grows a zone past the room of one master file is REFUSED, is recorded, and
 /// appends nothing. A removal in a zone over the room shrinks it and passes, and the room it
 /// frees takes an add again.
+#[cfg(debug_assertions)]
 #[test]
 fn an_update_past_the_room_of_a_zone_file_is_refused() {
     let (dir, manager, live) = serving();
@@ -1971,6 +1989,7 @@ fn the_bound_of_a_zone_is_carried_from_update_to_update() {
 
 /// A bound that drifted below the records that an update removes refuses the update and is
 /// dropped, and the next update counts it again.
+#[cfg(debug_assertions)]
 #[test]
 fn a_bound_that_drifted_refuses_and_is_counted_again() {
     let (dir, manager, live) = serving();
@@ -3443,6 +3462,7 @@ fn a_checkpoint_by_hand_names_the_state_of_the_zone_in_its_way() {
 /// that this process holds stopped, one whose last update did not settle, and one whose
 /// journal moved since the checkpoint was asked for. A zone with no journal is refused before
 /// a revision is spent.
+#[cfg(debug_assertions)]
 #[test]
 fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
     let refusal = |manager: &ConfigManager, words: &str| {
@@ -3587,6 +3607,7 @@ fn a_checkpoint_that_failed_after_its_row_is_tried_again() {
 /// A rollback to the generation before a checkpoint lists the zone again at the same head, and
 /// the next checkpoint binds the journal to the files it put back: the history that those files
 /// lack is not served, as the maintainer decided, and the zone takes the next update.
+#[cfg(debug_assertions)]
 #[test]
 fn a_checkpoint_after_a_rollback_binds_the_files_put_back() {
     let (dir, manager, live) = serving();
@@ -10045,6 +10066,7 @@ fn a_freeze_of_a_zone_at_its_files_is_refused() {
 /// not a remake, which refuses such a zone: one update first, then the freeze. The way out
 /// works: an RFC 2136 update makes the journal again, and the freeze lands. Breaks: name the
 /// remake again, and the words differ; refuse the freeze after the update, and it fails.
+#[cfg(debug_assertions)]
 #[test]
 fn a_freeze_of_a_zone_whose_journal_is_missing_names_the_first_update() {
     let (dir, manager, _live) = serving();
@@ -10103,6 +10125,7 @@ fn a_freeze_of_a_zone_whose_journal_is_missing_names_the_first_update() {
 /// update, so the refusal of its freeze names the remake, which makes the journal again, and
 /// not the record route. The way out works: the remake, then the freeze. Break: name the update
 /// for every reason that is not a listed zone, as before.
+#[cfg(debug_assertions)]
 #[test]
 fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
     let (dir, manager, _live) = serving();
@@ -10299,6 +10322,7 @@ fn a_freeze_of_a_frozen_listed_zone_names_the_thaw() {
 /// that ends in a freeze that stands, takes no remake, so the refusal of its freeze names the
 /// thaw first, and not the remake; the thaw, then the freeze, land. Break: name the remake for
 /// a frozen journal, as before.
+#[cfg(debug_assertions)]
 #[test]
 fn a_freeze_of_a_frozen_journal_not_made_while_served_names_the_thaw() {
     let (dir, manager, _live) = serving();
@@ -10329,6 +10353,7 @@ fn a_freeze_of_a_frozen_journal_not_made_while_served_names_the_thaw() {
 /// An empty journal of zone `example-test` that the ledger records in place, as an earlier
 /// start left it, then gone from the disk. The next start serves the files of the zone. Gives
 /// the id of the journal that went.
+#[cfg(debug_assertions)]
 pub(in crate::command) fn missing_in_place(
     dir: &tempfile::TempDir,
     manager: &ConfigManager,
@@ -11482,6 +11507,7 @@ fn an_unsettled_head_witnesses_an_empty_journal() {
 
 /// A first append that fails with an I/O error and writes nothing is no witness: the next
 /// generation marks the empty journal at its base, under records that changed too.
+#[cfg(debug_assertions)]
 #[test]
 fn an_append_that_failed_is_no_witness() {
     // The marks of the journal across a hand edit of a dynamic zone.
@@ -11745,6 +11771,7 @@ fn served_serial(live: &Live) -> u32 {
 /// An update moves the serial by the scheme of `[zones]` in `server.toml`: under `date`, the
 /// first change of a day writes `YYYYMMDD00`, the next one adds 1, and the next day starts at
 /// `00` again.
+#[cfg(debug_assertions)]
 #[test]
 fn an_update_moves_the_serial_by_the_scheme_of_the_table() {
     let (dir, manager, live) = serving();
@@ -11774,6 +11801,7 @@ fn an_update_moves_the_serial_by_the_scheme_of_the_table() {
 /// query path saw before. The reason names no address, because it goes into the row of the
 /// command. The list of the zone's `zone.toml` and the one of `[zones]` each narrow it, and a
 /// list that holds the sender lets it apply.
+#[cfg(debug_assertions)]
 #[test]
 fn an_update_applied_after_the_list_narrowed_is_refused() {
     let zone_list = |list: &str| {
@@ -11815,6 +11843,7 @@ fn an_update_applied_after_the_list_narrowed_is_refused() {
 /// The `serial` of the zone's `zone.toml` wins over `[zones]`: under a table of `date`, a zone
 /// of `increment` adds one, and a zone of `date` under a table of `increment` writes the day.
 /// A second update keeps the scheme of the zone, which the zone after an update carries.
+#[cfg(debug_assertions)]
 #[test]
 fn the_serial_of_zone_toml_wins_over_the_table() {
     let with_serial = |word: &str| {
@@ -11862,6 +11891,7 @@ fn the_serial_of_zone_toml_wins_over_the_table() {
 /// A generation that changes the scheme counts from the next update on, with no restart. The
 /// start replays the serials that the journal recorded, whatever the scheme is then, and the
 /// update after it moves by the scheme of the active generation.
+#[cfg(debug_assertions)]
 #[test]
 fn a_new_scheme_counts_from_the_next_update() {
     let (dir, manager, _live) = serving();
@@ -11895,6 +11925,7 @@ fn a_new_scheme_counts_from_the_next_update() {
 /// ledger keeps the moment that the update arrived. An update dropped at the lock never reads
 /// the clock. Review found the serial taken from the moment of arrival, which a queued update
 /// can hold for seconds, across a midnight under `date`.
+#[cfg(debug_assertions)]
 #[test]
 fn the_serial_reads_its_clock_under_the_lock() {
     let (dir, manager, _live) = serving();
@@ -12108,6 +12139,7 @@ fn running_marks(manager: &ConfigManager) -> crate::generation::ZoneMarks {
 /// above the point of the cut, so its pair does not count and the cut need not hold it. The
 /// base stays the floor, the parent's base in the journal cut, so base and head name two
 /// journals. A restart, an update, the next generation and another restart read them so.
+#[cfg(debug_assertions)]
 #[test]
 fn a_cut_below_the_head_mark_moves_the_marks() {
     let (dir, manager, _live) = serving();
@@ -12210,6 +12242,7 @@ fn a_ledger_that_cannot_answer_keeps_the_marks() {
 /// marks. The cut at 2 holds frame 1 alone, and the point of the cut, the ledger and
 /// the head of this process know sequence 2. Each mark of the parent is held, so only the lost
 /// rule keeps the marks off the cut.
+#[cfg(debug_assertions)]
 #[test]
 fn a_cut_short_of_its_point_keeps_the_marks() {
     let (dir, manager, _live) = serving();
@@ -12290,6 +12323,7 @@ fn a_remake_short_of_the_ledger_keeps_the_marks() {
 /// A remake of a marked zone moves the marks to the remake through two generations and a
 /// restart. The first generation after the remake moves the base to the floor, the
 /// header base of the remake, and the second keeps it there. The restart stops nothing.
+#[cfg(debug_assertions)]
 #[test]
 fn a_remake_of_a_marked_zone_moves_the_marks() {
     let (dir, remake, _ledger) = remade(true, |zones, header, _| {
@@ -12354,6 +12388,7 @@ fn running_record(manager: &ConfigManager) -> (Vec<crate::generation::ZoneMarks>
 /// A cut of a journal that no generation marks takes the first marking from its floor:
 /// the base is the anchor, the header base of the journal made under the parent,
 /// and the head is the last frame of the cut.
+#[cfg(debug_assertions)]
 #[test]
 fn a_cut_of_an_unmarked_journal_is_marked_from_its_floor() {
     let (dir, manager, _live) = serving();
@@ -12416,6 +12451,7 @@ fn a_cut_of_an_unmarked_journal_is_marked_from_its_floor() {
 /// A generation made while the journal of a zone that no generation marks is lost keeps the
 /// anchor as base and head. The file holds another journal of the zone. An edit of
 /// the records of the lost zone lists it instead.
+#[cfg(debug_assertions)]
 #[test]
 fn a_generation_while_a_journal_is_lost_keeps_the_anchor() {
     // The marks of the journal across a hand edit of a dynamic zone.
@@ -12459,6 +12495,7 @@ fn a_generation_while_a_journal_is_lost_keeps_the_anchor() {
 /// lost. Neither is a header cut short that is not in place, so the generation records nothing.
 /// The check of a generation refuses one over a journal that is a link to nothing. So the marks
 /// of that case come from a generation checked against its files alone.
+#[cfg(debug_assertions)]
 #[test]
 fn a_journal_of_an_anchored_zone_that_does_not_read_keeps_the_anchor() {
     let cases = [
@@ -12663,6 +12700,7 @@ fn a_ledger_that_cannot_answer_lists_a_zone_with_a_missing_journal() {
 /// zone again, because the remake holds a transaction past its floor. A remake that is missing
 /// and not lost bound the zone again, and its files hold every known transaction, so the
 /// generation records nothing for the zone.
+#[cfg(debug_assertions)]
 #[test]
 fn a_remake_of_a_listed_zone_is_marked_from_its_floor() {
     // The marks of the journal across a hand edit of a dynamic zone.
@@ -12754,6 +12792,7 @@ fn a_remake_of_a_listed_zone_is_marked_from_its_floor() {
 
 /// A remake of a marked journal: the marks name the journal before it, so their pairs do not
 /// count, and they are no reason for a stop.
+#[cfg(debug_assertions)]
 #[test]
 fn a_remade_journal_is_not_stopped_by_the_marks_before_it() {
     let (dir, _, _ledger) = remade(true, |zones, header, _| {
@@ -12851,6 +12890,7 @@ fn a_waiting_command_names_its_zones() {
 
 /// A mark whose pair counts and that the journal does not hold, with the same sequence and
 /// another checksum, stops the zone.
+#[cfg(debug_assertions)]
 #[test]
 fn a_counting_mark_that_the_journal_does_not_hold_stops_the_zone() {
     let (dir, manager, _live) = serving();
@@ -12882,6 +12922,7 @@ fn a_counting_mark_that_the_journal_does_not_hold_stops_the_zone() {
 }
 
 /// A remade journal that carries a frame replays it from its floor, the base of the remake.
+#[cfg(debug_assertions)]
 #[test]
 fn a_remade_journal_replays_its_frames_from_its_floor() {
     // The remake carries the one transaction of the journal before it, which adds `a` onto
@@ -13004,6 +13045,7 @@ fn with_no_ledger_a_zone_with_a_journal_directory_stops() {
 
 /// A file whose header base is not the floor that the ledger records does not hold the point
 /// that its files start from, and the zone stops.
+#[cfg(debug_assertions)]
 #[test]
 fn a_journal_that_does_not_hold_its_floor_stops_the_zone() {
     let (dir, _, _ledger) = remade(true, |zones, header, _| {
@@ -13062,6 +13104,7 @@ fn a_remade_journal_takes_updates_until_it_is_lost() {
 /// not lost, leaves the zone at its files: the health report names it. A command that waits at
 /// `received` and names the zone makes the journal lost for the remake, so the
 /// update makes no remake, and `bound`, which reads no waiting command, refuses it as missing.
+#[cfg(debug_assertions)]
 #[test]
 fn a_missing_journal_in_place_leaves_its_zone_at_its_files() {
     let (dir, manager, _live) = serving();
@@ -14175,6 +14218,7 @@ fn a_zone_with_no_anchor_replaces_its_last_journal() {
 /// the ledger holds no row of it. Where b replaces a, a has a link out, and the remake replaces
 /// b. A file whose header has the id of zeros or names another zone, or whose journal the
 /// ledger records for another zone, names no journal of this zone, and the remake replaces b.
+#[cfg(debug_assertions)]
 #[test]
 fn a_zone_with_no_anchor_replaces_the_journal_in_its_file_first() {
     for case in [
@@ -14545,6 +14589,7 @@ fn a_remade_listed_zone_takes_updates_past_a_generation() {
 /// A remake that an earlier run left past step 2 is finished first, and nothing is left to
 /// do: a `.new` goes into place, and a file in place that the ledger does not
 /// record in place is recorded.
+#[cfg(debug_assertions)]
 #[test]
 fn a_remake_left_by_an_earlier_run_is_finished_by_the_next() {
     for left in ["new", "placed"] {
@@ -14800,6 +14845,7 @@ fn set_marks(
 /// not replay, or a frame whose checksum differs from the head mark of the revision.
 /// The point is the frame before it, and a point past it is refused and names it. The cut
 /// journal then starts and takes updates.
+#[cfg(debug_assertions)]
 #[test]
 fn a_cut_keeps_no_frame_that_does_not_replay_or_differs_from_its_mark() {
     for (case, bad) in [("does not replay", 4), ("differs from a mark", 3)] {
@@ -14855,6 +14901,7 @@ fn a_cut_keeps_no_frame_that_does_not_replay_or_differs_from_its_mark() {
 /// 2 that does not replay comes before a frame 3 that differs from the head mark. The cut folds
 /// the frames before the first that differs, and the fold gives the error of the walk of the
 /// frames one by one.
+#[cfg(debug_assertions)]
 #[test]
 fn a_cut_names_the_first_bad_frame_in_the_order_of_the_journal() {
     let (dir, first) = three("whole");
@@ -15368,6 +15415,7 @@ fn a_ledger_that_fails_inside_the_reading_of_the_start_decides_no_cut() {
 /// a `.new` goes into place, and a file in place that the ledger does not record
 /// in place is recorded. A remake reads it as no work of its own, and a second cut is refused,
 /// because the start does not stop the zone.
+#[cfg(debug_assertions)]
 #[test]
 fn a_cut_left_by_an_earlier_run_is_finished_by_the_next() {
     for left in ["new", "placed"] {
@@ -15880,6 +15928,7 @@ fn a_start_after_each_step_of_a_cut_gives_its_reason() {
 /// While the server runs, `bound` refuses a file that holds another journal of the zone, a
 /// file whose header base is not the floor that the ledger records, and a journal that changed
 /// the transaction that a counting mark names.
+#[cfg(debug_assertions)]
 #[test]
 fn bound_refuses_a_file_that_differs_from_its_chain() {
     let replace = |dir: &tempfile::TempDir, header: &Header| {
@@ -15946,6 +15995,7 @@ fn bound_refuses_a_file_that_differs_from_its_chain() {
 /// A journal whose file is there and that the ledger does not record in place is recorded in
 /// place before the append. A row out of place with no file leaves no entry in the health
 /// report, and the next update makes a first journal.
+#[cfg(debug_assertions)]
 #[test]
 fn a_journal_not_in_place_is_recorded_before_its_append() {
     let (dir, manager, _live) = serving();
@@ -15999,6 +16049,7 @@ fn a_journal_not_in_place_is_recorded_before_its_append() {
 /// An update that `bound` refuses records nothing in place: a remake not in place, served by
 /// the start, whose file then holds another checksum at its floor, is refused, and its row
 /// stays out of place.
+#[cfg(debug_assertions)]
 #[test]
 fn a_refused_update_records_nothing_in_place() {
     let (dir, remake, ledger) = remade(false, |zones, header, _| {
@@ -16022,6 +16073,7 @@ fn a_refused_update_records_nothing_in_place() {
 /// A missing journal that the revision marks and that is not lost: an empty journal, marked at
 /// its base, whose file then goes. The start serves the files, and the next update makes the
 /// journal again as a remake of it before its row, and takes the path of today.
+#[cfg(debug_assertions)]
 #[test]
 fn a_missing_marked_journal_that_is_not_lost_is_remade() {
     let (dir, manager, _live) = serving();
@@ -18257,6 +18309,7 @@ fn damage_inside_the_marks_is_reported_as_damage() {
 
 /// An empty journal that no revision marks needs no first revision in the ledger: the zone
 /// replays nothing, serves its files, and takes the next update on that journal.
+#[cfg(debug_assertions)]
 #[test]
 fn an_empty_journal_needs_no_first_revision() {
     let (dir, manager, _live) = serving();
@@ -19009,6 +19062,7 @@ fn a_records_edit_after_an_update_leaves_the_zone_its_files() {
 
 /// A journal with history whose first revision the ledger does not hold, and that no revision
 /// marks, is not replayed: the zone serves its files and takes no update.
+#[cfg(debug_assertions)]
 #[test]
 fn a_journal_with_no_first_revision_leaves_the_zone_its_files() {
     let (dir, manager, _live) = serving();
@@ -19084,6 +19138,7 @@ fn a_listed_journal_short_of_the_ledger_stops_the_zone() {
 }
 
 /// A journal of `example.test` made by hand, with no row in the ledger.
+#[cfg(debug_assertions)]
 fn hand_made_journal(dir: &tempfile::TempDir) {
     let header = Header {
         zone: example_test(),
@@ -19098,6 +19153,7 @@ fn hand_made_journal(dir: &tempfile::TempDir) {
 /// An update before the replay onto a journal that held no transaction sets a head. Where the
 /// replay then leaves the zone at its files, the head becomes unsettled, so the next update is
 /// refused rather than written onto files that lack the update before it.
+#[cfg(debug_assertions)]
 #[test]
 fn a_zone_at_its_files_loses_the_head_of_an_update_before_the_replay() {
     let (dir, manager, _live) = serving();
@@ -19133,6 +19189,7 @@ fn a_zone_at_its_files_loses_the_head_of_an_update_before_the_replay() {
 
 /// A journal that the ledger does not place is still stopped where the ledger knows a
 /// transaction past its end: the files are known to be behind it.
+#[cfg(debug_assertions)]
 #[test]
 fn an_unplaced_journal_short_of_the_ledger_stops_the_zone() {
     let (dir, manager, _live) = serving();
@@ -19190,6 +19247,7 @@ fn a_ledger_that_cannot_be_read_stops_an_unplaced_journal() {
 
 /// The journal of a listed zone is read and never cut: a torn tail stays, and the zone serves
 /// its files. A listed journal of another zone stops the zone.
+#[cfg(debug_assertions)]
 #[test]
 fn a_listed_journal_is_not_cut_and_must_be_its_own() {
     // The marks of the journal across a hand edit of a dynamic zone.
@@ -19431,6 +19489,7 @@ fn a_generation_after_an_update_names_the_zone_at_its_files() {
 }
 
 /// A later listing gives its own reason ahead of the reason the start gave a zone at its files.
+#[cfg(debug_assertions)]
 #[test]
 fn a_later_listing_names_its_own_reason() {
     // The marks of the journal across a hand edit of a dynamic zone.
@@ -19621,6 +19680,7 @@ fn an_unsettled_zone_is_named() {
 
 /// A damaged frame that the ledger does not know is reported as damage, and the journal stays
 /// as it was.
+#[cfg(debug_assertions)]
 #[test]
 fn damage_the_ledger_does_not_know_is_reported_as_damage() {
     let (dir, manager, _live) = serving();
@@ -19771,6 +19831,7 @@ fn the_start_recovers_and_then_replays_an_update() {
 
 /// A whole transaction that does not replay stops the zone, and leaves the journal, its torn
 /// tail included, as it was.
+#[cfg(debug_assertions)]
 #[test]
 fn a_transaction_that_does_not_replay_leaves_the_journal_as_it_was() {
     let (dir, manager, _live) = serving();
@@ -19956,6 +20017,7 @@ fn a_journal_that_cannot_be_replayed_stops_the_zone() {
 /// lists the zone as unmarked, the zone serves its files, and so it does once the
 /// journal is missing. A listed journal that is damaged, or whose header is cut short, stops
 /// the zone and stays as it is.
+#[cfg(debug_assertions)]
 #[test]
 fn a_journal_against_its_marks_or_listed_is_not_replayed() {
     // Marked at the next generation, then replaced by another journal of the same zone.
@@ -20101,6 +20163,7 @@ fn a_head_past_the_end_of_the_journal_stops_the_zone() {
 /// the journal. For a marked zone, the journal no longer replays onto the edited file, so the
 /// generation is refused. After such an edit checked against its files alone, and for a zone
 /// listed as unmarked, the next update is refused.
+#[cfg(debug_assertions)]
 #[test]
 fn a_hand_edit_at_the_serial_of_the_journal_is_refused() {
     // The marks of the journal across a hand edit of a dynamic zone.
@@ -20137,6 +20200,7 @@ fn a_hand_edit_at_the_serial_of_the_journal_is_refused() {
 /// After a generation checked against its files alone, the zone served lacks the journal. So
 /// an update that would change nothing there and a prerequisite that would fail there are
 /// refused, not answered.
+#[cfg(debug_assertions)]
 #[test]
 fn nothing_is_decided_against_a_zone_that_lacks_its_journal() {
     let (dir, manager, _live) = serving();
@@ -20168,6 +20232,7 @@ fn nothing_is_decided_against_a_zone_that_lacks_its_journal() {
 
 /// A journal that the marks name at its header, written to by an update and then missing after
 /// a restart, is lost: the marks name it, whatever the ledger holds.
+#[cfg(debug_assertions)]
 #[test]
 fn a_missing_journal_written_after_its_marks_is_lost() {
     let (dir, manager, _live) = serving();
@@ -20207,6 +20272,7 @@ fn a_missing_journal_written_after_its_marks_is_lost() {
 
 /// After a restart with no generation since the journal was written, no revision marks it,
 /// and the file holds none of its transactions, so the zone served lacks them.
+#[cfg(debug_assertions)]
 #[test]
 fn a_journal_no_revision_marks_is_not_held_by_the_file() {
     let (dir, manager, _live) = serving();
@@ -20223,6 +20289,7 @@ fn a_journal_no_revision_marks_is_not_held_by_the_file() {
 
 /// A zone listed as unmarked is refused even where its journal holds no transaction, because
 /// the list says nothing binds the journal to the files until a task clears the entry.
+#[cfg(debug_assertions)]
 #[test]
 fn a_listed_zone_is_refused_whatever_its_journal_holds() {
     let (dir, manager, _live) = serving();
@@ -20749,6 +20816,7 @@ fn an_update_with_no_witness_answers_servfail() {
 /// the next update would make it again. Each ask holds that the lock is held then. An
 /// update that nobody wants at the first ask leaves no journal made again, no row and no
 /// transaction. The control: a wanted update makes the journal again and applies.
+#[cfg(debug_assertions)]
 #[test]
 fn an_update_is_asked_under_the_lock_before_anything_is_made() {
     for wanted in [false, true] {
@@ -20882,6 +20950,7 @@ fn a_clock_before_1970_is_refused() {
 
 /// A zones hook that panics leaves the transaction on disk and the query path on the zones
 /// before it, so the zone takes no further update in this process.
+#[cfg(debug_assertions)]
 #[test]
 fn a_publish_that_did_not_return_stops_the_zone() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -20938,6 +21007,7 @@ fn holds_new_named(live: &Live, text: &str) -> bool {
 
 /// A journal whose last frame is replaced by another valid frame at the same sequence is
 /// another journal: the checksum of the head differs, and the update is refused as lost.
+#[cfg(debug_assertions)]
 #[test]
 fn a_frame_replaced_at_the_same_sequence_is_refused() {
     let (dir, manager, _live) = serving();
@@ -20961,6 +21031,7 @@ fn a_frame_replaced_at_the_same_sequence_is_refused() {
 
 /// A header with the id and the base that the marks name, but another base checksum, is
 /// another journal.
+#[cfg(debug_assertions)]
 #[test]
 fn a_header_with_another_base_checksum_is_refused() {
     let (dir, manager, _live) = serving();
@@ -20992,6 +21063,7 @@ fn a_header_with_another_base_checksum_is_refused() {
 
 /// A journal that a revision marks at its header alone, with nothing known past it, is not
 /// lost when it is missing, so the next update makes it again as a remake.
+#[cfg(debug_assertions)]
 #[test]
 fn a_missing_empty_journal_that_the_marks_name_is_remade() {
     let (dir, manager, _live) = serving();
@@ -21023,6 +21095,7 @@ fn a_missing_empty_journal_that_the_marks_name_is_remade() {
 
 /// The head of a zone says nothing once a generation deleted the zone and made it again: the
 /// zone made again takes its first update in this process as after a restart.
+#[cfg(debug_assertions)]
 #[test]
 fn a_zone_made_again_is_not_held_by_the_head_of_the_zone_before() {
     let (dir, manager, _live) = serving();
@@ -21117,6 +21190,7 @@ fn a_journal_lost_before_an_unrelated_generation_is_lost() {
 
 /// A valid frame replaced before the last one, with the last one kept, changes the digest of
 /// the whole journal, so the next update is refused as lost.
+#[cfg(debug_assertions)]
 #[test]
 fn an_earlier_frame_replaced_is_refused() {
     let (dir, manager, _live) = serving();
@@ -21151,6 +21225,7 @@ fn an_earlier_frame_replaced_is_refused() {
 /// head of the marks and the digest of the head of this process refuse it, so this test holds
 /// the two together. `a_journal_cut_below_the_head_of_its_marks_is_refused` holds the marks
 /// alone.
+#[cfg(debug_assertions)]
 #[test]
 fn a_journal_that_lost_the_mark_of_its_revision_is_refused() {
     let (dir, manager, _live) = serving();
@@ -21188,6 +21263,7 @@ fn a_journal_that_lost_the_mark_of_its_revision_is_refused() {
 
 /// A journal cut back below the head of the marks of the live revision, where the ledger holds
 /// no place of the transaction cut and this process wrote none, is lost: only the marks know.
+#[cfg(debug_assertions)]
 #[test]
 fn a_journal_cut_below_the_head_of_its_marks_is_refused() {
     // A journal whose places the ledger never got: the outcome of its update was not written, a
@@ -21235,6 +21311,7 @@ fn a_journal_cut_below_the_head_of_its_marks_is_refused() {
 
 /// A head of an earlier revision still binds the journal it wrote: a journal replaced by an
 /// empty one with another id after a generation is lost.
+#[cfg(debug_assertions)]
 #[test]
 fn a_journal_replaced_after_a_generation_is_lost() {
     for files_alone in [false, true] {
@@ -21267,6 +21344,7 @@ fn a_journal_replaced_after_a_generation_is_lost() {
 
 /// The digest of the head covers the whole header: a header rewritten with a cut it did not
 /// have, every frame kept, is another journal.
+#[cfg(debug_assertions)]
 #[test]
 fn a_header_rewritten_with_a_cut_is_refused() {
     let (dir, manager, _live) = serving();
@@ -21357,6 +21435,7 @@ fn a_generation_whose_commit_panics_keeps_the_heads() {
 /// checksum is the frame's, is not the journal this process wrote: the digest of its history
 /// differs. The ledger keeps base 0 for the journal, so the file does not hold its floor, and
 /// the generation keeps the anchor.
+#[cfg(debug_assertions)]
 #[test]
 fn a_journal_cut_to_the_place_of_the_head_is_lost() {
     for files_alone in [false, true] {
@@ -21397,6 +21476,7 @@ fn a_journal_cut_to_the_place_of_the_head_is_lost() {
 }
 
 /// A journal of zone `example-test` under `dir` with one transaction that names `command`.
+#[cfg(debug_assertions)]
 fn journal_naming(dir: &tempfile::TempDir, command: &str) -> JournalPlace {
     let header = Header {
         zone: zone::ZoneId::new("example-test").unwrap(),
@@ -21446,6 +21526,7 @@ fn origin() -> tadoru_core::ChangeOrigin {
 
 /// An append whose write fails and one whose sync fails each say which failed, and each
 /// leaves the zone unsettled with SERVFAIL, as before.
+#[cfg(debug_assertions)]
 #[test]
 fn an_append_names_its_write_or_its_sync() {
     for (hook, words) in [
@@ -21473,6 +21554,7 @@ fn an_append_names_its_write_or_its_sync() {
 
 /// An append at a place that is not the next of its journal is refused, and writes nothing.
 /// A write and a sync that fail name their stage by its type.
+#[cfg(debug_assertions)]
 #[test]
 fn an_append_names_its_place_and_its_stage() {
     let (dir, manager, live) = serving();
@@ -21539,6 +21621,7 @@ fn an_append_names_its_place_and_its_stage() {
 
 /// An update whose transaction the last run appended and whose outcome it never wrote is
 /// finished `activated` with its place by the recovery, not discarded.
+#[cfg(debug_assertions)]
 #[test]
 fn a_command_in_the_journal_is_finished_by_the_recovery() {
     let (dir, manager) = crate::command::tests::manager();
@@ -21561,6 +21644,7 @@ fn a_command_in_the_journal_is_finished_by_the_recovery() {
 
 /// An update not in any journal is discarded, with a reason that names the journal. A change
 /// of the configuration left at `received` keeps the reason of staging.
+#[cfg(debug_assertions)]
 #[test]
 fn a_command_not_in_the_journal_is_discarded() {
     let (dir, manager) = crate::command::tests::manager();
@@ -21585,6 +21669,7 @@ fn a_command_not_in_the_journal_is_discarded() {
 
 /// A place that another command holds cannot be given to a second one: the command is written
 /// off with the reason, and the recovery goes on.
+#[cfg(debug_assertions)]
 #[test]
 fn a_place_held_by_another_command_is_written_off() {
     let (dir, manager) = crate::command::tests::manager();
@@ -21623,6 +21708,7 @@ fn wanted(names: &[&str]) -> std::collections::HashSet<[u8; 16]> {
 /// asked for, skips a file beside the zones, follows a link to a zone, and reports a journal
 /// damaged after its header, one whose header does not read, one whose header names another
 /// zone, and one it cannot read at all.
+#[cfg(debug_assertions)]
 #[test]
 fn the_scan_reads_whole_frames_and_reports_what_it_cannot_read() {
     let (dir, _manager) = crate::command::tests::manager();
@@ -21709,6 +21795,7 @@ fn the_scan_reads_whole_frames_and_reports_what_it_cannot_read() {
 
 /// A command whose journal could not be read stays at `received`, and the next start that
 /// reads it finishes it. A zones directory that cannot be listed keeps every such command.
+#[cfg(debug_assertions)]
 #[test]
 fn a_command_whose_journal_cannot_be_read_waits() {
     let (dir, manager) = crate::command::tests::manager();
@@ -21745,6 +21832,7 @@ fn a_command_whose_journal_cannot_be_read_waits() {
 
 /// A zone directory that is a link is followed, as the writer follows it.
 #[cfg(unix)]
+#[cfg(debug_assertions)]
 #[test]
 fn the_scan_follows_a_link_to_a_zone() {
     let (dir, _manager) = crate::command::tests::manager();
@@ -21836,6 +21924,7 @@ fn a_command_that_names_no_zone_waits_for_every_zone() {
 /// A journal that ends short of what the ledger knows is not a torn append: it lost a
 /// transaction. The zone has no anchor, because the ledger records no row of the journal, so
 /// the scan of the zone is not complete and the command waits.
+#[cfg(debug_assertions)]
 #[test]
 fn a_journal_behind_the_ledger_makes_the_command_wait() {
     let (dir, manager) = crate::command::tests::manager();
@@ -21873,6 +21962,7 @@ fn a_journal_behind_the_ledger_makes_the_command_wait() {
 /// wait: the target can come back. A journal whose sequence is past what the ledger holds
 /// makes it wait too.
 #[cfg(unix)]
+#[cfg(debug_assertions)]
 #[test]
 fn a_link_to_nothing_and_a_sequence_too_high_make_the_command_wait() {
     let nowhere = |dir: &tempfile::TempDir| dir.path().join("nowhere");
@@ -21918,6 +22008,7 @@ fn a_link_to_nothing_and_a_sequence_too_high_make_the_command_wait() {
 /// A command waits for the zones it names alone. A journal of another zone that does not read
 /// leaves it decided, and a copy of its transaction in the journal of another zone gives it no
 /// place there, because an update writes the journal of its own zone alone.
+#[cfg(debug_assertions)]
 #[test]
 fn a_command_of_another_zone_is_decided() {
     let (dir, manager) = crate::command::tests::manager();
@@ -22177,6 +22268,7 @@ fn a_ledger_that_cannot_answer_the_judge_keeps_the_update_waiting() {
 /// Cut at 3, nothing that counts is past the end, so the update is decided. A cut recorded out
 /// of the journal in the file does not count for a zone with no anchor, so it leaves the update
 /// decided too.
+#[cfg(debug_assertions)]
 #[test]
 fn a_pair_through_a_cut_keeps_an_update_of_a_zone_with_no_anchor() {
     let cases = [
@@ -22352,6 +22444,7 @@ fn a_command_in_two_journals_gets_both_places() {
 
 /// One recovery that meets a change of the configuration at `received`, an update in a
 /// journal and an update in none decides each in its own way.
+#[cfg(debug_assertions)]
 #[test]
 fn a_mixed_recovery_decides_each_command() {
     let (dir, manager) = crate::command::tests::manager();
@@ -22427,6 +22520,7 @@ fn an_update_whose_publish_panicked_is_finished_at_the_next_start() {
 /// and the ledger holds no place and no highest sequence of it. The command waits, and the
 /// start after the journal comes back finishes it. A record of the generation that cannot be
 /// read waits too.
+#[cfg(debug_assertions)]
 #[test]
 fn the_marks_alone_keep_a_command_waiting() {
     type Damage = fn(&std::path::Path, &[u8], usize);
@@ -22511,6 +22605,7 @@ fn the_marks_alone_keep_a_command_waiting() {
 /// A header cut short in a zone that the running generation neither marks nor lists is treated
 /// as holding no transaction, even where the file was a whole journal with a transaction before
 /// the cut: the scan is complete, and a command that no journal holds is discarded.
+#[cfg(debug_assertions)]
 #[test]
 fn a_short_header_in_an_unmarked_zone_holds_nothing() {
     let (dir, manager) = crate::command::tests::manager();
@@ -22536,6 +22631,7 @@ fn a_short_header_in_an_unmarked_zone_holds_nothing() {
 /// A journal cut under a new id (`tadoru zone journal cut`), holding its header alone, is read
 /// whole: the marks of the old id say nothing of it, and a command that no journal holds is
 /// discarded. A journal replaced by another without a cut reads the same today.
+#[cfg(debug_assertions)]
 #[test]
 fn a_journal_cut_under_a_new_id_is_read() {
     let (dir, manager, _live) = serving();
@@ -22674,6 +22770,7 @@ fn a_record_that_does_not_decode_keeps_the_update_undecided() {
 
 /// A pointer that is gone while the store holds a revision is not a first boot: the marks are
 /// not known, so the update waits.
+#[cfg(debug_assertions)]
 #[test]
 fn a_lost_pointer_keeps_the_update_waiting() {
     let (dir, manager, _live) = serving();
@@ -22690,6 +22787,7 @@ fn a_lost_pointer_keeps_the_update_waiting() {
 /// A store of the generations that is a link to nothing is not a first boot either: the
 /// update waits, and it finishes once the store is back.
 #[cfg(unix)]
+#[cfg(debug_assertions)]
 #[test]
 fn a_store_that_is_a_link_to_nothing_keeps_the_update_waiting() {
     let (dir, manager, _live) = serving();
@@ -22713,6 +22811,7 @@ fn a_store_that_is_a_link_to_nothing_keeps_the_update_waiting() {
 /// A state root moved away after the open, with a link to nothing in its place, is not a
 /// first boot either: the update waits, and it finishes once the state root is back.
 #[cfg(unix)]
+#[cfg(debug_assertions)]
 #[test]
 fn a_state_root_that_is_gone_keeps_the_update_waiting() {
     let (dir, manager, _live) = serving();
@@ -22737,6 +22836,7 @@ fn a_state_root_that_is_gone_keeps_the_update_waiting() {
 /// stays at `received` at this start. The start refuses this state before the recovery, so no
 /// adopt hides the marks.
 #[cfg(unix)]
+#[cfg(debug_assertions)]
 #[test]
 fn a_lost_pointer_in_a_store_that_cannot_be_listed_keeps_the_update_received() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -22964,6 +23064,7 @@ impl Million {
     /// Hold that the journal of `zone0` has `total` transactions, and `after_base` of them after
     /// the base that the live revision records for it, so a phase runs on the journal that its
     /// label names.
+    #[cfg(debug_assertions)]
     fn journal_holds(&self, total: usize, after_base: usize) {
         let zones = self.manager.roots.state.path.join(crate::zones::DIR);
         let (_, reading) =
@@ -23030,6 +23131,7 @@ fn timed<T>(step: impl FnOnce() -> T) -> (std::time::Duration, T) {
 /// replaces inside its time, as the server does: the zone that `Zone::update` built where
 /// nothing changes, what `bound` gave, and the zones that a publish replaces. Every phase runs again and again on the files
 /// that the one before read, so the page cache holds them: the numbers are warm.
+#[cfg(debug_assertions)]
 #[test]
 #[ignore]
 fn measure_step_three() {
@@ -23151,6 +23253,7 @@ fn measure_step_three() {
 /// The first checkpoint takes a journal of `GROWN` transactions. Each of the next `CHECKPOINTS`
 /// takes the one update before it. Then the first update after them, which binds the zone to
 /// the revision of the checkpoint. The journal is checked before each checkpoint.
+#[cfg(debug_assertions)]
 #[test]
 #[ignore]
 fn measure_a_checkpoint() {
@@ -23623,6 +23726,7 @@ fn each_rule_of_the_reading_of_a_file_refuses_alone() {
 /// rule of the header base, as a zone with one does: the start stops it, where it would serve
 /// its files, and the recovery leaves a command that waits for it. The journal was made under
 /// the revision before the running one, so the zone has no anchor.
+#[cfg(debug_assertions)]
 #[test]
 fn a_zone_with_no_anchor_keeps_the_rule_of_the_base() {
     let frame = |sequence: u64, name: &str| Transaction {
@@ -24055,6 +24159,7 @@ fn a_rollback_to_the_oldest_kept_revision_works_after_a_prune() {
 
 /// An update that lands while the prune copies comes with the last step, so the pruned journal
 /// holds it, and the head moves to it. No hold of the lock reads a journal whole.
+#[cfg(debug_assertions)]
 #[test]
 fn an_update_during_the_copy_comes_with_the_last_step() {
     let (dir, manager, live, _journal) = due_for_a_prune();
@@ -24105,6 +24210,7 @@ fn an_update_during_the_copy_comes_with_the_last_step() {
 /// An update of the zone goes through while the copy of its journal runs: no lock that an
 /// update takes is held around the copy. Review found a counter of whole reads that a lock
 /// held around the copy alone would pass.
+#[cfg(debug_assertions)]
 #[test]
 fn an_update_goes_through_while_the_copy_runs() {
     let (dir, manager, live, _journal) = due_for_a_prune();
@@ -24194,6 +24300,7 @@ fn warnings(text: &str, f: impl FnOnce()) -> usize {
 
 /// A head At on another journal than the one of the plan gives the copy no end to reach: the
 /// plans leave the zone as unsettled, and no copy begins.
+#[cfg(debug_assertions)]
 #[test]
 fn a_head_on_another_journal_leaves_the_zone_unsettled() {
     let (dir, manager, _live, _journal) = due_for_a_prune();
@@ -24267,6 +24374,7 @@ fn another_history_at_the_served_end_lasts_as_damage() {
 /// zones with no damage. It does not copy the journal again within the hour while the file
 /// holds the same journal and no fewer octets, and each copy that finds the damage warns: at
 /// 0 s, not at 60 s or 3,599 s, again at 3,600 s, and again at once after the file shrinks.
+#[cfg(debug_assertions)]
 #[test]
 fn a_damaged_journal_waits_behind_and_is_read_once_an_hour() {
     let (dir, manager, _live, _journal) = due_for_a_prune();
@@ -24571,6 +24679,7 @@ fn the_prune_leaves_a_zone_that_its_try_stops() {
 /// its head, though the new file reads, so an update is refused as unsettled until the next
 /// start. The ledger keeps its base. The start reads the file that the disk kept, and takes its
 /// base.
+#[cfg(debug_assertions)]
 #[test]
 fn a_failed_sync_after_the_rename_holds_the_zone_until_the_start() {
     let (dir, manager, _live, journal) = due_for_a_prune();
@@ -24672,6 +24781,7 @@ fn holds_seven(live: &Live) -> bool {
 /// place and the cached bound where it was. The prune is done, and the ledger holds the new
 /// base. The next generation keeps the zone stopped, and serves none of the octets of that
 /// file. A head left unsettled alone let that generation serve them.
+#[cfg(debug_assertions)]
 #[test]
 fn a_renamed_journal_that_is_not_the_copy_stops_the_zone() {
     let other_file = |path: &std::path::Path| swap_in(path, &std::fs::read(path).unwrap());
@@ -24698,6 +24808,7 @@ fn a_renamed_journal_that_is_not_the_copy_stops_the_zone() {
 /// never looked at again after the open, and then a zone left to serve such a file after the
 /// check found it.
 #[cfg(unix)]
+#[cfg(debug_assertions)]
 #[test]
 fn a_name_that_changes_after_the_open_of_the_check_stops_the_zone() {
     let swapped = |path: &std::path::Path| swap_in(path, &std::fs::read(path).unwrap());
@@ -24719,6 +24830,7 @@ fn a_name_that_changes_after_the_open_of_the_check_stops_the_zone() {
 
 /// A prune whose renamed journal `change` alters at the step of the check of it that `hook`
 /// names.
+#[cfg(debug_assertions)]
 fn renamed_and_changed(
     change: Box<dyn FnOnce(&std::path::Path)>,
     hook: &'static std::thread::LocalKey<
@@ -25014,6 +25126,7 @@ fn a_zone_made_again_after_a_stop_for_its_journal_is_another_zone() {
 /// reads the copy whole: a flipped last octet, a copy cut by its last frame, and octets after
 /// its end each fail it. The check under the lock reads the frame of the update that came
 /// during the copy, and a flipped last octet there fails it.
+#[cfg(debug_assertions)]
 #[test]
 fn a_copy_that_does_not_read_back_gives_the_prune_up() {
     let flip = |path: &std::path::Path| {
@@ -25079,6 +25192,7 @@ fn a_copy_that_does_not_read_back_gives_the_prune_up() {
 /// under the lock of the applier. The last hold measures it, lets the lock go, and the round
 /// after copies it outside. No hold of the lock reads an octet of a frame. The tail is one
 /// frame of 17 records of 65,535 octets, about 1.1 MiB, past the 1 MiB of the last step.
+#[cfg(debug_assertions)]
 #[test]
 fn a_tail_past_the_bound_is_not_read_under_the_lock() {
     let (dir, manager, _live, _journal) = due_for_a_prune();
@@ -25132,6 +25246,7 @@ fn a_tail_past_the_bound_is_not_read_under_the_lock() {
 /// The first check of the copy reads it whole outside the lock of the applier: while it waits,
 /// an update of another zone and one of the zone itself both go through, and the second comes
 /// with the last step. No hold of the lock reads a journal or the copy whole.
+#[cfg(debug_assertions)]
 #[test]
 fn an_update_goes_through_while_the_copy_is_checked() {
     let (dir, manager, live, _journal) = due_for_a_prune();
@@ -25191,6 +25306,7 @@ fn an_update_goes_through_while_the_copy_is_checked() {
 /// A failed rename gives the copy up: the journal, the ledger and the head stay as they were,
 /// and no copy is left. A ledger that does not take the new base after the rename leaves the
 /// file pruned and the head moved, and the next start takes the base.
+#[cfg(debug_assertions)]
 #[test]
 fn a_failure_at_the_rename_or_the_ledger_keeps_each_part_whole() {
     let (dir, manager, _live, journal) = due_for_a_prune();

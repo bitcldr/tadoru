@@ -378,6 +378,7 @@ fn the_clock_blocks_a_sweep_with_no_row() {
 /// The sweep holds the lock of the clock from its limit through its publish, so no hold and no stop
 /// lands between them. The lock is held at the point before the row of the ledger and at the point
 /// after the publish. The control: after the sweep it is free.
+#[cfg(debug_assertions)]
 #[test]
 fn the_sweep_holds_the_lock_of_the_clock_through_its_writes() {
     let (_dir, manager, _live) = timed();
@@ -585,6 +586,7 @@ fn a_row_that_does_not_write_writes_nothing() {
 /// frame. Where the settle of the row fails too, the row stays at `received`, the next sweep passes
 /// over the zone, and a start fails the row. The control: the next sweep after a good settle
 /// removes the records.
+#[cfg(debug_assertions)]
 #[test]
 fn a_first_journal_that_fails_fails_the_row() {
     for settle_fails in [false, true] {
@@ -691,6 +693,7 @@ enum Fault {
 /// a failed sync cut the file back, so the start finds no frame, fails the row and moves the serial
 /// past the row of the witness. A torn tail is cut by the start in the same way. A whole frame that
 /// a crash kept is the commit of the sweep: the start replays it and finishes the row.
+#[cfg(debug_assertions)]
 #[test]
 fn an_append_that_fails_waits_for_the_next_start() {
     for fault in [Fault::Write, Fault::Sync, Fault::Torn, Fault::Kept] {
@@ -938,6 +941,7 @@ fn a_frame_past_the_bound_of_the_writer_writes_nothing() {
 /// A panic inside a sweep, here in the zones hook of its publish, leaves the zone clock whole: the
 /// lock goes before the panic goes on, so the next tick and the next sweep read the clock. The
 /// control is every other test, whose sweep returns.
+#[cfg(debug_assertions)]
 #[test]
 fn a_panic_inside_a_sweep_leaves_the_clock_whole() {
     use std::sync::atomic::{AtomicBool, Ordering};

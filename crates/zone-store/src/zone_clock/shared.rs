@@ -88,7 +88,7 @@ impl SharedClock {
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     // Only a test of the witness calls it, from outside this module.
     #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn locked(&self) -> bool {
+    pub fn locked(&self) -> bool {
         matches!(
             self.clock.try_lock(),
             Err(std::sync::TryLockError::WouldBlock)

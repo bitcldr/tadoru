@@ -35,8 +35,7 @@ use zone::{
 use crate::error::{ConfigError, Rule};
 use crate::raw;
 
-/// The directory under the config root that holds every zone.
-pub const DIR: &str = "zones";
+pub use zone_store::zones::DIR;
 
 /// What one zone is, inside its own directory.
 pub const META: &str = "zone.toml";

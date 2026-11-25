@@ -43,11 +43,7 @@ impl Journal {
     /// and a read-back that must give those octets again. The frames past the point stay in
     /// `source` alone. On an error after the file is made, it is taken away again where it can be,
     /// and the directory of the zone is synced.
-    pub(crate) fn copy_new(
-        zones: &Path,
-        header: &Header,
-        source: &[u8],
-    ) -> Result<(), JournalFileError> {
+    pub fn copy_new(zones: &Path, header: &Header, source: &[u8]) -> Result<(), JournalFileError> {
         let path = zones.join(header.zone.as_str()).join(FILE);
         let kept = kept(&path, header, source)?;
         let mut journal = Self::create_named(zones, header, &format!("{FILE}.new"))?;

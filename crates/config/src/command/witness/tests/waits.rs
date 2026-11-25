@@ -46,6 +46,7 @@ pub(super) fn edit_lab(manager: &ConfigManager, serial: u32, host: u8, now: i64)
 }
 
 /// The serials before and after each transaction of the journal of `lab-test` in `dir`.
+#[cfg(debug_assertions)]
 pub(super) fn lab_transactions(dir: &tempfile::TempDir) -> Vec<(u32, u32)> {
     let zones = state_root(dir).join(crate::zones::DIR);
     match crate::journal::Journal::open_reading(&zones, &zone::ZoneId::new("lab-test").unwrap()) {
@@ -169,6 +170,7 @@ pub(super) fn example() -> zone::ZoneId {
 /// A judgment under the lock that finds the zone at its row lifts the wait with no move: no frame,
 /// no row written, and the zone serves. The control: the same wait with the row as it stood does
 /// not lift.
+#[cfg(debug_assertions)]
 #[test]
 fn a_move_whose_zone_is_at_its_row_lifts_its_wait() {
     for at_row in [true, false] {
