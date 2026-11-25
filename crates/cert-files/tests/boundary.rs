@@ -1,7 +1,7 @@
 //! `cert-files` is a leaf: it depends on no crate of the workspace, so a crate that only reads the
-//! trust store of the machine does not build the configuration and the stores for it. The test reads the manifest in each table and under each
-//! `[target.*]`, and resolves a rename by `package =`, a path and an entry of
-//! `[workspace.dependencies]`.
+//! trust store of the machine does not build the configuration and the stores for it. The test
+//! reads the manifest in each table and under each `[target.*]`, and resolves a rename by
+//! `package =`, a path and an entry of `[workspace.dependencies]`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

@@ -10,8 +10,8 @@ description = "Readers of certificate files: the PEM files of the trust store of
 # store, such as the blocklist fetch, does not build the configuration and the stores for it.
 # `tests/boundary.rs` holds this rule.
 [dependencies]
-# The open of a file of the trust store without waiting, and the kind and the file system of what
-# it opened, read from the descriptor. A safe wrapper, so `unsafe_code = deny` stands.
+# The open of a file of the trust store without waiting, and the file system of what it opened, read
+# from the descriptor. A safe wrapper, so `unsafe_code = deny` stands.
 rustix.workspace = true
 # The read of the PEM files of the trust store: `rustls-pki-types` parses PEM as
 # `rustls-native-certs` does. No TLS client and no check of a certificate comes with it.
