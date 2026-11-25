@@ -154,7 +154,7 @@ fn the_counts_of_the_worst_hour_fit_the_budget() {
         let hour = HOUR + at * HOUR_MS;
         for pass in 0..PASSES {
             connection.execute_batch("BEGIN IMMEDIATE").unwrap();
-            write_folds(connection, &[worst(hour, pass)], 0).unwrap();
+            write_folds(connection, &[worst(hour, pass)], Marks::default()).unwrap();
             connection.execute_batch("COMMIT").unwrap();
         }
         // What a redaction of `client` keeps of the hour, at the widest.

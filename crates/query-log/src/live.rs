@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::params;
 
 use super::{
     BlockedRanked, Bucket, HOUR_MS, LIVE_HOURS, Privacy, Ranked, Reader, Tallied, Tally, Top,
@@ -95,10 +95,11 @@ pub(crate) struct Counted {
     key: Key,
     /// When it was counted, in milliseconds.
     at: i64,
-    /// The watermark of its snapshot. The buckets of the clock hours change with it alone, so a
-    /// count read beside the buckets of another watermark could give an hour fewer rows than its
-    /// bucket holds.
-    watermark: i64,
+    /// The watermarks of its snapshot, of the rows and of the counted rows. The buckets of the clock
+    /// hours change with them alone, so a count read beside the buckets of other watermarks could
+    /// give an hour fewer questions than its bucket holds. Both, so a pass that moves only the
+    /// watermark of the counts lets no stored count answer.
+    watermark: super::Marks,
     pub(crate) hours: Vec<LiveHour>,
 }
 
@@ -509,17 +510,9 @@ impl Reader {
         }
     }
 
-    /// The watermark of the folding, inside the snapshot of the caller.
-    fn watermark(&self) -> Result<i64, StoreError> {
-        self.connection
-            .query_row(
-                "SELECT folded_rowid FROM stats_watermark WHERE id = 1",
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map(|watermark| watermark.unwrap_or(0))
-            .map_err(|error| StoreError::failed("reading the stats watermark", &error))
+    /// The watermarks of the folding, inside the snapshot of the caller.
+    fn watermark(&self) -> Result<super::Marks, StoreError> {
+        super::marks_of(&self.connection)
     }
 
     /// What each clock hour is, and its counts from the rows where it waits and `count` gives the
@@ -535,18 +528,25 @@ impl Reader {
     fn clock_hours(
         &self,
         hours: &[i64],
-        watermark: i64,
+        marks: super::Marks,
         count: Option<Privacy>,
     ) -> Result<Vec<LiveHour>, StoreError> {
         const FAILED: &str = "looking for the hours that the folding has not reached";
+        let watermark = marks.rows;
         let newest: Option<i64> = self
             .connection
             .query_row("SELECT MAX(id) FROM queries", [], |row| row.get(0))
             .map_err(|error| StoreError::failed(FAILED, &error))?;
+        let newest_counted: Option<i64> = self
+            .connection
+            .query_row("SELECT MAX(id) FROM queries_counted", [], |row| row.get(0))
+            .map_err(|error| StoreError::failed(FAILED, &error))?;
         #[cfg(test)]
         while_counting::run();
         let bound = i64::try_from(self.live.rows).unwrap_or(i64::MAX);
-        let folded = newest.is_none_or(|newest| newest <= watermark);
+        let rows_folded = newest.is_none_or(|newest| newest <= watermark);
+        let counts_folded = newest_counted.is_none_or(|newest| newest <= marks.counted);
+        let folded = rows_folded && counts_folded;
         let mut seen = Vec::with_capacity(hours.len());
         for &hour in hours {
             let ends = hour.saturating_add(HOUR_MS);
@@ -562,16 +562,30 @@ impl Reader {
                             |row| Ok((row.get(0)?, row.get(1)?)),
                         )
                         .map_err(|error| StoreError::failed(FAILED, &error))?;
-                    let waits = match rows <= bound {
-                        true => top.is_some_and(|top| top > watermark),
-                        false => match self.live.waits(hour, watermark) {
-                            Known::Nothing => false,
-                            Known::Runs(runs) => self.holds_a_row_of(&runs)?,
-                            Known::Unknown => {
-                                self.waits_by_the_key(hour, watermark, bound, newest)?
-                            }
-                        },
-                    };
+                    // The counted rows of the hour: a few hundred at most, which count against the
+                    // bound, and whether one is past the watermark of the counts.
+                    let (counted, counted_top): (i64, Option<i64>) = self
+                        .connection
+                        .query_row(
+                            "SELECT COUNT(*), MAX(id) FROM queries_counted WHERE hour = ?1",
+                            [hour],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .map_err(|error| StoreError::failed(FAILED, &error))?;
+                    let counts_wait = counted_top.is_some_and(|top| top > marks.counted);
+                    let rows = rows.saturating_add(counted);
+                    let waits = counts_wait
+                        || match rows <= bound {
+                            _ if rows_folded => false,
+                            true => top.is_some_and(|top| top > watermark),
+                            false => match self.live.waits(hour, watermark) {
+                                Known::Nothing => false,
+                                Known::Runs(runs) => self.holds_a_row_of(&runs)?,
+                                Known::Unknown => {
+                                    self.waits_by_the_key(hour, watermark, bound, newest)?
+                                }
+                            },
+                        };
                     match (waits, rows <= bound, count) {
                         (false, _, _) => HourState::Folded,
                         (true, true, Some(reading)) => {

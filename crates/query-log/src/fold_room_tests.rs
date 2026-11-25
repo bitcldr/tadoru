@@ -121,6 +121,7 @@ fn sink_of<'a>(
         memory: Some(held),
         stage: &parts.3,
         refused: std::cell::Cell::new(false),
+        counts: std::cell::RefCell::default(),
     }
 }
 
@@ -418,7 +419,7 @@ fn the_bound_of_a_publication_counts_the_lists_that_it_deletes() {
         let bound = fold_bound(&connection, &folds).unwrap();
         let grown = growth_of(&connection, placed.file.path(), || {
             connection.execute_batch("BEGIN").unwrap();
-            write_folds(&connection, &folds, 0).unwrap();
+            write_folds(&connection, &folds, Marks::default()).unwrap();
             connection.execute_batch("COMMIT").unwrap();
         });
         assert!(grown <= bound, "{case}: grew {grown}, past {bound}");
@@ -460,7 +461,7 @@ fn a_publication_of_the_longest_names_into_new_trees_stays_within_its_bound() {
     let bound = fold_bound(&connection, &folds).unwrap();
     let grown = growth_of(&connection, placed.file.path(), || {
         connection.execute_batch("BEGIN").unwrap();
-        write_folds(&connection, &folds, 0).unwrap();
+        write_folds(&connection, &folds, Marks::default()).unwrap();
         connection.execute_batch("COMMIT").unwrap();
     });
     assert!(grown > 8 * MIB, "the names took only {grown} octets");
@@ -501,7 +502,7 @@ fn a_fold_that_does_not_fit_shrinks_to_the_room_left_and_goes_on() {
     let mut refused = false;
     let began = Instant::now();
     let mut turns = 0;
-    while watermark_of(&connection).unwrap() < newest {
+    while watermark_of(&connection).unwrap() < newest.rows {
         assert!(
             began.elapsed() < OUTER && turns < 10_000,
             "the fold did not reach the newest row"

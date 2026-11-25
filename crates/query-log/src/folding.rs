@@ -38,8 +38,9 @@ use rusqlite::Connection;
 #[cfg(test)]
 use super::folding_tests::held::{self, Stop};
 use super::{
-    AGGREGATE_EVERY, HourFold, Limits, Privacy, StoreError, Switches, checkpoint_without_waiting,
-    pending, prune, read_hour, wal_bytes, watermark_of, write_folds,
+    AGGREGATE_EVERY, HourFold, Limits, Marks, Privacy, StoreError, Switches,
+    checkpoint_without_waiting, marks_of, pending, prune, read_hour, wal_bytes, watermark_of,
+    write_folds,
 };
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
@@ -174,10 +175,10 @@ struct Pass {
 /// What the thread read, on one snapshot.
 #[derive(Debug)]
 pub(super) struct Read {
-    /// The watermark of the snapshot.
-    watermark: i64,
-    /// The last row that the pass folds.
-    newest: i64,
+    /// The watermarks of the snapshot.
+    watermark: Marks,
+    /// The last row and the last counted row that the pass folds.
+    newest: Marks,
     /// Rows wait past `newest`.
     more: bool,
     folds: Vec<HourFold>,
@@ -583,8 +584,9 @@ impl Folding {
                 self.more = read.more;
                 tracing::info!(target: TARGET,
                     hours,
-                    from_id = read.watermark.saturating_add(1),
-                    to_id = read.newest,
+                    from_id = read.watermark.rows.saturating_add(1),
+                    to_id = read.newest.rows,
+                    to_counted_id = read.newest.counted,
                     took_ms,
                     "folded hours of the query log on a snapshot of their own"
                 );
@@ -682,7 +684,7 @@ impl Folding {
             .execute_batch("BEGIN IMMEDIATE")
             .map_err(|error| StoreError::failed("starting the write of a fold", &error))?;
         let written = (|| {
-            if watermark_of(connection)? != read.watermark {
+            if marks_of(connection)? != read.watermark {
                 return Ok(Published::Dropped("the watermark moved after the read"));
             }
             // Read in the transaction: a reload after this comes after the publication.
@@ -908,7 +910,7 @@ fn read_hours(
     cancel: &AtomicBool,
     hours: usize,
 ) -> Result<Option<Read>, StoreError> {
-    let watermark = watermark_of(connection)?;
+    let watermark = marks_of(connection)?;
     let (hours, newest, more) = pending(connection, hours)?;
     #[cfg(test)]
     held::stop(Stop::Pending);
@@ -916,7 +918,8 @@ fn read_hours(
         return Ok(None);
     }
     tracing::info!(target: TARGET,
-        watermark,
+        watermark = watermark.rows,
+        counted_watermark = watermark.counted,
         hours = hours.len(),
         "folding the query log on a snapshot of its own"
     );

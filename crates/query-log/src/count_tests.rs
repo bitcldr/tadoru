@@ -300,6 +300,7 @@ fn a_redaction_with_no_answer_still_voids() {
         dropped: Arc::default(),
         stage: Arc::new(Stage::new(Lifecycle::Ready)),
         live: Arc::default(),
+        seen: Arc::default(),
     };
     // A writer that takes the redaction and ends without answering.
     let writer = std::thread::spawn(move || drop(waiting.recv().unwrap()));

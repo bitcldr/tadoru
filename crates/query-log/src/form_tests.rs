@@ -16,6 +16,9 @@ const OUTER: Duration = Duration::from_secs(60);
 /// The version that the copy makes.
 const FORM: u32 = 20;
 
+/// The newest version, which an open migrates every file to.
+const NEWEST: u32 = MIGRATIONS[MIGRATIONS.len() - 1].version;
+
 /// Bounds that keep every row: the rows of these tests are from 1970, which the prune by age of a
 /// writer would take.
 const KEEP_ALL: Retention = Retention {
@@ -148,7 +151,7 @@ fn kept(connection: &Connection) -> Kept {
         .query_map([], |row| {
             let address = |index: usize| -> rusqlite::Result<Option<IpAddr>> {
                 Ok(match version {
-                    FORM => address::read(row.get_ref(index)?),
+                    version if version >= FORM => address::read(row.get_ref(index)?),
                     _ => row
                         .get::<_, Option<String>>(index)?
                         .and_then(|text| text.parse().ok()),
@@ -241,7 +244,7 @@ fn a_log_at_19_migrates_and_reads_the_same_rows() {
     assert_eq!(before.1.0, 500);
 
     drop(migrated(dir.path()));
-    assert_eq!(gate::version(dir.path()).unwrap(), FORM);
+    assert_eq!(gate::version(dir.path()).unwrap(), NEWEST);
     let connection = raw(dir.path());
     assert_eq!((kept(&connection), beside(&connection)), before);
     assert_eq!(
@@ -339,7 +342,7 @@ fn every_open_registers_the_functions_of_the_copy() {
         },
     )
     .unwrap();
-    assert_eq!(gate::version(dir.path()).unwrap(), FORM);
+    assert_eq!(gate::version(dir.path()).unwrap(), NEWEST);
     assert_eq!(kept(&connection).len(), CLIENTS.len());
 }
 
@@ -426,7 +429,7 @@ fn a_crash_at_each_statement_of_the_copy_leaves_a_file_that_opens() {
         drop(connection);
 
         drop(migrated(dir.path()));
-        assert_eq!(gate::version(dir.path()).unwrap(), FORM, "{label}");
+        assert_eq!(gate::version(dir.path()).unwrap(), NEWEST, "{label}");
         let connection = raw(dir.path());
         assert_eq!((kept(&connection), beside(&connection)), before, "{label}");
     }
@@ -438,7 +441,7 @@ fn a_crash_at_each_statement_of_the_copy_leaves_a_file_that_opens() {
         kept(&connection)
     };
     killed_at(dir.path(), "before-ready");
-    assert_eq!(gate::version(dir.path()).unwrap(), FORM);
+    assert_eq!(gate::version(dir.path()).unwrap(), NEWEST);
     let connection = raw(dir.path());
     assert_eq!(integrity(&connection), "ok");
     assert_eq!(kept(&connection), before);
@@ -475,7 +478,7 @@ fn a_stop_during_the_copy_leaves_version_19() {
         later.store.stage.wait_while_opening(OUTER),
         Lifecycle::Ready
     );
-    assert_eq!(gate::version(dir.path()).unwrap(), FORM);
+    assert_eq!(gate::version(dir.path()).unwrap(), NEWEST);
     assert_eq!(kept(&raw(dir.path())), before);
 }
 
@@ -545,9 +548,9 @@ fn an_index_of_a_hand_edit_stops_the_copy() {
     assert_eq!(gate::version(dir.path()).unwrap(), 19);
 }
 
-/// A build that knows 19 refuses a file of 20 and names both versions, and its schema, its rows and
-/// its version do not change. The open sets its pragmas before it reads the version, so the header
-/// of the file can change. Break: none in this crate; it holds the rule of `sqlite-base` for this
+/// A build that knows 19 refuses a file of 20 or later, here at the newest version, and names both
+/// versions, and its schema, its rows and its version do not change. The open sets its pragmas
+/// before it reads the version, so the header of the file can change. Break: none in this crate; it holds the rule of `sqlite-base` for this
 /// store.
 #[test]
 fn an_older_build_refuses_the_file_of_20() {
@@ -572,7 +575,7 @@ fn an_older_build_refuses_the_file_of_20() {
         matches!(
             refused,
             Some(StoreError::SchemaFromTheFuture {
-                found: 20,
+                found: NEWEST,
                 known: 19,
                 ..
             })
@@ -580,7 +583,7 @@ fn an_older_build_refuses_the_file_of_20() {
         "{refused:?}"
     );
     assert_eq!(state(), before);
-    assert_eq!(gate::version(dir.path()).unwrap(), FORM);
+    assert_eq!(gate::version(dir.path()).unwrap(), NEWEST);
 }
 
 /// The busiest clients of a migrated hour are the texts of their addresses, as before the copy,
@@ -899,7 +902,7 @@ fn in_memory_a_copy_that_does_not_fit_starts_the_store_empty_at_20() {
         }
         other => panic!("{other:?}"),
     }
-    assert_eq!(version_of(&telemetry.store), FORM);
+    assert_eq!(version_of(&telemetry.store), NEWEST);
     assert_eq!(telemetry.store.reader().unwrap().count().unwrap(), 0);
 }
 

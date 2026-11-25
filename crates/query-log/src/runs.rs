@@ -1,0 +1,113 @@
+//! The runs of N of a sampled log: which rows were kept as one question in N, so the lists of an
+//! hour weigh each row for the questions of its sample that no row holds.
+//!
+//! `sample_runs` holds the first id of each run of rows kept under one N. Only a question that the
+//! query path sampled holds an N ([`super::QueryRow::kept_one_in`]). An update and a transfer
+//! hold none, so they neither start a run nor end one, and runs change only where the setting
+//! does. A row weighs the N of the run with the largest first id at or below its id, and 1 where no
+//! run is that low: every row written before this table. A transfer, of type AXFR or IXFR, weighs
+//! 1 whatever its run, so a zone that a secondary copies counts once.
+
+use rusqlite::{Connection, OptionalExtension, params};
+
+use super::{HOUR_MS, QueryRow, StoreError, hour_end};
+
+/// What the writer knows of the runs within one batch.
+#[derive(Debug, Default)]
+pub(crate) struct Writing {
+    /// The N of the newest run, read from the file at the first row of the batch that holds an N.
+    /// The file says it again in the next batch, so a batch that rolls back leaves nothing wrong
+    /// behind.
+    current: Option<u32>,
+    /// The hours that this batch marked in `stats_sampled`.
+    sampled: Vec<i64>,
+}
+
+impl Writing {
+    /// After the insert of `row`, inside the transaction of its batch: a run where its N differs
+    /// from the newest one, and the mark of its hour where it was kept under N above 1.
+    pub(crate) fn after(
+        &mut self,
+        connection: &Connection,
+        row: &QueryRow,
+    ) -> rusqlite::Result<()> {
+        let Some(one_in) = row.one_in else {
+            return Ok(());
+        };
+        let id = connection.last_insert_rowid();
+        let n = one_in.get();
+        let current = match self.current {
+            Some(current) => current,
+            None => newest(connection)?,
+        };
+        if n != current {
+            connection
+                .prepare_cached("INSERT INTO sample_runs (first_id, one_in) VALUES (?1, ?2)")?
+                .execute(params![id, n])?;
+        }
+        self.current = Some(n);
+        let hour = row.at().div_euclid(HOUR_MS).saturating_mul(HOUR_MS);
+        if n > 1 && !self.sampled.contains(&hour) {
+            connection
+                .prepare_cached("INSERT OR IGNORE INTO stats_sampled (hour) VALUES (?1)")?
+                .execute([hour])?;
+            self.sampled.push(hour);
+        }
+        Ok(())
+    }
+}
+
+/// The N of the newest run, 1 where there is none.
+fn newest(connection: &Connection) -> rusqlite::Result<u32> {
+    connection
+        .prepare_cached("SELECT one_in FROM sample_runs ORDER BY first_id DESC LIMIT 1")?
+        .query_row([], |row| row.get::<_, u32>(0))
+        .optional()
+        .map(|found| found.unwrap_or(1))
+}
+
+/// The weight of a row of `hour` in its lists, as an expression of SQL over a row of `queries`.
+///
+/// The runs that cover the span of ids of the hour decide it. Where one run covers the whole span,
+/// every question weighs its N, a number in the expression. Else each row reads the N of its run
+/// with one seek. The span comes from the time index, with no filter on the kind, so it costs the
+/// same whatever the updates and transfers of the hour.
+pub(crate) fn weight_of_hour(connection: &Connection, hour: i64) -> Result<String, StoreError> {
+    let failed = |error: rusqlite::Error| StoreError::failed("reading the runs of an hour", &error);
+    let (first, last): (Option<i64>, Option<i64>) = connection
+        .query_row(
+            "SELECT MIN(id), MAX(id) FROM queries WHERE at >= ?1 AND at < ?2",
+            params![hour, hour_end(hour)],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(failed)?;
+    let (Some(first), Some(last)) = (first, last) else {
+        return Ok(String::from("1"));
+    };
+    let below: i64 = connection
+        .query_row(
+            "SELECT one_in FROM sample_runs WHERE first_id <= ?1 ORDER BY first_id DESC LIMIT 1",
+            [first],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(failed)?
+        .unwrap_or(1);
+    let inside: bool = connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sample_runs WHERE first_id > ?1 AND first_id <= ?2)",
+            params![first, last],
+            |row| row.get(0),
+        )
+        .map_err(failed)?;
+    let run = match inside {
+        false => below.max(1).to_string(),
+        true => String::from(
+            "COALESCE((SELECT one_in FROM sample_runs WHERE first_id <= queries.id
+                        ORDER BY first_id DESC LIMIT 1), 1)",
+        ),
+    };
+    Ok(format!(
+        "(CASE WHEN qtype IN (251, 252) THEN 1 ELSE {run} END)"
+    ))
+}

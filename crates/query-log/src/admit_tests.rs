@@ -561,6 +561,7 @@ fn sqlite_full_inside_a_batch_rolls_it_back_and_counts_store_full() {
         memory: placed.file.held(),
         stage: &stage,
         refused: std::cell::Cell::new(false),
+        counts: std::cell::RefCell::default(),
     };
     let tally = Counters::default();
     hook::fill(&file);
@@ -628,6 +629,7 @@ fn a_measure_that_fails_writes_nothing_and_names_its_call() {
         memory: Some(held),
         stage: &stage,
         refused: std::cell::Cell::new(false),
+        counts: std::cell::RefCell::default(),
     };
     let count = || -> i64 {
         sink.connection
@@ -675,6 +677,7 @@ fn a_mount_with_too_little_free_room_writes_nothing() {
         memory: Some(held),
         stage: &stage,
         refused: std::cell::Cell::new(false),
+        counts: std::cell::RefCell::default(),
     };
     hook::give_free(held.path(), MIB);
     sink.write(&mut vec![long(1)]);
@@ -800,6 +803,7 @@ fn the_drain_of_a_stop_admits_the_rows_before_each_work() {
         memory: Some(held),
         stage: &stage,
         refused: std::cell::Cell::new(false),
+        counts: std::cell::RefCell::default(),
     };
     hook::give_taken(held.path(), 16 * MIB);
     let (rows, waiting) = std::sync::mpsc::sync_channel(16);
@@ -1173,6 +1177,7 @@ fn sink_of<'s>(store: &'s Driven, connection: &'s mut Connection, refused: bool)
         memory: store.placed.file.held(),
         stage: &store.stage,
         refused: std::cell::Cell::new(refused),
+        counts: std::cell::RefCell::default(),
     }
 }
 

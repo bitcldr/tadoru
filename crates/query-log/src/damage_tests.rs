@@ -17,6 +17,9 @@ use crate::testing::{self as t, DAMAGED_ROWS, Damage};
 /// An outer limit that only a hung test meets.
 const OUTER: Duration = Duration::from_secs(60);
 
+/// The newest version, which a start migrates a whole file, or makes a new one, at.
+const NEWEST: u32 = MIGRATIONS[MIGRATIONS.len() - 1].version;
+
 /// Bounds that keep every row: the rows of these tests are from 1970.
 const KEEP_ALL: Retention = Retention {
     max_age: Duration::from_secs(100 * 365 * 24 * 60 * 60),
@@ -241,7 +244,7 @@ fn a_damaged_table_is_set_aside_and_a_new_log_takes_rows() {
     let kept_path = dir.path().join(&names[0]);
     assert_eq!(bytes_of(&kept_path), before);
     assert!(matches!(verdict_of(&kept_path), Verdict::Damaged(_)));
-    assert_eq!(gate::version(dir.path()).unwrap(), 20);
+    assert_eq!(gate::version(dir.path()).unwrap(), NEWEST);
     assert_eq!(
         rows_once(&telemetry.store, 0),
         0,
@@ -343,7 +346,7 @@ fn a_whole_file_migrates_and_is_not_set_aside() {
         telemetry.store.stage.wait_while_opening(OUTER),
         Lifecycle::Ready
     );
-    assert_eq!(gate::version(dir.path()).unwrap(), 20);
+    assert_eq!(gate::version(dir.path()).unwrap(), NEWEST);
     assert_eq!(
         rows_once(&telemetry.store, DAMAGED_ROWS.unsigned_abs()),
         DAMAGED_ROWS.unsigned_abs()
@@ -397,7 +400,7 @@ fn too_little_room_keeps_the_file_where_it_is() {
         telemetry.store.stage.wait_while_opening(OUTER),
         Lifecycle::Ready
     );
-    assert_eq!(gate::version(dir.path()).unwrap(), 20);
+    assert_eq!(gate::version(dir.path()).unwrap(), NEWEST);
 }
 
 /// The problem of a log that is off, as the health gives it.
@@ -860,7 +863,7 @@ fn a_file_system_without_the_flag_moves_by_a_link() {
         .find(|name| name.ends_with("Z.2"))
         .unwrap_or_else(|| panic!("{names:?}"));
     assert_eq!(bytes_of(&dir.path().join(moved)), before);
-    assert_eq!(gate::version(dir.path()).unwrap(), 20);
+    assert_eq!(gate::version(dir.path()).unwrap(), NEWEST);
 }
 
 /// A closure is a hold too. Break: drop the impl for a closure, and this does not compile.
@@ -1120,7 +1123,9 @@ fn a_start_over_changed_bytes_of_the_table_keeps_its_rules() {
             );
         }
         match ended {
-            Lifecycle::Ready => assert_eq!(gate::version(dir.path()).unwrap(), 20, "round {round}"),
+            Lifecycle::Ready => {
+                assert_eq!(gate::version(dir.path()).unwrap(), NEWEST, "round {round}")
+            }
             Lifecycle::Failed => {
                 assert!(kept(dir.path()).is_empty(), "round {round}");
                 assert_eq!(bytes_of(&path), before, "round {round}");

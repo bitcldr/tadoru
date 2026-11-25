@@ -1,17 +1,19 @@
-//! The readers of one hour: its counts, its bands of time, its lists and its tallies, from its rows.
+//! The readers of one hour: its counts, its bands of time, its lists and its tallies, from its rows
+//! and from the counts of the questions that a sampled log keeps no row of.
 //!
 //! Read-only, so the folding and the live read of the clock hours share them and cannot drift.
 
 use rusqlite::{Connection, OptionalExtension, params};
 use tadoru_core::{ClientName, Transport};
 
+use super::counted::{CountedHour, Facet, How, Tally as Counted};
 use super::{
-    Breakdown, LARGEST_CODE, LARGEST_TYPE, OTHER, Privacy, REMAINDER, Ranked, StoreError,
-    TOP_CODES_PER_HOUR, TOP_PER_HOUR, TOP_TYPES_PER_HOUR, TRANSPORTS, Top, Transports, address,
-    bands, hour_end,
+    Breakdown, LARGEST_CODE, LARGEST_TYPE, OTHER, Privacy, REMAINDER, Ranked, Source, StoreError,
+    TOP_CODES_PER_HOUR, TOP_PER_HOUR, TOP_TYPES_PER_HOUR, TRANSPORTS as ALL_TRANSPORTS, TRANSPORTS,
+    Top, Transports, address, bands, hour_end,
 };
 
-/// Every count of one hour, as the rows give it.
+/// Every count of one hour, as its rows and its counts give it.
 ///
 /// Counts of questions alone: an update row is not a question (`kind = 'query'`). The folding
 /// writes it as a bucket, and a read of the current hour uses it in place of one.
@@ -33,7 +35,7 @@ pub(crate) struct Bucket {
     pub bands: Option<bands::Bands>,
 }
 
-/// Count one hour from its rows. Read-only, so a read of the current hour and the folding
+/// Count one hour from its rows and its counts. Read-only, so a read of the current hour and the folding
 /// share it and cannot drift.
 ///
 /// An hour with no question gives the default bucket, all zeros, and no percentile is read.
@@ -105,10 +107,19 @@ pub(crate) fn bucket_of(
             },
         )
         .map_err(|error| StoreError::failed("counting an hour", &error))?;
+    // The questions that no row holds, from the counts of the hour, added to what the rows say.
+    let counts = CountedHour::of(connection, hour)?;
+    let in_rows = queries;
+    let (queries, blocked, cached, failed, breakdown) =
+        with_counts(&counts, (queries, blocked, cached, failed, breakdown));
     if queries == 0 {
         return Ok(Bucket::default());
     }
-    let bands = bands_of(connection, hour, queries)?;
+    let row_bands = match in_rows {
+        0 => Some(bands::Bands::EMPTY),
+        _ => bands_of(connection, hour, in_rows)?,
+    };
+    let bands = row_bands.and_then(|rows| bands_with_counts(&rows, &counts, queries));
 
     // A device is a name of `clients.toml`, or an address with no name. The two carry a prefix
     // each, so a client named `192.0.2.7` and the unnamed address 192.0.2.7 are two devices. A
@@ -193,11 +204,21 @@ pub(crate) fn bucket_of(
         if let Some(found) = bands
             .as_ref()
             .and_then(|bands| holding(bands, rank))
-            .map(|held| in_band(connection, hour, held))
+            .map(|held| in_band_with_counts(connection, hour, held, &counts))
             .transpose()?
             .flatten()
         {
             return Ok(found);
+        }
+        // No bands to place the rank in. Where counts hold questions, the rows alone answer, and
+        // an hour of counts alone answers the mean time of its counts.
+        if !counts.is_empty() {
+            if in_rows == 0 {
+                return Ok(mean_of(&counts));
+            }
+            let total = u128::from(in_rows.unsigned_abs());
+            let rank = bands::nearest_rank(total, share.unsigned_abs()).unwrap_or(1);
+            return row_at(connection, hour, ends, rank);
         }
         let offset = i64::try_from(rank - 1).unwrap_or(i64::MAX);
         connection
@@ -222,6 +243,159 @@ pub(crate) fn bucket_of(
         breakdown,
         bands,
     })
+}
+
+/// The counts of the rows of an hour, with the questions that its counts hold added. Each counted
+/// question counts once, in the facet of how it was answered, and its transport where it has one.
+fn with_counts(
+    counts: &CountedHour,
+    (queries, blocked, cached, failed, mut breakdown): (i64, i64, i64, i64, Breakdown),
+) -> (i64, i64, i64, i64, Breakdown) {
+    let (mut queries, mut blocked, mut cached, mut failed) = (queries, blocked, cached, failed);
+    let add = |to: &mut u64, by: u64| *to = to.saturating_add(by);
+    for (value, Counted { count, .. }) in counts.of_facet(Facet::How) {
+        let how = How::of(value);
+        let signed = i64::try_from(count).unwrap_or(i64::MAX);
+        queries = queries.saturating_add(signed);
+        if how.servfail {
+            failed = failed.saturating_add(signed);
+        }
+        if how.failure {
+            add(&mut breakdown.failures, count);
+        }
+        match how.source {
+            Some(Source::Blocked) => blocked = blocked.saturating_add(signed),
+            Some(Source::Cache) => cached = cached.saturating_add(signed),
+            Some(Source::Forwarded) => add(&mut breakdown.forwarded, count),
+            Some(Source::Recursed) => add(&mut breakdown.recursed, count),
+            Some(Source::Stale) => add(&mut breakdown.stale, count),
+            Some(Source::Synthesized) => add(&mut breakdown.synthesized, count),
+            Some(Source::Local) => {
+                add(&mut breakdown.local, count);
+                if how.authoritative {
+                    add(&mut breakdown.authoritative, count);
+                }
+            }
+            None => {}
+        }
+    }
+    for (value, Counted { count, .. }) in counts.of_facet(Facet::Transport) {
+        let transports = &mut breakdown.transports;
+        let slot = match usize::try_from(value)
+            .ok()
+            .and_then(|at| ALL_TRANSPORTS.get(at))
+        {
+            Some(Transport::Udp) => &mut transports.udp,
+            Some(Transport::Tcp) => &mut transports.tcp,
+            Some(Transport::Tls) => &mut transports.tls,
+            Some(Transport::Https) => &mut transports.https,
+            Some(Transport::Quic) => &mut transports.quic,
+            Some(Transport::Http3) => &mut transports.h3,
+            None => continue,
+        };
+        add(slot, count);
+    }
+    (queries, blocked, cached, failed, breakdown)
+}
+
+/// The bands of the rows of an hour with the bands of its counts added, for an hour of
+/// `questions` questions. `None` where they do not sum to it, as [`bands::Bands::of_hour`] says.
+fn bands_with_counts(
+    rows: &bands::Bands,
+    counts: &CountedHour,
+    questions: i64,
+) -> Option<bands::Bands> {
+    let mut sum = *rows.counts();
+    for (value, Counted { count, .. }) in counts.of_facet(Facet::Band) {
+        if let Some(slot) = usize::try_from(value).ok().and_then(|at| sum.get_mut(at)) {
+            *slot = slot.saturating_add(count);
+        }
+    }
+    bands::Bands::of_hour(sum, questions)
+}
+
+/// The counted questions of `band` in `counts`, and the mean of their times.
+fn counted_in_band(counts: &CountedHour, band: usize) -> Option<(u128, i64)> {
+    counts
+        .of_facet(Facet::Band)
+        .find(|(value, _)| usize::try_from(*value).ok() == Some(band))
+        .filter(|(_, tally)| tally.count > 0)
+        .map(|(_, tally)| {
+            let mean = tally.elapsed_us / i64::try_from(tally.count).unwrap_or(i64::MAX);
+            (u128::from(tally.count), mean)
+        })
+}
+
+/// [`in_band`] with the counted questions of the band among the rows, each at the mean time of the
+/// counts of that band. The rows of the band under that mean come first, then the counts, then
+/// the rest of the rows, so the answer stays in the band.
+fn in_band_with_counts(
+    connection: &Connection,
+    hour: i64,
+    (band, place): (usize, u128),
+    counts: &CountedHour,
+) -> Result<Option<i64>, StoreError> {
+    let Some((counted, mean)) = counted_in_band(counts, band) else {
+        return in_band(connection, hour, (band, place));
+    };
+    let below = rows_below(connection, hour, band, mean)?;
+    if place <= below {
+        return in_band(connection, hour, (band, place));
+    }
+    if place <= below + counted {
+        return Ok(Some(mean));
+    }
+    in_band(connection, hour, (band, place - counted))
+}
+
+/// How many questions of the rows of `hour` in `band` took less than `under` microseconds.
+fn rows_below(
+    connection: &Connection,
+    hour: i64,
+    band: usize,
+    under: i64,
+) -> Result<u128, StoreError> {
+    let lowest = band
+        .checked_sub(1)
+        .and_then(|below| bands::EDGES_US.get(below))
+        .copied()
+        .unwrap_or(i64::MIN);
+    connection
+        .query_row(
+            "SELECT COUNT(*) FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'
+                 AND +elapsed_us >= ?3 AND +elapsed_us < ?4",
+            params![hour, hour_end(hour), lowest, under],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|count| u128::from(count.unsigned_abs()))
+        .map_err(|error| StoreError::failed("reading a percentile beside the counts", &error))
+}
+
+/// The mean time of every counted question of an hour.
+fn mean_of(counts: &CountedHour) -> i64 {
+    let (count, sum) =
+        counts
+            .of_facet(Facet::Band)
+            .fold((0u64, 0i64), |(count, sum), (_, tally)| {
+                (
+                    count.saturating_add(tally.count),
+                    sum.saturating_add(tally.elapsed_us),
+                )
+            });
+    sum / i64::try_from(count.max(1)).unwrap_or(i64::MAX)
+}
+
+/// The time of the question of `rank` among the rows of an hour, in the order of time.
+fn row_at(connection: &Connection, hour: i64, ends: i64, rank: u128) -> Result<i64, StoreError> {
+    let offset = i64::try_from(rank.saturating_sub(1)).unwrap_or(i64::MAX);
+    connection
+        .query_row(
+            "SELECT elapsed_us FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'
+             ORDER BY elapsed_us LIMIT 1 OFFSET ?3",
+            params![hour, ends, offset],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("reading a percentile", &error))
 }
 
 /// Where the question of `rank`, counted from 1 in the order of time, is in `bands`: the band
@@ -352,7 +526,8 @@ fn bands_of(
     Ok(bands::Bands::of_hour(counts, questions))
 }
 
-/// One top list of one hour, with a row carrying the remainder, from the rows. Read-only.
+/// One top list of one hour, with a row carrying the remainder, from the rows, each weighed by the
+/// N of its run, and handed out from the totals of the hour with its counts. Read-only.
 ///
 /// A caller that reads this and `bucket_of` for one answer runs them inside one transaction or
 /// snapshot, so they see the same rows.
@@ -376,14 +551,18 @@ pub(crate) fn top_of(
         return Ok(Vec::new());
     }
     let ends = hour_end(hour);
+    // Each row weighs the N of the sample that kept it, so the list stands for the questions that
+    // no row holds. Where no run is past 1, every weight is 1 and the list is the rows' own.
+    let weight = super::runs::weight_of_hour(connection, hour)?;
 
     let mut statement = connection
         .prepare(&format!(
-            "SELECT {column}, COUNT(*), COALESCE(SUM(source = 'blocked'), 0)
+            "SELECT {column}, SUM({weight}) AS weighed,
+                    COALESCE(SUM(CASE WHEN source = 'blocked' THEN {weight} ELSE 0 END), 0)
              FROM queries
              WHERE at >= ?1 AND at < ?2 AND kind = 'query' AND {column} IS NOT NULL
              GROUP BY {column}
-             ORDER BY COUNT(*) DESC, {column}
+             ORDER BY weighed DESC, {column}
              LIMIT ?3"
         ))
         .map_err(|error| StoreError::failed("reading a top list", &error))?;
@@ -418,32 +597,71 @@ pub(crate) fn top_of(
     list.retain(|ranked| ranked.key != OTHER);
 
     // Everything the list left out, in one row: the questions of the hour less the listed ones.
+    let (queries, blocked) = totals_of(connection, hour)?;
+    Ok(hand_out(list, queries, blocked))
+}
+
+/// The questions and the blocked questions of `hour`: its rows and its counts.
+fn totals_of(connection: &Connection, hour: i64) -> Result<(u64, u64), StoreError> {
     let (queries, blocked) = connection
         .query_row(
             "SELECT COUNT(*), COALESCE(SUM(source = 'blocked'), 0)
              FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'",
-            params![hour, ends],
+            params![hour, hour_end(hour)],
             |row| Ok((row.get::<_, u64>(0)?, row.get::<_, u64>(1)?)),
         )
         .map_err(|error| StoreError::failed("reading the remainder of a top list", &error))?;
-    let listed = list.iter().fold((0u64, 0u64), |sum, ranked| {
-        (
-            sum.0.saturating_add(ranked.queries),
-            sum.1.saturating_add(ranked.blocked),
-        )
-    });
-    let rest = (
-        queries.saturating_sub(listed.0),
-        blocked.saturating_sub(listed.1),
-    );
-    if rest.0 > 0 {
+    let counts = CountedHour::of(connection, hour)?;
+    let counted_blocked: u64 = counts
+        .of_facet(Facet::How)
+        .filter(|(value, _)| How::of(*value).source == Some(Source::Blocked))
+        .map(|(_, tally)| tally.count)
+        .sum();
+    Ok((
+        queries.saturating_add(counts.questions()),
+        blocked.saturating_add(counted_blocked),
+    ))
+}
+
+/// A list of keys, ranked by their weighed figures, handed out from the exact totals of their
+/// hour: `queries` questions and `blocked` blocked, with `blocked <= queries`.
+///
+/// Weighed figures stand for questions that no row holds, so they can pass the totals, or fall
+/// short of them. In rank order, each key takes the smaller of its weight and what is left of the
+/// questions, and a key left with none leaves the list. Then each takes the smallest of its
+/// weighed blocked count, its questions and what is left of the blocked. [`OTHER`] takes the
+/// questions left, and of the blocked as many as its questions hold. Any blocked left go to the
+/// keys in rank order, each up to its questions. So the list sums to exactly the totals, and no
+/// row, `other` too, holds more blocked than questions. With every weight 1 the figures are the
+/// rows' own and nothing moves.
+pub(crate) fn hand_out(mut list: Vec<Ranked>, queries: u64, blocked: u64) -> Vec<Ranked> {
+    let mut questions_left = queries;
+    for ranked in &mut list {
+        ranked.queries = ranked.queries.min(questions_left);
+        questions_left -= ranked.queries;
+    }
+    list.retain(|ranked| ranked.queries > 0);
+    let mut blocked_left = blocked.min(queries);
+    for ranked in &mut list {
+        ranked.blocked = ranked.blocked.min(ranked.queries).min(blocked_left);
+        blocked_left -= ranked.blocked;
+    }
+    let other_blocked = blocked_left.min(questions_left);
+    blocked_left -= other_blocked;
+    for ranked in &mut list {
+        let room = ranked.queries - ranked.blocked;
+        let given = room.min(blocked_left);
+        ranked.blocked += given;
+        blocked_left -= given;
+    }
+    if questions_left > 0 {
         list.push(Ranked {
             key: OTHER.to_owned(),
-            queries: rest.0,
-            blocked: rest.1,
+            queries: questions_left,
+            blocked: other_blocked,
         });
     }
-    Ok(list)
+    list
 }
 
 /// What [`tally_of`] counts the questions of an hour by.
@@ -501,7 +719,8 @@ pub struct BlockedRanked {
     pub blocked: u64,
 }
 
-/// The record types or the response codes of one hour, from the rows, the most frequent first.
+/// The record types or the response codes of one hour, from the rows and the counts, the most
+/// frequent first.
 /// Read-only, as [`bucket_of`] is, so the folding and a read of the current hour share it.
 ///
 /// Questions alone (`kind = 'query'`). The list holds at most [`TOP_TYPES_PER_HOUR`] types or
@@ -517,9 +736,21 @@ pub(crate) fn tally_of(
     hour: i64,
     which: Tally,
 ) -> Result<Vec<Tallied>, StoreError> {
-    let (column, largest, most) = match which {
-        Tally::Types => ("qtype", LARGEST_TYPE, TOP_TYPES_PER_HOUR),
-        Tally::Codes => ("rcode", LARGEST_CODE, TOP_CODES_PER_HOUR),
+    let (column, largest, most, facet) = match which {
+        Tally::Types => ("qtype", LARGEST_TYPE, TOP_TYPES_PER_HOUR, Facet::Type),
+        Tally::Codes => ("rcode", LARGEST_CODE, TOP_CODES_PER_HOUR, Facet::Code),
+    };
+    let counts = CountedHour::of(connection, hour)?;
+    let counted: Vec<(i64, u64)> = counts
+        .of_facet(facet)
+        .filter(|(value, _)| (0..=largest).contains(value))
+        .map(|(value, tally)| (value, tally.count))
+        .collect();
+    // With counts, every value of the rows is read, so a value that the counts make frequent is
+    // ranked by its whole count. Without, the list of the rows alone, as before.
+    let limit = match counted.is_empty() {
+        true => most,
+        false => usize::MAX,
     };
     let ends = hour_end(hour);
     let mut statement = connection
@@ -533,7 +764,12 @@ pub(crate) fn tally_of(
         .map_err(|error| StoreError::failed("reading the types or codes of an hour", &error))?;
     let rows = statement
         .query_map(
-            params![hour, ends, largest, i64::try_from(most).unwrap_or(i64::MAX)],
+            params![
+                hour,
+                ends,
+                largest,
+                i64::try_from(limit).unwrap_or(i64::MAX)
+            ],
             |row| {
                 Ok(Tallied {
                     key: row.get(0)?,
@@ -549,13 +785,27 @@ pub(crate) fn tally_of(
         })?);
     }
 
+    if !counted.is_empty() {
+        for (key, count) in counted {
+            match list.iter_mut().find(|tallied| tallied.key == key) {
+                Some(tallied) => tallied.queries = tallied.queries.saturating_add(count),
+                None => list.push(Tallied {
+                    key,
+                    queries: count,
+                }),
+            }
+        }
+        list.sort_by(|a, b| b.queries.cmp(&a.queries).then(a.key.cmp(&b.key)));
+        list.truncate(most);
+    }
     let questions: u64 = connection
         .query_row(
             "SELECT COUNT(*) FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'",
             params![hour, ends],
-            |row| row.get(0),
+            |row| row.get::<_, u64>(0),
         )
-        .map_err(|error| StoreError::failed("reading the questions of an hour", &error))?;
+        .map_err(|error| StoreError::failed("reading the questions of an hour", &error))?
+        .saturating_add(counts.questions());
     let listed = list
         .iter()
         .fold(0u64, |sum, tallied| sum.saturating_add(tallied.queries));
@@ -569,13 +819,14 @@ pub(crate) fn tally_of(
     Ok(list)
 }
 
-/// The names of one hour with the most blocked questions, from the rows, the most first, with a
-/// row under [`OTHER`] for the rest. Read-only, as [`top_of`] is.
+/// The names of one hour with the most blocked questions, from the rows, each weighed by the N of
+/// its run, the most first, with a row under [`OTHER`] for the rest. Read-only, as [`top_of`] is.
 ///
 /// Ranked by the blocked questions, not by every question, so a name blocked 50 times in an hour
 /// of busier names is in this list and in the `other` of `stats_domains`. At most
 /// [`TOP_PER_HOUR`] names. The remainder holds every blocked question of the hour that the list
-/// leaves out, one with no name included, so the rows sum to `blocked` of the hour.
+/// leaves out, one with no name included and one that only the counts hold, so the rows sum to
+/// `blocked` of the hour.
 ///
 /// Empty where `store_names` is off in `reading`, as the list of names is.
 pub(crate) fn blocked_of(
@@ -590,15 +841,16 @@ pub(crate) fn blocked_of(
     // A name that reads `other` is the key of the remainder, so it stays out of the list and
     // joins the remainder. Left out here and not after the `LIMIT`, so the list still holds as
     // many names as it may.
+    let weight = super::runs::weight_of_hour(connection, hour)?;
     let mut statement = connection
-        .prepare(
-            "SELECT name, COUNT(*) FROM queries
+        .prepare(&format!(
+            "SELECT name, SUM({weight}) AS weighed FROM queries
              WHERE at >= ?1 AND at < ?2 AND kind = 'query' AND source = 'blocked'
                AND name IS NOT NULL AND name <> ?3
              GROUP BY name
-             ORDER BY COUNT(*) DESC, name
-             LIMIT ?4",
-        )
+             ORDER BY weighed DESC, name
+             LIMIT ?4"
+        ))
         .map_err(|error| StoreError::failed("reading the blocked names of an hour", &error))?;
     let rows = statement
         .query_map(
@@ -625,18 +877,16 @@ pub(crate) fn blocked_of(
         );
     }
 
-    let blocked: u64 = connection
-        .query_row(
-            "SELECT COALESCE(SUM(source = 'blocked'), 0)
-             FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'",
-            params![hour, ends],
-            |row| row.get(0),
-        )
-        .map_err(|error| StoreError::failed("reading the blocked questions of an hour", &error))?;
-    let listed = list
-        .iter()
-        .fold(0u64, |sum, ranked| sum.saturating_add(ranked.blocked));
-    let rest = blocked.saturating_sub(listed);
+    // Handed out from the blocked questions of the hour, its counts with them, as `hand_out` does
+    // for a list of every question: a weighed figure can pass the total.
+    let (_, blocked) = totals_of(connection, hour)?;
+    let mut left = blocked;
+    for ranked in &mut list {
+        ranked.blocked = ranked.blocked.min(left);
+        left -= ranked.blocked;
+    }
+    list.retain(|ranked| ranked.blocked > 0);
+    let rest = left;
     if rest > 0 {
         list.push(BlockedRanked {
             key: OTHER.to_owned(),

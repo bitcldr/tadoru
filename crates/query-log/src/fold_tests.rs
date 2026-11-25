@@ -144,7 +144,15 @@ fn a_write_of_a_fold_puts_down_what_was_read() {
     };
     let write = |fold: HourFold, newest: i64| {
         connection.execute_batch("BEGIN").unwrap();
-        write_folds(connection, &[fold], newest).unwrap();
+        write_folds(
+            connection,
+            &[fold],
+            Marks {
+                rows: newest,
+                counted: 0,
+            },
+        )
+        .unwrap();
         connection.execute_batch("COMMIT").unwrap();
     };
 

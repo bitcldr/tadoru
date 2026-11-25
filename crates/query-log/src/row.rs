@@ -24,7 +24,7 @@ use tadoru_core::{ClientName, Destination, GroupName, Transport, Validation};
 
 use crate::{
     BlockOrigin, Kind, MAX_CHAIN_TEXT, MAX_NAME_TEXT, MAX_PATH_TEXT, MAX_ROW_CODES, MAX_ROW_TEXT,
-    MAX_RULE_TEXT, PolicyState, Privacy, Source, cut,
+    MAX_RULE_TEXT, OneIn, PolicyState, Privacy, Source, cut,
 };
 
 /// What the query path knows of one answered query, before the privacy settings.
@@ -177,6 +177,9 @@ pub struct QueryRow {
     pub(crate) names: Option<NameFacts>,
     /// The facts that `store_clients` covers, or `None` where it was off.
     pub(crate) clients: Option<ClientFacts>,
+    /// The N of the sample that kept this question, set by [`QueryRow::kept_one_in`]. `None` for
+    /// every other row, an update or a transfer, which takes no part in the runs of N.
+    pub(crate) one_in: Option<OneIn>,
 }
 
 /// The facts of a row that `store_names` covers: each is a name, or names part of one.
@@ -280,6 +283,18 @@ impl QueryRow {
             authoritative,
             names,
             clients,
+            one_in: None,
+        }
+    }
+
+    /// This row, kept as one question in `one_in`: in the lists of its hour it weighs `one_in`,
+    /// for the questions of its sample that no row holds. Held in memory only, and written as a
+    /// run of N where it differs from the row before.
+    #[must_use]
+    pub fn kept_one_in(self, one_in: OneIn) -> Self {
+        Self {
+            one_in: Some(one_in),
+            ..self
         }
     }
 
@@ -471,6 +486,7 @@ impl fmt::Debug for QueryRow {
             authoritative,
             names,
             clients,
+            one_in,
         } = self;
         out.debug_struct("QueryRow")
             .field("at", at)
@@ -488,6 +504,7 @@ impl fmt::Debug for QueryRow {
             .field("authoritative", authoritative)
             .field("names", names)
             .field("clients", clients)
+            .field("one_in", one_in)
             .finish()
     }
 }

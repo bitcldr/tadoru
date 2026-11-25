@@ -42,7 +42,12 @@ pub use crate::row::{QueryFacts, QueryRow};
 const TARGET: &str = "state::telemetry";
 
 mod address;
+mod counted;
+#[cfg(test)]
+mod counted_tests;
 mod hour;
+mod runs;
+pub use counted::{OneIn, QueryCount};
 pub use hour::{BlockedRanked, BlockedTop, RankedTop, Tallied};
 pub(crate) use hour::{Bucket, Tally, blocked_of, bucket_of, tally_of, top_of};
 #[cfg(test)]
@@ -1490,6 +1495,47 @@ const MIGRATIONS: &[Migration] = &[
         SELECT copy_reached('sequenced');
     ",
     },
+    Migration {
+        version: 21,
+        statements: "
+        -- A log that keeps one question in N as a row, and counts every other one (`counted.rs`).
+        -- Only new tables: a column added to `queries` would read every row of it, because the
+        -- table is `STRICT`, and a full log on a slow disk would wait minutes for it. So the step
+        -- costs the same on any file, and its prepare checks no room.
+        --
+        -- The counts of the questions that no row holds: one row for each hour, facet and value.
+        -- A flush deletes a row it adds to and writes it again, so a new id puts the hour past the
+        -- watermark below. `AUTOINCREMENT`, so a prune of the newest counted rows never gives an
+        -- id at or below the watermark again.
+        CREATE TABLE queries_counted (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            hour           INTEGER NOT NULL,
+            facet          INTEGER NOT NULL,
+            value          INTEGER NOT NULL,
+            count          INTEGER NOT NULL CHECK (count >= 1),
+            elapsed_us_sum INTEGER NOT NULL DEFAULT 0
+        ) STRICT;
+        CREATE UNIQUE INDEX queries_counted_by_value ON queries_counted (hour, facet, value);
+        -- How far the folding has read `queries_counted`, as `stats_watermark` says it of `queries`.
+        -- A table of its own, so no existing table changes.
+        CREATE TABLE counted_watermark (
+            id         INTEGER PRIMARY KEY CHECK (id = 1),
+            counted_id INTEGER NOT NULL
+        ) STRICT;
+        INSERT INTO counted_watermark (id, counted_id) VALUES (1, 0);
+        -- The runs of rows kept under one N: each starts at the id of its first row, and a row
+        -- weighs the N of its run in the lists of its hour. A row before any run weighs 1.
+        CREATE TABLE sample_runs (
+            first_id INTEGER PRIMARY KEY,
+            one_in   INTEGER NOT NULL CHECK (one_in >= 1)
+        ) STRICT;
+        -- The hours that a question was skipped in, or kept under N above 1: their lists are not
+        -- the whole truth. Kept as long as the hourly counts.
+        CREATE TABLE stats_sampled (
+            hour INTEGER PRIMARY KEY
+        ) STRICT;
+    ",
+    },
 ];
 
 /// The query log's database.
@@ -2071,6 +2117,8 @@ pub struct QueryLog {
     stage: Arc<Stage>,
     /// The live state of the store, whose count a redaction voids.
     live: Arc<Live>,
+    /// The questions that [`QueryLog::keeps`] was asked about, shared by every clone.
+    seen: Arc<AtomicU64>,
 }
 
 /// What a column holds, for a redaction that clears it.
@@ -2144,6 +2192,8 @@ impl Column {
 )]
 enum Work {
     Row(QueryRow),
+    /// A question that the log keeps no row of.
+    Count(QueryCount),
     /// Fold the rows into buckets, and say what the pass did.
     Fold {
         done: std::sync::mpsc::Sender<Result<Folded, StoreError>>,
@@ -2173,19 +2223,7 @@ impl QueryLog {
         // The queue bounds rows, and the bounds of the texts that `QueryRow::new` cuts make it
         // bound memory as well.
         let at = row.at();
-        let lost = match self.rows.try_send(Work::Row(row)) {
-            Ok(()) => return,
-            Err(std::sync::mpsc::TrySendError::Full(_)) => Loss::QueueFull,
-            // The writer thread has ended, so nothing will write the row.
-            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => Loss::LogOff,
-        };
-        // The row's own moment, so the gap is recorded against the interval
-        // it fell in rather than the moment the writer noticed.
-        self.dropped.record(at);
-        if lost == Loss::QueueFull {
-            self.dropped.queue_was_full();
-        }
-        lost.count(1);
+        self.send_or_lose(Work::Row(row), at);
     }
 
     /// How many rows have been dropped and not yet written down.
@@ -2656,6 +2694,7 @@ impl TelemetryStore {
                 dropped,
                 stage: Arc::clone(&stage),
                 live: Arc::clone(&live),
+                seen: Arc::default(),
             },
             store: Self {
                 file,
@@ -3232,6 +3271,7 @@ fn write_rows(
         memory: file.held(),
         stage,
         refused: std::cell::Cell::new(false),
+        counts: std::cell::RefCell::default(),
     };
     let mut batch = Vec::with_capacity(BATCH);
     // A give-back that the budget of the open paused goes on at the first pass.
@@ -3286,10 +3326,13 @@ fn write_rows(
             };
             match received {
                 Ok(Work::Row(row)) => batch.push(row),
+                Ok(Work::Count(count)) => sink.count(&count),
                 // The batch first, so a redaction never runs before rows that were
-                // recorded ahead of it and would then keep the value.
+                // recorded ahead of it and would then keep the value. The counts too, so the
+                // fold reads them and the redaction of `client` keeps their transports.
                 Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
                     sink.write(&mut batch);
+                    sink.flush_counts(counted::When::Now);
                     timing.lap(upkeep::Part::Flush);
                     let part = match work {
                         Work::Redact { .. } => upkeep::Part::Redact,
@@ -3320,6 +3363,7 @@ fn write_rows(
         written_batches::took(path, wrote);
         timing.lap(upkeep::Part::Other);
         sink.write(&mut batch);
+        sink.flush_counts(counted::When::Due);
         timing.lap(upkeep::Part::Write);
 
         let passed = close_pass(
@@ -3929,6 +3973,10 @@ fn count_while_off(
             dropped.record(row.at);
             Loss::LogOff.count(1);
         }
+        Work::Count(count) => {
+            dropped.record(count.at);
+            Loss::LogOff.count(1);
+        }
         Work::Fold { done } => {
             let _ = done.send(Err(StoreError::Off));
         }
@@ -4088,6 +4136,8 @@ struct Sink<'a> {
     stage: &'a Stage,
     /// Whether a write of this pass was refused, so the stall stays to the end of the pass.
     refused: std::cell::Cell<bool>,
+    /// The questions that wait for a flush of their counts.
+    counts: std::cell::RefCell<counted::Counts>,
 }
 
 impl Sink<'_> {
@@ -4349,7 +4399,7 @@ fn do_work_checked(
             live,
             done,
         } => (column, purge, who, at, live, done),
-        Work::Row(_) => return,
+        Work::Row(_) | Work::Count(_) => return,
     };
     // A redaction of `client` folds the rows that wait before it clears them, and the fold needs
     // the switches. Before the first reload it refuses, ahead of every write and of the measure
@@ -4643,6 +4693,10 @@ fn drain(
                     batch.push(row);
                     empty = false;
                 }
+                Ok(Work::Count(count)) => {
+                    sink.count(&count);
+                    empty = false;
+                }
                 // A redaction asked for as the server stops is still done, because
                 // somebody asking for a value to go does not mean "unless you are
                 // busy".
@@ -4650,6 +4704,7 @@ fn drain(
                 // through the check of its room.
                 Ok(work @ (Work::Redact { .. } | Work::Fold { .. })) => {
                     sink.write(&mut batch);
+                    sink.flush_counts(counted::When::Now);
                     do_work_within(sink, work, scrub, folding, path);
                     if off_unguarded(sink.stage, path) {
                         return;
@@ -4663,6 +4718,7 @@ fn drain(
         // handled a fold and nothing else left the batch empty, and stopping there
         // left the rows behind it unwritten. Found by review.
         if empty {
+            sink.flush_counts(counted::When::Now);
             return;
         }
 
@@ -4689,6 +4745,7 @@ fn drain(
             }
         }
     }
+    sink.flush_counts(counted::When::Now);
 }
 
 /// How many batches a shutdown writes at most.
@@ -4720,6 +4777,8 @@ fn write_batch(
         )?;
         // The text of the name of each row in turn, so a batch grows one buffer.
         let mut text = String::new();
+        // The runs of N, and the hours that this batch marks as sampled.
+        let mut runs = runs::Writing::default();
         for row in rows {
             // One read of the switches for each row, just before its insert, rather than one a
             // batch or one a column. A switch covers several columns, and a change that lands
@@ -4801,6 +4860,7 @@ fn write_batch(
                 row.at.div_euclid(HOUR_MS).saturating_mul(HOUR_MS),
                 connection.last_insert_rowid(),
             );
+            runs.after(connection, row)?;
         }
         Ok(())
     };
@@ -5864,6 +5924,7 @@ mod tests {
             dropped: Arc::new(Dropped::default()),
             stage: Arc::new(Stage::new(Lifecycle::Ready)),
             live: Arc::default(),
+            seen: Arc::default(),
         };
 
         for at in 0..100 {
@@ -6871,6 +6932,7 @@ mod tests {
                 dropped: Arc::default(),
                 stage: Arc::new(Stage::new(Lifecycle::Ready)),
                 live: Arc::default(),
+                seen: Arc::default(),
             };
             // The first fills the queue, and the next two find it full.
             for at in [1, 2, 3] {
@@ -6930,6 +6992,7 @@ mod tests {
             memory: None,
             stage: &stage,
             refused: std::cell::Cell::new(false),
+            counts: std::cell::RefCell::default(),
         };
         metrics::with_local_recorder(&tally, || {
             drain(
@@ -9355,6 +9418,16 @@ impl Reader {
                     |row| row.get(0),
                 )
                 .map_err(|error| StoreError::failed(FAILED, &error))?;
+            // An hour that a sampled log kept one question in N of, folded or live: its list stands
+            // for questions that no row holds, so it is not the whole truth even where it sums.
+            let sampled: bool = self
+                .connection
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM stats_sampled WHERE hour >= ?1 AND hour <= ?2)",
+                    params![from, to],
+                    |row| row.get(0),
+                )
+                .map_err(|error| StoreError::failed(FAILED, &error))?;
             let table = ("stats_blocked", "name");
             let names_since = self.names_since(table, from, to, &replaced, live_since)?;
             let names_missing = match names_since {
@@ -9363,7 +9436,7 @@ impl Reader {
             };
             Ok(BlockedTop {
                 names,
-                exact: whole && !partial,
+                exact: whole && !partial && !sampled,
                 names_since,
                 names_missing,
             })
@@ -9561,7 +9634,7 @@ fn aggregate_within(
     if hours.is_empty() {
         return Ok(Folded {
             hours: 0,
-            folded_to: newest,
+            folded_to: newest.rows,
             more: false,
         });
     }
@@ -9582,7 +9655,7 @@ fn aggregate_within(
             admit::writer::clear_data_aim();
             Ok(Folded {
                 hours: hours.len(),
-                folded_to: newest,
+                folded_to: newest.rows,
                 more,
             })
         }
@@ -9593,10 +9666,16 @@ fn aggregate_within(
     }
 }
 
-/// The hours of the next pass, the last row that it folds, and whether rows wait past it. No
-/// hour where nothing is past the watermark, and then the row is the watermark.
-fn pending(connection: &Connection, most: usize) -> Result<(Vec<i64>, i64, bool), StoreError> {
-    let watermark = watermark_of(connection)?;
+/// The hours of the next pass, the last row and the last counted row that it folds, and whether
+/// rows or counted rows wait past them. No hour where nothing is past either watermark, and then
+/// the marks are the watermarks.
+///
+/// Two runs, the rows past their watermark and then the counted rows past theirs, share the
+/// [`HOURS_PER_PASS`] of one pass. Each run is cut the same way: before its first row of an hour
+/// that does not fit. An hour that the rows brought in takes no more room for its counted rows.
+fn pending(connection: &Connection, most: usize) -> Result<(Vec<i64>, Marks, bool), StoreError> {
+    let marks = marks_of(connection)?;
+    let watermark = marks.rows;
 
     // The hours with something new in them, and how far this pass reaches. By
     // **insertion** order, because a row's own time is when its query arrived and a
@@ -9638,8 +9717,9 @@ fn pending(connection: &Connection, most: usize) -> Result<(Vec<i64>, i64, bool)
             }
         }
     }
+    let (counted, counted_stop) = counted_run(connection, marks.counted, most, &mut hours)?;
     if hours.is_empty() {
-        return Ok((hours, watermark, false));
+        return Ok((hours, marks, false));
     }
     // The last row of the run: every row past the watermark, or every row before the first
     // row of the hour that ended it.
@@ -9652,7 +9732,82 @@ fn pending(connection: &Connection, most: usize) -> Result<(Vec<i64>, i64, bool)
         .map_err(|error| StoreError::failed("looking for the end of a pass", &error))?
         .unwrap_or(watermark);
     // A pass that a 25th hour ended has rows behind it.
-    Ok((hours, newest, stop.is_some()))
+    let newest = Marks {
+        rows: newest,
+        counted,
+    };
+    Ok((hours, newest, stop.is_some() || counted_stop))
+}
+
+/// The run of the counted rows past `watermark`: the hours it adds to `hours` while they fit
+/// `most`, the last counted row it reaches, and whether counted rows wait past it.
+fn counted_run(
+    connection: &Connection,
+    watermark: i64,
+    most: usize,
+    hours: &mut Vec<i64>,
+) -> Result<(i64, bool), StoreError> {
+    let failed = |error: rusqlite::Error| StoreError::failed("looking for counts to fold", &error);
+    let mut stop = None;
+    {
+        let mut statement = connection
+            .prepare_cached(
+                "SELECT hour, MIN(id) AS first FROM queries_counted
+                 WHERE id > ?1 GROUP BY hour ORDER BY first LIMIT ?2",
+            )
+            .map_err(failed)?;
+        let found = statement
+            .query_map(
+                params![watermark, i64::try_from(2 * most + 1).unwrap_or(i64::MAX)],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .map_err(failed)?;
+        for row in found {
+            let (hour, first) = row.map_err(failed)?;
+            if hours.contains(&hour) {
+                continue;
+            }
+            if hours.len() < most {
+                hours.push(hour);
+            } else {
+                stop = Some(first);
+                break;
+            }
+        }
+    }
+    let newest: Option<i64> = connection
+        .query_row(
+            "SELECT MAX(id) FROM queries_counted WHERE id > ?1 AND id < ?2",
+            params![watermark, stop.unwrap_or(i64::MAX)],
+            |row| row.get(0),
+        )
+        .map_err(failed)?;
+    Ok((newest.unwrap_or(watermark), stop.is_some()))
+}
+
+/// How far the folding has read: the rows of `queries` and the counted rows of `queries_counted`,
+/// each by its insertion order.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Marks {
+    pub(crate) rows: i64,
+    pub(crate) counted: i64,
+}
+
+/// The two watermarks of the folding, 0 before the first pass.
+pub(crate) fn marks_of(connection: &Connection) -> Result<Marks, StoreError> {
+    let counted = connection
+        .query_row(
+            "SELECT counted_id FROM counted_watermark WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| StoreError::failed("reading the watermark of the counts", &error))?
+        .unwrap_or(0);
+    Ok(Marks {
+        rows: watermark_of(connection)?,
+        counted,
+    })
 }
 
 /// The last row that the folding reached, 0 before the first pass.
@@ -9698,7 +9853,7 @@ fn fold_pending(connection: &Connection, privacy: &Switches) -> Result<(), Store
 fn fold_hours(
     connection: &Connection,
     hours: &[i64],
-    newest: i64,
+    newest: Marks,
     privacy: &Switches,
 ) -> Result<(), StoreError> {
     fold_hours_within(connection, hours, newest, privacy, &|_, _| Ok(()))
@@ -9708,7 +9863,7 @@ fn fold_hours(
 fn fold_hours_within(
     connection: &Connection,
     hours: &[i64],
-    newest: i64,
+    newest: Marks,
     privacy: &Switches,
     room: FoldRoom<'_>,
 ) -> Result<(), StoreError> {
@@ -9894,7 +10049,11 @@ fn read_hour(connection: &Connection, hour: i64, reading: Privacy) -> Result<Hou
 
 /// Write what the fold read of its hours, and move the watermark to `newest`, inside the
 /// transaction of the caller. Each write of a list counts the pages that it takes and gives back.
-fn write_folds(connection: &Connection, folds: &[HourFold], newest: i64) -> Result<(), StoreError> {
+fn write_folds(
+    connection: &Connection,
+    folds: &[HourFold],
+    newest: Marks,
+) -> Result<(), StoreError> {
     #[cfg(test)]
     if fail_a_fold::take() {
         return Err(StoreError::Failed {
@@ -9915,9 +10074,16 @@ fn write_folds(connection: &Connection, folds: &[HourFold], newest: i64) -> Resu
         .execute(
             "INSERT INTO stats_watermark (id, folded_rowid) VALUES (1, ?1)
              ON CONFLICT (id) DO UPDATE SET folded_rowid = excluded.folded_rowid",
-            params![newest],
+            params![newest.rows],
         )
         .map_err(|error| StoreError::failed("moving the stats watermark", &error))?;
+    connection
+        .execute(
+            "INSERT INTO counted_watermark (id, counted_id) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET counted_id = excluded.counted_id",
+            params![newest.counted],
+        )
+        .map_err(|error| StoreError::failed("moving the watermark of the counts", &error))?;
     Ok(())
 }
 
