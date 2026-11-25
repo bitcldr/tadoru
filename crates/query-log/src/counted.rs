@@ -323,10 +323,15 @@ impl Counts {
     }
 
     /// Whether a flush is due: counts that wait [`FLUSH_EVERY`] since the last flush, or a map past
-    /// `most` values, which is [`MOST_VALUES`] on the disk and less in memory, so a flush fits the
-    /// reserve of its room.
+    /// `most` values. While counts are held back from a flush that was refused or failed, only the
+    /// time makes a flush due, so a held map past its bound does not try a flush at each count.
     pub(crate) fn due(&self, most: usize) -> bool {
-        !self.is_empty() && (self.last_flush.elapsed() >= FLUSH_EVERY || self.values.len() > most)
+        let waited = self.last_flush.elapsed() >= FLUSH_EVERY;
+        !self.is_empty()
+            && match self.held_back {
+                Some(_) => waited,
+                None => waited || self.values.len() > most,
+            }
     }
 
     /// Whether the counts of `hour` have no types and codes known yet, so the caller seeds them
@@ -438,13 +443,49 @@ impl Taken {
         pieces
     }
 
-    /// The questions of each hour, and their times, for a flush that did not commit.
-    pub(crate) fn spans(&self) -> impl Iterator<Item = &Span> {
-        self.spans.values()
+    /// The questions that this map holds of `hour`: the largest sum of its counts over one facet.
+    /// Each of how, code, type and band counts every question once, so a piece cut from a flush,
+    /// which can hold some facets of an hour and not others, still counts the questions it stands
+    /// for.
+    pub(crate) fn questions_of(&self, hour: i64) -> u64 {
+        let mut sums: BTreeMap<Facet, u64> = BTreeMap::new();
+        for ((_, facet, _), tally) in self
+            .values
+            .range((hour, Facet::How, i64::MIN)..=(hour, Facet::Band, i64::MAX))
+        {
+            let sum = sums.entry(*facet).or_default();
+            *sum = sum.saturating_add(tally.count);
+        }
+        sums.into_values().max().unwrap_or(0)
     }
 
     pub(crate) fn questions(&self) -> u64 {
-        self.spans.values().map(|span| span.questions).sum()
+        self.spans.keys().map(|&hour| self.questions_of(hour)).sum()
+    }
+
+    /// The oldest whole hours of the map, with their spans, past `most` values, for a map held back
+    /// so long that it passes its bound: they go, and the rest stays.
+    pub(crate) fn oldest_past(&mut self, most: usize) -> Taken {
+        let mut lost = Taken::default();
+        while self.values.len() > most {
+            let Some((&hour, _)) = self.spans.iter().next() else {
+                break;
+            };
+            let keys: Vec<_> = self
+                .values
+                .range((hour, Facet::How, i64::MIN)..=(hour, Facet::Band, i64::MAX))
+                .map(|(key, _)| *key)
+                .collect();
+            for key in keys {
+                if let Some(tally) = self.values.remove(&key) {
+                    lost.values.insert(key, tally);
+                }
+            }
+            if let Some(span) = self.spans.remove(&hour) {
+                lost.spans.insert(hour, span);
+            }
+        }
+        lost
     }
 }
 
@@ -706,8 +747,9 @@ impl super::Sink<'_> {
         most
     }
 
-    /// Flush the counts `when` says. A flush that does not commit, or that a store in memory has no
-    /// room for, loses its counts, and counts them lost over the times of their hours.
+    /// Flush the counts `when` says. A piece of a flush that does not commit, or that a store in
+    /// memory has no room for, goes back to the map for the next flush, which the time alone makes
+    /// due while counts are held back.
     pub(crate) fn flush_counts(&self, when: When) {
         let mut counts = self.counts.borrow_mut();
         // The same cadence in memory as on the disk: the pieces keep each write within the
@@ -719,8 +761,15 @@ impl super::Sink<'_> {
         if !go {
             return;
         }
-        let taken = counts.take();
+        let why = counts.held_back();
+        let mut taken = counts.take();
         drop(counts);
+        // A map held back past twice its bound loses its oldest whole hours first, with every
+        // question of each, and the rest is cut in pieces.
+        let lost = taken.oldest_past(2 * MOST_VALUES);
+        if !lost.spans.is_empty() {
+            self.lose(&lost, why.unwrap_or(super::Loss::StoreFull));
+        }
         // In memory each piece fits the reserve, and is admitted on its own, as a batch of rows is
         // cut in pieces. A piece with no room, or that does not commit, goes back to the map for the
         // next flush, so the facets of an hour reach the file together. A map that holds back more
@@ -750,14 +799,7 @@ impl super::Sink<'_> {
             let Some(loss) = failed else {
                 continue;
             };
-            let mut counts = self.counts.borrow_mut();
-            match counts.values.len() + piece.values() > 2 * MOST_VALUES {
-                true => {
-                    drop(counts);
-                    self.lose(&piece, loss);
-                }
-                false => counts.put_back(piece, loss),
-            }
+            self.counts.borrow_mut().put_back(piece, loss);
         }
     }
 
@@ -779,8 +821,11 @@ impl super::Sink<'_> {
 
     fn lose(&self, taken: &Taken, loss: super::Loss) {
         loss.count(taken.questions());
-        for span in taken.spans() {
-            self.dropped.record_many(span);
+        for (&hour, span) in &taken.spans {
+            self.dropped.record_many(&Span {
+                questions: taken.questions_of(hour),
+                ..*span
+            });
         }
     }
 }

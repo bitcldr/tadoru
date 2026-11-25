@@ -793,8 +793,9 @@ fn a_flood_of_types_in_memory_loses_no_count() {
                 sink.count(&QueryCount::new(&facts, Privacy::STORE_ALL));
                 sink.flush_counts(counted::When::Due);
             }
+            // One flush a window, so the cap of the hour holds across flushes in memory too.
+            sink.flush_counts(counted::When::Now);
         }
-        sink.flush_counts(counted::When::Now);
     });
     hook::clear(held.path());
     assert_eq!(tally.of("dns_querylog_dropped_total{reason=store_full}"), 0);
@@ -871,6 +872,118 @@ fn the_pieces_of_a_flush_reach_the_file_together() {
     let bucket = bucket_of(sink.connection, hour, Privacy::STORE_ALL).unwrap();
     assert!(bucket.bands.is_some(), "the hour has no bands");
     assert_eq!(dropped.total(), 0);
+}
+
+/// A sink of a store in memory over `connection`, for the tests of the counts below.
+fn memory_sink<'s>(
+    connection: &'s mut Connection,
+    held: &'s mount::Held,
+    parts: &'s (Arc<Dropped>, Switches, Live, Stage),
+) -> Sink<'s> {
+    Sink {
+        connection,
+        dropped: &parts.0,
+        privacy: &parts.1,
+        live: &parts.2,
+        memory: Some(held),
+        stage: &parts.3,
+        refused: std::cell::Cell::new(false),
+        counts: std::cell::RefCell::default(),
+    }
+}
+
+/// A piece of a flush that holds no value of how the questions were answered, refused and lost at
+/// the stop, still counts the questions of its hour: one hour in two pieces, the second, of bands
+/// alone, refused by a trigger, then lost. Break: count a lost piece by its values of how alone,
+/// and nothing is counted.
+#[test]
+fn a_lost_piece_with_no_how_counts_the_questions_of_its_hour() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let (placed, mut connection) = placed(&roots);
+    let held = placed.file.held().unwrap();
+    let parts = (
+        Arc::<Dropped>::default(),
+        everything(),
+        Live::default(),
+        Stage::new(Lifecycle::Ready),
+    );
+    connection
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE INSERT ON queries_counted WHEN NEW.facet = 4
+             BEGIN SELECT RAISE(ABORT, 'a test refuses the bands'); END",
+        )
+        .unwrap();
+    let sink = memory_sink(&mut connection, held, &parts);
+    let most = sink.piece_values();
+    let hour = 400 * 24 * HOUR_MS;
+    let questions = most;
+    for n in 0..questions {
+        let facts = QueryFacts {
+            transport: Some(Transport::Udp),
+            elapsed: std::time::Duration::from_micros(bands::EDGES_US[n % 10] as u64),
+            ..t::facts(hour + 10 + n as i64, 1 + n as u16, 0, Source::Forwarded)
+        };
+        sink.count(&QueryCount::new(&facts, Privacy::STORE_ALL));
+    }
+    sink.flush_counts(counted::When::Now);
+    sink.lose_held_back();
+    assert_eq!(
+        parts.0.take(),
+        Some(Window {
+            lost: questions as u64,
+            first_at: hour + 10,
+            last_at: hour + 10 + questions as i64 - 1,
+        })
+    );
+}
+
+/// While counts are held back, only the time makes a flush due: a held map past its bound tries
+/// no flush at each count, so the room is not measured again and the stall is not set again.
+/// Break: let the size of the map make a flush due while counts are held back, and the next count
+/// tries one.
+#[test]
+fn a_held_back_map_waits_the_time_of_a_flush() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let (placed, mut connection) = placed(&roots);
+    let held = placed.file.held().unwrap();
+    let parts = (
+        Arc::<Dropped>::default(),
+        everything(),
+        Live::default(),
+        Stage::new(Lifecycle::Ready),
+    );
+    let sink = memory_sink(&mut connection, held, &parts);
+    let count = |hour: i64, qtype: u16| {
+        let facts = QueryFacts {
+            elapsed: std::time::Duration::from_micros(100),
+            ..t::facts(hour, qtype, 0, Source::Forwarded)
+        };
+        QueryCount::new(&facts, Privacy::STORE_ALL)
+    };
+    // Past the bound of the map: 20 hours of 256 types.
+    for at in 0..20 {
+        for qtype in 1..=256 {
+            sink.count(&count(400 * 24 * HOUR_MS + at * HOUR_MS, qtype));
+        }
+    }
+    hook::give_free(held.path(), MIB);
+    sink.flush_counts(counted::When::Now);
+    assert!(
+        parts.3.stall.lock().unwrap().is_some(),
+        "the flush was not refused"
+    );
+    *parts.3.stall.lock().unwrap() = None;
+    sink.count(&count(400 * 24 * HOUR_MS, 1));
+    sink.flush_counts(counted::When::Due);
+    hook::clear(held.path());
+    assert_eq!(
+        *parts.3.stall.lock().unwrap(),
+        None,
+        "a held map tried a flush at a count"
+    );
+    assert_eq!(parts.0.total(), 0);
 }
 
 /// For the check of a release, on a real tmpfs of 16 MiB that root mounts, named by
