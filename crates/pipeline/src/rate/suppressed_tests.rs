@@ -243,7 +243,8 @@ fn a_cut_drops_the_holds_of_the_table_met_least_recently() {
 /// Places that another caller frees while a cut reads the table end the cut: it drops nothing more
 /// and takes one of them. Two callers that both met a full table otherwise both cut, and the second
 /// dropped the holds met most recently while places stood free. Break: ask for no place in the drop
-/// passes, and the cut drops half of what is left.
+/// passes, and the cut drops every hold left in the shard of the name, the half it counted at the
+/// read, so that shard ends with the new hold alone.
 #[test]
 fn a_cut_drops_nothing_where_another_freed_places() {
     let held = Suppressed::sharded(Grouping::DEFAULT, 2, 64);
@@ -348,6 +349,73 @@ fn every_older_hold_goes_before_the_ties_at_the_cut() {
         .filter(|at| held.holds(prefix(*at), &asked, later))
         .count();
     assert_eq!(kept, 12, "twelve of the ties at the cut stay");
+}
+
+/// A place is asked for again before each shard of the drop, not once after the read: places that
+/// another caller frees after the first shard dropped nothing end the cut before the second, which
+/// keeps its holds. Break: ask once right after the read and not in the loop, and the second shard
+/// loses its oldest holds.
+#[test]
+fn a_cut_asks_for_a_place_before_each_shard() {
+    let held = Suppressed::sharded(Grouping::DEFAULT, 2, 64);
+    let start = Instant::now();
+    let asked = question("slow.example.com");
+    let old = elsewhere(&held, &asked.name);
+    let recent = start + Duration::from_millis(10);
+    for at in 0..32 {
+        held.hold(prefix(at), &old, start);
+        held.hold(prefix(at), &asked, recent);
+    }
+    let mine = held.index(&asked.name);
+    // Before the second shard of the drop: another caller frees one place of the shard of the
+    // name, where the first drop found nothing older than the cut.
+    *lock_held(&held.before_shard.0) = Some(Box::new(move |table: &Suppressed, reached| {
+        if reached == 1 {
+            let mut shard = lock_held(&table.shards[mine]);
+            let one = shard.map.keys().next().cloned().unwrap();
+            shard.map.remove(&one);
+            table.give_back(1);
+        }
+    }));
+    let later = start + Duration::from_millis(20);
+    held.hold(prefix(32), &asked, later);
+    let sizes = sizes(&held);
+    assert_eq!(sizes[1 - mine], 32, "the second shard was cut: {sizes:?}");
+    assert_eq!(sizes[mine], 32, "{sizes:?}");
+    assert!(
+        held.holds(prefix(32), &asked, later),
+        "the new hold is kept"
+    );
+}
+
+/// Where every hold at or below the time of the cut is met between the read and the drop, nothing
+/// is older than the cut, no place comes free, and the new hold is not kept: the name walks once
+/// more, and the table keeps its bound. This is the case that the doc of `make_room` names.
+#[test]
+fn a_cut_that_finds_every_old_hold_met_keeps_no_new_hold() {
+    let held = Suppressed::sharded(Grouping::DEFAULT, 2, 64);
+    let start = Instant::now();
+    let asked = question("slow.example.com");
+    let old = elsewhere(&held, &asked.name);
+    let recent = start + Duration::from_millis(10);
+    for at in 0..32 {
+        held.hold(prefix(at), &old, start);
+        held.hold(prefix(at), &asked, recent);
+    }
+    let later = start + Duration::from_millis(20);
+    let touched = old.clone();
+    *lock_held(&held.after_read.0) = Some(Box::new(move |table: &Suppressed| {
+        for at in 0..32 {
+            assert!(table.holds(prefix(at), &touched, later));
+        }
+    }));
+    held.hold(prefix(32), &asked, later);
+    assert!(
+        !held.holds(prefix(32), &asked, later),
+        "a hold went in with no place"
+    );
+    assert_eq!(held.len(), 64);
+    assert_eq!(sizes(&held).iter().sum::<usize>(), 64);
 }
 
 /// The wire bytes of `fail<at>.example.com` with the case of each letter of the first label flipped

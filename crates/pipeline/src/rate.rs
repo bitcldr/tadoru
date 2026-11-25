@@ -1708,9 +1708,13 @@ pub struct Suppressed {
     /// with no shard held.
     #[cfg(test)]
     after_read: RoomHook,
+    /// What a test runs in the drop of a cut of the older half, before it asks for a place ahead
+    /// of each shard, with the count of shards it reached before and no shard held.
+    #[cfg(test)]
+    before_shard: ShardHook,
 }
 
-/// What a test runs at [`Suppressed`]'s `after_room`.
+/// What a test runs once at [`Suppressed`]'s `after_room` or `after_read`.
 #[cfg(test)]
 #[derive(Default)]
 struct RoomHook(Mutex<Option<Box<RoomFn>>>);
@@ -1723,6 +1727,22 @@ type RoomFn = dyn FnOnce(&Suppressed) + Send;
 impl std::fmt::Debug for RoomHook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("RoomHook")
+    }
+}
+
+/// What a test runs at [`Suppressed`]'s `before_shard`, each time it is reached.
+#[cfg(test)]
+#[derive(Default)]
+struct ShardHook(Mutex<Option<Box<ShardFn>>>);
+
+/// The function of a [`ShardHook`].
+#[cfg(test)]
+type ShardFn = dyn FnMut(&Suppressed, usize) + Send;
+
+#[cfg(test)]
+impl std::fmt::Debug for ShardHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ShardHook")
     }
 }
 
@@ -1780,6 +1800,8 @@ impl Suppressed {
             after_room: RoomHook::default(),
             #[cfg(test)]
             after_read: RoomHook::default(),
+            #[cfg(test)]
+            before_shard: ShardHook::default(),
         }
     }
 
@@ -1837,9 +1859,11 @@ impl Suppressed {
 
     /// Make room in a full table for a hold of shard `at`, with no shard held, and keep one place
     /// for it: the holds that ended in each other shard, and where none did, the half of the whole
-    /// table met least recently ([`Suppressed::drop_older_half_of_table`]). `false` only where
-    /// every shard is empty and every place is kept by a hold on its way in, which a table of
-    /// thousands of places does not meet.
+    /// table met least recently ([`Suppressed::drop_older_half_of_table`]). `false` where no place
+    /// came free: every shard is empty and every place is kept by a hold on its way in, or every
+    /// hold at or below the time of the cut was met or written again between its read and its
+    /// drop, so it is newer than the cut and nothing went. The new hold is then not kept, and the
+    /// name walks once more; a table of thousands of places meets neither in practice.
     fn make_room(&self, at: usize, now: Instant) -> bool {
         let shards = self.shards.len();
         for index in (1..shards).map(|step| (at + step) & (shards - 1)) {
@@ -1904,10 +1928,19 @@ impl Suppressed {
             hook(self);
         }
         let (mut dropped, mut kept) = (0, false);
+        #[cfg(test)]
+        let mut reached = 0;
         for strict in [true, false] {
             for shard in order() {
                 if dropped >= half {
                     break;
+                }
+                #[cfg(test)]
+                {
+                    if let Some(hook) = lock_held(&self.before_shard.0).as_mut() {
+                        hook(self, reached);
+                    }
+                    reached += 1;
                 }
                 if !kept && self.take_place() {
                     return true;
