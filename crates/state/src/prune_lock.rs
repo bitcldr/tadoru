@@ -7,7 +7,8 @@
 //! exclusive, and the prune tries it exclusive with no wait and skips its tick where it is busy. No
 //! configuration command takes it, so a backup still holds up no command. The archive carries no
 //! journal today, so the hold only orders a backup against the prune. It is there for a backup that
-//! copies the journals.
+//! copies the journals. A start of the server that moves a damaged query log aside takes it
+//! exclusive with no wait too, so no backup copies the query log while it moves.
 //!
 //! The lock is an advisory `flock` on `prune.lock` in the state root, with the rules of
 //! [`crate::flock`]. The kernel lets it go when its process ends, by any means, so a killed backup

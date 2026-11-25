@@ -1514,7 +1514,7 @@ fn read_running(
     reloading
         .reload
         .serve_telemetry(telemetry_place::served(&asked));
-    telemetry.writer.place(asked);
+    telemetry_place::place(&mut telemetry.writer, asked, roots);
     Ok(held)
 }
 

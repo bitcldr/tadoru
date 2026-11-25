@@ -83,6 +83,7 @@ mod guard_tests;
 mod held_tests;
 #[cfg(test)]
 mod hourly_tests;
+mod keep_out;
 mod latency;
 #[cfg(test)]
 mod latency_tests;
@@ -275,6 +276,7 @@ pub(crate) mod gate {
 
 pub use admit::{Full, Unmeasured};
 pub use filter::{Filter, MAX_VALUES, NameFilter, NamePart, Values};
+pub use keep_out::{Hold, KeepBackupsOut};
 pub use latency::Latency;
 use live::Live;
 pub use live::{LIVE_EVERY, LIVE_ROWS, LIVE_WAIT};
@@ -2013,7 +2015,7 @@ const OPENING_STOP_WAIT: Duration = Duration::from_secs(5);
 /// itself.
 enum Opened {
     Now(Box<Connection>, mount::StoreFile),
-    InThread(std::sync::mpsc::Receiver<Asked>),
+    InThread(std::sync::mpsc::Receiver<keep_out::Placing>),
 }
 
 /// What a caller needs to write rows, and what it needs to read them.
@@ -2467,7 +2469,7 @@ pub struct Writer {
     stage: Arc<Stage>,
     /// Where the place of the store goes, once. Dropped at the stop, so a writer that waits for
     /// its place ends at once.
-    places: Option<std::sync::mpsc::SyncSender<Asked>>,
+    places: Option<std::sync::mpsc::SyncSender<keep_out::Placing>>,
 }
 
 impl Drop for Writer {
@@ -2509,8 +2511,18 @@ impl Writer {
     /// from the running revision. The start never waits for it, and a place that does not settle
     /// turns telemetry off with its reason, while DNS runs. Only the first call counts.
     pub fn place(&mut self, asked: Asked) {
+        self.placing(asked, None);
+    }
+
+    /// [`Writer::place`], with the hold that keeps a backup out while a start moves a damaged file
+    /// aside. The server gives it. A start with none leaves a damaged file where it is.
+    pub fn place_keeping(&mut self, asked: Asked, keep_out: Arc<dyn KeepBackupsOut>) {
+        self.placing(asked, Some(keep_out));
+    }
+
+    fn placing(&mut self, asked: Asked, keep_out: Option<Arc<dyn KeepBackupsOut>>) {
         if let Some(places) = self.places.take() {
-            let _ = places.send(asked);
+            let _ = places.send(keep_out::Placing { asked, keep_out });
         }
     }
 }
@@ -3440,13 +3452,13 @@ fn said_ready(began: Instant, dropped: &Dropped, path: &Path) {
 /// first: the stop drops the sender, so a writer that waits for its place ends at once. The
 /// reason of each but the stop is kept for the health (`Stage::turn_off`).
 fn place_in_thread(
-    places: &std::sync::mpsc::Receiver<Asked>,
+    places: &std::sync::mpsc::Receiver<keep_out::Placing>,
     stage: &Stage,
     stopping: &std::sync::atomic::AtomicBool,
     limits: &Limits,
     file: &std::sync::OnceLock<mount::StoreFile>,
 ) -> Option<(Connection, mount::StoreFile)> {
-    let Ok(asked) = places.recv() else {
+    let Ok(keep_out::Placing { asked, keep_out }) = places.recv() else {
         stage.reach(Lifecycle::Failed);
         tracing::debug!(target: TARGET, "the stop came before the query log had its place, so it is not opened");
         return None;
@@ -3514,7 +3526,7 @@ fn place_in_thread(
         }
         Ok(())
     };
-    open_in_thread(&placed.file, stage, stopping, &record)
+    open_in_thread(&placed.file, stage, stopping, &record, keep_out.as_deref())
         .map(|connection| (connection, placed.file))
 }
 
@@ -3531,6 +3543,7 @@ fn open_in_thread(
     stage: &Stage,
     stopping: &std::sync::atomic::AtomicBool,
     before_ready: &dyn Fn() -> Result<(), Off>,
+    _keep_out: Option<&dyn KeepBackupsOut>,
 ) -> Option<Connection> {
     let path = file.path();
     let moved = || Off::Moved {
