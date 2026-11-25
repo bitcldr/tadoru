@@ -115,8 +115,27 @@ fn inodes(state: &Path) -> Vec<(String, Option<u64>)> {
         .collect()
 }
 
-/// A server on `dir` that listens on `port` alone, and the steps of its start as it logs them.
-fn started(dir: &Path, port: u16) -> (Child, Receiver<String>) {
+/// A server that a test started. Its drop kills it and reaps it, so a test that fails leaves no
+/// server running.
+struct Server(Child);
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// What the steps of [`started`] give when the query log says that it is open: its store is then at
+/// the newest version, and ready.
+const QUERY_LOG_OPEN: &str = "query log open";
+
+/// A server on `dir` that listens on `port` alone, and the steps of its start as it logs them,
+/// with [`QUERY_LOG_OPEN`] among them. Where `gate` names a file, the writer of the query log waits
+/// inside the step of its last migration while the file is there.
+// The gate across processes is built only with debug assertions.
+#[cfg(debug_assertions)]
+fn started(dir: &Path, port: u16, gate: Option<&Path>) -> (Server, Receiver<String>) {
     let config = dir.join("config");
     let runtime = dir.join("run");
     std::fs::create_dir_all(&config).unwrap();
@@ -126,19 +145,30 @@ fn started(dir: &Path, port: u16) -> (Child, Receiver<String>) {
         format!("listen = [\"127.0.0.1:{port}\"]\nmetrics_listen = \"\"\nlog_format = \"json\"\n"),
     )
     .unwrap();
-    let mut process = Command::new(BINARY)
+    let mut command = Command::new(BINARY);
+    command
         .arg("--data-dir")
         .arg(dir)
         .arg("--runtime-dir")
         .arg(&runtime)
-        .env("TADORU_LOG", "warn,tadoru::start=debug")
+        .env(
+            "TADORU_LOG",
+            "warn,tadoru::start=debug,state::telemetry=info",
+        )
         .env_remove("TADORU_LOG_FORMAT")
         .env_remove("RUST_LOG")
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("the server starts");
-    let stdout = process.stdout.take().unwrap();
+        .stderr(Stdio::null());
+    if let Some(gate) = gate {
+        let mut asked =
+            std::ffi::OsString::from(format!("{}:", query_log::gate::Point::CopyCopied.label()));
+        asked.push(gate);
+        command
+            .env(query_log::gate::VARIABLE, asked)
+            .env(query_log::gate::ROOT, dir.join("state"));
+    }
+    let mut process = Server(command.spawn().expect("the server starts"));
+    let stdout = process.0.stdout.take().unwrap();
     let (sent, received) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in std::io::BufReader::new(stdout).lines() {
@@ -148,6 +178,20 @@ fn started(dir: &Path, port: u16) -> (Child, Receiver<String>) {
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
                 continue;
             };
+            // Of the query log, only the line that says it is open counts: no other line of it is
+            // a step or a deleted copy.
+            if value["target"]
+                .as_str()
+                .is_some_and(|target| target.starts_with("state::telemetry"))
+            {
+                if value["target"] == "state::telemetry"
+                    && value["message"] == "the query log is open"
+                    && sent.send(String::from(QUERY_LOG_OPEN)).is_err()
+                {
+                    return;
+                }
+                continue;
+            }
             let said = value["step"]
                 .as_str()
                 .map(str::to_owned)
@@ -180,19 +224,45 @@ fn steps_until(steps: &Receiver<String>, last: &str) -> Vec<String> {
     seen
 }
 
+/// Wait, within a minute, until the gate across processes at `gate` holds the writer of the query
+/// log.
+#[cfg(debug_assertions)]
+fn held_at(gate: &Path, server: &mut Server) {
+    let reached = query_log::gate::reached_marker(gate);
+    let began = std::time::Instant::now();
+    while !reached.exists() {
+        assert!(
+            server.0.try_wait().unwrap().is_none(),
+            "the server ended before the query log reached its gate"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(60),
+            "the query log did not reach its gate"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A root that a start made: a rewrite beside the running server is refused and changes no store;
 /// once it is stopped, the rewrite rewrites each store, and the next start deletes the copies that
-/// a rewrite left and serves. Breaks: no claim (the rewrite runs beside the server); no sweep at
-/// the start (the copies stay).
+/// a rewrite left and serves. The writer of the query log opens its store on its own thread, and
+/// the start does not wait for it, so a gate holds it inside its last migration until the refused
+/// rewrite is done, and the server is stopped only once the query log said it is open: a rewrite
+/// refuses a store below the newest version. Breaks: no claim (the rewrite runs beside the
+/// server); no sweep at the start (the copies stay); a stop right after the timer, with no wait for
+/// the open of the query log (the rewrite refuses `telemetry.sqlite` at the version before).
 #[cfg(debug_assertions)]
 #[test]
 fn a_stopped_root_is_rewritten_and_the_server_starts_on_it() {
     let dir = tempfile::tempdir().unwrap();
     let port = common::port();
     let state = dir.path().join("state");
-    let (mut first, steps) = started(dir.path(), port);
+    let gate = dir.path().join("gate");
+    std::fs::write(&gate, b"").unwrap();
+    let (mut first, steps) = started(dir.path(), port, Some(&gate));
     let seen = steps_until(&steps, "timer");
     assert_eq!(seen.last().map(String::as_str), Some("timer"), "{seen:?}");
+    held_at(&gate, &mut first);
 
     let before = inodes(&state);
     let refused = rewrite(dir.path(), &[]);
@@ -203,8 +273,14 @@ fn a_stopped_root_is_rewritten_and_the_server_starts_on_it() {
         "{said}"
     );
     assert_eq!(inodes(&state), before);
-    let _ = first.kill();
-    let _ = first.wait();
+    std::fs::remove_file(&gate).unwrap();
+    let seen = steps_until(&steps, QUERY_LOG_OPEN);
+    drop(first);
+    assert_eq!(
+        seen.last().map(String::as_str),
+        Some(QUERY_LOG_OPEN),
+        "{seen:?}"
+    );
 
     let done = rewrite(dir.path(), &[]);
     let out = text(&done.stdout);
@@ -223,10 +299,9 @@ fn a_stopped_root_is_rewritten_and_the_server_starts_on_it() {
     for name in ["auth.sqlite.rewrite", "telemetry.sqlite.rewrite-journal"] {
         std::fs::write(state.join(name), b"a copy that a rewrite left").unwrap();
     }
-    let (mut second, steps) = started(dir.path(), port);
+    let (second, steps) = started(dir.path(), port, None);
     let seen = steps_until(&steps, "timer");
-    let _ = second.kill();
-    let _ = second.wait();
+    drop(second);
     assert_eq!(seen.last().map(String::as_str), Some("timer"), "{seen:?}");
     for name in ["auth.sqlite.rewrite", "telemetry.sqlite.rewrite-journal"] {
         assert!(!state.join(name).exists(), "{name}");
