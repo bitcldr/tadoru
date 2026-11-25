@@ -44,6 +44,8 @@ const TARGET: &str = "state::telemetry";
 mod address;
 mod counted;
 #[cfg(test)]
+mod counted_review_tests;
+#[cfg(test)]
 mod counted_tests;
 #[cfg(test)]
 mod counted_upkeep_tests;
@@ -3339,7 +3341,11 @@ fn write_rows(
             };
             match received {
                 Ok(Work::Row(row)) => batch.push(row),
-                Ok(Work::Count(count)) => sink.count(&count),
+                Ok(Work::Count(count)) => {
+                    sink.count(&count);
+                    // A map past its bound flushes at once, not at the end of the turn.
+                    sink.flush_counts(counted::When::Due);
+                }
                 // The batch first, so a redaction never runs before rows that were
                 // recorded ahead of it and would then keep the value. The counts too, so the
                 // fold reads them and the redaction of `client` keeps their transports.
@@ -3353,6 +3359,8 @@ fn write_rows(
                     };
                     do_work_within(&mut sink, work, &mut scrub, &mut folding, path);
                     if off_unguarded(sink.stage, path) {
+                        // The log writes no more, so the counts that wait are lost, and counted.
+                        sink.lose_counts(Loss::LogOff);
                         folding.stop();
                         scrub.leave_at_off(path);
                         let_go_of_the_room();
@@ -3395,6 +3403,7 @@ fn write_rows(
             FoldTurnIn::Runs,
         );
         if passed == Pass::Off {
+            sink.lose_counts(Loss::LogOff);
             folding.stop();
             // A scrub that is owed waits for the next start, and its gauge goes to 0.
             scrub.leave_at_off(path);
@@ -3420,8 +3429,10 @@ fn write_rows(
         }
 
         if !open {
-            // The queue is closed and drained. Everything above ran one last
-            // time, so what was in flight is on disk.
+            // The queue is closed and drained, and the rows of this turn are written. The counts
+            // that wait are flushed now: the handle can close before the stop is set, and the
+            // flush of the turn waits for its 5 s.
+            sink.flush_counts(counted::When::Now);
             return Ended::Stopped;
         }
     }
@@ -4729,6 +4740,7 @@ fn drain(
                     sink.flush_counts(counted::When::Now);
                     do_work_within(sink, work, scrub, folding, path);
                     if off_unguarded(sink.stage, path) {
+                        sink.lose_counts(Loss::LogOff);
                         return;
                     }
                     empty = false;
@@ -9324,7 +9336,9 @@ impl Reader {
     /// the rows holds it where its list has no `other` row, or, with `store_names` off, where its
     /// folded list sums to the blocked questions of the rows, with no `other` row. A live hour that
     /// the read did not count, past [`LIVE_ROWS`] or after a wait of [`LIVE_WAIT`], does not: its
-    /// bucket is short of its newest rows. A range with no hour is exact, with no names.
+    /// bucket is short of its newest rows. A range with no hour is exact, with no names. An hour of
+    /// a sampled log, in `stats_sampled`, is never exact, folded or live: its list stands for
+    /// questions that no row holds.
     ///
     /// `names_since` is the oldest hour of the range whose list of blocked names holds a name, as
     /// [`Reader::top`] says.
@@ -9637,8 +9651,8 @@ fn as_json(value: &impl serde::Serialize) -> Result<String, StoreError> {
 
 /// Fold the rows written since the last pass into hourly buckets.
 ///
-/// Every hour that has a row newer than the watermark is rebuilt from the rows of
-/// that hour, and the watermark moves to the newest row folded. Rebuilding rather
+/// Every hour that has a row or a counted row newer than its watermark is rebuilt from the rows
+/// and the counts of that hour, and both watermarks move to the newest ones folded. Rebuilding rather
 /// than adding is what makes this idempotent: running it twice over one range
 /// writes the same buckets, so a crash in the middle costs nothing but the work.
 ///
@@ -9917,7 +9931,8 @@ fn fold_hours_within(
     write_folds(connection, &folds, newest)
 }
 
-/// What the fold read of one hour: all that its write needs, from the rows of the hour alone.
+/// What the fold read of one hour: all that its write needs, from the rows and the counts of the
+/// hour alone.
 ///
 /// A pass holds one for each of its hours, at most [`HOURS_PER_PASS`], until it writes them. An
 /// hour holds at most 3,053 rows: 1001 names, 1001 clients and 1001 blocked names with their

@@ -74,6 +74,16 @@ fn newest(connection: &Connection) -> rusqlite::Result<u32> {
 /// same whatever the updates and transfers of the hour.
 pub(crate) fn weight_of_hour(connection: &Connection, hour: i64) -> Result<String, StoreError> {
     let failed = |error: rusqlite::Error| StoreError::failed("reading the runs of an hour", &error);
+    // No run at all, as in a log that never sampled: every row weighs 1, and the time index of the
+    // hour is not walked.
+    let any: bool = connection
+        .query_row("SELECT EXISTS (SELECT 1 FROM sample_runs)", [], |row| {
+            row.get(0)
+        })
+        .map_err(failed)?;
+    if !any {
+        return Ok(String::from("1"));
+    }
     let (first, last): (Option<i64>, Option<i64>) = connection
         .query_row(
             "SELECT MIN(id), MAX(id) FROM queries WHERE at >= ?1 AND at < ?2",

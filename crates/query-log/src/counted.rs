@@ -240,6 +240,10 @@ pub(crate) struct Span {
 #[derive(Debug)]
 pub(crate) struct Counts {
     values: BTreeMap<(i64, Facet, i64), Tally>,
+    /// The distinct values of each facet of each hour in the map, past which a new type or code
+    /// goes under [`OVER_THE_CAP`] here already, so the map and the bound of its flush stay small
+    /// under a flood.
+    distinct: BTreeMap<(i64, Facet), i64>,
     spans: BTreeMap<i64, Span>,
     last_flush: Instant,
 }
@@ -248,6 +252,7 @@ impl Default for Counts {
     fn default() -> Self {
         Self {
             values: BTreeMap::new(),
+            distinct: BTreeMap::new(),
             spans: BTreeMap::new(),
             last_flush: Instant::now(),
         }
@@ -261,6 +266,20 @@ impl Counts {
         let hour = count.at.div_euclid(HOUR_MS).saturating_mul(HOUR_MS);
         let elapsed_us = i64::try_from(count.elapsed.as_micros()).unwrap_or(i64::MAX);
         let mut put = |facet: Facet, value: i64, elapsed: i64| {
+            let known = self.values.contains_key(&(hour, facet, value));
+            let value = match facet.cap() {
+                Some(cap) if !known && value != OVER_THE_CAP => {
+                    let distinct = self.distinct.entry((hour, facet)).or_insert(0);
+                    match *distinct >= cap {
+                        true => OVER_THE_CAP,
+                        false => {
+                            *distinct += 1;
+                            value
+                        }
+                    }
+                }
+                _ => value,
+            };
             let tally = self.values.entry((hour, facet, value)).or_default();
             tally.count = tally.count.saturating_add(1);
             tally.elapsed_us = tally.elapsed_us.saturating_add(elapsed);
@@ -313,6 +332,7 @@ impl Counts {
     /// Take the map for a flush, and start the time of the next one.
     pub(crate) fn take(&mut self) -> Taken {
         self.last_flush = Instant::now();
+        self.distinct.clear();
         Taken {
             values: std::mem::take(&mut self.values),
             spans: std::mem::take(&mut self.spans),
@@ -342,11 +362,17 @@ impl Taken {
 /// `stats_sampled`. A value of an hour that has a row already is read, deleted and written again
 /// with the sum, so its new id is past the watermark of the counted rows. A type or a code new to
 /// an hour that holds its cap of them goes under [`OVER_THE_CAP`].
-pub(crate) fn flush(connection: &Connection, taken: &Taken) -> Result<(), StoreError> {
+/// A transport counted while `store_clients` was on is left out where `privacy` has it off now, as
+/// the writer leaves it out of a row at the moment of its insert.
+pub(crate) fn flush(
+    connection: &Connection,
+    taken: &Taken,
+    privacy: Privacy,
+) -> Result<(), StoreError> {
     connection
         .execute_batch("BEGIN IMMEDIATE")
         .map_err(|error| StoreError::failed("starting a flush of the counts", &error))?;
-    let written = write(connection, taken);
+    let written = write(connection, taken, privacy);
     let ended = match written {
         Ok(()) => connection.execute_batch("COMMIT"),
         Err(_) => connection.execute_batch("ROLLBACK"),
@@ -361,7 +387,7 @@ pub(crate) fn flush(connection: &Connection, taken: &Taken) -> Result<(), StoreE
     written
 }
 
-fn write(connection: &Connection, taken: &Taken) -> Result<(), StoreError> {
+fn write(connection: &Connection, taken: &Taken, privacy: Privacy) -> Result<(), StoreError> {
     let failed = |error: rusqlite::Error| StoreError::failed("writing the counts", &error);
     let mut find = connection
         .prepare_cached(
@@ -389,6 +415,9 @@ fn write(connection: &Connection, taken: &Taken) -> Result<(), StoreError> {
     for &hour in taken.spans.keys() {
         sampled.execute([hour]).map_err(failed)?;
         for facet in Facet::ALL {
+            if facet == Facet::Transport && !privacy.store_clients {
+                continue;
+            }
             // The values of this facet of this hour, with those past the cap moved under one key.
             let mut values: BTreeMap<i64, Tally> = BTreeMap::new();
             let mut stored = match facet.cap() {
@@ -562,10 +591,6 @@ pub(crate) enum When {
     Now,
 }
 
-/// A counted row in a store in memory: its cells of the table and of its index, as a row of a
-/// list counts them, with room for its numbers.
-const COUNTED_ROW_BOUND: u64 = 160;
-
 impl super::Sink<'_> {
     /// Add one count to the map of the writer.
     pub(crate) fn count(&self, count: &QueryCount) {
@@ -583,9 +608,7 @@ impl super::Sink<'_> {
         if !go {
             return;
         }
-        let bound = (counts.values() as u64)
-            .saturating_mul(COUNTED_ROW_BOUND)
-            .saturating_add(super::admit::batch_bound());
+        let bound = super::admit::flush_bound(counts.values() as u64);
         let taken = counts.take();
         drop(counts);
         if self.memory.is_some()
@@ -595,10 +618,17 @@ impl super::Sink<'_> {
             self.lose(&taken, loss);
             return;
         }
-        if let Err(error) = flush(self.connection, &taken) {
+        if let Err(error) = flush(self.connection, &taken, self.privacy.reading()) {
             tracing::error!(target: TARGET, %error, questions = taken.questions(), "could not write the counts of the query log");
             self.lose(&taken, super::Loss::WriteFailed);
         }
+    }
+
+    /// Count every count that waits as lost to `loss`, for a writer that turns off and writes no
+    /// more.
+    pub(crate) fn lose_counts(&self, loss: super::Loss) {
+        let taken = self.counts.borrow_mut().take();
+        self.lose(&taken, loss);
     }
 
     fn lose(&self, taken: &Taken, loss: super::Loss) {
@@ -610,11 +640,13 @@ impl super::Sink<'_> {
 }
 
 /// Delete the counted rows of the hours that end at or before `cutoff`, the cutoff of the rows by
-/// age, so the counts of an hour go with its last row and never while a row of it stays.
+/// age, and at or before the oldest row that stays: a prune by age that stopped early leaves rows
+/// of an hour, and the counts of that hour stay with them.
 pub(crate) fn prune_by_age(connection: &Connection, cutoff: i64) -> Result<usize, StoreError> {
     connection
         .execute(
-            "DELETE FROM queries_counted WHERE hour <= ?1 - ?2",
+            "DELETE FROM queries_counted
+              WHERE hour <= MIN(?1, COALESCE((SELECT MIN(at) FROM queries), ?1)) - ?2",
             params![cutoff, HOUR_MS],
         )
         .map_err(|error| StoreError::failed("pruning the counts by age", &error))
@@ -627,11 +659,13 @@ pub(crate) fn prune_older_than_rows(
     connection: &Connection,
     chunk: i64,
 ) -> rusqlite::Result<usize> {
+    // Whole hours, so the facets of one hour never part: a chunk of rows a few hundred counted
+    // rows of one hour each, and at least one hour.
     connection.execute(
-        "DELETE FROM queries_counted WHERE id IN
-             (SELECT id FROM queries_counted
+        "DELETE FROM queries_counted WHERE hour IN
+             (SELECT DISTINCT hour FROM queries_counted
                WHERE hour <= COALESCE((SELECT MIN(at) FROM queries), ?2) - ?1
-               ORDER BY hour LIMIT ?3)",
+               ORDER BY hour LIMIT MAX(1, ?3 / 512))",
         params![HOUR_MS, i64::MAX, chunk],
     )
 }

@@ -441,7 +441,9 @@ fn trial(
         let (all_written, all_dropped) = counts(handle);
         written = all_written - written_before;
         dropped = all_dropped - dropped_before;
-        if written + dropped >= kept {
+        // The dropped counter counts the questions of lost counts too, so only the rows written
+        // end the wait early: a trial with a drop waits out the drain and is not clean.
+        if written >= kept {
             break;
         }
         std::thread::sleep(Duration::from_millis(100));

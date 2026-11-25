@@ -1433,6 +1433,42 @@ pub(super) mod between_writes {
     }
 }
 
+/// Counts flushed while a pass holds its snapshot are folded by the next pass: the flush deletes the
+/// row of the value and writes it again with a new id, past what the snapshot read, and the
+/// publication moves the watermark of the counts only to what its snapshot read. Break: move the
+/// watermark of the counts to the newest counted row at the publication, and the next fold keeps 5.
+#[test]
+fn counts_flushed_during_a_pass_are_folded_by_the_next() {
+    let log = log();
+    let cached = |count: usize| {
+        let mut map = counted::Counts::default();
+        for at in 0..count {
+            let facts = QueryFacts {
+                elapsed: Duration::from_micros(10),
+                ..t::facts(HOUR + at as i64, 1, 0, Source::Cache)
+            };
+            map.add(
+                &QueryCount::new(&facts, Privacy::STORE_ALL),
+                Privacy::STORE_ALL,
+            );
+        }
+        counted::flush(&log.writer, &map.take(), Privacy::STORE_ALL).unwrap();
+    };
+    cached(5);
+    let held = held::at(&log.path, &[Stop::Answer]);
+    let mut folding = Folding::new(&log.path, roomy());
+    folding.keep_reading();
+    folding.turn(&log.writer, &log.privacy);
+    held.reached(Stop::Answer);
+    cached(3);
+    held.go();
+    assert_eq!(answered(&mut folding, &log), "written");
+    assert_eq!(bucket(&log.writer, HOUR).unwrap()[0], 5);
+    // The next fold, here the writer's own, finds the new id past the watermark.
+    log.fold();
+    assert_eq!(bucket(&log.writer, HOUR).unwrap()[0], 8);
+}
+
 /// The points where a test holds the thread of a pass. A test asks for the stops of the next
 /// thread of a file; the thread takes them at its start, and stops once at each.
 pub(super) mod held {

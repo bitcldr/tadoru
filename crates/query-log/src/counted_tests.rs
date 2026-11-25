@@ -62,7 +62,7 @@ fn flush_counts(log: &Log, counts: &[QueryCount]) {
     for count in counts {
         map.add(count, Privacy::STORE_ALL);
     }
-    flush(&log.writer, &map.take()).unwrap();
+    flush(&log.writer, &map.take(), Privacy::STORE_ALL).unwrap();
 }
 
 /// The ten questions into `log`, keeping the 1st, 4th, 7th and 10th as rows of one in `n`, and
@@ -563,8 +563,10 @@ fn the_live_read_sees_counts_flushed_after_the_fold() {
 }
 
 /// A count made while `store_clients` is off holds no transport, and neither does one counted by a
-/// writer whose switch went off after it was made. Break: keep the transport of the count in
-/// `Counts::add` whatever the switch says.
+/// writer whose switch went off after it was made, nor one counted while the switch was on and
+/// flushed after it went off. Breaks: keep the transport of the count in `Counts::add` whatever
+/// the switch says, and the second road holds one; write the transports at the flush whatever the
+/// switch says, and the third does.
 #[test]
 fn a_count_with_clients_off_holds_no_transport() {
     let off = Privacy {
@@ -572,11 +574,12 @@ fn a_count_with_clients_off_holds_no_transport() {
         store_clients: false,
     };
     let facts = question(HOUR, Source::Forwarded, 0, 1, Transport::Https, 10);
-    for (made, counted) in [(off, Privacy::STORE_ALL), (Privacy::STORE_ALL, off)] {
+    let all = Privacy::STORE_ALL;
+    for (made, counted, flushed) in [(off, all, all), (all, off, all), (all, all, off)] {
         let log = log();
         let mut map = Counts::default();
         map.add(&QueryCount::new(&facts, made), counted);
-        flush(&log.writer, &map.take()).unwrap();
+        flush(&log.writer, &map.take(), flushed).unwrap();
         let transports: i64 = log
             .writer
             .query_row(
@@ -592,4 +595,59 @@ fn a_count_with_clients_off_holds_no_transport() {
             "how, code, type, band"
         );
     }
+}
+
+/// The percentiles of a sampled hour place the counts of each band at their mean time among the
+/// rows of the band: the ten questions at one in 3 give a median of 46, the mean of the three
+/// counts under 100 us, between the rows of 20 and 40 and the row of 100; the 95th and 99th are
+/// the row of 5,000. Then an hour of each kind: the rank before the block of counts, inside it,
+/// and after it. Break: answer the rows of the band alone, and the median of the ten is 40.
+#[test]
+fn the_percentiles_place_the_counts_of_a_band_at_their_mean() {
+    let mixed = log();
+    sampled(&mixed, 3);
+    mixed.fold();
+    let hour = &mixed.reader.hourly_at(HOUR, HOUR, LATER).unwrap()[0];
+    assert_eq!((hour.p50_us, hour.p95_us, hour.p99_us), (46, 5_000, 5_000));
+    // Rows and counts of band 0, below 100 us: the rank of each share, of 5 questions, is 3 for
+    // the median and 5 for the 95th.
+    let of = |rows: &[u64], counts: &[u64]| {
+        let log = log();
+        let at = |n: usize| HOUR + n as i64;
+        let facts =
+            |n: usize, us: u64| question(at(n), Source::Forwarded, 0, 1, Transport::Udp, us);
+        log.write(
+            &rows
+                .iter()
+                .enumerate()
+                .map(|(n, us)| t::row(facts(n, *us)).kept_one_in(OneIn::of(2)))
+                .collect::<Vec<_>>(),
+        );
+        flush_counts(
+            &log,
+            &counts
+                .iter()
+                .enumerate()
+                .map(|(n, us)| QueryCount::new(&facts(10 + n, *us), Privacy::STORE_ALL))
+                .collect::<Vec<_>>(),
+        );
+        log.fold();
+        let hour = &log.reader.hourly_at(HOUR, HOUR, LATER).unwrap()[0];
+        (hour.p50_us, hour.p95_us)
+    };
+    assert_eq!(
+        of(&[10, 20, 30], &[80, 90]),
+        (30, 85),
+        "the median before the counts"
+    );
+    assert_eq!(
+        of(&[10, 90], &[40, 50, 60]),
+        (50, 90),
+        "the median inside them"
+    );
+    assert_eq!(
+        of(&[95, 97], &[10, 20, 30]),
+        (20, 97),
+        "the 95th after them"
+    );
 }

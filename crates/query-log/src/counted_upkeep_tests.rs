@@ -30,7 +30,7 @@ fn flush_counts(log: &Log, counts: &[QueryCount]) {
     for count in counts {
         map.add(count, Privacy::STORE_ALL);
     }
-    flush(&log.writer, &map.take()).unwrap();
+    flush(&log.writer, &map.take(), Privacy::STORE_ALL).unwrap();
 }
 
 fn counted_hours(connection: &Connection) -> Vec<i64> {

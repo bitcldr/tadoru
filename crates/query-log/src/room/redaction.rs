@@ -402,19 +402,26 @@ pub(crate) fn walk(
         return Err(out_of_time());
     }
     close(&mut pass, &mut rebuilds);
-    // The hours of the counts past their own watermark, which the fold reads as a second run: one
-    // rebuild more for each, which counts no less than the passes that share them with the rows.
+    // The counted rows past their own watermark, which the fold reads as a second run, cut where
+    // an hour does not fit its pass. The ids of one hour can interleave with those of others, so
+    // each run of ids of one hour counts as a rebuild of it: no fewer than the passes give.
     let mut counted = connection
         .prepare(
-            "SELECT DISTINCT hour FROM queries_counted
-              WHERE id > COALESCE((SELECT counted_id FROM counted_watermark WHERE id = 1), 0)",
+            "SELECT hour FROM queries_counted
+              WHERE id > COALESCE((SELECT counted_id FROM counted_watermark WHERE id = 1), 0)
+              ORDER BY id",
         )
         .map_err(failed)?;
     let hours = counted
         .query_map([], |row| row.get::<_, i64>(0))
         .map_err(failed)?;
+    let mut before = None;
     for hour in hours {
-        *rebuilds.entry(hour.map_err(failed)?).or_insert(0u64) += 1;
+        let hour = hour.map_err(failed)?;
+        if before != Some(hour) {
+            *rebuilds.entry(hour).or_insert(0u64) += 1;
+        }
+        before = Some(hour);
     }
     Ok(Waiting::Walked {
         rows: read,
@@ -883,8 +890,15 @@ fn waiting_fold(
             .map_err(failed)?;
         // Each rebuild changes its count trees, an hour of updates alone too.
         fold.new_pages = fold.new_pages.saturating_add(counts.saturating_mul(times));
-        // An hour of updates alone gets no list.
-        if rows == 0 {
+        // An hour of updates alone gets no list. An hour of counts alone gets one: its `other`.
+        let counted: bool = connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM queries_counted WHERE hour = ?1)",
+                [hour],
+                |row| row.get(0),
+            )
+            .map_err(failed)?;
+        if rows == 0 && !counted {
             continue;
         }
         let entries = rows.saturating_add(1).min(LIST_ENTRIES);
