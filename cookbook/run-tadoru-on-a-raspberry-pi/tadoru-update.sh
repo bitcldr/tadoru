@@ -15,7 +15,8 @@
 #      copy of the binary that runs now. No backup, no update.
 #   4. Run install.sh of the release. It replaces /usr/bin/tadoru and the unit, and it keeps
 #      /etc/tadoru and /var/lib/tadoru as they are.
-#   5. Restart the service, and wait until `tadoru health` answers.
+#   5. Restart the service, wait until `tadoru health` answers, and then until its query log is
+#      ready. A query log that is off fails the run, with its reason.
 #
 # It never deletes or moves /etc/tadoru or /var/lib/tadoru. It does not roll back on its own,
 # because a new build can bring the databases to a newer schema that an older build refuses. The
@@ -35,8 +36,15 @@ CONF=/etc/tadoru-update/tadoru-update.conf
 : "${BACKUP_DIR:=/var/backups/tadoru}"
 : "${KEEP_BACKUPS:=10}"
 : "${HEALTH_SECONDS:=900}"
+: "${QUERY_LOG_SECONDS:=10800}"
 
 STATE_DIR=/var/lib/tadoru-update
+TADORU=/usr/bin/tadoru
+TADORU_STATE=/var/lib/tadoru
+# The seconds since the boot. A Pi has no clock that runs while it is off, and after a boot the time
+# service can step the clock forward during the wait, so no wait of this script reads the clock.
+up() { cut -d. -f1 /proc/uptime; }
+started=$(up)
 umask 077
 INSTALLED_FILE="$STATE_DIR/installed"
 ARCH=arm64
@@ -176,20 +184,136 @@ log "installing $version"
 (cd "$work/release" && ./install.sh)
 echo "$version" >"$INSTALLED_FILE"
 
-# Step 5. A first start of a new build can migrate the databases, and on an SD card that can take
-# minutes. Do not stop the server while it does.
-systemctl enable tadoru >/dev/null 2>&1
-systemctl restart tadoru
-log "waiting up to $HEALTH_SECONDS seconds for the server to answer"
-waited=0
-until /usr/bin/tadoru health >/dev/null 2>&1; do
-	if [ "$waited" -ge "$HEALTH_SECONDS" ]; then
-		fail "version $version does not answer after $HEALTH_SECONDS seconds. Read: journalctl -u tadoru -e"
+# wait-for-health: begin
+# The functions of step 5. tadoru/tests/update_script.rs cuts them out, and runs them with a stub of
+# the binary. They read TADORU, TADORU_STATE, STATE_DIR, HEALTH_SECONDS, QUERY_LOG_SECONDS, version
+# and started.
+
+# Touch the marker of the restart, so the files that the server sets aside after it can be found.
+mark_restart() {
+	: >"$STATE_DIR/restarted"
+}
+
+# The seconds of a time span of systemd, such as 4h, 30min or 1h 30min, and nothing for infinity.
+# A form that it does not read is a failure.
+seconds_of() {
+	total=0
+	rest=$1
+	while [ -n "$rest" ]; do
+		part=${rest%% *}
+		rest=${rest#"$part"}
+		rest=${rest# }
+		[ -n "$part" ] || continue
+		[ "$part" != infinity ] || return 0
+		number=${part%%[!0-9]*}
+		unit=${part#"$number"}
+		[ -n "$number" ] || return 1
+		case "$unit" in
+		d) total=$((total + number * 86400)) ;;
+		h) total=$((total + number * 3600)) ;;
+		min) total=$((total + number * 60)) ;;
+		s) total=$((total + number)) ;;
+		ms | us) ;;
+		*) return 1 ;;
+		esac
+	done
+	echo "$total"
+}
+
+# Under systemd, the unit stops this script at its TimeoutStartSec. Where that comes before the two
+# waits can end, the waits are cut to fit, with a warning.
+fit_to_unit() {
+	[ -n "${INVOCATION_ID:-}" ] || return 0
+	span=$(systemctl show -P TimeoutStartUSec tadoru-update.service 2>/dev/null) || return 0
+	if ! limit=$(seconds_of "$span"); then
+		log "warning: the timeout of tadoru-update.service reads \"$span\", which this script does not read, so its waits stay as they are"
+		return 0
 	fi
-	sleep 5
-	waited=$((waited + 5))
-done
-log "$(/usr/bin/tadoru health)"
+	[ -n "$limit" ] || return 0
+	left=$((limit - ($(up) - started) - 120))
+	[ $((HEALTH_SECONDS + QUERY_LOG_SECONDS)) -gt "$left" ] || return 0
+	again="Install tadoru-update.service and tadoru-update.timer again, and run systemctl daemon-reload"
+	if [ "$left" -ge $((HEALTH_SECONDS + 60)) ]; then
+		QUERY_LOG_SECONDS=$((left - HEALTH_SECONDS))
+		log "warning: the unit stops this script after $span, so QUERY_LOG_SECONDS is lowered to $QUERY_LOG_SECONDS. $again"
+	elif [ "$left" -ge 120 ]; then
+		HEALTH_SECONDS=$((left - 60))
+		QUERY_LOG_SECONDS=60
+		log "warning: the unit stops this script after $span, so HEALTH_SECONDS is lowered to $HEALTH_SECONDS and QUERY_LOG_SECONDS to 60. $again"
+	else
+		log "warning: the unit stops this script after $span, which leaves no time for the waits, so the unit can stop the script before the server answers. $again"
+	fi
+}
+
+# Wait until the server answers, and then until its query log is ready. A first start of a new
+# build can upgrade the query log for a long time on an SD card, and the health says `opening` while
+# it does. Fail on a log that is off, on a server that stops answering, and on either bound. Each
+# bound is a deadline in the seconds since the boot, so a slow call of the health counts too.
+wait_for_health() {
+	silent_until=$(($(up) + HEALTH_SECONDS))
+	opening_until=
+	while :; do
+		if answer=$("$TADORU" health --json 2>/dev/null); then
+			now=$(up)
+			silent_until=$((now + HEALTH_SECONDS))
+			[ -n "$opening_until" ] || opening_until=$((now + QUERY_LOG_SECONDS))
+			state=$(printf '%s\n' "$answer" | jq -r '.query_log // empty' 2>/dev/null) || state=
+			case "$state" in
+			ready)
+				log "$("$TADORU" health)"
+				return 0
+				;;
+			off)
+				reason=$(printf '%s\n' "$answer" | jq -r '.telemetry.off.reason // "unknown"' 2>/dev/null) || reason=unknown
+				problem=$(printf '%s\n' "$answer" | jq -r '.telemetry.off.problem // ""' 2>/dev/null) || problem=
+				fail "version $version runs, but its query log is off: $reason${problem:+: $problem}. DNS answers. Read: journalctl -u tadoru -e"
+				;;
+			esac
+			[ "$now" -lt "$opening_until" ] ||
+				fail "version $version runs and answers DNS, but it is still upgrading its query log after $QUERY_LOG_SECONDS seconds, which goes on. Read: journalctl -u tadoru -e"
+		else
+			now=$(up)
+			# A server that stopped answering while its query log opened gets no more time than
+			# the wait for the log.
+			if [ -n "$opening_until" ] && [ "$now" -ge "$opening_until" ]; then
+				fail "version $version stopped answering while its query log was upgrading, and the wait of $QUERY_LOG_SECONDS seconds for the log ended. Read: journalctl -u tadoru -e"
+			fi
+			[ "$now" -lt "$silent_until" ] ||
+				fail "version $version does not answer after $HEALTH_SECONDS seconds. Read: journalctl -u tadoru -e"
+		fi
+		sleep 5
+	done
+}
+
+# Name each damaged query log that the server set aside since the restart. A rename keeps the time
+# of the last write of a file, so `find` reads the time of its change. The side files and a
+# recovered copy are left out.
+name_kept() {
+	find "$TADORU_STATE" -maxdepth 1 -name 'telemetry.sqlite.damaged-*' -cnewer "$STATE_DIR/restarted" 2>/dev/null |
+		while read -r kept; do
+			case "$kept" in
+			*Z) ;;
+			*Z.*)
+				case "${kept##*Z.}" in
+				'' | *[!0-9]*) continue ;;
+				esac
+				;;
+			*) continue ;;
+			esac
+			log "the query log was damaged, and the server set it aside as $kept. The steps to get its rows back are in the troubleshooting page of the manual"
+		done
+}
+# wait-for-health: end
+
+# Step 5. A first start of a new build can migrate the databases, and on an SD card that can take
+# minutes, and the upgrade of a large query log longer. Do not stop the server while it does.
+systemctl enable tadoru >/dev/null 2>&1
+mark_restart
+systemctl restart tadoru
+fit_to_unit
+log "waiting up to $HEALTH_SECONDS seconds for the server to answer, and up to $QUERY_LOG_SECONDS seconds for its query log"
+wait_for_health
+name_kept
 
 # Keep the newest KEEP_BACKUPS backups. Each backup is three files with one name.
 # The names are the ones this script writes, so `ls` reads them safely, newest first.

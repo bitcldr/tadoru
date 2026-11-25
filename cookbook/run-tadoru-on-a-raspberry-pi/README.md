@@ -8,7 +8,7 @@ Author: [@bitcldr](https://github.com/bitcldr)
 
 A script, `tadoru-update`, installs Tadoru from the newest release on GitHub, and later installs each newer
 release. A systemd timer runs it each night. Before each update, the script backs up the running server. Then it
-installs the new build, restarts the service, and waits until the server answers.
+installs the new build, restarts the service, and waits until the server answers and its query log is ready.
 
 The script never deletes or moves the configuration root `/etc/tadoru` or the state root `/var/lib/tadoru`. If a
 step fails, the script stops, and the server that ran before keeps its data.
@@ -95,17 +95,22 @@ sudo install -m 0644 tadoru-update.service tadoru-update.timer /etc/systemd/syst
 sudo systemctl daemon-reload
 ```
 
+When this recipe changes, install the script, `tadoru-update.service` and `tadoru-update.timer` again, with the
+commands above, and run `sudo systemctl daemon-reload`. A new script with the old service can be stopped by the old
+timeout. Keep your own `tadoru-update.conf`, and add the variables that are new in the table below.
+
 Read `/etc/tadoru-update/tadoru-update.conf`. It sets these values:
 
-| Variable          | Default                                | What it sets                                          |
-| ----------------- | -------------------------------------- | ----------------------------------------------------- |
-| `REPOSITORY`      | `bitcldr/tadoru`                       | The repository that publishes the releases            |
-| `CHANNEL`         | `dev`                                  | `dev` takes each build of `main`, `stable` the latest |
-| `TOKEN_FILE`      | `/etc/tadoru-update/github-token`      | The GitHub token                                      |
-| `PASSPHRASE_FILE` | `/etc/tadoru-update/backup-passphrase` | The passphrase that seals each backup                 |
-| `BACKUP_DIR`      | `/var/backups/tadoru`                  | Where the backups go                                  |
-| `KEEP_BACKUPS`    | `10`                                   | How many backups stay                                 |
-| `HEALTH_SECONDS`  | `900`                                  | How long the server can take to answer after a start  |
+| Variable            | Default                                | What it sets                                          |
+| ------------------- | -------------------------------------- | ----------------------------------------------------- |
+| `REPOSITORY`        | `bitcldr/tadoru`                       | The repository that publishes the releases            |
+| `CHANNEL`           | `dev`                                  | `dev` takes each build of `main`, `stable` the latest |
+| `TOKEN_FILE`        | `/etc/tadoru-update/github-token`      | The GitHub token                                      |
+| `PASSPHRASE_FILE`   | `/etc/tadoru-update/backup-passphrase` | The passphrase that seals each backup                 |
+| `BACKUP_DIR`        | `/var/backups/tadoru`                  | Where the backups go                                  |
+| `KEEP_BACKUPS`      | `10`                                   | How many backups stay                                 |
+| `HEALTH_SECONDS`    | `900`                                  | How long the server can take to answer after a start  |
+| `QUERY_LOG_SECONDS` | `10800`                                | How long the query log can take to open after that    |
 
 Each build of `main` is a pre-release for tests, and there is no stable release yet. When one exists, set
 `CHANNEL=stable`. The Pi then takes only stable releases.
@@ -382,7 +387,11 @@ The script stops at the first step that fails. Only the last two steps change th
    script stops, and nothing changes.
 4. It runs `install.sh` of the new release. That replaces `/usr/bin/tadoru` and the unit. It keeps `/etc/tadoru` and
    `/var/lib/tadoru`, with their owner and mode.
-5. It restarts the service and waits for `tadoru health` to answer.
+5. It restarts the service and waits for `tadoru health` to answer. Then it waits until the health says that the query
+   log is `ready`. A query log that is `off` fails the run, with the reason of the health. The server still answers
+   DNS then. Where the server moved a damaged query log aside at that start, the script names the file that it
+   kept. [A damaged query log was moved aside](../../manual/server/troubleshooting.md#a-damaged-query-log-was-moved-aside)
+   says how to get its rows back.
 
 A backup is three files with one name, such as `tadoru-0.1.0-dev.36-20261120T043012Z`:
 
@@ -400,8 +409,10 @@ The token goes to `curl` in a header file of a private work directory, so it nev
 downloads each file through its asset URL of the API, with the type `application/octet-stream`. That works for a
 private repository, and the download URL of the web page does not.
 
-The first start of a new build can migrate the databases, and on an SD card that can take minutes. So the script waits
-up to 15 minutes for an answer, and the service of the script allows 30 minutes in all. A lock file keeps the timer and
+The first start of a new build can migrate the databases, and on an SD card that can take minutes. The upgrade of a
+large query log can take longer. So the script waits up to 15 minutes for an answer, then up to 3 hours for the query
+log, and the service of the script allows 4 hours in all. Under systemd, the script reads the timeout of its service.
+Where that is too short for the two waits, the script warns and waits less for the query log. A lock file keeps the timer and
 a run by hand from running at the same time.
 
 ## Limits
