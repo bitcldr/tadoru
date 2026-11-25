@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::file_error::FileError;
+use file_io::file_error::FileError;
 
 /// The name of the file in the directory of its zone under the state root.
 pub const FILE: &str = "stub.zone";
@@ -56,7 +56,7 @@ pub fn read(
 }
 
 /// Write the file of `id`, all of it or none of it: a temporary file beside it, `fsync`, a rename
-/// and a sync of the directory ([`crate::atomic`]). The directories up to the zone are made where
+/// and a sync of the directory ([`file_io::atomic`]). The directories up to the zone are made where
 /// they are missing, each with a sync of the directory above it, so a crash after the write keeps
 /// the name of each.
 pub fn write(
@@ -68,14 +68,7 @@ pub fn write(
     if let Some(directory) = path.parent() {
         make_directory(directory)?;
     }
-    // The write of `atomic` still names the error of the configuration, which is the same file and
-    // problem. It gives this error itself once it moves to the crate of file helpers.
-    crate::atomic::write(&path, &stub.to_text(), 0o644).map_err(|error| FileError {
-        file: error.file,
-        setting: error.setting,
-        line: error.line,
-        problem: error.problem,
-    })
+    file_io::atomic::write(&path, &stub.to_text(), 0o644)
 }
 
 /// Delete the file of `id`, where the stub left the revision or its primaries changed, and sync
@@ -89,7 +82,7 @@ pub fn remove(state_root: &Path, id: &zone::ZoneId) -> Result<(), FileError> {
         Err(error) => return Err(FileError::unwritable(&path, &error)),
     }
     if let Some(directory) = path.parent() {
-        crate::atomic::sync_directory(directory);
+        file_io::atomic::sync_directory(directory);
     }
     Ok(())
 }
@@ -143,7 +136,7 @@ fn make_directory(directory: &Path) -> Result<(), FileError> {
         Err(error) => return Err(FileError::unwritable(directory, &error)),
     }
     if let Some(parent) = directory.parent() {
-        crate::atomic::sync_directory(parent);
+        file_io::atomic::sync_directory(parent);
     }
     Ok(())
 }

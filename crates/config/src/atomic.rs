@@ -6,8 +6,6 @@
 
 use std::path::Path;
 
-pub(crate) use file_io::atomic::sync_directory;
-
 use crate::error::ConfigError;
 
 /// Write `contents` to `path`, all of it or none of it, as [`file_io::atomic::write`] does.

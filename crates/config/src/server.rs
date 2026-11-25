@@ -2340,13 +2340,13 @@ fn moment(file: &Path, setting: &str, text: &str) -> Result<SystemTime, ConfigEr
     let datetime: toml::value::Datetime = text
         .parse()
         .map_err(|_| refuse("that is not a date and time"))?;
-    crate::moment::from_datetime(&datetime).map_err(|why| refuse(why.reason()))
+    file_io::moment::from_datetime(&datetime).map_err(|why| refuse(why.reason()))
 }
 
-/// A moment back as the text of the file, in UTC with `Z`, which [`crate::moment::to_datetime`]
+/// A moment back as the text of the file, in UTC with `Z`, which [`file_io::moment::to_datetime`]
 /// explains.
 fn moment_text(at: SystemTime) -> String {
-    crate::moment::to_datetime(at).to_string()
+    file_io::moment::to_datetime(at).to_string()
 }
 
 /// The suffix of one entry, checked.

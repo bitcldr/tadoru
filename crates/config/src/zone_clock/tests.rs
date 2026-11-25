@@ -1414,7 +1414,7 @@ fn zone_with_expiry(times: &[u64]) -> zone::Zone {
     let mut text =
         String::from("$TTL 300\n@ SOA ns admin 1 3600 600 604800 300\n@ NS ns\nns A 192.0.2.53\n");
     for (n, time) in times.iter().enumerate() {
-        let mark = crate::moment::to_datetime(at(*time));
+        let mark = file_io::moment::to_datetime(at(*time));
         text.push_str(&format!("r{n} A 192.0.2.{} ;expires={mark}\n", n + 1));
     }
     zone::Zone::read_files(

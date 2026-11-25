@@ -150,7 +150,7 @@ pub(super) fn https(text: &str) -> bool {
 
 /// Today, `YYYY-MM-DD` in UTC.
 pub(super) fn today() -> String {
-    crate::moment::to_datetime(SystemTime::now())
+    file_io::moment::to_datetime(SystemTime::now())
         .date
         .map(|date| format!("{:04}-{:02}-{:02}", date.year, date.month, date.day))
         .unwrap_or_default()

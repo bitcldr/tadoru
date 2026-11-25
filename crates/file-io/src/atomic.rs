@@ -29,9 +29,9 @@ pub fn write(path: &Path, contents: &str, mode: u32) -> Result<(), FileError> {
 
 /// The same, for content that is not text.
 ///
-/// A generation holds whatever a person put in the config root, and a zone file
-/// is not required to be UTF-8 for this crate's purposes. Text is the common
-/// case and keeps its own name.
+/// A generation of `config` holds whatever a person put in the config root, and
+/// a zone file is not required to be UTF-8 there. Text is the common case and
+/// keeps its own name.
 pub fn write_bytes(path: &Path, contents: &[u8], mode: u32) -> Result<(), FileError> {
     let parent = path.parent().unwrap_or(Path::new("."));
     // Beside the target, so the rename stays inside one filesystem. A temporary

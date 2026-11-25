@@ -114,7 +114,7 @@ impl ConfigError {
 /// stays for the callers until they name it there.
 pub use file_io::toml_line::unread_at;
 
-pub use crate::file_error::Logged;
+pub use file_io::file_error::Logged;
 
 impl ConfigError {
     /// This refusal as a log line shows it.
@@ -142,7 +142,7 @@ impl ConfigError {
     /// A file of the server that does not read or write, as an error of the configuration: the same
     /// file, setting, line and problem, with no rule. A method rather than `From`, so the `?` of a
     /// reader that collects errors of the configuration keeps one type to infer.
-    pub fn of_file(error: crate::file_error::FileError) -> Self {
+    pub fn of_file(error: file_io::file_error::FileError) -> Self {
         Self {
             file: error.file,
             setting: error.setting,
@@ -212,7 +212,7 @@ mod tests {
     /// setting dropped by `of_file`.
     #[test]
     fn a_file_error_reads_as_the_error_of_a_configuration_file() {
-        use crate::file_error::FileError;
+        use file_io::file_error::FileError;
         let stub = Path::new("/var/lib/tadoru/zones/corp/stub.zone");
         let invalid = FileError::invalid(stub, "primaries", "names other primaries");
         let clock = Path::new("/var/lib/tadoru/aging.clock");

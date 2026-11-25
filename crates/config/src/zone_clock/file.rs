@@ -12,9 +12,8 @@ use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use file_io::file_error::FileError;
 use serde::Deserialize;
-
-use crate::file_error::FileError;
 
 /// The name of the file in the state root.
 pub const FILE: &str = "aging.clock";
@@ -134,7 +133,7 @@ impl Stored {
         let _ = write!(
             text,
             "version = {VERSION}\ntime = {}\nrunning = {}\nheld = {}\n",
-            crate::moment::to_datetime(self.time),
+            file_io::moment::to_datetime(self.time),
             self.running,
             self.hold.is_some()
         );
@@ -142,7 +141,7 @@ impl Stored {
             let _ = write!(
                 text,
                 "\n[hold]\nsince = {}\nsteps = {}\nends = \"{}\"\n",
-                crate::moment::to_datetime(hold.since),
+                file_io::moment::to_datetime(hold.since),
                 steps_up(hold.steps),
                 hold.ends.as_str()
             );
@@ -238,7 +237,7 @@ fn parse(bytes: &[u8]) -> Result<Stored, ClockUnread> {
         return Err(ClockUnread::Damaged("held does not match the table [hold]"));
     }
     let moment = |datetime: &toml::value::Datetime| {
-        crate::moment::from_datetime(datetime)
+        file_io::moment::from_datetime(datetime)
             .map_err(|_| ClockUnread::Damaged("a time does not read"))
     };
     let hold = match raw.hold {
@@ -512,7 +511,7 @@ pub(crate) enum WriteStep {
 
 /// A whole second inside the range of the file, rounded down.
 fn whole(at: SystemTime) -> SystemTime {
-    let last = u64::try_from(crate::moment::MOMENTS.end * 86_400 - 1).unwrap_or(0);
+    let last = u64::try_from(file_io::moment::MOMENTS.end * 86_400 - 1).unwrap_or(0);
     let seconds = at
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
@@ -601,7 +600,7 @@ pub(crate) mod hook {
     use std::path::Path;
 
     use super::WriteStep;
-    use crate::file_error::FileError;
+    use file_io::file_error::FileError;
 
     thread_local! {
         static FAIL: RefCell<VecDeque<WriteStep>> = const { RefCell::new(VecDeque::new()) };
@@ -704,7 +703,7 @@ mod hook {
     use std::path::Path;
 
     use super::WriteStep;
-    use crate::file_error::FileError;
+    use file_io::file_error::FileError;
 
     pub(super) fn io(_: WriteStep) -> std::io::Result<()> {
         Ok(())
