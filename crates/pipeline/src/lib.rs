@@ -2066,12 +2066,12 @@ impl DnsService {
             && self.inner.policy.load().settings.privacy.store_names
     }
 
-    /// Which generation the settings in force came from.
+    /// Which revision of the configuration the settings in force came from.
     pub fn revision(&self) -> Revision {
         self.inner.policy.load().revision
     }
 
-    /// Put a generation's settings in force, without a restart.
+    /// Put the settings of a revision in force, without a restart.
     ///
     /// One pointer swap, so a query in flight finishes under the settings it
     /// started with and the next one uses these.

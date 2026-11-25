@@ -3836,14 +3836,14 @@ async fn a_cached_answer_into_a_stopped_zone_answers_servfail() {
             let service = service.with_query_log(telemetry.log.clone());
             // The first answer is the upstream's, and each one after it the cache's.
             let cached = served - dnames;
-            for (generation, stopped, first, after) in [
+            for (revision, stopped, first, after) in [
                 (1, false, (Rcode::NOERROR, served), (Rcode::NOERROR, cached)),
                 (2, true, (Rcode::SERVFAIL, 0), (Rcode::SERVFAIL, 0)),
                 (3, false, (Rcode::NOERROR, cached), (Rcode::NOERROR, cached)),
             ] {
                 let zones = stopping(stopped);
                 let settings = service.settings();
-                service.reload(Revision::new(generation), Settings { zones, ..settings });
+                service.reload(Revision::new(revision), Settings { zones, ..settings });
                 for (query, expected) in [(&loud, first), (&quiet, after)] {
                     let message = answer_from(&service, query).await;
                     let case = format!("{name} {qtype} {check} {stopped} {}", query == &loud);
@@ -17874,9 +17874,9 @@ async fn a_reload_keeps_the_health_of_an_encrypted_forward_alone_if_its_name_hol
     );
     let before = Arc::clone(&service.inner.policy.load().by_suffix[0].1.health);
     assert_eq!(before.len(), 1, "one address, one slot");
-    let reload = |generation: u64, name: &str| {
+    let reload = |revision: u64, name: &str| {
         service.reload(
-            Revision::new(generation),
+            Revision::new(revision),
             Settings {
                 forwards: tadoru_core::Forwards::of(vec![forward_over_tls("corp.example", name)]),
                 ..settings_of(&service)

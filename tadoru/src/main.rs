@@ -3503,7 +3503,8 @@ impl Reload {
         // The servers that the stubs of the revision kept, while the start loads them, so the
         // pipeline routes each stub from them.
         self.learned.commit(&snapshot.stubs);
-        // The `enabled` of the revision before, or none at a start, whose service runs revision 0.
+        // The setting `enabled` that ran before this revision, and none for the first commit of a
+        // start, whose service runs revision 0.
         let enabled_before =
             (self.service.revision() != 0).then(|| self.service.settings().blocking.enabled);
         let reach_before = (self.service.revision() != 0)

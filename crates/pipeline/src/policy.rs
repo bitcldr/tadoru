@@ -217,10 +217,10 @@ impl Default for Blocking {
     }
 }
 
-/// One generation's settings, and what was built from them.
+/// The settings of one revision, and what was built from them.
 #[derive(Debug)]
 pub(crate) struct Policy {
-    /// Which generation this came from, so a reload can tell what changed. Zero
+    /// Which revision this came from, so a reload can tell what changed. Revision 0
     /// before anything has been published.
     pub(crate) revision: Revision,
     pub(crate) settings: Settings,
