@@ -930,7 +930,8 @@ async fn the_dns_client_asks_a_tcp_target_over_tcp() {
         write_frame(&mut stream, &respond(&frame)).await;
         stream
     };
-    let (reply, _stream) = within(async {
+    // Boxed: the two futures joined are over the size that the lint of large futures allows.
+    let (reply, _stream) = within(Box::pin(async {
         tokio::join!(
             crate::dns_client::ask(
                 &query,
@@ -941,7 +942,7 @@ async fn the_dns_client_asks_a_tcp_target_over_tcp() {
             ),
             serving
         )
-    })
+    }))
     .await;
     let attempts: Vec<_> = reply.attempts().collect();
     assert_eq!(attempts.len(), 1);

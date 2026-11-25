@@ -227,6 +227,15 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }
 [workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "warn"
+# A large future costs each task that is spawned, but this lint reads only the futures that code
+# awaits, never the future that `spawn` takes, and the future of a query is under any threshold
+# that is practical here: at 4 KiB it fires on over a thousand awaits in the workspace, nearly all
+# in tests. So it stays at the default of 16 KiB and catches a gross case only. The guard of the
+# size of a query is the size tests: `crates/pipeline/tests/future_size.rs` for `handle` and
+# `handle_stream`, and one in `crates/server/src/udp.rs` and one in `crates/server/src/tcp/future_size.rs`
+# for the futures that the UDP and TCP transports spawn for each query. The futures of DoQ, DoH and
+# DoH3 are not measured yet.
+large_futures = "warn"
 
 [profile.release]
 lto = "thin"

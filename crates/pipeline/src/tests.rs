@@ -14213,7 +14213,8 @@ async fn a_chase_that_unwinds_lets_its_flights_go() {
     let ds = chain_question("example", RecordType::DS);
     after_answer(ds.clone(), After::Panic);
     let unwound = {
-        let forward = std::panic::AssertUnwindSafe(world.forward(false));
+        // Boxed: the future of the chase is over the size that the lint of large futures allows.
+        let forward = std::panic::AssertUnwindSafe(Box::pin(world.forward(false)));
         panicked(forward).await
     };
     assert!(unwound, "the chase unwound");

@@ -1800,6 +1800,38 @@ impl Policy {
     }
 }
 
+/// Whether `continue_chain` has anything to do for an answer, which comes back with the verdict.
+pub(crate) enum Chain<'a> {
+    /// The answer is final: the chain would return it as it is.
+    Ends(Answer<'a>),
+    /// The chain goes on from the answer.
+    Goes(Answer<'a>),
+}
+
+/// `segment`, the answer of a route for `from` with no aliases before it, as [`Chain::Ends`]
+/// where `continue_chain` has nothing to do for it, and as [`Chain::Goes`] where it has. It has nothing to do
+/// where the question follows no alias, or where the answer holds no alias at `from` and no held
+/// answer for a client with CD set that the chain would cut. Then the chain returns `segment` as it
+/// is, which the caller can do without the future of the chase and the box it needs.
+pub(crate) fn chain_ends_here<'a>(
+    request: &Message<'_>,
+    segment: Answer<'a>,
+    from: &Name<'_>,
+) -> Chain<'a> {
+    let question = &request.questions[0];
+    if matches!(question.qtype, RecordType::CNAME | RecordType::ANY) {
+        return Chain::Ends(segment);
+    }
+    if segment.held.is_some() {
+        return Chain::Goes(segment);
+    }
+    let ends = matches!(segment.rcode, Rcode::NOERROR | Rcode::NXDOMAIN) && !segment.failed;
+    match ends && alias_step(&segment.records, from, question.qclass).is_some() {
+        true => Chain::Goes(segment),
+        false => Chain::Ends(segment),
+    }
+}
+
 impl DnsService {
     /// Everything the blocking test let through: the local zone this server holds, or the
     /// cache and forwarder.
@@ -1877,20 +1909,27 @@ impl DnsService {
         // The walk of a stub stops at an alias that leaves the stub, with the chain so far. The
         // target takes the route of its own name, as the target of an alias of a zone does, so the
         // store and the servers of the stub never meet a name outside it.
-        let name = request.questions[0].name.clone().into_owned();
-        let state = ChaseState::starting_at(&name);
-        let chased = self
-            .continue_chain(
-                request,
-                None,
-                answer,
-                name,
-                RouteKind::Stub(stub.apex.clone()),
-                state,
-                policy,
-                *deciding,
-            )
-            .await;
+        // The chain goes on only where the answer holds an alias, or a held answer that the
+        // chain cuts. Every other answer, a cached one included, leaves as it is, with no box.
+        // The chase itself is boxed, so a plain answer reserves none of its room.
+        let chased = match chain_ends_here(request, answer, &request.questions[0].name) {
+            Chain::Ends(plain) => plain,
+            Chain::Goes(answer) => {
+                let name = request.questions[0].name.clone().into_owned();
+                let state = ChaseState::starting_at(&name);
+                Box::pin(self.continue_chain(
+                    request,
+                    None,
+                    answer,
+                    name,
+                    RouteKind::Stub(stub.apex.clone()),
+                    state,
+                    policy,
+                    *deciding,
+                ))
+                .await
+            }
+        };
         if holds && !walked_failed {
             self.hold_failed_chase(forwarder, &question, policy, &chased, seen, subnet);
         }
@@ -2086,20 +2125,21 @@ impl DnsService {
                     }
                     // The chase takes the forward too: it reads the forward of its target first.
                     let target = name.clone().into_owned();
-                    return self
-                        .chase_outside(
-                            request,
-                            Answer {
-                                authoritative,
-                                ..Answer::authoritative(answer)
-                            },
-                            target,
-                            state,
-                            policy,
-                            deciding,
-                            recursion,
-                        )
-                        .await;
+                    // Boxed: a chase across routes is a cold arm, so its state stays out of the future of a plain
+                    // query.
+                    return Box::pin(self.chase_outside(
+                        request,
+                        Answer {
+                            authoritative,
+                            ..Answer::authoritative(answer)
+                        },
+                        target,
+                        state,
+                        policy,
+                        deciding,
+                        recursion,
+                    ))
+                    .await;
                 }
                 match policy
                     .settings
@@ -2284,20 +2324,21 @@ impl DnsService {
                         };
                     }
                     let target = name.clone().into_owned();
-                    return self
-                        .chase_outside(
-                            request,
-                            Answer {
-                                authoritative,
-                                ..Answer::authoritative(answer)
-                            },
-                            target,
-                            state,
-                            policy,
-                            deciding,
-                            recursion,
-                        )
-                        .await;
+                    // Boxed: a chase across routes is a cold arm, so its state stays out of the future of a plain
+                    // query.
+                    return Box::pin(self.chase_outside(
+                        request,
+                        Answer {
+                            authoritative,
+                            ..Answer::authoritative(answer)
+                        },
+                        target,
+                        state,
+                        policy,
+                        deciding,
+                        recursion,
+                    ))
+                    .await;
                 }
             };
             // The same four classes the question's own name went through. A target a forward
@@ -2321,20 +2362,21 @@ impl DnsService {
                     name = target;
                 }
                 Route::Forwarded(_) | Route::Stub(_) | Route::Upstream => {
-                    return self
-                        .chase_outside(
-                            request,
-                            Answer {
-                                authoritative,
-                                ..Answer::authoritative(answer)
-                            },
-                            target,
-                            state,
-                            policy,
-                            deciding,
-                            recursion,
-                        )
-                        .await;
+                    // Boxed: a chase across routes is a cold arm, so its state stays out of the future of a plain
+                    // query.
+                    return Box::pin(self.chase_outside(
+                        request,
+                        Answer {
+                            authoritative,
+                            ..Answer::authoritative(answer)
+                        },
+                        target,
+                        state,
+                        policy,
+                        deciding,
+                        recursion,
+                    ))
+                    .await;
                 }
             }
         }

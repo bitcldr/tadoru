@@ -9451,3 +9451,141 @@ async fn a_learned_stub_without_servers_answers_servfail() {
     assert_eq!(codes(&message), [22]);
     assert_eq!(asked.load(Ordering::SeqCst), 0, "the forwarders were asked");
 }
+
+/// What `continue_chain` makes of `segment` for the stub `corp.example`, and whether the check that
+/// lets `ask_stub` skip it says the chain goes on, with the answer that the check leaves.
+async fn chained(qtype: RecordType, segment: Answer<'static>) -> (String, Option<String>, bool) {
+    let service = DnsService::new().built_with(with_stubs(
+        SocketAddr::from(([127, 0, 0, 1], 9)),
+        vec![stub("corp.example")],
+        Arc::default(),
+    ));
+    let policy = service.inner.policy.load_full();
+    let request = Message::parse(&query_for(b"\x03www\x04corp\x07example\x00", qtype))
+        .unwrap()
+        .into_owned();
+    let held = service.inner.sources.load_full();
+    let group = Group::default();
+    let deciding = Deciding {
+        asker: Asker {
+            client: tadoru_core::ClientId::FALLBACK,
+            group: &group,
+        },
+        origin: Origin::Server,
+        subnet: Subnet::Absent,
+        held: &held,
+    };
+    let from = name("www.corp.example");
+    // The answer that the check returns where the chain has nothing to do, and whether it does.
+    let (left_as_it_is, goes_on) =
+        match crate::route::chain_ends_here(&request, segment.clone(), &from) {
+            crate::route::Chain::Ends(plain) => (Some(format!("{plain:?}")), false),
+            crate::route::Chain::Goes(_) => (None, true),
+        };
+    let chased = service
+        .continue_chain(
+            &request,
+            None,
+            segment,
+            from.clone(),
+            RouteKind::Stub(name("corp.example")),
+            ChaseState::starting_at(&from),
+            &policy,
+            deciding,
+        )
+        .await;
+    (format!("{chased:?}"), left_as_it_is, goes_on)
+}
+
+/// An answer of a stub with no alias at its name is left as it is, with no box and no chase, and
+/// that is the answer that `continue_chain` makes of it. An alias, and a held answer for a client
+/// with CD set, send it down the chain. Break: make `chain_ends_here` answer `Ends` for an alias, and
+/// the second check fails.
+#[tokio::test]
+async fn a_stub_answer_with_no_alias_skips_the_chain_and_is_what_the_chain_makes() {
+    let a = || {
+        record(
+            "www.corp.example",
+            RData::A(std::net::Ipv4Addr::new(203, 0, 113, 80)),
+        )
+    };
+    let cname = || record("www.corp.example", RData::Cname(name("www.other.test")));
+    let bad = || {
+        Some(Box::new(tadoru_core::BadAnswer {
+            rcode: Rcode::SERVFAIL,
+            answers: Vec::new(),
+            authorities: Vec::new(),
+        }))
+    };
+    // Each answer that the check leaves is the answer that the chain makes of it.
+    let ends = async |qtype: RecordType, segment: Answer<'static>, what: &str| {
+        let shown = format!("{segment:?}");
+        let (made, left, goes_on) = chained(qtype, segment).await;
+        assert!(!goes_on, "{what}: the chain has nothing to follow");
+        assert_eq!(made, shown, "{what}: the chain left it as it was");
+        assert_eq!(
+            left,
+            Some(made),
+            "{what}: the check leaves it as the chain does"
+        );
+    };
+    ends(
+        RecordType::A,
+        Answer::authoritative(vec![a()]),
+        "a plain answer",
+    )
+    .await;
+    ends(
+        RecordType::CNAME,
+        Answer {
+            held: bad(),
+            ..Answer::authoritative(vec![cname()])
+        },
+        "a question for the alias, with a held answer",
+    )
+    .await;
+    ends(
+        RecordType::A,
+        Answer::authoritative(Vec::new()),
+        "an empty NOERROR",
+    )
+    .await;
+    ends(
+        RecordType::A,
+        Answer {
+            rcode: Rcode::NXDOMAIN,
+            ..Answer::authoritative(Vec::new())
+        },
+        "an NXDOMAIN with no alias",
+    )
+    .await;
+    ends(
+        RecordType::A,
+        Answer {
+            failed: true,
+            ..Answer::authoritative(vec![cname()])
+        },
+        "a failed answer with an alias",
+    )
+    .await;
+
+    // The chain goes on for an alias, a held answer, and a DNAME at a parent of the name.
+    let goes = async |segment: Answer<'static>| chained(RecordType::A, segment).await.2;
+    assert!(goes(Answer::authoritative(vec![cname()])).await, "an alias");
+    assert!(
+        goes(Answer {
+            held: bad(),
+            ..Answer::authoritative(vec![a()])
+        })
+        .await,
+        "a held answer"
+    );
+    assert!(
+        goes(Answer::authoritative(vec![record(
+            "corp.example",
+            RData::Dname(name("other.test"))
+        )]))
+        .await,
+        "a DNAME at a parent of the name"
+    );
+}

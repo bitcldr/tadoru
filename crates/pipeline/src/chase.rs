@@ -2424,18 +2424,19 @@ impl DnsService {
             }
             None => ChaseState::starting_at(&name),
         };
-        let chased = self
-            .continue_chain(
-                request,
-                None,
-                answer,
-                name,
-                forwarder.kind(),
-                state,
-                policy,
-                *deciding,
-            )
-            .await;
+        // Boxed: a chase across routes is a cold arm, so its state stays out of the future of a plain
+        // query.
+        let chased = Box::pin(self.continue_chain(
+            request,
+            None,
+            answer,
+            name,
+            forwarder.kind(),
+            state,
+            policy,
+            *deciding,
+        ))
+        .await;
         // A mark that is still there is a half that no route took: the policy in force has no
         // other route at that name. The half proves nothing about the name, so it is no answer.
         if chased.exit.is_some() {

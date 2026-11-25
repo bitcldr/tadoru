@@ -92,6 +92,8 @@ const HALF_CLOSED: Duration = Duration::from_secs(600);
 /// check, so a revision that withdraws the trust ends it within this time.
 const TRUST_CHECK: Duration = Duration::from_secs(1);
 
+#[cfg(test)]
+mod future_size;
 mod transfer;
 
 /// One message for the writer of a connection.
@@ -811,6 +813,111 @@ pub(crate) async fn serve_admitted<S, C, F>(
     .await;
 }
 
+/// What the task of one query of a stream holds.
+struct QueryTask {
+    service: DnsService,
+    closing: Arc<tokio::sync::Notify>,
+    gate: Arc<pipeline::ConnectionGate>,
+    streams: Arc<transfer::Streams>,
+    relayed: Relayed,
+    client: PeerAddress,
+    arrived_on: SocketAddr,
+    transport: Transport,
+    max_udp_payload: u16,
+    transfers: Transfers,
+    query: Vec<u8>,
+    /// The slot that the reader reserved for the answer, before it read the body.
+    slot: mpsc::OwnedPermit<Outgoing>,
+}
+
+/// Answer one query of a stream, or stream the zone transfer it asks. This is the future that each
+/// query of a connection spawns, so its size is the room that each query in flight reserves, and a
+/// test holds it to a budget.
+async fn answer_query(task: QueryTask) {
+    let QueryTask {
+        service,
+        closing,
+        gate,
+        streams,
+        relayed,
+        client,
+        arrived_on,
+        transport,
+        max_udp_payload,
+        transfers,
+        query,
+        slot,
+    } = task;
+    let mut context = QueryContext {
+        client,
+        arrived_on,
+        transport,
+        max_udp_payload,
+        received_at: std::time::Instant::now(),
+        client_address: None,
+        relays: pipeline::Relays::Ip {
+            proxy_header: relayed.proxy_header,
+            http: None,
+        },
+        gate: Some(gate),
+    };
+    // The reader refused a source that no client rule can name, so this holds. A dropped
+    // slot is silence.
+    if let Some(address) = relayed.client_address {
+        let Some(claimed) = context.with_client_address(address) else {
+            return;
+        };
+        context = claimed;
+    }
+
+    let mut answer = Vec::with_capacity(512);
+    let span = trace_span!("query", %client, transport = transport.label());
+    let outcome = match transfers {
+        Transfers::Streamed => {
+            service
+                .handle_stream(&query, context, &mut answer)
+                .instrument(span)
+                .await
+        }
+        Transfers::Refused => Streamed::Once(
+            service
+                .handle(&query, context, &mut answer)
+                .instrument(span)
+                .await,
+        ),
+    };
+    let outcome = match outcome {
+        Streamed::Once(outcome) => outcome,
+        // A zone transfer streams in this task, its first message in the slot of its
+        // query.
+        Streamed::Transfer(started) => {
+            transfer::stream(started, slot, streams).await;
+            return;
+        }
+    };
+    match outcome {
+        Response::Answered => {
+            slot.send(Outgoing::answer(answer, false));
+        }
+        // The refusal goes out as the last answer, and the reader stops. The writer sends
+        // what was queued before it and closes the socket.
+        Response::AnsweredThenClose => {
+            streams.end_as(CutReason::Drain);
+            slot.send(Outgoing::answer(answer, true));
+            closing.notify_one();
+        }
+        // A dropped slot frees the capacity without sending anything, which is what
+        // silence means here.
+        Response::Drop => {}
+        // A claim the running policy no longer trusts, or a gate that drains: no answer,
+        // and the reader stops.
+        Response::Close => {
+            streams.end_as(CutReason::Drain);
+            closing.notify_one();
+        }
+    }
+}
+
 /// Serve one connection.
 ///
 /// The reader and the writer are separate tasks joined by a channel. That is
@@ -1008,76 +1115,20 @@ async fn serve_connection<S, C, F>(
         let closing = std::sync::Arc::clone(&closing);
         let gate = std::sync::Arc::clone(&gate);
         let streams = std::sync::Arc::clone(&streams);
-        queries.spawn(async move {
-            let mut context = QueryContext {
-                client,
-                arrived_on,
-                transport,
-                max_udp_payload,
-                received_at: std::time::Instant::now(),
-                client_address: None,
-                relays: pipeline::Relays::Ip {
-                    proxy_header: relayed.proxy_header,
-                    http: None,
-                },
-                gate: Some(gate),
-            };
-            // The reader refused a source that no client rule can name, so this holds. A dropped
-            // slot is silence.
-            if let Some(address) = relayed.client_address {
-                let Some(claimed) = context.with_client_address(address) else {
-                    return;
-                };
-                context = claimed;
-            }
-
-            let mut answer = Vec::with_capacity(512);
-            let span = trace_span!("query", %client, transport = transport.label());
-            let outcome = match transfers {
-                Transfers::Streamed => {
-                    service
-                        .handle_stream(&query, context, &mut answer)
-                        .instrument(span)
-                        .await
-                }
-                Transfers::Refused => Streamed::Once(
-                    service
-                        .handle(&query, context, &mut answer)
-                        .instrument(span)
-                        .await,
-                ),
-            };
-            let outcome = match outcome {
-                Streamed::Once(outcome) => outcome,
-                // A zone transfer streams in this task, its first message in the slot of its
-                // query.
-                Streamed::Transfer(started) => {
-                    transfer::stream(started, slot, streams).await;
-                    return;
-                }
-            };
-            match outcome {
-                Response::Answered => {
-                    slot.send(Outgoing::answer(answer, false));
-                }
-                // The refusal goes out as the last answer, and the reader stops. The writer sends
-                // what was queued before it and closes the socket.
-                Response::AnsweredThenClose => {
-                    streams.end_as(CutReason::Drain);
-                    slot.send(Outgoing::answer(answer, true));
-                    closing.notify_one();
-                }
-                // A dropped slot frees the capacity without sending anything, which is what
-                // silence means here.
-                Response::Drop => {}
-                // A claim the running policy no longer trusts, or a gate that drains: no answer,
-                // and the reader stops.
-                Response::Close => {
-                    streams.end_as(CutReason::Drain);
-                    closing.notify_one();
-                }
-            }
-        });
+        queries.spawn(answer_query(QueryTask {
+            service,
+            closing,
+            gate,
+            streams,
+            relayed,
+            client,
+            arrived_on,
+            transport,
+            max_udp_payload,
+            transfers,
+            query,
+            slot,
+        }));
 
         // Reap finished queries so the set does not grow for a long-lived
         // connection.

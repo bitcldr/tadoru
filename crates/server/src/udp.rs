@@ -569,37 +569,76 @@ async fn worker(
         while queries.try_join_next().is_some() {}
 
         queries.spawn(
-            async move {
-                let mut answer = Vec::with_capacity(DATAGRAM);
-                let outcome = service.handle(&bytes, context, &mut answer).await;
-
-                // Silence is the whole response to a packet we cannot read, and to a client
-                // over its rate limit. A reply to a forged source address turns this server
-                // into an amplifier.
-                // A query the policy closes on gets the same silence: a datagram has no
-                // connection to close.
-                if matches!(outcome, Response::Drop | Response::Close) {
-                    debug!(client = %peer, "dropped a datagram");
-                    silent.increment(1);
-                    return;
-                }
-
-                match tokio::time::timeout(SEND_TIMEOUT, socket.send_to(&answer, reply_to)).await {
-                    Ok(Ok(_)) => {}
-                    // One failed send says nothing about the next one.
-                    Ok(Err(error)) => {
-                        warn!(client = %reply_to, %error, "could not send a UDP response");
-                    }
-                    Err(_) => warn!(client = %reply_to, "gave up sending a UDP response"),
-                }
-
-                // Held until the answer is sent, so the bound covers the whole
-                // query rather than only the part before the reply.
-                drop(permit);
-            }
+            answer_datagram(Datagram {
+                service,
+                socket,
+                bytes,
+                context,
+                reply_to,
+                peer,
+                silent,
+                permit,
+            })
             .instrument(trace_span!("query", client = %peer, transport = "udp")),
         );
     }
+}
+
+/// What the task of one datagram holds.
+struct Datagram {
+    service: DnsService,
+    socket: Arc<UdpSocket>,
+    /// The query, copied out of the buffer of the worker.
+    bytes: Vec<u8>,
+    context: QueryContext,
+    /// Where the answer goes, which the kernel gave.
+    reply_to: SocketAddr,
+    peer: pipeline::PeerAddress,
+    silent: Counter,
+    /// Held until the answer is sent, so the bound covers the whole query rather than only the
+    /// part before the reply.
+    permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+/// Answer one datagram and send the answer. This is the future that each datagram spawns, so its
+/// size is the room that each query in flight reserves, and a test holds it to a budget.
+async fn answer_datagram(task: Datagram) {
+    let Datagram {
+        service,
+        socket,
+        bytes,
+        context,
+        reply_to,
+        peer,
+        silent,
+        permit,
+    } = task;
+    let mut answer = Vec::with_capacity(DATAGRAM);
+    let outcome = service.handle(&bytes, context, &mut answer).await;
+
+    // Silence is the whole response to a packet we cannot read, and to a client
+    // over its rate limit. A reply to a forged source address turns this server
+    // into an amplifier.
+    // A query the policy closes on gets the same silence: a datagram has no
+    // connection to close.
+    if matches!(outcome, Response::Drop | Response::Close) {
+        debug!(client = %peer, "dropped a datagram");
+        silent.increment(1);
+        return;
+    }
+
+    match tokio::time::timeout(SEND_TIMEOUT, socket.send_to(&answer, reply_to)).await {
+        Ok(Ok(_)) => {}
+        // One failed send says nothing about the next one.
+        Ok(Err(error)) => {
+            warn!(client = %reply_to, %error, "could not send a UDP response");
+        }
+        Err(_) => warn!(client = %reply_to, "gave up sending a UDP response"),
+    }
+
+    // Held until the answer is sent, so the bound covers the whole
+    // query rather than only the part before the reply.
+    drop(permit);
 }
 
 /// The drop counter of the kernel for a socket, read from `/proc/net/udp` and `/proc/net/udp6`.
@@ -1623,5 +1662,47 @@ mod tests {
                 "the control was dropped"
             );
         });
+    }
+
+    /// The bytes that the future of one datagram may take. It holds the future of `handle`
+    /// (3,352 bytes), the room of its fields and the state of the send, and measures 3,816. The
+    /// budget is the measure with a margin of about 7 percent, so a value of a kilobyte that lives
+    /// across an await in the task shows here.
+    const DATAGRAM_FUTURE_BUDGET: usize = 4_096;
+
+    /// Each datagram spawns this future, so its size is reserved for each query in flight.
+    #[tokio::test]
+    async fn the_future_of_a_datagram_stays_within_its_budget() {
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let permit = Arc::new(Semaphore::new(1)).acquire_owned().await.unwrap();
+        let reply_to = SocketAddr::from(([192, 168, 0, 1], 53535));
+        let peer = pipeline::PeerAddress::new(reply_to).unwrap();
+        let context = QueryContext {
+            client: peer,
+            arrived_on: socket.local_addr().unwrap(),
+            transport: Transport::Udp,
+            max_udp_payload: 1232,
+            received_at: std::time::Instant::now(),
+            client_address: None,
+            relays: pipeline::Relays::PLAIN,
+            gate: None,
+        };
+        let task = answer_datagram(Datagram {
+            service: DnsService::new(),
+            socket,
+            bytes: vec![0; 12],
+            context,
+            reply_to,
+            peer,
+            silent: Counter::noop(),
+            permit,
+        });
+        let size = std::mem::size_of_val(&task);
+        println!("future of a datagram: {size} bytes, budget {DATAGRAM_FUTURE_BUDGET}");
+        assert!(
+            size <= DATAGRAM_FUTURE_BUDGET,
+            "the future of a datagram is {size} bytes, over its budget of {DATAGRAM_FUTURE_BUDGET}: \
+             a large value now lives across an await of the task of every query"
+        );
     }
 }
