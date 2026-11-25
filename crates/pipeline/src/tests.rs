@@ -23120,3 +23120,6 @@ mod stub_route;
 
 /// The blocking search, which asks the functions of the query path.
 mod searching;
+
+/// The route of each kind of name.
+mod routing;
