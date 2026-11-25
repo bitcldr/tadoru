@@ -173,6 +173,7 @@ fn each_name_takes_the_route_of_its_longest_cover() {
             (name("xfwd.test"), A, false, "zone test. BuiltIn"),
             (name("a\\.fwd.test"), A, false, "zone test. BuiltIn"),
             (name("fwd\\.test"), A, false, "upstream"),
+            (name("x\\004fwd.test"), A, false, "zone test. BuiltIn"),
             (Name::root(), A, false, "upstream"),
             (name("www.example.com"), A, false, "upstream"),
             (longest_under("fwd.test"), A, false, "forward fwd.test."),

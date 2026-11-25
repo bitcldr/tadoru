@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use dns_proto::Name;
+use dns_proto::{LowercaseName, LowercaseSuffix, Name};
 
 use crate::stub::StubServers;
 use crate::{Origin, ZoneId, Zones, key_of, reserved_apex};
@@ -285,28 +285,21 @@ impl Stubs {
         if self.by_apex.is_empty() {
             return None;
         }
-        // A name is 255 octets at most, so its lowered wire bytes fit here.
-        let mut lowered = [0u8; 255];
-        let wire = name.wire();
-        let lowered = lowered.get_mut(..wire.len())?;
-        lowered.copy_from_slice(wire);
-        lowered.make_ascii_lowercase();
-        // Each suffix starts at a length octet, from the whole name to the root.
-        let mut at = 0;
-        while let Some(&length) = lowered.get(at) {
-            if let Some(stub) = lowered
-                .get(at..)
-                .and_then(|suffix| self.by_apex.get(suffix))
-                .and_then(|place| self.stubs.get(*place))
-            {
-                return Some(stub);
-            }
-            if length == 0 {
-                return None;
-            }
-            at += 1 + usize::from(length);
+        LowercaseName::of(name)
+            .suffixes()
+            .find_map(|suffix| self.at_suffix(suffix))
+    }
+
+    /// The stub zone that is on at exactly the apex `suffix`, or `None`. One probe, and none where
+    /// no stub is on.
+    pub fn at_suffix(&self, suffix: LowercaseSuffix<'_>) -> Option<&StubZone> {
+        if self.by_apex.is_empty() {
+            return None;
         }
-        None
+        self.by_apex
+            .get(suffix.bytes())
+            .and_then(|place| self.stubs.get(*place))
+            .map(|stub| &**stub)
     }
 
     /// Every stub zone of the set, those that are off included, in the order given.

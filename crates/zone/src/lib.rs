@@ -119,7 +119,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use dns_proto::{Name, RData, Record, RecordType, Soa, Ttl};
+use dns_proto::{LowercaseName, LowercaseSuffix, Name, RData, Record, RecordType, Soa, Ttl};
 
 /// How many zones an operator writes.
 ///
@@ -939,11 +939,18 @@ pub fn reserved_apex(name: &Name<'_>) -> Option<&'static str> {
 /// Here rather than in `pipeline` for the reason [`under_localhost`] is here: it is knowledge about
 /// a name, and this crate is where the served names live. The caller adds the question type and the
 /// bit, which are the parts a zone cannot see.
+///
+/// The labels are compared in place with the text of each name of the list, so a DS question with
+/// DO set costs no allocation. A test of the list holds each text to plain labels between dots.
 pub fn ds_goes_upstream(name: &Name<'_>) -> bool {
-    served::DELEGATED_GLOBALLY
-        .iter()
-        .filter_map(|text| Name::from_text(text))
-        .any(|special| name == &special)
+    served::DELEGATED_GLOBALLY.iter().any(|text| {
+        let mut wanted = text.split('.');
+        name.labels().all(|label| {
+            wanted
+                .next()
+                .is_some_and(|word| label.eq_ignore_ascii_case(word.as_bytes()))
+        }) && wanted.next().is_none()
+    })
 }
 
 /// Who put a zone in the set.
@@ -4184,9 +4191,8 @@ impl Zones {
     /// The whole point of the index. It probes at most one map entry per label of the query name,
     /// where the walk it replaces read every zone in the set.
     ///
-    /// No allocation and no buffer of its own. A name is already stored as decompressed wire bytes, so
-    /// a suffix of it is a subslice, and lowercasing needs 255 bytes of stack at most. The whole name
-    /// goes into that once, and every probe after the first is an offset.
+    /// No allocation. The name is folded to lower case once, on the stack, and every probe after
+    /// the first is a shorter slice of it ([`LowercaseName`]).
     ///
     /// `wanted` decides rather than a class, so both readers above share this one walk. A second copy
     /// of the order is how a server refuses a client for a name it would have answered.
@@ -4195,27 +4201,19 @@ impl Zones {
         name: &Name<'_>,
         mut wanted: impl FnMut(&'z Zone) -> bool,
     ) -> Option<&'z Zone> {
-        let wire = name.wire();
-        let mut lowered = [0u8; Name::MAX_WIRE];
-        let lowered = lowered.get_mut(..wire.len())?;
-        lowered.copy_from_slice(wire);
-        lowered.make_ascii_lowercase();
+        LowercaseName::of(name)
+            .suffixes()
+            .filter_map(|suffix| self.at_suffix(suffix))
+            .find(|zone| wanted(zone))
+    }
 
-        let mut at = 0usize;
-        while let Some(suffix) = lowered.get(at..) {
-            if let Some(zone) = self.by_apex.get(suffix).and_then(|at| self.zones.get(*at))
-                && wanted(zone)
-            {
-                return Some(zone);
-            }
-            // Past the length byte and its label, which is the next suffix up. A zero byte is the
-            // root, and the root was the last probe.
-            match lowered.get(at) {
-                Some(0) | None => break,
-                Some(label) => at += 1 + usize::from(*label),
-            }
-        }
-        None
+    /// The zone that answers at exactly the apex `suffix`, of either class: one probe of the index,
+    /// which holds one zone for each apex and no zone that is off.
+    pub fn at_suffix(&self, suffix: LowercaseSuffix<'_>) -> Option<&Zone> {
+        self.by_apex
+            .get(suffix.bytes())
+            .and_then(|at| self.zones.get(*at))
+            .map(|zone| &**zone)
     }
 
     /// The set, with its index built from it.

@@ -136,13 +136,10 @@ impl Zones {
     /// serves itself. A stopped zone is given, because it answers, with SERVFAIL. One probe of the
     /// index, with the name lowercased on the stack.
     pub fn at_apex(&self, name: &Name<'_>) -> Option<&Arc<Zone>> {
-        let wire = name.wire();
-        let mut lowered = [0u8; Name::MAX_WIRE];
-        let lowered = lowered.get_mut(..wire.len())?;
-        lowered.copy_from_slice(wire);
-        lowered.make_ascii_lowercase();
+        let lowercase = dns_proto::LowercaseName::of(name);
+        let suffix = lowercase.suffixes().next()?;
         self.by_apex
-            .get(&*lowered)
+            .get(suffix.bytes())
             .and_then(|at| self.zones.get(*at))
             .filter(|zone| zone.origin == Origin::Operator)
     }

@@ -359,6 +359,11 @@ mod tests {
             .map(|zone| zone.apex().to_string())
             .collect();
         for text in DELEGATED_GLOBALLY {
+            // `ds_goes_upstream` reads the text as labels between dots.
+            assert!(
+                !text.contains('\\') && !text.ends_with('.') && !text.is_empty(),
+                "{text} is written as plain labels"
+            );
             let name = Name::from_text(text).unwrap_or_else(|| panic!("{text} is a name"));
             assert!(
                 served.contains(&name.to_string()),
@@ -369,6 +374,24 @@ mod tests {
         // And a served name that is not in the list keeps its own DS answer.
         let localhost = Name::from_text("localhost").expect("a name");
         assert!(!crate::ds_goes_upstream(&localhost));
+    }
+
+    /// The name of the list in any case, and no name above it, below it or beside it.
+    #[test]
+    fn the_ds_rule_reads_the_name_alone_in_any_case() {
+        for (text, goes) in [
+            ("home.arpa", true),
+            ("HOME.Arpa", true),
+            ("x.home.arpa", false),
+            ("arpa", false),
+            ("home.arpa.example", false),
+            ("home", false),
+            ("homes.arpa", false),
+            (".", false),
+        ] {
+            let name = Name::from_text(text).unwrap_or_else(|| panic!("{text} is a name"));
+            assert_eq!(crate::ds_goes_upstream(&name), goes, "{text}");
+        }
     }
 
     /// [`SERVED_ZONES`] is what the two lists build, because a lookup bound reads it.

@@ -24,6 +24,7 @@ mod freshness;
 mod header;
 mod heap;
 pub mod ip_net;
+mod lowercase;
 mod message;
 mod name;
 pub mod notify;
@@ -56,6 +57,7 @@ pub use freshness::freshness;
 pub use header::Header;
 pub use heap::heap_block;
 pub use ip_net::IpNet;
+pub use lowercase::{LowercaseName, LowercaseSuffix, Suffixes};
 #[cfg(fuzzing)]
 pub use message::keeping::message_parse_keeping_for_fuzzing;
 pub use message::{Kept, MAX_MESSAGE_LEN, Message, Padded, Refusal, Written};

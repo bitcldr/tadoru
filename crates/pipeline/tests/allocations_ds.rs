@@ -25,8 +25,9 @@ use pipeline::{
 static ALLOCATOR: dhat::Alloc = dhat::Alloc;
 
 /// The allocations of one such query today. A task that lowers the count lowers this number, and
-/// no commit raises it without saying why.
-const BUDGET: u64 = 13;
+/// no commit raises it without saying why. The rule of the DS question compares the labels of the
+/// name in place, where it once parsed `home.arpa` again for each question, at two blocks.
+const BUDGET: u64 = 11;
 
 /// `HOME.Arpa.` type DS, class IN, with RD clear and an OPT record with DO set. The case of the
 /// name is mixed, as a client can send it.
