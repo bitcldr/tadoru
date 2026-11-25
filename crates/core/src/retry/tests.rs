@@ -12,9 +12,16 @@ const NOW: u64 = 1_800_000_000;
 
 const HOUR: u64 = 3600;
 
+/// [`http_date`] on plain numbers of seconds, so the readers of these tests and their reference
+/// model keep the type `fn(&str, u64) -> Option<u64>`. Every `now` of the tests is after 1970.
+fn read_date(text: &str, now: u64) -> Option<u64> {
+    let now = UnixSeconds::new(i64::try_from(now).unwrap());
+    http_date(text, now).map(|at| u64::try_from(at.value()).unwrap())
+}
+
 /// `http_date` at [`NOW`].
 fn date(text: &str) -> Option<u64> {
-    http_date(text, NOW)
+    read_date(text, NOW)
 }
 
 fn hours(count: u64) -> Duration {
@@ -238,7 +245,7 @@ const DAY_IN_2026: u64 = 1_794_312_000;
 /// A date in the RFC 850 form, read at a present, with the year of the century chosen by the rule.
 #[test]
 fn a_two_digit_year_more_than_50_years_ahead_is_of_the_century_before() {
-    let read = |text: &str, now: u64| http_date(text, now);
+    let read = |text: &str, now: u64| read_date(text, now);
     for (text, now, seconds) in [
         // Exactly 50 years ahead is not more, and one second more is.
         ("Monday, 10-Nov-76 12:00:00 GMT", DAY_IN_2026, 3_372_235_200),
@@ -327,6 +334,26 @@ fn retry_after_reads_seconds_and_a_date() {
             SystemTime::UNIX_EPOCH - Duration::from_secs(1)
         ),
         None
+    );
+}
+
+/// A present before 1970 reads no date. The obsolete form with a two-digit year needs the present to
+/// find its century, and the other forms read none either, as `retry_after` reads none.
+#[test]
+fn http_date_reads_nothing_at_a_present_before_1970() {
+    let before = UnixSeconds::new(-1);
+    assert_eq!(http_date("Sunday, 06-Nov-94 08:49:37 GMT", before), None);
+    assert_eq!(http_date("Sun, 06 Nov 1994 08:49:37 GMT", before), None);
+    assert_eq!(http_date("Sun Nov  6 08:49:37 1994", before), None);
+    // The same dates read at the epoch itself.
+    let epoch = UnixSeconds::new(0);
+    assert_eq!(
+        http_date("Sunday, 06-Nov-94 08:49:37 GMT", epoch),
+        Some(UnixSeconds::new(784_111_777))
+    );
+    assert_eq!(
+        http_date("Sun Nov  6 08:49:37 1994", epoch),
+        Some(UnixSeconds::new(784_111_777))
     );
 }
 
@@ -836,7 +863,7 @@ fn agrees_with_the_reference(reader: &Reader, calendar: &Calendar) -> Result<[us
 
 #[test]
 fn http_date_never_panics_and_agrees_with_the_reference() {
-    let [read, refused] = agrees_with_the_reference(&http_date, &Calendar::new()).unwrap();
+    let [read, refused] = agrees_with_the_reference(&read_date, &Calendar::new()).unwrap();
     assert!(
         read > 3_000 && refused > 6_000,
         "{read} texts read, {refused} refused"
@@ -915,7 +942,7 @@ fn refuses_each_bad_field(
 #[test]
 fn http_date_refuses_a_valid_date_with_one_bad_field() {
     for form in FORMS {
-        let counts = refuses_each_bad_field(&http_date, &Calendar::new(), form).unwrap();
+        let counts = refuses_each_bad_field(&read_date, &Calendar::new(), form).unwrap();
         assert!(
             counts.iter().all(|&count| count > 2_000),
             "{form:?} {counts:?}"
@@ -934,7 +961,7 @@ fn refuses_in_every_form(reader: &Reader, calendar: &Calendar) -> Result<(), Str
 fn each_property_finds_a_broken_reader() {
     let calendar = Calendar::new();
     // One second late.
-    let late = |text: &str, now: u64| http_date(text, now).map(|read| read + 1);
+    let late = |text: &str, now: u64| read_date(text, now).map(|read| read + 1);
     assert!(agrees_with_the_reference(&late, &calendar).is_err());
     // Any day name of the form.
     let any_name = |text: &str, now: u64| {
@@ -945,26 +972,26 @@ fn each_property_finds_a_broken_reader() {
             known if known.len() == 3 => "Sun",
             other => other,
         };
-        http_date(&format!("{name} {rest}"), now)
+        read_date(&format!("{name} {rest}"), now)
     };
     assert!(agrees_with_the_reference(&any_name, &calendar).is_err());
     // A two-digit year read at the wrong present, so of the wrong century.
-    let stale = |text: &str, _now: u64| http_date(text, 1_800_000_000);
+    let stale = |text: &str, _now: u64| read_date(text, 1_800_000_000);
     assert!(agrees_with_the_reference(&stale, &calendar).is_err());
     // A present stuck in 2001, so a two-digit year is of the wrong century.
-    let stuck = |text: &str, now: u64| http_date(text, now.min(1_000_000_000));
+    let stuck = |text: &str, now: u64| read_date(text, now.min(1_000_000_000));
     assert!(agrees_with_the_reference(&stuck, &calendar).is_err());
     // A sign read as a digit.
-    let signed = |text: &str, now: u64| http_date(&text.replace(['+', '-'], "0"), now);
+    let signed = |text: &str, now: u64| read_date(&text.replace(['+', '-'], "0"), now);
     assert!(refuses_in_every_form(&signed, &calendar).is_err());
     // A day past the end of its month read as a day of the next month, as the old reader did.
     let past_the_end = |text: &str, now: u64| {
-        http_date(text, now).or_else(|| {
+        read_date(text, now).or_else(|| {
             let day: u64 = text.get(5..7)?.parse().ok()?;
             let first = format!("{}01{}", text.get(..5)?, text.get(7..)?);
             (1..=31)
                 .contains(&day)
-                .then(|| http_date(&first, now).map(|read| read + (day - 1) * 86_400))?
+                .then(|| read_date(&first, now).map(|read| read + (day - 1) * 86_400))?
         })
     };
     assert!(refuses_each_bad_field(&past_the_end, &calendar, Form::Imf).is_err());

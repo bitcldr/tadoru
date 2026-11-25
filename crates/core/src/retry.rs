@@ -10,6 +10,8 @@
 use std::num::NonZeroU32;
 use std::time::{Duration, SystemTime};
 
+use crate::UnixSeconds;
+
 /// The wait that a `Retry-After` value asks for at `now`: a number of seconds, or an HTTP date
 /// (RFC 9110 section 10.2.3). A date in the past is no wait. A value that does not read is none,
 /// and so is a date where `now` is before 1970.
@@ -25,13 +27,16 @@ pub fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
         let seconds = value.parse::<u64>().unwrap_or(u64::MAX);
         return Some(Duration::from_secs(seconds));
     }
-    let now = now.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
+    now.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    let now = UnixSeconds::of(now);
     let at = http_date(value, now)?;
-    Some(Duration::from_secs(at.saturating_sub(now)))
+    let wait = at.value().saturating_sub(now.value());
+    Some(Duration::from_secs(u64::try_from(wait).unwrap_or(0)))
 }
 
 /// A date of HTTP in seconds since 1970 (RFC 9110 section 5.6.7), from 1970 to the end of 9999.
-/// `now` is the present, in seconds since 1970, which the obsolete form with a two-digit year needs.
+/// `now` is the present, which the obsolete form with a two-digit year needs. A `now` before 1970
+/// reads no date, in any form.
 ///
 /// Three forms read. The preferred one is the IMF-fixdate, such as `Sun, 06 Nov 1994 08:49:37 GMT`.
 /// The two obsolete ones, which a recipient must read too, are the RFC 850 form, such as
@@ -47,7 +52,8 @@ pub fn retry_after(value: &str, now: SystemTime) -> Option<Duration> {
 /// month. A second of 60, a leap second, reads as the first second of the next minute. The day
 /// name is of its form, and is not held to the date.
 #[must_use]
-pub fn http_date(value: &str, now: u64) -> Option<u64> {
+pub fn http_date(value: &str, now: UnixSeconds) -> Option<UnixSeconds> {
+    let now = u64::try_from(now.value()).ok()?;
     let parts: Vec<&str> = value.split(' ').collect();
     let (month, day, year, clock) = match parts.as_slice() {
         [name, day, month, year, clock, "GMT"] => {
@@ -101,7 +107,7 @@ pub fn http_date(value: &str, now: u64) -> Option<u64> {
     let seconds = days_from_civil(year, month, day)?
         .checked_mul(86_400)?
         .checked_add(of_day)?;
-    u64::try_from(seconds).ok()
+    (seconds >= 0).then_some(UnixSeconds::new(seconds))
 }
 
 /// The year of a date, as its form writes it.

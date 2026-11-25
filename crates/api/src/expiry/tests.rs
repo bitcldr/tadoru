@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use config::zone_clock::{ClockSnapshot, Failed, HoldEnd};
-use tadoru_core::{ExpiryGate, ExpiryTask, ZoneExpiry};
+use tadoru_core::{ExpiryGate, ExpiryTask, UnixSeconds, ZoneExpiry};
 
 use super::*;
 
@@ -38,13 +38,13 @@ fn report(blocked: Option<ExpiryBlocked>, retry_at: Option<i64>, version: &str) 
         String::from("example-test"),
         ZoneExpiry {
             blocked,
-            retry_at,
+            retry_at: retry_at.map(UnixSeconds::new),
             version: Some(version.to_owned()),
         },
     );
     ExpiryReport {
         task: ExpiryTask::Running,
-        checked_at: Some(T),
+        checked_at: Some(UnixSeconds::new(T)),
         gate: None,
         unsampled: false,
         zones,
@@ -167,14 +167,14 @@ fn the_health_report_names_the_clock_the_gate_and_the_refused_zones() {
             zone.to_owned(),
             ZoneExpiry {
                 blocked: Some(blocked),
-                retry_at: Some(T + 60),
+                retry_at: Some(UnixSeconds::new(T + 60)),
                 version: None,
             },
         );
     }
     let full = ExpiryReport {
         task: ExpiryTask::Running,
-        checked_at: Some(T),
+        checked_at: Some(UnixSeconds::new(T)),
         gate: Some(ExpiryGate::Unconfirmed),
         unsampled: false,
         zones,

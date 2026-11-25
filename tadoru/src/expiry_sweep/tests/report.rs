@@ -1,18 +1,18 @@
 //! The report of the schedule: the first reason that holds a zone past its time, from the same
 //! facts as its timer, and its retry time.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use config::zone_clock::{Blocked, ClockGone, HoldEnd, Limit};
 use config::{ClockBlock, ExpiryOutcome, PassedOver, SweepCheck};
-use tadoru_core::{Clock, ExpiryBlocked, ExpiryGate, ExpiryState, ExpiryTask};
+use tadoru_core::{Clock, ExpiryBlocked, ExpiryGate, ExpiryState, ExpiryTask, UnixSeconds};
 use tokio::time::Instant;
 
 use super::{T, at, failed, id, read_of, running, zone_at};
 use crate::expiry_sweep::schedule::{ClockRead, Parked, Read, Schedule, Trigger, ZoneRead};
 
 /// The reason of `example-test` in the report of `schedule` at `now`, and its retry time.
-fn reason_at(schedule: &Schedule, now: Instant) -> (Option<ExpiryBlocked>, Option<i64>) {
+fn reason_at(schedule: &Schedule, now: Instant) -> (Option<ExpiryBlocked>, Option<UnixSeconds>) {
     let report = schedule.report(ExpiryTask::Running, now);
     let zone = &report.zones["example-test"];
     (zone.blocked, zone.retry_at)
@@ -43,8 +43,8 @@ fn refused(check: SweepCheck) -> ExpiryOutcome {
 }
 
 /// The time `seconds` after `T`, as the report writes it.
-fn after(seconds: u64) -> Option<i64> {
-    Some(i64::try_from(T + seconds).unwrap())
+fn after(seconds: u64) -> Option<UnixSeconds> {
+    Some(UnixSeconds::new(i64::try_from(T + seconds).unwrap()))
 }
 
 /// Each reason of the clock: the gate with its verdict, a hold, an incoherent sample and a clock
@@ -383,4 +383,33 @@ fn the_times_of_the_report_are_wall_time_where_the_zone_clock_runs_apart() {
         "not past by the zone clock"
     );
     assert_eq!(schedule.past(), vec![String::from("example-test")]);
+}
+
+/// A wall clock that reads before 1970 gives the report no times: `checked_at` and `retry_at` stay
+/// absent, not 1970, while the reason of the zone still shows.
+#[test]
+fn a_wall_clock_before_1970_gives_the_report_no_times() {
+    let base = Instant::now();
+    let mut schedule = Schedule::default();
+    schedule.refresh(
+        &Read {
+            clock: ClockRead::Runs {
+                limit: running(T),
+                at: base,
+            },
+            zones: vec![zone_at("example-test", Some(T - 5), None)],
+            states: true,
+            wall: SystemTime::UNIX_EPOCH - Duration::from_secs(1_000),
+        },
+        Trigger::Start,
+        base,
+    );
+    schedule.record(&id("example-test"), &failed(), base);
+    let report = schedule.report(ExpiryTask::Running, base);
+    assert_eq!(report.checked_at, None);
+    assert_eq!(report.zones["example-test"].retry_at, None);
+    assert_eq!(
+        report.zones["example-test"].blocked,
+        Some(ExpiryBlocked::Failed)
+    );
 }

@@ -7,7 +7,7 @@
 //! server.
 
 use serde::Serialize;
-use tadoru_core::{ExpiryBlocked, ExpiryGate, ExpiryReport, ExpiryState, ExpiryTask};
+use tadoru_core::{ExpiryBlocked, ExpiryGate, ExpiryReport, ExpiryState, ExpiryTask, UnixSeconds};
 
 /// What blocks the expiry sweep of one zone. Present for a primary zone with `record_expiry` on
 /// `GET /api/zones/{id}` alone.
@@ -145,7 +145,7 @@ pub fn row_of(
         row.blocked = Some(reason);
         row.state = state;
     }
-    row.retry_at = entry.retry_at;
+    row.retry_at = entry.retry_at.map(UnixSeconds::value);
     row
 }
 
@@ -285,7 +285,7 @@ pub fn health_of(
                     Some(ExpiryZoneHealth {
                         zone: zone.clone(),
                         blocked,
-                        retry_at: expiry.retry_at,
+                        retry_at: expiry.retry_at.map(UnixSeconds::value),
                     })
                 })
                 .collect()
@@ -298,7 +298,7 @@ pub fn health_of(
         clock: clock_health,
         gate,
         zones,
-        checked_at: report.and_then(|report| report.checked_at),
+        checked_at: report.and_then(|report| report.checked_at.map(UnixSeconds::value)),
     })
 }
 

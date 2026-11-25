@@ -13,7 +13,9 @@ use std::time::{Duration, SystemTime};
 
 use config::zone_clock::{Blocked, ClockGone, Limit};
 use config::{ClockBlock, ExpiryOutcome, PassedOver, SweepCheck};
-use tadoru_core::{ExpiryBlocked, ExpiryGate, ExpiryReport, ExpiryState, ExpiryTask, ZoneExpiry};
+use tadoru_core::{
+    ExpiryBlocked, ExpiryGate, ExpiryReport, ExpiryState, ExpiryTask, UnixSeconds, ZoneExpiry,
+};
 use tokio::time::Instant;
 
 /// The longest that a timer of a zone reaches ahead. A record due later wakes the task at this
@@ -416,7 +418,7 @@ impl Schedule {
                     blocked,
                     retry_at: retry
                         .filter(|_| retried)
-                        .and_then(|retry| seconds(wall_now + (retry - now))),
+                        .and_then(|retry| seconds(wall_now + (retry - now)).map(UnixSeconds::new)),
                     version: entry.version.clone(),
                 };
                 (id.as_str().to_owned(), zone)
@@ -449,7 +451,7 @@ impl Schedule {
                 || waits().any(|waits| waits == Waiting::Blocked(ClockBlock::Unsampled)));
         ExpiryReport {
             task,
-            checked_at: seconds(wall),
+            checked_at: seconds(wall).map(UnixSeconds::new),
             gate,
             unsampled,
             zones,

@@ -8,14 +8,16 @@
 
 use std::collections::BTreeMap;
 
+use crate::UnixSeconds;
+
 /// What the scheduler of the expiry sweep last knew.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExpiryReport {
     /// Where the task is.
     pub task: ExpiryTask,
-    /// The wall time of the observation of the report, in seconds since 1970. `None` before the
-    /// first read.
-    pub checked_at: Option<i64>,
+    /// The wall time of the observation of the report. `None` before the first read, and where the
+    /// wall clock read before 1970.
+    pub checked_at: Option<UnixSeconds>,
     /// The verdict of the clock gate, where it holds a zone past its time: at the last look, or at
     /// a sweep since.
     pub gate: Option<ExpiryGate>,
@@ -52,10 +54,10 @@ pub enum ExpiryGate {
 pub struct ZoneExpiry {
     /// The first reason that holds a group of the zone that is past its time, where one does.
     pub blocked: Option<ExpiryBlocked>,
-    /// When the zone is tried again after a failure or a refusal, in seconds since 1970: an
-    /// estimate from the wall clock of the report and the time that the wait had left. Only with
-    /// `Rule`, `CrossFile` or `Failed`.
-    pub retry_at: Option<i64>,
+    /// When the zone is tried again after a failure or a refusal: an estimate from the wall clock
+    /// of the report and the time that the wait had left. Only with `Rule`, `CrossFile` or
+    /// `Failed`.
+    pub retry_at: Option<UnixSeconds>,
     /// The version of the records of the zone that the scheduler read, from the view of the same
     /// snapshot as the records; `None` where the two did not match. A reader of another version of
     /// the zone, or of none, reads no reason of this one.
