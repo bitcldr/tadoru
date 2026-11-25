@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Where the configuration lives and what it says, and the one write path that changes it, the journal of each zone included. It also holds a reader of PKCS #12 files, which judges no certificate."
+description = "Where the configuration lives and what it says, and the one write path that changes it, the journal of each zone included."
 
 # Rule: owns the config roots, the file set, and the parsing. It reads and
 # writes files and knows nothing about DNS.
@@ -61,8 +61,6 @@ tokio = { workspace = true, features = ["sync"] }
 # `unsafe_code = deny` stands. `time` gives the boot-time clock of the zone clock, which counts a
 # suspend of the host.
 rustix = { workspace = true, features = ["time"] }
-# The reader of a PKCS #12 file, which `config::pkcs12` opens with a password of the server.
-cert-files.workspace = true
 
 [features]
 # The hooks that let a test of the binary make a zone due for a checkpoint, and make the limits of

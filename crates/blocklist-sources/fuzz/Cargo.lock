@@ -321,7 +321,6 @@ dependencies = [
  "arc-swap",
  "blake3",
  "blocklist",
- "cert-files",
  "dns-proto",
  "file-io",
  "metrics",

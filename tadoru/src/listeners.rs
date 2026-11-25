@@ -194,7 +194,7 @@ struct Ready {
     leaf: rustls::pki_types::CertificateDer<'static>,
     configurations: Configurations,
     /// The certificates of a PKCS #12 file left off its chain, logged once this serves.
-    notes: Vec<config::pkcs12::LeftOut>,
+    notes: Vec<cert_files::pkcs12::LeftOut>,
 }
 
 /// What a kept certificate says in the health where the password of its PKCS #12 file changed

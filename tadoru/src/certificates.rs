@@ -6,8 +6,8 @@
 //! and the key of every source: the PEM files, an issuance of ACME and a PKCS #12 file. So rustls
 //! and that judge stay the only code that judges a certificate.
 //!
-//! **The copies of a PKCS #12 key.** The reader of `config::pkcs12` decodes in place, so a clear
-//! key bag sits in the buffer that the file is read into. That buffer has its full size,
+//! **The copies of a PKCS #12 key.** The reader of `cert_files::pkcs12` decodes in place, so a
+//! clear key bag sits in the buffer that the file is read into. That buffer has its full size,
 //! `MAX_FILE` + 1 bytes, before the first read, so it never grows into a new allocation and leaves
 //! the old one unwiped, and it is wiped when it drops. The key that the reader hands out is in a
 //! buffer of its own that is wiped, and rustls takes it as a borrow. These are not wiped: the key
@@ -20,8 +20,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
+use cert_files::pkcs12::{LeftOut, MAX_FILE, Unopened};
 use config::TlsFiles;
-use config::pkcs12::{LeftOut, MAX_FILE, Unopened};
 use rustix::fs::{Mode, OFlags};
 use rustls::SignatureAlgorithm;
 use rustls::pki_types::pem::PemObject;
@@ -573,7 +573,7 @@ pub(crate) fn see_pkcs12(path: &Path, password: Password<'_>) -> Seen {
 /// opens, so no empty password is tried in its place. Then the descriptor is judged as a key
 /// file: a regular file, owned by root or the service, with no bit of `KEY_MODE`, and at most
 /// `MAX_FILE` bytes by its metadata. Then the bytes are read into a [`FileBuffer`], the reader of
-/// `config::pkcs12` opens them, and [`judge`] judges the chain and the key.
+/// `cert_files::pkcs12` opens them, and [`judge`] judges the chain and the key.
 fn load_pkcs12(
     path: &Path,
     password: Password<'_>,
@@ -607,8 +607,9 @@ fn load_pkcs12(
     let mut buffer = FileBuffer::new();
     buffer.fill(&file).map_err(|error| named.unopened(error))?;
     let bytes = buffer.content().ok_or_else(too_large)?;
+    let password = cert_files::Password::new(password.expose());
     let opened =
-        config::pkcs12::open(bytes, password).map_err(|unopened| Refusal::Pkcs12Unopened {
+        cert_files::pkcs12::open(bytes, &password).map_err(|unopened| Refusal::Pkcs12Unopened {
             path: path.to_owned(),
             unopened,
         })?;
