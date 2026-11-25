@@ -934,7 +934,7 @@ impl Policy {
         if self.settings.forwards.is_empty() {
             return None;
         }
-        let mut found = Found::reading(false, true);
+        let mut found = Found::forwards_only();
         found.walk(self, LowercaseName::of(name).suffixes());
         found.forward.flatten()
     }
@@ -995,7 +995,7 @@ impl Policy {
     fn covering(&self, suffixes: Suffixes<'_>) -> Covering<'_> {
         let mut operator = None;
         let mut built_in = None;
-        let mut found = Found::reading(true, true);
+        let mut found = Found::stubs_and_forwards();
         for suffix in suffixes {
             match self.settings.zones.at_suffix(suffix) {
                 Some(zone) if zone.origin() == zone::Origin::Operator => {
@@ -1197,7 +1197,7 @@ impl Policy {
         if self.settings.stubs.is_empty() && self.settings.forwards.is_empty() {
             return Route::Upstream;
         }
-        let mut found = Found::reading(true, true);
+        let mut found = Found::stubs_and_forwards();
         found.walk(self, LowercaseName::of(name).suffixes());
         found.route()
     }
@@ -1348,8 +1348,10 @@ impl Policy {
     /// client. A second copy of the order in one of the two is a server that refuses a client for a
     /// name it would have answered locally, or the reverse.
     ///
-    /// The name is folded to lower case once and its suffixes walked once ([`Policy::covering`]).
-    /// The rules below read what the walk found, in their order.
+    /// The name is folded to lower case once, and its suffixes are walked once
+    /// ([`Policy::covering`]). The rules below read what the walk found, in their order. A DS
+    /// question at the apex of a zone or of a stub walks the suffixes above that apex once more,
+    /// with no new fold.
     pub(crate) fn route(&self, question: &Question<'_>, dnssec_ok: bool) -> Route<'_> {
         #[cfg(test)]
         hooks::count_route();
@@ -1898,7 +1900,8 @@ impl DnsService {
     }
 
     /// [`DnsService::resolve_or_answer_locally`] on `route`, the route of the question that the
-    /// caller read under `policy`. A query reads its route once, and its gate and its answer share it.
+    /// caller read under `policy`. A query reads its route once, and its gate and its answer share
+    /// it.
     pub(crate) async fn answer_on_route<'a>(
         &self,
         request: &Message<'a>,
@@ -2491,11 +2494,20 @@ struct Found<'p> {
 }
 
 impl<'p> Found<'p> {
-    /// A search of the stubs, the forwards, or both.
-    fn reading(stubs: bool, forwards: bool) -> Self {
+    /// A search of the forwards alone: the stubs start as met with no route, so none hides a
+    /// forward above it.
+    fn forwards_only() -> Self {
         Self {
-            stub: (!stubs).then_some(None),
-            forward: (!forwards).then_some(None),
+            stub: Some(None),
+            forward: None,
+        }
+    }
+
+    /// A search of the stubs and the forwards together, for the longer of the two.
+    fn stubs_and_forwards() -> Self {
+        Self {
+            stub: None,
+            forward: None,
         }
     }
 

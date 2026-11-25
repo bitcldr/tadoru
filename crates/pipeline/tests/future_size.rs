@@ -20,7 +20,7 @@ use pipeline::{DnsService, PeerAddress, QueryContext, Relays, Transport};
 
 /// The bytes that each future may take. `handle` measures 3,368 bytes and `handle_stream` 3,360, the
 /// same in a test build and a release build. Before the boxes they measured 6,928 and 6,920. The
-/// budget is 7 percent above the measure: room for a field or two, and none for a value of a
+/// budget is about 6 percent above the measure: room for a field or two, and none for a value of a
 /// kilobyte kept across an await. A change that lowers the size lowers this number in the same
 /// commit.
 const BUDGET: usize = 3_584;
