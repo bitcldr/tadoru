@@ -306,20 +306,17 @@ mod tests {
         query.flags = query.flags.with_recursion_desired(true);
         let mut bytes = Vec::new();
         query.write(&mut bytes).unwrap();
-        let context = QueryContext {
-            client: pipeline::PeerAddress::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 5353)))
+        let context = QueryContext::new(
+            pipeline::PeerAddress::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 5353)))
                 .expect("not mapped"),
-            arrived_on: SocketAddr::from((Ipv4Addr::LOCALHOST, 53)),
-            transport: Transport::Udp,
-            max_udp_payload: 1232,
-            received_at: std::time::Instant::now(),
-            client_address: None,
-            relays: Relays::Ip {
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 53)),
+            Transport::Udp,
+            1232,
+            Relays::Ip {
                 proxy_header: false,
                 http: None,
             },
-            gate: None,
-        };
+        );
         let mut out = Vec::new();
         assert_eq!(
             service.handle(&bytes, context, &mut out).await,

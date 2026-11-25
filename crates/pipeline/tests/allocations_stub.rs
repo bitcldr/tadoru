@@ -22,7 +22,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dns_proto::{Class, Message, Name, RData, Record, Ttl};
 use pipeline::{DnsService, PeerAddress, QueryContext, Relays, Response, Transport, WalkBase};
@@ -50,16 +50,13 @@ fn query() -> Vec<u8> {
 }
 
 fn context() -> QueryContext {
-    QueryContext {
-        client: PeerAddress::new(SocketAddr::from(([192, 168, 0, 1], 53535))).expect("not mapped"),
-        arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
-        transport: Transport::Udp,
-        max_udp_payload: 1232,
-        received_at: Instant::now(),
-        client_address: None,
-        relays: Relays::PLAIN,
-        gate: None,
-    }
+    QueryContext::new(
+        PeerAddress::new(SocketAddr::from(([192, 168, 0, 1], 53535))).expect("not mapped"),
+        SocketAddr::from(([192, 0, 2, 53], 53)),
+        Transport::Udp,
+        1232,
+        Relays::PLAIN,
+    )
 }
 
 /// A server on loopback that answers each A question with `192.0.2.7`, until `stop` is set.

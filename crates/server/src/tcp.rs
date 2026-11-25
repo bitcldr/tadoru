@@ -848,19 +848,17 @@ async fn answer_query(task: QueryTask) {
         query,
         slot,
     } = task;
-    let mut context = QueryContext {
+    let mut context = QueryContext::new(
         client,
         arrived_on,
         transport,
         max_udp_payload,
-        received_at: std::time::Instant::now(),
-        client_address: None,
-        relays: pipeline::Relays::Ip {
+        pipeline::Relays::Ip {
             proxy_header: relayed.proxy_header,
             http: None,
         },
-        gate: Some(gate),
-    };
+    )
+    .with_gate(gate);
     // The reader refused a source that no client rule can name, so this holds. A dropped
     // slot is silence.
     if let Some(address) = relayed.client_address {

@@ -528,19 +528,16 @@ async fn worker(
             continue;
         }
 
-        let mut context = QueryContext {
-            client: peer,
+        let mut context = QueryContext::new(
+            peer,
             arrived_on,
-            transport: Transport::Udp,
+            Transport::Udp,
             max_udp_payload,
-            received_at: std::time::Instant::now(),
-            client_address: None,
-            relays: pipeline::Relays::Ip {
+            pipeline::Relays::Ip {
                 proxy_header: relayed.proxy_header,
                 http: None,
             },
-            gate: None,
-        };
+        );
         // The reader refused a source that no client rule can name, so this holds.
         if let Some(address) = relayed.client_address {
             let Some(claimed) = context.with_client_address(address) else {
@@ -1779,16 +1776,13 @@ mod tests {
         let permit = Arc::new(Semaphore::new(1)).acquire_owned().await.unwrap();
         let reply_to = SocketAddr::from(([192, 168, 0, 1], 53535));
         let peer = pipeline::PeerAddress::new(reply_to).unwrap();
-        let context = QueryContext {
-            client: peer,
-            arrived_on: socket.local_addr().unwrap(),
-            transport: Transport::Udp,
-            max_udp_payload: 1232,
-            received_at: std::time::Instant::now(),
-            client_address: None,
-            relays: pipeline::Relays::PLAIN,
-            gate: None,
-        };
+        let context = QueryContext::new(
+            peer,
+            socket.local_addr().unwrap(),
+            Transport::Udp,
+            1232,
+            pipeline::Relays::PLAIN,
+        );
         let task = answer_datagram(Datagram {
             service: DnsService::new(),
             socket,

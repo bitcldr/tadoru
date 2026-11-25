@@ -113,16 +113,13 @@ async fn ask(service: &DnsService, apex: &str, from: IpAddr) -> Result<Transfer,
     query.edns = Some(Edns::new(1232));
     let mut wire = Vec::new();
     query.write(&mut wire).unwrap();
-    let context = QueryContext {
-        client: pipeline::PeerAddress::new(SocketAddr::new(from, 40053)).unwrap(),
-        arrived_on: SocketAddr::from((Ipv4Addr::LOCALHOST, 53)),
-        transport: pipeline::Transport::Tcp,
-        max_udp_payload: 1232,
-        received_at: std::time::Instant::now(),
-        client_address: None,
-        relays: pipeline::Relays::PLAIN,
-        gate: None,
-    };
+    let context = QueryContext::new(
+        pipeline::PeerAddress::new(SocketAddr::new(from, 40053)).unwrap(),
+        SocketAddr::from((Ipv4Addr::LOCALHOST, 53)),
+        pipeline::Transport::Tcp,
+        1232,
+        pipeline::Relays::PLAIN,
+    );
     let mut out = Vec::new();
     match service.handle_stream(&wire, context, &mut out).await {
         Streamed::Transfer(transfer) => Ok(transfer),

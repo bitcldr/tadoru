@@ -6006,23 +6006,17 @@ mod tests {
         query.flags = query.flags.with_recursion_desired(true);
         let mut bytes = Vec::new();
         query.write(&mut bytes).unwrap();
-        let context = pipeline::QueryContext {
-            client: pipeline::PeerAddress::new(SocketAddr::from((
-                std::net::Ipv4Addr::LOCALHOST,
-                5353,
-            )))
-            .expect("not mapped"),
-            arrived_on: SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 53)),
-            transport: pipeline::Transport::Udp,
-            max_udp_payload: 1232,
-            received_at: std::time::Instant::now(),
-            client_address: None,
-            relays: pipeline::Relays::Ip {
+        let context = pipeline::QueryContext::new(
+            pipeline::PeerAddress::new(SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 5353)))
+                .expect("not mapped"),
+            SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 53)),
+            pipeline::Transport::Udp,
+            1232,
+            pipeline::Relays::Ip {
                 proxy_header: false,
                 http: None,
             },
-            gate: None,
-        };
+        );
         let mut out = Vec::new();
         service.handle(&bytes, context, &mut out).await;
         let answer = dns_proto::Message::parse(&out).unwrap();
@@ -7089,23 +7083,17 @@ mod tests {
         dns_proto::Message::query(0x1234, dns_proto::Opcode::QUERY, question)
             .write(&mut bytes)
             .unwrap();
-        let context = pipeline::QueryContext {
-            client: pipeline::PeerAddress::new(SocketAddr::from((
-                std::net::Ipv4Addr::LOCALHOST,
-                5353,
-            )))
-            .expect("not mapped"),
-            arrived_on: SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 53)),
-            transport: pipeline::Transport::Udp,
-            max_udp_payload: 1232,
-            received_at: std::time::Instant::now(),
-            client_address: None,
-            relays: pipeline::Relays::Ip {
+        let context = pipeline::QueryContext::new(
+            pipeline::PeerAddress::new(SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 5353)))
+                .expect("not mapped"),
+            SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 53)),
+            pipeline::Transport::Udp,
+            1232,
+            pipeline::Relays::Ip {
                 proxy_header: false,
                 http: None,
             },
-            gate: None,
-        };
+        );
         let mut out = Vec::new();
         service.handle(&bytes, context, &mut out).await;
         let answer = dns_proto::Message::parse(&out).unwrap().into_owned();

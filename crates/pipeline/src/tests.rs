@@ -23,6 +23,7 @@ use crate::chase::{
     Chain, ChaseHold, Cut, MAX_CHAIN, MAX_DNAME_PROBES, Rebound, Rewrites, dname_rewrites,
     ended_in_zone, held_to_stops, joined_chain, upstream_of_walk,
 };
+use std::net::SocketAddr;
 // Only the tests that need debug assertions read these.
 #[cfg(debug_assertions)]
 use crate::chase::{ChaseState, alias_step, chain_failure, held_within, kept_before};
@@ -20064,10 +20065,7 @@ async fn the_row_says_when_the_query_arrived() {
 
     // A context that says the query arrived a second ago, which is what a slow
     // resolution looks like from here.
-    let ctx = QueryContext {
-        received_at: Instant::now() - Duration::from_secs(1),
-        ..context(Transport::Udp)
-    };
+    let ctx = context(Transport::Udp).with_received_at(Instant::now() - Duration::from_secs(1));
     let before = unix_millis();
     let query = query_for(b"\x07example\x04test\x00", RecordType::A);
     let mut out = Vec::new();
@@ -23084,6 +23082,9 @@ mod behind_a_proxy;
 
 /// `handle` checks the claims a transport acted on against the policy that admits the query.
 mod relays;
+
+/// The getters of `QueryContext`, each of which gives the one form of its address.
+mod context;
 
 /// A query that a load balancer relays over plain TCP, with the client that its PROXY header
 /// named. The header fills the same field as

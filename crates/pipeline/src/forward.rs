@@ -1625,7 +1625,7 @@ impl DnsService {
         ctx: &QueryContext,
         policy: &Policy,
     ) -> Message<'a> {
-        let mut response = Message::response_to(request, ctx.max_udp_payload);
+        let mut response = Message::response_to(request, ctx.max_udp_payload());
         response.set_rcode(Rcode::SERVFAIL);
         // The same recursion flag the successful path sets. A client that reads
         // RA from this reply must not conclude the server stopped offering

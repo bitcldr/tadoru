@@ -867,17 +867,15 @@ async fn answer(
         Err(refusal) => return Ok(refused(refusal)),
     };
 
-    let mut context = QueryContext {
-        client: peer.client,
-        arrived_on: peer.arrived_on,
-        transport: Transport::Https,
+    let mut context = QueryContext::new(
+        peer.client,
+        peer.arrived_on,
+        Transport::Https,
         max_udp_payload,
-        received_at: std::time::Instant::now(),
-        client_address: None,
         // What `handle` checks against its own policy: the header name on `doh.sock`, and on an IP
         // socket the sender with the header decision. No PROXY header is read on this listener
         // yet.
-        relays: match peer.on_socket {
+        match peer.on_socket {
             true => pipeline::Relays::UnixSocket {
                 header: Box::from(http.client_header.as_str()),
             },
@@ -886,8 +884,8 @@ async fn answer(
                 http: Some(http.claim(peer.sender(), trusted)),
             },
         },
-        gate: Some(Arc::clone(&activity.gate)),
-    };
+    )
+    .with_gate(Arc::clone(&activity.gate));
     // The client: the one a trusted sender named in its HTTP header, or, behind a load balancer,
     // the source the PROXY header named where that source is not in `http_trust`. That source is
     // the client, and `https_listen` ignores an HTTP header it sends, so a forged
@@ -1223,16 +1221,13 @@ mod tests {
     /// What the same query gets over plain TCP, from the same pipeline.
     async fn over_tcp() -> Vec<u8> {
         let mut out = Vec::new();
-        let context = QueryContext {
-            client: crate::testing::peer("127.0.0.1:40000"),
-            arrived_on: "127.0.0.1:53".parse().unwrap(),
-            transport: Transport::Tcp,
-            max_udp_payload: 1232,
-            received_at: std::time::Instant::now(),
-            client_address: None,
-            relays: pipeline::Relays::PLAIN,
-            gate: None,
-        };
+        let context = QueryContext::new(
+            crate::testing::peer("127.0.0.1:40000"),
+            "127.0.0.1:53".parse().unwrap(),
+            Transport::Tcp,
+            1232,
+            pipeline::Relays::PLAIN,
+        );
         service().handle(&query(), context, &mut out).await;
         out
     }

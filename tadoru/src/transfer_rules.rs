@@ -118,16 +118,13 @@ fn axfr(id: u16, apex: &str) -> Vec<u8> {
 /// What `client` gets for an AXFR of `apex` over plain TCP, through the stream entry.
 async fn verdict(service: &DnsService, apex: &str, client: &str) -> Verdict {
     let client: IpAddr = client.parse().unwrap();
-    let context = QueryContext {
-        client: pipeline::PeerAddress::new(SocketAddr::new(client, 53535)).unwrap(),
-        arrived_on: "192.0.2.1:53".parse().unwrap(),
-        transport: Transport::Tcp,
-        max_udp_payload: 1232,
-        received_at: std::time::Instant::now(),
-        client_address: None,
-        relays: pipeline::Relays::PLAIN,
-        gate: None,
-    };
+    let context = QueryContext::new(
+        pipeline::PeerAddress::new(SocketAddr::new(client, 53535)).unwrap(),
+        "192.0.2.1:53".parse().unwrap(),
+        Transport::Tcp,
+        1232,
+        pipeline::Relays::PLAIN,
+    );
     let mut out = Vec::new();
     match service
         .handle_stream(&axfr(0x5a01, apex), context, &mut out)
@@ -226,16 +223,13 @@ async fn the_shipped_server_toml_allows_nobody() {
 #[tokio::test]
 async fn an_allowed_client_reads_the_zone_back_whole() {
     let (_dir, service) = service_of(&open_zones_allow_a());
-    let context = QueryContext {
-        client: pipeline::PeerAddress::new(SocketAddr::new(A.parse().unwrap(), 53535)).unwrap(),
-        arrived_on: "192.0.2.1:53".parse().unwrap(),
-        transport: Transport::Tcp,
-        max_udp_payload: 1232,
-        received_at: std::time::Instant::now(),
-        client_address: None,
-        relays: pipeline::Relays::PLAIN,
-        gate: None,
-    };
+    let context = QueryContext::new(
+        pipeline::PeerAddress::new(SocketAddr::new(A.parse().unwrap(), 53535)).unwrap(),
+        "192.0.2.1:53".parse().unwrap(),
+        Transport::Tcp,
+        1232,
+        pipeline::Relays::PLAIN,
+    );
     let mut out = Vec::new();
     let Streamed::Transfer(transfer) = service
         .handle_stream(&axfr(0x5a02, "open.example"), context, &mut out)

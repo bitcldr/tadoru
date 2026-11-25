@@ -58,7 +58,6 @@
 
 use std::net::SocketAddr;
 use std::sync::OnceLock;
-use std::time::Instant;
 
 use std::sync::Arc;
 
@@ -174,7 +173,7 @@ fuzz_target!(|data: &[u8]| {
     // served.
     let frozen = update.is_some() && (quotient / 2) % 2 == 1;
 
-    let ctx = QueryContext {
+    let ctx = QueryContext::new(
         // A client the default `allow_recursion` holds. The documentation address `192.0.2.1` is
         // outside it, so every well-formed query stopped at the access list and the target fuzzed
         // the refusal rather than the pipeline. Found by review.
@@ -182,16 +181,12 @@ fuzz_target!(|data: &[u8]| {
         // The quotient of the first byte picks the sender of an update: the client that the rule
         // of `home.arpa` names, or one it does not. The seeds of 0 to 4 keep the first, and so
         // does every query that is not an update.
-        client: pipeline::PeerAddress::new(SocketAddr::from((sender(named), 53535)))
-            .expect("not mapped"),
-        arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
+        pipeline::PeerAddress::new(SocketAddr::from((sender(named), 53535))).expect("not mapped"),
+        SocketAddr::from(([192, 0, 2, 53], 53)),
         transport,
-        max_udp_payload: server_limit,
-        received_at: Instant::now(),
-        client_address: None,
-        relays: pipeline::Relays::PLAIN,
-        gate: None,
-    };
+        server_limit,
+        pipeline::Relays::PLAIN,
+    );
 
     // `handle` writes into an empty buffer. The transports give it a fresh one,
     // and the SERVFAIL path clears what it is given, so anything already there

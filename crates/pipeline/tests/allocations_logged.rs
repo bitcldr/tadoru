@@ -61,16 +61,13 @@ fn query() -> Vec<u8> {
 }
 
 fn context() -> QueryContext {
-    QueryContext {
-        client: PeerAddress::new(SocketAddr::from(([192, 168, 0, 1], 53535))).expect("not mapped"),
-        arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
-        transport: Transport::Udp,
-        max_udp_payload: 1232,
-        received_at: Instant::now(),
-        client_address: None,
-        relays: Relays::PLAIN,
-        gate: None,
-    }
+    QueryContext::new(
+        PeerAddress::new(SocketAddr::from(([192, 168, 0, 1], 53535))).expect("not mapped"),
+        SocketAddr::from(([192, 0, 2, 53], 53)),
+        Transport::Udp,
+        1232,
+        Relays::PLAIN,
+    )
 }
 
 /// One step of a path, to `server`, that the server answered.

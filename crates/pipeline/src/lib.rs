@@ -11,14 +11,15 @@
 //!
 //! # Where each stage lives
 //!
-//! This file holds the front of a query and the rest of the recursion: `QueryContext`,
-//! `Settings`, `DnsService` and its build, `handle`, `answer` and `decide`, the cached path, the
+//! This file holds the front of a query and the rest of the recursion: the claims of a relay
+//! (`Relays`), `Settings`, `DnsService` and its build, `handle`, `answer` and `decide`, the cached path, the
 //! recursion (`recurse` and the joins of its verdict), the type `Answer` and the reply. The other
 //! stages are modules. A module sees the items of its neighbours through the named `use` lines at
 //! its head, and it shows an item to them as `pub(crate)` only where a neighbour or a test reads it.
 //!
 //! | Module      | Stage or part                                                                      |
 //! | ----------- | ---------------------------------------------------------------------------------- |
+//! | `context`   | `QueryContext`: what a transport knows of a query, built once, read through getters  |
 //! | `policy`    | Policy: `Policy` and its build, the groups, the verdict of a block, a built-in name |
 //! | `route`     | Route: where a name goes, the suffix forwarders and stub routes, the answer of a zone |
 //! | `forward`   | Answer, forwarded: the forwarder, its race, the judge of an answer, its probe       |
@@ -39,6 +40,7 @@
 #[allow(clippy::unwrap_used)]
 mod capture;
 mod chase;
+mod context;
 pub mod designation;
 pub mod flattened;
 mod forward;
@@ -79,7 +81,6 @@ use route::{
     route_stub_servers, stubs_in_force_of,
 };
 use row::{row_for, unix_millis};
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use arc_swap::ArcSwap;
@@ -90,7 +91,7 @@ use metrics::{counter, gauge};
 use query_log::Source;
 use resolver::{Admitted, InFlight, Request, assemble};
 use tadoru_core::cached;
-use tadoru_core::{Generation, NegativeAnswer, Observed, RecordSet, Revision};
+use tadoru_core::{Generation, NegativeAnswer, RecordSet, Revision};
 
 // `with_upstreams` takes this type, so a caller that cannot name it cannot call
 // the function. Re-exported rather than duplicated, so there stays one
@@ -113,6 +114,7 @@ pub use tadoru_core::Transport;
 // meet an address in the mapped form.
 pub use tadoru_core::PeerAddress;
 
+pub use context::QueryContext;
 pub use forward::{Concurrency, Forwarding, Probed};
 pub use gate::ConnectionGate;
 pub use policy::{BLOCKED_TTL, Blocking, Group, Groups, WalkBase};
@@ -129,36 +131,6 @@ pub use transfer::fuzzing::{answer_for_fuzzing, padding_for_fuzzing, stream_for_
 pub use transfer::{
     CutReason, Ended, Ixfr, Stop, Transfer, TransferKind, TransferPlaces, WholeReason,
 };
-
-/// What a transport knows about a query before anything parses it.
-#[derive(Debug, Clone)]
-pub struct QueryContext {
-    /// The peer, as the socket reported it. The transport reads it through [`PeerAddress::new`]
-    /// and drops a peer in the mapped form, which no socket of this server gives for a real
-    /// client. The address a datagram is answered to stays with the transport, outside this type.
-    pub client: PeerAddress,
-    /// The local address the query was sent to, which names the listener.
-    ///
-    /// Every transport knows it: a UDP worker reads it from its own socket, and
-    /// a TCP transport reads it from the accepted connection.
-    pub arrived_on: SocketAddr,
-    pub transport: Transport,
-    /// The largest UDP response this server will send, before the peer's own
-    /// limit is taken into account. Ignored on a stream transport. A listener sets its cap, and
-    /// [`DnsService::handle`] lowers it to `edns_answer_payload` of the policy that answers, which
-    /// is also the size that the OPT record of the answer offers.
-    pub max_udp_payload: u16,
-    pub received_at: Instant,
-    /// The address of the client behind a trusted proxy, which the proxy named in a header.
-    /// `None` where nobody claimed one, and then `client` is
-    /// the client. Set through [`QueryContext::with_client_address`].
-    pub client_address: Option<std::net::IpAddr>,
-    /// The claims the transport acted on, so that `handle` can check them against the policy that
-    /// admits this query.
-    pub relays: Relays,
-    /// The gate of the connection this query came on, or `None` for a datagram.
-    pub gate: Option<Arc<ConnectionGate>>,
-}
 
 /// The claims a transport acted on, so that `handle` can check them against its own policy.
 ///
@@ -215,7 +187,7 @@ impl Relays {
     /// without case as HTTP does. So a revision that removes a trusted sender refuses a claim
     /// made under the old policy, and a revision that adds one refuses a request that the
     /// transport answered as the sender's own.
-    fn trusted_by(&self, peer: std::net::IpAddr, settings: &Settings) -> bool {
+    fn trusted_by(&self, peer: PeerAddress, settings: &Settings) -> bool {
         let header_matches =
             |header: &str| header.eq_ignore_ascii_case(&settings.http_client_header);
         let http_matches = |claim: &HttpClaim| {
@@ -229,7 +201,8 @@ impl Relays {
         };
         match self {
             Self::Ip { proxy_header, http } => {
-                let peer = peer.to_canonical();
+                // A peer is never in the mapped form, so the list reads it as it is.
+                let peer = peer.ip();
                 let listed = settings
                     .proxy_protocol_from
                     .iter()
@@ -238,57 +211,6 @@ impl Relays {
             }
             Self::Quic { http } => http.as_ref().is_none_or(http_matches),
             Self::UnixSocket { header } => header_matches(header),
-        }
-    }
-}
-
-impl QueryContext {
-    /// The same, with the client that a trusted proxy or a load balancer named, or `None` where
-    /// no client rule can name that address.
-    ///
-    /// The field holds one form of each address. An IPv4 address written as IPv6
-    /// (`::ffff:192.0.2.1`) is kept as the IPv4 address, which is what the access list and the
-    /// client table hold. The deprecated compatible form, `::192.0.2.1`, is refused, because the
-    /// configuration refuses it in every list, so no rule could name the client.
-    /// `::` and `::1` mean themselves.
-    #[must_use]
-    pub fn with_client_address(mut self, address: std::net::IpAddr) -> Option<Self> {
-        let address = address.to_canonical();
-        if dns_proto::ip_net::embeds_ipv4_address(address) {
-            return None;
-        }
-        self.client_address = Some(address);
-        Some(self)
-    }
-
-    /// The client a trusted proxy named, where one did, in the form of
-    /// [`QueryContext::with_client_address`]. The field is public, so a caller can set it without
-    /// the builder: the mapped form is read as IPv4 here too, and the compatible form is read as
-    /// no claim, so the peer answers for it. Found by review.
-    pub fn claimed_address(&self) -> Option<std::net::IpAddr> {
-        self.client_address
-            .map(|address| address.to_canonical())
-            .filter(|address| !dns_proto::ip_net::embeds_ipv4_address(*address))
-    }
-
-    /// The address this query is answered for: the client a trusted proxy named, or the sender.
-    ///
-    /// The access list, the rate limits, the client table, the trust of a client subnet option,
-    /// the bypass list and the query log all read this one. The connection cap does not, because a
-    /// connection belongs to the sender.
-    pub fn client_ip(&self) -> std::net::IpAddr {
-        self.claimed_address().unwrap_or_else(|| self.client.ip())
-    }
-
-    /// What this server saw, as the observed part of an identity.
-    ///
-    /// The whole context is not that part: the payload limit and the arrival
-    /// moment are about answering the query rather than about who asked.
-    pub const fn observed(&self) -> Observed {
-        Observed {
-            client: self.client,
-            arrived_on: self.arrived_on,
-            transport: self.transport,
         }
     }
 }
@@ -1290,7 +1212,11 @@ impl DnsService {
         out: &mut Vec<u8>,
     ) -> Option<Response> {
         let client = ctx.client_ip();
-        if !policy.settings.recursion_for(ctx.transport).allows(client) {
+        if !policy
+            .settings
+            .recursion_for(ctx.transport())
+            .allows(client)
+        {
             return None;
         }
         let over = self
@@ -1298,7 +1224,7 @@ impl DnsService {
             .rates
             .charge_query(
                 client,
-                ctx.transport,
+                ctx.transport(),
                 &policy.settings.rates,
                 Instant::now(),
             )
@@ -2411,7 +2337,7 @@ impl DnsService {
         // the policy that answers, under the cap of the listener, once and before anything reads
         // the field. So the answer, the refusal of a rate limit, an UPDATE and a zone transfer all
         // get it, and a revision applies it to the next query with no new socket.
-        ctx.max_udp_payload = ctx.max_udp_payload.min(policy.settings.edns_answer_payload);
+        ctx.cap_udp_payload(policy.settings.edns_answer_payload);
 
         // The claims and the gate, under the policy captured above ([`admit_under`]). The
         // deadline starts before the parse, which the parse spends from it. It is fixed before
@@ -2428,7 +2354,7 @@ impl DnsService {
             // `dns_rate_limited_total` counter counts the rest. Review asked to keep it so.
             //
             // An answer that ends the connection ends its admission too.
-            if let (Response::AnsweredThenClose, Some(gate)) = (response, &ctx.gate) {
+            if let (Response::AnsweredThenClose, Some(gate)) = (response, ctx.gate()) {
                 gate.close();
             }
             return Streamed::Once(response);
@@ -2447,7 +2373,7 @@ impl DnsService {
                     self.inner
                         .meters
                         .now()
-                        .count_query(ctx.transport, Opcode::UPDATE);
+                        .count_query(ctx.transport(), Opcode::UPDATE);
                     let mut verdict = relayed::judged(zones, query_from, &read, &ctx);
                     // An OPT record of a version this server does not speak is BADVERS, which
                     // `update::write` answers. It never reaches the command applier. Review found
@@ -2474,7 +2400,7 @@ impl DnsService {
                                 zone.id().clone(),
                                 request,
                                 sender,
-                                ctx.transport,
+                                ctx.transport(),
                                 deadline,
                                 Some(pending),
                             )
@@ -2485,7 +2411,7 @@ impl DnsService {
                     (Some(read), verdict)
                 }
                 Err(error) => {
-                    self.inner.meters.now().count_malformed(ctx.transport);
+                    self.inner.meters.now().count_malformed(ctx.transport());
                     (
                         None,
                         relayed::unread(zones, query_from, query, &error, &ctx),
@@ -2515,29 +2441,29 @@ impl DnsService {
             }
             {
                 let meters = self.inner.meters.now();
-                meters.count_response(ctx.transport, rcode);
-                meters.record_duration(ctx.transport, ctx.received_at.elapsed());
+                meters.count_response(ctx.transport(), rcode);
+                meters.record_duration(ctx.transport(), ctx.received_at().elapsed());
             }
             return Streamed::Once(Response::Answered);
         }
 
         // Decode. A packet we cannot read gets no reply at all.
         let Ok(request) = Message::parse(query) else {
-            self.inner.meters.now().count_malformed(ctx.transport);
+            self.inner.meters.now().count_malformed(ctx.transport());
             return Streamed::Once(Response::Drop);
         };
 
         // A response is not a question. Answering one starts a loop between two
         // servers, so drop it.
         if request.flags.kind() == MessageKind::Response {
-            self.inner.meters.now().count_malformed(ctx.transport);
+            self.inner.meters.now().count_malformed(ctx.transport());
             return Streamed::Once(Response::Drop);
         }
 
         self.inner
             .meters
             .now()
-            .count_query(ctx.transport, request.flags.opcode());
+            .count_query(ctx.transport(), request.flags.opcode());
 
         let budget = self.budget(&request, &ctx);
 
@@ -2555,7 +2481,7 @@ impl DnsService {
         // whether the answer says recursion is available.
         let recursion = policy
             .settings
-            .recursion_for(ctx.transport)
+            .recursion_for(ctx.transport())
             .allows(ctx.client_ip());
 
         // Who asked, once for the whole query. Both the policy below and the row further down
@@ -2571,7 +2497,7 @@ impl DnsService {
         // forwards that client's request.
         let subnet = inbound_subnet(&request, ctx.client_ip(), &policy.settings.subnets);
         let mut delegated = tadoru_core::Delegated::default();
-        if let Some(address) = ctx.claimed_address() {
+        if let Some(address) = ctx.client_address() {
             delegated = delegated.with_client_address(address);
         }
         // The option cleared every bit past its source when it was read, so its network is
@@ -2598,7 +2524,7 @@ impl DnsService {
             asker,
             origin: Origin::Client {
                 address: ctx.client_ip(),
-                transport: ctx.transport,
+                transport: ctx.transport(),
             },
             subnet,
             held: &held,
@@ -2684,7 +2610,7 @@ impl DnsService {
         // counts. Past the bar the client gets an empty answer with TC set and the code of the
         // answer it replaces, so a real client asks again over TCP, and no row, as for every query
         // that a limit stops.
-        let stranger = !recursion && ctx.transport.is_datagram();
+        let stranger = !recursion && ctx.transport().is_datagram();
         let (slip_rcode, slip_authoritative) = (answer.rcode, answer.authoritative);
         let carries_nothing = answer.carries_nothing(request.edns.is_some());
         if stranger
@@ -2752,14 +2678,14 @@ impl DnsService {
         // ANY over plain UDP keeps one set of the name, from every source, and the transports that
         // prove the address keep every set. After `written`, so the trim reads what this client may
         // read, and the AD bit, judged on the whole, still holds for a part of it.
-        if ctx.transport.is_datagram()
+        if ctx.transport().is_datagram()
             && let Some(question) = request.questions.first()
         {
             one_set_of_any(&mut answer, question, dnssec_ok(&request));
         }
         let soa_line = answer.soa_line.take();
 
-        let mut response = Message::response_to(&request, ctx.max_udp_payload);
+        let mut response = Message::response_to(&request, ctx.max_udp_payload());
         // The option mirrors the query: none in, none out, and one in, one out, with FAMILY,
         // SOURCE and ADDRESS copied and SCOPE set to what this server used, which is nothing,
         // so the answer covers every client (RFC 7871 section 7.2.2).
@@ -2808,7 +2734,7 @@ impl DnsService {
         // The codes the client received, for the counter and for the row. The failure path
         // below leaves it empty, because the failure carries no code.
         let mut sent = Vec::new();
-        let outcome = match write_answer(&response, &request, ctx.transport, out, budget) {
+        let outcome = match write_answer(&response, &request, ctx.transport(), out, budget) {
             Ok(written) => {
                 if written.truncated {
                     counter!(telemetry::TRUNCATED).increment(1);
@@ -2846,7 +2772,7 @@ impl DnsService {
                 response = self.failure(&request, &ctx, &policy);
                 replaced = true;
                 out.clear();
-                match write_answer(&response, &request, ctx.transport, out, budget) {
+                match write_answer(&response, &request, ctx.transport(), out, budget) {
                     Ok(_) => Response::Answered,
                     Err(_) => {
                         out.clear();
@@ -2880,16 +2806,16 @@ impl DnsService {
             self.inner
                 .meters
                 .now()
-                .count_response(ctx.transport, response.rcode());
+                .count_response(ctx.transport(), response.rcode());
         }
 
         // Measured from the moment the transport received the datagram, so the
         // number covers everything the client waited for, not only our own work.
-        let waited = ctx.received_at.elapsed();
+        let waited = ctx.received_at().elapsed();
         self.inner
             .meters
             .now()
-            .record_duration(ctx.transport, waited);
+            .record_duration(ctx.transport(), waited);
 
         // The row, after the answer is written and before this returns. Every
         // answered query becomes one, and a query this server would not answer at
@@ -2947,8 +2873,8 @@ impl DnsService {
     /// peer that did not ask for EDNS is held to the original 512 bytes. On a
     /// stream transport the only limit is what the wire can express.
     fn budget(&self, request: &Message<'_>, ctx: &QueryContext) -> usize {
-        if ctx.transport.is_datagram() {
-            usize::from(request.effective_payload_size(ctx.max_udp_payload))
+        if ctx.transport().is_datagram() {
+            usize::from(request.effective_payload_size(ctx.max_udp_payload()))
         } else {
             MAX_MESSAGE_LEN
         }
@@ -3069,7 +2995,7 @@ impl DnsService {
                 // query makes this server an amplifier (RFC 5358). A connection proved the address,
                 // so the code costs nothing there. Found by review.
                 let refused = Answer::code(Rcode::REFUSED);
-                let refused = match ctx.transport.is_datagram() {
+                let refused = match ctx.transport().is_datagram() {
                     true => refused,
                     false => refused.with_extended(InfoCode::PROHIBITED),
                 };
@@ -5307,15 +5233,15 @@ fn padding_for(query: &Message<'_>, transport: Transport) -> Option<Padding> {
 /// TCP, get a bare header.
 fn limited_response(query: &[u8], ctx: &QueryContext, out: &mut Vec<u8>) -> Response {
     out.clear();
-    if ctx.transport.is_datagram() {
+    if ctx.transport().is_datagram() {
         return Response::Drop;
     }
-    if ctx.transport.is_encrypted()
-        && let Some(refusal) = Message::refusal_to(query, ctx.max_udp_payload)
+    if ctx.transport().is_encrypted()
+        && let Some(refusal) = Message::refusal_to(query, ctx.max_udp_payload())
         && write_answer(
             &refusal.response,
             &refusal.query,
-            ctx.transport,
+            ctx.transport(),
             out,
             MAX_MESSAGE_LEN,
         )
@@ -5345,14 +5271,14 @@ fn truncated_reply(
 ) -> Response {
     let (rcode, authoritative) = replaced;
     out.clear();
-    let mut response = Message::response_to(request, ctx.max_udp_payload);
+    let mut response = Message::response_to(request, ctx.max_udp_payload());
     response.set_rcode(rcode);
     response.flags = response
         .flags
         .with_authoritative(authoritative)
         .with_truncated(true)
         .with_recursion_available(false);
-    match response.write_within(out, usize::from(ctx.max_udp_payload)) {
+    match response.write_within(out, usize::from(ctx.max_udp_payload())) {
         Ok(_) if out.len() <= query.len() => Response::Answered,
         _ => {
             out.clear();

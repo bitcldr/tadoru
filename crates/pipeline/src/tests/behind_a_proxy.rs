@@ -47,17 +47,9 @@ fn rcode(out: &[u8]) -> Rcode {
 }
 
 /// A mapped IPv6 address reads as the IPv4 address it carries, which is what the lists
-/// hold, however the field was set.
+/// hold.
 #[test]
 fn a_mapped_claim_reads_as_ipv4() {
-    let set_directly = QueryContext {
-        client_address: Some("::ffff:198.51.100.7".parse().expect("an address")),
-        ..from_proxy()
-    };
-    assert_eq!(
-        set_directly.client_ip(),
-        CLAIMED.parse::<std::net::IpAddr>().expect("an address")
-    );
     let ctx = from_proxy()
         .with_client_address("::ffff:198.51.100.7".parse().expect("an address"))
         .expect("a client address");

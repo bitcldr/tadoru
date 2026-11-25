@@ -100,17 +100,13 @@ fn warm() -> DnsService {
 
 fn context(client: u32) -> QueryContext {
     let [_, _, high, low] = client.to_be_bytes();
-    QueryContext {
-        client: PeerAddress::new(SocketAddr::from(([192, 168, high, low], 53535)))
-            .expect("not mapped"),
-        arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
-        transport: Transport::Udp,
-        max_udp_payload: 1232,
-        received_at: Instant::now(),
-        client_address: None,
-        relays: Relays::PLAIN,
-        gate: None,
-    }
+    QueryContext::new(
+        PeerAddress::new(SocketAddr::from(([192, 168, high, low], 53535))).expect("not mapped"),
+        SocketAddr::from(([192, 0, 2, 53], 53)),
+        Transport::Udp,
+        1232,
+        Relays::PLAIN,
+    )
 }
 
 /// The answer to `query` must be the one A record of that name, as the bytes say: the question

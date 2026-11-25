@@ -14,7 +14,6 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Instant;
 
 use dns_proto::Name;
 use pipeline::{DnsService, QueryContext, Relays, Response, Transport};
@@ -63,17 +62,13 @@ fn zones() -> Arc<zone::Zones> {
 }
 
 async fn run(case: &Case) -> (Response, Vec<u8>) {
-    let ctx = QueryContext {
-        client: pipeline::PeerAddress::new(SocketAddr::from((case.client, 53535)))
-            .expect("not mapped"),
-        arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
-        transport: case.transport,
-        max_udp_payload: 1232,
-        received_at: Instant::now(),
-        client_address: None,
-        relays: Relays::PLAIN,
-        gate: None,
-    };
+    let ctx = QueryContext::new(
+        pipeline::PeerAddress::new(SocketAddr::from((case.client, 53535))).expect("not mapped"),
+        SocketAddr::from(([192, 0, 2, 53], 53)),
+        case.transport,
+        1232,
+        Relays::PLAIN,
+    );
     let mut out = Vec::new();
     let service = DnsService::new().with_zones(zones());
     if case.open {

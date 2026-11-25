@@ -13,7 +13,6 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use dns_proto::{Message, MessageKind};
 use pipeline::{DnsService, QueryContext, Response, Transport};
@@ -64,20 +63,17 @@ fn file_name(path: &Path) -> String {
 
 /// The transport and the server's own UDP limit, as the fuzz target reads them.
 fn context(control: &[u8]) -> QueryContext {
-    QueryContext {
+    QueryContext::new(
         // A client the default `allow_recursion` holds, the same as the fuzz target. A client
         // outside it is refused before the pipeline runs, and every replay would then prove
         // nothing. Found by review.
-        client: pipeline::PeerAddress::new(SocketAddr::from(([192, 168, 0, 1], 53535)))
+        pipeline::PeerAddress::new(SocketAddr::from(([192, 168, 0, 1], 53535)))
             .expect("not mapped"),
-        arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
-        transport: pipeline::fuzz_control(control[0]).0,
-        max_udp_payload: u16::from_be_bytes([control[1], control[2]]),
-        received_at: Instant::now(),
-        client_address: None,
-        relays: pipeline::Relays::PLAIN,
-        gate: None,
-    }
+        SocketAddr::from(([192, 0, 2, 53], 53)),
+        pipeline::fuzz_control(control[0]).0,
+        u16::from_be_bytes([control[1], control[2]]),
+        pipeline::Relays::PLAIN,
+    )
 }
 
 /// A query with more questions than fit the budget must not produce a datagram
@@ -96,7 +92,7 @@ async fn a_failure_answer_stays_inside_the_udp_budget() {
         .expect("the fixture is committed");
 
     let ctx = context(&bytes[..3]);
-    assert_eq!(ctx.transport, Transport::Udp, "the fixture is a datagram");
+    assert_eq!(ctx.transport(), Transport::Udp, "the fixture is a datagram");
 
     let mut out = Vec::new();
     // No ceiling of the policy, so the limit of the fixture alone decides, as in the target.
@@ -123,8 +119,8 @@ async fn every_pipeline_regression_answers_or_stays_silent() {
             continue;
         }
         let ctx = context(&bytes[..3]);
-        let transport = ctx.transport;
-        let server_limit = ctx.max_udp_payload;
+        let transport = ctx.transport();
+        let server_limit = ctx.max_udp_payload();
         let query = &bytes[3..];
 
         let mut out = Vec::new();

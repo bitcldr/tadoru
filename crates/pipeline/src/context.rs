@@ -1,0 +1,225 @@
+//! What a transport knows about a query before anything parses it, built once and read through
+//! getters.
+//!
+//! The address that a relay claims for the client is cleaned once, by
+//! [`QueryContext::with_client_address`], and every reader gets that form. No field is public
+//! outside this crate, so no other crate can set an address that skipped the clean.
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::Instant;
+
+use tadoru_core::Observed;
+
+use crate::{ConnectionGate, PeerAddress, Relays, Transport};
+
+/// What a transport knows about a query before anything parses it.
+///
+/// Built by [`QueryContext::new`] and its builders, and read through its getters. The fields are
+/// private, so another crate can neither set one nor write the struct as a literal:
+///
+/// ```compile_fail,E0616
+/// use pipeline::{PeerAddress, QueryContext, Relays, Transport};
+///
+/// let peer = PeerAddress::new("198.51.100.50:40000".parse().unwrap()).unwrap();
+/// let arrived_on = "192.0.2.53:53".parse().unwrap();
+/// let mut context = QueryContext::new(peer, arrived_on, Transport::Tcp, 1232, Relays::PLAIN);
+/// context.client_address = Some("::ffff:192.0.2.1".parse().unwrap());
+/// ```
+///
+/// ```compile_fail,E0451
+/// use pipeline::{PeerAddress, QueryContext, Relays, Transport};
+///
+/// let peer = PeerAddress::new("198.51.100.50:40000".parse().unwrap()).unwrap();
+/// let arrived_on = "192.0.2.53:53".parse().unwrap();
+/// let context = QueryContext::new(peer, arrived_on, Transport::Tcp, 1232, Relays::PLAIN);
+/// let _ = QueryContext { client_address: Some("::ffff:192.0.2.1".parse().unwrap()), ..context };
+/// ```
+///
+/// The same lines with the builder build, so each error above is the privacy of the field:
+///
+/// ```
+/// use pipeline::{PeerAddress, QueryContext, Relays, Transport};
+///
+/// let peer = PeerAddress::new("198.51.100.50:40000".parse().unwrap()).unwrap();
+/// let arrived_on = "192.0.2.53:53".parse().unwrap();
+/// let context = QueryContext::new(peer, arrived_on, Transport::Tcp, 1232, Relays::PLAIN)
+///     .with_client_address("::ffff:192.0.2.1".parse().unwrap())
+///     .unwrap();
+/// assert_eq!(context.client_address(), Some("192.0.2.1".parse().unwrap()));
+/// ```
+///
+/// These tests hold the rule for other crates only.
+#[derive(Debug, Clone)]
+pub struct QueryContext {
+    /// The peer, as the socket reported it. The transport reads it through [`PeerAddress::new`]
+    /// and drops a peer in the mapped form, which no socket of this server gives for a real
+    /// client. The address a datagram is answered to stays with the transport, outside this type.
+    pub(crate) client: PeerAddress,
+    /// The local address the query was sent to, which names the listener.
+    ///
+    /// Every transport knows it: a UDP worker reads it from its own socket, and
+    /// a TCP transport reads it from the accepted connection.
+    pub(crate) arrived_on: SocketAddr,
+    pub(crate) transport: Transport,
+    /// The largest UDP response this server will send, before the peer's own
+    /// limit is taken into account. Ignored on a stream transport. A listener sets its cap, and
+    /// [`DnsService::handle`](crate::DnsService::handle) lowers it to `edns_answer_payload` of
+    /// the policy that answers, which is also the size that the OPT record of the answer offers.
+    pub(crate) max_udp_payload: u16,
+    pub(crate) received_at: Instant,
+    /// The address of the client behind a trusted proxy, which the proxy named in a header.
+    /// `None` where nobody claimed one, and then `client` is the client. Only
+    /// [`QueryContext::with_client_address`] sets it, so it is in its clean form.
+    pub(crate) client_address: Option<IpAddr>,
+    /// The claims the transport acted on, so that `handle` can check them against the policy that
+    /// admits this query.
+    pub(crate) relays: Relays,
+    /// The gate of the connection this query came on, or `None` for a datagram.
+    pub(crate) gate: Option<Arc<ConnectionGate>>,
+}
+
+impl QueryContext {
+    /// A query from `client` to the listener at `arrived_on`, received now, with no claimed client
+    /// and no gate.
+    ///
+    /// `relays` has no default, because the wrong one decides a check of the policy: a QUIC peer
+    /// must say that it sent no PROXY header, and a peer of a TCP listener must say whether it did.
+    #[must_use]
+    pub fn new(
+        client: PeerAddress,
+        arrived_on: SocketAddr,
+        transport: Transport,
+        max_udp_payload: u16,
+        relays: Relays,
+    ) -> Self {
+        Self {
+            client,
+            arrived_on,
+            transport,
+            max_udp_payload,
+            received_at: Instant::now(),
+            client_address: None,
+            relays,
+            gate: None,
+        }
+    }
+
+    /// The same, on the connection whose gate is `gate`.
+    #[must_use]
+    pub fn with_gate(mut self, gate: Arc<ConnectionGate>) -> Self {
+        self.gate = Some(gate);
+        self
+    }
+
+    /// The same, with the claims `relays` in place of the ones it had. A transport that learns the
+    /// HTTP sender after the context was made, as HTTP/3 does, sets them here.
+    #[must_use]
+    pub fn with_relays(mut self, relays: Relays) -> Self {
+        self.relays = relays;
+        self
+    }
+
+    /// The same, with the client that a trusted proxy or a load balancer named, or `None` where
+    /// no client rule can name that address.
+    ///
+    /// The field holds one form of each address. An IPv4 address written as IPv6
+    /// (`::ffff:192.0.2.1`) is kept as the IPv4 address, which is what the access list and the
+    /// client table hold. The deprecated compatible form, `::192.0.2.1`, is refused, because the
+    /// configuration refuses it in every list, so no rule could name the client.
+    /// `::` and `::1` mean themselves.
+    #[must_use]
+    pub fn with_client_address(mut self, address: IpAddr) -> Option<Self> {
+        let address = address.to_canonical();
+        if dns_proto::ip_net::embeds_ipv4_address(address) {
+            return None;
+        }
+        self.client_address = Some(address);
+        Some(self)
+    }
+
+    /// The same, received at `at`, for a test of the time a query took.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn with_received_at(mut self, at: Instant) -> Self {
+        self.received_at = at;
+        self
+    }
+
+    /// Lower the largest UDP response to `most`, where `most` is lower.
+    pub(crate) fn cap_udp_payload(&mut self, most: u16) {
+        self.max_udp_payload = self.max_udp_payload.min(most);
+    }
+
+    /// The peer, as the socket reported it.
+    #[must_use]
+    pub const fn client(&self) -> PeerAddress {
+        self.client
+    }
+
+    /// The local address the query was sent to.
+    #[must_use]
+    pub const fn arrived_on(&self) -> SocketAddr {
+        self.arrived_on
+    }
+
+    /// The transport the query came over.
+    #[must_use]
+    pub const fn transport(&self) -> Transport {
+        self.transport
+    }
+
+    /// The largest UDP response this server sends for this query, before the peer's own limit.
+    #[must_use]
+    pub const fn max_udp_payload(&self) -> u16 {
+        self.max_udp_payload
+    }
+
+    /// When the transport received the query.
+    #[must_use]
+    pub const fn received_at(&self) -> Instant {
+        self.received_at
+    }
+
+    /// The client a trusted proxy named, where one did, in the form of
+    /// [`QueryContext::with_client_address`].
+    #[must_use]
+    pub const fn client_address(&self) -> Option<IpAddr> {
+        self.client_address
+    }
+
+    /// The claims the transport acted on.
+    #[must_use]
+    pub const fn relays(&self) -> &Relays {
+        &self.relays
+    }
+
+    /// The gate of the connection this query came on, or `None` for a datagram.
+    #[must_use]
+    pub fn gate(&self) -> Option<&Arc<ConnectionGate>> {
+        self.gate.as_ref()
+    }
+
+    /// The address this query is answered for: the client a trusted proxy named, or the sender.
+    ///
+    /// The access list, the rate limits, the client table, the trust of a client subnet option,
+    /// the bypass list and the query log all read this one. The connection cap does not, because a
+    /// connection belongs to the sender.
+    #[must_use]
+    pub fn client_ip(&self) -> IpAddr {
+        self.client_address.unwrap_or_else(|| self.client.ip())
+    }
+
+    /// What this server saw, as the observed part of an identity.
+    ///
+    /// The whole context is not that part: the payload limit and the arrival
+    /// moment are about answering the query rather than about who asked.
+    #[must_use]
+    pub const fn observed(&self) -> Observed {
+        Observed {
+            client: self.client,
+            arrived_on: self.arrived_on,
+            transport: self.transport,
+        }
+    }
+}

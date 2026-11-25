@@ -54,9 +54,9 @@ pub(crate) fn row_for(
         // which relay carried it. A peer on `doh.sock` has no address, and `client` holds a
         // placeholder for it, so its row has no relay. Found by review.
         via: ctx
-            .claimed_address()
-            .filter(|_| !matches!(ctx.relays, Relays::UnixSocket { .. }))
-            .map(|_| ctx.client.ip()),
+            .client_address()
+            .filter(|_| !matches!(ctx.relays(), Relays::UnixSocket { .. }))
+            .map(|_| ctx.client().ip()),
         // Who asked, by the name the operator wrote. The id was
         // resolved in `handle`, before the decision, because the group it names decides
         // what the query is answered. The row keeps the name and
@@ -104,7 +104,7 @@ pub(crate) fn row_for(
         // text is not kept, because it holds the list, the rule or the note that the columns
         // above hold under the switches.
         extended_errors: Some(extended_errors.into_iter().map(InfoCode::new).collect()),
-        transport: Some(ctx.transport),
+        transport: Some(ctx.transport()),
         // The AA bit of the response that the client got, a failure that replaced the answer
         // included.
         authoritative: Some(response.flags.authoritative()),

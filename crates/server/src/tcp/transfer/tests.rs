@@ -177,19 +177,17 @@ pub(super) fn whole(read: Result<Transferred, TransferError>) -> Result<usize, T
 /// A transfer of `service`, as the pipeline hands it to a stream transport, on a connection whose
 /// gate is `gate`.
 pub(super) async fn begun(service: &DnsService, gate: &Arc<ConnectionGate>) -> Transfer {
-    let context = QueryContext {
-        client: crate::testing::peer(PEER),
-        arrived_on: "192.0.2.53:53".parse().unwrap(),
-        transport: Transport::Tcp,
-        max_udp_payload: 1232,
-        received_at: std::time::Instant::now(),
-        client_address: None,
-        relays: pipeline::Relays::Ip {
+    let context = QueryContext::new(
+        crate::testing::peer(PEER),
+        "192.0.2.53:53".parse().unwrap(),
+        Transport::Tcp,
+        1232,
+        pipeline::Relays::Ip {
             proxy_header: false,
             http: None,
         },
-        gate: Some(Arc::clone(gate)),
-    };
+    )
+    .with_gate(Arc::clone(gate));
     let mut out = Vec::new();
     match service
         .handle_stream(&asked(0x7001, RecordType::AXFR), context, &mut out)

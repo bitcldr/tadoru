@@ -1182,8 +1182,8 @@ impl DnsService {
         let set = settings
             .designation
             .as_ref()?
-            .for_address(ctx.arrived_on.ip())?;
-        let client = ctx.client_ip().to_canonical();
+            .for_address(ctx.arrived_on().ip())?;
+        let client = ctx.client_ip();
         if !settings.encrypted_recursion.allows(client) {
             return None;
         }
@@ -1227,7 +1227,8 @@ impl DnsService {
         if records.is_empty() {
             return None;
         }
-        counter!(telemetry::DESIGNATION_ANSWERS, "transport" => ctx.transport.label()).increment(1);
+        counter!(telemetry::DESIGNATION_ANSWERS, "transport" => ctx.transport().label())
+            .increment(1);
         let mut answer = Answer::code(Rcode::NOERROR);
         answer.records = records;
         answer.additionals = vec![set.additional().clone()];

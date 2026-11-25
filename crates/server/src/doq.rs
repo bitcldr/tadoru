@@ -139,18 +139,15 @@ async fn serve_within(
                 let Some(client) = crate::peer_of(connection.remote_address(), "quic") else {
                     break Next::Forged;
                 };
-                let context = QueryContext {
+                let context = QueryContext::new(
                     client,
                     arrived_on,
-                    transport: Transport::Quic,
+                    Transport::Quic,
                     max_udp_payload,
-                    received_at: std::time::Instant::now(),
-                    client_address: None,
                     // A header in front of a QUIC packet breaks QUIC, so no PROXY header is read
                     // here.
-                    relays: pipeline::Relays::Quic { http: None },
-                    gate: None,
-                };
+                    pipeline::Relays::Quic { http: None },
+                );
                 // The task holds the places of the connection until it drops, with its streams.
                 streams.spawn(admission.holding(answer(
                     send,
@@ -213,7 +210,7 @@ async fn answer(
     closing: Arc<tokio::sync::Notify>,
     read_timeout: Duration,
 ) -> Ended {
-    let client = context.client;
+    let client = context.client();
     let stream = match tokio::time::timeout(read_timeout, recv.read_to_end(LARGEST_STREAM)).await {
         Ok(Ok(stream)) => stream,
         // More octets than one message can take is a second message on the stream.

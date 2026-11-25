@@ -26,17 +26,17 @@ use crate::{QueryContext, Relays, Settings, Transport, telemetry, update};
 /// which keeps the latest deadline it gave, so the drain of the connection knows when the last
 /// admitted query can still answer. A gate that drains admits nothing.
 pub(crate) fn admit_under(ctx: &QueryContext, settings: &Settings) -> Option<tokio::time::Instant> {
-    if !ctx.relays.trusted_by(ctx.client.ip(), settings) {
-        if let Some(gate) = &ctx.gate {
+    if !ctx.relays().trusted_by(ctx.client(), settings) {
+        if let Some(gate) = ctx.gate() {
             gate.close();
         }
         tracing::debug!(
-            client = %ctx.client,
+            client = %ctx.client(),
             "refused a request: its transport acted on a claim the policy no longer trusts"
         );
         return None;
     }
-    match &ctx.gate {
+    match ctx.gate() {
         Some(gate) => gate.admit(settings.deadline),
         None => Some(tokio::time::Instant::now() + settings.deadline),
     }
@@ -46,16 +46,16 @@ impl QueryContext {
     /// Whether this query is a datagram that came through a relay: a UDP datagram that carried a
     /// PROXY header, whether the header named a client or not. A UDP datagram with a claimed
     /// client counts too. Only a header gives a datagram one, so this half holds for a caller
-    /// that sets the public field by hand, and fails closed.
+    /// that names a client with no header, and fails closed.
     pub(crate) fn relayed_datagram(&self) -> bool {
-        self.transport == Transport::Udp
+        self.transport() == Transport::Udp
             && (matches!(
-                self.relays,
+                self.relays(),
                 Relays::Ip {
                     proxy_header: true,
                     ..
                 }
-            ) || self.claimed_address().is_some())
+            ) || self.client_address().is_some())
     }
 }
 
@@ -70,7 +70,7 @@ pub(crate) fn judged(
     if refused(ctx) {
         return update::Verdict::Refused;
     }
-    update::judge(zones, query_from, read, ctx.client_ip(), ctx.transport)
+    update::judge(zones, query_from, read, ctx.client_ip(), ctx.transport())
 }
 
 /// The verdict on an update that did not read: REFUSED for a datagram that came through a relay,
@@ -95,8 +95,8 @@ fn refused(ctx: &QueryContext) -> bool {
         return false;
     }
     tracing::debug!(
-        client = %ctx.client,
-        claimed = ?ctx.claimed_address(),
+        client = %ctx.client(),
+        claimed = ?ctx.client_address(),
         "refused an update that came over UDP behind a PROXY header"
     );
     counter!(telemetry::REFUSED, "reason" => telemetry::REFUSED_PROXY_DATAGRAM).increment(1);

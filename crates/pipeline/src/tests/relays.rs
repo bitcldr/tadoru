@@ -6,6 +6,12 @@ fn trust(text: &str) -> Vec<dns_proto::IpNet> {
     vec![dns_proto::IpNet::parse(text).expect("a range")]
 }
 
+/// The peer at `address`, as a socket reports it.
+fn at(address: &str) -> PeerAddress {
+    let address = address.parse().expect("an address");
+    crate::tests::peer(std::net::SocketAddr::new(address, 40000))
+}
+
 fn claim(sender: &str, header: Option<&str>) -> Option<HttpClaim> {
     Some(HttpClaim {
         sender: sender.parse().expect("an address"),
@@ -18,7 +24,7 @@ fn claim(sender: &str, header: Option<&str>) -> Option<HttpClaim> {
 /// never reads `proxy_protocol_from`, and `doh.sock` reads the header name alone.
 #[test]
 fn each_claim_is_held_to_its_list() {
-    let peer: std::net::IpAddr = BALANCER.parse().expect("an address");
+    let peer = at(BALANCER);
     let listed = Settings {
         proxy_protocol_from: trust("203.0.113.0/24"),
         http_trust: crate::tests::access_list(&["198.51.100.7"]),
@@ -35,11 +41,9 @@ fn each_claim_is_held_to_its_list() {
         "an unlisted peer sent one"
     );
     assert!(Relays::PLAIN.trusted_by(peer, &Settings::default()));
-    let mapped: std::net::IpAddr = "::ffff:203.0.113.1".parse().expect("an address");
-    assert!(
-        ip(true, None).trusted_by(mapped, &listed),
-        "a mapped peer missed its entry"
-    );
+    // The check takes a peer, which is never in the mapped form, so it needs no clean of its own.
+    let mapped = "[::ffff:203.0.113.1]:40000".parse().expect("an address");
+    assert_eq!(PeerAddress::new(mapped), None, "a peer in the mapped form");
 
     let trusted_sender = claim("198.51.100.7", Some("X-Forwarded-For"));
     assert!(ip(true, trusted_sender.clone()).trusted_by(peer, &listed));
@@ -70,11 +74,11 @@ fn each_claim_is_held_to_its_list() {
     let socket = Relays::UnixSocket {
         header: Box::from("x-forwarded-for"),
     };
-    assert!(socket.trusted_by("127.0.0.1".parse().expect("an address"), &listed));
+    assert!(socket.trusted_by(at("127.0.0.1"), &listed));
     let socket = Relays::UnixSocket {
         header: Box::from("X-Real-IP"),
     };
-    assert!(!socket.trusted_by("127.0.0.1".parse().expect("an address"), &listed));
+    assert!(!socket.trusted_by(at("127.0.0.1"), &listed));
     let socket = Relays::UnixSocket {
         header: Box::from("X-Forwarded-For"),
     };
@@ -83,7 +87,7 @@ fn each_claim_is_held_to_its_list() {
         ..Settings::default()
     };
     assert!(
-        socket.trusted_by("127.0.0.1".parse().expect("an address"), &loopback_listed),
+        socket.trusted_by(at("127.0.0.1"), &loopback_listed),
         "the placeholder address of doh.sock met the PROXY list"
     );
 }
@@ -94,7 +98,7 @@ fn each_claim_is_held_to_its_list() {
 /// its IPv4 address. A deny entry of a neighbour leaves the sender trusted.
 #[test]
 fn a_deny_entry_takes_a_sender_out_of_the_list() {
-    let peer: std::net::IpAddr = "192.0.2.80".parse().expect("an address");
+    let peer = at("192.0.2.80");
     let holed = Settings {
         http_trust: crate::tests::access_list(&["198.51.100.0/24", "!198.51.100.7"]),
         ..Settings::default()

@@ -142,7 +142,7 @@ impl IxfrAnswer {
             }
             Self::Current | Self::Incremental => "none",
         };
-        counter!(telemetry::IXFR_ANSWERS, "transport" => ctx.transport.label(),
+        counter!(telemetry::IXFR_ANSWERS, "transport" => ctx.transport().label(),
             "kind" => self.label(), "reason" => reason)
         .increment(1);
     }
@@ -391,7 +391,7 @@ impl Transfer {
             question: request.questions[0].clone().into_owned(),
             recursion_desired: request.flags.recursion_desired(),
             dnssec_ok: request.edns.as_ref().map(|edns| edns.dnssec_ok),
-            payload_size: ctx.max_udp_payload,
+            payload_size: ctx.max_udp_payload(),
             kind,
             reason,
             from: match kind {
@@ -399,7 +399,7 @@ impl Transfer {
                 TransferKind::IxfrWhole | TransferKind::IxfrIncremental => client_serial(request),
             },
             deadline: tokio::time::Instant::now() + TRANSFER_TIME,
-            gate: ctx.gate.clone(),
+            gate: ctx.gate().cloned(),
             held,
             started: std::time::Instant::now(),
             sent: [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)],
@@ -632,17 +632,17 @@ impl DnsService {
         // TCP stays refused: a transfer over TCP goes through the stream entry alone, which the
         // listener of plain TCP calls.
         let datagram = entry == Entry::Single
-            && ctx.transport == Transport::Udp
+            && ctx.transport() == Transport::Udp
             && question.qtype == RecordType::IXFR
             && policy.settings.ixfr == Ixfr::Incremental;
         let refused = |reason: &'static str, text: Option<&'static str>| {
-            let coded = datagram || !ctx.transport.is_datagram();
+            let coded = datagram || !ctx.transport().is_datagram();
             Decision::answer(refuse(ctx, name, reason, (coded, text)))
         };
         // 1. Plain TCP through the stream entry alone, and the IXFR over UDP above. Over UDP the
         // refusal of the transport carries no code, so it is no larger than the query of a source
         // that can be forged.
-        if !datagram && (entry != Entry::Stream || ctx.transport != Transport::Tcp) {
+        if !datagram && (entry != Entry::Stream || ctx.transport() != Transport::Tcp) {
             return refused("transport", None);
         }
         // Every transfer query on plain TCP is a start of its client, a FORMERR and a refusal
@@ -856,13 +856,13 @@ impl DnsService {
         policy: &Policy,
         asker: Asker<'_>,
     ) -> Transfer {
-        let mut response = Message::response_to(request, ctx.max_udp_payload);
+        let mut response = Message::response_to(request, ctx.max_udp_payload());
         response.flags = response.flags.with_authoritative(true);
-        let waited = ctx.received_at.elapsed();
+        let waited = ctx.received_at().elapsed();
         {
             let meters = self.inner.meters.now();
-            meters.count_response(ctx.transport, response.rcode());
-            meters.record_duration(ctx.transport, waited);
+            meters.count_response(ctx.transport(), response.rcode());
+            meters.record_duration(ctx.transport(), waited);
         }
         if let Some(log) = &self.inner.queries {
             log.record(row_for(
@@ -953,7 +953,7 @@ fn with_the_soa<'a>(
         client: ctx.client_ip(),
         from,
         serial: zone.soa().serial,
-        transport: ctx.transport.label(),
+        transport: ctx.transport().label(),
         kind: answer.label(),
     };
     Answer {

@@ -140,17 +140,15 @@ pub async fn serve(
                     quic.close(Protocol::Http3.no_error(), b"");
                     break;
                 };
-                let context = QueryContext {
+                let context = QueryContext::new(
                     client,
                     arrived_on,
-                    transport: Protocol::Http3.transport(),
+                    Protocol::Http3.transport(),
                     max_udp_payload,
-                    received_at: std::time::Instant::now(),
-                    client_address: None,
                     // The HTTP claim is set in `answer`, where the trust of the sender is read.
-                    relays: pipeline::Relays::Quic { http: None },
-                    gate: Some(Arc::clone(&gate)),
-                };
+                    pipeline::Relays::Quic { http: None },
+                )
+                .with_gate(Arc::clone(&gate));
                 let service = service.clone();
                 let http = http.load_full();
                 let closing = Arc::clone(&closing);
@@ -285,11 +283,12 @@ async fn answer(
     http: &crate::https::Http,
 ) -> (Response<Full<Bytes>>, bool) {
     let (parts, ()) = request.into_parts();
-    let trusted = http.trusts(context.client.ip());
+    let sender = context.client().ip();
+    let trusted = http.trusts(sender);
     // `handle` checks the claim against its own policy. A QUIC peer sends no PROXY header.
-    context.relays = pipeline::Relays::Quic {
-        http: Some(http.claim(context.client.ip(), trusted)),
-    };
+    context = context.with_relays(pipeline::Relays::Quic {
+        http: Some(http.claim(sender, trusted)),
+    });
     // The body of a POST to the path, and nothing else. A request the first rows refuse costs no
     // read.
     let wanted = parts.method == Method::POST && parts.uri.path() == http.path;
@@ -305,7 +304,7 @@ async fn answer(
     // port, as on the other versions.
     let door = match trusted {
         true => Door::Proxy,
-        false => Door::Direct(context.arrived_on.port()),
+        false => Door::Direct(context.arrived_on().port()),
     };
     let rules = request::Rules {
         path: &http.path,

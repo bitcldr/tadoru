@@ -198,7 +198,7 @@ impl Pending {
         Self {
             row: log.map(|log| (log, unanswered(Some(update), ctx, settings))),
             count: true,
-            received_at: ctx.received_at,
+            received_at: ctx.received_at(),
         }
     }
 
@@ -849,7 +849,7 @@ pub(crate) fn row(
     };
     answered(
         unanswered(update, ctx, settings),
-        ctx.received_at,
+        ctx.received_at(),
         rcode,
         extended_errors,
     )
@@ -864,7 +864,7 @@ fn unanswered(
     // The lookup of the client runs only for a row that keeps it.
     let client = settings.privacy.store_clients.then(|| {
         let mut delegated = tadoru_core::Delegated::default();
-        if let Some(address) = ctx.claimed_address() {
+        if let Some(address) = ctx.client_address() {
             delegated = delegated.with_client_address(address);
         }
         let identity =
@@ -882,15 +882,15 @@ fn unanswered(
                 .unwrap_or_else(tadoru_core::ClientName::fallback)
         }),
         via: ctx
-            .claimed_address()
-            .filter(|_| !matches!(ctx.relays, crate::Relays::UnixSocket { .. }))
-            .map(|_| ctx.client.ip()),
+            .client_address()
+            .filter(|_| !matches!(ctx.relays(), crate::Relays::UnixSocket { .. }))
+            .map(|_| ctx.client().ip()),
         // Borrowed: the constructor writes it out only for a row that keeps names.
         name: update.map(|update| update.zone().name.borrowed()),
         kind: query_log::Kind::Update,
         // The transport of the update, as for a question, and no AA bit: the answer to an
         // update carries none.
-        transport: Some(ctx.transport),
+        transport: Some(ctx.transport()),
         authoritative: Some(false),
         ..query_log::QueryFacts::new(
             0,
@@ -960,7 +960,7 @@ pub(crate) fn write(
     // OPT record alone.
     let mut asked = Message::query(update.id(), Opcode::UPDATE, update.zone().clone());
     asked.edns = update.edns().cloned();
-    let mut response = Message::response_to(&asked, ctx.max_udp_payload);
+    let mut response = Message::response_to(&asked, ctx.max_udp_payload());
     response.flags = flags();
     // An OPT record of a version this server does not speak is BADVERS, which `response_to` set
     // (RFC 6891 section 6.1.3), and the verdict says nothing then. Review found code 18 beside it.
@@ -975,23 +975,23 @@ pub(crate) fn write(
             }) => Some(ExtendedError::new(InfoCode::PROHIBITED).with_text(FROZEN)),
             _ => None,
         };
-        if let Some(error) = error.filter(|_| !ctx.transport.is_datagram()) {
+        if let Some(error) = error.filter(|_| !ctx.transport().is_datagram()) {
             response.edns = response
                 .edns
                 .take()
                 .map(|edns| edns.with_extended_errors(&[error]));
         }
     }
-    let budget = match ctx.transport.is_datagram() {
-        true => usize::from(asked.effective_payload_size(ctx.max_udp_payload)).min(query.len()),
+    let budget = match ctx.transport().is_datagram() {
+        true => usize::from(asked.effective_payload_size(ctx.max_udp_payload())).min(query.len()),
         false => dns_proto::MAX_MESSAGE_LEN,
     };
-    if crate::write_answer(&response, &asked, ctx.transport, out, budget).is_err() {
+    if crate::write_answer(&response, &asked, ctx.transport(), out, budget).is_err() {
         // Without the zone section, and with the OPT record, which holds the upper bits of
         // BADVERS. The update held both, so the two fit where it fit. Review found BADVERS sent
         // as NOERROR by a header alone.
         response.questions.clear();
-        if crate::write_answer(&response, &asked, ctx.transport, out, budget).is_err() {
+        if crate::write_answer(&response, &asked, ctx.transport(), out, budget).is_err() {
             // Not reached: the header and the OPT record of the response fit where the update
             // fit. The header alone carries the code of the verdict, because it cannot carry
             // BADVERS.

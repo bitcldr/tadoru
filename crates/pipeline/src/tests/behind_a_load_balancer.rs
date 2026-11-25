@@ -237,8 +237,7 @@ async fn one_address_is_one_client_through_either_header() {
 }
 
 /// The setter keeps one form of each address: the mapped form becomes IPv4, and the
-/// compatible form is refused. `::`, `::1` and a native IPv6 address stay as they are. A
-/// compatible address set without the builder reads as no claim.
+/// compatible form is refused. `::`, `::1` and a native IPv6 address stay as they are.
 #[test]
 fn the_setter_keeps_one_form_of_each_address() {
     let set = |text: &str| {
@@ -252,12 +251,6 @@ fn the_setter_keeps_one_form_of_each_address() {
     for kept in ["::", "::1", "2001:db8::7"] {
         assert_eq!(set(kept).as_deref(), Some(kept));
     }
-    let direct = QueryContext {
-        client_address: Some("::192.0.2.10".parse().expect("an address")),
-        ..from_balancer()
-    };
-    assert_eq!(direct.claimed_address(), None);
-    assert_eq!(direct.client_ip().to_string(), BALANCER);
 }
 
 /// One IPv4 client, named as `192.0.2.10` or as `::ffff:192.0.2.10`, through the HTTP
