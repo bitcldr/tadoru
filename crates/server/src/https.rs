@@ -873,8 +873,7 @@ async fn answer(
         Transport::Https,
         max_udp_payload,
         // What `handle` checks against its own policy: the header name on `doh.sock`, and on an IP
-        // socket the sender with the header decision. No PROXY header is read on this listener
-        // yet.
+        // socket the sender with the header decision, and whether a PROXY header named the sender.
         match peer.on_socket {
             true => pipeline::Relays::UnixSocket {
                 header: Box::from(http.client_header.as_str()),

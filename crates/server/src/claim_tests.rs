@@ -214,15 +214,33 @@ fn assert_clean(rows: &[query_log::StoredRow], via: Option<&str>, subnets: usize
     assert_eq!(named("laptop"), rows.len() - subnets, "{rows:?}");
 }
 
-/// Send `header` and `query` to the UDP listener at `to` in one datagram, and wait a moment for
-/// the answer.
-async fn over_udp(to: SocketAddr, header: &[u8], query: &[u8]) -> Option<Vec<u8>> {
+/// How long a test waits for a step of the server, so a server that neither answers nor closes
+/// fails the test rather than holding it.
+const STEP: Duration = Duration::from_secs(5);
+
+/// How long a test waits for an answer that must come over UDP.
+const ANSWERED: Duration = Duration::from_secs(3);
+
+/// How long a test waits before it calls a datagram dropped. The count of the reader proves the
+/// drop, so this wait only has to be longer than an answer on loopback takes.
+const DROPPED: Duration = Duration::from_millis(500);
+
+/// `step`, or a failure where the server took longer than [`STEP`].
+async fn bounded<F: std::future::Future>(step: F) -> F::Output {
+    tokio::time::timeout(STEP, step)
+        .await
+        .expect("the server neither answered nor closed")
+}
+
+/// Send `header` and `query` to the UDP listener at `to` in one datagram, and wait up to `wait`
+/// for the answer.
+async fn over_udp(to: SocketAddr, header: &[u8], query: &[u8], wait: Duration) -> Option<Vec<u8>> {
     let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let mut datagram = header.to_vec();
     datagram.extend_from_slice(query);
     socket.send_to(&datagram, to).await.unwrap();
     let mut buffer = [0u8; 2048];
-    let wait = tokio::time::timeout(Duration::from_millis(500), socket.recv(&mut buffer));
+    let wait = tokio::time::timeout(wait, socket.recv(&mut buffer));
     let length = wait.await.ok()?.unwrap();
     Some(buffer[..length].to_vec())
 }
@@ -232,23 +250,19 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     query: &[u8],
 ) -> Option<Vec<u8>> {
-    write_message(stream, query).await.ok()?;
-    tokio::time::timeout(Duration::from_secs(5), read_message(stream))
-        .await
-        .expect("the server neither answered nor closed")
-        .ok()
+    bounded(write_message(stream, query)).await.ok()?;
+    bounded(read_message(stream)).await.ok()
 }
 
 /// Connect to `to`, send `header`, and then `query` in the clear (`tls` is `false`) or over TLS.
 async fn over_stream(to: SocketAddr, header: &[u8], tls: bool, query: &[u8]) -> Option<Vec<u8>> {
-    let mut socket = tokio::net::TcpStream::connect(to).await.unwrap();
-    socket.write_all(header).await.ok()?;
+    let mut socket = bounded(tokio::net::TcpStream::connect(to)).await.unwrap();
+    bounded(socket.write_all(header)).await.ok()?;
     if !tls {
         return exchange(&mut socket, query).await;
     }
     let connector = tokio_rustls::TlsConnector::from(testing::client_config(&[b"dot"]));
-    let mut stream = connector
-        .connect(testing::server_name(), socket)
+    let mut stream = bounded(connector.connect(testing::server_name(), socket))
         .await
         .ok()?;
     exchange(&mut stream, query).await
@@ -272,13 +286,16 @@ async fn over_http<I>(io: I, request: Request<Full<Bytes>>) -> Option<(StatusCod
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io))
+    let (mut sender, connection) = bounded(hyper::client::conn::http1::handshake(TokioIo::new(io)))
         .await
         .ok()?;
     tokio::spawn(connection);
-    let answered = sender.send_request(request).await.ok()?;
+    let answered = bounded(sender.send_request(request)).await.ok()?;
     let status = answered.status();
-    let body = answered.into_body().collect().await.ok()?.to_bytes();
+    let body = bounded(answered.into_body().collect())
+        .await
+        .ok()?
+        .to_bytes();
     Some((status, body.to_vec()))
 }
 
@@ -290,11 +307,10 @@ async fn over_https(
     xff: Option<&str>,
     query: &[u8],
 ) -> Option<(StatusCode, Vec<u8>)> {
-    let mut socket = tokio::net::TcpStream::connect(to).await.unwrap();
-    socket.write_all(header).await.ok()?;
+    let mut socket = bounded(tokio::net::TcpStream::connect(to)).await.unwrap();
+    bounded(socket.write_all(header)).await.ok()?;
     let connector = tokio_rustls::TlsConnector::from(testing::client_config(&[b"http/1.1"]));
-    let stream = connector
-        .connect(testing::server_name(), socket)
+    let stream = bounded(connector.connect(testing::server_name(), socket))
         .await
         .ok()?;
     over_http(stream, post(xff, query)).await
@@ -379,7 +395,9 @@ async fn connect_quic(
     let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
     let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
     endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
-    endpoint.connect(to, "example.test").unwrap().await.unwrap()
+    bounded(endpoint.connect(to, "example.test").unwrap())
+        .await
+        .unwrap()
 }
 
 /// POST `query` over HTTP/3 on `connection`, with `xff` in `X-Forwarded-For`.
@@ -388,7 +406,7 @@ async fn over_http3(
     xff: &str,
     query: &[u8],
 ) -> (StatusCode, Vec<u8>) {
-    let (mut driver, mut send) = h3::client::new(h3_quinn::Connection::new(connection))
+    let (mut driver, mut send) = bounded(h3::client::new(h3_quinn::Connection::new(connection)))
         .await
         .unwrap();
     tokio::spawn(async move {
@@ -399,12 +417,14 @@ async fn over_http3(
         .header("x-forwarded-for", xff)
         .body(())
         .unwrap();
-    let mut stream = send.send_request(request).await.unwrap();
-    stream.send_data(Bytes::from(query.to_vec())).await.unwrap();
-    stream.finish().await.unwrap();
-    let status = stream.recv_response().await.unwrap().status();
+    let mut stream = bounded(send.send_request(request)).await.unwrap();
+    bounded(stream.send_data(Bytes::from(query.to_vec())))
+        .await
+        .unwrap();
+    bounded(stream.finish()).await.unwrap();
+    let status = bounded(stream.recv_response()).await.unwrap().status();
     let mut body = Vec::new();
-    while let Some(mut chunk) = stream.recv_data().await.unwrap() {
+    while let Some(mut chunk) = bounded(stream.recv_data()).await.unwrap() {
         body.extend_from_slice(&chunk.copy_to_bytes(chunk.remaining()));
     }
     (status, body)
@@ -425,11 +445,12 @@ fn a_datagram_header_names_the_clean_client() {
             1232,
         ));
         let compatible = naming(COMPATIBLE, Carrier::Datagram);
-        assert_eq!(over_udp(to, &compatible, &query(false)).await, None);
+        let dropped = over_udp(to, &compatible, &query(false), DROPPED).await;
+        assert_eq!(dropped, None);
         for source in [CLIENT, MAPPED] {
             for subnet in [false, true] {
                 let header = naming(source, Carrier::Datagram);
-                let answer = over_udp(to, &header, &query(subnet))
+                let answer = over_udp(to, &header, &query(subnet), ANSWERED)
                     .await
                     .expect("no answer");
                 assert_eq!(rcode(&answer), Rcode::NOERROR, "{source} {subnet}");
@@ -586,7 +607,9 @@ async fn the_http_header_of_the_socket_names_the_clean_client() {
     let ask = |xff: &'static str| {
         let path = path.clone();
         async move {
-            let socket = tokio::net::UnixStream::connect(&path).await.unwrap();
+            let socket = bounded(tokio::net::UnixStream::connect(&path))
+                .await
+                .unwrap();
             over_http(socket, post(Some(xff), &query(false)))
                 .await
                 .unwrap()
@@ -640,18 +663,15 @@ async fn a_doq_query_is_the_query_of_its_peer() {
     let logged = Logged::open();
     let (to, root) = serving_quic(service(&logged, &[]), Protocol::Doq);
     let connection = connect_quic(to, root, b"doq").await;
-    let (mut send, mut recv) = connection.open_bi().await.unwrap();
+    let (mut send, mut recv) = bounded(connection.open_bi()).await.unwrap();
     // A DoQ message has the ID 0 (RFC 9250 section 4.2.1).
     let mut asked = query(false);
     asked[..2].fill(0);
     let mut framed = u16::try_from(asked.len()).unwrap().to_be_bytes().to_vec();
     framed.extend_from_slice(&asked);
-    send.write_all(&framed).await.unwrap();
+    bounded(send.write_all(&framed)).await.unwrap();
     send.finish().unwrap();
-    let answer = tokio::time::timeout(Duration::from_secs(5), recv.read_to_end(65_537))
-        .await
-        .expect("no answer")
-        .unwrap();
+    let answer = bounded(recv.read_to_end(65_537)).await.unwrap();
     assert_eq!(rcode(&answer[2..]), Rcode::REFUSED);
     let rows = logged.rows(1).await;
     assert_eq!(rows[0].client, Some(ip(LOOPBACK)));
