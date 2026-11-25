@@ -59,7 +59,7 @@ pub enum ClientError {
     #[error("{0}")]
     Proxy(Refusal),
     /// The name did not resolve, or no address took the connection. Each `host` of this type is
-    /// the place of the URL as [`config::url::shown`] gives it.
+    /// the place of the URL as [`tadoru_core::redact::shown`] gives it.
     #[error("could not connect to {host}: {detail}")]
     Connect { host: String, detail: String },
     /// The TLS handshake failed, for example on a certificate the trust store does not hold.
@@ -321,7 +321,7 @@ struct Target {
 
 impl Target {
     fn of(url: &str) -> Result<Self, ClientError> {
-        let refused = || ClientError::Url(config::url::shown(url));
+        let refused = || ClientError::Url(tadoru_core::redact::shown(url));
         let rest = url
             .strip_prefix("https://")
             .filter(|rest| !rest.is_empty())
@@ -360,7 +360,7 @@ impl Target {
 
     /// This target by its scheme and its host alone, as an error shows it.
     fn shown(&self) -> String {
-        config::url::shown(&format!("https://{}", self.authority()))
+        tadoru_core::redact::shown(&format!("https://{}", self.authority()))
     }
 
     /// The value of the `Host` header field.
@@ -697,7 +697,7 @@ mod tests {
                 .await;
             assert_eq!(
                 refused,
-                Err(ClientError::Url(config::url::shown(url))),
+                Err(ClientError::Url(tadoru_core::redact::shown(url))),
                 "{url}"
             );
             // A URL shows its scheme and its host alone.
@@ -724,7 +724,7 @@ mod tests {
         assert_eq!(
             refused,
             Err(ClientError::TooLarge {
-                host: config::url::shown(&authority.url("/"))
+                host: tadoru_core::redact::shown(&authority.url("/"))
             })
         );
 

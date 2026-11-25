@@ -385,9 +385,7 @@ pub(crate) fn fixture() -> Fixture {
         }),
         submit_dns01: Arc::new(|_request: crate::run::Dns01Request| {
             Box::pin(async {
-                config::command::acme::AcmeOutcome::RefusedFinal(String::from(
-                    "a test serves no zone",
-                ))
+                tadoru_core::acme::AcmeOutcome::RefusedFinal(String::from("a test serves no zone"))
             })
         }),
         publish: Arc::new(
@@ -424,7 +422,7 @@ pub(crate) struct Dns01Fake {
     /// Each request, and whether its line held its id when it came.
     pub(crate) requests: Vec<(crate::run::Dns01Request, bool)>,
     /// The outcomes to give, the first first. With none left, the applier works.
-    pub(crate) script: std::collections::VecDeque<config::command::acme::AcmeOutcome>,
+    pub(crate) script: std::collections::VecDeque<tadoru_core::acme::AcmeOutcome>,
     /// How long each request takes, the first first, before its outcome. With none left, none.
     pub(crate) delays: std::collections::VecDeque<std::time::Duration>,
     /// The request at which `challenges.toml` becomes a directory, so the store fails after.
@@ -453,7 +451,7 @@ pub(crate) struct Dns01Fake {
 /// [`fixture`] with the applier of [`Dns01Fake`], which reads the lines under `root`.
 pub(crate) fn dns01_fixture(root: &std::path::Path) -> (Fixture, Arc<Mutex<Dns01Fake>>) {
     use crate::run::{Dns01Change, Dns01Placement};
-    use config::command::acme::AcmeOutcome;
+    use tadoru_core::acme::AcmeOutcome;
     let mut fixture = fixture();
     let fake: Arc<Mutex<Dns01Fake>> = Arc::default();
     let placing = Arc::clone(&fake);

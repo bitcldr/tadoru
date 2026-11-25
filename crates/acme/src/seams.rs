@@ -10,7 +10,8 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use config::command::acme::{AcmeOutcome, AcmeRecordError};
+use config::command::acme::AcmeRecordError;
+use tadoru_core::acme::AcmeOutcome;
 
 use crate::run::{Dns01Placement, Dns01Request, Expect, Issuance, NameServer, Probed};
 use crate::store::StoreError;

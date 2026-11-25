@@ -685,7 +685,7 @@ impl<'a> Order<'a> {
                 "directory",
                 format!(
                     "{} requires external account binding, which this server does not support",
-                    config::url::shown(&self.plan.directory)
+                    tadoru_core::redact::shown(&self.plan.directory)
                 ),
             ));
         }

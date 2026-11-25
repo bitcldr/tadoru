@@ -414,7 +414,7 @@ async fn a_stalled_proxy_and_a_stalled_tunnel_time_out_with_the_proxy() {
             .with_timeout(Duration::from_millis(if stall { 300 } else { 3000 }));
         let url = format!("https://ca.invalid:{port}/dir");
         let refused = client.send(&get(&url)).await.unwrap_err();
-        let host = config::url::shown(&url);
+        let host = tadoru_core::redact::shown(&url);
         assert_eq!(
             refused,
             ClientError::TimedOut {

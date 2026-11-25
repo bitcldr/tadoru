@@ -14,7 +14,7 @@
 //! ```
 //!
 //! Every directory is mode 0700 and every file 0600, because the tree holds keys. A file goes in
-//! with `config::atomic::write_bytes`. A new certificate writes its whole directory first, and one
+//! with `file_io::atomic::write_bytes`. A new certificate writes its whole directory first, and one
 //! write of `current` then makes it the one that serves. A crash before that write leaves the old
 //! certificate serving.
 
@@ -361,8 +361,8 @@ impl Store {
                         path: dir.join("account.toml"),
                         detail: format!(
                             "names another directory than {}, at {}",
-                            config::url::shown(directory),
-                            config::url::shown(&record.directory)
+                            tadoru_core::redact::shown(directory),
+                            tadoru_core::redact::shown(&record.directory)
                         ),
                     });
                 }
@@ -752,7 +752,7 @@ fn sync_dir(dir: &Path) -> Result<(), StoreError> {
 }
 
 fn write(path: &Path, contents: &[u8]) -> Result<(), StoreError> {
-    config::atomic::write_bytes(path, contents, FILE_MODE).map_err(|error| StoreError::Io {
+    file_io::atomic::write_bytes(path, contents, FILE_MODE).map_err(|error| StoreError::Io {
         path: path.to_path_buf(),
         detail: error.to_string(),
     })
@@ -768,7 +768,7 @@ fn toml_text<T: Serialize>(path: &Path, value: &T) -> Result<String, StoreError>
 fn read_toml<T: for<'de> Deserialize<'de>>(path: &Path, text: &str) -> Result<T, StoreError> {
     toml::from_str(text).map_err(|error| StoreError::Unreadable {
         path: path.to_path_buf(),
-        detail: config::error::unread_at(text, &error),
+        detail: file_io::toml_line::unread_at(text, &error),
     })
 }
 

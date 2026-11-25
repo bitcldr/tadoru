@@ -439,7 +439,7 @@ impl Task {
                 state.served_at = Some(now);
                 tracing::info!(
                     %serial,
-                    directory = %config::url::shown(&directory),
+                    directory = %tadoru_core::redact::shown(&directory),
                     "an ACME certificate serves"
                 );
                 self.report.report(Event::Issued);
@@ -472,7 +472,7 @@ impl Task {
                 // The directory by its scheme and its host alone.
                 tracing::warn!(
                     %error,
-                    directory = %config::url::shown(&directory),
+                    directory = %tadoru_core::redact::shown(&directory),
                     retry_in = wait.as_secs(),
                     "an ACME order failed"
                 );
@@ -529,7 +529,7 @@ impl Task {
             Err(error) => {
                 tracing::warn!(
                     %error,
-                    directory = %config::url::shown(directory),
+                    directory = %tadoru_core::redact::shown(directory),
                     "the ACME renewal information could not be read"
                 );
                 // A window the authority gave before stays, so a failed request does not lose
@@ -751,11 +751,11 @@ mod tests {
     use crate::testing::{
         Authority, Canned, Fixture, answers, canned, decode, fixture, hook, plan,
     };
-    use config::command::acme::AcmeOutcome;
     use serde_json::{Value, json};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicI64, Ordering};
     use std::time::Instant;
+    use tadoru_core::acme::AcmeOutcome;
 
     mod proxied;
 

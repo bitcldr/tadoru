@@ -13,9 +13,11 @@ ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-# The checked node configuration, and the atomic write of a file (`config::atomic`), which the
-# store uses for every file of `pki/acme/`.
+# The refusal of the record of a DNS-01 challenge, which the seam of its place carries.
 config.workspace = true
+# The atomic write of a file, which the store uses for every file of `pki/acme/`, and the line
+# where a TOML record of it stopped reading.
+file-io.workspace = true
 # `account.toml` and `order.toml`, records an operator can read.
 toml.workspace = true
 # The requests to the authority: HTTP/1.1 through hyper over TLS through rustls with ring. The
@@ -27,7 +29,8 @@ tokio-rustls.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 http-body-util.workspace = true
-# The clock gate, which holds the renewal task while the wall clock is not trusted.
+# The clock gate, which holds the renewal task while the wall clock is not trusted, how a URL shows
+# in an error or a log line, and the outcome and the id of a command of an ACME record.
 tadoru-core.workspace = true
 # The warning in the log that names each failed order.
 tracing.workspace = true

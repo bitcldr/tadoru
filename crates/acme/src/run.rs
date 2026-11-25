@@ -19,8 +19,8 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use config::command::acme::AcmeOutcome;
 use tadoru_core::CommandId;
+use tadoru_core::acme::AcmeOutcome;
 
 use crate::client::{Client, ClientError};
 use crate::der::{self, CertificateKey, DerError};
@@ -496,7 +496,7 @@ impl Run<'_> {
                 let mut pending = pending();
                 pending.negative_ttl = pending.negative_ttl.max(Some(placed.negative_ttl));
             }
-            let add = config::command::acme::acme_id();
+            let add = tadoru_core::acme::acme_id();
             self.store.push_challenge(ChallengeLine {
                 name: Some(name.clone()),
                 zone: placed.zone.clone(),
@@ -843,7 +843,7 @@ impl Run<'_> {
         let Some(add) = CommandId::new(line.add.as_str()) else {
             return Removal::Kept(String::from("its add id does not read"));
         };
-        let removal = config::command::acme::acme_id();
+        let removal = tadoru_core::acme::acme_id();
         match self.store.set_removal(&line.add, removal.as_str()) {
             Ok(true) => {}
             // Its line went already, so nothing names a record to remove.

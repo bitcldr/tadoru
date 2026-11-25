@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "config",
+ "file-io",
  "http-body-util",
  "hyper",
  "hyper-util",
