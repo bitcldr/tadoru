@@ -29,7 +29,7 @@ zone.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
 metrics.workspace = true
-# The report of the flattening task, which the API reads without a lock.
+# The reports of the flattening task and of the expiry sweep, which the API reads without a lock.
 arc-swap.workspace = true
 # The random wait before a round of NOTIFY.
 ring.workspace = true
@@ -48,7 +48,8 @@ tracing-subscriber.workspace = true
 metrics-exporter-prometheus.workspace = true
 # The state root of the tests of the stubs that learn, of the zone clock and of the expiry sweep.
 tempfile.workspace = true
-# The hook of `config` that makes the next new journal fail, for the tests of the expiry sweep.
+# The hooks of `config` that make the next new journal fail, for the tests of the expiry sweep, and
+# the next write of the zone clock fail, for the tests of the zone clock.
 config = { workspace = true, features = ["test-support"] }
 # The rows and the health that the API shows, which the tests of the expiry sweep hold its report
 # to, and their JSON.
