@@ -51,6 +51,7 @@ pub mod tcp;
 pub mod telemetry;
 pub mod telemetry_health;
 pub mod tls;
+mod unsigned;
 pub mod zone_changes;
 pub mod zone_checkpoint;
 pub mod zone_clock_resume;
@@ -1135,9 +1136,12 @@ pub(crate) mod testing {
             .map_or(0, |since| {
                 i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
             });
-        let crate::setup::Setup::Written(token) =
-            crate::setup::ensure(&roots.state.path, &store, now).unwrap()
-        else {
+        let crate::setup::Setup::Written(token) = crate::setup::ensure(
+            &roots.state.path,
+            &store,
+            tadoru_core::UnixSeconds::new(now),
+        )
+        .unwrap() else {
             panic!("a first boot needs a setup token");
         };
 

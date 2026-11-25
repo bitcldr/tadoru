@@ -1903,8 +1903,9 @@ fn ready_api(
     // only when this is a terminal: a secret on standard output lives in
     // `journalctl` and in `docker logs` for as long as those are kept. A token that cannot be
     // written fails the start through the stop below.
+    let now = tadoru_core::UnixSeconds::new(unix_time());
     let set_up: Result<(), Box<dyn std::error::Error>> =
-        match api::setup::ensure(&roots.state.path, auth, unix_time()) {
+        match api::setup::ensure(&roots.state.path, auth, now) {
             Err(error) => Err(error.into()),
             Ok(api::setup::Setup::Written(token)) => {
                 let file = api::setup::path(&roots.state.path);

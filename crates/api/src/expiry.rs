@@ -16,8 +16,8 @@ pub struct ZoneExpiryRow {
     /// The earliest due time of a group of the zone, in seconds since 1970: a record alone at its
     /// expiry time, and the timed records of a delegation together at the latest of their times.
     /// `null` where no record of the zone has an expiry time.
-    #[schema(required = true)]
-    pub next_at: Option<i64>,
+    #[schema(value_type = Option<i64>, required = true)]
+    pub next_at: Option<UnixSeconds>,
     /// Why a group that is past its time is still in the zone, the first reason that holds:
     /// `gate`, `clock`, `outage`, `state`, `rule`, `cross-file` or `failed`. Absent where no
     /// group is past its time, where the zone is due and its sweep is still to come, and where
@@ -34,8 +34,8 @@ pub struct ZoneExpiryRow {
     /// alone, in seconds since 1970: an estimate, from the wall clock of the last look and the
     /// time that the wait had left.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub retry_at: Option<i64>,
+    #[schema(value_type = Option<i64>, nullable = false)]
+    pub retry_at: Option<UnixSeconds>,
 }
 
 /// Why a group of records that is past its expiry time is still in its zone.
@@ -103,8 +103,7 @@ fn seconds(expiry: zone::Expiry) -> Option<i64> {
     i64::try_from(expiry.get()).ok()
 }
 
-/// The `expiry` of `zone`, whose records are at `version`, from `report`, at the wall time `now` in
-/// seconds since 1970.
+/// The `expiry` of `zone`, whose records are at `version`, from `report`, at the wall time `now`.
 ///
 /// The reason of the report counts only where the report read the zone at the same version, so a
 /// zone that changed since shows no reason of the zone before. With no report, as in a state built
@@ -114,16 +113,16 @@ pub fn row_of(
     zone: &zone::Zone,
     version: Option<&str>,
     report: Option<&ExpiryReport>,
-    now: i64,
+    now: UnixSeconds,
 ) -> ZoneExpiryRow {
     let next_at = zone.next_expiry().and_then(seconds);
     let mut row = ZoneExpiryRow {
-        next_at,
+        next_at: next_at.map(UnixSeconds::new),
         blocked: None,
         state: None,
         retry_at: None,
     };
-    let past = next_at.is_some_and(|next| next <= now);
+    let past = next_at.is_some_and(|next| next <= now.value());
     let running = report
         .is_some_and(|report| matches!(report.task, ExpiryTask::Running | ExpiryTask::Starting));
     if !running {
@@ -145,7 +144,7 @@ pub fn row_of(
         row.blocked = Some(reason);
         row.state = state;
     }
-    row.retry_at = entry.retry_at.map(UnixSeconds::value);
+    row.retry_at = entry.retry_at;
     row
 }
 
@@ -168,8 +167,8 @@ pub struct ExpiryHealth {
     pub zones: Vec<ExpiryZoneHealth>,
     /// When the server last looked, in seconds since 1970.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub checked_at: Option<i64>,
+    #[schema(value_type = Option<i64>, nullable = false)]
+    pub checked_at: Option<UnixSeconds>,
 }
 
 /// The verdict of the clock gate.
@@ -243,8 +242,8 @@ pub struct ExpiryZoneHealth {
     pub blocked: BlockedReason,
     /// When the server tries the zone again, in seconds since 1970, an estimate.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub retry_at: Option<i64>,
+    #[schema(value_type = Option<i64>, nullable = false)]
+    pub retry_at: Option<UnixSeconds>,
 }
 
 /// The `expiry` of the full health report from `report` and the snapshot `clock` of the zone
@@ -285,7 +284,7 @@ pub fn health_of(
                     Some(ExpiryZoneHealth {
                         zone: zone.clone(),
                         blocked,
-                        retry_at: expiry.retry_at.map(UnixSeconds::value),
+                        retry_at: expiry.retry_at,
                     })
                 })
                 .collect()
@@ -298,7 +297,7 @@ pub fn health_of(
         clock: clock_health,
         gate,
         zones,
-        checked_at: report.and_then(|report| report.checked_at.map(UnixSeconds::value)),
+        checked_at: report.and_then(|report| report.checked_at),
     })
 }
 

@@ -27,10 +27,11 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 use dns_proto::Serial;
 use serde::Serialize;
-use tadoru_core::Revision;
+use tadoru_core::{Revision, UnixSeconds};
 
 use crate::problem::Problem;
 use crate::routes::{Step, now_seconds};
+use crate::unsigned::{clamped_seconds, unsigned_seconds};
 use crate::{ApiState, WRITE_TIMEOUT, auth};
 
 /// What a freeze answers.
@@ -44,7 +45,8 @@ pub struct Frozen {
     #[schema(value_type = u32)]
     pub serial: Serial,
     /// When the freeze was made, in seconds since 1970.
-    pub since: u64,
+    #[schema(value_type = u64)]
+    pub since: UnixSeconds,
 }
 
 /// What a thaw answers.
@@ -143,7 +145,7 @@ async fn froze(
             return Json(Frozen {
                 zone: id.to_string(),
                 serial: frozen.serial,
-                since: frozen.since,
+                since: unsigned_seconds(frozen.since),
             })
             .into_response();
         }
@@ -545,7 +547,7 @@ fn replay_of(
                 Some(serial) => Json(Frozen {
                     zone: id.to_string(),
                     serial,
-                    since: u64::try_from(row.received_at).unwrap_or(0),
+                    since: clamped_seconds(row.received_at),
                 })
                 .into_response(),
                 None => Problem::storage(
@@ -732,7 +734,7 @@ mod tests {
             let frozen = serde_json::to_value(super::Frozen {
                 zone: "home-arpa".into(),
                 serial,
-                since: 1,
+                since: tadoru_core::UnixSeconds::new(1),
             })
             .unwrap();
             assert_eq!(frozen["serial"], serde_json::json!(raw), "{frozen}");

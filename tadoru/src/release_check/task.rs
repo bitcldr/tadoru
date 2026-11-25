@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use api::info::{Epoch, Found, Latest, Outcome, UpdateReason, UpdateSlot};
 use tadoru_core::retry::{Checked, Draw};
-use tadoru_core::{Newest, Prereleases, Release, Version};
+use tadoru_core::{Newest, Prereleases, Release, UnixSeconds, Version};
 use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -239,7 +239,7 @@ impl ReleaseCheck {
                  version"
                 );
                 let outcome = Outcome::Failed {
-                    at: self.parts.wall.seconds(),
+                    at: UnixSeconds::new(self.parts.wall.seconds()),
                     reason: UpdateReason::Version,
                 };
                 let _ = self.slot.publish(epoch, outcome);
@@ -328,7 +328,7 @@ impl Task {
             };
             let wall = || self.parts.wall.now();
             let result = self.parts.source.check(&self.parts.way, wall, gate).await;
-            let at = self.parts.wall.seconds();
+            let at = UnixSeconds::new(self.parts.wall.seconds());
             let outcome = match &result {
                 Ok(releases) => {
                     checked = Checked::Good;
@@ -379,7 +379,7 @@ impl Task {
     }
 
     /// What a good check of `releases` found, for each choice of `update_prereleases`.
-    fn found(&self, at: i64, releases: &[Release]) -> Found {
+    fn found(&self, at: UnixSeconds, releases: &[Release]) -> Found {
         let pick = |prereleases| {
             Newest::of(releases, &self.running, prereleases)
                 .map(|newest| Latest::new(&newest, link(newest.version())))

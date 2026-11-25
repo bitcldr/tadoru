@@ -325,7 +325,7 @@ async fn the_route_reads_what_the_scheduler_saw() {
             &served(&live),
             version.as_deref(),
             Some(&report.load()),
-            now,
+            tadoru_core::UnixSeconds::new(now),
         )
     };
     let now = i64::try_from(T).unwrap();
@@ -456,7 +456,7 @@ async fn a_publish_between_the_reads_leaves_no_version() {
             &served(&live),
             version.as_deref(),
             Some(&report.load()),
-            i64::try_from(T).unwrap(),
+            tadoru_core::UnixSeconds::new(i64::try_from(T).unwrap()),
         )
     };
     assert_eq!(row().blocked, None, "no version, no reason");
@@ -500,7 +500,7 @@ async fn a_comment_moves_the_version_and_the_reason_follows_it() {
             &served(&live),
             version.as_deref(),
             Some(&report.load()),
-            now,
+            tadoru_core::UnixSeconds::new(now),
         )
     };
     assert_eq!(row(now).blocked, Some(api::expiry::BlockedReason::Rule));
@@ -607,7 +607,12 @@ async fn a_refusal_of_newer_records_gives_no_reason_to_the_older_version() {
         Some(v1.as_str()),
         "{held:?}"
     );
-    let row = api::expiry::row_of(&older, Some(&v1), Some(&held), now);
+    let row = api::expiry::row_of(
+        &older,
+        Some(&v1),
+        Some(&held),
+        tadoru_core::UnixSeconds::new(now),
+    );
     assert_eq!(row.blocked, None, "a reason of v2 on the row of v1");
     release.send(()).unwrap();
     let current = || {
@@ -618,7 +623,7 @@ async fn a_refusal_of_newer_records_gives_no_reason_to_the_older_version() {
             &served(&live),
             version.as_deref(),
             Some(&report.load()),
-            now,
+            tadoru_core::UnixSeconds::new(now),
         )
     };
     until("the refusal of v2 with its version", || {

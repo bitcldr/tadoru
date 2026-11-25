@@ -41,14 +41,17 @@ fn latest(tags: &[&str], prereleases: Prereleases) -> Option<Latest> {
 /// A good check at `at` of `tags`, with both picks.
 fn good(at: i64, tags: &[&str]) -> Outcome {
     Outcome::Good(Found::new(
-        at,
+        UnixSeconds::new(at),
         latest(tags, Prereleases::Skip),
         latest(tags, Prereleases::Count),
     ))
 }
 
 fn failed(at: i64, reason: UpdateReason) -> Outcome {
-    Outcome::Failed { at, reason }
+    Outcome::Failed {
+        at: UnixSeconds::new(at),
+        reason,
+    }
 }
 
 /// The report of `slot` with the check on, as JSON.

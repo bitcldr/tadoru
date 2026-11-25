@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use config::ConfigError;
 use state::{AuthStore, StoreError, Token, TokenKind};
-use tadoru_core::{Presented, Secret, hash_token};
+use tadoru_core::{Presented, Secret, UnixSeconds, hash_token};
 
 /// Why the setup token could not be settled.
 ///
@@ -69,7 +69,29 @@ pub enum Setup {
 /// exists left a server whose last administrator was demoted with no way back in.
 /// Found by review. Both halves are one row now, so the store answers it
 /// in one query rather than this walking two sources.
-pub fn ensure(state_root: &Path, auth: &AuthStore, now: i64) -> Result<Setup, SetupError> {
+///
+/// `now` is a time in whole seconds, and neither milliseconds nor a bare number stand in for it:
+///
+/// ```compile_fail
+/// fn start(path: &std::path::Path, auth: &state::AuthStore) {
+///     let _ = api::setup::ensure(path, auth, tadoru_core::UnixMillis::new(0));
+/// }
+/// ```
+///
+/// ```compile_fail
+/// fn start(path: &std::path::Path, auth: &state::AuthStore) {
+///     let _ = api::setup::ensure(path, auth, 0_i64);
+/// }
+/// ```
+///
+/// The same line with seconds builds:
+///
+/// ```
+/// fn start(path: &std::path::Path, auth: &state::AuthStore) {
+///     let _ = api::setup::ensure(path, auth, tadoru_core::UnixSeconds::new(0));
+/// }
+/// ```
+pub fn ensure(state_root: &Path, auth: &AuthStore, now: UnixSeconds) -> Result<Setup, SetupError> {
     if auth.administrator_can_log_in()? {
         forget(state_root, auth)?;
         return Ok(Setup::NotNeeded);
@@ -87,7 +109,7 @@ pub fn ensure(state_root: &Path, auth: &AuthStore, now: i64) -> Result<Setup, Se
         );
     }
     forget(state_root, auth)?;
-    write_new(state_root, auth, now).map(Setup::Written)
+    write_new(state_root, auth, now.value()).map(Setup::Written)
 }
 
 /// Whether the setup token in `state_root` works at `now`.
@@ -100,14 +122,14 @@ pub fn ensure(state_root: &Path, auth: &AuthStore, now: i64) -> Result<Setup, Se
 /// the file that carries the secret the row was made from. A file without a row cannot be
 /// redeemed, a row without a file is a secret nobody has, and a file somebody replaced proves
 /// nothing. Found by review.
-pub fn usable(state_root: &Path, auth: &AuthStore, now: i64) -> Result<bool, StoreError> {
+pub fn usable(state_root: &Path, auth: &AuthStore, now: UnixSeconds) -> Result<bool, StoreError> {
     let file = path(state_root);
     let Some(presented) = read(&file).and_then(|text| Presented::parse(text.expose())) else {
         return Ok(false);
     };
     let matches = auth.token(&presented.id)?.is_some_and(|token| {
         token.kind == TokenKind::Setup
-            && token.usable_at(now)
+            && token.usable_at(now.value())
             && tadoru_core::token_matches(&presented.secret, &token.verifier)
     });
     // The mode as well. A file that somebody widened is a secret anybody on the machine could
@@ -155,7 +177,11 @@ pub struct SetupState {
 
 /// Where setup stands, at `now`. It writes nothing: no file, no row and no mode. An open route
 /// calls it for a stranger, and a stranger must not make the server write a secret.
-pub fn status(state_root: &Path, auth: &AuthStore, now: i64) -> Result<SetupState, StoreError> {
+pub fn status(
+    state_root: &Path,
+    auth: &AuthStore,
+    now: UnixSeconds,
+) -> Result<SetupState, StoreError> {
     if auth.administrator_can_log_in()? {
         return Ok(SetupState {
             needed: false,
@@ -209,7 +235,7 @@ fn write_new(state_root: &Path, auth: &AuthStore, now: i64) -> Result<Secret, Se
 /// Nothing here fails the change that caused it. A store that cannot be read is a
 /// broken database rather than a bad change, so it says so in the log and the next
 /// change tries again.
-pub fn after_a_change(state_root: &Path, auth: &AuthStore, now: i64) {
+pub fn after_a_change(state_root: &Path, auth: &AuthStore, now: UnixSeconds) {
     #[cfg(test)]
     gate::pass(state_root);
     match ensure(state_root, auth, now) {
@@ -373,7 +399,7 @@ mod tests {
     fn a_first_boot_writes_a_token() {
         let (dir, auth) = store();
 
-        let written = ensure(dir.path(), &auth, 1000).unwrap();
+        let written = ensure(dir.path(), &auth, UnixSeconds::new(1000)).unwrap();
         let Setup::Written(token) = written else {
             panic!("a first boot needs a token: {written:?}");
         };
@@ -450,7 +476,8 @@ mod tests {
 
         let (dir, auth) = store();
         let token = tracing::subscriber::with_default(subscriber, || {
-            let Setup::Written(token) = ensure(dir.path(), &auth, 1000).unwrap() else {
+            let Setup::Written(token) = ensure(dir.path(), &auth, UnixSeconds::new(1000)).unwrap()
+            else {
                 panic!("a first boot needs a token");
             };
             // Everything a start does with the token, inside the capture.
@@ -479,12 +506,13 @@ mod tests {
     #[test]
     fn a_restart_keeps_a_usable_token() {
         let (dir, auth) = store();
-        let Setup::Written(first) = ensure(dir.path(), &auth, 1000).unwrap() else {
+        let Setup::Written(first) = ensure(dir.path(), &auth, UnixSeconds::new(1000)).unwrap()
+        else {
             panic!("a first boot needs a token");
         };
 
         assert!(matches!(
-            ensure(dir.path(), &auth, 2000).unwrap(),
+            ensure(dir.path(), &auth, UnixSeconds::new(2000)).unwrap(),
             Setup::Kept
         ));
         assert_eq!(read(&path(dir.path())).unwrap(), first);
@@ -494,18 +522,22 @@ mod tests {
     #[test]
     fn an_unusable_token_is_replaced() {
         let (dir, auth) = store();
-        let Setup::Written(first) = ensure(dir.path(), &auth, 1000).unwrap() else {
+        let Setup::Written(first) = ensure(dir.path(), &auth, UnixSeconds::new(1000)).unwrap()
+        else {
             panic!("a first boot needs a token");
         };
 
-        let Setup::Written(second) = ensure(dir.path(), &auth, 1000 + LIFETIME + 1).unwrap() else {
+        let Setup::Written(second) =
+            ensure(dir.path(), &auth, UnixSeconds::new(1000 + LIFETIME + 1)).unwrap()
+        else {
             panic!("an expired token is replaced");
         };
         assert_ne!(first, second);
         assert_eq!(auth.tokens().unwrap().len(), 1, "the old row stayed");
 
         std::fs::remove_file(path(dir.path())).unwrap();
-        let Setup::Written(third) = ensure(dir.path(), &auth, 2000).unwrap() else {
+        let Setup::Written(third) = ensure(dir.path(), &auth, UnixSeconds::new(2000)).unwrap()
+        else {
             panic!("a row with no file is a secret nobody has");
         };
         assert_ne!(second, third);
@@ -517,7 +549,7 @@ mod tests {
     #[test]
     fn a_token_goes_when_an_administrator_can_log_in() {
         let (dir, auth) = store();
-        ensure(dir.path(), &auth, 1000).unwrap();
+        ensure(dir.path(), &auth, UnixSeconds::new(1000)).unwrap();
 
         // An operator who can log in is not an administrator, so the token stays.
         auth.create_account(
@@ -530,7 +562,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            ensure(dir.path(), &auth, 2000).unwrap(),
+            ensure(dir.path(), &auth, UnixSeconds::new(2000)).unwrap(),
             Setup::Kept
         ));
 
@@ -546,7 +578,7 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(
-            ensure(dir.path(), &auth, 2000).unwrap(),
+            ensure(dir.path(), &auth, UnixSeconds::new(2000)).unwrap(),
             Setup::Kept
         ));
 
@@ -560,7 +592,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            ensure(dir.path(), &auth, 2000).unwrap(),
+            ensure(dir.path(), &auth, UnixSeconds::new(2000)).unwrap(),
             Setup::NotNeeded
         ));
         assert!(!path(dir.path()).exists(), "the file stayed");
@@ -576,14 +608,16 @@ mod tests {
     #[test]
     fn a_token_file_that_does_not_match_its_row_is_replaced() {
         let (dir, auth) = store();
-        let Setup::Written(first) = ensure(dir.path(), &auth, 1000).unwrap() else {
+        let Setup::Written(first) = ensure(dir.path(), &auth, UnixSeconds::new(1000)).unwrap()
+        else {
             panic!("a first boot needs a token");
         };
 
         let file = path(dir.path());
         let (id, _) = first.expose().split_once('.').expect("a token");
         std::fs::write(&file, format!("{id}.0011223344556677\n")).unwrap();
-        let Setup::Written(second) = ensure(dir.path(), &auth, 1000).unwrap() else {
+        let Setup::Written(second) = ensure(dir.path(), &auth, UnixSeconds::new(1000)).unwrap()
+        else {
             panic!("a file that does not match its row is replaced");
         };
         assert_ne!(first, second);
@@ -592,7 +626,8 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-            let Setup::Written(third) = ensure(dir.path(), &auth, 1000).unwrap() else {
+            let Setup::Written(third) = ensure(dir.path(), &auth, UnixSeconds::new(1000)).unwrap()
+            else {
                 panic!("a widened file is a secret somebody may have read");
             };
             assert_ne!(
@@ -666,20 +701,32 @@ mod tests {
         ];
         for (case, broken) in cases {
             let (dir, auth) = store();
-            let Setup::Written(written) = ensure(dir.path(), &auth, 1000).unwrap() else {
+            let Setup::Written(written) =
+                ensure(dir.path(), &auth, UnixSeconds::new(1000)).unwrap()
+            else {
                 panic!("a first boot needs a token");
             };
             // The control: the token as a start wrote it.
-            assert!(usable(dir.path(), &auth, 1000).unwrap(), "{case}");
+            assert!(
+                usable(dir.path(), &auth, UnixSeconds::new(1000)).unwrap(),
+                "{case}"
+            );
             let now = broken(dir.path(), &auth, &written);
-            assert!(!usable(dir.path(), &auth, now).unwrap(), "{case}");
-            let Setup::Written(new) = ensure(dir.path(), &auth, now).unwrap() else {
+            assert!(
+                !usable(dir.path(), &auth, UnixSeconds::new(now)).unwrap(),
+                "{case}"
+            );
+            let Setup::Written(new) = ensure(dir.path(), &auth, UnixSeconds::new(now)).unwrap()
+            else {
                 panic!("{case}: ensure kept a token that usable refused");
             };
             assert_ne!(new, written, "{case}");
-            assert!(usable(dir.path(), &auth, now).unwrap(), "{case}");
+            assert!(
+                usable(dir.path(), &auth, UnixSeconds::new(now)).unwrap(),
+                "{case}"
+            );
             assert!(matches!(
-                ensure(dir.path(), &auth, now).unwrap(),
+                ensure(dir.path(), &auth, UnixSeconds::new(now)).unwrap(),
                 Setup::Kept
             ));
         }
@@ -692,12 +739,12 @@ mod tests {
         let (dir, auth) = store();
         let answer = |now| serde_json::to_value(status(dir.path(), &auth, now).unwrap()).unwrap();
         assert_eq!(
-            answer(1000),
+            answer(UnixSeconds::new(1000)),
             serde_json::json!({"needed": true, "token_usable": false})
         );
-        ensure(dir.path(), &auth, 1000).unwrap();
+        ensure(dir.path(), &auth, UnixSeconds::new(1000)).unwrap();
         assert_eq!(
-            answer(1000),
+            answer(UnixSeconds::new(1000)),
             serde_json::json!({"needed": true, "token_usable": true})
         );
         let by = state::Actor::nobody("test");
@@ -705,12 +752,15 @@ mod tests {
         auth.create_account("op", tadoru_core::Role::Operator, None, verifier, &by, 1000)
             .unwrap();
         assert_eq!(
-            answer(1000),
+            answer(UnixSeconds::new(1000)),
             serde_json::json!({"needed": true, "token_usable": true})
         );
         auth.create_account("alice", tadoru_core::Role::Admin, None, verifier, &by, 1000)
             .unwrap();
-        assert_eq!(answer(1000), serde_json::json!({"needed": false}));
+        assert_eq!(
+            answer(UnixSeconds::new(1000)),
+            serde_json::json!({"needed": false})
+        );
     }
 
     /// Every file under `root`, with its bytes and, on Unix, its mode. Not `auth.sqlite-shm`: it is
@@ -740,15 +790,15 @@ mod tests {
     #[test]
     fn the_status_writes_nothing() {
         let (dir, auth) = store();
-        ensure(dir.path(), &auth, 1000).unwrap();
+        ensure(dir.path(), &auth, UnixSeconds::new(1000)).unwrap();
         let before = every_file(dir.path());
         let expired = 1000 + LIFETIME;
-        let answer = status(dir.path(), &auth, expired).unwrap();
+        let answer = status(dir.path(), &auth, UnixSeconds::new(expired)).unwrap();
         assert_eq!(answer.token_usable, Some(false));
         assert_eq!(every_file(dir.path()), before);
         // The control: a start on the same root writes a new file.
         assert!(matches!(
-            ensure(dir.path(), &auth, expired).unwrap(),
+            ensure(dir.path(), &auth, UnixSeconds::new(expired)).unwrap(),
             Setup::Written(_)
         ));
         assert_ne!(every_file(dir.path()), before);
@@ -775,13 +825,13 @@ mod tests {
             100,
         )
         .unwrap();
-        after_a_change(dir.path(), &auth, 200);
+        after_a_change(dir.path(), &auth, UnixSeconds::new(200));
         assert!(!path(dir.path()).exists());
 
         // An administrator with no password is not one who can log in.
         auth.create_account("bob", tadoru_core::Role::Admin, None, None, &by, 250)
             .unwrap();
-        after_a_change(dir.path(), &auth, 250);
+        after_a_change(dir.path(), &auth, UnixSeconds::new(250));
         assert!(!path(dir.path()).exists(), "alice can still administer");
     }
 
@@ -835,7 +885,7 @@ mod tests {
 
         // The keeper can still administer, so no token.
         assert!(matches!(
-            ensure(dir.path(), &auth, 400).unwrap(),
+            ensure(dir.path(), &auth, UnixSeconds::new(400)).unwrap(),
             Setup::NotNeeded
         ));
     }

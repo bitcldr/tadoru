@@ -4,13 +4,14 @@
 //! version is read there, because `CARGO_PKG_VERSION` here is the version of this library.
 
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime};
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::IntoResponse;
 use serde::Serialize;
+use tadoru_core::UnixSeconds;
 
 use crate::problem::Problem;
 use crate::{ApiState, auth};
@@ -73,13 +74,7 @@ impl Process {
             version: self.version.to_string(),
             build: self.build.map(str::to_string),
             contract: crate::routes::CONTRACT_VERSION.to_string(),
-            started_at: self
-                .started
-                .wall
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |since| {
-                    i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
-                }),
+            started_at: UnixSeconds::of(self.started.wall),
             uptime_seconds: now
                 .saturating_duration_since(self.started.monotonic)
                 .as_secs(),
@@ -108,7 +103,8 @@ pub struct Info {
     /// The version of the API, the same as `info.version` of the OpenAPI document.
     pub contract: String,
     /// The wall clock at the start of the process, in seconds since the Unix epoch.
-    pub started_at: i64,
+    #[schema(value_type = i64)]
+    pub started_at: UnixSeconds,
     /// The seconds since the start, by the monotonic clock. A move of the wall clock leaves it
     /// alone.
     pub uptime_seconds: u64,
@@ -177,7 +173,7 @@ pub(crate) async fn read(
 mod tests {
     use std::cell::RefCell;
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, UNIX_EPOCH};
 
     use axum::body::Body;
     use axum::http::{Request, StatusCode};

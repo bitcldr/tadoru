@@ -11,8 +11,8 @@ use utoipa::OpenApi as _;
 use super::*;
 
 /// The end of the good check of each state, and of the failure after it, in seconds since 1970.
-const GOOD: i64 = 1_789_137_716;
-const LATER: i64 = 1_789_224_116;
+const GOOD: UnixSeconds = UnixSeconds::new(1_789_137_716);
+const LATER: UnixSeconds = UnixSeconds::new(1_789_224_116);
 
 /// The states of the table, by the names of the examples of the document.
 const STATES: [&str; 6] = [

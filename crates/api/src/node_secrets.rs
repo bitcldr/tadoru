@@ -26,7 +26,9 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::IntoResponse as _;
 use serde::Serialize;
-use tadoru_core::{BadValue, NodeSecret, Refusal, Reload, ReloadFailure, Secret, SecretFault};
+use tadoru_core::{
+    BadValue, NodeSecret, Refusal, Reload, ReloadFailure, Secret, SecretFault, UnixSeconds,
+};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 use crate::guard::Charge;
@@ -189,7 +191,8 @@ pub struct NodeSecretEntry {
     /// The time of the last change of the file, in Unix seconds. Absent where no value is set, or
     /// where the time does not read.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub changed_at: Option<i64>,
+    #[schema(value_type = Option<i64>)]
+    pub changed_at: Option<UnixSeconds>,
     /// Why the secret is unreadable, the word of the health. Absent where it reads.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<SecretHealthReason>,
@@ -210,7 +213,7 @@ impl From<SecretListing> for NodeSecretEntry {
                 name,
                 set: true,
                 readable: true,
-                changed_at,
+                changed_at: changed_at.map(UnixSeconds::new),
                 reason: None,
             },
             SecretState::Unreadable(fault) => Self {

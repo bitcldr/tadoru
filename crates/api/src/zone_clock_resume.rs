@@ -19,9 +19,11 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::IntoResponse as _;
 use config::zone_clock::ResumeRefused;
 use serde::Serialize;
+use tadoru_core::UnixSeconds;
 
 use crate::problem::Problem;
 use crate::routes::now_seconds;
+use crate::unsigned::unsigned_seconds;
 use crate::{ApiState, auth};
 
 /// The path of the route.
@@ -31,7 +33,8 @@ pub const PATH: &str = "/api/zone-clock/resume";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct ZoneClockResumed {
     /// The wall time that the clock took, in seconds since 1970.
-    pub resumed_at: u64,
+    #[schema(value_type = u64)]
+    pub resumed_at: UnixSeconds,
     /// Whether a hold of the clock ended. False can still mean that the resume ended an open
     /// outage of a stopped server.
     pub held_before: bool,
@@ -90,7 +93,7 @@ pub async fn resume(
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |since| since.as_secs());
             Json(ZoneClockResumed {
-                resumed_at,
+                resumed_at: unsigned_seconds(resumed_at),
                 held_before: resumed.held_before,
             })
             .into_response()

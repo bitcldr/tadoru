@@ -9,8 +9,10 @@
 use std::io;
 
 use serde::{Serialize, Serializer};
+use tadoru_core::UnixMillis;
 
 use super::{Anchor, Cursor, Entry, Level, Limit, Query, Seq, Snapshot};
+use crate::unsigned::unsigned_millis;
 
 /// The JSON of a page: it stops at the first line that takes it to this or past it.
 pub const PAGE_BYTES: usize = 1024 * 1024;
@@ -224,7 +226,8 @@ pub struct LogLine<'a> {
     /// The place of the line in the order of the ring.
     pub seq: u64,
     /// The time of the event, in milliseconds since 1970.
-    pub at_ms: u64,
+    #[schema(value_type = u64)]
+    pub at_ms: UnixMillis,
     pub level: LogLevel,
     /// The target of the event, such as `tadoru::listeners`.
     pub target: &'a str,
@@ -240,7 +243,7 @@ impl<'a> LogLine<'a> {
         let line = entry.line();
         Self {
             seq: entry.seq().value(),
-            at_ms: entry.at_ms(),
+            at_ms: unsigned_millis(entry.at_ms()),
             level: entry.level().into(),
             target: entry.target(),
             line: line.strip_suffix(b"\n").unwrap_or(line),
@@ -284,8 +287,8 @@ pub struct LogPage<'a> {
     /// The time of the oldest line that the ring holds, in milliseconds since 1970. Absent where
     /// the ring is empty.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub oldest_at_ms: Option<u64>,
+    #[schema(value_type = Option<u64>, nullable = false)]
+    pub oldest_at_ms: Option<UnixMillis>,
     /// The lines that never reached the ring since the start of the server.
     pub lost: u64,
     /// The thread of the log ended in a panic, so no new line comes until a restart.
@@ -400,7 +403,7 @@ fn envelope<'a>(
         more_newer,
         reset: snapshot.reset(),
         gap: snapshot.gap(),
-        oldest_at_ms: snapshot.oldest().map(|(_, at_ms)| at_ms),
+        oldest_at_ms: snapshot.oldest().map(|(_, at_ms)| unsigned_millis(at_ms)),
         lost: snapshot.lost(),
         stopped: snapshot.stopped(),
     }

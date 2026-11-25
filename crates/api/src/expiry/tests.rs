@@ -79,7 +79,7 @@ fn each_reason_shows_with_its_word() {
             &zone,
             Some("v1"),
             Some(&report(Some(blocked), Some(T + 3_600), "v1")),
-            T,
+            UnixSeconds::new(T),
         );
         let json = serde_json::to_value(&row).unwrap();
         assert_eq!(json["blocked"], word, "{json}");
@@ -98,9 +98,9 @@ fn each_reason_shows_with_its_word() {
 fn a_report_of_another_version_gives_no_reason() {
     let zone = zone_due(PAST);
     let held = report(Some(ExpiryBlocked::Rule), Some(T + 3_600), "v1");
-    let row = row_of(&zone, Some("v2"), Some(&held), T);
+    let row = row_of(&zone, Some("v2"), Some(&held), UnixSeconds::new(T));
     assert_eq!((row.blocked, row.retry_at), (None, None));
-    let row = row_of(&zone, Some("v1"), Some(&held), T);
+    let row = row_of(&zone, Some("v1"), Some(&held), UnixSeconds::new(T));
     assert_eq!(row.blocked, Some(BlockedReason::Rule));
 }
 
@@ -115,10 +115,13 @@ fn a_task_that_ended_holds_only_the_zones_past_their_time() {
     ended.task = ExpiryTask::Failed;
     for report in [None, Some(&ended)] {
         assert_eq!(
-            row_of(&past, Some("v1"), report, T).blocked,
+            row_of(&past, Some("v1"), report, UnixSeconds::new(T)).blocked,
             Some(BlockedReason::Clock)
         );
-        assert_eq!(row_of(&future, Some("v1"), report, T).blocked, None);
+        assert_eq!(
+            row_of(&future, Some("v1"), report, UnixSeconds::new(T)).blocked,
+            None
+        );
     }
     // A zone with no timed record has no `next_at`, and nothing holds it.
     let untimed = zone::Zone::read_files(
@@ -130,13 +133,16 @@ fn a_task_that_ended_holds_only_the_zones_past_their_time() {
         .with_record_expiry(true),
     )
     .unwrap();
-    let row = row_of(&untimed, Some("v1"), Some(&ended), T);
+    let row = row_of(&untimed, Some("v1"), Some(&ended), UnixSeconds::new(T));
     assert_eq!((row.next_at, row.blocked), (None, None));
     let running = report(None, None, "v1");
-    assert_eq!(row_of(&past, Some("v1"), Some(&running), T).blocked, None);
     assert_eq!(
-        row_of(&future, Some("v1"), Some(&running), T).next_at,
-        Some(T + 60)
+        row_of(&past, Some("v1"), Some(&running), UnixSeconds::new(T)).blocked,
+        None
+    );
+    assert_eq!(
+        row_of(&future, Some("v1"), Some(&running), UnixSeconds::new(T)).next_at,
+        Some(UnixSeconds::new(T + 60))
     );
 }
 
@@ -405,7 +411,7 @@ fn an_entry_with_no_version_gives_no_reason() {
         entry.version = None;
     }
     for served in [None, Some("v1")] {
-        let row = row_of(&zone, served, Some(&unversioned), T);
+        let row = row_of(&zone, served, Some(&unversioned), UnixSeconds::new(T));
         assert_eq!((row.blocked, row.retry_at), (None, None), "{served:?}");
     }
 }

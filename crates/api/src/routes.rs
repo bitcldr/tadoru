@@ -22,7 +22,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use config::{Command, CommandError, Payload};
 use serde::Serialize;
-use tadoru_core::{Revision, Role};
+use tadoru_core::{Revision, Role, UnixSeconds};
 
 use crate::guard::{Charge, TheGuardAnswers};
 use crate::list_upload::read::ListFileIsBinary;
@@ -683,7 +683,8 @@ pub struct CertificateHealth {
     /// When the certificate that serves now expires, in seconds since the Unix epoch. Absent
     /// while the server waits for its first certificate, from ACME or from a PKCS #12 file.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<u64>,
+    #[schema(value_type = Option<u64>)]
+    pub expires_at: Option<UnixSeconds>,
     /// Why the last read of the files was refused, or why the last ACME order failed. A
     /// refusal of the authority names the step and a category: the problem type where RFC 8555
     /// names it, the HTTP status where the answer held no problem document, or "a problem that
@@ -744,9 +745,11 @@ pub struct ClockHealth {
     /// that a time client and this build disagree about the time.
     pub witnessed: bool,
     /// The clock this server reads, in seconds since the Unix epoch.
-    pub now: u64,
+    #[schema(value_type = u64)]
+    pub now: UnixSeconds,
     /// The time this build cannot come before, in seconds since the Unix epoch.
-    pub floor: u64,
+    #[schema(value_type = u64)]
+    pub floor: UnixSeconds,
     /// The seconds left in the grace window. Present only under `unconfirmed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub grace_left: Option<u64>,
@@ -807,11 +810,13 @@ pub struct AnchorsHealth {
     /// When the last refresh that worked ended, in seconds since the Unix epoch. Absent before
     /// the first.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_success: Option<u64>,
+    #[schema(value_type = Option<u64>)]
+    pub last_success: Option<UnixSeconds>,
     /// When `ok` goes false if no refresh works before it, in seconds since the Unix epoch. It is
     /// three refresh intervals after `last_success`, or after the start where there is no success
     /// yet. A new install is then not red before its first refresh.
-    pub stale_at: u64,
+    #[schema(value_type = u64)]
+    pub stale_at: UnixSeconds,
     /// Why the last refresh failed. Absent where it worked, and before the first. The server
     /// tries again later, and keeps the keys it trusts.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -832,7 +837,8 @@ pub struct PendingKeyHealth {
     /// refresh that works after it makes the key trusted. A stop of the server longer than one
     /// refresh interval moves it later, because the server counts one interval of a stop at the
     /// most.
-    pub trusted_from: u64,
+    #[schema(value_type = u64)]
+    pub trusted_from: UnixSeconds,
 }
 
 /// One negative trust anchor: a suffix taken out of DNSSEC validation until a time.
@@ -841,7 +847,8 @@ pub struct NegativeTrustAnchorHealth {
     /// The suffix, as a name that ends in a dot.
     pub suffix: String,
     /// When the entry ends, in seconds since the Unix epoch.
-    pub until: u64,
+    #[schema(value_type = u64)]
+    pub until: UnixSeconds,
     /// `waiting`, `active`, `lifted` or `expired`. `active` is an entry that takes its suffix out
     /// of validation now. `waiting` is an entry before its `until` that no probe lifted, while the
     /// clock is not trusted, so it does not act yet. `lifted` is an entry that a probe ended before
@@ -909,7 +916,8 @@ pub struct Failure {
     /// Why it was refused, in the words the caller was given.
     pub problem: String,
     /// When it was refused, in seconds since the Unix epoch.
-    pub at: i64,
+    #[schema(value_type = i64)]
+    pub at: UnixSeconds,
 }
 
 /// The open answer of `/api/health` on a TCP door, to a caller with no credential.
@@ -997,7 +1005,7 @@ async fn health(
             .map(|(problem, revision)| Failure {
                 revision: Revision::new(revision),
                 problem,
-                at: row.finished_at.unwrap_or(row.received_at),
+                at: UnixSeconds::new(row.finished_at.unwrap_or(row.received_at)),
             }),
         Ok(Ok(None)) => None,
         // A history that cannot be read is not a server that cannot answer. The
@@ -1193,12 +1201,9 @@ fn certificate_health(
         ok: state == tadoru_core::CertificateState::Ok,
         state: CertificateHealthState::from(state),
         file: report.file.display().to_string(),
-        expires_at: report.validity.map(|validity| {
-            validity
-                .expires
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_secs())
-        }),
+        expires_at: report
+            .validity
+            .map(|validity| UnixSeconds::of(validity.expires)),
         problem: report.problem.clone(),
         fingerprints: report
             .fingerprints
@@ -1214,10 +1219,6 @@ fn anchors_health(
     now: std::time::SystemTime,
     clock: tadoru_core::Clock,
 ) -> AnchorsHealth {
-    let seconds = |at: std::time::SystemTime| {
-        at.duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs())
-    };
     AnchorsHealth {
         ok: report.ok(now) && clock != tadoru_core::Clock::Wrong,
         trusted: report.trusted.clone(),
@@ -1226,12 +1227,12 @@ fn anchors_health(
             .iter()
             .map(|key| PendingKeyHealth {
                 tag: key.tag,
-                trusted_from: seconds(key.trusted_from),
+                trusted_from: UnixSeconds::of(key.trusted_from),
             })
             .collect(),
         deleted: report.deleted,
-        last_success: report.last_success.map(seconds),
-        stale_at: seconds(report.stale_at),
+        last_success: report.last_success.map(UnixSeconds::of),
+        stale_at: UnixSeconds::of(report.stale_at),
         problem: report.problem.map(|problem| String::from(problem.text())),
         damaged: report.damaged,
     }
@@ -1248,10 +1249,7 @@ fn negative_health(
     file.iter()
         .map(|entry| NegativeTrustAnchorHealth {
             suffix: entry.suffix().to_string(),
-            until: entry
-                .until()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_secs()),
+            until: UnixSeconds::of(entry.until()),
             state: NegativeTrustAnchorState::from(entry.state_at(now, clock, lifted)),
             note: entry.note().map(String::from),
         })
@@ -1263,16 +1261,12 @@ fn negative_health(
 /// A time before 1970 reads as zero here. The gate reads that clock as `wrong`, because it comes
 /// before the floor.
 fn clock_health(report: &tadoru_core::ClockReport) -> ClockHealth {
-    let seconds = |at: std::time::SystemTime| {
-        at.duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs())
-    };
     ClockHealth {
         state: ClockHealthState::from(report.clock),
         grace: report.clock.grace(),
         witnessed: report.witnessed,
-        now: seconds(report.wall),
-        floor: seconds(report.floor),
+        now: UnixSeconds::of(report.wall),
+        floor: UnixSeconds::of(report.floor),
         grace_left: (report.clock == tadoru_core::Clock::Unconfirmed)
             .then_some(report.grace_left.as_secs()),
         graced: report.graced,
@@ -1389,7 +1383,8 @@ pub struct SourceReport {
     /// the read, so it follows a step of the clock and is never in the past while the read is
     /// ahead.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_at: Option<i64>,
+    #[schema(value_type = Option<i64>)]
+    pub next_at: Option<UnixSeconds>,
 }
 
 /// The set of one source that is answering queries.
@@ -1411,7 +1406,8 @@ pub struct Serving {
     /// Absent where this server cannot say which body is serving, which is a restart after a pass
     /// whose write to disk failed.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub fetched_at: Option<i64>,
+    #[schema(value_type = Option<i64>)]
+    pub fetched_at: Option<UnixSeconds>,
     /// What the reader made of that body.
     pub counts: SourceCounts,
 }
@@ -1423,14 +1419,16 @@ pub struct LastAttempt {
     pub state: AttemptState,
     /// When that pass ran, in seconds since the epoch. A recompile of the stored body is a pass, and
     /// nothing was asked of the source in it.
-    pub at: i64,
+    #[schema(value_type = i64)]
+    pub at: UnixSeconds,
     /// When the source itself last answered, in seconds since the epoch.
     ///
     /// A 304 counts, because the origin answered. A recompile of the stored body does not: nothing
     /// was asked of the source, and counting it would report a host that has been down for a week as
     /// fresh.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub succeeded_at: Option<i64>,
+    #[schema(value_type = Option<i64>)]
+    pub succeeded_at: Option<UnixSeconds>,
     /// Why that pass kept nothing, where it kept nothing. A gate's own numbers, or what could not be
     /// reached. What could not be reached is the text, with addresses and ports, for an admin and for
     /// the server's own uid or root on the socket with no credential. Every other role reads the
@@ -1658,12 +1656,14 @@ pub(crate) fn report_of(
         serving: serving.map(|compiled| Serving {
             rules: u32::try_from(compiled.rules.rules_of(source.action())).unwrap_or(u32::MAX),
             bytes: compiled.rules.bytes(),
-            fetched_at: last.and_then(|attempt| attempt.content_at),
+            fetched_at: last
+                .and_then(|attempt| attempt.content_at)
+                .map(UnixSeconds::new),
             counts: SourceCounts::of(&compiled.counts),
         }),
         last_attempt: last.map(|attempt| last_attempt_of(attempt, sees)),
         interval_minutes: last.and_then(|attempt| attempt.interval_minutes),
-        next_at: next_at.map(tadoru_core::UnixSeconds::value),
+        next_at,
     }
 }
 
@@ -1672,8 +1672,8 @@ pub(crate) fn report_of(
 pub(crate) fn last_attempt_of(attempt: &blocklist::record::Attempt, sees: Sees) -> LastAttempt {
     LastAttempt {
         state: AttemptState::from(attempt.state),
-        at: attempt.checked_at,
-        succeeded_at: attempt.succeeded_at,
+        at: UnixSeconds::new(attempt.checked_at),
+        succeeded_at: attempt.succeeded_at.map(UnixSeconds::new),
         problem: problem_of(attempt, sees),
         unreached: attempt.unreached.map(UnreachedKind::from),
         refused: attempt.refused.map(|body| body.to_string()),
@@ -3405,7 +3405,7 @@ fn not_the_password_being_replaced() -> Problem {
 /// client that goes away while the change runs does not skip it. It never fails
 /// the change.
 fn settle_setup_token(state_root: &std::path::Path, auth: &state::AuthStore) {
-    setup_token::after_a_change(state_root, auth, now_seconds());
+    setup_token::after_a_change(state_root, auth, UnixSeconds::new(now_seconds()));
 }
 
 /// One account, as a read answers it. Never a verifier.
@@ -3425,9 +3425,11 @@ pub struct AccountRow {
     /// Whether this account has a password. An account can exist without one.
     pub can_log_in: bool,
     /// When the account was made, in seconds since the Unix epoch.
-    pub created_at: i64,
+    #[schema(value_type = i64)]
+    pub created_at: UnixSeconds,
     /// When it last changed, in seconds since the Unix epoch.
-    pub updated_at: i64,
+    #[schema(value_type = i64)]
+    pub updated_at: UnixSeconds,
 }
 
 impl From<&state::Account> for AccountRow {
@@ -3438,8 +3440,8 @@ impl From<&state::Account> for AccountRow {
             role: AccountRole::from(account.role),
             display: account.display.clone(),
             can_log_in: account.can_log_in(),
-            created_at: account.created_at,
-            updated_at: account.updated_at,
+            created_at: UnixSeconds::new(account.created_at),
+            updated_at: UnixSeconds::new(account.updated_at),
         }
     }
 }
@@ -3452,7 +3454,8 @@ pub struct AccountChangeRow {
     #[schema(example = 42)]
     pub seq: u64,
     /// When it happened, in seconds since the Unix epoch.
-    pub at: i64,
+    #[schema(value_type = i64)]
+    pub at: UnixSeconds,
     /// Who did it, by identifier, or `setup` or `cli` for the ones nobody was logged
     /// in for.
     pub actor: String,
@@ -3478,7 +3481,7 @@ impl AccountChangeRow {
     fn new(seq: u64, change: &state::AccountChange) -> Self {
         Self {
             seq,
-            at: change.at,
+            at: UnixSeconds::new(change.at),
             actor: change.actor.clone(),
             actor_name: change.actor_name.clone(),
             action: change.action.clone(),
@@ -3911,7 +3914,8 @@ pub struct Identity {
     /// When the session ends, in seconds since the Unix epoch: eight hours after the login. A read
     /// of the session does not move it. Absent where no session started.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<i64>,
+    #[schema(value_type = Option<i64>)]
+    pub expires_at: Option<UnixSeconds>,
 }
 
 /// Create the first administrator, once, with the setup token.
@@ -4160,7 +4164,11 @@ fn failed_setup(title: &str) -> Problem {
 async fn setup_state(State(state): State<ApiState>) -> axum::response::Response {
     let root = state.config.roots().state.path.clone();
     let now = now_seconds();
-    match auth::read(&state, move |store| setup_token::status(&root, store, now)).await {
+    match auth::read(&state, move |store| {
+        setup_token::status(&root, store, UnixSeconds::new(now))
+    })
+    .await
+    {
         Ok(Ok(answer)) => Json(answer).into_response(),
         // A stranger reads this answer, so the cause goes to the log and not to the detail.
         Ok(Err(error)) => {
@@ -4492,7 +4500,7 @@ async fn log_in(
             user: account.name,
             role: AccountRole::from(account.role),
             csrf: Some(csrf.expose().to_string()),
-            expires_at: Some(session.expires_at),
+            expires_at: Some(UnixSeconds::new(session.expires_at)),
         }),
     )
         .into_response()
@@ -4535,7 +4543,7 @@ async fn read_session(
             user: caller.name,
             role: AccountRole::from(caller.role),
             csrf: Some(session.csrf),
-            expires_at: Some(session.expires_at),
+            expires_at: Some(UnixSeconds::new(session.expires_at)),
         }),
     )
         .into_response()
@@ -6708,7 +6716,8 @@ pub struct TokenRow {
     /// Which account it acts as, by identifier.
     pub account: String,
     /// When it was made, in seconds since the Unix epoch.
-    pub created_at: i64,
+    #[schema(value_type = i64)]
+    pub created_at: UnixSeconds,
 }
 
 /// What a new token is asked for.
@@ -6771,7 +6780,7 @@ async fn list_tokens(
                     id: token.id,
                     label: token.label,
                     account: token.account.unwrap_or_default(),
-                    created_at: token.created_at,
+                    created_at: UnixSeconds::new(token.created_at),
                 })
                 .collect();
             Json(rows).into_response()
@@ -6999,7 +7008,8 @@ pub struct RevisionRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
     /// When it was recorded, in seconds since the Unix epoch.
-    pub at: i64,
+    #[schema(value_type = i64)]
+    pub at: UnixSeconds,
     /// The entity tag of this revision, as a read of it carries in `ETag`, quotes and all: the
     /// value that `If-Match` takes. Absent for a change that made no generation, such as
     /// a refused one, and where the record does not read.
@@ -7163,7 +7173,7 @@ async fn revisions(
                         actor: row.origin.actor().map(ToString::to_string),
                         state: RevisionState::from(row.state),
                         problem: row.problem,
-                        at: row.received_at,
+                        at: UnixSeconds::new(row.received_at),
                         running: revision == running,
                         restorable,
                         changed,
@@ -13006,7 +13016,7 @@ mod tests {
         let router = crate::testing::router(state, crate::Door::Socket);
         let widened = std::fs::Permissions::from_mode(0o644);
         std::fs::set_permissions(crate::setup::path(&root), widened).unwrap();
-        let answer = crate::setup::status(&root, &auth, now_seconds()).unwrap();
+        let answer = crate::setup::status(&root, &auth, UnixSeconds::new(now_seconds())).unwrap();
         assert_eq!(
             serde_json::to_value(answer).unwrap(),
             serde_json::json!({"needed": true, "token_usable": false})

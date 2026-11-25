@@ -13,7 +13,7 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::Serialize;
-use tadoru_core::{Newest, Prereleases, Version};
+use tadoru_core::{Newest, Prereleases, UnixSeconds, Version};
 
 /// Why the last check failed, as `reason` names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -80,16 +80,16 @@ impl Latest {
 /// later change of the setting can ask of the set of the check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
-    at: i64,
+    at: UnixSeconds,
     skip: Option<Latest>,
     count: Option<Latest>,
 }
 
 impl Found {
-    /// A good check at `at`, in seconds since 1970, whose newest release is `skip` where
+    /// A good check at `at`, whose newest release is `skip` where
     /// pre-releases do not count, and `count` where they do.
     #[must_use]
-    pub fn new(at: i64, skip: Option<Latest>, count: Option<Latest>) -> Self {
+    pub fn new(at: UnixSeconds, skip: Option<Latest>, count: Option<Latest>) -> Self {
         Self { at, skip, count }
     }
 
@@ -106,8 +106,11 @@ impl Found {
 pub enum Outcome {
     /// The check read the feed.
     Good(Found),
-    /// The check failed at `at`, in seconds since 1970.
-    Failed { at: i64, reason: UpdateReason },
+    /// The check failed at `at`.
+    Failed {
+        at: UnixSeconds,
+        reason: UpdateReason,
+    },
 }
 
 /// The epoch of one run of the task of the check. Only [`UpdateSlot::start`] and
@@ -140,7 +143,8 @@ pub struct Update {
     state: UpdateState,
     /// The end of the last check, good or failed, in seconds since 1970. Absent while `waiting`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    checked_at: Option<i64>,
+    #[schema(value_type = Option<i64>)]
+    checked_at: Option<UnixSeconds>,
     /// The newest counted release of the last good check, without its `v`, such as `1.3.0-rc.1`.
     /// Absent where it found none, or where no check was good yet.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -154,7 +158,8 @@ pub struct Update {
     newer: Option<bool>,
     /// The end of the last good check, in seconds since 1970, after a failure. Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
-    good_at: Option<i64>,
+    #[schema(value_type = Option<i64>)]
+    good_at: Option<UnixSeconds>,
     /// Why the last check failed. Present while `failed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<UpdateReason>,
@@ -176,7 +181,7 @@ impl Update {
     }
 
     /// The fields of a good check: `latest`, `url` and `newer`, or `newer: false` alone.
-    fn found(state: UpdateState, checked_at: i64, latest: Option<&Latest>) -> Self {
+    fn found(state: UpdateState, checked_at: UnixSeconds, latest: Option<&Latest>) -> Self {
         Self {
             state,
             checked_at: Some(checked_at),
@@ -208,7 +213,7 @@ struct On {
     /// The last good check, kept through the failures after it.
     good: Option<Found>,
     /// The last check, where it failed after `good`.
-    failed: Option<(i64, UpdateReason)>,
+    failed: Option<(UnixSeconds, UpdateReason)>,
 }
 
 impl On {

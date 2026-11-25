@@ -1023,27 +1023,90 @@ mod tests {
         );
     }
 
-    /// The plain schema of a number that may be absent.
-    const NUMBER: &str = r#"{"format":"int64","minimum":0,"type":"integer"}"#;
-    const MAYBE_NUMBER: &str = r#"{"format":"int64","minimum":0,"type":["integer","null"]}"#;
+    /// The schemas of the plain numbers that a typed field states: unsigned or signed, and with
+    /// `null` where the field may be absent.
+    const UNSIGNED: &str = r#"{"format":"int64","minimum":0,"type":"integer"}"#;
+    const MAYBE_UNSIGNED: &str = r#"{"format":"int64","minimum":0,"type":["integer","null"]}"#;
+    const SIGNED: &str = r#"{"format":"int64","type":"integer"}"#;
+    const MAYBE_SIGNED: &str = r#"{"format":"int64","type":["integer","null"]}"#;
 
     /// Each field that holds a typed revision or time states the schema of the plain number it
     /// was: the same type, the same `minimum`, and `null` only where the field may be absent.
     /// The literals are the schemas of the document before the fields were typed, so a
     /// `value_type` of another number, or one that lost its `Option`, fails here.
     const TYPED_FIELDS: &[(&str, &str, &str)] = &[
-        ("Health", "revision", NUMBER),
-        ("Failure", "revision", NUMBER),
-        ("Revision", "revision", NUMBER),
-        ("Applied", "revision", NUMBER),
-        ("Difference", "revision", NUMBER),
-        ("CheckedChange", "revision", MAYBE_NUMBER),
-        ("ListImported", "revision", NUMBER),
-        ("ListUploaded", "revision", NUMBER),
-        ("Checkpointed", "revision", NUMBER),
-        ("Thawed", "revision", NUMBER),
-        ("Problem", "current_revision", MAYBE_NUMBER),
+        ("Health", "revision", UNSIGNED),
+        ("Failure", "revision", UNSIGNED),
+        ("Revision", "revision", UNSIGNED),
+        ("Applied", "revision", UNSIGNED),
+        ("Difference", "revision", UNSIGNED),
+        ("CheckedChange", "revision", MAYBE_UNSIGNED),
+        ("ListImported", "revision", UNSIGNED),
+        ("ListUploaded", "revision", UNSIGNED),
+        ("Checkpointed", "revision", UNSIGNED),
+        ("Thawed", "revision", UNSIGNED),
+        ("Problem", "current_revision", MAYBE_UNSIGNED),
+        ("Info", "started_at", SIGNED),
+        ("Update", "checked_at", MAYBE_SIGNED),
+        ("Update", "good_at", MAYBE_SIGNED),
+        ("ZoneExpiryRow", "next_at", MAYBE_SIGNED),
+        ("ZoneExpiryRow", "retry_at", SIGNED),
+        ("ExpiryHealth", "checked_at", SIGNED),
+        ("ExpiryZoneHealth", "retry_at", SIGNED),
+        ("NodeSecretEntry", "changed_at", MAYBE_SIGNED),
+        ("ZoneClockResumed", "resumed_at", UNSIGNED),
+        ("Frozen", "since", UNSIGNED),
+        ("ZoneRow", "frozen_since", MAYBE_UNSIGNED),
+        ("AnameRow", "succeeded", UNSIGNED),
+        ("AnameRow", "checked", UNSIGNED),
+        ("StubRow", "refreshed", UNSIGNED),
+        ("RecordLine", "modified_at", UNSIGNED),
+        ("RecordLine", "refreshed_at", UNSIGNED),
+        ("RecordLine", "expires_at", UNSIGNED),
+        ("CertificateHealth", "expires_at", MAYBE_UNSIGNED),
+        ("ClockHealth", "now", UNSIGNED),
+        ("ClockHealth", "floor", UNSIGNED),
+        ("AnchorsHealth", "last_success", MAYBE_UNSIGNED),
+        ("AnchorsHealth", "stale_at", UNSIGNED),
+        ("PendingKeyHealth", "trusted_from", UNSIGNED),
+        ("NegativeTrustAnchorHealth", "until", UNSIGNED),
+        ("Failure", "at", SIGNED),
+        ("SourceReport", "next_at", MAYBE_SIGNED),
+        ("Serving", "fetched_at", MAYBE_SIGNED),
+        ("LastAttempt", "at", SIGNED),
+        ("LastAttempt", "succeeded_at", MAYBE_SIGNED),
+        ("AccountRow", "created_at", SIGNED),
+        ("AccountRow", "updated_at", SIGNED),
+        ("AccountChangeRow", "at", SIGNED),
+        ("Identity", "expires_at", MAYBE_SIGNED),
+        ("TokenRow", "created_at", SIGNED),
+        ("Revision", "at", SIGNED),
+        ("LogLine", "at_ms", UNSIGNED),
+        ("LogPage", "oldest_at_ms", UNSIGNED),
     ];
+
+    /// A typed revision and a typed time write the plain number, as the fields did before.
+    #[test]
+    fn a_typed_field_writes_its_plain_number() {
+        let failure = crate::routes::Failure {
+            revision: tadoru_core::Revision::new(7),
+            problem: String::from("refused"),
+            at: tadoru_core::UnixSeconds::new(1_789_134_000),
+        };
+        assert_eq!(
+            serde_json::to_value(&failure).unwrap(),
+            serde_json::json!({"revision": 7, "problem": "refused", "at": 1_789_134_000}),
+        );
+        let frozen = crate::zone_freeze::Frozen {
+            zone: String::from("example.test"),
+            serial: dns_proto::Serial::new(2_026_112_501),
+            since: tadoru_core::UnixSeconds::new(1_789_134_000),
+        };
+        assert_eq!(
+            serde_json::to_value(&frozen).unwrap(),
+            serde_json::json!({"zone": "example.test", "serial": 2_026_112_501_u32, "since": 1_789_134_000}),
+        );
+    }
 
     #[test]
     fn a_typed_field_keeps_the_schema_of_its_plain_number() {

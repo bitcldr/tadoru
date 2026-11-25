@@ -16,9 +16,11 @@ use axum::http::HeaderMap;
 use axum::response::IntoResponse as _;
 use dns_proto::Serial;
 use serde::Serialize;
+use tadoru_core::UnixSeconds;
 
 use crate::problem::Problem;
 use crate::routes::{ZoneState, now_seconds, tagged};
+use crate::unsigned::unsigned_seconds;
 use crate::{ApiState, auth};
 
 /// One zone of an operator, as the server runs it.
@@ -36,7 +38,8 @@ pub struct ZoneRow {
     pub state: ZoneEdits,
     /// When the freeze was made, in seconds since 1970. Present for a frozen zone alone.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub frozen_since: Option<u64>,
+    #[schema(value_type = Option<u64>)]
+    pub frozen_since: Option<UnixSeconds>,
     /// What the zone answers where it is not served as usual: turned off, stopped for its
     /// journal, at its files, or unsettled. Absent where the zone answers from its records and
     /// takes the changes that its state says.
@@ -193,13 +196,13 @@ pub struct AnameRow {
     /// When a lookup last wrote its set, in seconds since 1970, since the server started or the
     /// ANAME records of the owner changed. Absent before the first.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub succeeded: Option<u64>,
+    #[schema(value_type = Option<u64>, nullable = false)]
+    pub succeeded: Option<UnixSeconds>,
     /// When the sample that gives `state` was taken, in seconds since 1970. Absent where no
     /// sample holds the owner yet.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub checked: Option<u64>,
+    #[schema(value_type = Option<u64>, nullable = false)]
+    pub checked: Option<UnixSeconds>,
 }
 
 /// Where the set of an ANAME owner stands.
@@ -257,8 +260,8 @@ pub struct StubRow {
     /// When the last refresh that worked was, in seconds since 1970. Absent before the first, and
     /// for a static stub.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false)]
-    pub refreshed: Option<u64>,
+    #[schema(value_type = Option<u64>, nullable = false)]
+    pub refreshed: Option<UnixSeconds>,
     /// The timers of the last refresh, from the SOA of the primary, held to their bounds. Absent
     /// where `refreshed` is.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -455,7 +458,7 @@ pub async fn one(
                         zone,
                         view.records_version(&id).as_deref(),
                         report.as_deref().map(std::convert::AsRef::as_ref),
-                        now_seconds(),
+                        UnixSeconds::new(now_seconds()),
                     )
                 });
                 // The row of the apex, from the copy that the witness stores at each change of
@@ -578,10 +581,6 @@ fn aname_rows(
     report: &tadoru_core::AnameReport,
     revision: u64,
 ) -> Vec<AnameRow> {
-    let seconds = |at: std::time::SystemTime| {
-        at.duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs())
-    };
     let mut owners = zone.anames();
     owners.sort_by(|left, right| left.name().canonical_cmp(right.name()));
     owners
@@ -606,8 +605,8 @@ fn aname_rows(
                     tadoru_core::AnameSetState::Stale => AnameState::Stale,
                     tadoru_core::AnameSetState::Missing => AnameState::Missing,
                 }),
-                succeeded: held.and_then(|held| held.succeeded).map(seconds),
-                checked: held.and(report.sampled).map(seconds),
+                succeeded: held.and_then(|held| held.succeeded).map(UnixSeconds::of),
+                checked: held.and(report.sampled).map(UnixSeconds::of),
             }
         })
         .collect()
@@ -633,10 +632,6 @@ fn stub_row(
                 addresses: server.addresses().iter().map(ToString::to_string).collect(),
             })
             .collect()
-    };
-    let seconds = |at: std::time::SystemTime| {
-        at.duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_secs())
     };
     let (source, primaries) = match stub.source() {
         zone::StubSource::Static(_) => (StubKind::Static, Vec::new()),
@@ -680,7 +675,7 @@ fn stub_row(
             .iter()
             .map(ToString::to_string)
             .collect(),
-        refreshed: Some(seconds(learned.refreshed())),
+        refreshed: Some(UnixSeconds::of(learned.refreshed())),
         timers: Some(StubTimersRow {
             refresh: timers.refresh().as_secs(),
             retry: timers.retry().as_secs(),
@@ -739,7 +734,7 @@ fn row_of(zone: &zone::Zone, serving: Option<(config::ZoneState, &str)>) -> Zone
         kind: ZoneKind::Primary,
         enabled: zone.enabled(),
         state,
-        frozen_since: frozen.map(|frozen| frozen.since),
+        frozen_since: frozen.map(|frozen| unsigned_seconds(frozen.since)),
         serving: serving.map(|(state, _)| match state {
             config::ZoneState::Off => ZoneState::Off,
             config::ZoneState::Stopped => ZoneState::Stopped,
@@ -816,15 +811,15 @@ pub struct RecordLine {
     /// tag. Absent where the time is not known, such as for a record from before this build, after
     /// a restore, or where the server could not keep the time exact. Each machine keeps its own.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false, example = 1_793_534_400)]
-    pub modified_at: Option<u64>,
+    #[schema(value_type = Option<u64>, nullable = false, example = 1_793_534_400)]
+    pub modified_at: Option<UnixSeconds>,
     /// The time of the `;refreshed=` mark of a record that ages, in seconds since 1970.
     /// Absent on a record that does not age, and on a record that is turned off. A refresh moves
     /// it and leaves `modified_at`. The mark is part of the files of the zone, so a refresh moves
     /// the version and the entity tag, and one version gives one `refreshed_at`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false, example = 1_793_534_400)]
-    pub refreshed_at: Option<u64>,
+    #[schema(value_type = Option<u64>, nullable = false, example = 1_793_534_400)]
+    pub refreshed_at: Option<UnixSeconds>,
     /// The comment of the record, served or turned off, as the zone keeps it. Absent where it has
     /// none. It comes from the files and the journal of the zone, so it is inside the version and
     /// the entity tag, unlike `modified_at`.
@@ -835,8 +830,8 @@ pub struct RecordLine {
     /// Absent where it has none, and in a zone without `record_expiry`. Inside the version and the
     /// entity tag, as `comment` is.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false, example = 1_796_083_200)]
-    pub expires_at: Option<u64>,
+    #[schema(value_type = Option<u64>, nullable = false, example = 1_796_083_200)]
+    pub expires_at: Option<UnixSeconds>,
 }
 
 /// The records of a zone at its head, in pages.
@@ -1115,10 +1110,10 @@ impl Line<'_> {
             LineOf::Aname(..) => (None, None),
         };
         RecordLine {
-            modified_at,
-            refreshed_at,
+            modified_at: modified_at.map(unsigned_seconds),
+            refreshed_at: refreshed_at.map(unsigned_seconds),
             comment,
-            expires_at,
+            expires_at: expires_at.map(unsigned_seconds),
             ..self.line
         }
     }

@@ -9130,7 +9130,7 @@ mod tests {
                     tadoru_core::CertificateState::RenewalFailing,
                 ),
                 file: String::from("pki/self-signed/current"),
-                expires_at: Some(1_800_000_000),
+                expires_at: Some(tadoru_core::UnixSeconds::new(1_800_000_000)),
                 problem: Some(String::from("the store is busy")),
                 fingerprints,
             })
