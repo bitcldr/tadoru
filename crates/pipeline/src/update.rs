@@ -885,7 +885,8 @@ fn unanswered(
             .client_address()
             .filter(|_| !matches!(ctx.relays(), crate::Relays::UnixSocket { .. }))
             .map(|_| ctx.client().ip()),
-        // Borrowed: the constructor writes it out only for a row that keeps names.
+        // Borrowed: the constructor copies its wire bytes only for a row that keeps names, and
+        // the writer formats them.
         name: update.map(|update| update.zone().name.borrowed()),
         kind: query_log::Kind::Update,
         // The transport of the update, as for a question, and no AA bit: the answer to an

@@ -1209,14 +1209,11 @@ impl DnsService {
         query: &[u8],
         ctx: &QueryContext,
         policy: &Policy,
+        recursion: bool,
         out: &mut Vec<u8>,
     ) -> Option<Response> {
         let client = ctx.client_ip();
-        if !policy
-            .settings
-            .recursion_for(ctx.transport())
-            .allows(client)
-        {
+        if !recursion {
             return None;
         }
         let over = self
@@ -2347,7 +2344,15 @@ impl DnsService {
             return Streamed::Once(Response::Close);
         };
 
-        if let Some(response) = self.limited(query, &ctx, &policy, out) {
+        // Whether this server does work on this client's behalf, read once for the whole query
+        // from the same snapshot as everything else. It decides three things: whether the rate
+        // limit counts the client, whether a query that needs the cache or an upstream is
+        // answered at all, and whether the answer says recursion is available.
+        let recursion = policy
+            .settings
+            .recursion_for(ctx.transport())
+            .allows(ctx.client_ip());
+        if let Some(response) = self.limited(query, &ctx, &policy, recursion, out) {
             // A query that the rate limit stops writes no row of the query log, and a dynamic
             // update is no exception: the limit answers before anything reads what the message
             // is. The log keeps the questions and the updates that the server read, and the
@@ -2475,15 +2480,6 @@ impl DnsService {
         // review.
         let held = self.inner.sources.load_full();
 
-        // Whether this server does work on this client's behalf, read once for the whole query
-        // from the same snapshot as everything else. It decides two
-        // things: whether a query that needs the cache or an upstream is answered at all, and
-        // whether the answer says recursion is available.
-        let recursion = policy
-            .settings
-            .recursion_for(ctx.transport())
-            .allows(ctx.client_ip());
-
         // Who asked, once for the whole query. Both the policy below and the row further down
         // need it, and it used to be resolved inside the row: a group decides what a query is
         // answered, so the lookup belongs ahead of the decision rather than inside the log.
@@ -2535,7 +2531,7 @@ impl DnsService {
         let decided = match transferring {
             true => match self.decide_transfer(&request, &ctx, &policy, entry) {
                 transfer::Decision::Answer(answer) => {
-                    (Some(*answer), query_log::PolicyState::Applied)
+                    (Some(*answer), query_log::PolicyState::Applied, None)
                 }
                 transfer::Decision::Transfer(transfer) => {
                     return Streamed::Transfer(
@@ -2546,11 +2542,16 @@ impl DnsService {
             false => self.decide(&request, &ctx, &policy, asker, &held, recursion),
         };
         let (answer, applied) = match decided {
-            (Some(answer), applied) => (answer, applied),
-            (None, applied) => {
+            (Some(answer), applied, _) => (answer, applied),
+            // The route of the question, once for the query: the one the gate of `decide` read,
+            // or else read here. `decide` answers a message without exactly one question, so the
+            // one is there.
+            (None, applied, route) => {
+                let route = route
+                    .unwrap_or_else(|| policy.route(&request.questions[0], dnssec_ok(&request)));
                 let answer = match tokio::time::timeout_at(
                     deadline,
-                    self.resolve_or_answer_locally(&request, &policy, deciding, recursion),
+                    self.answer_on_route(&request, &policy, route, deciding, recursion),
                 )
                 .await
                 {
@@ -2891,33 +2892,33 @@ impl DnsService {
     /// zones, then the cache and the forwarder. A blocked name is blocked whoever holds it, and a
     /// name a zone holds is answered from that zone rather than asked for outside.
     /// A client outside the access list
-    /// reaches the zone lookup alone, with no blocking test between.
-    fn decide<'a>(
+    /// reaches the zone lookup alone, with no blocking test between. Its route, which the gate
+    /// reads, comes back with the decision, so the query is routed once.
+    fn decide<'a, 'p>(
         &self,
         request: &Message<'a>,
         ctx: &QueryContext,
-        policy: &Arc<Policy>,
+        policy: &'p Arc<Policy>,
         asker: Asker<'_>,
         held: &blocklist::Sources,
         recursion: bool,
-    ) -> (Option<Answer<'a>>, query_log::PolicyState) {
+    ) -> (
+        Option<Answer<'a>>,
+        query_log::PolicyState,
+        Option<Route<'p>>,
+    ) {
+        let answered = |answer| (Some(answer), query_log::PolicyState::Applied, None);
         if let Some(refusal) = edns_refusal(request) {
-            return (Some(refusal), query_log::PolicyState::Applied);
+            return answered(refusal);
         }
 
         // Exactly one question. Every major server refuses anything else,
         // because the response format cannot express two answers cleanly.
         if request.questions.len() != 1 {
-            return (
-                Some(Answer::code(Rcode::FORMERR)),
-                query_log::PolicyState::Applied,
-            );
+            return answered(Answer::code(Rcode::FORMERR));
         }
         if request.flags.opcode() != Opcode::QUERY {
-            return (
-                Some(Answer::code(Rcode::NOTIMP)),
-                query_log::PolicyState::Applied,
-            );
+            return answered(Answer::code(Rcode::NOTIMP));
         }
 
         let question = &request.questions[0];
@@ -2929,10 +2930,7 @@ impl DnsService {
         tracing::trace!(name = %question.name, qtype = %question.qtype, "routing");
 
         if question.qclass != Class::IN {
-            return (
-                Some(Answer::code(Rcode::NOTIMP)),
-                query_log::PolicyState::Applied,
-            );
+            return answered(Answer::code(Rcode::NOTIMP));
         }
 
         // A transfer never reaches here: `answer` sends every AXFR and IXFR question that passed
@@ -2941,10 +2939,7 @@ impl DnsService {
         // The refusal stays, so a path that skips that branch
         // fails closed.
         if matches!(question.qtype, RecordType::AXFR | RecordType::IXFR) {
-            return (
-                Some(Answer::code(Rcode::REFUSED)),
-                query_log::PolicyState::Applied,
-            );
+            return answered(Answer::code(Rcode::REFUSED));
         }
 
         // The recursion access list, ahead of everything that answers a name.
@@ -2981,7 +2976,8 @@ impl DnsService {
         // asking a router on a stranger's behalf is work done for them.
         // `Policy::route` is the one place that order is written.
         if !recursion {
-            if policy.route(question, dnssec_ok(request)).asks_elsewhere() {
+            let route = policy.route(question, dnssec_ok(request));
+            if route.asks_elsewhere() {
                 counter!(
                     telemetry::REFUSED,
                     "reason" => telemetry::REFUSED_RECURSION,
@@ -2999,7 +2995,7 @@ impl DnsService {
                     true => refused,
                     false => refused.with_extended(InfoCode::PROHIBITED),
                 };
-                return (Some(refused), query_log::PolicyState::Applied);
+                return answered(refused);
             }
             // `Applied` because no rule of the blocking policy was skipped for this client:
             // the policy does not apply to them at all, which `manual/server/query-log.md` says this
@@ -3008,7 +3004,7 @@ impl DnsService {
             // server resolves for the client, which is where the lists read the question.
             // Found by review, twice over: the first fix returned `Disabled` here, which
             // contradicted the manual and still ran the test while blocking was on.
-            return (None, query_log::PolicyState::Applied);
+            return (None, query_log::PolicyState::Applied, Some(route));
         }
 
         // Every name under `resolver.arpa` takes one branch, and it always answers: the encrypted
@@ -3036,17 +3032,15 @@ impl DnsService {
             } else {
                 query_log::PolicyState::Applied
             };
-            return (
-                self.designated(question, ctx, policy, asker.group, held),
-                standing,
-            );
+            let designated = self.designated(question, ctx, policy, asker.group, held);
+            return (designated, standing, None);
         }
 
         // The setting and the switch, ahead of bypass and the lists: an operator who turned
         // blocking off means off for everybody, not off for everybody the file does not already
         // name.
         if self.blocking_off(&policy.settings.blocking) {
-            return (None, query_log::PolicyState::Disabled);
+            return (None, query_log::PolicyState::Disabled, None);
         }
 
         // The blocking test, after the checks above and before the cache below. Two things
@@ -3059,14 +3053,10 @@ impl DnsService {
         // A dynamic update or a two-question message never reaches here, because the checks
         // above answer those. A blocked answer to one of them is a protocol error dressed as
         // policy.
-        self.blocked(
-            question,
-            ctx.client_ip(),
-            asker.group,
-            policy,
-            held,
-            request.edns.is_some(),
-        )
+        let option = request.edns.is_some();
+        let (answer, applied) =
+            self.blocked(question, ctx.client_ip(), asker.group, policy, held, option);
+        (answer, applied, None)
     }
 
     async fn resolve(

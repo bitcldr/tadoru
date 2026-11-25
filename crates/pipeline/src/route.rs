@@ -12,7 +12,10 @@ use crate::{
     dnssec_ok, flattened, identity, joined_verdict, outbound_subnet, update,
 };
 use cache::Cache;
-use dns_proto::{Class, InfoCode, Message, Name, Question, RData, Rcode, Record, RecordType};
+use dns_proto::{
+    Class, InfoCode, LowercaseName, LowercaseSuffix, Message, Name, Question, RData, Rcode, Record,
+    RecordType, Suffixes,
+};
 use resolver::{Upstream, UpstreamHealth};
 use std::sync::Arc;
 use std::time::Instant;
@@ -35,8 +38,9 @@ pub(crate) enum ChainRoute<'p> {
 /// What answers one name.
 ///
 /// A zone covers the two zone classes, because the difference between them is which one wins and
-/// the answer is built the same way from either.
-#[derive(Debug)]
+/// the answer is built the same way from either. Each variant borrows the policy, so a route is a
+/// copy of a few references, and the query passes the one it read down.
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum Route<'p> {
     /// A zone this server holds, whoever put it there.
     Zone(&'p zone::Zone),
@@ -920,21 +924,43 @@ impl Policy {
     /// `None` for a name no suffix covers, which is every name in a revision that writes no
     /// `[[forward]]`. The two come from one place in the file, so a set and its clients cannot
     /// drift apart without this answering `None` and the name going to the ordinary list.
+    ///
+    /// It reads the forwards alone. A stub below the forward hides nothing here, because the zone
+    /// path asks this for a name of a narrowed zone, where only a forward may answer.
     pub(crate) fn forward_for(
         &self,
         name: &Name<'_>,
     ) -> Option<(&tadoru_core::Forward, &Arc<Forwarder>)> {
-        // The rule lives in `Forwards::for_name`, which is where it is written and tested. This
-        // pairs its answer with the client built for that entry.
-        //
-        // The pair is always there: `build_suffix_forwarders` maps over these same entries, one
-        // client each. If it were not, this answers `None`, the name goes to the ordinary upstream
-        // list, and the recursion gate stays right, because both readers ask this one function.
-        let (_, forward) = self.settings.forwards.for_name(name)?;
-        self.by_suffix
-            .iter()
-            .find(|(same, _)| same.suffix() == forward.suffix())
-            .map(|(same, forwarder)| (same, forwarder))
+        if self.settings.forwards.is_empty() {
+            return None;
+        }
+        let mut found = Found::reading(false, true);
+        found.walk(self, LowercaseName::of(name).suffixes());
+        found.forward.flatten()
+    }
+
+    /// The forward at exactly `suffix`, paired with the client built for it: `None` where no
+    /// forward is there, and `Some(None)` where one is and the client is not.
+    ///
+    /// The rule of the longest suffix is the walk of the caller, over `Forwards::at_suffix`. The
+    /// pair is always there: `build_suffix_forwarders` maps over these same entries, one client
+    /// each, in their order, so the place finds it. A check of the suffix holds the pair, and a
+    /// search by suffix takes over where the place does not hold it. If no client is there, the
+    /// name goes to the ordinary upstream list, and the recursion gate stays right, because both
+    /// readers ask this one function.
+    fn forward_at(
+        &self,
+        suffix: LowercaseSuffix<'_>,
+    ) -> Option<Option<(&tadoru_core::Forward, &Arc<Forwarder>)>> {
+        let (place, forward) = self.settings.forwards.at_suffix(suffix)?;
+        let paired =
+            |(same, _): &&(tadoru_core::Forward, Arc<Forwarder>)| same.suffix() == forward.suffix();
+        let pair = self
+            .by_suffix
+            .get(place)
+            .filter(paired)
+            .or_else(|| self.by_suffix.iter().find(paired));
+        Some(pair.map(|(same, forwarder)| (same, forwarder)))
     }
 
     /// Whether this server resolves anything for a client, which is what the RA bit says.
@@ -950,10 +976,46 @@ impl Policy {
         self.forwarder.is_some() || !self.by_suffix.is_empty() || !self.stubs.is_empty()
     }
 
-    /// The stub zone that covers `name`, the one of the longest apex that is on, where one does.
-    fn stub_for(&self, name: &Name<'_>) -> Option<&StubRoute> {
-        let zone = self.settings.stubs.covering(name)?;
-        self.stubs.iter().find(|stub| stub.apex == *zone.apex())
+    /// The stub at exactly `suffix` that is on, with its route: `None` where no stub is there,
+    /// and `Some(None)` where one is and the policy built no route for it.
+    fn stub_at(&self, suffix: LowercaseSuffix<'_>) -> Option<Option<&StubRoute>> {
+        let zone = self.settings.stubs.at_suffix(suffix)?;
+        Some(self.stubs.iter().find(|stub| stub.apex == *zone.apex()))
+    }
+
+    /// What covers a name, from one walk of `suffixes`, the suffixes of the name in lower case:
+    /// the zone of an operator and the zone of this build of the longest apex, and the route of
+    /// the name past the zones ([`Policy::elsewhere`]).
+    ///
+    /// Each suffix is one probe of the zones, one of the stubs where a stub is on, and one of the
+    /// forwards where a forward has its length. The walk stops at the first zone of an operator,
+    /// which answers the name ahead of every route past it ([`Policy::route`]). The zone of this
+    /// build at `resolver.arpa` is met before it, because no zone of an operator sits at that name
+    /// or under it.
+    fn covering(&self, suffixes: Suffixes<'_>) -> Covering<'_> {
+        let mut operator = None;
+        let mut built_in = None;
+        let mut found = Found::reading(true, true);
+        for suffix in suffixes {
+            match self.settings.zones.at_suffix(suffix) {
+                Some(zone) if zone.origin() == zone::Origin::Operator => {
+                    operator = Some(zone);
+                    break;
+                }
+                Some(zone) => {
+                    built_in.get_or_insert(zone);
+                }
+                None => {}
+            }
+            if !found.decided() {
+                found.probe(self, suffix);
+            }
+        }
+        Covering {
+            operator,
+            built_in,
+            elsewhere: found.route(),
+        }
     }
 
     /// Whether an answer of `forwarder` may put what it says about `owner` in the cache: the route
@@ -1132,19 +1194,12 @@ impl Policy {
     /// that covers `name`, and the ordinary route otherwise. A stub and a forward at one
     /// apex are refused where the revision is checked, so the two never tie. Never a zone.
     pub(crate) fn elsewhere(&self, name: &Name<'_>) -> Route<'_> {
-        let stub = self.stub_for(name);
-        let forward = self.forward_for(name);
-        match (stub, forward) {
-            (Some(stub), Some((forward, forwarder))) => {
-                match stub.apex.is_subdomain_of(forward.suffix()) {
-                    true => Route::Stub(stub),
-                    false => Route::Forwarded(forwarder),
-                }
-            }
-            (Some(stub), None) => Route::Stub(stub),
-            (None, Some((_, forwarder))) => Route::Forwarded(forwarder),
-            (None, None) => Route::Upstream,
+        if self.settings.stubs.is_empty() && self.settings.forwards.is_empty() {
+            return Route::Upstream;
         }
+        let mut found = Found::reading(true, true);
+        found.walk(self, LowercaseName::of(name).suffixes());
+        found.route()
     }
 
     /// Whether the zone `owner` of an operator may hand on what a lookup of one of its ANAME
@@ -1292,32 +1347,29 @@ impl Policy {
     /// where to go, and the policy step needs to know whether going there is work done for the
     /// client. A second copy of the order in one of the two is a server that refuses a client for a
     /// name it would have answered locally, or the reverse.
+    ///
+    /// The name is folded to lower case once and its suffixes walked once ([`Policy::covering`]).
+    /// The rules below read what the walk found, in their order.
     pub(crate) fn route(&self, question: &Question<'_>, dnssec_ok: bool) -> Route<'_> {
+        #[cfg(test)]
+        hooks::count_route();
+        let name = &question.name;
         // One name leaves the machine whatever the zones hold. RFC 8375 section 4 item B says a DS
         // query for `home.arpa` with the DNSSEC OK bit set must return the real answer, with the
         // records that prove no DS record exists. That proof lives in the `arpa` zone, so this
         // server cannot write it. The rule sits here rather than in the routing step, so the
         // recursion list sees it too: the query leaves the machine, which is work done for whoever
         // asked.
-        if question.qtype == RecordType::DS && dnssec_ok && zone::ds_goes_upstream(&question.name) {
+        if question.qtype == RecordType::DS && dnssec_ok && zone::ds_goes_upstream(name) {
             return Route::Upstream;
         }
-        let name = &question.name;
-        // `resolver.arpa` answers from the built-in zone ahead of everything else. RFC 9462
-        // section 6.1 asks a forwarder not to send it on, and section 6.4 asks for NODATA under
-        // it. A `[[forward]]` for `arpa` covers it, and so does a zone of an operator's at `arpa`,
-        // which answers NXDOMAIN for a name it does not hold. A zone at `resolver.arpa` itself is
-        // refused.
-        if zone::under_resolver_arpa(name)
-            && let Some(zone) = self.settings.zones.covering_in(name, zone::Origin::BuiltIn)
-        {
-            return Route::Zone(zone);
+        let lowercase = LowercaseName::of(name);
+        let covering = self.covering(lowercase.suffixes());
+        let built_in_first = zone::under_resolver_arpa(name) && covering.built_in.is_some();
+        if question.qtype != RecordType::DS || built_in_first {
+            return covering.route(name);
         }
-        if let Some(zone) = self
-            .settings
-            .zones
-            .covering_in(name, zone::Origin::Operator)
-        {
+        if let Some(zone) = covering.operator {
             // DS is data of the parent zone (RFC 4035 section 5). A DS question for the apex of a
             // zone this server holds goes to the zone above it, where this server holds that zone
             // too and it holds a cut at the apex. Without a cut, the apex is no name of the zone
@@ -1327,19 +1379,18 @@ impl Policy {
             //
             // The zones above are walked up to the first that holds the cut, because a zone of this
             // server can sit between the child and the zone that delegates it. Found by review.
-            if question.qtype == RecordType::DS && zone.apex() == name {
-                let mut above = name.parent();
-                while let Some(at) = above {
-                    let Some(holder) = self.settings.zones.covering_in(&at, zone::Origin::Operator)
-                    else {
-                        break;
-                    };
+            // Each zone above is at a suffix of the same name, so the walk goes on from the parent.
+            if zone.apex() == name {
+                let above = lowercase.suffixes().skip(1);
+                let holders = above
+                    .filter_map(|suffix| self.settings.zones.at_suffix(suffix))
+                    .filter(|holder| holder.origin() == zone::Origin::Operator);
+                for holder in holders {
                     // A stopped zone answers the question itself, with SERVFAIL: its files can lack
                     // the cut that its journal holds.
                     if holder.stopped().is_some() || holder.cut_at(name).is_some() {
                         return Route::Zone(holder);
                     }
-                    above = holder.apex().parent();
                 }
             }
             return Route::Zone(zone);
@@ -1347,28 +1398,18 @@ impl Policy {
         // DS is data of the parent zone (RFC 4035 section 5). The DS question at the apex of a stub
         // goes to the route of the name above, as the chain of trust asks it there. That name is
         // routed for a type other than DS, so no rule for DS moves it up once more: the DS set of
-        // a stub inside another stub is the outer stub's. Review found it moved twice.
-        if question.qtype == RecordType::DS
-            && let Route::Stub(stub) = self.elsewhere(name)
+        // a stub inside another stub is the outer stub's. Review found it moved twice. The name
+        // above takes a walk of its own, from the next suffix: what covers the stub's own apex,
+        // such as a zone of this build there, does not cover the name above.
+        if let Route::Stub(stub) = covering.elsewhere
             && stub.apex == *name
             && let Some(parent) = name.parent()
         {
-            let above = Question {
-                name: parent.into_owned(),
-                qtype: RecordType::NS,
-                qclass: question.qclass,
-            };
-            return self.route(&above, dnssec_ok);
+            let mut above = lowercase.suffixes();
+            above.next();
+            return self.covering(above).route(&parent);
         }
-        // A stub or a forward beats a zone this build serves, as an operator's route does.
-        let elsewhere = self.elsewhere(name);
-        if !matches!(elsewhere, Route::Upstream) {
-            return elsewhere;
-        }
-        match self.settings.zones.covering_in(name, zone::Origin::BuiltIn) {
-            Some(zone) => Route::Zone(zone),
-            None => Route::Upstream,
-        }
+        covering.route(name)
     }
 
     /// Whether an answer from outside to `question` reaches into a zone that is stopped, by
@@ -1851,10 +1892,24 @@ impl DnsService {
         deciding: Deciding<'_>,
         recursion: bool,
     ) -> Answer<'a> {
-        let question = &request.questions[0];
+        let route = policy.route(&request.questions[0], dnssec_ok(request));
+        self.answer_on_route(request, policy, route, deciding, recursion)
+            .await
+    }
+
+    /// [`DnsService::resolve_or_answer_locally`] on `route`, the route of the question that the
+    /// caller read under `policy`. A query reads its route once, and its gate and its answer share it.
+    pub(crate) async fn answer_on_route<'a>(
+        &self,
+        request: &Message<'a>,
+        policy: &Arc<Policy>,
+        route: Route<'_>,
+        deciding: Deciding<'_>,
+        recursion: bool,
+    ) -> Answer<'a> {
         // A transfer never arrives here: the policy step above refuses it with the other protocol
         // refusals.
-        match policy.route(question, dnssec_ok(request)) {
+        match route {
             Route::Zone(zone) => {
                 self.answer_in_zone(request, zone, policy, deciding, recursion)
                     .await
@@ -2383,5 +2438,125 @@ impl DnsService {
         // A chain longer than the budget, which a checked revision does not hold. SERVFAIL says
         // this server could not answer, which is true and is what an operator can act on.
         Answer::code(Rcode::SERVFAIL)
+    }
+}
+
+/// What covers one name, from one walk of its suffixes ([`Policy::covering`]).
+struct Covering<'p> {
+    /// The zone of an operator of the longest apex.
+    operator: Option<&'p zone::Zone>,
+    /// The zone of this build of the longest apex, of those met before `operator`.
+    built_in: Option<&'p zone::Zone>,
+    /// The route of the name past the zones ([`Policy::elsewhere`]).
+    elsewhere: Route<'p>,
+}
+
+impl<'p> Covering<'p> {
+    /// The route of `name` by the order of the classes, where no rule of a DS question decides
+    /// it ([`Policy::route`]).
+    fn route(self, name: &Name<'_>) -> Route<'p> {
+        // `resolver.arpa` answers from the built-in zone ahead of everything else. RFC 9462
+        // section 6.1 asks a forwarder not to send it on, and section 6.4 asks for NODATA under
+        // it. A `[[forward]]` for `arpa` covers it, and so does a zone of an operator's at `arpa`,
+        // which answers NXDOMAIN for a name it does not hold. A zone at `resolver.arpa` itself is
+        // refused.
+        if zone::under_resolver_arpa(name)
+            && let Some(zone) = self.built_in
+        {
+            return Route::Zone(zone);
+        }
+        if let Some(zone) = self.operator {
+            return Route::Zone(zone);
+        }
+        // A stub or a forward beats a zone this build serves, as an operator's route does.
+        if !matches!(self.elsewhere, Route::Upstream) {
+            return self.elsewhere;
+        }
+        match self.built_in {
+            Some(zone) => Route::Zone(zone),
+            None => Route::Upstream,
+        }
+    }
+}
+
+/// The stub and the forward that a walk of the suffixes of a name met, each the first that its
+/// index holds, so the longest.
+///
+/// For each, `None` is not met yet, and `Some(None)` is met with no route that the policy built.
+/// Such a hit ends the search of its kind all the same, because the longest apex is the one that
+/// decides. A kind that the walk does not read starts as met with no route.
+struct Found<'p> {
+    stub: Option<Option<&'p StubRoute>>,
+    forward: Option<Option<(&'p tadoru_core::Forward, &'p Arc<Forwarder>)>>,
+}
+
+impl<'p> Found<'p> {
+    /// A search of the stubs, the forwards, or both.
+    fn reading(stubs: bool, forwards: bool) -> Self {
+        Self {
+            stub: (!stubs).then_some(None),
+            forward: (!forwards).then_some(None),
+        }
+    }
+
+    /// Whether the route past the zones is known. A stub with its route wins at its suffix and
+    /// below. A forward with its client wins where no stub was met before it, because a stub met
+    /// after it is shorter. And the route is known where both kinds were met.
+    fn decided(&self) -> bool {
+        matches!(self.stub, Some(Some(_)))
+            || matches!(self.forward, Some(Some(_)))
+            || (self.stub.is_some() && self.forward.is_some())
+    }
+
+    /// One suffix, for each kind not met yet. The stub is read first, so a stub and a forward at
+    /// one apex give the stub. The check of the revision refuses the two at one apex.
+    fn probe(&mut self, policy: &'p Policy, suffix: LowercaseSuffix<'_>) {
+        if self.stub.is_none() {
+            self.stub = policy.stub_at(suffix);
+        }
+        if self.forward.is_none() {
+            self.forward = policy.forward_at(suffix);
+        }
+    }
+
+    /// Every suffix of `suffixes`, longest first, until the route is known.
+    fn walk(&mut self, policy: &'p Policy, suffixes: Suffixes<'_>) {
+        for suffix in suffixes {
+            self.probe(policy, suffix);
+            if self.decided() {
+                break;
+            }
+        }
+    }
+
+    /// The route past the zones: the stub or the forward of the longest apex, and the ordinary
+    /// route where neither has one. Both at once is a stub and a forward at one apex, where the
+    /// stub wins.
+    fn route(&self) -> Route<'p> {
+        match (self.stub.flatten(), self.forward.flatten()) {
+            (Some(stub), _) => Route::Stub(stub),
+            (None, Some((_, forwarder))) => Route::Forwarded(forwarder),
+            (None, None) => Route::Upstream,
+        }
+    }
+}
+
+/// The count of the routes that this thread read, which a test reads to hold a query to one route.
+#[cfg(test)]
+pub(crate) mod hooks {
+    use std::cell::Cell;
+
+    thread_local! {
+        static ROUTES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// One more route on this thread.
+    pub(crate) fn count_route() {
+        ROUTES.with(|routes| routes.set(routes.get() + 1));
+    }
+
+    /// The routes that this thread read so far.
+    pub(crate) fn routes() -> usize {
+        ROUTES.with(Cell::get)
     }
 }

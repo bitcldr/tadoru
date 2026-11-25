@@ -18,7 +18,7 @@ use std::net::SocketAddr;
 
 use pipeline::{DnsService, PeerAddress, QueryContext, Relays, Transport};
 
-/// The bytes that each future may take. `handle` measures 3,352 bytes and `handle_stream` 3,344, the
+/// The bytes that each future may take. `handle` measures 3,368 bytes and `handle_stream` 3,360, the
 /// same in a test build and a release build. Before the boxes they measured 6,928 and 6,920. The
 /// budget is 7 percent above the measure: room for a field or two, and none for a value of a
 /// kilobyte kept across an await. A change that lowers the size lowers this number in the same

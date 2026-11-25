@@ -486,3 +486,115 @@ const HOME_LAN: &str = "$TTL 300\n\
      @   IN NS  ns.home.lan.\n\
      ns  IN A   192.168.1.1\n\
      nas IN A   192.168.1.10\n";
+
+/// xorshift64 of a fixed seed, so each run reads the same names.
+fn next(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+/// A name in any case takes the route of the same name in lower case, with labels in front of it
+/// or not, for a question of each type that the rules read apart.
+#[test]
+fn a_name_in_any_case_takes_the_route_of_its_lower_case() {
+    let service = many();
+    let bases = [
+        "nas.home.lan",
+        "x.sub.home.lan",
+        "dc.ad.corp",
+        "a.inner.ad.corp",
+        "y.f.ad.corp",
+        "a.fwd.test",
+        "b.in.fwd.test",
+        "x.st.fwd.test",
+        "st.fwd.test",
+        "inner.ad.corp",
+        "xfwd.test",
+        "1.1.168.192.in-addr.arpa",
+        "1.10.in-addr.arpa",
+        "10.in-addr.arpa",
+        "child.corp.example",
+        "kid.mid.gp.example",
+        "home.arpa",
+        "_dns.resolver.arpa",
+        "x.off.lan",
+        "www.example.com",
+    ];
+    let mut state = 0x9e37_79b9_7f4a_7c15;
+    for round in 0..600 {
+        let base = bases[round % bases.len()];
+        let mut text = String::new();
+        for _ in 0..next(&mut state) % 3 {
+            text.push_str(&format!("q{}.", next(&mut state) % 9));
+        }
+        text.push_str(base);
+        let lower = name(&text);
+        let mixed: String = text
+            .chars()
+            .map(|letter| match next(&mut state) % 2 {
+                0 => letter.to_ascii_uppercase(),
+                _ => letter,
+            })
+            .collect();
+        let mixed = name(&mixed);
+        for qtype in [RecordType::A, RecordType::DS] {
+            for dnssec_ok in [false, true] {
+                assert_eq!(
+                    route_of(&service, &mixed, qtype, dnssec_ok),
+                    route_of(&service, &lower, qtype, dnssec_ok),
+                    "{mixed} {qtype:?} DO {dnssec_ok}"
+                );
+            }
+        }
+    }
+}
+
+/// The routes that `service` reads for one query of `query` from `client`.
+async fn routes_of(service: &DnsService, query: &[u8], client: &str) -> (usize, Rcode) {
+    let ip: std::net::IpAddr = client.parse().expect("an address");
+    let ctx = context(Transport::Udp).with_client(crate::tests::peer(SocketAddr::new(ip, 5353)));
+    let mut out = Vec::new();
+    let before = crate::route::hooks::routes();
+    service.handle(query, ctx, &mut out).await;
+    let routes = crate::route::hooks::routes() - before;
+    (routes, Message::parse(&out).expect("a response").rcode())
+}
+
+/// A query reads its route once: a client inside the recursion list, and a stranger, whose gate
+/// reads the route that the answer then takes. A blocked name is answered before it has a route.
+#[tokio::test]
+async fn a_query_reads_its_route_once() {
+    let (router, _keep) = fake_router([198, 51, 100, 42]).await;
+    let service = DnsService::new().built_with(Settings {
+        recursion: tadoru_core::Recursion::default(),
+        zones: zones_from(&[("home-lan", "home.lan.", HOME_LAN)]),
+        forwards: tadoru_core::Forwards::of(vec![forward_to("fwd.test", router)]),
+        ..settings()
+    });
+    let zone_name = query_for(b"\x03nas\x04home\x03lan\x00", RecordType::A);
+    let forwarded = query_for(b"\x01a\x03fwd\x04test\x00", RecordType::A);
+    let inside = "192.168.1.50";
+    let stranger = "198.51.100.7";
+    assert_eq!(
+        routes_of(&service, &zone_name, inside).await,
+        (1, Rcode::NOERROR)
+    );
+    assert_eq!(
+        routes_of(&service, &forwarded, inside).await,
+        (1, Rcode::NOERROR)
+    );
+    assert_eq!(
+        routes_of(&service, &zone_name, stranger).await,
+        (1, Rcode::NOERROR)
+    );
+    assert_eq!(
+        routes_of(&service, &forwarded, stranger).await,
+        (1, Rcode::REFUSED)
+    );
+
+    let blocked = blocking(&["ads.example.com"], &[], &[], &[]);
+    let ads = query_for(b"\x03ads\x07example\x03com\x00", RecordType::A);
+    assert_eq!(routes_of(&blocked, &ads, inside).await, (0, Rcode::NOERROR));
+}

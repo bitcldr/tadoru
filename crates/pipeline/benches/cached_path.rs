@@ -26,7 +26,16 @@
 //! clock starts, then a second gate lets them all run, and the time runs to the end of the last
 //! one. The four threads run exactly the number of queries that
 //! the bench asks for, so the time of one is the time of four over four cores, where the machine
-//! has them. That is the case where a lock or a count that every query writes shows. The numbers go in the benchmark record with the commit hash:
+//! has them. That is the case where a lock or a count that every query writes shows.
+//!
+//! `handle/cached-a-udp-routes` is the first case under the routes of a home server: the zones that
+//! this build serves with `local_zones` on, two forwards (`home.lan` and `168.192.in-addr.arpa`)
+//! and one stub (`ad.corp`). Its names are `host<n>.example.com`, which no zone, forward or stub
+//! covers, so each query walks every suffix of its name, finds no route there, and takes the
+//! ordinary route to the warm cache. The names of the other cases sit under the zone `test` of
+//! this build, which answers them NXDOMAIN under these routes.
+//!
+//! The numbers go in the benchmark record with the commit hash:
 //!
 //! ```bash
 //! cargo bench -p pipeline --bench cached_path
@@ -55,10 +64,10 @@ const CLIENTS: u32 = 65_536;
 /// How many threads the case of many threads runs, each over its own quarter of the clients.
 const WORKERS: u32 = 4;
 
-/// The query for `host<n>.example.test.`, type A, class IN, with the RD bit.
-fn query_of(n: u32) -> Vec<u8> {
+/// The query for `host<n>.example.<top>.`, type A, class IN, with the RD bit.
+fn query_of(n: u32, top: &str) -> Vec<u8> {
     let mut bytes = vec![0x12, 0x34, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
-    for label in [format!("host{n}"), "example".to_owned(), "test".to_owned()] {
+    for label in [format!("host{n}"), "example".to_owned(), top.to_owned()] {
         bytes.push(u8::try_from(label.len()).expect("a short label"));
         bytes.extend_from_slice(label.as_bytes());
     }
@@ -66,8 +75,9 @@ fn query_of(n: u32) -> Vec<u8> {
     bytes
 }
 
-/// A service whose cache holds `NAMES` names, each with one A record.
-fn warm() -> DnsService {
+/// A service whose cache holds `NAMES` names under `example.<top>`, each with one A record, under
+/// the settings that `routes` makes of the settings of a plain service.
+fn warm(top: &str, routes: impl FnOnce(&mut pipeline::Settings)) -> DnsService {
     let cache = Arc::new(Cache::new(
         TtlLimits::default(),
         StaleLimits::OFF,
@@ -82,10 +92,11 @@ fn warm() -> DnsService {
     let mut settings = service.settings();
     settings.rates = RateLimits::new(1_000_000, Vec::new());
     settings.prefetch = Prefetch::new(10, Ttl::new(10).expect("a ttl"));
+    routes(&mut settings);
     service.reload(tadoru_core::Revision::new(1), settings);
     let now = Instant::now();
     for n in 0..NAMES {
-        let name = Name::from_text(&format!("host{n}.example.test.")).expect("a name");
+        let name = Name::from_text(&format!("host{n}.example.{top}.")).expect("a name");
         let record = Record::new(
             name,
             Class::IN,
@@ -107,6 +118,42 @@ fn context(client: u32) -> QueryContext {
         1232,
         Relays::PLAIN,
     )
+}
+
+/// The routes of a home server: the zones of this build, two forwards and one stub.
+fn home_routes(settings: &mut pipeline::Settings) {
+    let zones =
+        zone::Zones::new(Vec::new(), zone::Served::Locally).expect("the zones of this build");
+    let apex = Name::from_text("ad.corp").expect("a name");
+    let servers = zone::StubServers::read(
+        &apex,
+        "ad.corp. 300 IN NS dc1.ad.corp.\ndc1.ad.corp. 300 IN A 192.168.1.5\n",
+    )
+    .expect("a stub");
+    let stub = zone::StubZone::new(
+        zone::ZoneId::new("ad-corp").expect("an id"),
+        apex,
+        true,
+        zone::StubSource::Static(servers),
+    )
+    .expect("a stub zone");
+    settings.stubs = Arc::new(zone::Stubs::new(vec![stub], &zones).expect("a set of stubs"));
+    settings.zones = Arc::new(zones);
+    let router = SocketAddr::from(([192, 168, 1, 1], 53));
+    settings.forwards = tadoru_core::Forwards::of(
+        ["home.lan", "168.192.in-addr.arpa"]
+            .into_iter()
+            .map(|suffix| {
+                tadoru_core::Forward::new(
+                    Name::from_text(suffix).expect("a suffix"),
+                    tadoru_core::Forwarder::Plain(router),
+                    Vec::new(),
+                    tadoru_core::Dnssec::Insecure { note: None },
+                    false,
+                )
+            })
+            .collect(),
+    );
 }
 
 /// The answer to `query` must be the one A record of that name, as the bytes say: the question
@@ -152,16 +199,20 @@ fn handle(c: &mut Criterion) {
         .enable_time()
         .build()
         .expect("a runtime");
-    let service = warm();
-    let queries: Vec<Vec<u8>> = (0..NAMES).map(query_of).collect();
+    let service = warm("test", |_| {});
+    let queries: Vec<Vec<u8>> = (0..NAMES).map(|n| query_of(n, "test")).collect();
+    let routed = warm("com", home_routes);
+    let routed_queries: Vec<Vec<u8>> = (0..NAMES).map(|n| query_of(n, "com")).collect();
     let mut out = Vec::with_capacity(1232);
 
     // Every name is checked once before the timing, so a fixture that went wrong stops the run.
-    for query in &queries {
-        out.clear();
-        let response = runtime.block_on(service.handle(query, context(0), &mut out));
-        assert!(matches!(response, Response::Answered));
-        check_answer(query, &out);
+    for (service, queries) in [(&service, &queries), (&routed, &routed_queries)] {
+        for query in queries {
+            out.clear();
+            let response = runtime.block_on(service.handle(query, context(0), &mut out));
+            assert!(matches!(response, Response::Answered));
+            check_answer(query, &out);
+        }
     }
 
     let mut next = 0_u32;
@@ -171,6 +222,19 @@ fn handle(c: &mut Criterion) {
             out.clear();
             let query = &queries[(next % NAMES) as usize];
             let future = Box::pin(service.handle(query, context(next % CLIENTS), &mut out));
+            let response = runtime.block_on(future);
+            assert!(matches!(response, Response::Answered));
+            check_answer(query, &out);
+            black_box(out.len())
+        })
+    });
+
+    c.bench_function("handle/cached-a-udp-routes", |b| {
+        b.iter(|| {
+            next = next.wrapping_add(1);
+            out.clear();
+            let query = &routed_queries[(next % NAMES) as usize];
+            let future = Box::pin(routed.handle(query, context(next % CLIENTS), &mut out));
             let response = runtime.block_on(future);
             assert!(matches!(response, Response::Answered));
             check_answer(query, &out);
