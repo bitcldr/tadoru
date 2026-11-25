@@ -2,7 +2,9 @@
 
 use crate::Forwarder;
 
-use dns_proto::Name;
+use std::collections::HashMap;
+
+use dns_proto::{LowercaseName, LowercaseSuffix, Name};
 
 /// What a forward says about the DNSSEC chain of its suffix, and why.
 ///
@@ -224,13 +226,34 @@ impl StubRule {
 /// [`crate::Recursion`] and [`crate::Rebinding`], because a refusal has to name the file, the
 /// entry and the key, and none of those are things this crate knows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Forwards(Vec<Forward>);
+pub struct Forwards {
+    /// The entries, in the order of the file.
+    entries: Vec<Forward>,
+    /// The suffix of each entry, as its wire bytes in lower case, to its place in `entries`. Where
+    /// two entries share a suffix, which `config` refuses, the first place stays.
+    by_suffix: HashMap<Vec<u8>, usize>,
+    /// One bit for each wire length that a suffix of an entry has, so a walk of the suffixes of a
+    /// name probes the map only at a length that can match. A server with a few forwards then pays
+    /// a probe at one or two suffixes of a name, where every suffix of it is a probe otherwise.
+    lengths: [u128; 2],
+}
 
 impl Forwards {
     /// Take the entries of one revision, in the order they were written.
     #[must_use]
     pub fn of(entries: Vec<Forward>) -> Self {
-        Self(entries)
+        let mut by_suffix = HashMap::with_capacity(entries.len());
+        let mut lengths = [0u128; 2];
+        for (at, forward) in entries.iter().enumerate() {
+            let key = forward.suffix.wire().to_ascii_lowercase();
+            set_length(&mut lengths, key.len());
+            by_suffix.entry(key).or_insert(at);
+        }
+        Self {
+            entries,
+            by_suffix,
+            lengths,
+        }
     }
 
     /// The forward for this name, and its place in the file, or `None` for the ordinary upstream
@@ -238,38 +261,67 @@ impl Forwards {
     ///
     /// The longest matching suffix wins, so a forward for `1.168.192.in-addr.arpa` and one for
     /// `in-addr.arpa` can both exist and the specific one decides. The same walk
-    /// `zone::Zones::covering` does, and for the same reason.
+    /// `zone::Zones::covering` does, and for the same reason: the suffixes of the name in lower
+    /// case, longest first, each one probe of [`Forwards::at_suffix`].
     ///
-    /// The set is not sorted by suffix length, and the walk takes the longest match instead.
-    /// Review found the sort moving an entry away from its place in the file, which is the only
-    /// thing a refusal about an entry can name.
+    /// The set keeps the order of the file, which is the only thing a refusal about an entry can
+    /// name. Review found a sort by suffix length moving an entry away from its place.
     ///
     /// The place comes back with the entry, because `pipeline` builds one client per entry and
-    /// finds it by the same number. The alternative was a second walk there, over the same list,
-    /// under a rule written twice.
+    /// finds it by the same number.
     #[must_use]
     pub fn for_name(&self, name: &Name<'_>) -> Option<(usize, &Forward)> {
-        self.0
-            .iter()
-            .enumerate()
-            .filter(|(_, forward)| name.is_subdomain_of(&forward.suffix))
-            .max_by_key(|(_, forward)| forward.suffix.label_count())
+        if self.by_suffix.is_empty() {
+            return None;
+        }
+        LowercaseName::of(name)
+            .suffixes()
+            .find_map(|suffix| self.at_suffix(suffix))
+    }
+
+    /// The forward whose suffix is exactly `suffix`, and its place in the file, or `None`.
+    ///
+    /// The map is read only where a suffix of an entry has the length of `suffix`, so a name with
+    /// no forward near it costs a bit test for each of its suffixes. Where two entries share a
+    /// suffix, which `config` refuses, this gives the first.
+    #[must_use]
+    pub fn at_suffix(&self, suffix: LowercaseSuffix<'_>) -> Option<(usize, &Forward)> {
+        let bytes = suffix.bytes();
+        if !has_length(&self.lengths, bytes.len()) {
+            return None;
+        }
+        let at = *self.by_suffix.get(bytes)?;
+        self.entries.get(at).map(|forward| (at, forward))
     }
 
     /// The entries, in the order the file wrote them.
     pub fn iter(&self) -> core::slice::Iter<'_, Forward> {
-        self.0.iter()
+        self.entries.iter()
     }
 
     #[must_use]
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.entries.len()
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.entries.is_empty()
     }
+}
+
+/// Mark `length` in the bits of `Forwards::lengths`. A wire length is 1 to 255.
+fn set_length(lengths: &mut [u128; 2], length: usize) {
+    if let Some(word) = lengths.get_mut(length / 128) {
+        *word |= 1 << (length % 128);
+    }
+}
+
+/// Whether `length` is marked in the bits of `Forwards::lengths`.
+fn has_length(lengths: &[u128; 2], length: usize) -> bool {
+    lengths
+        .get(length / 128)
+        .is_some_and(|word| word & (1 << (length % 128)) != 0)
 }
 
 /// Which route a proof of a denial came by, so the spans it leaves answer only names that go the
@@ -404,6 +456,153 @@ mod tests {
                 .for_name(&name("42.2.168.192.in-addr.arpa"))
                 .expect("a reverse name inside the general suffix");
             assert_eq!(found.suffix(), &name("in-addr.arpa"));
+        }
+    }
+
+    /// xorshift64 of a fixed seed, so each run reads the same sets and names.
+    fn next(state: &mut u64) -> u64 {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        *state
+    }
+
+    /// The labels that the random suffixes and names are made of, so that they meet often.
+    const LABELS: [&str; 6] = ["lan", "home", "iot", "a", "corp", "x"];
+
+    /// A name of one to four random labels, each letter in a random case.
+    fn drawn(state: &mut u64) -> Name<'static> {
+        let count = 1 + next(state) % 4;
+        let text: Vec<String> = (0..count)
+            .map(|_| {
+                let label = LABELS[(next(state) % 6) as usize];
+                label
+                    .chars()
+                    .map(|letter| match next(state) % 2 {
+                        0 => letter.to_ascii_uppercase(),
+                        _ => letter,
+                    })
+                    .collect()
+            })
+            .collect();
+        name(&text.join("."))
+    }
+
+    /// The forward of a name by a scan of every entry: each suffix that holds the name, by
+    /// `is_subdomain_of`, which ignores case, and the longest of them.
+    fn scanned<'f>(forwards: &'f Forwards, asked: &Name<'_>) -> Option<&'f Forward> {
+        forwards
+            .iter()
+            .filter(|forward| asked.is_subdomain_of(forward.suffix()))
+            .max_by_key(|forward| forward.suffix().label_count())
+    }
+
+    /// The walk of the suffixes of a name over the index finds what a scan of every entry finds,
+    /// over random sets with no two entries at one suffix and random names in a random case.
+    #[test]
+    fn the_walk_finds_what_a_scan_of_every_entry_finds() {
+        let mut state = 0x9e37_79b9_7f4a_7c15;
+        let mut found = 0;
+        for _ in 0..300 {
+            let mut entries: Vec<Forward> = Vec::new();
+            for _ in 0..next(&mut state) % 6 {
+                let suffix = drawn(&mut state);
+                if entries.iter().all(|held| held.suffix() != &suffix) {
+                    entries.push(Forward::new(
+                        suffix,
+                        to("192.0.2.1:53"),
+                        Vec::new(),
+                        Dnssec::default(),
+                        true,
+                    ));
+                }
+            }
+            let forwards = Forwards::of(entries);
+            for _ in 0..20 {
+                let asked = drawn(&mut state);
+                let walked = forwards.for_name(&asked);
+                assert_eq!(
+                    walked.map(|(_, forward)| forward.suffix()),
+                    scanned(&forwards, &asked).map(Forward::suffix),
+                    "{asked} in {:?}",
+                    forwards.iter().map(Forward::suffix).collect::<Vec<_>>()
+                );
+                if let Some((at, forward)) = walked {
+                    assert_eq!(
+                        forwards.iter().nth(at),
+                        Some(forward),
+                        "the place of {asked}"
+                    );
+                    found += 1;
+                }
+            }
+        }
+        // Many names meet a forward and many meet none, so the loop holds both ends.
+        assert!(
+            found > 300 && found < 5000,
+            "{found} of 6000 names forwarded"
+        );
+    }
+
+    /// Where two entries share a suffix, which `config` refuses, the first one is the forward, in
+    /// either case of the second.
+    #[test]
+    fn of_two_entries_at_one_suffix_the_first_is_the_forward() {
+        let forwards = Forwards::of(vec![
+            forward("home.lan", "192.168.1.1:53"),
+            forward("HOME.lan", "192.168.1.2:53"),
+        ]);
+        let (at, found) = forwards.for_name(&name("tv.home.lan")).expect("a forward");
+        assert_eq!(at, 0);
+        assert_eq!(found.first(), &to("192.168.1.1:53"));
+    }
+
+    /// A name of `length` wire bytes, of labels of 63 letters and shorter ones, or the root.
+    fn of_length(length: usize) -> Name<'static> {
+        let mut labels = Vec::new();
+        let mut left = length - 1;
+        while left > 0 {
+            // A label takes its letters and a length byte. A rest of one byte holds no label, so
+            // the label before it gives one up.
+            let mut taken = left.min(64);
+            if left - taken == 1 {
+                taken -= 1;
+            }
+            labels.push("q".repeat(taken - 1));
+            left -= taken;
+        }
+        let text = match labels.is_empty() {
+            true => ".".to_owned(),
+            false => labels.join("."),
+        };
+        let made = name(&text);
+        assert_eq!(made.wire_len(), length, "{text}");
+        made
+    }
+
+    /// A forward of each wire length a name can have (1, then 3 to 255) is found at its own name,
+    /// and below it where a label fits in front. So the bit of every length is read where it is set.
+    #[test]
+    fn a_forward_of_each_length_is_found() {
+        for length in std::iter::once(1).chain(3..=255) {
+            let suffix = of_length(length);
+            let forwards = Forwards::of(vec![Forward::new(
+                suffix.clone(),
+                to("192.0.2.1:53"),
+                Vec::new(),
+                Dnssec::default(),
+                true,
+            )]);
+            let at_own = forwards.for_name(&suffix).map(|(_, found)| found.suffix());
+            assert_eq!(at_own, Some(&suffix), "length {length}");
+            if length <= 253 {
+                let below = match suffix.is_root() {
+                    true => name("z"),
+                    false => name(&format!("z.{suffix}")),
+                };
+                let found = forwards.for_name(&below).map(|(_, found)| found.suffix());
+                assert_eq!(found, Some(&suffix), "below length {length}");
+            }
         }
     }
 
