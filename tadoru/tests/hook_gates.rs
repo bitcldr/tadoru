@@ -23,32 +23,39 @@ use std::path::{Path, PathBuf};
 /// The features that open a hook.
 const FEATURES: [&str; 3] = ["test-support", "test-routes", "test-flight"];
 
-/// Fixtures that stay on the feature alone: the file as its path ends, the text that the predicate
-/// holds, and why the fixture changes no production path. The test fails on an entry that matches
-/// nothing, so the list does not outlive its fixtures, and on a path that ends more than one file
-/// (`each_fixture_names_one_file`), so an entry lets through no file of another crate.
-const ADDITIVE: &[(&str, &str, &str)] = &[
+/// Fixtures that stay on the feature alone: the file as its path ends, the whole predicate, how
+/// many gates of the file hold it, and why each fixture changes no production path. A predicate
+/// matches an entry only where it is the same text, so a wider one, or `not(..)` around it, is
+/// refused. The test fails on an entry whose file holds that predicate a number of times other
+/// than its count, so the list does not outlive its fixtures and an entry lets no new gate of its
+/// file through, and on a path that ends more than one file (`each_fixture_names_one_file`), so an
+/// entry lets through no file of another crate.
+const ADDITIVE: &[(&str, &str, usize, &str)] = &[
     (
         "crates/sqlite-base/src/open.rs",
         "any(test, feature = \"test-support\")",
+        1,
         "`open::open`, which opens a database for a test with the default of SQLite and which no \
          path of production calls",
     ),
     (
         "crates/query-log/src/lib.rs",
         "any(test, feature = \"test-support\")",
-        "`telemetry::test_pages`, which reads the pages of a database file for a test and which no \
-         path of production calls",
+        2,
+        "`testing`, which builds the rows of a test, and `test_pages`, which reads the pages of a \
+         database file for a test. No path of production calls either",
     ),
     (
         "crates/tasks/src/aname.rs",
         "any(test, feature = \"test-support\")",
+        1,
         "`testing::Kept`, which keeps the log lines of a test for it to read and which no path of \
          production calls",
     ),
     (
         "crates/tasks/src/learned.rs",
         "any(test, feature = \"test-support\")",
+        1,
         "`testing`, which builds the stubs, the revisions and what a stub learned for a test and \
          which no path of production calls",
     ),
@@ -68,7 +75,7 @@ fn every_hook_of_a_test_feature_is_behind_debug_assertions() {
     );
 
     let mut bad = Vec::new();
-    let mut used = vec![false; ADDITIVE.len()];
+    let mut used = vec![0_usize; ADDITIVE.len()];
     for file in &files {
         let shown = file
             .strip_prefix(&root)
@@ -80,11 +87,11 @@ fn every_hook_of_a_test_feature_is_behind_debug_assertions() {
             if !names_a_feature(&predicate) || predicate.contains("debug_assertions") {
                 continue;
             }
-            let allowed = ADDITIVE.iter().position(|(path, held, _)| {
-                shown.replace('\\', "/").ends_with(path) && predicate.contains(held)
+            let allowed = ADDITIVE.iter().position(|(path, held, _, _)| {
+                shown.replace('\\', "/").ends_with(path) && predicate == *held
             });
             match allowed {
-                Some(index) => used[index] = true,
+                Some(index) => used[index] += 1,
                 None => bad.push(format!("{shown}:{line}: cfg({predicate})")),
             }
         }
@@ -117,10 +124,12 @@ fn every_hook_of_a_test_feature_is_behind_debug_assertions() {
          them. Gate each like the hooks of `config` and give it a twin:\n{}",
         bare.join("\n")
     );
-    for (index, (path, held, reason)) in ADDITIVE.iter().enumerate() {
+    for (index, (path, held, gates, reason)) in ADDITIVE.iter().enumerate() {
         assert!(
-            used[index],
-            "ADDITIVE names {path} with `{held}` ({reason}), which no predicate matches"
+            used[index] == *gates,
+            "ADDITIVE names {path} with `{held}` {gates} times ({reason}), and {} predicates of \
+             the file match it",
+            used[index]
         );
     }
 }
@@ -145,7 +154,7 @@ fn each_fixture_names_one_file() {
                 .replace('\\', "/")
         })
         .collect();
-    for (path, _, _) in ADDITIVE {
+    for (path, _, _, _) in ADDITIVE {
         let ending: Vec<&String> = shown.iter().filter(|file| file.ends_with(path)).collect();
         assert_eq!(ending.len(), 1, "{path} ends {ending:?}");
     }

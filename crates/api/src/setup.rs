@@ -437,7 +437,7 @@ mod tests {
         // default of the thread that meets it. Another test thread, with no subscriber, can meet a
         // callsite of this test first while it logs, and the callsite then reads as never wanted.
         // With two, the interest comes from every dispatcher alive, this one included
-        // (`tadoru/src/aname.rs` has the test that holds it).
+        // (`Kept::subscriber` of `crates/tasks/src/aname.rs` holds it the same way).
         static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
             tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
         });

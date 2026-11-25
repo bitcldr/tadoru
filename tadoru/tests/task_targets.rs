@@ -182,8 +182,9 @@ fn each_event_of_a_task_names_a_target_in_tadoru() {
         read += 1;
         found.extend(refusals(file, &text, Some(&module_path(file))));
     }
+    let moved_root = crate_dir().join("../crates/tasks/src");
     let mut moved = Vec::new();
-    sources(&crate_dir().join("../crates/tasks/src"), &mut moved);
+    sources(&moved_root, &mut moved);
     for path in moved {
         let text = fs::read_to_string(&path).unwrap();
         // A file of tests (by its folder or its name) holds no task event.
@@ -192,7 +193,15 @@ fn each_event_of_a_task_names_a_target_in_tadoru() {
             continue;
         }
         read += 1;
-        found.extend(refusals(&label, &text, None));
+        // A moved file keeps the path that it had below `tadoru/src/`, so its constant is the
+        // module path of that place. The root of the crate was never a module of the binary.
+        let relative = path
+            .strip_prefix(&moved_root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let expected = (relative != "lib.rs").then(|| module_path(&relative));
+        found.extend(refusals(&label, &text, expected.as_deref()));
     }
     assert!(
         read > 0,
