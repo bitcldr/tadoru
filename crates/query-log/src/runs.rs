@@ -111,3 +111,18 @@ pub(crate) fn weight_of_hour(connection: &Connection, hour: i64) -> Result<Strin
         "(CASE WHEN qtype IN (251, 252) THEN 1 ELSE {run} END)"
     ))
 }
+
+/// Delete the runs that end before the oldest row that stays: every run before the one that covers
+/// that row. The prune deletes by time, so after the clock steps back the rows that stay need not
+/// be the newest ids, and the smallest id that stays is what decides. Where no row stays, no run
+/// goes.
+pub(crate) fn prune(connection: &Connection) -> Result<usize, StoreError> {
+    connection
+        .execute(
+            "DELETE FROM sample_runs WHERE first_id <
+                 (SELECT MAX(first_id) FROM sample_runs
+                   WHERE first_id <= (SELECT MIN(id) FROM queries))",
+            [],
+        )
+        .map_err(|error| StoreError::failed("pruning the runs of N", &error))
+}

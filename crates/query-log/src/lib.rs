@@ -45,6 +45,8 @@ mod address;
 mod counted;
 #[cfg(test)]
 mod counted_tests;
+#[cfg(test)]
+mod counted_upkeep_tests;
 mod hour;
 mod runs;
 pub use counted::{OneIn, QueryCount};
@@ -2834,7 +2836,18 @@ impl TelemetryStore {
     /// Counting `name` by itself reported zero for a database that still holds names, which
     /// is the wrong direction for a privacy answer to be wrong in. Found by review.
     pub fn carrying(&self, column: Column) -> Result<u64, StoreError> {
-        let statement = format!("SELECT COUNT(*) FROM queries WHERE {}", column.carried());
+        // A counted transport carries the client too, as the column of a row does.
+        let counted = match column {
+            Column::Client => format!(
+                " + (SELECT COUNT(*) FROM queries_counted WHERE facet = {})",
+                counted::Facet::Transport.number()
+            ),
+            Column::Name => String::new(),
+        };
+        let statement = format!(
+            "SELECT (SELECT COUNT(*) FROM queries WHERE {}){counted}",
+            column.carried()
+        );
         let reader = self.reader()?;
         reader
             .connection
@@ -4588,6 +4601,14 @@ fn redact_column(
             return Err(StoreError::failed("clearing a column", &error));
         }
     };
+    // The transports of the counts go with those of the rows: `keep_counts` kept them, and on a
+    // network with one client of DNS over HTTPS a transport names that machine.
+    if column == Column::Client
+        && let Err(error) = counted::clear_transports(connection)
+    {
+        let _ = connection.execute_batch("ROLLBACK");
+        return Err(error);
+    }
     // The aggregates built from that column, when asked for. Clearing the rows and
     // leaving the top list would leave the value readable in the list. Found by
     // review: the flag was accepted and did nothing.
@@ -4650,7 +4671,8 @@ fn keep_counts(connection: &Connection, privacy: &Switches) -> Result<(), StoreE
                 AND hour IN (SELECT at / ?1 * ?1 FROM queries
                               WHERE kind = 'query'
                                 AND (client IS NOT NULL OR client_name IS NOT NULL
-                                     OR transport IS NOT NULL))
+                                     OR transport IS NOT NULL)
+                             UNION SELECT hour FROM queries_counted WHERE facet = ?2)
              ON CONFLICT (hour) DO UPDATE SET
                  devices = excluded.devices,
                  udp = excluded.udp,
@@ -4659,7 +4681,7 @@ fn keep_counts(connection: &Connection, privacy: &Switches) -> Result<(), StoreE
                  https = excluded.https,
                  quic = excluded.quic,
                  h3 = excluded.h3",
-            params![HOUR_MS],
+            params![HOUR_MS, counted::Facet::Transport.number()],
         )
         .map_err(|error| StoreError::failed("keeping the counts of a redaction", &error))?;
     Ok(())
@@ -5047,6 +5069,12 @@ fn prune_within(
     // A last chunk that was full and no chunk after it: the budget, the cap or the room stopped
     // the prune by age with old rows likely left.
     age_left |= full;
+    // The counts of the hours that the cutoff passed whole go with their rows.
+    if admit::steps::may_run(connection, path)
+        && let Err(error) = counted::prune_by_age(connection, cutoff)
+    {
+        tracing::warn!(target: TARGET, %error, "could not prune the counts of the query log by age");
+    }
 
     // By size, oldest first, and bounded the same way.
     //
@@ -5079,11 +5107,17 @@ fn prune_within(
         {
             break;
         }
-        let removed = match connection.execute(
-            "DELETE FROM queries WHERE id IN
-                 (SELECT id FROM queries ORDER BY at LIMIT ?1)",
-            [chunk],
-        ) {
+        // The counts of the hours older than every row first, as the oldest data, then the
+        // rows, oldest first.
+        let removed = match counted::prune_older_than_rows(connection, chunk) {
+            Ok(0) => connection.execute(
+                "DELETE FROM queries WHERE id IN
+                     (SELECT id FROM queries ORDER BY at LIMIT ?1)",
+                [chunk],
+            ),
+            other => other,
+        };
+        let removed = match removed {
             Ok(0) => connection.execute(
                 "DELETE FROM drops WHERE rowid IN
                      (SELECT rowid FROM drops ORDER BY last_at LIMIT ?1)",
@@ -5125,6 +5159,13 @@ fn prune_within(
             checkpoint_without_waiting(connection, path);
         }
         deadline.stepped(upkeep::Step::SizeChunk);
+    }
+
+    // The runs of N that end before the oldest row that stays.
+    if admit::steps::may_run(connection, path)
+        && let Err(error) = runs::prune(connection)
+    {
+        tracing::warn!(target: TARGET, %error, "could not prune the runs of the query log");
     }
 
     // Space back to the filesystem, but only when there is a lot of it. A file that stopped growing
@@ -10392,7 +10433,13 @@ fn prune_tables_before(connection: &Connection, cutoff: i64) -> Result<usize, St
             .map_err(|error| StoreError::failed("pruning the buckets", &error))
     };
     let mut removed = 0;
-    for table in ["stats_hourly", "stats_kept", "stats_qtypes", "stats_rcodes"] {
+    for table in [
+        "stats_hourly",
+        "stats_kept",
+        "stats_qtypes",
+        "stats_rcodes",
+        "stats_sampled",
+    ] {
         removed += delete(table)?;
     }
     let mut pages = pages::ListPages::begin(connection)?;

@@ -199,7 +199,7 @@ fn the_statistics_count_every_question_sampled_or_not() {
 }
 
 /// One in 1 keeps every row, and writes no count, no run and no mark of a sampled hour. Break:
-/// write a run for the first row of each batch, and the table of runs holds one.
+/// write a run for a row kept one in 1, and the table of runs holds one.
 #[test]
 fn one_in_one_keeps_every_row_and_writes_nothing_else() {
     let log = log();
@@ -213,7 +213,7 @@ fn one_in_one_keeps_every_row_and_writes_nothing_else() {
 
 /// `keeps` over a fixed sequence of ten at one in 3 keeps the 1st, 4th, 7th and 10th, by hand
 /// count, and two clones of one handle together keep exactly one in 3. At one in 1 it keeps every
-/// one. Break: count each clone apart, and the clones keep two of the first two.
+/// one. Break: keep the question after each one in N, and the first is not kept.
 #[test]
 fn one_question_in_n_is_kept() {
     let (sender, _waiting) = std::sync::mpsc::sync_channel(1);
@@ -248,7 +248,7 @@ fn one_question_in_n_is_kept() {
 /// A client sends 10 questions at one in 10: the first is answered and kept, weighing 10, and the
 /// other 9 are blocked and counted. Its list holds 10 questions and 9 blocked: both sums are
 /// exact, and no row holds more blocked than questions, `other` too. Break: take `other` blocked
-/// as what is left of the blocked, and `other` holds 9 blocked and no question.
+/// as what is left of the blocked, and the 9 blocked are lost with an `other` of no question.
 #[test]
 fn a_list_sums_to_the_totals_and_holds_no_more_blocked_than_questions() {
     let ranked = |key: &str, queries, blocked| Ranked {
@@ -311,9 +311,9 @@ fn a_handed_out_list_always_sums_to_its_totals() {
 
 /// One hour: 10 questions of `a.example.` kept one in 1, then 1,000 of `b.example.` kept one in
 /// 100 (10 rows and 990 counts), with 5 updates and 2 transfers among them. `a` reads 10 and `b`
-/// 1,000, a transfer weighs 1, and the updates and transfers start no run. Break: weigh every row
-/// by the N of its hour, and `a` reads 100 times too much; weigh a transfer by its run, and it
-/// reads 100.
+/// 1,000, a transfer weighs 1, and the updates and transfers start no run. Break: read one N for
+/// the whole hour, the N of its first row, and `b` reads 10; weigh a transfer by its run, and the
+/// transfers read more than 2.
 #[test]
 fn each_row_weighs_the_n_of_its_run() {
     let log = log();

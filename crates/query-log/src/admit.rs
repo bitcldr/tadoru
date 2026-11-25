@@ -34,11 +34,14 @@ const ROW_TREES: u64 = 3;
 
 /// The pages that one batch touches past its rows: page 1, the pointer map, the freelist, the levels
 /// above the parents of its trees, and one row of `drops` with its index. It counted five trees
-/// before version 20 dropped two, and keeps that bound.
-const BATCH_PAGES: u64 = 30;
+/// before version 20 dropped two, and keeps that bound. Four more for a sampled log: a leaf and
+/// the level above it of `sample_runs` and of `stats_sampled`, which a batch adds a row to where
+/// its N changes and where it keeps a row of a new hour under N above 1.
+const BATCH_PAGES: u64 = 34;
 
-/// The new pages of one batch past its rows: a page of the pointer map, and one of `drops`.
-const BATCH_NEW_PAGES: u64 = 2;
+/// The new pages of one batch past its rows: a page of the pointer map, one of `drops`, and one of
+/// each table of a sampled log that a batch adds a row to.
+const BATCH_NEW_PAGES: u64 = 4;
 
 /// The octets of a row past its text: the header of its record and its numbers.
 const ROW_OVERHEAD: u64 = 70;

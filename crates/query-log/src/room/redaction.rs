@@ -181,7 +181,16 @@ pub(crate) fn measure(
              a rebuild"
         );
     }
-    let quick = quick(&shape, &backlog, column, purge, folds);
+    // A redaction of `client` deletes the transports of the counts too.
+    let counted = match folds {
+        true => counted_transports(connection, &shape)?,
+        false => 0,
+    };
+    let with_counts = |mut figure: Figure| {
+        figure.kept = figure.kept.saturating_add(counted);
+        figure
+    };
+    let quick = with_counts(quick(&shape, &backlog, column, purge, folds));
     match fits(&quick) {
         Narrow::No => {
             return Ok(Measured {
@@ -193,13 +202,33 @@ pub(crate) fn measure(
     }
     Ok(
         match exact(connection, &shape, column, purge, folds, waiting.as_ref())? {
-            Some((figure, found)) => Measured { figure, found },
+            Some((figure, found)) => Measured {
+                figure: with_counts(figure),
+                found,
+            },
             None => Measured {
                 figure: quick,
                 found: Found::OutOfTime,
             },
         },
     )
+}
+
+/// The frames that the delete of the counted transports writes: each page of the table and of its
+/// index that holds one, with the pages above them, at a row a page at worst for the index.
+fn counted_transports(connection: &Connection, shape: &Shape) -> Result<u64, StoreError> {
+    let rows: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM queries_counted WHERE facet = ?1",
+            [crate::counted::Facet::Transport.number()],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("measuring a redaction", &error))?;
+    if rows == 0 {
+        return Ok(0);
+    }
+    let pages = rows.unsigned_abs().saturating_mul(2).saturating_add(4);
+    Ok(pages.saturating_mul(shape.page_size.saturating_add(24)))
 }
 
 /// Whether the exact measure is worth its time.
@@ -373,6 +402,20 @@ pub(crate) fn walk(
         return Err(out_of_time());
     }
     close(&mut pass, &mut rebuilds);
+    // The hours of the counts past their own watermark, which the fold reads as a second run: one
+    // rebuild more for each, which counts no less than the passes that share them with the rows.
+    let mut counted = connection
+        .prepare(
+            "SELECT DISTINCT hour FROM queries_counted
+              WHERE id > COALESCE((SELECT counted_id FROM counted_watermark WHERE id = 1), 0)",
+        )
+        .map_err(failed)?;
+    let hours = counted
+        .query_map([], |row| row.get::<_, i64>(0))
+        .map_err(failed)?;
+    for hour in hours {
+        *rebuilds.entry(hour.map_err(failed)?).or_insert(0u64) += 1;
+    }
     Ok(Waiting::Walked {
         rows: read,
         rebuilds,

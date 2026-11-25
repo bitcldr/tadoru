@@ -608,3 +608,41 @@ impl super::Sink<'_> {
         }
     }
 }
+
+/// Delete the counted rows of the hours that end at or before `cutoff`, the cutoff of the rows by
+/// age, so the counts of an hour go with its last row and never while a row of it stays.
+pub(crate) fn prune_by_age(connection: &Connection, cutoff: i64) -> Result<usize, StoreError> {
+    connection
+        .execute(
+            "DELETE FROM queries_counted WHERE hour <= ?1 - ?2",
+            params![cutoff, HOUR_MS],
+        )
+        .map_err(|error| StoreError::failed("pruning the counts by age", &error))
+}
+
+/// Delete at most `chunk` counted rows of the hours older than every row, oldest hour first, for
+/// the prune by size. Where no row is left, every counted row is older than the rows, and they
+/// go oldest first. The counts of an hour that still holds a row stay.
+pub(crate) fn prune_older_than_rows(
+    connection: &Connection,
+    chunk: i64,
+) -> rusqlite::Result<usize> {
+    connection.execute(
+        "DELETE FROM queries_counted WHERE id IN
+             (SELECT id FROM queries_counted
+               WHERE hour <= COALESCE((SELECT MIN(at) FROM queries), ?2) - ?1
+               ORDER BY hour LIMIT ?3)",
+        params![HOUR_MS, i64::MAX, chunk],
+    )
+}
+
+/// Delete every counted transport, for a redaction of `client`, inside its transaction, after
+/// `keep_counts` kept the transports of each hour.
+pub(crate) fn clear_transports(connection: &Connection) -> Result<usize, StoreError> {
+    connection
+        .execute(
+            "DELETE FROM queries_counted WHERE facet = ?1",
+            [Facet::Transport.number()],
+        )
+        .map_err(|error| StoreError::failed("clearing the transports of the counts", &error))
+}
