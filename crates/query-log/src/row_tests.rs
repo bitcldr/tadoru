@@ -464,8 +464,12 @@ fn a_reload_between_two_rows_of_one_batch_reaches_the_second() {
 }
 
 /// The `Debug` of the facts and of a row says which covered fact is there and shows none of them,
-/// whatever the switches say, and so does the message of a failed assertion of two rows. Breaks:
-/// derive `Debug` for `QueryRow`, `QueryFacts`, `NameFacts` or `ClientFacts`.
+/// whatever the switches say, and so does the message of a failed assertion of two rows. The name
+/// of the question is a `Name`, whose own `Debug` writes its wire bytes as numbers and not the
+/// text that the markers find, so the group of the names is matched whole, and no text holds a
+/// `Name` or the numbers of the marker. Breaks: derive `Debug` for `QueryRow`, `QueryFacts`,
+/// `NameFacts` or `ClientFacts`; print the name in the field `name` of the `Debug` of
+/// `NameFacts` or of `QueryFacts`.
 #[test]
 fn the_debug_of_a_row_holds_no_name_and_no_client() {
     let facts = marked();
@@ -483,14 +487,32 @@ fn the_debug_of_a_row_holds_no_name_and_no_client() {
         message.contains("QueryRow"),
         "the assertion did not fail on the rows: {message}"
     );
+    // The octets of the marker as the `Debug` of a slice of bytes writes them.
+    let numbers = format!("{:?}", NAME.as_bytes());
+    let numbers = numbers.trim_matches(['[', ']']);
     for text in texts.iter().chain([&message]) {
         assert!(!text.contains(NAME), "{text}");
+        for name in ["Name {", "bytes:", numbers] {
+            assert!(!text.contains(name), "{name} in {text}");
+        }
         for marker in CLIENT {
             assert!(!text.contains(marker), "{text}");
         }
         assert!(text.contains("<held>") || text.contains("None"), "{text}");
     }
-    assert!(texts[1].contains("name: <held>"), "{}", texts[1]);
+    assert!(
+        texts[0].contains("via: <held>, name: <held>, qtype:"),
+        "{}",
+        texts[0]
+    );
+    assert!(
+        texts[1].contains(
+            "names: Some(NameFacts { name: <held>, upstream: <held>, block_rule: <held>, \
+             block_name: <held>, chain: <held>, path: <held> })"
+        ),
+        "{}",
+        texts[1]
+    );
 }
 
 /// A vector of codes past the bound is rebuilt, by the constructor and by `with_answer`, so the row
