@@ -46,6 +46,9 @@
 //!   default.
 //! - `TADORU_BENCH_LOG`: the filter of the lines of the writer, as `RUST_LOG` takes it.
 //!   `state::telemetry=info` by default.
+//! - `TADORU_BENCH_ONE_IN`: keep one question in this many as a row, as `keep_one_row_in` does,
+//!   and hand every other one to the writer as a count. 1 by default, every question a row. The
+//!   rate is then of questions, and a trial is clean where every kept row is written.
 //! - `TADORU_BENCH_QUICK=1`: a check of the bench itself. A small preload whose folds must catch
 //!   up, one trial at the first rate with no need of a prune, then the same trial with the
 //!   control, which must come out worse. A trial longer than the interval of the folds must
@@ -63,8 +66,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use dns_proto::{Name, Rcode, RecordType};
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 use query_log::{
-    AGGREGATE_EVERY, FILE, Privacy, QueryFacts, QueryRow, Retention, Source, Telemetry,
-    TelemetryStore, telemetry,
+    AGGREGATE_EVERY, FILE, OneIn, Privacy, QueryCount, QueryFacts, QueryRow, Retention, Source,
+    Telemetry, TelemetryStore, telemetry,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 use tracing_subscriber::EnvFilter;
@@ -96,6 +99,7 @@ struct Settings {
     rate: u64,
     step: u64,
     quick: bool,
+    one_in: OneIn,
 }
 
 fn settings() -> Settings {
@@ -130,6 +134,7 @@ fn settings() -> Settings {
         rate: number("TADORU_BENCH_RATE", 2000),
         step: number("TADORU_BENCH_STEP", 1000).max(1),
         quick,
+        one_in: OneIn::of(u32::try_from(number("TADORU_BENCH_ONE_IN", 1)).unwrap_or(u32::MAX)),
     }
 }
 
@@ -159,6 +164,11 @@ fn counts(handle: &PrometheusHandle) -> (u64, u64) {
 /// first, so the names sort by host as the names of real queries do: the index by name takes each
 /// new row at the end of the rows of its host, among `NAMES` places, and not at its end alone.
 fn row(seq: u64, at: i64) -> QueryRow {
+    QueryRow::new(facts(seq, at), Privacy::STORE_ALL)
+}
+
+/// The facts of the row of `seq`, which a sampled trial counts where it keeps no row.
+fn facts(seq: u64, at: i64) -> QueryFacts<'static> {
     let source = match seq % 10 {
         0..=4 => Source::Cache,
         5..=7 => Source::Forwarded,
@@ -174,21 +184,18 @@ fn row(seq: u64, at: i64) -> QueryRow {
         )),
     };
     let name = format!("host{:05}.r{seq:09}.bench.example.", seq % NAMES);
-    QueryRow::new(
-        QueryFacts {
-            client: Some(client),
-            name: Some(Name::from_text(&name).expect("a name")),
-            answers: 1,
-            elapsed: Duration::from_micros(300 + seq % 5000),
-            ..QueryFacts::new(
-                at,
-                Some(RecordType::new(1 + (seq % 3) as u16 * 27)),
-                Rcode::NOERROR,
-                source,
-            )
-        },
-        Privacy::STORE_ALL,
-    )
+    QueryFacts {
+        client: Some(client),
+        name: Some(Name::from_text(&name).expect("a name")),
+        answers: 1,
+        elapsed: Duration::from_micros(300 + seq % 5000),
+        ..QueryFacts::new(
+            at,
+            Some(RecordType::new(1 + (seq % 3) as u16 * 27)),
+            Rcode::NOERROR,
+            source,
+        )
+    }
 }
 
 fn now_ms() -> i64 {
@@ -307,6 +314,8 @@ fn catch_up(telemetry: &Telemetry, dir: &Path) -> Duration {
 struct Trial {
     rate: u64,
     offered: u64,
+    /// The questions kept as rows: every one offered at one in 1.
+    kept: u64,
     written: u64,
     dropped: u64,
     pending: u64,
@@ -332,11 +341,12 @@ impl Trial {
 
     fn line(&self) -> String {
         format!(
-            "rate {:>7}/s  offered {:>9}  written {:>9}  dropped {:>7}  pending {:>5}  \
+            "rate {:>7}/s  offered {:>9}  kept {:>9}  written {:>9}  dropped {:>7}  pending {:>5}  \
              commit p50 {:>5} ms  p99 {:>5} ms  max {:>5} ms  wal max {:>4} MiB  fold {}  \
              prune {}",
             self.rate,
             self.offered,
+            self.kept,
             self.written,
             self.dropped,
             self.pending,
@@ -368,16 +378,17 @@ fn control(dir: &Path, stop: Arc<AtomicBool>) -> JoinHandle<()> {
     })
 }
 
-/// Offer rows at `rate` for `length`, from the sequence number `first`, and measure.
+/// Offer questions at `rate` for the length of a trial, from the sequence number `first`, keeping
+/// one in the N of `settings` as rows, and measure.
 fn trial(
     telemetry: &Telemetry,
     handle: &PrometheusHandle,
-    dir: &Path,
+    settings: &Settings,
     first: u64,
     rate: u64,
-    length: Duration,
     held: bool,
 ) -> Trial {
+    let (dir, length, one_in) = (settings.dir.as_path(), settings.trial, settings.one_in);
     let (folded_before, oldest_before) = marks(dir);
     let (written_before, dropped_before) = counts(handle);
     let stop = Arc::new(AtomicBool::new(false));
@@ -408,13 +419,21 @@ fn trial(
         let due =
             u64::try_from(began.elapsed().as_micros()).expect("a short trial") * rate / 1_000_000;
         while seq - first < due {
-            recorded.push((seq, Instant::now()));
-            telemetry.log.record(row(seq, now_ms()));
+            if telemetry.log.keeps(one_in) {
+                recorded.push((seq, Instant::now()));
+                telemetry.log.record(row(seq, now_ms()).kept_one_in(one_in));
+            } else {
+                let facts = facts(seq, now_ms());
+                telemetry
+                    .log
+                    .count(QueryCount::new(&facts, Privacy::STORE_ALL));
+            }
             seq += 1;
         }
         std::thread::sleep(Duration::from_millis(1));
     }
     let offered = seq - first;
+    let kept = recorded.len() as u64;
 
     let drained = Instant::now();
     let (mut written, mut dropped) = (0, 0);
@@ -422,7 +441,7 @@ fn trial(
         let (all_written, all_dropped) = counts(handle);
         written = all_written - written_before;
         dropped = all_dropped - dropped_before;
-        if written + dropped >= offered {
+        if written + dropped >= kept {
             break;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -451,9 +470,10 @@ fn trial(
     Trial {
         rate,
         offered,
+        kept,
         written,
         dropped,
-        pending: offered.saturating_sub(written + dropped),
+        pending: kept.saturating_sub(written + dropped),
         latencies_ms,
         wal_max,
         folded: folded_after > folded_before,
@@ -505,15 +525,7 @@ fn main() {
     );
 
     let mut run = |rate: u64, held: bool| {
-        let found = trial(
-            &telemetry,
-            &handle,
-            &settings.dir,
-            next,
-            rate,
-            settings.trial,
-            held,
-        );
+        let found = trial(&telemetry, &handle, &settings, next, rate, held);
         next += found.offered;
         println!("{}{}", if held { "control: " } else { "" }, found.line());
         found

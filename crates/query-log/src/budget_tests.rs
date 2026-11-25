@@ -10,6 +10,7 @@
 //! - at each pass one tail key leaves the list and another joins it, as a key that drops out of
 //!   the top of an hour does;
 //! - the hour gets a row of `stats_kept`, and the keys are the largest that a type and a code take.
+//! - the hour gets a mark in `stats_sampled`, as an hour of a sampled log does.
 //!
 //! The types and the codes are tables without a rowid since migration 18, so a key that joins sits
 //! by its hour, and no rowid grows: a store whose rowids passed 2^21 before the migration has none
@@ -33,7 +34,13 @@ const PASSES: i64 = 12;
 const WIDEST: i64 = (1 << 31) - 1;
 
 /// The tables of the counts of an hour.
-const COUNTS: [&str; 4] = ["stats_hourly", "stats_kept", "stats_qtypes", "stats_rcodes"];
+const COUNTS: [&str; 5] = [
+    "stats_hourly",
+    "stats_kept",
+    "stats_qtypes",
+    "stats_rcodes",
+    "stats_sampled",
+];
 
 /// What the trees of [`COUNTS`] and their indexes take, in bytes of pages.
 fn allocated(connection: &Connection) -> i64 {
@@ -137,12 +144,13 @@ fn worst(hour: i64, pass: i64) -> HourFold {
     }))
 }
 
-/// The worst hour, written as the fold writes the current hour, takes no more than its share of
-/// `COUNTS_PER_DAY`: 1,478 bytes. Break: keep the types and the codes in rowid tables, as before
-/// migration 18, and the holes of the keys that leave, the larger rowids of the keys that join and
-/// the index beside each table take the hour to 2,842 bytes, past the budget. Without a rowid, a
-/// delete and an insert of the whole list take 1,478 bytes too, so the rewrite in place is not what
-/// holds the budget.
+/// The worst hour, written as the fold writes the current hour, with the mark of a sampled hour,
+/// takes no more than its share of `COUNTS_PER_DAY`: 1,495 bytes, of which the mark takes 17.
+/// Break: keep the types and the codes in rowid tables, as before migration 18, and the holes of
+/// the keys that leave, the larger rowids of the keys that join and the index beside each table
+/// took the hour to 2,842 bytes before the mark, past the budget. Without a rowid, a delete and an
+/// insert of the whole list took 1,478 bytes before the mark too, so the rewrite in place is not
+/// what holds the budget.
 #[test]
 fn the_counts_of_the_worst_hour_fit_the_budget() {
     assert_eq!(widest_bands(PASSES - 1).encode().len(), 176);
@@ -163,6 +171,13 @@ fn the_counts_of_the_worst_hour_fit_the_budget() {
                 "INSERT INTO stats_kept (hour, devices, udp, tcp, tls, https, quic, h3)
                  VALUES (?1, ?2, ?2, ?2, ?2, ?2, ?2, ?2)",
                 params![hour, WIDEST],
+            )
+            .unwrap();
+        // The mark of an hour that a sampled log kept one question in N of.
+        connection
+            .execute(
+                "INSERT OR IGNORE INTO stats_sampled (hour) VALUES (?1)",
+                [hour],
             )
             .unwrap();
     }
