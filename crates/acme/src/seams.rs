@@ -146,8 +146,9 @@ pub enum PublishError {
 
 /// Submits one try of a change of a DNS-01 record to the command applier.
 pub trait Dns01Submit: Send + Sync {
-    /// Submit `request`, and answer how it ended, as `tadoru_core::acme` types it. The applier syncs a ledger
-    /// and a journal, so the binary runs it on a blocking thread, and the future waits for it.
+    /// Submit `request`, and answer how it ended, as `tadoru_core::acme` types it. The applier
+    /// syncs a ledger and a journal, so the binary runs it on a blocking thread, and the future
+    /// waits for it.
     fn submit(&self, request: Dns01Request) -> Pin<Box<dyn Future<Output = AcmeOutcome> + Send>>;
 }
 

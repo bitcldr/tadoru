@@ -1,7 +1,7 @@
 //! `acme` builds without the configuration and the stores: it reaches none of `config`, `state` and
 //! `zone`, by its own manifest or through a crate of the workspace that it names. The words of an
-//! ACME record come from `tadoru-core`, the file helpers from `file-io`, and the refusal of a record
-//! from the binary as words. The test reads each manifest in each table and under each
+//! ACME record come from `tadoru-core`, the file helpers from `file-io`, and the refusal of a
+//! record from the binary as words. The test reads each manifest in each table and under each
 //! `[target.*]`, and resolves a rename by `package =`, a path and an entry of
 //! `[workspace.dependencies]`.
 
@@ -61,10 +61,10 @@ fn package_of(key: &str, entry: &toml::Value, base: &Path) -> String {
 
 /// The package of each dependency of `manifest` in the tables `kinds`, at the top and under each
 /// `[target.*]`. A dependency with `workspace = true` takes its `package` and its `path` from the
-/// entry of the same key in `[workspace.dependencies]`, whose paths are read from the root. A path
-/// of the manifest itself is read from `base`.
-fn edges(manifest: &str, base: &Path, kinds: &[&str]) -> BTreeSet<String> {
-    let workspace: toml::Table = WORKSPACE.parse().expect("the manifest of the workspace");
+/// entry of the same key in `[workspace.dependencies]` of `workspace`, whose paths are read from
+/// the root. A path of the manifest itself is read from `base`.
+fn edges(manifest: &str, base: &Path, kinds: &[&str], workspace: &str) -> BTreeSet<String> {
+    let workspace: toml::Table = workspace.parse().expect("the manifest of the workspace");
     let inherited = workspace
         .get("workspace")
         .and_then(|table| table.get("dependencies"))
@@ -113,12 +113,13 @@ fn members() -> BTreeMap<String, PathBuf> {
         .collect()
 }
 
-/// The crates of the workspace that `manifest` reaches: those it names in any table, and each
-/// crate that a build of one of them takes, to the end.
-fn reached(manifest: &str) -> BTreeSet<String> {
+/// The crates of the workspace that `manifest` reaches: those it names in any table, with its
+/// inherited entries read from `workspace`, and each crate that a build of one of them takes, to
+/// the end.
+fn reached(manifest: &str, workspace: &str) -> BTreeSet<String> {
     let members = members();
     let mut found = BTreeSet::new();
-    let mut next: Vec<String> = edges(manifest, &here(), &ALL)
+    let mut next: Vec<String> = edges(manifest, &here(), &ALL, workspace)
         .into_iter()
         .filter(|package| members.contains_key(package))
         .collect();
@@ -129,7 +130,7 @@ fn reached(manifest: &str) -> BTreeSet<String> {
         let directory = &members[&package];
         let text = std::fs::read_to_string(directory.join("Cargo.toml")).unwrap();
         next.extend(
-            edges(&text, directory, &BUILT)
+            edges(&text, directory, &BUILT, WORKSPACE)
                 .into_iter()
                 .filter(|package| members.contains_key(package)),
         );
@@ -137,9 +138,9 @@ fn reached(manifest: &str) -> BTreeSet<String> {
     found
 }
 
-/// The refused crates that `manifest` reaches.
-fn refused(manifest: &str) -> Vec<String> {
-    reached(manifest)
+/// The refused crates that `manifest` reaches, with its inherited entries read from `workspace`.
+fn refused(manifest: &str, workspace: &str) -> Vec<String> {
+    reached(manifest, workspace)
         .into_iter()
         .filter(|package| REFUSED.contains(&package.as_str()))
         .collect()
@@ -155,14 +156,14 @@ fn acme_reaches_no_config_state_or_zone() {
             "the scan found the crates of the workspace: {members:?}"
         );
     }
-    let reached = reached(MANIFEST);
+    let reached = reached(MANIFEST, WORKSPACE);
     for crate_name in ["tadoru-core", "file-io", "outbound", "dns-proto"] {
         assert!(
             reached.contains(crate_name),
             "the scan followed the edges of acme: {reached:?}"
         );
     }
-    let refused = refused(MANIFEST);
+    let refused = refused(MANIFEST, WORKSPACE);
     assert!(
         refused.is_empty(),
         "acme reaches the configuration or a store: {refused:?}"
@@ -205,12 +206,35 @@ fn each_form_of_an_edge_to_a_refused_crate_is_found() {
     ];
     for (table, crate_name) in forms {
         let manifest = format!("{package}{table}");
-        let refused = refused(&manifest);
+        let refused = refused(&manifest, WORKSPACE);
         assert!(
             refused.iter().any(|name| name == crate_name),
             "{manifest} gave {refused:?}"
         );
     }
     let outside = format!("{package}[dependencies]\nrustix.workspace = true\n");
-    assert_eq!(refused(&outside), Vec::<String>::new());
+    assert_eq!(refused(&outside, WORKSPACE), Vec::<String>::new());
+}
+
+/// An inherited dependency is read from its entry in `[workspace.dependencies]`: the `package` of
+/// a renamed entry, and the package of the manifest that its path reaches from the root, where
+/// that is not the last segment of the path. Breaks: the entry of the manifest read in place of
+/// the entry of the workspace; the path of the entry read from this crate.
+#[test]
+fn an_inherited_dependency_is_read_from_its_workspace_entry() {
+    let workspace = "[workspace]\nmembers = []\n\n[workspace.dependencies]\n\
+                     stores = { package = \"state\", path = \"crates/state\" }\n\
+                     base = { path = \"crates/core\" }\n";
+    let manifest = "[package]\nname = \"acme\"\n\n[dependencies]\n\
+                    stores.workspace = true\nbase.workspace = true\n";
+    let refused = refused(manifest, workspace);
+    assert!(
+        refused.iter().any(|name| name == "state"),
+        "a renamed entry of the workspace gave {refused:?}"
+    );
+    let named = edges(manifest, &here(), &ALL, workspace);
+    assert!(
+        named.contains("state") && named.contains("tadoru-core"),
+        "the entries of the workspace gave {named:?}"
+    );
 }

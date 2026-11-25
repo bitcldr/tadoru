@@ -694,9 +694,9 @@ mod tests {
         );
     }
 
-    /// A place that the configuration that runs refuses names its cause by its variant: a name
-    /// that is not in `acme_names`, and a value that is not one of a challenge. Break: map the
-    /// error of the record to `Dns01PlaceError::NotHeld`.
+    /// A place that the configuration that runs refuses names its cause in the words of its
+    /// variant: a name that is not in `acme_names`, and a value that is not one of a challenge.
+    /// Break: map the error of the record to `Dns01PlaceError::NotHeld`.
     #[tokio::test]
     async fn the_placement_refuses_by_cause() {
         let (_dir, _manager, live) = served();
