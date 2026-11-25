@@ -14,6 +14,8 @@ use std::time::Duration;
 use metrics::counter;
 use tracing::{debug, warn};
 
+#[cfg(test)]
+mod claim_tests;
 pub mod device;
 pub mod doq;
 pub mod handle;
