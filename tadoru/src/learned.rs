@@ -585,13 +585,86 @@ pub(crate) fn watch(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-pub(crate) mod tests {
+pub(crate) mod testing {
     use super::*;
-    use dns_proto::{Class, Message, Name, RData, Rcode, Record, RecordType, Serial, Ttl};
+    use dns_proto::{Name, Serial};
 
-    fn name(text: &str) -> Name<'static> {
+    pub(crate) fn name(text: &str) -> Name<'static> {
         Name::from_text(text).unwrap()
     }
+
+    pub(crate) fn corp() -> zone::ZoneId {
+        zone::ZoneId::new("corp").unwrap()
+    }
+
+    /// One stub of a revision: its id, its apex, its primaries, and whether it is on.
+    pub(crate) type Wanted<'a> = (&'a str, &'a str, &'a [SocketAddr], bool);
+
+    /// The revision `revision` with the stubs of `stubs`.
+    pub(crate) fn revision(revision: u64, stubs: &[Wanted<'_>]) -> config::Snapshot {
+        let stubs = stubs
+            .iter()
+            .map(|(id, apex, primaries, on)| {
+                zone::StubZone::new(
+                    zone::ZoneId::new(id).unwrap(),
+                    name(apex),
+                    *on,
+                    zone::StubSource::Learned {
+                        primaries: primaries.to_vec(),
+                    },
+                )
+                .unwrap()
+            })
+            .collect();
+        config::Snapshot::new(
+            revision,
+            config::Node::default(),
+            config::Server::default(),
+            config::Blocking::default(),
+            Default::default(),
+            std::collections::BTreeMap::new(),
+            Arc::default(),
+        )
+        .with_stubs(
+            Arc::new(zone::Stubs::without_zones(stubs).unwrap()),
+            Vec::new(),
+        )
+    }
+
+    /// What `corp.example` learned at `refreshed` from `primaries`: `dc1` at 10.0.0.54.
+    pub(crate) fn learned_at(refreshed: SystemTime, primaries: &[SocketAddr]) -> zone::LearnedStub {
+        let servers = zone::StubServers::read(
+            &name("corp.example"),
+            "$TTL 300\n@ IN NS dc1\ndc1 IN A 10.0.0.54\n",
+        )
+        .unwrap();
+        zone::LearnedStub::new(
+            servers,
+            refreshed,
+            zone::StubTimers::of_soa(&soa()),
+            primaries,
+        )
+    }
+
+    pub(crate) fn soa() -> dns_proto::Soa<'static> {
+        dns_proto::Soa {
+            mname: name("dc1.corp.example"),
+            rname: name("admin.corp.example"),
+            serial: Serial::new(1),
+            refresh: 3600,
+            retry: 600,
+            expire: 86_400,
+            minimum: 300,
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::testing::{Wanted, corp, learned_at, name, revision, soa};
+    use super::*;
+    use dns_proto::{Class, Message, Name, RData, Rcode, Record, RecordType, Ttl};
 
     /// A primary of `corp.example` on loopback that holds `dc1.corp.example` at `address`. It
     /// drops the first `drops` copies of each question, and a silent one answers nothing. It
@@ -685,77 +758,12 @@ pub(crate) mod tests {
         primary_with(silent, 0, [10, 0, 0, 53]).await
     }
 
-    fn soa() -> dns_proto::Soa<'static> {
-        dns_proto::Soa {
-            mname: name("dc1.corp.example"),
-            rname: name("admin.corp.example"),
-            serial: Serial::new(1),
-            refresh: 3600,
-            retry: 600,
-            expire: 86_400,
-            minimum: 300,
-        }
-    }
-
     fn client() -> resolver::UpstreamClient {
         resolver::UpstreamClient::new().with_timeout(Duration::from_millis(200))
     }
 
     fn until() -> tokio::time::Instant {
         tokio::time::Instant::now() + Duration::from_secs(10)
-    }
-
-    pub(crate) fn corp() -> zone::ZoneId {
-        zone::ZoneId::new("corp").unwrap()
-    }
-
-    /// One stub of a revision: its id, its apex, its primaries, and whether it is on.
-    pub(crate) type Wanted<'a> = (&'a str, &'a str, &'a [SocketAddr], bool);
-
-    /// The revision `revision` with the stubs of `stubs`.
-    pub(crate) fn revision(revision: u64, stubs: &[Wanted<'_>]) -> config::Snapshot {
-        let stubs = stubs
-            .iter()
-            .map(|(id, apex, primaries, on)| {
-                zone::StubZone::new(
-                    zone::ZoneId::new(id).unwrap(),
-                    name(apex),
-                    *on,
-                    zone::StubSource::Learned {
-                        primaries: primaries.to_vec(),
-                    },
-                )
-                .unwrap()
-            })
-            .collect();
-        config::Snapshot::new(
-            revision,
-            config::Node::default(),
-            config::Server::default(),
-            config::Blocking::default(),
-            Default::default(),
-            std::collections::BTreeMap::new(),
-            Arc::default(),
-        )
-        .with_stubs(
-            Arc::new(zone::Stubs::without_zones(stubs).unwrap()),
-            Vec::new(),
-        )
-    }
-
-    /// What `corp.example` learned at `refreshed` from `primaries`: `dc1` at 10.0.0.54.
-    pub(crate) fn learned_at(refreshed: SystemTime, primaries: &[SocketAddr]) -> zone::LearnedStub {
-        let servers = zone::StubServers::read(
-            &name("corp.example"),
-            "$TTL 300\n@ IN NS dc1\ndc1 IN A 10.0.0.54\n",
-        )
-        .unwrap();
-        zone::LearnedStub::new(
-            servers,
-            refreshed,
-            zone::StubTimers::of_soa(&soa()),
-            primaries,
-        )
     }
 
     /// A start over `dir`, in the order of the binary: the load, the publish, then the task, with
@@ -1332,78 +1340,6 @@ pub(crate) mod tests {
             Arc::strong_count(&ended),
             1,
             "the task outlived the last Live"
-        );
-    }
-
-    /// A start from a `stub.zone` past its expire answers SERVFAIL with code 22 under the stub, at
-    /// once and asking no server, through the settings that the binary builds for the revision.
-    #[tokio::test]
-    async fn a_start_from_an_expired_file_answers_servfail_22() {
-        let primaries: [SocketAddr; 1] = ["192.0.2.53:53".parse().unwrap()];
-        let dir = tempfile::tempdir().unwrap();
-        let expired = learned_at(
-            SystemTime::now() - Duration::from_secs(2 * 86_400),
-            &primaries,
-        );
-        config::learned_stubs::write(dir.path(), &corp(), &expired).unwrap();
-        let held = Arc::new(pipeline::LearnedStubs::default());
-        let start = Start::new(dir.path().to_path_buf(), Arc::clone(&held));
-        let service = pipeline::DnsService::new().with_learned_stubs(Arc::clone(&held));
-        let live = config::Live::starting();
-        let snapshot = revision(1, &[("corp", "corp.example", &primaries, true)]);
-        live.publish_after(snapshot, |snapshot| {
-            start.commit(&snapshot.stubs);
-            service.reload(
-                1,
-                crate::build_settings(snapshot, &crate::Walking::default()),
-            );
-        });
-        let question = dns_proto::Question {
-            name: name("www.corp.example"),
-            qtype: RecordType::A,
-            qclass: Class::IN,
-        };
-        let mut query = Message::query(0x1234, dns_proto::Opcode::QUERY, question);
-        query.edns = Some(dns_proto::Edns::new(1232));
-        query.flags = query.flags.with_recursion_desired(true);
-        let mut bytes = Vec::new();
-        query.write(&mut bytes).unwrap();
-        let context = pipeline::QueryContext {
-            client: pipeline::PeerAddress::new(SocketAddr::from((
-                std::net::Ipv4Addr::LOCALHOST,
-                5353,
-            )))
-            .expect("not mapped"),
-            arrived_on: SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 53)),
-            transport: pipeline::Transport::Udp,
-            max_udp_payload: 1232,
-            received_at: std::time::Instant::now(),
-            client_address: None,
-            relays: pipeline::Relays::Ip {
-                proxy_header: false,
-                http: None,
-            },
-            gate: None,
-        };
-        let asked = std::time::Instant::now();
-        let mut out = Vec::new();
-        service.handle(&bytes, context, &mut out).await;
-        let answer = Message::parse(&out).unwrap();
-        assert_eq!(answer.rcode(), Rcode::SERVFAIL);
-        let codes: Vec<dns_proto::InfoCode> = answer
-            .edns
-            .as_ref()
-            .map(|edns| {
-                edns.extended_errors()
-                    .filter_map(Result::ok)
-                    .map(|error| error.code())
-                    .collect()
-            })
-            .unwrap_or_default();
-        assert_eq!(codes, [dns_proto::InfoCode::NO_REACHABLE_AUTHORITY]);
-        assert!(
-            asked.elapsed() < Duration::from_millis(500),
-            "a server was asked"
         );
     }
 

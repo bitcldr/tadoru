@@ -695,13 +695,81 @@ fn wait_after_skip(skips: u32) -> Duration {
 }
 
 #[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// Somewhere to keep what was logged, so the test can read it.
+    #[derive(Clone, Default)]
+    pub(crate) struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Kept {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
+        type Writer = Self;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    impl Kept {
+        /// What was logged so far.
+        pub(crate) fn text(&self) -> String {
+            String::from_utf8_lossy(
+                &self
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            )
+            .into_owned()
+        }
+
+        /// A subscriber that writes here, from `level` up, with no colors.
+        ///
+        /// It keeps a second dispatcher alive for the whole test binary first. With one dispatcher
+        /// registered, `tracing` reads the interest of a callsite that it meets for the first time
+        /// from the default of the thread that meets it. A test on another thread, with no
+        /// subscriber, can meet a callsite of the task first, while this test runs: the callsite
+        /// then reads as never wanted, and this test logs nothing. With two dispatchers, the
+        /// interest comes from every dispatcher alive, this one included. Found as a test that
+        /// logged nothing in about one full run in twelve.
+        pub(crate) fn subscriber(&self, level: tracing::Level) -> impl tracing::Subscriber + use<> {
+            static SECOND: std::sync::LazyLock<tracing::Dispatch> =
+                std::sync::LazyLock::new(|| {
+                    tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
+                });
+            std::sync::LazyLock::force(&SECOND);
+            tracing_subscriber::fmt()
+                .with_writer(self.clone())
+                .with_ansi(false)
+                .with_max_level(level)
+                .finish()
+        }
+    }
+}
+
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-pub(crate) mod tests {
+mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
     use dns_proto::{Class, Message, Opcode, Question};
     use pipeline::{QueryContext, Relays, Response, Settings, Transport};
 
+    use super::testing::Kept;
     use super::*;
 
     /// The zones of `example.test`, with `lines` after its SOA and NS. The SOA denies for `minimum`
@@ -794,68 +862,6 @@ pub(crate) mod tests {
     fn counts_down(ttl: u32, seconds: u32, before: Instant) -> bool {
         let passed = u32::try_from(before.elapsed().as_secs()).unwrap_or(u32::MAX);
         ttl <= seconds && ttl.saturating_add(passed).saturating_add(1) >= seconds
-    }
-
-    /// Somewhere to keep what was logged, so the test can read it.
-    #[derive(Clone, Default)]
-    pub(crate) struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for Kept {
-        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-            self.0
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .extend_from_slice(buffer);
-            Ok(buffer.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Kept {
-        type Writer = Self;
-
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
-    impl Kept {
-        /// What was logged so far.
-        pub(crate) fn text(&self) -> String {
-            String::from_utf8_lossy(
-                &self
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone(),
-            )
-            .into_owned()
-        }
-
-        /// A subscriber that writes here, from `level` up, with no colors.
-        ///
-        /// It keeps a second dispatcher alive for the whole test binary first. With one dispatcher
-        /// registered, `tracing` reads the interest of a callsite that it meets for the first time
-        /// from the default of the thread that meets it. A test on another thread, with no
-        /// subscriber, can meet a callsite of the task first, while this test runs: the callsite
-        /// then reads as never wanted, and this test logs nothing. With two dispatchers, the
-        /// interest comes from every dispatcher alive, this one included. Found as a test that
-        /// logged nothing in about one full run in twelve.
-        pub(crate) fn subscriber(&self, level: tracing::Level) -> impl tracing::Subscriber + use<> {
-            static SECOND: std::sync::LazyLock<tracing::Dispatch> =
-                std::sync::LazyLock::new(|| {
-                    tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
-                });
-            std::sync::LazyLock::force(&SECOND);
-            tracing_subscriber::fmt()
-                .with_writer(self.clone())
-                .with_ansi(false)
-                .with_max_level(level)
-                .finish()
-        }
     }
 
     fn key(owner: &str) -> OwnerKey {

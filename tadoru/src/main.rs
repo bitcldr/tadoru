@@ -1989,7 +1989,7 @@ fn notify_client_of(
         .walking
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    notify::task::clients(walking.sockets.clone(), Arc::clone(&walking.case_marks))
+    clients(walking.sockets.clone(), Arc::clone(&walking.case_marks))
 }
 
 /// The three routes that the query path answers: the cache, the blocking search and the DNS client.
@@ -2644,6 +2644,16 @@ fn outbound_client(
         settings,
         marks,
     )
+}
+
+/// The client of each revision for the task of the binary: the one of the walk, with the source
+/// addresses and the excluded ports of the `node.toml` of the revision, and the socket budget of
+/// the run, `sockets`, which every revision shares.
+fn clients(
+    sockets: resolver::SocketBudget,
+    marks: Arc<resolver::CaseMarks>,
+) -> impl Fn(&config::Snapshot) -> UpstreamClient + Send + 'static {
+    move |snapshot| outbound_client(&snapshot.server, &snapshot.node, &sockets, &marks)
 }
 
 /// `client`, writing each name in a random case where `server.toml` says so, with the marks both
@@ -4581,6 +4591,10 @@ fn refuse_a_lost_pointer(
 mod tests {
     use super::*;
 
+    /// The start logs a damaged anchor file by its line alone, in each form of the log.
+    mod damaged_anchor_log;
+    /// A start from an expired `stub.zone` answers SERVFAIL through `build_settings`.
+    mod expired_start;
     /// Each stage of the checks of this machine refuses with the variant of its cause.
     mod machine_refusals;
     /// The update check through the commit of a revision and the start.
@@ -7156,11 +7170,11 @@ mod tests {
             ..test_reload(&runtime, dir.path())
         };
         let primaries: [SocketAddr; 1] = ["192.0.2.53:53".parse().unwrap()];
-        let corp = learned::tests::corp();
-        let file = learned::tests::learned_at(std::time::SystemTime::now(), &primaries);
+        let corp = learned::testing::corp();
+        let file = learned::testing::learned_at(std::time::SystemTime::now(), &primaries);
         config::learned_stubs::write(dir.path(), &corp, &file).unwrap();
         let wanted = [("corp", "corp.example", &primaries[..], true)];
-        reload.commit(&learned::tests::revision(1, &wanted));
+        reload.commit(&learned::testing::revision(1, &wanted));
         assert_eq!(held.get(&corp).as_deref(), Some(&file));
     }
 
@@ -7181,7 +7195,7 @@ mod tests {
         let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
         let handle = recorder.handle();
         metrics::with_local_recorder(&recorder, || {
-            reload.commit(&learned::tests::revision(1, &[]));
+            reload.commit(&learned::testing::revision(1, &[]));
         });
         let text = handle.render();
         assert!(text.contains("dns_blocking_setting_disabled 0\n"), "{text}");
@@ -7340,7 +7354,7 @@ mod tests {
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let switch = Arc::new(arc_swap::ArcSwap::from_pointee(tadoru_core::Switch::On));
-        let kept = aname::tests::Kept::default();
+        let kept = aname::testing::Kept::default();
         let lines = |reload: &Reload, revision: u64, enabled: bool| {
             let before = kept.text().len();
             tracing::subscriber::with_default(kept.subscriber(tracing::Level::INFO), || {
@@ -7421,7 +7435,7 @@ mod tests {
             .build()
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let kept = aname::tests::Kept::default();
+        let kept = aname::testing::Kept::default();
         let node = zone_reach::tests::node(
             "allow_recursion = [\"192.168.1.0/24\", \"2001:db8:1234::/48\"]\n",
         );
@@ -7494,7 +7508,7 @@ mod tests {
             ..test_reload(&runtime, dir.path())
         };
         let address = listeners::tests::free_address();
-        let kept = aname::tests::Kept::default();
+        let kept = aname::testing::Kept::default();
         // The lines that each commit logged with "needs a restart".
         let commit = |revision: u64, lines: &str| {
             let text = format!("listen = [\"{address}\"]\nmetrics_listen = \"\"\n{lines}");
@@ -7569,7 +7583,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let reload = test_reload(&runtime, dir.path());
         let address = listeners::tests::free_address();
-        let kept = aname::tests::Kept::default();
+        let kept = aname::testing::Kept::default();
         let commit = |revision: u64, lines: &str| {
             let text = format!("listen = [\"{address}\"]\nmetrics_listen = \"\"\n{lines}");
             let raw: config::raw::Node = toml::from_str(&text).unwrap();
@@ -7644,7 +7658,7 @@ mod tests {
             listeners::tests::free_address(),
             listeners::tests::free_address(),
         );
-        let kept = aname::tests::Kept::default();
+        let kept = aname::testing::Kept::default();
         let commit = |revision: u64, listen: &str| {
             let text = format!("listen = [{listen}]\nmetrics_listen = \"\"\n");
             let raw: config::raw::Node = toml::from_str(&text).unwrap();

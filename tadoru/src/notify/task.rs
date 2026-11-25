@@ -362,8 +362,8 @@ impl Notifier {
 
 /// Start the task of NOTIFY over the zones of `live`, as the binary does once the start can no
 /// longer fail and zone transfers are open. `service` gives the places that
-/// transfers hold, and `client_of` the client of each revision, which [`clients`] makes. Dropping
-/// the [`Notifier`] stops the task too, without the wait of [`Notifier::stop`].
+/// transfers hold, and `client_of` the client of each revision, which `clients` of the binary
+/// makes. Dropping the [`Notifier`] stops the task too, without the wait of [`Notifier::stop`].
 pub(crate) fn start(
     service: pipeline::DnsService,
     live: &Arc<config::Live>,
@@ -388,16 +388,6 @@ fn guarded(task: JoinHandle<()>, stop: oneshot::Sender<()>) -> Notifier {
         }
     });
     Notifier { stop, ended }
-}
-
-/// The client of each revision for the task of the binary: the one of the walk, with the source
-/// addresses and the excluded ports of the `node.toml` of the revision, and the socket budget of
-/// the run, `sockets`, which every revision shares.
-pub(crate) fn clients(
-    sockets: resolver::SocketBudget,
-    marks: Arc<resolver::CaseMarks>,
-) -> impl Fn(&config::Snapshot) -> UpstreamClient + Send + 'static {
-    move |snapshot| crate::outbound_client(&snapshot.server, &snapshot.node, &sockets, &marks)
 }
 
 /// The task of NOTIFY over the zones of `live`, with no stop: it ends where the `Live` goes.

@@ -138,11 +138,17 @@ fn transferring_server() -> config::Server {
     config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap()
 }
 
-/// The revision `revision` with `zones_of`, which `service` serves first, as the binary builds its
-/// settings, so a secondary that a NOTIFY of it reaches transfers the new serial.
+/// The revision `revision` with `zones_of`, which `service` serves first, with the settings that a
+/// transfer reads, copied from the snapshot as the binary copies them, so a secondary that a
+/// NOTIFY of it reaches transfers the new serial.
 fn served(service: &DnsService, revision: u64, zones_of: Vec<Zone>) -> config::Snapshot {
     let snapshot = snapshot(revision, transferring_server(), zones_of);
-    let settings = crate::build_settings(&snapshot, &crate::Walking::default());
+    let settings = pipeline::Settings {
+        zone_query_from: snapshot.server.zone_defaults().query_from().to_vec(),
+        zone_transfer: snapshot.server.zone_defaults().transfer().clone(),
+        zones: Arc::clone(&snapshot.zones),
+        ..pipeline::Settings::default()
+    };
     service.reload(revision, settings);
     snapshot
 }

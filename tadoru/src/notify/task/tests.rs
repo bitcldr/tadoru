@@ -13,7 +13,8 @@ use tokio::sync::mpsc;
 use zone::{NotifyTargets, Overrides, Zone, ZoneId, Zones};
 
 use super::*;
-use crate::aname::tests::Kept;
+use crate::aname::testing::Kept;
+use crate::clients;
 
 mod transfers;
 

@@ -19,7 +19,7 @@ use super::fakes::{
     json as ok, yielding,
 };
 use super::*;
-use crate::aname::tests::Kept;
+use crate::aname::testing::Kept;
 use crate::release_check::{Draws, Parts, Reason, ReleaseCheck, Source, Wall};
 
 const RUNNING: &str = "0.1.0";
