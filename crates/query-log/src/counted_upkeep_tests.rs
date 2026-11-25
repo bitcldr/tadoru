@@ -51,9 +51,9 @@ fn counted_hours(connection: &Connection) -> Vec<i64> {
 fn the_prune_by_age_takes_the_counts_of_whole_hours() {
     let log = log();
     flush_counts(&log, &[count(HOUR + 5, Transport::Udp)]);
-    prune_by_age(&log.writer, HOUR + HOUR_MS / 2).unwrap();
+    prune_by_age(&log.writer, HOUR + HOUR_MS / 2, 10_000).unwrap();
     assert_eq!(counted_hours(&log.writer), [HOUR]);
-    prune_by_age(&log.writer, HOUR + HOUR_MS).unwrap();
+    prune_by_age(&log.writer, HOUR + HOUR_MS, 10_000).unwrap();
     assert!(counted_hours(&log.writer).is_empty());
 }
 

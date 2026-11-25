@@ -126,13 +126,26 @@ pub(crate) fn weight_of_hour(connection: &Connection, hour: i64) -> Result<Strin
 /// that row. The prune deletes by time, so after the clock steps back the rows that stay need not
 /// be the newest ids, and the smallest id that stays is what decides. Where no row stays, no run
 /// goes.
+///
+/// Then the oldest run left goes where its N is 1, as a row before every run weighs 1: so a log
+/// that sampled and went back to one in 1 has no run once its sampled rows are gone, and its lists
+/// read no weight again.
 pub(crate) fn prune(connection: &Connection) -> Result<usize, StoreError> {
-    connection
+    let failed = |error: rusqlite::Error| StoreError::failed("pruning the runs of N", &error);
+    let before = connection
         .execute(
             "DELETE FROM sample_runs WHERE first_id <
                  (SELECT MAX(first_id) FROM sample_runs
                    WHERE first_id <= (SELECT MIN(id) FROM queries))",
             [],
         )
-        .map_err(|error| StoreError::failed("pruning the runs of N", &error))
+        .map_err(failed)?;
+    let of_one = connection
+        .execute(
+            "DELETE FROM sample_runs
+              WHERE first_id = (SELECT MIN(first_id) FROM sample_runs) AND one_in = 1",
+            [],
+        )
+        .map_err(failed)?;
+    Ok(before + of_one)
 }

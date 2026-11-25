@@ -5083,12 +5083,25 @@ fn prune_within(
     // A last chunk that was full and no chunk after it: the budget, the cap or the room stopped
     // the prune by age with old rows likely left.
     age_left |= full;
-    // The counts of the hours that the cutoff passed whole go with their rows.
-    if admit::steps::may_run(connection, path)
-        && let Err(error) = counted::prune_by_age(connection, cutoff)
+    // The counts of the hours that the cutoff passed whole go with their rows, whole hours a step,
+    // each step within its room and the budget, as the rows go.
+    let mut counted_aged = 0;
+    while counted_aged < PRUNE_ROWS && deadline.may_go() && admit::steps::may_run(connection, path)
     {
-        tracing::warn!(target: TARGET, %error, "could not prune the counts of the query log by age");
+        match counted::prune_by_age(connection, cutoff, chunk) {
+            Ok(0) => break,
+            Ok(removed) => {
+                counted_aged += i64::try_from(removed).unwrap_or(0);
+                deadline.stepped(upkeep::Step::AgeChunk);
+                step_back(connection, path);
+            }
+            Err(error) => {
+                tracing::warn!(target: TARGET, %error, "could not prune the counts of the query log by age");
+                break;
+            }
+        }
     }
+    age_left |= counted::left_by_age(connection, cutoff);
 
     // By size, oldest first, and bounded the same way.
     //

@@ -161,6 +161,11 @@ fn a_flush_stays_within_its_bound() {
         }
         flush(&log.writer, &map.take(), Privacy::STORE_ALL).unwrap();
     }
+    // Thin the leaves first, so each value that the flush touches sits on a sparse leaf of its own,
+    // and its delete can balance the leaf with its siblings.
+    log.writer
+        .execute_batch("DELETE FROM queries_counted WHERE facet = 2 AND value % 50 <> 7")
+        .unwrap();
     let mut map = Counts::default();
     for &hour in &hours {
         let facts = QueryFacts {
@@ -446,9 +451,158 @@ fn the_prune_by_age_keeps_the_counts_while_a_row_of_their_hour_stays() {
     let log = log();
     log.write(&[t::row(question(HOUR + 10, "a.example.", Source::Forwarded))]);
     flush_counts(&log, &[count(HOUR + 20)]);
-    prune_by_age(&log.writer, HOUR + 2 * HOUR_MS).unwrap();
+    prune_by_age(&log.writer, HOUR + 2 * HOUR_MS, 10_000).unwrap();
     assert!(rows_of(&log.writer, "queries_counted") > 0);
     log.writer.execute_batch("DELETE FROM queries").unwrap();
-    prune_by_age(&log.writer, HOUR + 2 * HOUR_MS).unwrap();
+    prune_by_age(&log.writer, HOUR + 2 * HOUR_MS, 10_000).unwrap();
     assert_eq!(rows_of(&log.writer, "queries_counted"), 0);
+}
+
+/// The prune by age of 300 hours of counts, with one row in the newest hour and a cutoff past them
+/// all, goes in steps: each takes the hours of one chunk at most, and grows the write-ahead log by
+/// no more than the reserve of a store of 16 MiB, with `secure_delete` on. Break: delete every
+/// hour of the cutoff at once, and one step writes far past the reserve.
+#[test]
+fn the_prune_by_age_of_counts_goes_in_steps_within_the_reserve() {
+    let log = log();
+    log.writer
+        .pragma_update(None, "secure_delete", true)
+        .unwrap();
+    log.writer
+        .pragma_update(None, "wal_autocheckpoint", 0)
+        .unwrap();
+    let hours: Vec<i64> = (0..300).map(|at| HOUR + at * HOUR_MS).collect();
+    for &hour in &hours {
+        let mut map = Counts::default();
+        for qtype in 1..=300 {
+            let facts = QueryFacts {
+                elapsed: Duration::from_micros(100),
+                ..t::facts(hour, qtype, 0, Source::Forwarded)
+            };
+            map.add(
+                &QueryCount::new(&facts, Privacy::STORE_ALL),
+                Privacy::STORE_ALL,
+            );
+        }
+        flush(&log.writer, &map.take(), Privacy::STORE_ALL).unwrap();
+    }
+    let newest = hours[hours.len() - 1];
+    log.write(&[t::row(question(
+        newest + 1,
+        "a.example.",
+        Source::Forwarded,
+    ))]);
+    let room = Room::new(16).unwrap();
+    let chunk = admit::Budget::memory(room).rows;
+    let reserve = admit::reserve(room);
+    let wal = PathBuf::from(format!("{}-wal", log.path.display()));
+    let mut steps = 0;
+    loop {
+        log.writer
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+            .unwrap();
+        let before = rows_of(&log.writer, "queries_counted");
+        let removed = prune_by_age(&log.writer, newest + HOUR_MS, chunk).unwrap();
+        if removed == 0 {
+            break;
+        }
+        steps += 1;
+        let grown = std::fs::metadata(&wal).map_or(0, |metadata| metadata.len());
+        assert!(
+            grown <= reserve,
+            "step {steps} grew the log by {grown}, past {reserve}"
+        );
+        let hours_per_step = (chunk / 512).max(1);
+        assert!(
+            before - rows_of(&log.writer, "queries_counted") <= hours_per_step * 300,
+            "step {steps} took more than {hours_per_step} hours"
+        );
+    }
+    assert!(steps > 1, "the prune took every hour in {steps} step");
+    // The counts of the hour of the row that stays are kept.
+    let left: i64 = log
+        .writer
+        .query_row(
+            "SELECT COUNT(DISTINCT hour) FROM queries_counted",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 1);
+}
+
+/// A log that sampled at one in 10 and went back to one in 1 has no run once its sampled rows are
+/// gone, so its lists read no weight, as in a log that never sampled. Break: keep the oldest run
+/// whatever its N, and a run of 1 stays for good.
+#[test]
+fn a_log_back_to_one_in_one_drops_its_runs() {
+    let log = log();
+    let row = |at: i64, n: u32| {
+        t::row(question(at, "a.example.", Source::Forwarded)).kept_one_in(OneIn::of(n))
+    };
+    log.write(&[row(HOUR + 1, 10), row(HOUR + 2, 10)]);
+    log.write(&[row(HOUR + 10, 1), row(HOUR + 11, 1)]);
+    assert_eq!(rows_of(&log.writer, "sample_runs"), 2);
+    log.writer
+        .execute("DELETE FROM queries WHERE at < ?1", [HOUR + 10])
+        .unwrap();
+    runs::prune(&log.writer).unwrap();
+    assert_eq!(rows_of(&log.writer, "sample_runs"), 0);
+    assert_eq!(runs::weight_of_hour(&log.writer, HOUR).unwrap(), "1");
+}
+
+/// An hour of counts alone, past the oldest hour that names a key, says names are missing, folded
+/// and live: its list holds only `other`, as an hour whose names a switch or a purge took. The
+/// manual says so for a sampled log. Break: leave the sampled hours out of the folded check, and
+/// the folded read says no name is missing.
+#[test]
+fn an_hour_of_counts_alone_says_names_are_missing() {
+    let log = log();
+    let next = HOUR + HOUR_MS;
+    log.write(&[
+        t::row(question(HOUR + 1, "a.example.", Source::Forwarded)).kept_one_in(OneIn::of(10))
+    ]);
+    flush_counts(&log, &[count(next + 1), count(next + 2)]);
+    let live = log
+        .reader
+        .top_at(Top::Domains, HOUR, next, 10, next + HOUR_MS / 2)
+        .unwrap();
+    assert_eq!(live.names_since, Some(HOUR));
+    assert!(live.names_missing, "live: {live:?}");
+    log.fold();
+    let folded = log
+        .reader
+        .top_at(Top::Domains, HOUR, next, 10, LATER)
+        .unwrap();
+    assert!(folded.names_missing, "folded: {folded:?}");
+}
+
+/// The fold of a redaction of `client` counts the lists of the hours of counts alone that wait: an
+/// hour that holds no row gets its `other` list all the same. So two such hours need more pages
+/// than two hours of updates alone, which get no list. Break: drop the hours of counts alone from
+/// the lists of the figure, and the two need the same pages.
+#[test]
+fn the_figure_of_a_redaction_counts_the_lists_of_hours_of_counts() {
+    let next = HOUR + HOUR_MS;
+    let counts = log();
+    flush_counts(&counts, &[count(HOUR + 1), count(next + 1)]);
+    let updates = log();
+    updates.write(&[HOUR + 1, next + 1].map(|at| {
+        t::row(QueryFacts {
+            kind: Kind::Update,
+            ..question(at, "zone.example.", Source::Local)
+        })
+    }));
+    let pages = |log: &Log| {
+        let shape = room::redaction::shape(&log.writer).unwrap();
+        room::redaction::waiting_fold(&log.writer, &shape, None, &|| false)
+            .unwrap()
+            .new_pages
+    };
+    assert!(
+        pages(&counts) > pages(&updates),
+        "{} <= {}",
+        pages(&counts),
+        pages(&updates)
+    );
 }

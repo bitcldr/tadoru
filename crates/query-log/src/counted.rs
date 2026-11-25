@@ -240,10 +240,11 @@ pub(crate) struct Span {
 #[derive(Debug)]
 pub(crate) struct Counts {
     values: BTreeMap<(i64, Facet, i64), Tally>,
-    /// The distinct values of each facet of each hour in the map, past which a new type or code
-    /// goes under [`OVER_THE_CAP`] here already, so the map and the bound of its flush stay small
-    /// under a flood.
-    distinct: BTreeMap<(i64, Facet), i64>,
+    /// The types and the codes of each recent hour, in the file and in the map, past whose cap a
+    /// new one goes under [`OVER_THE_CAP`] here already, so a flood keeps the map and the bound of
+    /// its flush small in every window of a flush, not the first alone. Kept across flushes, and
+    /// seeded from the file at the first count of an hour ([`Counts::needs_seed`]).
+    seen: BTreeMap<(i64, Facet), std::collections::BTreeSet<i64>>,
     spans: BTreeMap<i64, Span>,
     last_flush: Instant,
 }
@@ -252,7 +253,7 @@ impl Default for Counts {
     fn default() -> Self {
         Self {
             values: BTreeMap::new(),
-            distinct: BTreeMap::new(),
+            seen: BTreeMap::new(),
             spans: BTreeMap::new(),
             last_flush: Instant::now(),
         }
@@ -266,16 +267,16 @@ impl Counts {
         let hour = count.at.div_euclid(HOUR_MS).saturating_mul(HOUR_MS);
         let elapsed_us = i64::try_from(count.elapsed.as_micros()).unwrap_or(i64::MAX);
         let mut put = |facet: Facet, value: i64, elapsed: i64| {
-            let known = self.values.contains_key(&(hour, facet, value));
             let value = match facet.cap() {
-                Some(cap) if !known && value != OVER_THE_CAP => {
-                    let distinct = self.distinct.entry((hour, facet)).or_insert(0);
-                    match *distinct >= cap {
-                        true => OVER_THE_CAP,
-                        false => {
-                            *distinct += 1;
+                Some(cap) if value != OVER_THE_CAP => {
+                    let seen = self.seen.entry((hour, facet)).or_default();
+                    let cap = usize::try_from(cap).unwrap_or(usize::MAX);
+                    match seen.contains(&value) || seen.len() < cap {
+                        true => {
+                            seen.insert(value);
                             value
                         }
+                        false => OVER_THE_CAP,
                     }
                 }
                 _ => value,
@@ -318,13 +319,34 @@ impl Counts {
     }
 
     /// Whether a flush is due: counts that wait [`FLUSH_EVERY`] since the last flush, or a map past
-    /// [`MOST_VALUES`].
-    pub(crate) fn due(&self) -> bool {
-        !self.is_empty()
-            && (self.last_flush.elapsed() >= FLUSH_EVERY || self.values.len() > MOST_VALUES)
+    /// `most` values, which is [`MOST_VALUES`] on the disk and less in memory, so a flush fits the
+    /// reserve of its room.
+    pub(crate) fn due(&self, most: usize) -> bool {
+        !self.is_empty() && (self.last_flush.elapsed() >= FLUSH_EVERY || self.values.len() > most)
     }
 
-    /// How many values a flush of the map writes at most, for the bound of its room.
+    /// Whether the counts of `hour` have no types and codes known yet, so the caller seeds them
+    /// from the file first.
+    pub(crate) fn needs_seed(&self, hour: i64) -> bool {
+        !self.seen.contains_key(&(hour, Facet::Type))
+    }
+
+    /// The types and the codes that the file holds for `hour`, before its first count of this
+    /// process.
+    pub(crate) fn seed(&mut self, hour: i64, stored: Vec<(Facet, i64)>) {
+        self.seen.entry((hour, Facet::Type)).or_default();
+        self.seen.entry((hour, Facet::Code)).or_default();
+        for (facet, value) in stored {
+            if let Some(seen) = self.seen.get_mut(&(hour, facet))
+                && value != OVER_THE_CAP
+            {
+                seen.insert(value);
+            }
+        }
+    }
+
+    /// How many values a flush of the map writes at most.
+    #[cfg(test)]
     pub(crate) fn values(&self) -> usize {
         self.values.len()
     }
@@ -332,7 +354,12 @@ impl Counts {
     /// Take the map for a flush, and start the time of the next one.
     pub(crate) fn take(&mut self) -> Taken {
         self.last_flush = Instant::now();
-        self.distinct.clear();
+        // The types and codes of the hours before the last two of the map go: no count reaches
+        // them again but a late one, which the file caps at its flush.
+        if let Some(&newest) = self.spans.keys().next_back() {
+            self.seen
+                .retain(|(hour, _), _| *hour >= newest - 2 * HOUR_MS);
+        }
         Taken {
             values: std::mem::take(&mut self.values),
             spans: std::mem::take(&mut self.spans),
@@ -348,6 +375,39 @@ pub(crate) struct Taken {
 }
 
 impl Taken {
+    /// How many values the flush writes.
+    pub(crate) fn values(&self) -> usize {
+        self.values.len()
+    }
+
+    /// The map cut in pieces of `most` values at most, in the order of the keys, for a store in
+    /// memory whose reserve does not hold the flush of the whole. Each piece holds the questions
+    /// of its hours that its values of [`Facet::How`] count, with the times of the hour.
+    pub(crate) fn pieces(self, most: usize) -> Vec<Taken> {
+        let most = most.max(1);
+        let mut pieces: Vec<Taken> = Vec::new();
+        for (key, tally) in self.values {
+            if pieces.last().is_none_or(|piece| piece.values.len() >= most) {
+                pieces.push(Taken::default());
+            }
+            let Some(piece) = pieces.last_mut() else {
+                continue;
+            };
+            piece.values.insert(key, tally);
+            let (hour, facet, _) = key;
+            if let Some(span) = self.spans.get(&hour) {
+                let held = piece.spans.entry(hour).or_insert(Span {
+                    questions: 0,
+                    ..*span
+                });
+                if facet == Facet::How {
+                    held.questions = held.questions.saturating_add(tally.count);
+                }
+            }
+        }
+        pieces
+    }
+
     /// The questions of each hour, and their times, for a flush that did not commit.
     pub(crate) fn spans(&self) -> impl Iterator<Item = &Span> {
         self.spans.values()
@@ -594,33 +654,60 @@ pub(crate) enum When {
 impl super::Sink<'_> {
     /// Add one count to the map of the writer.
     pub(crate) fn count(&self, count: &QueryCount) {
-        self.counts.borrow_mut().add(count, self.privacy.reading());
+        let hour = count.at.div_euclid(HOUR_MS).saturating_mul(HOUR_MS);
+        let mut counts = self.counts.borrow_mut();
+        if counts.needs_seed(hour) {
+            counts.seed(hour, stored_values(self.connection, hour));
+        }
+        counts.add(count, self.privacy.reading());
+    }
+
+    /// The most values of a flush: on the disk [`MOST_VALUES`], and in memory as many as the bound
+    /// of a flush fits in the reserve of the room, so a flush is due before it passes it.
+    fn most_values(&self) -> usize {
+        let Some(held) = self.memory else {
+            return MOST_VALUES;
+        };
+        let reserve = super::admit::reserve(held.room());
+        let mut most = 1;
+        while most < MOST_VALUES && super::admit::flush_bound(most as u64 * 2 + 5) <= reserve {
+            most *= 2;
+        }
+        most
     }
 
     /// Flush the counts `when` says. A flush that does not commit, or that a store in memory has no
     /// room for, loses its counts, and counts them lost over the times of their hours.
     pub(crate) fn flush_counts(&self, when: When) {
         let mut counts = self.counts.borrow_mut();
+        let most = self.most_values();
         let go = match when {
-            When::Due => counts.due(),
+            When::Due => counts.due(most),
             When::Now => !counts.is_empty(),
         };
         if !go {
             return;
         }
-        let bound = super::admit::flush_bound(counts.values() as u64);
         let taken = counts.take();
         drop(counts);
-        if self.memory.is_some()
-            && let Err(loss) = self.admits(bound)
-        {
-            let loss = loss.map_or(super::Loss::StoreFull, |_| super::Loss::StoreUnmeasured);
-            self.lose(&taken, loss);
-            return;
-        }
-        if let Err(error) = flush(self.connection, &taken, self.privacy.reading()) {
-            tracing::error!(target: TARGET, %error, questions = taken.questions(), "could not write the counts of the query log");
-            self.lose(&taken, super::Loss::WriteFailed);
+        // In memory each piece fits the reserve, and is admitted on its own, as a batch of rows is
+        // cut in pieces. A piece with no room is lost, and the next ones are tried.
+        let pieces = match self.memory {
+            Some(_) => taken.pieces(most),
+            None => vec![taken],
+        };
+        for piece in pieces {
+            if self.memory.is_some()
+                && let Err(loss) = self.admits(super::admit::flush_bound(piece.values() as u64))
+            {
+                let loss = loss.map_or(super::Loss::StoreFull, |_| super::Loss::StoreUnmeasured);
+                self.lose(&piece, loss);
+                continue;
+            }
+            if let Err(error) = flush(self.connection, &piece, self.privacy.reading()) {
+                tracing::error!(target: TARGET, %error, questions = piece.questions(), "could not write the counts of the query log");
+                self.lose(&piece, super::Loss::WriteFailed);
+            }
         }
     }
 
@@ -639,17 +726,37 @@ impl super::Sink<'_> {
     }
 }
 
-/// Delete the counted rows of the hours that end at or before `cutoff`, the cutoff of the rows by
-/// age, and at or before the oldest row that stays: a prune by age that stopped early leaves rows
-/// of an hour, and the counts of that hour stay with them.
-pub(crate) fn prune_by_age(connection: &Connection, cutoff: i64) -> Result<usize, StoreError> {
+/// Delete the counted rows of the oldest whole hours that end at or before `cutoff`, the cutoff of
+/// the rows by age, and at or before the oldest row that stays: a prune by age that stopped early
+/// leaves rows of an hour, and the counts of that hour stay with them. At most the hours of one
+/// `chunk` of rows, a few hundred counted rows an hour, and at least one hour, so the caller
+/// deletes in steps, each within its room.
+pub(crate) fn prune_by_age(
+    connection: &Connection,
+    cutoff: i64,
+    chunk: i64,
+) -> Result<usize, StoreError> {
     connection
         .execute(
-            "DELETE FROM queries_counted
-              WHERE hour <= MIN(?1, COALESCE((SELECT MIN(at) FROM queries), ?1)) - ?2",
-            params![cutoff, HOUR_MS],
+            "DELETE FROM queries_counted WHERE hour IN
+                 (SELECT DISTINCT hour FROM queries_counted
+                   WHERE hour <= MIN(?1, COALESCE((SELECT MIN(at) FROM queries), ?1)) - ?2
+                   ORDER BY hour LIMIT MAX(1, ?3 / 512))",
+            params![cutoff, HOUR_MS, chunk],
         )
         .map_err(|error| StoreError::failed("pruning the counts by age", &error))
+}
+
+/// Whether counted rows of an hour that the prune by age takes are left.
+pub(crate) fn left_by_age(connection: &Connection, cutoff: i64) -> bool {
+    connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM queries_counted
+                 WHERE hour <= MIN(?1, COALESCE((SELECT MIN(at) FROM queries), ?1)) - ?2)",
+            params![cutoff, HOUR_MS],
+            |row| row.get(0),
+        )
+        .unwrap_or(false)
 }
 
 /// Delete at most `chunk` counted rows of the hours older than every row, oldest hour first, for
@@ -679,6 +786,31 @@ pub(crate) fn clear_transports(connection: &Connection) -> Result<usize, StoreEr
             [Facet::Transport.number()],
         )
         .map_err(|error| StoreError::failed("clearing the transports of the counts", &error))
+}
+
+/// The types and the codes that the file holds for `hour`, to seed the map. A read that fails seeds
+/// none, and the flush caps the hour in the file all the same.
+fn stored_values(connection: &Connection, hour: i64) -> Vec<(Facet, i64)> {
+    let read = || -> rusqlite::Result<Vec<(Facet, i64)>> {
+        let mut statement = connection.prepare_cached(
+            "SELECT facet, value FROM queries_counted WHERE hour = ?1 AND facet IN (?2, ?3)",
+        )?;
+        let rows = statement.query_map(
+            params![hour, Facet::Type.number(), Facet::Code.number()],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )?;
+        rows.map(|row| {
+            row.map(|(facet, value)| {
+                let facet = match facet == Facet::Type.number() {
+                    true => Facet::Type,
+                    false => Facet::Code,
+                };
+                (facet, value)
+            })
+        })
+        .collect()
+    };
+    read().unwrap_or_default()
 }
 
 /// The files whose writer ended at a queue that closed, for the test that the counts that wait are

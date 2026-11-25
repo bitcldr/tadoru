@@ -746,6 +746,64 @@ fn a_flush_with_no_room_counts_its_questions_lost() {
     ));
 }
 
+/// A flood of random types at one in N, in a store in memory with little room left: three windows
+/// of 300 counts each, through the writer's own steps, a count and a flush when due. Each flush is
+/// cut in pieces that fit the reserve, and the types past the cap of the hour go under -1 in the
+/// map already, so nothing is lost and the hour holds every question. Break: admit the whole map
+/// at once, with the bound of the disk, and the flush is refused.
+#[test]
+fn a_flood_of_types_in_memory_loses_no_count() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let (placed, mut connection) = placed(&roots);
+    let held = placed.file.held().unwrap();
+    let stage = Stage::new(Lifecycle::Ready);
+    let (dropped, privacy, live) = (Arc::<Dropped>::default(), everything(), Live::default());
+    let sink = Sink {
+        connection: &mut connection,
+        dropped: &dropped,
+        privacy: &privacy,
+        live: &live,
+        memory: Some(held),
+        stage: &stage,
+        refused: std::cell::Cell::new(false),
+        counts: std::cell::RefCell::default(),
+    };
+    let hour = 400 * 24 * HOUR_MS;
+    let mut rng = rand::rngs::StdRng::seed_from_u64(0x19a);
+    let tally = Counters::default();
+    hook::give_free(held.path(), 4 * MIB);
+    metrics::with_local_recorder(&tally, || {
+        for window in 0..3 {
+            for at in 0..300 {
+                let facts = QueryFacts {
+                    elapsed: std::time::Duration::from_micros(rng.random_range(1..5_000_000)),
+                    ..t::facts(
+                        hour + window * 1_000 + at,
+                        rng.random_range(1..60_000),
+                        0,
+                        Source::Forwarded,
+                    )
+                };
+                sink.count(&QueryCount::new(&facts, Privacy::STORE_ALL));
+                sink.flush_counts(counted::When::Due);
+            }
+        }
+        sink.flush_counts(counted::When::Now);
+    });
+    hook::clear(held.path());
+    assert_eq!(tally.of("dns_querylog_dropped_total{reason=store_full}"), 0);
+    let questions: i64 = sink
+        .connection
+        .query_row(
+            "SELECT COALESCE(SUM(count), 0) FROM queries_counted WHERE facet = 0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(questions, 900);
+}
+
 /// For the check of a release, on a real tmpfs of 16 MiB that root mounts, named by
 /// `TADORU_TEST_TMPFS`: a real read pins a snapshot, rows fill the store until
 /// `full`, and the read ends. Recording goes on with no room added, and SQLite never finds the

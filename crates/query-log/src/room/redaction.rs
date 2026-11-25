@@ -133,9 +133,9 @@ pub(crate) struct Shape {
 
 /// What the fold of the waiting hours of a redaction of `client` can write.
 #[derive(Debug, Clone, Copy, Default)]
-struct Fold {
+pub(crate) struct Fold {
     /// The pages of the lists that it writes, and the pages of the count trees that it changes.
-    new_pages: u64,
+    pub(crate) new_pages: u64,
     /// The pages of the lists that it frees, which `ON` zeroes.
     freed_pages: u64,
     /// The largest temporary file of its sorts.
@@ -418,10 +418,17 @@ pub(crate) fn walk(
     let mut before = None;
     for hour in hours {
         let hour = hour.map_err(failed)?;
+        if stopped() {
+            return Err(out_of_time());
+        }
         if before != Some(hour) {
             *rebuilds.entry(hour).or_insert(0u64) += 1;
         }
         before = Some(hour);
+    }
+    // The read that found no more counted rows can be the slow one, where it read any.
+    if before.is_some() && stopped() {
+        return Err(out_of_time());
     }
     Ok(Waiting::Walked {
         rows: read,
@@ -851,7 +858,7 @@ pub(crate) const HOUR_KEYS: &str = "SELECT COUNT(*), COALESCE(MAX(length(CAST(na
 /// every waiting row, an update too, and those of the lists of one hour at a time. No statement
 /// here sorts, so the measure itself writes no temporary file. A walk of the quick figure that read
 /// every waiting row is not read again.
-fn waiting_fold(
+pub(crate) fn waiting_fold(
     connection: &Connection,
     shape: &Shape,
     waiting: Option<&Waiting>,

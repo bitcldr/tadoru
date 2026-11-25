@@ -226,13 +226,14 @@ pub(crate) fn publication_bound(new: Cells, old: Cells) -> u64 {
 ///
 /// A flush deletes the row of each value it adds to and writes it again with a new id, so each
 /// value can touch a leaf of the table and a leaf of its unique index of its own: a value last
-/// written long ago sits on a page that no other value of the flush shares. Three frames for each
-/// value, so a split of a leaf counts too. The new rows go at the end of the table and into the
-/// index, 64 octets each at most, on new pages. And the levels above the leaves of the table, its
-/// index and `stats_sampled`, as a publication counts them.
+/// written long ago sits on a page that no other value of the flush shares. The delete can balance
+/// each of those two leaves with its siblings, three pages a tree, and the insert into the index
+/// can split its leaf. So nine frames for each value. The new rows go at the end of the table and
+/// into the index, 64 octets each at most, on new pages. And the levels above the leaves of the
+/// table, its index and `stats_sampled`, as a publication counts them.
 pub(crate) const fn flush_bound(values: u64) -> u64 {
     let new = values.div_ceil(PAGE / 64) * 2 + 2;
-    let frames = values * 3 + new + 3 * LEVELS * TOUCHED_PER_TREE;
+    let frames = values * 9 + new + 3 * LEVELS * TOUCHED_PER_TREE;
     frames * frame() + new * PAGE + (frames / 4096 + 1) * SHM_STEP
 }
 
