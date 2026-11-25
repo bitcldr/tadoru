@@ -59,6 +59,7 @@ use metrics_exporter_prometheus::PrometheusBuilder;
 use pipeline::{DnsService, Forwarding, telemetry};
 use query_log::Retention;
 use resolver::{Resolution, RetryPolicy, Upstream, UpstreamClient};
+use tasks::{ended, unix_time};
 
 /// The cap of a UDP answer that each listener passes, the largest datagram that a socket of this
 /// server reads. Each query lowers it to `edns_answer_payload` of the revision that answers it.
@@ -438,29 +439,6 @@ thread_local! {
 /// answered, the timer of the checkpoints started.
 fn start_step(step: &'static str) {
     tracing::debug!(target: "tadoru::start", step, "the start reached a step");
-}
-
-/// Seconds since the Unix epoch, for the rows the command log stamps.
-///
-/// Before 1970 is not a time this server runs at, so a clock that says so gets zero rather than a
-/// panic: a wrong timestamp in an audit row is better than a server that will not start.
-fn unix_time() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| {
-            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
-        })
-}
-
-/// A task of the binary that ended without its result, by its id and how it ended. A log line or an
-/// error names it so, and never by the message of a panic, which the panic hook writes to standard
-/// error.
-fn ended(error: &tokio::task::JoinError) -> tadoru_core::TaskEnded {
-    let id = error.id().to_string().parse().unwrap_or_default();
-    match error.is_panic() {
-        true => tadoru_core::TaskEnded::panicked(id),
-        false => tadoru_core::TaskEnded::cancelled(id),
-    }
 }
 
 /// Print what went wrong the way a person reads it, and stop.

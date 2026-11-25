@@ -1,6 +1,6 @@
 # The crates
 
-The Tadoru workspace has 18 crates and one binary, and each one has one job. The binary, `tadoru`, wires the crates
+The Tadoru workspace has 19 crates and one binary, and each one has one job. The binary, `tadoru`, wires the crates
 together. One more crate, `xtask`, holds the release tasks and is not part of the server. This page says what
 each crate holds.
 
@@ -29,6 +29,7 @@ plain bytes.
 | `crates/acme`              | The certificate client: orders, challenges and renewal                                   |
 | `crates/outbound`          | The proxy client of the requests of the server: direct, HTTP or SOCKS5, on one socket    |
 | `crates/console-files`     | The built web console: the checks, the types, the policy, the file a path names. Pure    |
+| `crates/tasks`             | The long-running tasks that keep the zones, the resolver and the cache current           |
 | `crates/api`               | The management API, and the console files with its feature. It writes nothing itself     |
 | `tadoru`                   | The binary. It wires the crates together, runs, and carries the command line             |
 | `xtask`                    | The release tasks, run as `cargo xtask`. A tool of the repository: it ships nowhere      |

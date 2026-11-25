@@ -1,0 +1,30 @@
+[package]
+name = "tasks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The long-running tasks that keep the zones, the resolver and the cache current. The binary starts each one, gives it what it reads, and stops it."
+
+# Rule: only the binary names this crate, so no crate under it can reach it. It names none of
+# `server`, `acme`, `blocklist-sources`, `outbound`, `http3-quic` and `console-files`, and `api` in
+# `[dev-dependencies]` alone, so a build of this crate builds neither the listeners, ACME nor the
+# API. `tests/boundary.rs` holds both rules.
+[dependencies]
+tadoru-core.workspace = true
+# `JoinError`, which `ended` turns into the type of a task that ended without its result.
+tokio = { workspace = true, features = ["rt"] }
+# A fixture behind `test-support` can name normal dependencies alone, because the binary builds
+# this crate as a library, without its dev-dependencies. The feature turns this one on.
+tracing-subscriber = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The manifests that `tests/boundary.rs` reads.
+toml.workspace = true
+
+[features]
+# The fixtures that the tests of the binary use, in a build with debug assertions only.
+test-support = ["dep:tracing-subscriber"]
+
+[lints]
+workspace = true

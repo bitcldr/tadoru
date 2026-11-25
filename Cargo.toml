@@ -220,6 +220,7 @@ api = { path = "crates/api" }
 console-files = { path = "crates/console-files" }
 http3-quic = { path = "crates/http3-quic" }
 zone = { path = "crates/zone" }
+tasks = { path = "crates/tasks" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

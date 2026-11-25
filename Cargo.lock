@@ -2846,6 +2846,7 @@ dependencies = [
  "sha2",
  "state",
  "tadoru-core",
+ "tasks",
  "tempfile",
  "thiserror",
  "time",
@@ -2883,6 +2884,16 @@ dependencies = [
  "filetime",
  "libc",
  "xattr",
+]
+
+[[package]]
+name = "tasks"
+version = "0.1.0"
+dependencies = [
+ "tadoru-core",
+ "tokio",
+ "toml",
+ "tracing-subscriber",
 ]
 
 [[package]]
