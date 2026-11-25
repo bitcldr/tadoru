@@ -13,8 +13,13 @@ blocklist.workspace = true
 # The sources and their settings come from a checked configuration, which is what makes this crate's
 # values already right.
 config.workspace = true
-# `TaskEnded`, which names a task that ended by its id and never by the message of a panic.
+# `TaskEnded`, which names a task that ended by its id and never by the message of a panic, and
+# how a URL shows in an error or a log line.
 tadoru-core.workspace = true
+# The bounded read of the trust store of the machine, which the fetch trusts.
+cert-files.workspace = true
+# The line where the record of the attempts stopped reading, as a log line shows it.
+file-io.workspace = true
 # The connection of each hop of a fetch, direct or through the outbound proxy, which looks up no
 # name.
 outbound.workspace = true

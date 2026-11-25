@@ -512,7 +512,7 @@ fn directory_url(file: &Path, text: &str) -> Result<String, ConfigError> {
             format!(
                 "names {}, which is not \"letsencrypt\", \"letsencrypt-staging\" or an https:// \
                  URL. An ACME authority speaks HTTPS alone",
-                crate::url::shown(other)
+                tadoru_core::redact::shown(other)
             ),
         )),
     }

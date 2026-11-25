@@ -613,7 +613,7 @@ pub fn attempts(state_root: &Path) -> BTreeMap<SourceId, Attempt> {
         Err(error) => {
             tracing::warn!(
                 path = %path.display(),
-                reason = %config::error::unread_at(&text, &error),
+                reason = %file_io::toml_line::unread_at(&text, &error),
                 "the record of blocklist attempts is not TOML, so the next pass writes it again"
             );
             return BTreeMap::new();
@@ -822,7 +822,7 @@ fn open_plainly(path: &Path) -> Result<std::fs::File, Missing> {
 
 /// Write these bytes to this path, all of them or none, and durably.
 ///
-/// The same temporary file and rename as `config::atomic::write`, with one difference: the flush
+/// The same temporary file and rename as `file_io::atomic::write`, with one difference: the flush
 /// of the directory entry is returned rather than warned about. For a config file, readers can
 /// see the rename already, so a failure after it lies about what happened. Here the only reader
 /// is this server after a restart, and what it does depends on whether this file survives. A

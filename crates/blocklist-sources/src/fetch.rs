@@ -459,10 +459,10 @@ enum Addresses {
 
 impl Fetcher {
     /// A fetcher trusting the platform's own certificate store, read with the bounds of
-    /// `config::trust_store`, so a FIFO or a huge file there cannot hold the start.
+    /// `cert_files::trust_store`, so a FIFO or a huge file there cannot hold the start.
     pub fn new(version: &str) -> Result<Self, Problem> {
         let mut roots = tokio_rustls::rustls::RootCertStore::empty();
-        let (certificates, why) = config::trust_store::read().into_parts();
+        let (certificates, why) = cert_files::trust_store::read().into_parts();
         for certificate in certificates {
             // A store with one certificate this build cannot parse is still a store. The
             // count below is what says whether anything is trusted at all.
@@ -606,8 +606,8 @@ impl Fetcher {
                         // The location as the next hop would read it, by its scheme and its
                         // host alone, so a relative one names the host it stays on.
                         let named = address.beside(&next).map_or_else(
-                            |_| config::url::shown(&next),
-                            |url| config::url::shown(&url),
+                            |_| tadoru_core::redact::shown(&next),
+                            |url| tadoru_core::redact::shown(&url),
                         );
                         return Err(Problem::Unreachable(
                             Unreached::Redirects,
@@ -960,7 +960,7 @@ impl Address {
         })?;
         // A URL can come from a redirect, and any part past its host can hold a credential, so
         // each refusal shows it by its scheme and its host alone.
-        let shown = config::url::shown(text);
+        let shown = tadoru_core::redact::shown(text);
         // A scheme is case-insensitive (RFC 3986 section 3.1).
         if !scheme.eq_ignore_ascii_case("https") {
             return Err(Problem::Unreachable(
@@ -1063,7 +1063,7 @@ impl Address {
     /// This address as an error or a log line shows it: its scheme and host alone. A host that came
     /// from a redirect is text of the publisher, so it is shown only where it reads as a host.
     fn shown(&self) -> String {
-        config::url::shown(&format!("https://{}", self.authority()))
+        tadoru_core::redact::shown(&format!("https://{}", self.authority()))
     }
 
     /// What the `host` header says, which keeps a port that is not the default.

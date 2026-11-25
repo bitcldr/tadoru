@@ -380,7 +380,8 @@ pub fn forget(state_root: &Path, auth: &AuthStore) -> Result<(), StoreError> {
 fn write(file: &Path, token: &Secret) -> Result<(), ConfigError> {
     // Through the same atomic write every configuration file uses, so a reader
     // never sees half a token and the mode is set before the name exists.
-    config::atomic::write(file, &format!("{}\n", token.expose()), FILE_MODE)
+    file_io::atomic::write(file, &format!("{}\n", token.expose()), FILE_MODE)
+        .map_err(ConfigError::of_file)
 }
 
 #[cfg(test)]

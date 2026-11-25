@@ -136,7 +136,7 @@ fn target_of(file: &Path, place: &str, text: &str) -> Result<SocketAddr, ConfigE
             format!(
                 "{} is a URL, and a NOTIFY goes to a secondary over plain DNS. Write the address \
                  of the secondary, such as 192.0.2.53",
-                crate::url::shown(text)
+                tadoru_core::redact::shown(text)
             ),
         ));
     }

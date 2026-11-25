@@ -1138,7 +1138,7 @@ fn stub_of(raw: &raw::Zone, meta: &Path) -> Result<Stub, ConfigError> {
                         format!(
                             "{} is a URL, and a stub asks its primaries over plain DNS. Write the \
                              address of the server",
-                            crate::url::shown(text)
+                            tadoru_core::redact::shown(text)
                         ),
                     ));
                 }

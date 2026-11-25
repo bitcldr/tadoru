@@ -9,6 +9,7 @@
 use std::net::IpAddr;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
+use tadoru_core::redact;
 
 use crate::check;
 use crate::error::ConfigError;
@@ -314,8 +315,7 @@ impl Server {
         self.ecs_accept
     }
 
-    /// Zones whose servers never hear part of a client's address, beside the ones this build
-    /// knows.
+    /// Zones whose servers never hear part of a client's address, beside the ones this build knows.
     pub fn ecs_exclude(&self) -> &[dns_proto::Name<'static>] {
         &self.ecs_exclude
     }
@@ -2850,7 +2850,7 @@ pub(crate) fn entry_refused(
 /// [`tadoru_core::Forwarder::parse`] does not trim it: a scheme with a space before it is no scheme.
 pub(crate) fn shown_forwarder(text: &str) -> String {
     match text.split_once("://") {
-        Some(("tcp" | "tls" | "https" | "quic" | "h3", _)) => crate::url::shown_entry(text),
+        Some(("tcp" | "tls" | "https" | "quic" | "h3", _)) => redact::shown_entry(text),
         _ => String::from("the entry"),
     }
 }

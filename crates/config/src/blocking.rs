@@ -1672,7 +1672,7 @@ fn url_of(url: &str, file: &Path, id: &SourceId) -> Result<String, ConfigError> 
             "url",
             format!(
                 "{id} names {}, and a source url starts with https://",
-                crate::url::shown(text)
+                tadoru_core::redact::shown(text)
             ),
         ));
     }

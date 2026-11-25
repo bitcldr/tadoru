@@ -5,9 +5,10 @@
 
 use std::time::{Duration, Instant};
 
+use tadoru_core::acme::{AcmeOutcome, acme_id};
 use tadoru_core::{ChangeOrigin, CommandId};
 
-use super::super::acme::{AcmeOutcome, AcmeRecord, acme_id};
+use super::super::acme::AcmeRecord;
 use super::super::tests::{id, manager};
 use super::super::updates::tests::{add, command, journal, restarted, serving_with};
 use super::super::{Command, ConfigManager, Payload};

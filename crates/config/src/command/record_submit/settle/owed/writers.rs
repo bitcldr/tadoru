@@ -144,10 +144,10 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
             let record =
                 crate::command::acme::AcmeRecord::add(&owing.live.load(), "example.test", VALUE)
                     .unwrap();
-            match manager.submit_acme_record(record, crate::command::acme::acme_id(), 130) {
-                crate::command::acme::AcmeOutcome::Applied => Ok(()),
-                crate::command::acme::AcmeOutcome::RefusedRetry(words)
-                | crate::command::acme::AcmeOutcome::Unsettled(words) => Err(words),
+            match manager.submit_acme_record(record, tadoru_core::acme::acme_id(), 130) {
+                tadoru_core::acme::AcmeOutcome::Applied => Ok(()),
+                tadoru_core::acme::AcmeOutcome::RefusedRetry(words)
+                | tadoru_core::acme::AcmeOutcome::Unsettled(words) => Err(words),
                 other => Err(format!("{other:?}")),
             }
         }

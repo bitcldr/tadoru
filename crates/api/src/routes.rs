@@ -2547,7 +2547,7 @@ fn clients_file_of(contents: &[u8]) -> Result<config::raw::Clients, String> {
     let text = std::str::from_utf8(contents).map_err(|error| error.to_string())?;
     // Its line alone, as a log line shows it: the message of the parser can quote a value of the
     // file.
-    toml::from_str(text).map_err(|error| config::error::unread_at(text, &error))
+    toml::from_str(text).map_err(|error| file_io::toml_line::unread_at(text, &error))
 }
 
 /// How this server resolves.
@@ -18366,7 +18366,7 @@ mod tests {
         let (_dir, router, manager) = served();
         let ahead = |days: u64| {
             let at = std::time::SystemTime::now() + std::time::Duration::from_secs(days * 86_400);
-            config::moment::to_datetime(at).to_string()
+            file_io::moment::to_datetime(at).to_string()
         };
         let text = format!(
             "[[negative_trust_anchor]]\nsuffix = \"broken.example\"\nuntil = {}\n",

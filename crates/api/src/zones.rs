@@ -2512,8 +2512,8 @@ pub(crate) mod tests {
         let snapshot = manager.live().unwrap().snapshot();
         let record =
             config::command::acme::AcmeRecord::add(&snapshot, "static.test", value).unwrap();
-        let outcome = manager.submit_acme_record(record, config::command::acme::acme_id(), 500);
-        assert_eq!(outcome, config::command::acme::AcmeOutcome::Applied);
+        let outcome = manager.submit_acme_record(record, tadoru_core::acme::acme_id(), 500);
+        assert_eq!(outcome, tadoru_core::acme::AcmeOutcome::Applied);
         let (status, tag, after) = call(&router, get("/api/zones/static-zone/records")).await;
         assert_eq!(status, StatusCode::OK, "{after}");
         assert_ne!(version(&after), version(&moved), "the version stayed");

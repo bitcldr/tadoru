@@ -28,6 +28,9 @@ tadoru-core.workspace = true
 # crate, so this adds no IO.
 dns-proto.workspace = true
 config.workspace = true
+# The atomic write of the setup token file, a TOML date and time of a route, and the line where
+# `clients.toml` of a revision stopped reading.
+file-io.workspace = true
 # The zones of the running revision, which the zone routes list: the id of a zone read from a path,
 # and the records, the state and the freeze of each zone. A pure crate, so this adds no IO.
 zone.workspace = true

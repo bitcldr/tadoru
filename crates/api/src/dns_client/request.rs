@@ -150,7 +150,7 @@ pub enum QueryRefusal {
     ServerMissing,
     /// `server` does not read through [`ClientTarget::parse`], or disagrees with `transport`.
     /// `shown` is the subject of a message that follows the entry: the scheme and the host that
-    /// [`config::url::shown`] keeps, or "the server" for text with no scheme.
+    /// [`tadoru_core::redact::shown`] keeps, or "the server" for text with no scheme.
     Server {
         shown: String,
         error: ClientTargetError,
@@ -338,12 +338,15 @@ fn transport_of(text: &str) -> Result<Transport, QueryRefusal> {
 
 /// The subject of a message that follows the entry. A text of the scheme `tcp`, `tls`, `https`,
 /// `quic` or `h3` shows the scheme and the host of its part before the list of addresses, as
-/// `config` shows an entry of `forwarders` ([`config::url::shown_entry`]): never a user, a
-/// password, a path or a query. Any other text shows nothing of itself: the user and the password
-/// of `user:password@host` stand where a scheme would, and so can a prefix such as `secret123://`.
+/// `config` shows an entry of `forwarders` ([`tadoru_core::redact::shown_entry`]): never a user,
+/// a password, a path or a query. Any other text shows nothing of itself: the user and the
+/// password of `user:password@host` stand where a scheme would, and so can a prefix such as
+/// `secret123://`.
 fn shown(text: &str) -> String {
     match text.trim_start().split_once("://") {
-        Some(("tcp" | "tls" | "https" | "quic" | "h3", _)) => config::url::shown_entry(text),
+        Some(("tcp" | "tls" | "https" | "quic" | "h3", _)) => {
+            tadoru_core::redact::shown_entry(text)
+        }
         _ => String::from("the server"),
     }
 }

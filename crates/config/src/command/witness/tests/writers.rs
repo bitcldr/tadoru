@@ -581,7 +581,8 @@ fn serves_challenge(live: &Live) -> bool {
 #[cfg(debug_assertions)]
 #[test]
 fn an_acme_record_counts_past_a_row_ahead_of_its_head() {
-    use crate::command::acme::{AcmeOutcome, AcmeRecord, acme_id};
+    use crate::command::acme::AcmeRecord;
+    use tadoru_core::acme::{AcmeOutcome, acme_id};
     for committed in [true, false] {
         let (_dir, manager, live) = acme_example();
         fail_next(&manager, committed);
@@ -610,7 +611,8 @@ fn an_acme_record_counts_past_a_row_ahead_of_its_head() {
 #[cfg(debug_assertions)]
 #[test]
 fn a_failed_row_refuses_an_acme_record_for_a_retry() {
-    use crate::command::acme::{AcmeOutcome, AcmeRecord, acme_id};
+    use crate::command::acme::AcmeRecord;
+    use tadoru_core::acme::{AcmeOutcome, acme_id};
     let (_dir, manager, live) = acme_example();
     fail_next(&manager, false);
     let first = acme_id();

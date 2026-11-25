@@ -7,8 +7,9 @@
 use std::time::{Duration, Instant};
 
 use dns_proto::Name;
+use tadoru_core::acme::{AcmeOutcome, acme_id};
 
-use super::super::acme::{AcmeOutcome, AcmeRecord, acme_id};
+use super::super::acme::AcmeRecord;
 use super::journals::{OWNER, VALUE, acme_serving, try_add};
 
 const DAY: i64 = 24 * 60 * 60;

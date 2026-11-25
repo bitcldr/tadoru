@@ -9,12 +9,13 @@ use std::time::{Duration, SystemTime};
 
 use dns_proto::Serial;
 use dns_proto::{Name, Update};
+use tadoru_core::acme::{AcmeOutcome, acme_id};
 use tadoru_core::{ChangeOrigin, Transport};
 use zone::testing::{Secondary, apply_strict};
 use zone::{Differences, Origin, SerialScheme, ZoneId};
 
 use super::{DifferenceLists, PublishedAs};
-use crate::command::acme::{AcmeOutcome, AcmeRecord, acme_id};
+use crate::command::acme::AcmeRecord;
 use crate::command::record_submit::tests::{adds, submission_of};
 use crate::command::record_submit::{RecordChangeAnswer, RecordChangeOutcome};
 use crate::command::tests::{id, manager, roots_of};

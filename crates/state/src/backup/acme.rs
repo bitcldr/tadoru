@@ -24,7 +24,7 @@
 //! the node with no backup at all.
 //!
 //! The temporary files of a write are never carried: the writer still writes one in place, and
-//! nothing reads one but its rename (`config::atomic::write_bytes`).
+//! nothing reads one but its rename (`file_io::atomic::write_bytes`).
 
 use std::ffi::{OsStr, OsString};
 use std::io::Read as _;
@@ -378,7 +378,7 @@ fn served(files: &[File]) -> bool {
 }
 
 /// Whether `name` is the temporary file of a write in progress, or one that a crash left:
-/// `.<name>.<process>.<count>.tmp`, as `config::atomic::write_bytes` names it.
+/// `.<name>.<process>.<count>.tmp`, as `file_io::atomic::write_bytes` names it.
 pub(super) fn temporary(name: &OsStr) -> bool {
     let Some(inner) = name
         .as_bytes()

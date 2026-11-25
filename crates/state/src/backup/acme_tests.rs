@@ -18,7 +18,7 @@ use super::*;
 /// Where the store is, in the archive.
 const STORE: &str = "pki/acme";
 
-/// The temporary file that `config::atomic::write_bytes` writes beside `at`, by its name.
+/// The temporary file that `file_io::atomic::write_bytes` writes beside `at`, by its name.
 fn temporary_of(at: &Path, count: u64) -> PathBuf {
     let name = at.file_name().unwrap().to_string_lossy();
     at.with_file_name(format!(".{name}.{}.{count}.tmp", std::process::id()))
@@ -504,7 +504,7 @@ fn the_temporary_files_of_a_write_stay_out() {
     assert_eq!(found[&format!("{STORE}/challenges.toml")], b"renamed in");
 }
 
-/// The names of temporary files, as `config::atomic::write_bytes` makes them, and names that are
+/// The names of temporary files, as `file_io::atomic::write_bytes` makes them, and names that are
 /// not.
 #[test]
 fn a_temporary_file_is_told_by_its_name() {
