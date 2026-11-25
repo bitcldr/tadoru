@@ -1660,8 +1660,8 @@ impl Drop for Running {
 pub const SUPPRESSION: Duration = Duration::from_secs(1);
 
 /// The most failures the suppression table holds, over all its shards. A flood of distinct failing
-/// names in one second fills it, and then the shard of the next hold drops the half of its holds
-/// that a query met least recently.
+/// names in one second fills it. Then the holds that ended go first, and where none did, the half
+/// of the whole table that a query met least recently.
 const MOST_SUPPRESSED: usize = 4096;
 
 /// The shard count of the suppression table where the machine cannot say how many cores it has.
@@ -1704,6 +1704,10 @@ pub struct Suppressed {
     /// What a test runs once a cut of a full table has kept its place, with no shard held.
     #[cfg(test)]
     after_room: RoomHook,
+    /// What a test runs in a cut of the older half, after it read the times and before it drops,
+    /// with no shard held.
+    #[cfg(test)]
+    after_read: RoomHook,
 }
 
 /// What a test runs at [`Suppressed`]'s `after_room`.
@@ -1774,6 +1778,8 @@ impl Suppressed {
             most: most.max(1),
             #[cfg(test)]
             after_room: RoomHook::default(),
+            #[cfg(test)]
+            after_read: RoomHook::default(),
         }
     }
 
@@ -1875,6 +1881,12 @@ impl Suppressed {
     /// until it dropped holds that a query had met a moment before while another shard kept far
     /// older ones. Found by review. A hold that a query meets between the passes is newer than the
     /// cut and stays.
+    ///
+    /// Another caller can free places while this one reads, so a place is asked for again before
+    /// each shard that the drop would cut, until this one has kept a place, and the cut ends
+    /// there where one is free. Without it, two callers that met a full table both cut, and the
+    /// second dropped the holds met most recently while thousands of places stood free. Found by
+    /// review.
     fn drop_older_half_of_table(&self, at: usize) -> bool {
         let shards = self.shards.len();
         let order = || (0..shards).map(|step| &self.shards[(at + step) & (shards - 1)]);
@@ -1887,11 +1899,18 @@ impl Suppressed {
         };
         let half = last + 1;
         let (_, &mut cut, _) = times.select_nth_unstable(last);
+        #[cfg(test)]
+        if let Some(hook) = lock_held(&self.after_read.0).take() {
+            hook(self);
+        }
         let (mut dropped, mut kept) = (0, false);
         for strict in [true, false] {
             for shard in order() {
                 if dropped >= half {
                     break;
+                }
+                if !kept && self.take_place() {
+                    return true;
                 }
                 let mut held = lock_held(shard);
                 let before = held.map.len();
