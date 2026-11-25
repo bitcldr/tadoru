@@ -144,7 +144,7 @@ pub(crate) fn open(state_root: &Path, now: SystemTime) -> Opened {
     };
     let merged = tracker.merge_built_in(now);
     if (fresh || merged)
-        && let Err(error) = config::atomic::write(&path, &write(&tracker, attempts), MODE)
+        && let Err(error) = file_io::atomic::write(&path, &write(&tracker, attempts), MODE)
     {
         // The tracker in memory is the same either way. The next write of the anchor task tries
         // again, and a start before that reads what this one read.
@@ -471,7 +471,7 @@ impl Task {
             next: now.checked_add(interval),
         };
         if let Err(error) =
-            config::atomic::write(&self.path, &write(&self.tracker, self.attempts), MODE)
+            file_io::atomic::write(&self.path, &write(&self.tracker, self.attempts), MODE)
         {
             tracing::error!(target: TARGET, %error, "the trust anchor file cannot be written, so a restart forgets this refresh");
         }
@@ -543,7 +543,7 @@ fn read(path: &Path) -> Result<Option<(Tracker, Attempts)>, String> {
     };
     let text = std::str::from_utf8(&bytes).map_err(|_| "it is not UTF-8".to_owned())?;
     let file: Text =
-        toml::from_str(text).map_err(|error| config::error::unread_at(text, &error))?;
+        toml::from_str(text).map_err(|error| file_io::toml_line::unread_at(text, &error))?;
     parse(file).map(Some)
 }
 
@@ -640,7 +640,7 @@ fn parse(file: Text) -> Result<(Tracker, Attempts), String> {
 
 /// The moment a TOML date and time names, or the reason it names none.
 fn moment(datetime: &Datetime) -> Result<SystemTime, String> {
-    config::moment::from_datetime(datetime).map_err(|why| format!("{datetime}: {}", why.reason()))
+    file_io::moment::from_datetime(datetime).map_err(|why| format!("{datetime}: {}", why.reason()))
 }
 
 fn optional(datetime: Option<&Datetime>) -> Result<Option<SystemTime>, String> {
@@ -708,7 +708,7 @@ fn stamp(at: SystemTime) -> Datetime {
     let seconds = at
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    config::moment::to_datetime(UNIX_EPOCH + Duration::from_secs(seconds))
+    file_io::moment::to_datetime(UNIX_EPOCH + Duration::from_secs(seconds))
 }
 
 #[cfg(test)]

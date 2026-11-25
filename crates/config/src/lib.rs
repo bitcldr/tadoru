@@ -4,7 +4,7 @@
 //! validating of it. It knows nothing about DNS: the types it produces are
 //! handed to whoever needs them.
 
-pub mod atomic;
+pub(crate) mod atomic;
 pub mod blocking;
 pub mod catalog;
 pub mod certificate;
@@ -15,9 +15,6 @@ pub mod command;
 pub mod cross_file;
 pub mod defaults;
 pub mod error;
-/// The error of a file of the server that does not read or write. It lives in `file-io`, and this
-/// path stays for the callers until they name it there.
-pub use file_io::file_error;
 pub mod generation;
 pub mod grants;
 pub mod journal;
@@ -25,9 +22,6 @@ pub mod learned_stubs;
 pub mod list_import;
 pub mod live;
 pub mod logging;
-/// A TOML date and time as a moment. It lives in `file-io`, and this path stays for the callers
-/// until they name it there.
-pub use file_io::moment;
 pub mod node;
 pub mod notify;
 pub mod patterns;
@@ -41,12 +35,6 @@ pub mod server;
 pub mod telemetry;
 pub mod toml_text;
 pub mod transfer;
-/// The bounded read of the PEM files of the trust store of this machine. It lives in `cert-files`,
-/// and this path stays for the callers until they name it there.
-pub use cert_files::trust_store;
-/// How a URL shows in an error or a log line. The rule lives in `tadoru-core`, so every crate that
-/// shows a URL shares it, and this path stays for the callers until they name it there.
-pub use tadoru_core::redact as url;
 mod walk;
 pub mod watcher;
 pub mod zone_clock;

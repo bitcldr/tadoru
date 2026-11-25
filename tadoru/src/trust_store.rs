@@ -1,7 +1,7 @@
 //! The trust store of the machine, read once at start, for the clients of the encrypted
 //! forwarders.
 //!
-//! The binary reads it with `config::trust_store`, the bounded read that the blocklist fetch
+//! The binary reads it with `cert_files::trust_store`, the bounded read that the blocklist fetch
 //! makes too, and builds the three TLS clients of `resolver::TlsClients` from it. The resolver
 //! reads no file.
 
@@ -27,9 +27,9 @@ pub(crate) enum TrustStore {
 }
 
 impl TrustStore {
-    /// Read the trust store of this machine, with the bounds of `config::trust_store`.
+    /// Read the trust store of this machine, with the bounds of `cert_files::trust_store`.
     pub(crate) fn load() -> Self {
-        let (certificates, errors) = config::trust_store::read().into_parts();
+        let (certificates, errors) = cert_files::trust_store::read().into_parts();
         Self::from(certificates, errors)
     }
 
@@ -183,13 +183,15 @@ mod tests {
             bundle.display()
         );
         let read = || {
-            let source = config::trust_store::Source::Files {
+            let source = cert_files::trust_store::Source::Files {
                 file: Some(bundle.clone()),
                 directories: vec![certs.clone()],
             };
-            let (certificates, errors) =
-                config::trust_store::read_from(&source, config::trust_store::Limits::MACHINE)
-                    .into_parts();
+            let (certificates, errors) = cert_files::trust_store::read_from(
+                &source,
+                cert_files::trust_store::Limits::MACHINE,
+            )
+            .into_parts();
             TrustStore::from(certificates, errors)
         };
 
@@ -220,19 +222,19 @@ mod tests {
     /// A private key named by mistake, whose begin line holds its body, never reaches the words
     /// of the store: not its errors, which the start logs as they are, one warning each, and not
     /// the refusal of an encrypted revision. Break: let the error of the PEM
-    /// parser into the words of `config::trust_store`.
+    /// parser into the words of `cert_files::trust_store`.
     #[test]
     fn a_private_key_in_the_store_never_reaches_its_words() {
         let secret = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7";
         let dir = tempfile::tempdir().unwrap();
         let key = dir.path().join("key.pem");
         std::fs::write(&key, format!("-----BEGIN PRIVATE KEY-----{secret}\n")).unwrap();
-        let source = config::trust_store::Source::Files {
+        let source = cert_files::trust_store::Source::Files {
             file: Some(key.clone()),
             directories: Vec::new(),
         };
         let (certificates, errors) =
-            config::trust_store::read_from(&source, config::trust_store::Limits::MACHINE)
+            cert_files::trust_store::read_from(&source, cert_files::trust_store::Limits::MACHINE)
                 .into_parts();
         let store = TrustStore::from(certificates, errors);
         let encrypted = server("forwarders = [\"tls://dns.quad9.net (9.9.9.9)\"]\n");

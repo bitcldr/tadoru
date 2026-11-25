@@ -110,10 +110,8 @@ impl ConfigError {
     }
 }
 
-/// Where a file of TOML stopped reading, as a log line shows it. It lives in `file-io`, and this path
-/// stays for the callers until they name it there.
-pub use file_io::toml_line::unread_at;
-
+/// A refusal as a log line shows it, which [`ConfigError::logged`] gives. It lives in `file-io`
+/// beside `FileError`, which shows the same way.
 pub use file_io::file_error::Logged;
 
 impl ConfigError {

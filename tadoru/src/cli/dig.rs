@@ -167,7 +167,7 @@ pub(crate) fn config_root(roots: &RootArgs) -> PathBuf {
 ///
 /// The options are checked first, so a refused one reads no file but `node.toml`. The trust store
 /// of the machine is read only for an encrypted transport, so a plain query reads no file of it.
-/// That read is bounded, `config::trust_store`, so a pipe named by
+/// That read is bounded, `cert_files::trust_store`, so a pipe named by
 /// `SSL_CERT_FILE` is refused at once rather than waited for.
 fn run(options: DnsClientQuery, config_root: &Path, json: bool) -> Finished {
     let request = match prepared(options, || default_server(config_root)) {

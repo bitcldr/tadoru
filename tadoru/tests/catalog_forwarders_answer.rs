@@ -58,7 +58,7 @@ fn queries_of(entry: &str) -> Vec<(SocketAddr, ClientQuery)> {
 #[tokio::test]
 #[ignore = "asks the public forwarders over the network; scheduled.yml runs it"]
 async fn catalog_forwarders_answer() {
-    let (certificates, _) = config::trust_store::read().into_parts();
+    let (certificates, _) = cert_files::trust_store::read().into_parts();
     let mut roots = rustls::RootCertStore::empty();
     roots.add_parsable_certificates(certificates);
     assert!(!roots.is_empty(), "the trust store gave no root");

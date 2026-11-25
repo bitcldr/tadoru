@@ -33,6 +33,10 @@ state.workspace = true
 query-log.workspace = true
 tadoru-core.workspace = true
 config.workspace = true
+# The atomic write of the trust anchor file, its TOML dates, and the line where it stopped reading.
+file-io.workspace = true
+# The bounded read of the trust store of the machine, for the clients of the encrypted forwarders.
+cert-files.workspace = true
 metrics.workspace = true
 resolver.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }

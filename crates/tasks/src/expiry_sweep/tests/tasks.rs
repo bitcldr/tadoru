@@ -23,7 +23,7 @@ const DEADLINE: Duration = Duration::from_secs(3_600);
 
 /// The text of a time `seconds` since 1970, as a mark writes it.
 pub(super) fn mark(seconds: u64) -> String {
-    let datetime = config::moment::to_datetime(at(seconds));
+    let datetime = file_io::moment::to_datetime(at(seconds));
     format!(";expires={datetime}")
 }
 

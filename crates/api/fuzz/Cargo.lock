@@ -419,7 +419,6 @@ dependencies = [
  "blake3",
  "blocklist",
  "cbc",
- "cert-files",
  "der",
  "des",
  "dns-proto",

@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use acme::run::{Dns01Change, Dns01PlaceError, Dns01Request};
 use config::ConfigManager;
-use config::command::acme::{AcmeOutcome, AcmeRecord};
+use config::command::acme::AcmeRecord;
+use tadoru_core::acme::AcmeOutcome;
 use tokio::sync::Notify;
 
 use crate::listeners::Listeners;
@@ -457,7 +458,7 @@ mod tests {
     async fn the_channel_adds_and_removes_the_record_of_a_challenge() {
         let (_dir, manager, live) = served();
         let channel = dns01(Arc::clone(&manager), Arc::clone(&live));
-        let add = config::command::acme::acme_id();
+        let add = tadoru_core::acme::acme_id();
         let placed = place(Arc::clone(&live))
             .place("example.test", VALUE)
             .unwrap();
@@ -485,7 +486,7 @@ mod tests {
 
         for outcome in [AcmeOutcome::Applied, AcmeOutcome::Gone] {
             let removing = Dns01Request {
-                id: config::command::acme::acme_id(),
+                id: tadoru_core::acme::acme_id(),
                 change: removal(&add),
             };
             assert_eq!(channel.submit(removing).await, outcome);
@@ -502,7 +503,7 @@ mod tests {
         let (_dir, manager, live) = served();
         let channel = dns01(manager, Arc::clone(&live));
         let request = |change| Dns01Request {
-            id: config::command::acme::acme_id(),
+            id: tadoru_core::acme::acme_id(),
             change,
         };
         let other = adding(
@@ -528,8 +529,8 @@ mod tests {
             not_named.contains("is not a name of acme_names"),
             "{not_named}"
         );
-        let unproved = removal(&config::command::acme::acme_id());
-        let mut damaged = removal(&config::command::acme::acme_id());
+        let unproved = removal(&tadoru_core::acme::acme_id());
+        let mut damaged = removal(&tadoru_core::acme::acme_id());
         if let Dns01Change::Remove { zone, .. } = &mut damaged {
             *zone = String::from("Not An Id");
         }
@@ -563,7 +564,7 @@ mod tests {
             .unwrap();
         let channel = dns01(manager, Arc::clone(&live));
         let request = Dns01Request {
-            id: config::command::acme::acme_id(),
+            id: tadoru_core::acme::acme_id(),
             change: adding("example.test", &placed.zone, &placed.owner),
         };
         let AcmeOutcome::RefusedRetry(reason) = channel.submit(request).await else {
@@ -595,7 +596,7 @@ mod tests {
             .place("example.test", VALUE)
             .unwrap();
         let request = Dns01Request {
-            id: config::command::acme::acme_id(),
+            id: tadoru_core::acme::acme_id(),
             change: adding("example.test", &placed.zone, &placed.owner),
         };
         let channel = dns01(Arc::clone(&manager), Arc::clone(&live));
@@ -780,7 +781,7 @@ mod tests {
         let placed = place(Arc::clone(live))
             .place("example.test", VALUE)
             .unwrap();
-        let add = config::command::acme::acme_id();
+        let add = tadoru_core::acme::acme_id();
         store
             .push_challenge(acme::store::ChallengeLine {
                 name: Some(String::from("example.test")),

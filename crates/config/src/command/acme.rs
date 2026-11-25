@@ -9,8 +9,7 @@
 use dns_proto::{Class, Name, RData, Record, Ttl, Update, UpdateRecord};
 use sha2::Digest;
 use state::{AcmeAction, AcmeEntry, ControlStore, StoreError};
-use tadoru_core::acme::is_acme_id;
-pub use tadoru_core::acme::{AcmeOutcome, acme_id};
+use tadoru_core::acme::{AcmeOutcome, is_acme_id};
 use tadoru_core::{ChangeOrigin, CommandId, CommandState};
 
 use super::updates::{UpdateDone, UpdateFailed};
@@ -379,18 +378,18 @@ pub(super) fn proves(record: &AcmeRecord, control: &ControlStore) -> Result<bool
 
 impl ConfigManager {
     /// The one entry point of [`Payload::AcmeRecord`]. It makes the whole command of
-    /// `record` with `id`, an id of [`acme_id`] that the task wrote into its line first, and
-    /// takes the journal change of an update, with the placement of the record or the proof of
-    /// its removal in place of the update policy. An id of another form is refused before anything
-    /// is read, and an id that the ledger holds for another record or another command is refused
-    /// under the lock, before anything is written.
+    /// `record` with `id`, an id of [`tadoru_core::acme::acme_id`] that the task wrote into its
+    /// line first, and takes the journal change of an update, with the placement of the record or
+    /// the proof of its removal in place of the update policy. An id of another form is refused
+    /// before anything is read, and an id that the ledger holds for another record or another
+    /// command is refused under the lock, before anything is written.
     ///
     /// The row stays at least 7 days after it finishes, and an add stays while it is held. Then
     /// the prune of the ledger can delete it, so the same id is a new command after that.
-    /// [`acme_id`] draws 128 random bits for each new record, so no other command takes
-    /// its id. The task retries an add with the same id (`DNS01_TRIES` of the `acme` crate), and
-    /// the 7 days cover those repeats. A caller that passes an id of its own is outside that
-    /// guarantee.
+    /// [`tadoru_core::acme::acme_id`] draws 128 random bits for each new record, so no other
+    /// command takes its id. The task retries an add with the same id (`DNS01_TRIES` of the `acme`
+    /// crate), and the 7 days cover those repeats. A caller that passes an id of its own is outside
+    /// that guarantee.
     pub fn submit_acme_record(&self, record: AcmeRecord, id: CommandId, now: i64) -> AcmeOutcome {
         if !is_acme_id(&id) {
             return AcmeOutcome::RefusedFinal(format!(
@@ -500,6 +499,7 @@ mod tests {
     use super::*;
     use crate::command::tests::{ZONE_RECORDS, id, manager};
     use std::sync::Arc;
+    use tadoru_core::acme::acme_id;
 
     /// A value of a challenge.
     const VALUE: &str = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
@@ -977,8 +977,7 @@ mod tests {
     }
 
     /// The add refuses for good an owner whose TXT set has another lifetime than 60 seconds, and a
-    /// value that stands there already. A set of 60 seconds takes the record beside its own
-    /// values.
+    /// value that stands there already. A set of 60 seconds takes the record beside its own values.
     #[test]
     fn an_add_is_held_to_the_lifetime_and_the_values_that_stand() {
         let (_dir, manager, live) = serving();

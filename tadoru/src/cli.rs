@@ -2102,7 +2102,7 @@ fn record_lines(read: &serde_json::Value) -> String {
             && let Some(at) =
                 std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
         {
-            lines.push_str(&format!(" ; changed {}", config::moment::to_datetime(at)));
+            lines.push_str(&format!(" ; changed {}", file_io::moment::to_datetime(at)));
         }
         lines.push('\n');
     }

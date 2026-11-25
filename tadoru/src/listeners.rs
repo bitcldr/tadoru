@@ -6179,7 +6179,7 @@ pub(crate) mod tests {
             }),
             Arc::new(|_request: acme::run::Dns01Request| {
                 Box::pin(async {
-                    config::command::acme::AcmeOutcome::RefusedFinal(String::from(
+                    tadoru_core::acme::AcmeOutcome::RefusedFinal(String::from(
                         "this test serves no zone",
                     ))
                 })

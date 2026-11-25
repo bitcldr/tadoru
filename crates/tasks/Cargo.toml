@@ -48,6 +48,8 @@ tracing-subscriber.workspace = true
 metrics-exporter-prometheus.workspace = true
 # The state root of the tests of the stubs that learn, of the zone clock and of the expiry sweep.
 tempfile.workspace = true
+# The TOML date of an expiry mark in the tests of the expiry sweep.
+file-io.workspace = true
 # The hooks of `config` that make the next new journal fail, for the tests of the expiry sweep, and
 # the next write of the zone clock fail, for the tests of the zone clock.
 config = { workspace = true, features = ["test-support"] }

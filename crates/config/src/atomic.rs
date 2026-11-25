@@ -1,8 +1,8 @@
 //! Writing a file so that no reader ever sees half of it, as an error of the configuration.
 //!
-//! The write itself is `file_io::atomic`, which gives a `FileError`. These keep the old path and
-//! give the same file and problem as a `ConfigError`, with no setting, no line and no rule, as the
-//! write gave before it moved.
+//! The write itself is `file_io::atomic`, which gives a `FileError`. The writers of this crate
+//! return a `ConfigError`, so these give the same file and problem as one, with no setting, no line
+//! and no rule, and the map stays in one place. A crate outside this one names `file_io::atomic`.
 
 use std::path::Path;
 
@@ -16,7 +16,9 @@ pub fn write(path: &Path, contents: &str, mode: u32) -> Result<(), ConfigError> 
     file_io::atomic::write(path, contents, mode).map_err(ConfigError::of_file)
 }
 
-/// The same, for content that is not text, as [`file_io::atomic::write_bytes`] does.
+/// The same, for content that is not text, as [`file_io::atomic::write_bytes`] does. Only the walk
+/// of a platform without the open of a directory of Unix writes through it, and the tests here.
+#[cfg(any(test, not(unix)))]
 pub fn write_bytes(path: &Path, contents: &[u8], mode: u32) -> Result<(), ConfigError> {
     file_io::atomic::write_bytes(path, contents, mode).map_err(ConfigError::of_file)
 }
