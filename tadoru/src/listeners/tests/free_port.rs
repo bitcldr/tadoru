@@ -34,20 +34,27 @@ fn folder() -> PathBuf {
     std::env::temp_dir().join("tadoru-test-ports")
 }
 
-/// Take the lock of `port` for this process: false where another process holds it, or where its
-/// file cannot be made.
+/// Take the lock of `port` for this process: false where another process holds it. A folder or a
+/// file that cannot be used stops the test at once with the path and the error, because every
+/// port would fail the same way.
 fn lock(directory: &std::path::Path, port: u32) -> bool {
+    let path = directory.join(port.to_string());
     let file = OpenOptions::new()
         .create(true)
         .append(true)
-        .open(directory.join(port.to_string()));
-    let Ok(file) = file else { return false };
+        .open(&path)
+        .unwrap_or_else(|error| {
+            panic!("the lock file {} cannot be opened: {error}", path.display())
+        });
     match file.try_lock() {
         Ok(()) => {
             HELD.lock().unwrap().push(file);
             true
         }
-        Err(TryLockError::WouldBlock | TryLockError::Error(_)) => false,
+        Err(TryLockError::WouldBlock) => false,
+        Err(TryLockError::Error(error)) => {
+            panic!("the lock file {} cannot be locked: {error}", path.display())
+        }
     }
 }
 
