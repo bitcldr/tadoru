@@ -722,6 +722,33 @@ mod tests {
         request.body(Body::from(body.to_owned())).unwrap()
     }
 
+    /// The repeat of a freeze answers with `since` from the row of the ledger. The field was a
+    /// `u64`, so a row from before 1970 answers 0, as it did before the time had a type.
+    #[tokio::test]
+    async fn the_repeat_of_a_freeze_from_before_1970_answers_since_0() {
+        let row = state::Recorded {
+            id: tadoru_core::CommandId::new("api:0a1b").unwrap(),
+            revision: None,
+            origin: tadoru_core::ChangeOrigin::Filesystem,
+            summary: String::from("froze zone home-arpa at serial 7"),
+            state: tadoru_core::CommandState::Activated,
+            problem: None,
+            generation: None,
+            received_at: -5,
+            finished_at: None,
+            changes: None,
+        };
+        let id = zone::ZoneId::new("home-arpa").unwrap();
+        let response = super::replay_of(row, None, super::Verb::Freeze, &id);
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["since"], serde_json::json!(0), "{body}");
+        assert_eq!(body["serial"], serde_json::json!(7), "{body}");
+    }
+
     /// The serial of each answer that carries one is a JSON number, as it was before serials had
     /// a type: at 0 and at 4294967295, in the body of a freeze, of a change of records and of a
     /// merge.

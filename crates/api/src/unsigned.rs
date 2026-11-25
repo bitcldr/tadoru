@@ -2,6 +2,8 @@
 //!
 //! The types of `core` hold an `i64`, as the store columns do. Every `u64` time that reaches a
 //! field is a time of the wall clock, far below `i64::MAX`, so each one saturates there.
+//! A time that a store gives as an `i64`, for a field that was a `u64`, is held at 0 from below,
+//! so a time before 1970 reads as 0, as the field always wrote it.
 
 use tadoru_core::{UnixMillis, UnixSeconds};
 

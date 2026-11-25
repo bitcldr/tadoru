@@ -139,12 +139,12 @@ fn a_line_has_no_line_end() {
 }
 
 /// The cut of a page by its whole JSON, swept over each bound from 1 octet to past the whole page,
-/// for each anchor, with the longest metadata: a seq of 20 digits, `lost` and `oldest_at_ms` at
-/// `u64::MAX` and a `gap` of 20 digits. At each bound, the page stops at the first line that takes
-/// the whole JSON to the bound: each page of `k` lines that the bound cut holds at least `bound`
-/// octets, and the page of one line less held fewer. Where the envelope alone reaches the bound,
-/// the page holds no line. The cursor names the last line written. Break: the bound counted on the
-/// lines alone, with no envelope.
+/// for each anchor, with the longest metadata: a seq of 20 digits, `lost` at `u64::MAX`, the line
+/// times and `oldest_at_ms` at the longest the page writes, `i64::MAX`, and a `gap` of 20 digits.
+/// At each bound, the page stops at the first line that takes the whole JSON to the bound: each
+/// page of `k` lines that the bound cut holds at least `bound` octets, and the page of one line
+/// less held fewer. Where the envelope alone reaches the bound, the page holds no line. The cursor
+/// names the last line written. Break: the bound counted on the lines alone, with no envelope.
 #[test]
 fn a_page_counts_its_whole_json() {
     let (mut writer, reader) = ring(16);
