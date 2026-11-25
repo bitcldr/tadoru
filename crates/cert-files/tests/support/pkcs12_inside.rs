@@ -27,10 +27,9 @@
 //!   whole content of an OCTET STRING, as its bag holds it, because every bag of the file comes from
 //!   the plaintext that the input gives. So a certificate cut short, or a part of one, is no match.
 
-use config::pkcs12::{self, LeftOut, MAX_FILE, Opened, Reached, Unopened};
+use cert_files::pkcs12::{self, LeftOut, MAX_FILE, Opened, Reached, Unopened};
 use der::Encode;
 use der::asn1::OctetStringRef;
-use tadoru_core::Secret;
 
 use super::pkcs12_read::{self, Verdict};
 use super::pkcs12_seal::{self, Digest, Password, Seal, Way};
@@ -43,7 +42,8 @@ pub fn check(input: &[u8]) -> Option<Verdict> {
     let seal = sealed.seal;
     let verdict = pkcs12_read::check(file);
     let mut reached = Reached::default();
-    let result = pkcs12::open_noting(file, &Secret::new(seal.password.text()), &mut reached);
+    let password = cert_files::Password::new(seal.password.text());
+    let result = pkcs12::open_noting(file, &password, &mut reached);
     if reached.preflight && !reached.mac {
         assert!(
             seal.password == Password::EmptyBare
@@ -77,7 +77,7 @@ pub fn check(input: &[u8]) -> Option<Verdict> {
         let twin = pkcs12_seal::seal(&pkcs12_seal::input(Seal { digest, ..seal }, &input[1..]))
             .expect("the twin of a sealed input is sealed");
         if twin.file.len() <= MAX_FILE {
-            let other = pkcs12::open(&twin.file, &Secret::new(seal.password.text()));
+            let other = pkcs12::open(&twin.file, &password);
             assert_eq!(
                 outcome(&result),
                 outcome(&other),

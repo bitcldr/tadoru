@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Writes the PKCS #12 test files of `crates/config/src/pkcs12/tests.rs`, and checks each one with
-# the OpenSSL that wrote it. README.md says what each file is for.
+# Writes the PKCS #12 test files of `crates/cert-files/src/pkcs12/tests.rs`, and checks each one
+# with the OpenSSL that wrote it. README.md says what each file is for.
 #
 #   OPENSSL_1_1=/path/to/openssl-1.1.1w OPENSSL_3=/path/to/openssl-3 OPENSSL_1_0=/path/to/1.0.2 \
 #     OPENSSL_3_PREFIX=/path/to/openssl-3/prefix CC=cc ./make.sh
@@ -13,12 +13,12 @@
 # The salts are random, so a new run writes other bytes, and every test still passes. After a run,
 # write the file of the bare empty password again, and check it with the second step:
 #
-#   TADORU_WRITE_PKCS12_FILES=1 cargo test -p config --lib pkcs12::tests::files
+#   TADORU_WRITE_PKCS12_FILES=1 cargo test -p cert-files --lib pkcs12::tests::files
 #   ./make.sh check-bare
 #
 # The seeds of the fuzz target pkcs12_read are made of these files, so write them again too:
 #
-#   TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds
+#   TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p cert-files seeds
 set -euo pipefail
 cd "$(dirname "$0")"
 

@@ -1,6 +1,6 @@
 # The PKCS #12 test files
 
-These files are the input of the tests of the reader in `crates/config/src/pkcs12/tests.rs`.
+These files are the input of the tests of the reader in `crates/cert-files/src/pkcs12/tests.rs`.
 `make.sh` writes them, and checks each one with the OpenSSL that wrote it. The salts are random,
 so a new run writes other bytes, and every test still passes.
 
@@ -52,8 +52,8 @@ The files of the decryption of the safes and of the keys, which `./make.sh task1
 The seeds of the fuzz target `pkcs12_read`, which `./make.sh task11c` writes again alone. Each has 8 iterations in every KDF and in its MAC, so it opens within the bounds of a
 fuzz build. `src/pkcs12/tests/seeds.rs` copies them, with `openssl3-iter-8.p12`, into
 `fuzz/seeds/pkcs12_read/`, and makes the rest of the seeds of them. It also takes the authenticated
-safe of each of them, of `openssl3-iter-8.p12`, and of `openssl3-chain-iter-8.p12` of the chains, for
-the `openssl3-*` seeds of the fuzz target `pkcs12_inside`, whose sealer gives each a MAC
+safe of each of them, of `openssl3-iter-8.p12`, and of `openssl3-chain-iter-8.p12` of the chains.
+These are the `openssl3-*` seeds of the fuzz target `pkcs12_inside`, whose sealer gives each a MAC
 of its own:
 
 | File | Written by | Password | For |
@@ -78,7 +78,7 @@ To write them again:
 ```bash
 OPENSSL_1_1=/path/to/openssl-1.1.1w OPENSSL_3=/path/to/openssl-3 OPENSSL_1_0=/path/to/openssl-1.0.2 \
   ./make.sh
-TADORU_WRITE_PKCS12_FILES=1 cargo test -p config --lib pkcs12::tests::files
+TADORU_WRITE_PKCS12_FILES=1 cargo test -p cert-files --lib pkcs12::tests::files
 OPENSSL_1_1=... OPENSSL_3=... OPENSSL_1_0=... ./make.sh check-bare
-TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds
+TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p cert-files seeds
 ```

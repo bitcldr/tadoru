@@ -917,7 +917,7 @@ fn no_source_file_of_the_server_points_at_the_design_docs() {
         "tadoru/src/main.rs",
         "packaging/tadoru.service",
         "differential/zones/example-test/records.zone",
-        "crates/config/testdata/pkcs12/write.c",
+        "crates/cert-files/testdata/pkcs12/write.c",
         "differential/questions.txt",
     ] {
         assert!(
@@ -1280,7 +1280,7 @@ fn the_scan_keeps_the_source_files_and_leaves_out_the_rest() {
         "justfile",
         "packaging/tadoru.service",
         "differential/zones/example-test/records.zone",
-        "crates/config/testdata/pkcs12/write.c",
+        "crates/cert-files/testdata/pkcs12/write.c",
         "differential/questions.txt",
     ] {
         assert!(kept(path), "{path}");

@@ -1,8 +1,8 @@
 //! The sealer of the fuzz target `pkcs12_inside`: it makes a whole PKCS #12 file of an input, with
 //! a MAC that it computes, so that a change of the input passes the MAC and reaches what comes after
 //! it: the decryption, the bags and the chain. The target, `tests/regressions.rs` and the seeds of
-//! `src/pkcs12/tests/seeds.rs` share this file. It names no item of `config`, so the unit tests of
-//! the crate can take it too.
+//! `src/pkcs12/tests/seeds.rs` share this file. It names no item of `cert-files`, so the unit tests
+//! of the crate can take it too.
 //!
 //! An input is one byte that says how to seal, and the rest:
 //!

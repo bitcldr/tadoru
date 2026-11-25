@@ -61,24 +61,8 @@ tokio = { workspace = true, features = ["sync"] }
 # `unsafe_code = deny` stands. `time` gives the boot-time clock of the zone clock, which counts a
 # suspend of the host.
 rustix = { workspace = true, features = ["time"] }
-# The reader of a PKCS #12 file (`src/pkcs12.rs`): the types of the file and the KDF of
-# PKCS #12, the HMAC and SHA-1 of its MAC, the decoder of DER, and the types of the schemes of an
-# encrypted safe. `zeroize` wipes the bytes of the password that a KDF takes, and the key of the
-# MAC.
-pkcs12.workspace = true
-pkcs5.workspace = true
-hmac.workspace = true
-sha1.workspace = true
-der.workspace = true
-spki.workspace = true
-zeroize.workspace = true
-# The decryption of the safes and the keys of a PKCS #12 file: PBKDF2, AES and Triple DES and
-# RC2 in CBC.
-pbkdf2.workspace = true
-aes.workspace = true
-cbc.workspace = true
-des.workspace = true
-rc2.workspace = true
+# The reader of a PKCS #12 file, which `config::pkcs12` opens with a password of the server.
+cert-files.workspace = true
 
 [features]
 # The hooks that let a test of the binary make a zone due for a checkpoint, and make the limits of
@@ -109,9 +93,6 @@ tracing-subscriber.workspace = true
 # The tests of the metrics of the serial witness read what a move and a stop record, as
 # `/metrics` serves it.
 metrics-exporter-prometheus.workspace = true
-# The encoder of the tests of the PKCS #12 reader writes an encrypted safe with a scheme that no
-# exporter writes.
-cms.workspace = true
 
 [lints]
 workspace = true

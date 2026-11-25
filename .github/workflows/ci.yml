@@ -305,7 +305,10 @@ jobs:
           - crate: config
             targets: >-
               setting_write blocking_read clients_read
-              list_import pkcs12_read pkcs12_inside
+              list_import
+          - crate: cert-files
+            targets: >-
+              pkcs12_read pkcs12_inside
           - crate: api
             targets: >-
               settings_body dns_client_reply secret_body client_header

@@ -1725,7 +1725,7 @@ pub(crate) mod tests {
         // so the hint would send the operator the wrong way.
         let two = std::fs::read(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../crates/config/testdata/pkcs12/two-passwords.p12"
+            "/../crates/cert-files/testdata/pkcs12/two-passwords.p12"
         ))
         .unwrap();
         let placed_two = placed(dir.path(), "two.p12", &two, 0o600);

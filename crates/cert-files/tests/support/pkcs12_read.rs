@@ -6,12 +6,12 @@
 //! `open_within(&input, &secret(..), Bounds::FUZZ)`, which runs the judge of the bags too.
 //!
 //! An input is the whole file, any bytes, as `tls_pkcs12_file` will name it. The target opens it
-//! with `config::pkcs12::open_noting` three times: with `secret`, the password of most seeds, with
-//! the empty text, which tries both forms of the empty password, and with `another-password`, the
-//! password of one seed. Each open says how far it went: whether its preflight passed, and whether
+//! with `cert_files::pkcs12::open_noting` three times: with `secret`, the password of most seeds,
+//! with the empty text, which tries both forms of the empty password, and with `another-password`,
+//! the password of one seed. Each open says how far it went: whether its preflight passed, and whether
 //! its MAC passed. A fuzz build (`cfg(fuzzing)`) bounds each KDF to 16 iterations
 //! and a file to 64 iterations in all, so an input costs little. The seeds come from
-//! `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds` (`src/pkcs12/tests/seeds.rs`).
+//! `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p cert-files seeds` (`src/pkcs12/tests/seeds.rs`).
 //!
 //! What the reader must hold:
 //!
@@ -30,8 +30,7 @@
 //!   chain and of the certificates left out are each place from 1 to their count once. A copy
 //!   names an earlier place that is not itself a copy.
 
-use config::pkcs12::{self, LeftOut, MAX_FILE, Opened, Reached, Unopened};
-use tadoru_core::Secret;
+use cert_files::pkcs12::{self, LeftOut, MAX_FILE, Opened, Reached, Unopened};
 
 /// The password of the seeds that open with a password.
 pub const PASSWORD: &str = "secret";
@@ -58,7 +57,8 @@ pub fn check(file: &[u8]) -> Verdict {
         .into_iter()
         .map(|password| {
             let mut reached = Reached::default();
-            let result = pkcs12::open_noting(file, &Secret::new(password), &mut reached);
+            let result =
+                pkcs12::open_noting(file, &cert_files::Password::new(password), &mut reached);
             (password, result, reached)
         })
         .collect();
@@ -170,7 +170,7 @@ fn holds_only_its_own_bytes(file: &[u8], password: &str) {
         "a file of {} bytes opens",
         file.len()
     );
-    let password = Secret::new(password);
+    let password = cert_files::Password::new(password);
     let longer = [file, &[0]].concat();
     let shorter = &file[..file.len().saturating_sub(1)];
     for changed in [longer.as_slice(), shorter] {

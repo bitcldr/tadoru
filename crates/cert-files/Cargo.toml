@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Readers of certificate files: the PEM files of the trust store of this machine, read with a bound. It judges no certificate and holds no TLS client: the callers check what it reads."
+description = "Readers of certificate files: the PEM files of the trust store of this machine, read with a bound, and a PKCS #12 file opened with its password. It judges no certificate and holds no TLS client: the callers check what it reads."
 
 # Rule: a leaf crate. It depends on no crate of the workspace, so a crate that reads the trust
 # store, such as the blocklist fetch, does not build the configuration and the stores for it.
@@ -16,6 +16,27 @@ rustix.workspace = true
 # The read of the PEM files of the trust store: `rustls-pki-types` parses PEM as
 # `rustls-native-certs` does. No TLS client and no check of a certificate comes with it.
 rustls-pki-types.workspace = true
+# The reader of a PKCS #12 file (`src/pkcs12.rs`): the types of the file and the KDF of
+# PKCS #12, the HMAC, SHA-1 and SHA-256 of its MAC, the decoder of DER, and the types of the
+# schemes of an encrypted safe. `zeroize` wipes the bytes of the password that a KDF takes, and the
+# key of the MAC.
+pkcs12.workspace = true
+pkcs5.workspace = true
+hmac.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+der.workspace = true
+spki.workspace = true
+zeroize.workspace = true
+# The decryption of the safes and the keys of a PKCS #12 file: PBKDF2, AES and Triple DES and
+# RC2 in CBC.
+pbkdf2.workspace = true
+aes.workspace = true
+cbc.workspace = true
+des.workspace = true
+rc2.workspace = true
+# The words of each refusal of a PKCS #12 file.
+thiserror.workspace = true
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # The paths of the bundle and the directories of the trust store, found as `rustls-native-certs`
@@ -33,6 +54,11 @@ tempfile.workspace = true
 rustls-native-certs.workspace = true
 # The manifests that `tests/boundary.rs` reads.
 toml.workspace = true
+# The encoder of the tests of the PKCS #12 reader writes an encrypted safe with a scheme that no
+# exporter writes.
+cms.workspace = true
+# The orders of the bags that the tests of the PKCS #12 reader shuffle, from a fixed seed.
+rand.workspace = true
 
 [lints]
 workspace = true

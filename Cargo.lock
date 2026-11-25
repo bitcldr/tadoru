@@ -506,12 +506,28 @@ dependencies = [
 name = "cert-files"
 version = "0.1.0"
 dependencies = [
+ "aes",
+ "cbc",
+ "cms",
+ "der",
+ "des",
+ "hmac",
  "openssl-probe",
+ "pbkdf2",
+ "pkcs12",
+ "pkcs5",
+ "rand 0.9.5",
+ "rc2",
  "rustix",
  "rustls-native-certs",
  "rustls-pki-types",
+ "sha1",
+ "sha2",
+ "spki",
  "tempfile",
+ "thiserror",
  "toml",
+ "zeroize",
 ]
 
 [[package]]
@@ -669,33 +685,22 @@ checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 name = "config"
 version = "0.1.0"
 dependencies = [
- "aes",
  "arc-swap",
  "blake3",
  "blocklist",
- "cbc",
- "cms",
- "der",
- "des",
+ "cert-files",
  "dns-proto",
  "file-io",
- "hmac",
  "metrics",
  "metrics-exporter-prometheus",
  "notify",
- "pbkdf2",
- "pkcs12",
- "pkcs5",
  "query-log",
  "rand 0.9.5",
- "rc2",
  "rusqlite",
  "rustix",
  "serde",
  "serde_json",
- "sha1",
  "sha2",
- "spki",
  "state",
  "tadoru-core",
  "tempfile",
@@ -706,7 +711,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "utoipa",
- "zeroize",
  "zone",
 ]
 

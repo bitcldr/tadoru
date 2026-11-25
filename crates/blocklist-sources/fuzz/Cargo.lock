@@ -223,10 +223,24 @@ dependencies = [
 name = "cert-files"
 version = "0.1.0"
 dependencies = [
+ "aes",
+ "cbc",
+ "der",
+ "des",
+ "hmac",
  "openssl-probe",
+ "pbkdf2",
+ "pkcs12",
+ "pkcs5",
+ "rc2",
  "rustix",
  "rustls-native-certs",
  "rustls-pki-types",
+ "sha1",
+ "sha2",
+ "spki",
+ "thiserror",
+ "zeroize",
 ]
 
 [[package]]
@@ -304,30 +318,20 @@ dependencies = [
 name = "config"
 version = "0.1.0"
 dependencies = [
- "aes",
  "arc-swap",
  "blake3",
  "blocklist",
- "cbc",
- "der",
- "des",
+ "cert-files",
  "dns-proto",
  "file-io",
- "hmac",
  "metrics",
  "notify",
- "pbkdf2",
- "pkcs12",
- "pkcs5",
  "query-log",
  "rand",
- "rc2",
  "rustix",
  "serde",
  "serde_json",
- "sha1",
  "sha2",
- "spki",
  "state",
  "tadoru-core",
  "thiserror",
@@ -336,7 +340,6 @@ dependencies = [
  "toml_edit",
  "tracing",
  "utoipa",
- "zeroize",
  "zone",
 ]
 

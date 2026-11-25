@@ -14,7 +14,7 @@ plain bytes.
 | -------------------------- | ---------------------------------------------------------------------------------------- |
 | `crates/dns-proto`         | The DNS wire format. No input or output, no async, and it never panics on network input  |
 | `crates/core`              | Shared types: cache keys, secrets, and password and token hashing                        |
-| `crates/cert-files`        | Readers of certificate files: the trust store of the machine, with a bound. Judges none  |
+| `crates/cert-files`        | Readers of certificate files: the trust store of the machine and a PKCS #12 file         |
 | `crates/file-io`           | File helpers: a write that no reader sees half of, a TOML date, the error of a file      |
 | `crates/cache`             | The bounded in-memory cache, sharded and synchronous                                     |
 | `crates/blocklist`         | Compiles lists, entries and pattern rules into what a query is tested against. Pure      |

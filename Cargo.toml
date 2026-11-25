@@ -97,9 +97,9 @@ blake3 = "1"
 # The secrets in an archive are encrypted, because an archive travels. RustCrypto, a proven stack,
 # as crypto primitives come from ring or RustCrypto alone.
 chacha20poly1305 = "0.11"
-# The reader of a PKCS #12 file in `config/src/pkcs12.rs`. The format logic is ours, and these give
-# its parts from RustCrypto, as crypto primitives come from ring or RustCrypto alone: the types of
-# the file and its KDF, the MAC, and the types of the schemes. Each one is a release. A move to
+# The reader of a PKCS #12 file in `cert-files/src/pkcs12.rs`. The format logic is ours, and these
+# give its parts from RustCrypto, as crypto primitives come from ring or RustCrypto alone: the types
+# of the file and its KDF, the MAC, and the types of the schemes. Each one is a release. A move to
 # another line is a task of its own, with a decision of its own, which runs the tests of each rule
 # and both fuzz targets again. `pkcs5` reads only the IV of a cipher that rule 5 names, and takes no
 # feature: `3des` slices the IV of Triple DES of PBES2 without a check of its length.

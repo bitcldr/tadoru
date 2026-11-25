@@ -8,7 +8,8 @@ use cms::encrypted_data::EncryptedData;
 use der::asn1::{Any, ObjectIdentifier, OctetString};
 use der::{Decode, Encode};
 use spki::AlgorithmIdentifierOwned;
-use tadoru_core::Secret;
+
+use crate::Password;
 
 use super::{
     Aes, Bounds, Budget, DATA, ENCRYPTED_DATA, Form, MAX_BAGS, MAX_FILE, Pbes1Cipher, Prf, Rounds,
@@ -98,8 +99,8 @@ const DES_EDE3_CBC: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113
 const PBE_SHA1_3DES: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.12.1.3");
 const PBE_SHA1_RC4_128: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.12.1.1");
 
-fn secret(text: &str) -> Secret {
-    Secret::new(text)
+fn secret(text: &str) -> Password<'_> {
+    Password::new(text)
 }
 
 /// The file opened with its password, within the bounds of a server, and the calls of a KDF that
@@ -1236,7 +1237,7 @@ fn the_bounds_of_a_fuzz_build_hold() {
 }
 
 /// `open` takes the bounds of the build, so a fuzz build refuses a file of OpenSSL that a server
-/// opens. Run with `RUSTFLAGS="--cfg fuzzing" cargo test -p config --lib pkcs12`.
+/// opens. Run with `RUSTFLAGS="--cfg fuzzing" cargo test -p cert-files --lib pkcs12`.
 #[cfg(fuzzing)]
 #[test]
 fn open_takes_the_bounds_of_a_fuzz_build() {

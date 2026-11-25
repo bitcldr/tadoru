@@ -288,7 +288,7 @@ fn written_or_held(path: &std::path::Path, bytes: &[u8]) {
     assert_eq!(
         std::fs::read(path).ok().as_deref(),
         Some(bytes),
-        "{} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p config seeds",
+        "{} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p cert-files seeds",
         path.display()
     );
 }
