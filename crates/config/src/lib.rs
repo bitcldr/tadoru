@@ -15,7 +15,9 @@ pub mod command;
 pub mod cross_file;
 pub mod defaults;
 pub mod error;
-pub mod file_error;
+/// The error of a file of the server that does not read or write. It lives in `file-io`, and this
+/// path stays for the callers until they name it there.
+pub use file_io::file_error;
 pub mod generation;
 pub mod grants;
 pub mod journal;
@@ -23,7 +25,9 @@ pub mod learned_stubs;
 pub mod list_import;
 pub mod live;
 pub mod logging;
-pub mod moment;
+/// A TOML date and time as a moment. It lives in `file-io`, and this path stays for the callers
+/// until they name it there.
+pub use file_io::moment;
 pub mod node;
 pub mod notify;
 pub mod patterns;

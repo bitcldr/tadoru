@@ -11,7 +11,7 @@ use toml::value::{Date, Datetime, Offset, Time};
 ///
 /// Inside these bounds a moment writes back as a TOML date and time that reads again. A time before
 /// 1970 is not one a clock of this machine reads, and TOML writes no year past 9999.
-pub(crate) const MOMENTS: std::ops::Range<i64> = 0..2_932_897;
+pub const MOMENTS: std::ops::Range<i64> = 0..2_932_897;
 
 /// Why a TOML date and time is not a moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

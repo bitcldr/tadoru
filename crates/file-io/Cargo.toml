@@ -1,0 +1,23 @@
+[package]
+name = "file-io"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Small helpers for the files of the server: a write that no reader sees half of, the line where a TOML file stopped reading, a TOML date as a moment, and the error of a file that does not read or write. It knows nothing of DNS or of the configuration, and holds no file of its own."
+
+# Rule: a leaf crate. It depends on no crate of the workspace, so a crate that only writes or reads
+# a file of its own, such as `acme`, does not build the configuration and the stores for it.
+# `tests/boundary.rs` holds this rule.
+[dependencies]
+thiserror.workspace = true
+# A TOML date and time for `moment`, and the error of the parser for `toml_line`.
+toml.workspace = true
+# The warning of a directory that could not be flushed after a write.
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

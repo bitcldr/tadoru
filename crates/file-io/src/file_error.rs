@@ -106,12 +106,10 @@ impl std::fmt::Display for Logged {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::ConfigError;
 
     /// A failure of a file of the server reads as the error of a configuration file with the same
-    /// file, setting and problem did before it had a type of its own: in full for the person who
-    /// asked, and with no problem text in the log. Breaks: the setting written after the problem;
-    /// the log line given the problem.
+    /// file, setting and problem: in full for the person who asked, and with no problem text in the
+    /// log. Breaks: the setting written after the problem; the log line given the problem.
     #[test]
     fn a_failure_reads_as_the_error_of_a_configuration_file() {
         let stub = Path::new("/var/lib/tadoru/zones/corp/stub.zone");
@@ -134,15 +132,5 @@ mod tests {
             unwritable.logged().to_string(),
             "/var/lib/tadoru/aging.clock: the file could not be used"
         );
-        for error in [invalid, unwritable] {
-            let config = ConfigError::of_file(error.clone());
-            assert_eq!(config.to_string(), error.to_string());
-            assert_eq!(config.logged(), error.logged());
-            assert_eq!(
-                (config.file, config.setting, config.line, config.problem),
-                (error.file, error.setting, error.line, error.problem)
-            );
-            assert!(config.rule.is_none());
-        }
     }
 }
