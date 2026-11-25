@@ -18,6 +18,7 @@ mod designation;
 mod dns01_wait;
 mod dns_client_route;
 mod expiry_sweep;
+mod host_name;
 use tasks::learned;
 mod listeners;
 mod logging;
@@ -60,6 +61,8 @@ use pipeline::{DnsService, Forwarding, telemetry};
 use query_log::Retention;
 use resolver::{Resolution, RetryPolicy, Upstream, UpstreamClient};
 use tasks::{ended, unix_time};
+
+use host_name::read_host_name;
 
 /// The cap of a UDP answer that each listener passes, the largest datagram that a socket of this
 /// server reads. Each query lowers it to `edns_answer_payload` of the revision that answers it.
@@ -167,18 +170,6 @@ fn release_check(
 /// Where Linux gives the host name. A plain read needs no new dependency, where the `uname` of
 /// `rustix` needs a feature that this build does not use.
 const HOST_NAME_FILE: &str = "/proc/sys/kernel/hostname";
-
-/// The host name in the file at `path`. None where it cannot be read, as on macOS.
-fn read_host_name(path: &std::path::Path) -> Option<String> {
-    host_name(&std::fs::read_to_string(path).ok()?)
-}
-
-/// The host name in `text`, trimmed. None where it breaks the rule of `name` in `node.toml`, so
-/// a control character or a long line reaches no answer of `GET /api/info`.
-fn host_name(text: &str) -> Option<String> {
-    let name = text.trim();
-    config::node::is_node_name(name).then(|| name.to_string())
-}
 
 fn version_line(version: &str, build: Option<&str>) -> String {
     match build {
@@ -4568,6 +4559,7 @@ fn refuse_a_lost_pointer(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::host_name::host_name;
 
     /// The start logs a damaged anchor file by its line alone, in each form of the log.
     mod damaged_anchor_log;
