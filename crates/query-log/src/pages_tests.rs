@@ -494,7 +494,10 @@ fn a_log_of_migration_16_measures_its_lists_once() {
                             .as_ref()
                             .and_then(|clients| clients.address)
                             .map(|client| client.to_string()),
-                        row.names.as_ref().and_then(|names| names.name.clone()),
+                        row.names
+                            .as_ref()
+                            .and_then(|names| names.name.as_ref())
+                            .map(ToString::to_string),
                         row.qtype.map_or(0, dns_proto::RecordType::value),
                         row.rcode.value(),
                         row.answers,

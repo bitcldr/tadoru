@@ -535,3 +535,224 @@ fn the_lines_of_the_doc_tests_build_inside_the_crate() {
     moved.at = 2;
     assert_eq!((moved.at, moved.names.is_none()), (2, true));
 }
+
+/// A small generator of a fixed sequence, so a failure names the same name on every run.
+struct Sequence(u64);
+
+impl Sequence {
+    fn next(&mut self) -> u64 {
+        // xorshift64
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        usize::try_from(self.next() % bound as u64).unwrap()
+    }
+}
+
+/// The octets a label of a test name draws from: letters of both cases, digits, each byte that
+/// the presentation form escapes with a backslash, the controls, a space, and bytes past ASCII.
+const OCTETS: &[u8] = b"AZaz09-_.\\\"();@$ \x00\x01\x1f\x7f\x80\xc3\xdc\xff";
+
+/// A name in wire form of up to 255 octets, its labels drawn from `sequence`, the root among them.
+fn wire_name(sequence: &mut Sequence) -> dns_proto::Name<'static> {
+    let mut wire = Vec::new();
+    let labels = sequence.below(6);
+    for _ in 0..labels {
+        let room = dns_proto::Name::MAX_WIRE - 1 - wire.len();
+        if room < 2 {
+            break;
+        }
+        let length = 1 + sequence.below(63.min(room - 1));
+        wire.push(u8::try_from(length).unwrap());
+        for _ in 0..length {
+            let octet = match sequence.below(3) {
+                0 => OCTETS[sequence.below(OCTETS.len())],
+                _ => u8::try_from(sequence.below(256)).unwrap(),
+            };
+            wire.push(octet);
+        }
+    }
+    wire.push(0);
+    dns_proto::Name::parse(&wire, 0).unwrap().0.into_owned()
+}
+
+/// The names of the tests below: the root, the longest name in its longest form, each octet at
+/// the start, the middle and the end of a label, and many drawn from a fixed sequence.
+fn many_names() -> Vec<dns_proto::Name<'static>> {
+    let mut names = vec![dns_proto::Name::root(), t::longest_name(7)];
+    for octet in 0..=u8::MAX {
+        for wire in [
+            vec![1, octet, 0],
+            vec![3, b'A', octet, b'z', 0],
+            vec![2, b'Q', octet, 4, b'T', b'e', b's', b'T', 0],
+        ] {
+            names.push(dns_proto::Name::parse(&wire, 0).unwrap().0.into_owned());
+        }
+    }
+    let mut sequence = Sequence(0x9e37_79b9_7f4a_7c15);
+    names.extend((0..20_000).map(|_| wire_name(&mut sequence)));
+    names
+}
+
+/// The text that the column held before the row kept the wire bytes: the constructor wrote the
+/// presentation form and cut it to the bound of a name, and the writer folded the ASCII letters,
+/// borrowing where nothing folds. A twin of that code, kept here to compare with.
+fn text_before(name: &dns_proto::Name<'_>) -> String {
+    let mut text = Some(name.to_string());
+    crate::cut(&mut text, crate::MAX_NAME_TEXT);
+    let text = text.unwrap();
+    let lowered: std::borrow::Cow<'_, str> = if text.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        std::borrow::Cow::Owned(text.to_ascii_lowercase())
+    } else {
+        std::borrow::Cow::Borrowed(&text)
+    };
+    lowered.into_owned()
+}
+
+/// For any name, the text that the writer binds is the ASCII lower case of its presentation form,
+/// byte for byte the text that the column held before, through one buffer for every name as the
+/// writer keeps it for a batch. The octets that the row counts for its bound are the octets of
+/// that text. Breaks: drop the fold in `name_text`, and an upper case letter stays; drop the
+/// clear of its buffer, and the second name holds the first; count the name by its wire length
+/// in `text_bytes`, and the count is short of the text.
+#[test]
+fn the_writer_binds_the_text_of_before_for_any_name() {
+    let mut buffer = String::new();
+    for name in many_names() {
+        let before = text_before(&name);
+        assert_eq!(before, name.to_string().to_ascii_lowercase(), "{before}");
+        let bound = crate::row::name_text(&name, &mut buffer);
+        assert_eq!(bound.as_bytes(), before.as_bytes(), "{before}");
+        let row = t::row(QueryFacts {
+            name: Some(name.borrowed()),
+            ..t::facts(1, 1, 0, Source::Forwarded)
+        });
+        assert_eq!(row.text_bytes(), before.len() as u64, "{before}");
+    }
+}
+
+/// A row recorded with a name in its wire form, with its case and its escaped octets, reads back
+/// as the row recorded with the name read from the text that the column holds, and that text is
+/// the text of before. Break: bind the presentation form without its fold in `name_text`, and the
+/// row of an upper case name reads back in upper case.
+#[test]
+fn a_row_of_a_wire_name_reads_back_as_the_row_of_its_text() {
+    let mut sequence = Sequence(0x0123_4567_89ab_cdef);
+    let mut names = vec![
+        dns_proto::Name::root(),
+        t::longest_name(3),
+        dns_proto::Name::parse(b"\x04WwW.\x02\\\"\x03\xc3\xdcZ\x02@$\x00", 0)
+            .unwrap()
+            .0
+            .into_owned(),
+    ];
+    names.extend((0..200).map(|_| wire_name(&mut sequence)));
+    let dir = tempfile::tempdir().unwrap();
+    let (telemetry, gate) = held(dir.path(), Privacy::STORE_ALL);
+    let facts = |at: i64, name: dns_proto::Name<'static>| QueryFacts {
+        at,
+        name: Some(name),
+        ..marked()
+    };
+    for (index, name) in names.iter().enumerate() {
+        let at = i64::try_from(index).unwrap() * 2;
+        let text = dns_proto::Name::from_text(&text_before(name)).unwrap();
+        telemetry.log.record(t::row(facts(at, name.clone())));
+        telemetry.log.record(t::row(facts(at + 1, text)));
+    }
+    gate.release();
+    wait_for(&telemetry, names.len() as u64 * 2);
+    let mut rows = telemetry
+        .store
+        .reader()
+        .unwrap()
+        .between(i64::MIN, i64::MAX, None, names.len() * 2)
+        .unwrap()
+        .rows;
+    rows.sort_by_key(|row| row.at);
+    assert_eq!(rows.len(), names.len() * 2);
+    for (name, pair) in names.iter().zip(rows.chunks(2)) {
+        let before = text_before(name);
+        assert_eq!(pair[0].name.as_deref(), Some(before.as_str()));
+        let mut text = pair[1].clone();
+        text.at = pair[0].at;
+        assert_eq!(pair[0], text, "{before}");
+    }
+}
+
+/// With `store_names` off, no column of a row holds the name of the question in any case, as
+/// text or as its wire bytes, by both roads, for a name that came in upper case. The address is
+/// there, so the rows were read. Break: bind the name of the row whatever `covered` says.
+#[test]
+fn with_names_off_no_column_holds_the_wire_name() {
+    let wire = b"\x0bHIDDEN-Name\x07EXAMPLE\x00";
+    let hex: String = wire[..12]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let mut rows = Vec::new();
+    for (made, writes) in [
+        (NAMES_OFF, Privacy::STORE_ALL),
+        (Privacy::STORE_ALL, NAMES_OFF),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (telemetry, gate) = held(dir.path(), writes);
+        telemetry.log.record(QueryRow::new(
+            QueryFacts {
+                name: Some(dns_proto::Name::parse(wire, 0).unwrap().0),
+                ..marked()
+            },
+            made,
+        ));
+        gate.release();
+        wait_for(&telemetry, 1);
+        rows.extend(columns(&telemetry));
+    }
+    assert_eq!(rows.len(), 2);
+    for (index, row) in rows.iter().enumerate() {
+        for (column, text) in row {
+            let text = text.to_ascii_lowercase();
+            assert!(!text.contains(NAME), "row {index}, column {column}: {text}");
+            assert!(!text.contains(&hex), "row {index}, column {column}: {text}");
+        }
+        assert_eq!(column(row, "client"), "x'c000024d'", "row {index}");
+    }
+}
+
+/// The fold of the writer is `lower` of SQLite, which migration 10 wrote the older rows with,
+/// on every character: so an old row and a new row hold one name in one form. A NUL at the
+/// start, in the middle and at the end does not end the fold of either. Text that another tool
+/// wrote into the file and that is not UTF-8 is out of scope: Rust holds no such `str`. Break:
+/// fold with `str::to_lowercase`, or a SQLite built with ICU, whose `lower` folds `\u{c0}`.
+#[test]
+fn the_fold_is_lower_of_sqlite() {
+    let connection = rusqlite::Connection::open_in_memory().unwrap();
+    let lower = |text: &str| -> String {
+        connection
+            .query_row("SELECT lower(?1)", [text], |row| row.get(0))
+            .unwrap()
+    };
+    let every: Vec<char> = (0..=u32::from(char::MAX))
+        .filter_map(char::from_u32)
+        .collect();
+    for chunk in every.chunks(4096) {
+        let text: String = chunk.iter().collect();
+        let mut folded = text.clone();
+        crate::row::fold(&mut folded);
+        assert_eq!(folded, lower(&text), "from {:?}", chunk[0]);
+    }
+    for (text, expected) in [
+        ("\0WWW.Example.", "\0www.example."),
+        ("WWW\0.Example.", "www\0.example."),
+        ("WWW.Example.\0", "www.example.\0"),
+    ] {
+        assert_eq!(lower(text), expected, "{text:?}");
+        let mut folded = String::from(text);
+        crate::row::fold(&mut folded);
+        assert_eq!(folded, expected, "{text:?}");
+    }
+}

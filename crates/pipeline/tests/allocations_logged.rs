@@ -1,8 +1,8 @@
 //! The allocations of the row of the query log: a cached A answer over UDP with a query log
 //! attached, and the clone of the upstream of an answer.
 //!
-//! The cached answer of `tests/allocations.rs` with a log attached costs that count and the blocks
-//! of the name of the row, which the row writes out as text. The client name, the group and the
+//! The cached answer of `tests/allocations.rs` with a log attached costs that count and one block,
+//! the wire bytes of the row's name, which the writer formats. The client name, the group and the
 //! word of the DNSSEC state cost nothing: the names share their text, and the state is a value. A
 //! gate holds the writer of the log before its open, so the writer thread does nothing while the
 //! count runs, and the row waits in the queue. A send to a bounded queue allocates nothing. After
@@ -45,9 +45,9 @@ static ALLOCATOR: dhat::Alloc = dhat::Alloc;
 /// The allocations of `tests/allocations.rs`, which this count holds as well.
 const CACHED: u64 = 9;
 
-/// The blocks of the text of the name of the row, `host.example.test.`, which the row writes out
-/// on the query path. A task that moves that text to the writer lowers this.
-const NAME: u64 = 3;
+/// The block of the name of the row, `host.example.test.`: a copy of its wire bytes, which the
+/// query path keeps and the writer formats into text, so the query path writes no text for it.
+const NAME: u64 = 1;
 
 /// `host.example.test.` type A, class IN, with the RD bit and no EDNS.
 fn query() -> Vec<u8> {

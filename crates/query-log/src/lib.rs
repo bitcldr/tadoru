@@ -15,7 +15,6 @@
 //! `spawn_blocking` per row would spend more on scheduling than on writing.
 //! Readers get a second connection, opened read-only.
 
-use std::borrow::Cow;
 use std::net::IpAddr;
 use std::path::Path;
 #[cfg(test)]
@@ -4714,6 +4713,8 @@ fn write_batch(
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
                      ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
         )?;
+        // The text of the name of each row in turn, so a batch grows one buffer.
+        let mut text = String::new();
         for row in rows {
             // One read of the switches for each row, just before its insert, rather than one a
             // batch or one a column. A switch covers several columns, and a change that lands
@@ -4727,6 +4728,9 @@ fn write_batch(
             // the row (`row.rs`), so this names no field.
             let (names, clients) = row.covered(privacy.reading());
             let named = |field: fn(&NameFacts) -> Option<&str>| names.and_then(field);
+            let name = names
+                .and_then(|names| names.name.as_ref())
+                .map(|name| row::name_text(name, &mut text));
             statement.execute(params![
                 row.at,
                 // The bytes of the address, which the row holds from version 20.
@@ -4734,8 +4738,8 @@ fn write_batch(
                     .and_then(|clients| clients.address)
                     .map(address::Packed::of),
                 // In lower case, as migration 10 wrote the older rows, so a name compares with
-                // `=`.
-                named(|names| names.name.as_deref()).map(lower_case),
+                // `=`. Formatted here from its wire bytes, rather than on the query path.
+                name,
                 // 0 for a query with no question, as before the type was an `Option`.
                 row.qtype.map_or(0, RecordType::value),
                 row.rcode.value(),
@@ -4823,20 +4827,6 @@ fn write_batch(
         live.put_back(noted);
     }
     written
-}
-
-/// A name as `queries` holds it: the ASCII letters in lower case, and every other byte as it is.
-///
-/// DNS compares names in this way (RFC 4343), and `lower` of SQLite folds in this way too, which
-/// migration 10 wrote the older rows with. The presentation form that `Name` writes escapes every
-/// byte outside printable ASCII as digits, so no escape changes. Borrowed where nothing folds,
-/// which is most names.
-fn lower_case(name: &str) -> Cow<'_, str> {
-    if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
-        Cow::Owned(name.to_ascii_lowercase())
-    } else {
-        Cow::Borrowed(name)
-    }
 }
 
 /// Write down that rows were lost, how many, and the interval they fell in.
@@ -5657,36 +5647,6 @@ mod tests {
                 (None, None),
             ]
         );
-    }
-
-    /// The fold of the writer is `lower` of SQLite, which migration 10 wrote the older rows with,
-    /// on every character: so an old row and a new row hold one name in one form. A NUL at the
-    /// start, in the middle and at the end does not end the fold of either. Text that another tool
-    /// wrote into the file and that is not UTF-8 is out of scope: Rust holds no such `str`. Break:
-    /// fold with `str::to_lowercase`, or a SQLite built with ICU, whose `lower` folds `\u{c0}`.
-    #[test]
-    fn the_fold_is_lower_of_sqlite() {
-        let connection = rusqlite::Connection::open_in_memory().unwrap();
-        let lower = |text: &str| -> String {
-            connection
-                .query_row("SELECT lower(?1)", [text], |row| row.get(0))
-                .unwrap()
-        };
-        let every: Vec<char> = (0..=u32::from(char::MAX))
-            .filter_map(char::from_u32)
-            .collect();
-        for chunk in every.chunks(4096) {
-            let text: String = chunk.iter().collect();
-            assert_eq!(lower_case(&text), lower(&text), "from {:?}", chunk[0]);
-        }
-        for (text, expected) in [
-            ("\0WWW.Example.", "\0www.example."),
-            ("WWW\0.Example.", "www\0.example."),
-            ("WWW.Example.\0", "www.example.\0"),
-        ] {
-            assert_eq!(lower(text), expected, "{text:?}");
-            assert_eq!(lower_case(text), expected, "{text:?}");
-        }
     }
 
     /// Every string a caller hands over is cut to the bound before it joins the queue, and a

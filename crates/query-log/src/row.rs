@@ -182,7 +182,9 @@ pub struct QueryRow {
 /// The facts of a row that `store_names` covers: each is a name, or names part of one.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct NameFacts {
-    pub(crate) name: Option<String>,
+    /// The name of the question, as its wire bytes: a copy of at most 255 octets, which the writer
+    /// formats into the text of its column, so the query path writes no text for it.
+    pub(crate) name: Option<Name<'static>>,
     pub(crate) upstream: Option<Destination>,
     pub(crate) block_rule: Option<String>,
     pub(crate) block_name: Option<String>,
@@ -205,9 +207,11 @@ impl QueryRow {
     /// The row of `facts`, holding only what `privacy` lets the store hold.
     ///
     /// A fact that a switch that is off covers is dropped here, before it is formatted or copied.
-    /// The texts are cut to the bounds of their columns, on a character boundary, because the
-    /// queue bounds rows and this makes it bound memory as well. A path past [`MAX_PATH_TEXT`] is
-    /// left out whole: a cut JSON object is a column that no reader can parse.
+    /// The name of the question is kept as its wire bytes, in one block, and the writer formats
+    /// it. A name is at most 255 octets, so it bounds memory by its type. The texts are cut to the
+    /// bounds of their columns, on a character boundary, because the queue bounds rows and this
+    /// makes it bound memory as well. A path past [`MAX_PATH_TEXT`] is left out whole: a cut JSON
+    /// object is a column that no reader can parse.
     pub fn new(facts: QueryFacts<'_>, privacy: Privacy) -> Self {
         // Every field by name, so a new fact does not build until it says where it goes.
         let QueryFacts {
@@ -239,14 +243,13 @@ impl QueryRow {
         } = facts;
         let names = privacy.store_names.then(|| {
             let mut names = NameFacts {
-                name: name.map(|name| name.to_string()),
+                name: name.map(Name::into_owned),
                 upstream,
                 block_rule,
                 block_name,
                 chain,
                 path: path.filter(|path| path.len() <= MAX_PATH_TEXT),
             };
-            cut(&mut names.name, MAX_NAME_TEXT);
             cut(&mut names.block_rule, MAX_RULE_TEXT);
             cut(&mut names.block_name, MAX_NAME_TEXT);
             cut(&mut names.chain, MAX_CHAIN_TEXT);
@@ -316,13 +319,14 @@ impl QueryRow {
     }
 
     /// The octets of the texts that the row writes, for the bound of a store in memory: the names,
-    /// the upstream as the column writes it, the word of the state, and the texts of a block.
+    /// the name of the question and the upstream as their columns write them, the word of the
+    /// state, and the texts of a block. The writer calls it, so the text of the name is counted
+    /// there, with no buffer, and not on the query path.
     pub(crate) fn text_bytes(&self) -> u64 {
         let mut bytes = self.dnssec.map_or(0, |state| state.word().len())
             + self.block_list.as_deref().map_or(0, str::len);
         if let Some(names) = &self.names {
             bytes += [
-                names.name.as_deref(),
                 names.block_rule.as_deref(),
                 names.block_name.as_deref(),
                 names.chain.as_deref(),
@@ -332,6 +336,7 @@ impl QueryRow {
             .flatten()
             .map(|text| text.len())
             .sum::<usize>()
+                + names.name.as_ref().map_or(0, written_len)
                 + names.upstream.as_ref().map_or(0, written_len);
         }
         if let Some(clients) = &self.clients {
@@ -351,6 +356,28 @@ impl QueryRow {
     }
 }
 
+/// The text of `name` as `queries` holds it, written into `text`: its presentation form, folded.
+///
+/// On the thread of the writer, from the wire bytes that the row holds. The longest name writes
+/// 1004 characters, within [`MAX_NAME_TEXT`], so no name is cut.
+pub(crate) fn name_text<'t>(name: &Name<'_>, text: &'t mut String) -> &'t str {
+    text.clear();
+    // A write to a `String` does not fail.
+    let _ = fmt::write(text, format_args!("{name}"));
+    fold(text);
+    text
+}
+
+/// `text` as `queries` holds a name: the ASCII letters in lower case, and every other byte as it
+/// is.
+///
+/// DNS compares names in this way (RFC 4343), and `lower` of SQLite folds in this way too, which
+/// migration 10 wrote the older rows with. The presentation form that `Name` writes escapes every
+/// byte outside printable ASCII as digits, so no escape changes.
+pub(crate) fn fold(text: &mut str) {
+    text.make_ascii_lowercase();
+}
+
 /// `codes` held to [`MAX_ROW_CODES`]. Rebuilt rather than truncated where it is longer: a truncate
 /// keeps the allocation, so a long vector handed in would sit in the queue as a short one with its
 /// whole buffer behind it, and the queue bounds memory only where each row does.
@@ -361,8 +388,8 @@ fn bounded_codes(codes: Vec<InfoCode>) -> Vec<InfoCode> {
     }
 }
 
-/// The length of the text of `upstream`, counted as it is written, with no buffer.
-fn written_len(upstream: &Destination) -> usize {
+/// The length of the text of `value`, counted as it is written, with no buffer.
+fn written_len(value: &impl fmt::Display) -> usize {
     struct Count(usize);
     impl fmt::Write for Count {
         fn write_str(&mut self, text: &str) -> fmt::Result {
@@ -371,7 +398,7 @@ fn written_len(upstream: &Destination) -> usize {
         }
     }
     let mut count = Count(0);
-    let _ = fmt::write(&mut count, format_args!("{upstream}"));
+    let _ = fmt::write(&mut count, format_args!("{value}"));
     count.0
 }
 
