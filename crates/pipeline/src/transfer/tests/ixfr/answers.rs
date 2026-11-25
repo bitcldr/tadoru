@@ -303,12 +303,12 @@ async fn the_gauges_follow_the_set_in_force_on_both_paths() {
         zones: Arc::clone(&listed),
         ..service.settings()
     };
-    service.reload(7, settings);
+    service.reload(tadoru_core::Revision::new(7), settings);
     assert_eq!(gauges(), expected(&listed));
     let settings = crate::Settings {
         zones: Arc::clone(&bare),
         ..service.settings()
     };
-    service.reload(8, settings);
+    service.reload(tadoru_core::Revision::new(8), settings);
     assert_eq!(gauges(), expected(&bare));
 }

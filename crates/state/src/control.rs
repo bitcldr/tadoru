@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState};
+use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState, Revision};
 
 use crate::error::StoreError;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
@@ -735,7 +735,7 @@ impl ControlStore {
         let revision = next_of(&transaction)?;
         let name = match newest_of(&transaction, id)? {
             None => id.clone(),
-            Some(_) => id.attempt(revision).ok_or_else(|| {
+            Some(_) => id.attempt(Revision::new(revision)).ok_or_else(|| {
                 StoreError::refused(&format!(
                     "command {id} has a name too long to take another attempt"
                 ))

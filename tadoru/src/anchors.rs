@@ -1361,7 +1361,7 @@ mod tests {
         clock.witness();
         let service = DnsService::new();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             pipeline::Settings {
                 forwarding: pipeline::Forwarding::to(vec![pipeline::Upstream::udp([upstream])]),
                 dnssec: Some(Arc::new(resolver::Validator {

@@ -14,7 +14,7 @@ use query_log::Source;
 use resolver::{InFlight, RESOLUTION_TARGET};
 use std::sync::Arc;
 use std::time::Instant;
-use tadoru_core::Generation;
+use tadoru_core::{Generation, Revision};
 
 /// The walk of a server, by where it starts.
 ///
@@ -222,7 +222,7 @@ impl Default for Blocking {
 pub(crate) struct Policy {
     /// Which generation this came from, so a reload can tell what changed. Zero
     /// before anything has been published.
-    pub(crate) revision: u64,
+    pub(crate) revision: Revision,
     pub(crate) settings: Settings,
     /// Where to send a question this server cannot answer itself.
     ///

@@ -344,7 +344,7 @@ fn alias(owner: &str, target: &str) -> Record<'static> {
 /// The settings of `service` with the rebinding check and `store_names` as given.
 fn reloaded(service: &DnsService, rebinding: bool, store_names: bool) {
     service.reload(
-        service.revision() + 1,
+        tadoru_core::Revision::new(service.revision().value() + 1),
         pipeline::Settings {
             rebinding: tadoru_core::Rebinding::new(rebinding, Vec::new(), Vec::new(), Vec::new()),
             privacy: query_log::Privacy {
@@ -1042,7 +1042,7 @@ fn forwarding_to(upstream: Upstream, deadline: Duration, case: bool) -> DnsServi
     );
     let service = DnsService::new();
     service.reload(
-        service.revision() + 1,
+        tadoru_core::Revision::new(service.revision().value() + 1),
         pipeline::Settings {
             forwarding: pipeline::Forwarding {
                 resolution,
@@ -1250,7 +1250,7 @@ async fn a_chase_that_runs_out_of_time_is_a_timeout() {
     let (local, chain_asked, validator) = chainless_upstream().await;
     let service = forwarding_to(Upstream::udp([local]), Duration::from_millis(400), false);
     service.reload(
-        service.revision() + 1,
+        tadoru_core::Revision::new(service.revision().value() + 1),
         pipeline::Settings {
             dnssec: Some(validator),
             deadline: Duration::from_secs(10),
@@ -1298,7 +1298,7 @@ async fn a_chain_question_that_times_out_is_a_timeout() {
     );
     let service = DnsService::new();
     service.reload(
-        service.revision() + 1,
+        tadoru_core::Revision::new(service.revision().value() + 1),
         pipeline::Settings {
             forwarding: pipeline::Forwarding {
                 resolution,

@@ -453,7 +453,10 @@ async fn a_forward_on_another_proxy_reads_none_of_its_old_answers() {
     );
     let held = forward_of(&service, "corp.test");
 
-    service.reload(2, forwarding_through(&settings, socks(b.address), forward));
+    service.reload(
+        Revision::new(2),
+        forwarding_through(&settings, socks(b.address), forward),
+    );
     assert_ne!(
         service.cache_generation(),
         generation,
@@ -500,7 +503,7 @@ async fn a_forward_on_the_same_proxy_keeps_its_history_and_its_answers() {
     );
     let held = forward_of(&service, "corp.test");
 
-    service.reload(2, running);
+    service.reload(Revision::new(2), running);
     assert_eq!(service.cache_generation(), generation);
     assert_eq!(forward_epoch_of(&service, "corp.test"), epoch);
     assert!(Arc::ptr_eq(
@@ -546,7 +549,10 @@ async fn a_late_answer_of_the_old_proxy_is_not_read_under_the_new_one() {
         .expect("proxy A heard the question")
         .expect("the semaphore is open")
         .forget();
-    service.reload(2, forwarding_through(&settings, socks(b.address), forward));
+    service.reload(
+        Revision::new(2),
+        forwarding_through(&settings, socks(b.address), forward),
+    );
     assert_ne!(service.cache_generation(), generation);
     // Every tunnel of the old question opens from here on.
     gate.add_permits(100);
@@ -626,7 +632,10 @@ async fn a_forward_that_does_not_validate_reads_no_failure_of_its_old_proxy() {
     assert_eq!(a.accepted(), asked, "the failure is not held");
 
     let generation = service.cache_generation();
-    service.reload(2, forwarding_through(&settings, socks(b.address), forward));
+    service.reload(
+        Revision::new(2),
+        forwarding_through(&settings, socks(b.address), forward),
+    );
     assert_ne!(
         service.cache_generation(),
         generation,
@@ -667,7 +676,7 @@ async fn a_forward_with_another_user_keeps_the_generation_and_takes_a_new_epoch(
         forward_epoch_of(&service, "corp.test"),
     );
     service.reload(
-        2,
+        Revision::new(2),
         forwarding_through(&settings, http_as(proxy.address, "b"), forward),
     );
     assert_eq!(

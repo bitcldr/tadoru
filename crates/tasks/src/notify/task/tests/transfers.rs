@@ -149,7 +149,7 @@ fn served(service: &DnsService, revision: u64, zones_of: Vec<Zone>) -> config::S
         zones: Arc::clone(&snapshot.zones),
         ..pipeline::Settings::default()
     };
-    service.reload(revision, settings);
+    service.reload(tadoru_core::Revision::new(revision), settings);
     snapshot
 }
 

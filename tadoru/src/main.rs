@@ -3503,14 +3503,13 @@ impl Reload {
         // The servers that the stubs of the revision kept, while the start loads them, so the
         // pipeline routes each stub from them.
         self.learned.commit(&snapshot.stubs);
-        // The setting `enabled` that ran before this revision, and none for the first commit of a
-        // start, whose service runs revision 0.
+        // The `enabled` of the revision before, or none at a start, whose service runs revision 0.
         let enabled_before =
             (self.service.revision() != 0).then(|| self.service.settings().blocking.enabled);
         let reach_before = (self.service.revision() != 0)
             .then(|| zone_reach::took_default(&self.service.settings()));
-        self.service
-            .reload(snapshot.revision, self.settings_for(snapshot));
+        let revision = tadoru_core::Revision::new(snapshot.revision);
+        self.service.reload(revision, self.settings_for(snapshot));
         warn_setting(
             enabled_before,
             snapshot.blocking.enabled(),
@@ -5000,10 +4999,10 @@ mod tests {
         let (anames, read) = aname_handles();
         let service = DnsService::new();
         let (stubs, read) = zone_handles(&service, read);
-        service.reload(5, service.settings());
+        service.reload(tadoru_core::Revision::new(5), service.settings());
         assert_eq!(stubs.load().revision, 5);
         anames.store(Arc::new(tadoru_core::AnameReport {
-            revision: 5,
+            revision: tadoru_core::Revision::new(5),
             ..tadoru_core::AnameReport::default()
         }));
         assert_eq!(read.load().revision, 5);
@@ -6039,7 +6038,7 @@ mod tests {
             .replace("{b}", &two.socket.to_string());
         let service = DnsService::new();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             build_settings(&snapshot_of(&text, 1), &Walking::default()),
         );
         for name in names {
@@ -6069,7 +6068,7 @@ mod tests {
         };
         let service = DnsService::new();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             build_settings(&snapshot_of(&text(1), 1), &Walking::default()),
         );
         for name in ["a.forwarded.net", "b.forwarded.net", "c.forwarded.net"] {
@@ -6082,7 +6081,7 @@ mod tests {
             "each has a sample: {before:?}"
         );
         service.reload(
-            2,
+            tadoru_core::Revision::new(2),
             build_settings(&snapshot_of(&text(2), 2), &Walking::default()),
         );
         ask_recursively(&service, "d.forwarded.net").await;
@@ -6826,7 +6825,10 @@ mod tests {
         );
         let service = pipeline::DnsService::new()
             .with_sources(Arc::new(arc_swap::ArcSwap::from_pointee(sets)));
-        service.reload(3, build_settings(&snapshot, &Walking::default()));
+        service.reload(
+            tadoru_core::Revision::new(3),
+            build_settings(&snapshot, &Walking::default()),
+        );
 
         let search = |client: &str| {
             let ask = pipeline::SearchAsk {

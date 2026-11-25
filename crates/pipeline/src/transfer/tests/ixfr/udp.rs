@@ -304,7 +304,7 @@ async fn a_stranger_ixfr_with_opt_is_counted() {
         let service = gated(&listed(&versions()), crate::Ixfr::Incremental);
         let running = service.settings();
         service.reload(
-            2,
+            tadoru_core::Revision::new(2),
             crate::Settings {
                 rates: tadoru_core::RateLimits::new(1, Vec::new()),
                 rate_window: crate::rate::Window::of_minutes(60),

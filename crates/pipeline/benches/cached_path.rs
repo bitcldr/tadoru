@@ -82,7 +82,7 @@ fn warm() -> DnsService {
     let mut settings = service.settings();
     settings.rates = RateLimits::new(1_000_000, Vec::new());
     settings.prefetch = Prefetch::new(10, Ttl::new(10).expect("a ttl"));
-    service.reload(1, settings);
+    service.reload(tadoru_core::Revision::new(1), settings);
     let now = Instant::now();
     for n in 0..NAMES {
         let name = Name::from_text(&format!("host{n}.example.test.")).expect("a name");

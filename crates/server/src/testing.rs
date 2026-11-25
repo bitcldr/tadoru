@@ -425,7 +425,7 @@ pub(crate) fn forwarding(
         pipeline::DnsService::new().with_upstreams(vec![pipeline::Upstream::udp([upstream])]);
     let running = service.settings();
     service.reload(
-        1,
+        tadoru_core::Revision::new(1),
         pipeline::Settings {
             deadline,
             zones: zones(),

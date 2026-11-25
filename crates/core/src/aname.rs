@@ -9,12 +9,14 @@ use std::time::SystemTime;
 
 use dns_proto::Name;
 
+use crate::Revision;
+
 /// The owners of the revision that the flattening task follows, as its last sample found them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AnameReport {
     /// The revision whose owners the task followed. A reader of another revision reads none of
     /// these as its owners: an owner whose targets changed keeps its name.
-    pub revision: u64,
+    pub revision: Revision,
     /// When the task took the sample, which never moves back, also where the clock does. `None`
     /// before the first.
     pub sampled: Option<SystemTime>,

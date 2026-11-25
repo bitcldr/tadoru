@@ -116,7 +116,7 @@ fn the_row_of_a_cached_answer_costs_the_name_alone() {
         .with_query_log(telemetry.log.clone());
     let mut settings = service.settings();
     settings.prefetch = Prefetch::new(10, Ttl::new(10).expect("a ttl"));
-    service.reload(1, settings);
+    service.reload(tadoru_core::Revision::new(1), settings);
     let record = Record::new(
         Name::from_text("host.example.test.").expect("a name"),
         Class::IN,

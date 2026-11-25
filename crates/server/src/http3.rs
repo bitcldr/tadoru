@@ -688,7 +688,7 @@ mod tests {
             let service = DnsService::new().with_zones(testing::zones());
             let running = service.settings();
             service.reload(
-                1,
+                tadoru_core::Revision::new(1),
                 pipeline::Settings {
                     http_trust: testing::access_list(list),
                     ..running
@@ -730,7 +730,7 @@ mod tests {
             let service = DnsService::new().with_zones(testing::zones());
             let running = service.settings();
             service.reload(
-                1,
+                tadoru_core::Revision::new(1),
                 pipeline::Settings {
                     http_trust: trust.clone(),
                     ..running
@@ -804,7 +804,7 @@ mod tests {
     async fn an_answer_then_close_answers_and_closes_with_excessive_load() {
         let service = DnsService::new().with_zones(testing::zones());
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             pipeline::Settings {
                 zones: testing::zones(),
                 rates: tadoru_core::RateLimits::new(1, Vec::new())

@@ -1746,7 +1746,7 @@ mod tests {
 
         let running = service.settings();
         service.reload(
-            2,
+            tadoru_core::Revision::new(2),
             pipeline::Settings {
                 proxy_protocol_from: vec![dns_proto::IpNet::parse("192.0.2.1").unwrap()],
                 ..running
@@ -1789,7 +1789,7 @@ mod tests {
         let mut settings = service.settings();
         settings.proxy_protocol_from = vec![dns_proto::IpNet::parse("192.0.2.1").unwrap()];
         change(&mut settings);
-        service.reload(2, settings);
+        service.reload(tadoru_core::Revision::new(2), settings);
     }
 
     /// Every answer until the server closes the connection, and the ids they carry.
@@ -1882,7 +1882,7 @@ mod tests {
         let (mut client, server) = tokio::io::duplex(64 * 1024);
         let service = DnsService::new();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             pipeline::Settings {
                 zones: zones(),
                 rates: tadoru_core::RateLimits::new(1, Vec::new()),
@@ -1935,7 +1935,7 @@ mod tests {
         let address = bound.address();
         let service = DnsService::new();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             pipeline::Settings {
                 zones: zones(),
                 rates: tadoru_core::RateLimits::off().with_connections(1),
@@ -2796,7 +2796,7 @@ mod tests {
     async fn an_admitted_connection_holds_one_permit_and_one_slot() {
         let service = DnsService::new();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             pipeline::Settings {
                 zones: zones(),
                 rates: tadoru_core::RateLimits::off().with_connections(1),
@@ -3249,7 +3249,7 @@ mod tests {
         fn listed(service: DnsService) -> DnsService {
             let running = service.settings();
             service.reload(
-                1,
+                tadoru_core::Revision::new(1),
                 pipeline::Settings {
                     proxy_protocol_from: vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()],
                     ..running
@@ -3389,7 +3389,7 @@ mod tests {
                 .with_query_log(telemetry.log.clone());
             let running = service.settings();
             service.reload(
-                1,
+                tadoru_core::Revision::new(1),
                 pipeline::Settings {
                     clients: Arc::new(clients),
                     subnets: tadoru_core::SubnetPolicy::new(
@@ -3627,7 +3627,7 @@ mod tests {
             let service = DnsService::new().with_zones(zones());
             let running = service.settings();
             service.reload(
-                1,
+                tadoru_core::Revision::new(1),
                 pipeline::Settings {
                     rates: tadoru_core::RateLimits::off().with_connections(1),
                     ..running
@@ -3658,7 +3658,7 @@ mod tests {
             let service = DnsService::new().with_zones(zones());
             let running = service.settings();
             service.reload(
-                1,
+                tadoru_core::Revision::new(1),
                 pipeline::Settings {
                     rates: tadoru_core::RateLimits::off().with_connections(1),
                     ..running
@@ -3713,7 +3713,7 @@ mod tests {
             let service = DnsService::new().with_zones(zones());
             let running = service.settings();
             service.reload(
-                1,
+                tadoru_core::Revision::new(1),
                 pipeline::Settings {
                     rates: tadoru_core::RateLimits::off().with_connections(1),
                     ..running
@@ -3757,7 +3757,7 @@ mod tests {
             assert!(!task.is_finished(), "the read did not wait for the header");
             let running = service.settings();
             service.reload(
-                2,
+                tadoru_core::Revision::new(2),
                 pipeline::Settings {
                     proxy_protocol_from: Vec::new(),
                     ..running
@@ -3815,7 +3815,7 @@ mod tests {
                 };
                 let service = DnsService::new();
                 service.reload(
-                    1,
+                    tadoru_core::Revision::new(1),
                     pipeline::Settings {
                         zones: zones(),
                         rates: tadoru_core::RateLimits::off().with_connections(1),

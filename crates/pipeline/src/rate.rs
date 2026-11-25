@@ -3120,7 +3120,7 @@ mod tests {
             rate_window: Window::of_minutes(minutes),
             ..crate::Settings::default()
         };
-        service.reload(1, with(5));
+        service.reload(tadoru_core::Revision::new(1), with(5));
         assert_eq!(service.inner.rates.window(), five());
         let limits = service.settings().rates;
         let now = Instant::now();
@@ -3137,13 +3137,13 @@ mod tests {
         assert_eq!(answered, 5000);
 
         let clone = service.clone();
-        clone.reload(2, crate::Settings::default());
+        clone.reload(tadoru_core::Revision::new(2), crate::Settings::default());
         assert_eq!(
             service.inner.rates.window(),
             Window::ONE_MINUTE,
             "one table"
         );
-        service.reload(3, with(5));
+        service.reload(tadoru_core::Revision::new(3), with(5));
 
         let built = service.clone().built_with(with(3));
         assert_eq!(built.inner.rates.window(), Window::of_minutes(3));
@@ -3288,7 +3288,7 @@ mod tests {
             let service = service.clone();
             std::thread::spawn(move || {
                 service.reload(
-                    1,
+                    tadoru_core::Revision::new(1),
                     crate::Settings {
                         rate_window: five(),
                         ..crate::Settings::default()
@@ -3314,7 +3314,7 @@ mod tests {
         );
         assert_eq!(
             (service.revision(), service.inner.rates.window()),
-            (1, five())
+            (tadoru_core::Revision::new(1), five())
         );
     }
 
@@ -4250,10 +4250,10 @@ mod tests {
             ..crate::Settings::default()
         };
         let apart = grouped(32, 128);
-        service.reload(1, with(apart));
+        service.reload(tadoru_core::Revision::new(1), with(apart));
         assert_eq!(service.inner.rates.grouping(), (apart, 1));
         assert_eq!(service.inner.suppressed.grouping(), apart);
-        service.reload(2, with(apart));
+        service.reload(tadoru_core::Revision::new(2), with(apart));
         assert_eq!(
             service.inner.rates.grouping(),
             (apart, 1),

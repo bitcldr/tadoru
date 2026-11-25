@@ -27,6 +27,7 @@ use dns_proto::{Name, RData, Rcode, Record, RecordType, Ttl};
 use metrics::{counter, gauge};
 use pipeline::flattened::{Fence, FlatSet, OwnerKey, State, chain, lifetime_of, on_chain};
 use pipeline::{DnsService, Lookup, telemetry};
+use tadoru_core::Revision;
 use zone::AnameOwner;
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
@@ -112,7 +113,7 @@ pub fn watch(
 #[derive(Debug, Default)]
 struct Task {
     /// The revision the owners came from, or `None` before the first read.
-    revision: Option<u64>,
+    revision: Option<Revision>,
     owners: HashMap<OwnerKey, Owner>,
     running: JoinSet<Outcome>,
     /// The owner of each lookup, the revision it started from, and the handle that ends it, until
@@ -151,7 +152,7 @@ fn not_before(last: Option<SystemTime>, now: SystemTime) -> SystemTime {
 #[derive(Debug, Clone)]
 struct Started {
     key: OwnerKey,
-    revision: u64,
+    revision: Revision,
     fence: Fence,
 }
 
@@ -175,7 +176,7 @@ impl Task {
         // found the time of a success kept across such a change.
         let skipped = self
             .revision
-            .is_some_and(|before| revision != before.saturating_add(1));
+            .is_some_and(|before| revision != before.value().saturating_add(1));
         self.revision = Some(revision);
         for (_, handle) in self.lookups.values() {
             handle.abort();
@@ -443,7 +444,7 @@ impl Owner {
         &mut self,
         service: &DnsService,
         key: &OwnerKey,
-        (revision, fence): (u64, Fence),
+        (revision, fence): (Revision, Fence),
         outcome: Outcome,
         now: Instant,
     ) -> bool {

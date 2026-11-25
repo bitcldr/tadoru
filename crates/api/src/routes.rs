@@ -9190,7 +9190,7 @@ mod tests {
         use std::time::{Duration, UNIX_EPOCH};
         let (_dir, mut state, _, _) = crate::testing::served();
         let signatures = Arc::new(tadoru_core::Signatures::default());
-        signatures.record(0, Some(tadoru_core::Report::default()));
+        signatures.record(Default::default(), Some(tadoru_core::Report::default()));
         state.signatures = Some(signatures);
         let report = |stale_at| tadoru_core::AnchorReport {
             trusted: vec![20326, 38696],

@@ -1135,7 +1135,7 @@ mod tests {
     fn trusting(service: DnsService, trust: &tadoru_core::AccessList) -> DnsService {
         let running = service.settings();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             pipeline::Settings {
                 http_trust: trust.clone(),
                 ..running
@@ -1550,7 +1550,7 @@ mod tests {
     fn limited() -> DnsService {
         let service = service();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             pipeline::Settings {
                 rates: tadoru_core::RateLimits::new(1, Vec::new()),
                 zones: zones(),
@@ -1943,7 +1943,7 @@ mod tests {
             )
             .unwrap(),
         ));
-        service.reload(2, settings);
+        service.reload(tadoru_core::Revision::new(2), settings);
     }
 
     /// What a stream got.
@@ -2511,7 +2511,7 @@ mod tests {
         let capped = || {
             let service = service();
             service.reload(
-                1,
+                tadoru_core::Revision::new(1),
                 pipeline::Settings {
                     rates: tadoru_core::RateLimits::new(1000, Vec::new()).with_connections(1),
                     zones: zones(),
@@ -3037,7 +3037,7 @@ mod tests {
         fn listed(service: DnsService) -> DnsService {
             let running = service.settings();
             service.reload(
-                1,
+                tadoru_core::Revision::new(1),
                 pipeline::Settings {
                     proxy_protocol_from: vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()],
                     ..running
@@ -3457,7 +3457,7 @@ mod tests {
                 let service = service();
                 let running = service.settings();
                 service.reload(
-                    1,
+                    tadoru_core::Revision::new(1),
                     pipeline::Settings {
                         proxy_protocol_from: vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()],
                         ..running
@@ -3577,7 +3577,7 @@ mod tests {
                 let service = service();
                 let running = service.settings();
                 service.reload(
-                    1,
+                    tadoru_core::Revision::new(1),
                     pipeline::Settings {
                         proxy_protocol_from: vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()],
                         ..running
@@ -3609,7 +3609,7 @@ mod tests {
                 assert_eq!(outcome(&mut peer, 1).await, Got::Answered, "{case} before");
                 let running = service.settings();
                 service.reload(
-                    2,
+                    tadoru_core::Revision::new(2),
                     pipeline::Settings {
                         proxy_protocol_from: Vec::new(),
                         http_trust: tadoru_core::AccessList::default(),

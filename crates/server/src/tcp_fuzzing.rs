@@ -221,7 +221,7 @@ mod tests {
             .filter_map(|net| dns_proto::IpNet::parse(net))
             .collect();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             pipeline::Settings {
                 zone_query_from: world,
                 rates: tadoru_core::RateLimits::off(),

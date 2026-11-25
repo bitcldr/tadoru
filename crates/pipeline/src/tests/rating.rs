@@ -469,7 +469,7 @@ async fn a_reload_keeps_the_count() {
         ask(&service, &nas(), Transport::Udp).await;
     }
     let running = settings_of(&service);
-    service.reload(7, running);
+    service.reload(Revision::new(7), running);
     let (response, _) = ask(&service, &nas(), Transport::Udp).await;
     assert_eq!(response, Response::Drop);
 }

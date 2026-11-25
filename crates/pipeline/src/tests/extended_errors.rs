@@ -163,7 +163,7 @@ fn blocking_with(names: &[&str], report: bool, group: impl FnOnce(Group) -> Grou
         group(settings.groups.default.clone()),
         Vec::new(),
     ));
-    service.reload(2, settings);
+    service.reload(Revision::new(2), settings);
     service
 }
 

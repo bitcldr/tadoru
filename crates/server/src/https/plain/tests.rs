@@ -122,7 +122,7 @@ fn start(setup: Setup<'_>) -> Running {
     )));
     let service = DnsService::new();
     service.reload(
-        1,
+        tadoru_core::Revision::new(1),
         pipeline::Settings {
             zones: zones(),
             rates: tadoru_core::RateLimits::off().with_connections(setup.connections),

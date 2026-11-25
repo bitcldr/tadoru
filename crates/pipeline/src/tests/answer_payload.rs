@@ -222,7 +222,7 @@ async fn a_revision_applies_to_the_next_query() {
     assert!(truncated(&ask(&service, &query, Transport::Udp).await));
     let running = service.settings();
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             edns_answer_payload: 1400,
             ..running

@@ -529,7 +529,7 @@ async fn a_reload_keeps_the_servers_that_refuse_the_opt_record() {
     let running = settings_of(&service);
     let alpha = running.forwarding.latency_alpha + 1;
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             forwarding: Forwarding {
                 latency_alpha: alpha,
@@ -567,7 +567,7 @@ async fn at_the_cap_the_answer_is_stale_and_nothing_is_asked() {
         max_resolutions: 0,
         ..settings_of(&service)
     };
-    service.reload(2, settings);
+    service.reload(Revision::new(2), settings);
     let before = asked.load(Ordering::SeqCst);
 
     let reply = ask(&service).await;

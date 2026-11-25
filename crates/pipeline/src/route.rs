@@ -308,7 +308,7 @@ impl RouteWalk {
 /// The stub routes of `policy`, as the report of the routes in force gives them.
 pub(crate) fn stubs_in_force_of(policy: &Policy) -> zone::StubsInForce {
     zone::StubsInForce {
-        revision: policy.revision,
+        revision: policy.revision.value(),
         stubs: policy
             .stubs
             .iter()

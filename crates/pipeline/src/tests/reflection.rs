@@ -415,7 +415,7 @@ async fn a_reload_shapes_the_table_of_strangers() {
     ask_from(&service, &query, STRANGER, Transport::Udp).await;
     let running = service.settings();
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             rate_window: rate::Window::ONE_MINUTE,
             ..running

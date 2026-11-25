@@ -124,7 +124,7 @@ fn serving(server: SocketAddr) -> DnsService {
     settings.walk = Some(WalkBase::Stubs(base));
     settings.stubs = Arc::new(zone::Stubs::new(vec![stub], &zones).expect("stubs"));
     settings.zones = zones;
-    service.reload(1, settings);
+    service.reload(tadoru_core::Revision::new(1), settings);
     service
 }
 

@@ -228,7 +228,7 @@ fn a_search_for_a_bypassed_address_reads_disabled_with_the_setting_off() {
     });
     let running = settings_of(&service);
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             blocking: Blocking {
                 bypass: vec![dns_proto::IpNet::parse("192.0.2.10/32").expect("a net")],
@@ -282,7 +282,7 @@ fn a_search_by_name_does_not_test_bypass() {
     .with_switch(Arc::clone(&switch));
     let running = settings_of(&service);
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             blocking: Blocking {
                 bypass: vec![dns_proto::IpNet::parse("192.0.2.10/32").expect("a net")],
@@ -369,7 +369,7 @@ async fn a_search_reads_no_arrived_on_selector() {
         .claim_arrived_on("192.0.2.53".parse().expect("an address"), guest)
         .expect("one listener once");
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             clients: Arc::new(clients),
             ..running

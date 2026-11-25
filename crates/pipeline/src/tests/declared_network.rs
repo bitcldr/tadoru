@@ -217,7 +217,7 @@ fn walking_with(
 async fn service(scope: u8, subnets: tadoru_core::SubnetPolicy) -> (DnsService, Arc<Zone>) {
     let (root, (at, zone)) = (self::root().await, zone(scope).await);
     let service = DnsService::new();
-    service.reload(1, walking(root, at, subnets));
+    service.reload(Revision::new(1), walking(root, at, subnets));
     (service, zone)
 }
 
@@ -465,7 +465,7 @@ async fn a_refresh_carries_the_declared_network() {
     zone.lifetime.store(4, Ordering::SeqCst);
     let service = DnsService::new();
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             prefetch: tadoru_core::Prefetch::new(50, Ttl::new(1).unwrap()),
             ..walking(root, at, policy(&["93.184.208.0/20"]))
@@ -592,7 +592,7 @@ async fn a_change_of_the_network_serves_no_old_answer() {
     let cuts = Arc::new(resolver::Delegations::default());
     let reload = |revision: u64, networks: &[&str]| {
         service.reload(
-            revision,
+            Revision::new(revision),
             walking_with(root, at, policy(networks), Arc::clone(&cuts)),
         );
         service.cache_generation()
@@ -628,7 +628,7 @@ async fn a_change_of_the_network_serves_no_old_answer() {
     };
     zone.wait_for("late.example.test.", 1).await;
     service.reload(
-        6,
+        Revision::new(6),
         walking_with(root, at, policy(&["93.184.217.0/24"]), Arc::clone(&cuts)),
     );
     zone.gate.send_replace(true);

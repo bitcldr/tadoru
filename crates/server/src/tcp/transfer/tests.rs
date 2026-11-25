@@ -51,7 +51,7 @@ pub(super) fn open(text: &str, from: &[&str]) -> DnsService {
     .unwrap();
     let service = DnsService::new();
     service.reload(
-        1,
+        tadoru_core::Revision::new(1),
         pipeline::Settings {
             zones,
             zone_transfer: zone::TransferRules::new(vec![rule]).unwrap(),
@@ -84,7 +84,7 @@ pub(super) const SLOW: &[u8] = b"\x04slow\x07example\x03net\x00";
 pub(super) fn opened(service: DnsService, text: &str, from: &[&str]) -> DnsService {
     let zones = open(text, from).settings();
     service.reload(
-        2,
+        tadoru_core::Revision::new(2),
         pipeline::Settings {
             zones: zones.zones,
             zone_transfer: zones.zone_transfer,
@@ -1140,7 +1140,7 @@ async fn the_last_message_is_cut_while_it_waits_behind_other_answers() {
             }
             let mut settings = service.settings();
             settings.proxy_protocol_from = vec![dns_proto::IpNet::parse("192.0.2.1").unwrap()];
-            service.reload(3, settings);
+            service.reload(tadoru_core::Revision::new(3), settings);
             write_message(&mut client, &asked(0x1302, RecordType::A))
                 .await
                 .unwrap();
@@ -1416,7 +1416,7 @@ fn a_withdrawn_relay_ends_the_transfer_whatever_the_reader_waits_on() {
                 let service = open(&texts(300), &["203.0.113.0/24"]);
                 let mut settings = service.settings();
                 settings.proxy_protocol_from = vec![dns_proto::IpNet::parse("192.0.2.1").unwrap()];
-                service.reload(2, settings);
+                service.reload(tadoru_core::Revision::new(2), settings);
                 let (client, server) = tokio::io::duplex(1024);
                 let task = tokio::spawn(serve_connection(
                     server,
@@ -1476,7 +1476,7 @@ fn a_withdrawn_relay_ends_the_transfer_whatever_the_reader_waits_on() {
                 if withdraw {
                     let mut settings = service.settings();
                     settings.proxy_protocol_from = Vec::new();
-                    service.reload(3, settings);
+                    service.reload(tadoru_core::Revision::new(3), settings);
                 }
                 if waits == Waits::Slot {
                     // The client reads nothing for 3 seconds, so the reader keeps waiting.

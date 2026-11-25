@@ -378,7 +378,7 @@ mod tests {
         let zones = zones_of(&format!("{soa}@ IN NS ns.example.net.\n"));
         let service = DnsService::new().with_zones(Arc::clone(&zones));
         service.reload(
-            2,
+            tadoru_core::Revision::new(2),
             pipeline::Settings {
                 forwarding: pipeline::Forwarding::to(vec![pipeline::Upstream::udp([forwarder])]),
                 max_resolutions: 1,

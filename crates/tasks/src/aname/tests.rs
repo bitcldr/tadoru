@@ -31,7 +31,7 @@ fn serving(lines: &str, minimum: u32) -> DnsService {
 /// Put the zone of `lines` in force under `revision`, with the same map of sets.
 fn revise(service: &DnsService, revision: u64, lines: &str, minimum: u32) {
     service.reload(
-        revision,
+        Revision::new(revision),
         Settings {
             zones: zones_of(lines, minimum),
             ..service.settings()
@@ -301,7 +301,10 @@ fn a_refused_set_makes_the_next_lookup_due_at_once() {
     owner.settle(
         &service,
         &key,
-        (service.revision() + 1, service.flattened().fence()),
+        (
+            Revision::new(service.revision().value() + 1),
+            service.flattened().fence(),
+        ),
         read(),
         now,
     );
@@ -412,7 +415,7 @@ async fn a_set_read_across_a_publish_of_zones_is_not_stored() {
     };
     let service = DnsService::new();
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             zones: zones(false),
             recursion: tadoru_core::Recursion::default(),
@@ -614,7 +617,7 @@ async fn a_revision_ends_every_running_lookup() {
         task.owners.get_mut(&key(owner)).unwrap().due = Instant::now() + Duration::from_secs(60);
     }
 
-    revise(&service, first + 1, lines, 30);
+    revise(&service, first.value() + 1, lines, 30);
     let now = Instant::now();
     task.follow(&service, now);
     assert_eq!(task.in_flight(), 0);
@@ -859,7 +862,7 @@ async fn a_new_revision_looks_every_owner_up_at_once() {
         rebinding: check(false),
         ..service.settings()
     };
-    service.reload(1, settings);
+    service.reload(Revision::new(1), settings);
     let now = Instant::now();
     task.follow(&service, now);
     assert_eq!(task.owners[&owner].due, now);
@@ -874,7 +877,7 @@ async fn a_new_revision_looks_every_owner_up_at_once() {
         rebinding: check(true),
         ..service.settings()
     };
-    service.reload(2, settings);
+    service.reload(Revision::new(2), settings);
     assert_eq!(service.flattened().get(&owner), None);
     let now = Instant::now();
     task.follow(&service, now);
@@ -1026,7 +1029,10 @@ async fn the_task_follows_revisions_as_it_runs() {
     revise(&service, 2, "host 2 IN A 192.0.2.11\n", 2);
     let until = Instant::now() + Duration::from_secs(10);
     let unused = FlatSet::read(Vec::new(), Vec::new(), Instant::now(), Ttl::ZERO);
-    while service.flattened().insert(&owner, 2, unused.clone()) {
+    while service
+        .flattened()
+        .insert(&owner, Revision::new(2), unused.clone())
+    {
         assert!(Instant::now() < until, "the slot of a gone owner stayed");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -1261,7 +1267,7 @@ fn a_lookup_of_another_revision_counts_nothing() {
     let now = Instant::now();
     let mut owner = Owner::new(service.aname_owners().1[0].1.clone(), now);
     owner.due = now + Duration::from_secs(60);
-    let other = service.revision() + 1;
+    let other = Revision::new(service.revision().value() + 1);
     metrics::with_local_recorder(&recorder, || {
         owner.settle(
             &service,

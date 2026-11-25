@@ -1732,7 +1732,7 @@ pub(crate) mod tests {
             },
         );
         let fresh = tadoru_core::AnameReport {
-            revision,
+            revision: tadoru_core::Revision::new(revision),
             sampled: Some(at(1_789_137_404)),
             owners,
         };
@@ -1756,7 +1756,7 @@ pub(crate) mod tests {
         // A report of the revision before says nothing of the owners of this one. Review found
         // its states shown under the view of a later revision.
         report.store(Arc::new(tadoru_core::AnameReport {
-            revision: revision - 1,
+            revision: tadoru_core::Revision::new(revision - 1),
             ..fresh
         }));
         let (_, _, body) = call(&router, get("/api/zones/flat-zone")).await;

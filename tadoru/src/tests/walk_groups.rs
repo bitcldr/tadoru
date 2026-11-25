@@ -398,7 +398,7 @@ async fn the_walk_from_the_root_asks_a_group() {
         let world = World::new(members).await;
         let service = DnsService::new();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             world.settings(
                 &format!("resolution = \"recurse\"\nrecursion_parallel = {members}\n"),
                 None,
@@ -424,7 +424,7 @@ async fn a_query_with_a_client_subnet_goes_alone() {
         let world = World::new(members).await;
         let service = DnsService::new();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             world.settings(
                 &format!(
                     "resolution = \"recurse\"\nrecursion_parallel = 2\necs_send = \"24/56\"\n\
@@ -459,7 +459,7 @@ async fn a_query_with_the_declared_network_goes_alone() {
         let world = World::new(members).await;
         let service = DnsService::new();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             world.settings(
                 &format!(
                     "resolution = \"recurse\"\nrecursion_parallel = 2\necs_send = \"24/56\"\n\
@@ -488,7 +488,7 @@ async fn the_walk_of_a_stub_asks_a_group_in_both_modes() {
             let world = World::new(members).await;
             let service = DnsService::new();
             service.reload(
-                1,
+                tadoru_core::Revision::new(1),
                 world.settings(
                     &format!("{mode}recursion_parallel = {members}\n"),
                     Some(LAB_INSIDE),
@@ -520,7 +520,7 @@ async fn the_lookups_of_a_stub_follow_the_setting() {
             .store(1, std::sync::atomic::Ordering::SeqCst);
         let service = DnsService::new();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             world.settings(
                 &format!("resolution = \"recurse\"\nrecursion_parallel = {members}\n"),
                 Some(LAB_OUTSIDE),
@@ -554,7 +554,7 @@ async fn a_walk_keeps_its_setting_across_a_reload() {
     let (root, example) = (Arc::clone(&world.root.0), Arc::clone(&world.example.0));
     let service = DnsService::new();
     service.reload(
-        1,
+        tadoru_core::Revision::new(1),
         world.settings("resolution = \"recurse\"\nrecursion_parallel = 1\n", None),
     );
     let release = root.hold("held.example.org.");
@@ -567,7 +567,7 @@ async fn a_walk_keeps_its_setting_across_a_reload() {
         "the walk is at the root"
     );
     service.reload(
-        2,
+        tadoru_core::Revision::new(2),
         world.settings("resolution = \"recurse\"\nrecursion_parallel = 3\n", None),
     );
     release.send(true).unwrap();

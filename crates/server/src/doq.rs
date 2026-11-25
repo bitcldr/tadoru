@@ -460,7 +460,7 @@ mod tests {
     fn service() -> DnsService {
         let service = DnsService::new();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             pipeline::Settings {
                 zones: testing::zones(),
                 ..pipeline::Settings::default()
@@ -660,7 +660,7 @@ mod tests {
     async fn an_answer_then_close_answers_and_closes_with_excessive_load() {
         let service = DnsService::new();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             pipeline::Settings {
                 zones: testing::zones(),
                 rates: tadoru_core::RateLimits::new(1, Vec::new())
@@ -698,7 +698,7 @@ mod tests {
     async fn doq_takes_the_bar_of_the_other_transports() {
         let service = DnsService::new();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             pipeline::Settings {
                 zones: testing::zones(),
                 rates: tadoru_core::RateLimits::new(2, Vec::new())
@@ -1464,7 +1464,7 @@ mod tests {
         let upstream = answering_upstream().await;
         let service = DnsService::new();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             pipeline::Settings {
                 recursion: crate::testing::allowing(&[]),
                 encrypted_recursion: crate::testing::allowing(&["127.0.0.1/32"]),

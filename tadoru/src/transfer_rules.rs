@@ -95,7 +95,7 @@ fn service_of(server: &str) -> (tempfile::TempDir, DnsService) {
     );
     let service = DnsService::new();
     service.reload(
-        1,
+        tadoru_core::Revision::new(1),
         crate::build_settings(&snapshot, &crate::Walking::default()),
     );
     (dir, service)

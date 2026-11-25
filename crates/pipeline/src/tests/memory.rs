@@ -54,13 +54,13 @@ async fn the_marks_outlive_a_reload_and_a_new_size_clears_them() {
             .smaller(upstream, std::time::Instant::now())
     );
 
-    service.reload(2, forwarding_to(upstream, 4096));
+    service.reload(Revision::new(2), forwarding_to(upstream, 4096));
     service.reload_learned_stubs();
     let second = ask(&service).await;
     assert_eq!(second.rcode, Rcode::NOERROR);
     assert_eq!(*offers.lock().unwrap(), [4096, 1232, 1232]);
 
-    service.reload(3, forwarding_to(upstream, 1400));
+    service.reload(Revision::new(3), forwarding_to(upstream, 1400));
     let third = ask(&service).await;
     assert_eq!(third.rcode, Rcode::NOERROR);
     assert_eq!(*offers.lock().unwrap(), [4096, 1232, 1232, 1400]);

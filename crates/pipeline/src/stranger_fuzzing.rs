@@ -95,7 +95,7 @@ pub async fn stranger_for_fuzzing(data: &[u8]) -> Option<Result<(), String>> {
         .filter_map(|net| dns_proto::IpNet::parse(net))
         .collect();
     service.reload(
-        1,
+        tadoru_core::Revision::new(1),
         Settings {
             zone_query_from: world,
             rates: tadoru_core::RateLimits::new(2, Vec::new()),
@@ -291,7 +291,7 @@ mod tests {
             .with_answer_payload(u16::MAX);
         let running = service.settings();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             Settings {
                 zone_query_from: vec![dns_proto::IpNet::parse("0.0.0.0/0").unwrap()],
                 ..running

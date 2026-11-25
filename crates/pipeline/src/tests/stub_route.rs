@@ -511,7 +511,7 @@ async fn a_reload_keeps_the_store_of_a_stub_with_the_same_servers() {
         }
     };
     let before = store(&service);
-    service.reload(2, settings);
+    service.reload(Revision::new(2), settings);
     assert!(Arc::ptr_eq(&before, &store(&service)), "the store went");
     let text = "corp.example. 300 IN NS dc2.corp.example.\ndc2.corp.example. 300 IN A 192.0.2.54\n";
     let moved = zone::StubZone::new(
@@ -523,7 +523,10 @@ async fn a_reload_keeps_the_store_of_a_stub_with_the_same_servers() {
         ),
     )
     .expect("a stub zone");
-    service.reload(3, with_stubs(server, vec![moved], Arc::default()));
+    service.reload(
+        Revision::new(3),
+        with_stubs(server, vec![moved], Arc::default()),
+    );
     assert!(!Arc::ptr_eq(&before, &store(&service)), "the store stayed");
 }
 
@@ -806,14 +809,14 @@ async fn a_zone_of_a_server_turned_off_and_on_moves_its_route() {
         };
         answer_from(&service, &ask(b"\x03one")).await;
         assert_eq!(counts(), (1, 0), "{recursive}: the zone");
-        service.reload(2, settings(false));
+        service.reload(Revision::new(2), settings(false));
         answer_from(&service, &ask(b"\x03two")).await;
         let off = match recursive {
             true => (1, 0),
             false => (2, 1),
         };
         assert_eq!(counts(), off, "{recursive}: the ordinary route");
-        service.reload(3, settings(true));
+        service.reload(Revision::new(3), settings(true));
         answer_from(&service, &ask(b"\x05three")).await;
         assert_eq!(counts(), (off.0 + 1, off.1), "{recursive}: the zone again");
     }
@@ -1043,7 +1046,7 @@ fn the_stubs_in_force_follow_the_policy() {
         Some(&learned_at(DC1, now))
     );
     assert_eq!(report.stubs.len(), 1, "a stub that is off has no route");
-    service.reload(4, service.settings());
+    service.reload(Revision::new(4), service.settings());
     assert_eq!(in_force.load().revision, 4);
     assert!(Arc::ptr_eq(&service.clone().stubs_in_force(), &in_force));
 }
@@ -2854,7 +2857,7 @@ mod dnssec {
         );
         assert_eq!(one.heard("corp", RecordType::DNSKEY), 1);
         // The same settings: the keys stay proved.
-        service.reload(2, service.settings());
+        service.reload(Revision::new(2), service.settings());
         assert!(
             answer_from(&service, &ask(b"ftp"))
                 .await
@@ -2864,7 +2867,7 @@ mod dnssec {
         assert_eq!(one.heard("corp", RecordType::DNSKEY), 1, "kept");
         // A new chain store for the route above.
         service.reload(
-            3,
+            Revision::new(3),
             Settings {
                 dnssec: Some(validating(root.anchor())),
                 ..service.settings()
@@ -2893,7 +2896,7 @@ mod dnssec {
         )
         .await;
         service.reload(
-            4,
+            Revision::new(4),
             Settings {
                 walk: second.walk,
                 stubs: second.stubs,
@@ -3108,7 +3111,7 @@ mod dnssec {
         let running = service.settings();
         let stubs: Vec<zone::StubZone> = running.stubs.iter().cloned().collect();
         service.reload(
-            2,
+            Revision::new(2),
             Settings {
                 stubs: Arc::new(zone::Stubs::new(stubs, &zones).expect("stubs")),
                 zones,
@@ -3174,7 +3177,7 @@ mod dnssec {
         let running = service.settings();
         let stubs: Vec<zone::StubZone> = running.stubs.iter().cloned().collect();
         service.reload(
-            2,
+            Revision::new(2),
             Settings {
                 stubs: Arc::new(zone::Stubs::new(stubs, &zones).expect("stubs")),
                 zones,
@@ -3331,7 +3334,7 @@ mod dnssec {
         let epoch = forward_epoch_of(&service, "corp.test");
         let marker = shared_marker(&service);
         service.reload(
-            2,
+            Revision::new(2),
             Settings {
                 zones: cut_over_corp(),
                 ..service.settings()
@@ -3369,7 +3372,7 @@ mod dnssec {
 
         let first = forward_links(&service, "corp.test");
         let generation = service.cache_generation();
-        service.reload(2, service.settings());
+        service.reload(Revision::new(2), service.settings());
         assert_eq!(service.cache_generation(), generation);
         assert!(Arc::ptr_eq(
             &forward_links(&service, "corp.test").unwrap(),
@@ -3383,7 +3386,7 @@ mod dnssec {
         );
 
         service.reload(
-            3,
+            Revision::new(3),
             Settings {
                 zones: cut_over_corp(),
                 ..service.settings()
@@ -3424,7 +3427,7 @@ mod dnssec {
         };
         arrived.notified().await;
         service.reload(
-            2,
+            Revision::new(2),
             Settings {
                 zones: cut_over_corp(),
                 ..service.settings()
@@ -3451,7 +3454,7 @@ mod dnssec {
         let old = service.inner.policy.load_full();
         let forwarder = Arc::clone(&old.by_suffix[0].1);
         service.reload(
-            2,
+            Revision::new(2),
             Settings {
                 zones: cut_over_corp(),
                 ..service.settings()
@@ -3509,7 +3512,7 @@ mod dnssec {
 
         let mut settings = service.settings();
         settings.forwarding.latency_alpha += 10;
-        service.reload(2, settings);
+        service.reload(Revision::new(2), settings);
         let bytes = service.cache_snapshot().expect("store_names is on");
         let read = cache::snapshot::decode(&bytes).expect("a snapshot");
         assert!(
@@ -3585,7 +3588,7 @@ mod dnssec {
         assert_eq!(parts, [Some(name("corp.test"))]);
         let generation = service.cache_generation();
         service.reload(
-            2,
+            Revision::new(2),
             Settings {
                 zones: cut_over_corp(),
                 ..service.settings()
@@ -3609,11 +3612,11 @@ mod dnssec {
     async fn a_new_chain_store_of_a_forward_moves_its_epoch_alone() {
         let (_, _, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
         let generation = service.cache_generation();
-        service.reload(2, service.settings());
+        service.reload(Revision::new(2), service.settings());
         assert_eq!(forward_epoch_of(&service, "corp.test"), 0, "the store kept");
         let mut settings = service.settings();
         settings.forwarding.latency_alpha += 10;
-        service.reload(3, settings);
+        service.reload(Revision::new(3), settings);
         assert_eq!(forward_epoch_of(&service, "corp.test"), 1, "a new store");
         assert_eq!(service.cache_generation(), generation);
     }
@@ -3640,7 +3643,7 @@ mod dnssec {
     fn move_the_epoch(service: &DnsService, revision: u64) {
         let mut settings = service.settings();
         settings.forwarding.latency_alpha += 10;
-        service.reload(revision, settings);
+        service.reload(Revision::new(revision), settings);
     }
 
     /// A stale answer of a validating forward is of its trust epoch. With serve-stale on, a
@@ -3853,7 +3856,7 @@ mod dnssec {
             .expect("the answer of the forward");
         assert_eq!(a.forward, Some(name("corp.test")));
         service.reload(
-            2,
+            Revision::new(2),
             Settings {
                 zones: cut_over_corp(),
                 ..service.settings()
@@ -4002,7 +4005,7 @@ mod dnssec {
             "the answer of the other builder read"
         );
         assert_eq!(dc.heard("www.corp.test", RecordType::A), 2, "asked again");
-        service.reload(2, settings);
+        service.reload(Revision::new(2), settings);
         let reloaded = service.cache_generation();
         assert_ne!(reloaded, generation);
         service.reload_zones(cut_over_corp(), None);
@@ -4022,7 +4025,7 @@ mod dnssec {
         let (_, dc, service) = corp_forward(tadoru_core::Dnssec::Validate).await;
         let plain = service.settings();
         service.reload(
-            2,
+            Revision::new(2),
             Settings {
                 zones: cut_over_corp(),
                 ..plain.clone()
@@ -4032,7 +4035,7 @@ mod dnssec {
         assert!(!answer_from(&service, &www).await.flags.authentic_data());
         let generation = service.cache_generation();
         let epoch = forward_epoch_of(&service, "corp.test");
-        service.reload(3, plain);
+        service.reload(Revision::new(3), plain);
         assert_eq!(service.cache_generation(), generation);
         assert_eq!(forward_epoch_of(&service, "corp.test"), epoch + 1);
         assert!(
@@ -4058,7 +4061,7 @@ mod dnssec {
             resolver::UpstreamClient::new().with_timeout(Duration::from_millis(900)),
             resolver::RetryPolicy::default(),
         );
-        service.reload(2, settings);
+        service.reload(Revision::new(2), settings);
         let again = answer_from(&service, &www).await;
         assert!(!again.flags.authentic_data(), "the old answer read");
         assert_eq!(dc.heard("www.corp.test", RecordType::A), 2, "asked again");
@@ -4097,7 +4100,7 @@ mod dnssec {
             ..resolver::Validator::clone(&old)
         });
         service.reload(
-            revision,
+            Revision::new(revision),
             Settings {
                 dnssec: Some(fresh),
                 ..running
@@ -4179,7 +4182,7 @@ mod dnssec {
         let www = query_for(b"\x03www\x04corp\x04test\x00", RecordType::A);
         assert_eq!(answer_from(&service, &www).await.rcode(), Rcode::NOERROR);
         service.reload(
-            2,
+            Revision::new(2),
             Settings {
                 zones: cut_over_corp(),
                 ..service.settings()
@@ -4497,7 +4500,7 @@ mod dnssec {
         let www = query_with_dnssec_ok(b"\x03www\x03lab\x04corp\x04test\x00", RecordType::A);
         assert!(answer_from(&service, &www).await.flags.authentic_data());
         service.reload(
-            2,
+            Revision::new(2),
             Settings {
                 zones: over_corp(true),
                 ..service.settings()
@@ -4598,7 +4601,7 @@ mod dnssec {
             "a tailored answer of a stub"
         );
         assert_eq!(dc.heard("www.corp.test", RecordType::A), 1);
-        service.reload(2, with_test_zone(service.settings(), true));
+        service.reload(Revision::new(2), with_test_zone(service.settings(), true));
         let message = answer_as(&service, &www, "93.184.216.34").await;
         assert!(!message.flags.authentic_data(), "the old epoch was read");
         assert_eq!(dc.heard("www.corp.test", RecordType::A), 2);
@@ -4678,7 +4681,7 @@ mod dnssec {
         let (_, _, dc, service) = corp_test(|settings| settings).await;
         let www = query_with_dnssec_ok(b"\x03www\x04corp\x04test\x00", RecordType::A);
         assert!(answer_from(&service, &www).await.flags.authentic_data());
-        service.reload(2, with_test_zone(service.settings(), true));
+        service.reload(Revision::new(2), with_test_zone(service.settings(), true));
         assert_eq!(epoch_of(&service), 1);
         let service = service.with_deadline(Duration::from_secs(5));
         assert_eq!(epoch_of(&service), 1, "the builder");
@@ -4757,10 +4760,10 @@ mod dnssec {
         })
         .await;
         let first = epoch_of(&service);
-        service.reload(2, with_test_zone(service.settings(), true));
+        service.reload(Revision::new(2), with_test_zone(service.settings(), true));
         let local = epoch_of(&service);
         assert_eq!(local, first + 1, "unreachable to local");
-        service.reload(3, with_test_zone(service.settings(), false));
+        service.reload(Revision::new(3), with_test_zone(service.settings(), false));
         assert_eq!(epoch_of(&service), local + 1, "local to unreachable");
     }
 
@@ -4834,7 +4837,7 @@ mod dnssec {
         )
         .await;
         service.reload(
-            2,
+            Revision::new(2),
             Settings {
                 walk: second.walk,
                 stubs: second.stubs,
@@ -5030,7 +5033,7 @@ mod dnssec {
             let service = DnsService::new().built_with(first);
             let probed = probe_across(&service, &one, "corp", |service| {
                 service.reload(
-                    2,
+                    Revision::new(2),
                     Settings {
                         walk: second.walk,
                         stubs: second.stubs,
@@ -5065,7 +5068,7 @@ mod dnssec {
         assert_eq!(service.probe(&name("corp")).await, Probed::Fixed);
         let probed = probe_across(&service, &dc, "corp", |service| {
             service.reload(
-                2,
+                Revision::new(2),
                 Settings {
                     walk: second.walk,
                     stubs: second.stubs,
@@ -5096,7 +5099,7 @@ mod dnssec {
         assert_eq!(kept, Probed::Fixed, "the same route");
         let renewed = probe_across(&service, &public, "example", |service| {
             service.reload(
-                2,
+                Revision::new(2),
                 Settings {
                     dnssec: Some(validating(root.anchor())),
                     ..service.settings()
@@ -5169,7 +5172,7 @@ mod dnssec {
         assert_eq!(service.probe(&suffix).await, Probed::Fixed);
         let probed = probe_across(&service, &lab, "lab.corp.test", |service| {
             service.reload(
-                2,
+                Revision::new(2),
                 Settings {
                     dnssec: Some(validating(root.anchor())),
                     ..service.settings()
@@ -5267,7 +5270,7 @@ mod dnssec {
         let service = DnsService::new().built_with(settings);
         let probed = probe_across(&service, &dc, "corp", |service| {
             service.reload(
-                2,
+                Revision::new(2),
                 Settings {
                     forwarding: Forwarding::to(Vec::new()),
                     ..service.settings()
@@ -5294,7 +5297,7 @@ mod dnssec {
         let moved = other.serve().await;
         let probed = probe_across(&service, &public, "example", |service| {
             service.reload(
-                2,
+                Revision::new(2),
                 Settings {
                     forwarding: Forwarding::to(vec![Upstream::udp([moved])]),
                     ..service.settings()
@@ -5425,7 +5428,7 @@ mod dnssec {
         let before = epoch(&service);
         let probed = probe_across(&service, &one, "corp", |service| {
             service.reload(
-                2,
+                Revision::new(2),
                 Settings {
                     stubs: stubs(["ns2.lab.test", "ns.lab.test"]),
                     ..service.settings()
@@ -5482,7 +5485,7 @@ mod dnssec {
             true,
         );
         service.reload(
-            2,
+            Revision::new(2),
             Settings {
                 forwards: tadoru_core::Forwards::of(vec![forward]),
                 ..service.settings()
@@ -5565,7 +5568,7 @@ mod dnssec {
         assert_eq!(service.probe(&name("office")).await, Probed::Fixed);
         let probed = probe_across(&service, &one, "office", |service| {
             service.reload(
-                2,
+                Revision::new(2),
                 Settings {
                     walk: second.walk,
                     stubs: second.stubs,
@@ -7933,7 +7936,7 @@ async fn a_stub_that_turns_protected_or_off_keeps_no_private_answer() {
             "protected" => with_stubs(server, vec![stub("corp.example")], Arc::default()),
             _ => with_stubs(server, vec![off()], Arc::default()),
         };
-        service.reload(2, next);
+        service.reload(Revision::new(2), next);
         let message = answer_from(&service, &query).await;
         assert!(
             !private_in(&message, private),
@@ -8100,7 +8103,7 @@ async fn a_stub_written_in_another_order_keeps_its_start() {
     let (chain, store, epoch) = held(&service);
     let mut next = settings(&second);
     next.dnssec = service.settings().dnssec;
-    service.reload(2, next);
+    service.reload(Revision::new(2), next);
     let (after, kept, moved) = held(&service);
     assert!(Arc::ptr_eq(&chain, &after), "the chain store");
     assert!(Arc::ptr_eq(&store, &kept), "the store of the walk");
@@ -8137,7 +8140,10 @@ async fn turning_on_the_protection_of_a_stub_drops_the_flattened_sets() {
         name("app.example.test"),
     );
     assert!(service.flattened().get(&owner).is_some());
-    service.reload(2, with_stubs(server, vec![stub("corp.example")], zones));
+    service.reload(
+        Revision::new(2),
+        with_stubs(server, vec![stub("corp.example")], zones),
+    );
     assert!(service.flattened().get(&owner).is_none(), "the set stayed");
 }
 /// By default, the check of rebinding reads an alias from a stub into a zone of this server

@@ -8,6 +8,8 @@
 
 use std::fmt;
 
+use crate::Revision;
+
 /// The identifier a submitter chooses, which is what makes a retry safe.
 ///
 /// A submitter that does not hear back retries. A command already recorded
@@ -62,7 +64,7 @@ impl CommandId {
     ///
     /// Only an identifier that the server derives takes attempts, and it is a hash with no `#` in
     /// it, so no name that a submitter chose can be an attempt of another.
-    pub fn attempt(&self, revision: u64) -> Option<Self> {
+    pub fn attempt(&self, revision: Revision) -> Option<Self> {
         Self::new(format!("{}#{revision}", self.0))
     }
 
@@ -258,7 +260,7 @@ mod tests {
     #[test]
     fn an_attempt_names_its_base_and_its_revision() {
         let base = CommandId::new("api:0a1b").unwrap();
-        let attempt = base.attempt(57).unwrap();
+        let attempt = base.attempt(Revision::new(57)).unwrap();
         assert_eq!(attempt.as_str(), "api:0a1b#57");
         assert!(attempt.is_attempt_of(&base));
         assert!(base.is_attempt_of(&base));
@@ -273,8 +275,11 @@ mod tests {
             assert!(CommandId::new(other).is_none(), "{other}");
         }
         let long = CommandId::new("x".repeat(CommandId::MAX_LEN - 2)).unwrap();
-        assert!(long.attempt(7).is_some());
-        assert!(long.attempt(70).is_none(), "a name past the limit");
+        assert!(long.attempt(Revision::new(7)).is_some());
+        assert!(
+            long.attempt(Revision::new(70)).is_none(),
+            "a name past the limit"
+        );
     }
 
     #[test]

@@ -161,7 +161,7 @@ fn open_service() -> DnsService {
 fn service_capped(open: u16) -> DnsService {
     let service = DnsService::new();
     service.reload(
-        1,
+        tadoru_core::Revision::new(1),
         pipeline::Settings {
             rates: tadoru_core::RateLimits::off().with_connections(open),
             ..pipeline::Settings::default()

@@ -82,7 +82,7 @@ fn serving(ecs: bool) -> DnsService {
     if ecs {
         settings.subnets = SubnetPolicy::new(Some(SendBits { v4: 24, v6: 56 }), false, Vec::new());
     }
-    service.reload(1, settings);
+    service.reload(tadoru_core::Revision::new(1), settings);
     let record = Record::new(
         Name::from_text("host.corp.test.").expect("a name"),
         Class::IN,

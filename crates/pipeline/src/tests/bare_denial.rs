@@ -577,7 +577,7 @@ async fn a_bogus_bare_denial_is_a_failure_for_failure_ttl() {
     let served = serve(signed_forwarder(&root, example, denial), None).await;
     let service = forwarding(served.upstream(), Some(validating(root.anchor())));
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             failure_ttl: Ttl::new(45).unwrap(),
             ..service.inner.policy.load().settings.clone()

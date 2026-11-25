@@ -912,7 +912,7 @@ mod tests {
         let service = DnsService::new().with_zones(zones());
         let running = service.settings();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             pipeline::Settings {
                 proxy_protocol_from: vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()],
                 ..running
@@ -958,7 +958,7 @@ mod tests {
         let service = DnsService::new().with_zones(zones());
         let running = service.settings();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             pipeline::Settings {
                 proxy_protocol_from: vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()],
                 ..running
@@ -1230,7 +1230,7 @@ mod tests {
     async fn one_tls_connection_holds_one_permit_and_one_slot() {
         let service = DnsService::new();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             pipeline::Settings {
                 zones: zones(),
                 rates: tadoru_core::RateLimits::off().with_connections(1),

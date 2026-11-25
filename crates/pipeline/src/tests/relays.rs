@@ -159,7 +159,7 @@ async fn a_deny_entry_added_while_a_request_waits_refuses_its_claim() {
 
     let running = service.settings();
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             http_trust: crate::tests::access_list(&["198.51.100.0/24", "!198.51.100.7"]),
             ..running
@@ -204,7 +204,7 @@ async fn a_revoked_claim_closes_the_connection_with_no_answer() {
 
     let running = service.settings();
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             proxy_protocol_from: Vec::new(),
             ..running.clone()
@@ -218,7 +218,7 @@ async fn a_revoked_claim_closes_the_connection_with_no_answer() {
     assert!(out.is_empty(), "the refused query wrote an answer");
     assert!(gate.is_draining());
 
-    service.reload(3, running);
+    service.reload(Revision::new(3), running);
     let mut out = Vec::new();
     assert_eq!(
         service.handle(&query, relayed(), &mut out).await,
@@ -257,7 +257,7 @@ async fn a_request_with_no_query_is_admitted_as_a_query_is() {
 
     let running = service.settings();
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             proxy_protocol_from: Vec::new(),
             ..running.clone()
@@ -266,7 +266,7 @@ async fn a_request_with_no_query_is_admitted_as_a_query_is() {
     assert_eq!(service.admit_request(&relayed()), None, "a revoked claim");
     assert!(gate.is_draining(), "the revoked claim drained the gate");
 
-    service.reload(3, running);
+    service.reload(Revision::new(3), running);
     assert_eq!(service.admit_request(&relayed()), None, "a drained gate");
     let gateless = QueryContext {
         gate: None,

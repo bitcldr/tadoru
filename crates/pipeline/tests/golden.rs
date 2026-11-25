@@ -79,7 +79,7 @@ async fn run(case: &Case) -> (Response, Vec<u8>) {
     if case.open {
         let running = service.settings();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             pipeline::Settings {
                 zone_query_from: ["0.0.0.0/0", "::/0"]
                     .iter()

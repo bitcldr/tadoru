@@ -112,7 +112,7 @@ fn recursing_within(root: SocketAddr, limits: resolver::Limits) -> DnsService {
     .with_route(std::net::IpAddr::V4(ROOT), root);
     let service = DnsService::new();
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             walk: Some(WalkBase::Root(walk)),
             ..settings()
@@ -145,7 +145,7 @@ async fn a_walk_that_runs_out_of_time_says_so() {
     );
     let service = DnsService::new();
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             walk: Some(WalkBase::Root(walk)),
             forwarding: Forwarding {
@@ -342,7 +342,7 @@ async fn a_recursed_answer_has_a_path_only_where_the_log_stores_it() {
     assert!(answer_logged(&service, &www, false).await.path.is_none());
     let service = recursing(root);
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             privacy: query_log::Privacy {
                 store_names: false,
@@ -422,7 +422,7 @@ async fn a_recursed_row_names_the_server_that_ended_the_walk() {
     assert_eq!(rows[0].upstream, Some(zone.to_string()));
 
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             privacy: query_log::Privacy {
                 store_names: false,
@@ -461,7 +461,7 @@ async fn a_zone_alias_into_a_walk_that_fails_names_no_upstream() {
     let zones = Arc::new(zone::Zones::new(vec![home], zone::Served::Upstream).unwrap());
     let service = referred_to(root, zone);
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             zones,
             ..settings_of(&service)
@@ -606,7 +606,7 @@ fn listed(root: SocketAddr, open: bool) -> DnsService {
         false => Vec::new(),
     };
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             recursion: allowing(allowed),
             zones: zoned(),
@@ -625,7 +625,7 @@ async fn the_encrypted_list_decides_a_query_over_tls() {
     let service = recursing(root);
     let running = settings_of(&service);
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             recursion: allowing(Vec::new()),
             encrypted_recursion: allowing(vec![
@@ -877,7 +877,7 @@ async fn the_deadline_hold_holds_the_claimed_prefix_alone() {
     .with_route(std::net::IpAddr::V4(ROOT), root);
     let service = DnsService::new();
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             walk: Some(WalkBase::Root(walk)),
             deadline: Duration::from_millis(200),
@@ -1070,7 +1070,7 @@ async fn a_tailored_answer_is_read_by_its_network_alone() {
     );
     let service = DnsService::new();
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             walk: Some(WalkBase::Root(walk)),
             subnets: tadoru_core::SubnetPolicy::new(
@@ -1304,7 +1304,7 @@ async fn the_chase_of_an_alias_to_the_walk_sends_the_client_subnet() {
     let stubs = zone::Stubs::new(vec![stub], &zone::Zones::default()).expect("stubs");
     let service = DnsService::new();
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             walk: Some(WalkBase::Root(walk)),
             stubs: Arc::new(stubs),
@@ -1345,7 +1345,7 @@ async fn the_outgoing_subnet_comes_from_the_claimed_client() {
     let (service, asked) = tailoring_service(16, "192.0.2.0/24").await;
     let running = settings_of(&service);
     service.reload(
-        3,
+        Revision::new(3),
         Settings {
             encrypted_recursion: everybody(),
             ..running
@@ -1428,7 +1428,7 @@ async fn a_mapped_claim_meets_ecs_as_its_ipv4_address() {
     .with_route(std::net::Ipv4Addr::new(192, 0, 2, 53).into(), zone);
     let service = DnsService::new();
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             walk: Some(WalkBase::Root(walk)),
             encrypted_recursion: everybody(),
@@ -1541,7 +1541,7 @@ async fn tailoring_service_lasting(
     );
     let service = DnsService::new();
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             walk: Some(WalkBase::Root(walk)),
             subnets: tadoru_core::SubnetPolicy::new(
@@ -1724,7 +1724,7 @@ async fn an_answer_for_everybody_is_shared_by_every_network() {
     );
     let service = DnsService::new();
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             walk: Some(WalkBase::Root(walk)),
             subnets: tadoru_core::SubnetPolicy::new(
@@ -1748,7 +1748,7 @@ async fn a_walk_counts_as_a_resolution() {
     let service = recursing(root);
     let running = settings_of(&service);
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             rates: tadoru_core::RateLimits::new(0, Vec::new()).with_resolutions(1, 10),
             ..running
@@ -1814,7 +1814,7 @@ async fn a_denial_does_not_reach_into_a_forwarded_suffix() {
     let service = recursing(root);
     let running = settings_of(&service);
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             forwards: tadoru_core::Forwards::of(vec![forward_to("x.gone.test", router)]),
             ..running

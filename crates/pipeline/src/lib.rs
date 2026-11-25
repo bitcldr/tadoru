@@ -90,7 +90,7 @@ use metrics::{counter, gauge};
 use query_log::Source;
 use resolver::{Admitted, InFlight, Request, assemble};
 use tadoru_core::cached;
-use tadoru_core::{Generation, NegativeAnswer, Observed, RecordSet};
+use tadoru_core::{Generation, NegativeAnswer, Observed, RecordSet, Revision};
 
 // `with_upstreams` takes this type, so a caller that cannot name it cannot call
 // the function. Re-exported rather than duplicated, so there stays one
@@ -1096,7 +1096,7 @@ impl DnsService {
                 Cache::DEFAULT_BYTES,
             )),
             policy: Arc::new(ArcSwap::from_pointee(Policy {
-                revision: 0,
+                revision: Revision::default(),
                 cache_generation: Policy::FIRST_CACHE_GENERATION,
                 settings,
                 forwarder: None,
@@ -1841,7 +1841,7 @@ impl DnsService {
     /// The revision in force, and the ANAME owners of its zones that this server answers for, each
     /// with the id of its zone, from one read of the policy. So the number is the revision of these
     /// owners. An owner that a deeper zone answers for is never flattened.
-    pub fn aname_owners(&self) -> (u64, Vec<(zone::ZoneId, zone::AnameOwner)>) {
+    pub fn aname_owners(&self) -> (Revision, Vec<(zone::ZoneId, zone::AnameOwner)>) {
         let policy = self.inner.policy.load_full();
         (policy.revision, aname_owners_of(&policy.settings.zones))
     }
@@ -2067,7 +2067,7 @@ impl DnsService {
     }
 
     /// Which generation the settings in force came from.
-    pub fn revision(&self) -> u64 {
+    pub fn revision(&self) -> Revision {
         self.inner.policy.load().revision
     }
 
@@ -2081,13 +2081,13 @@ impl DnsService {
     /// changed timeout does not invalidate what has been measured, and throwing
     /// the measurements away would send the next queries to whichever upstream
     /// comes first in the list rather than to the one answering fastest.
-    pub fn reload(&self, revision: u64, settings: Settings) {
+    pub fn reload(&self, revision: Revision, settings: Settings) {
         self.reload_as(revision, settings, false);
     }
 
     /// [`DnsService::reload`], where `apart` builds the policy under a generation that the cache
     /// gives anew ([`Epochs`]). A build that finds the cache out of epochs is built apart.
-    fn reload_as(&self, revision: u64, settings: Settings, apart: bool) {
+    fn reload_as(&self, revision: Revision, settings: Settings, apart: bool) {
         let settings = self.marking(settings);
         let mut names = self
             .inner

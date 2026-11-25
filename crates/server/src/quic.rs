@@ -1514,7 +1514,7 @@ mod tests {
         counted(&tally, async {
             let service = DnsService::new();
             service.reload(
-                1,
+                tadoru_core::Revision::new(1),
                 pipeline::Settings {
                     rates: tadoru_core::RateLimits::off().with_connections(1),
                     ..pipeline::Settings::default()
@@ -1564,7 +1564,7 @@ mod tests {
         counted(&tally, async {
             let service = DnsService::new();
             service.reload(
-                1,
+                tadoru_core::Revision::new(1),
                 pipeline::Settings {
                     rates: tadoru_core::RateLimits::off().with_connections(1),
                     ..pipeline::Settings::default()

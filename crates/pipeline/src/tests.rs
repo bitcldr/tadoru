@@ -335,7 +335,7 @@ async fn answer_within(
     };
     let service = service();
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             zones: zoned(),
             // The server's own limit is the setting, under a cap of the listener as large.
@@ -354,7 +354,7 @@ fn the_service_reads_the_connection_cap_of_its_policy() {
     let service = service();
     let client: std::net::IpAddr = "192.0.2.1".parse().unwrap();
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             rates: tadoru_core::RateLimits::off().with_connections(1),
             ..settings()
@@ -379,7 +379,7 @@ fn a_relayed_connection_is_charged_to_its_client_while_listed() {
     let balancer: std::net::IpAddr = "192.0.2.10".parse().unwrap();
     let client: std::net::IpAddr = "198.51.100.7".parse().unwrap();
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             rates: tadoru_core::RateLimits::off().with_connections(1),
             ..settings()
@@ -394,7 +394,7 @@ fn a_relayed_connection_is_charged_to_its_client_while_listed() {
         "the unlisted relay spent the budget"
     );
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             rates: tadoru_core::RateLimits::off().with_connections(1),
             proxy_protocol_from: vec![dns_proto::IpNet::parse("192.0.2.10").unwrap()],
@@ -423,10 +423,10 @@ fn a_revision_changes_who_must_send_a_proxy_header() {
     let service = service();
     let balancer: std::net::IpAddr = "192.0.2.10".parse().unwrap();
     let mapped: std::net::IpAddr = "::ffff:192.0.2.10".parse().unwrap();
-    service.reload(1, settings());
+    service.reload(Revision::new(1), settings());
     assert!(!service.expects_proxy_header(balancer));
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             proxy_protocol_from: vec![dns_proto::IpNet::parse("192.0.2.0/28").unwrap()],
             ..settings()
@@ -435,7 +435,7 @@ fn a_revision_changes_who_must_send_a_proxy_header() {
     assert!(service.expects_proxy_header(balancer));
     assert!(service.expects_proxy_header(mapped));
     assert!(!service.expects_proxy_header("192.0.2.16".parse().unwrap()));
-    service.reload(3, settings());
+    service.reload(Revision::new(3), settings());
     assert!(!service.expects_proxy_header(balancer));
 }
 
@@ -1170,7 +1170,7 @@ async fn an_answer_from_a_set_carries_the_lifetime_of_the_set() {
 fn flattening(upstream: Upstream) -> DnsService {
     let service = service();
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             forwarding: Forwarding::to(vec![upstream]),
             rebinding: tadoru_core::Rebinding::default(),
@@ -1273,7 +1273,7 @@ async fn a_lookup_into_a_stopped_zone_fails() {
         .zones
         .with_stopped(&[(id, Arc::from("damaged"))]);
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             zones: Arc::new(zones),
             rebinding: tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new()),
@@ -1328,7 +1328,7 @@ async fn a_lookup_reads_resolver_arpa_beside_a_stopped_arpa() {
         (Arc::new(stopped), (Rcode::SERVFAIL, 0)),
     ] {
         service.reload(
-            2,
+            Revision::new(2),
             Settings {
                 zones,
                 ..service.settings()
@@ -1356,7 +1356,7 @@ async fn a_lookup_of_the_flattening_task_needs_a_place() {
         answering_upstream(vec![address_of("lb.example.net", [203, 0, 113, 9])]).await;
     let service = flattening(upstream);
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             zones: zones_from(&[(
                 "example-test",
@@ -1400,7 +1400,7 @@ async fn the_lookups_of_the_flattening_task_charge_no_client() {
         answering_upstream(vec![address_of("lb.example.net", [203, 0, 113, 9])]).await;
     let service = service();
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             forwarding: Forwarding::to(vec![upstream]),
             zones: aname_zone(),
@@ -1426,7 +1426,7 @@ async fn the_lookups_of_the_flattening_task_charge_no_client() {
     }
     assert_eq!(asked.load(Ordering::Relaxed), 3);
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             max_resolutions: 1,
             ..service.settings()
@@ -1578,7 +1578,7 @@ async fn a_reload_that_changes_a_rebinding_setting_drops_the_sets() {
     // The forward is there from the start, because a suffix that comes drops every set
     // whatever the check says (`dropped_after`).
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             forwards: forward([192, 0, 2, 53], false),
             ..service.settings()
@@ -1715,7 +1715,7 @@ async fn a_reload_that_changes_a_rebinding_setting_drops_the_sets() {
             Duration::from_secs(300),
         );
         let before = service.flattened().get(&apex).expect("a set");
-        service.reload(revision, settings);
+        service.reload(Revision::new(revision), settings);
         assert_eq!(service.flattened().get(&apex).is_some(), kept, "{step}");
         let message = answer_from(&service, &query).await;
         let rcode = if kept {
@@ -1727,7 +1727,7 @@ async fn a_reload_that_changes_a_rebinding_setting_drops_the_sets() {
         assert!(
             !service
                 .flattened()
-                .insert(&apex, revision - 1, (*before).clone()),
+                .insert(&apex, Revision::new(revision - 1), (*before).clone()),
             "{step}: a set of the revision before"
         );
     }
@@ -1980,7 +1980,7 @@ async fn a_reload_judges_each_set_again() {
         let service = serving(owner_zone(false, None), Vec::new());
         // Both revisions start from the same settings, so `after` sets every field it reads.
         let initial = base(&service);
-        service.reload(1, before(initial.clone()));
+        service.reload(Revision::new(1), before(initial.clone()));
         service.flattened().add(apex.clone());
         let now = Instant::now();
         let set = flattened::FlatSet::new(
@@ -1993,8 +1993,11 @@ async fn a_reload_judges_each_set_again() {
             RecordType::A,
             vec![Name::from_text(target).expect("a name")],
         )]);
-        assert!(service.flattened().insert(&apex, 1, set), "{step}");
-        service.reload(2, after(initial));
+        assert!(
+            service.flattened().insert(&apex, Revision::new(1), set),
+            "{step}"
+        );
+        service.reload(Revision::new(2), after(initial));
         assert_eq!(service.flattened().get(&apex).is_some(), kept, "{step}");
         // The owner answers Not Ready rather than the old addresses, where its zone lets the
         // client of the test ask.
@@ -2024,7 +2027,7 @@ fn a_publish_of_new_zones_judges_each_set_again() {
     );
     let service = serving(owner_zone(false, None), Vec::new());
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             recursion: tadoru_core::Recursion::default(),
             forwards: tadoru_core::Forwards::of(vec![tadoru_core::Forward::new(
@@ -2049,7 +2052,11 @@ fn a_publish_of_new_zones_judges_each_set_again() {
         RecordType::A,
         vec![Name::from_text("www.lab.example.test").expect("a name")],
     )]);
-    assert!(service.flattened().insert(&apex, 1, set.clone()));
+    assert!(
+        service
+            .flattened()
+            .insert(&apex, Revision::new(1), set.clone())
+    );
     service.reload_zones(owner_zone(false, None), None);
     assert!(service.flattened().get(&apex).is_some(), "the same zones");
     service.reload_zones(owner_zone(true, None), None);
@@ -2086,7 +2093,7 @@ async fn a_reload_drops_the_set_of_an_owner_whose_records_changed() {
          *.w IN ANAME lb.example.net.\n",
     )]);
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             zones: changed,
             ..service.settings()
@@ -2131,7 +2138,7 @@ async fn a_reload_drops_the_set_of_an_owner_whose_records_changed() {
             Duration::from_secs(300),
         );
         service.reload(
-            revision,
+            Revision::new(revision),
             Settings {
                 zones: zone_with(apex),
                 ..service.settings()
@@ -2462,7 +2469,7 @@ async fn reload_zones_puts_the_zones_in_force_and_keeps_the_rest() {
         answering_upstream(vec![address_of("x.lab.example", [203, 0, 113, 11])]).await;
     let service = service();
     service.reload(
-        5,
+        Revision::new(5),
         Settings {
             forwarding: Forwarding::to(vec![upstream]),
             forwards: tadoru_core::Forwards::of(vec![forward_to(
@@ -2541,7 +2548,7 @@ async fn reload_zones_puts_the_zones_in_force_and_keeps_the_rest() {
     let after = service.inner.policy.load_full();
     assert_eq!(
         (service.revision(), after.cache_generation),
-        (5, before.cache_generation)
+        (Revision::new(5), before.cache_generation)
     );
     let same = |old: &Option<Arc<Forwarder>>, new: &Option<Arc<Forwarder>>| matches!((old, new), (Some(old), Some(new)) if Arc::ptr_eq(old, new));
     assert!(same(&before.forwarder, &after.forwarder), "the forwarder");
@@ -2566,7 +2573,7 @@ async fn reload_zones_puts_the_zones_in_force_and_keeps_the_rest() {
         now + Duration::from_secs(600),
     );
     assert!(
-        service.flattened().insert(&key, 5, set),
+        service.flattened().insert(&key, Revision::new(5), set),
         "a set of the revision"
     );
 }
@@ -2634,12 +2641,12 @@ fn a_cached_alias_meets_the_zones_in_force() {
                         );
                     };
                     let case = format!("{label} {way}");
-                    reload(1, None);
+                    reload(Revision::new(1), None);
                     if way != "fresh" {
                         let first = answer_from(&service, &outside).await;
                         assert_eq!(sized(&first), (Rcode::NOERROR, served), "{case}");
                     }
-                    reload(2, private);
+                    reload(Revision::new(2), private);
                     let (query, expected) = match way {
                         "chase" => (&chased, (Rcode::SERVFAIL, 1)),
                         "RD clear" => (&quiet, (Rcode::SERVFAIL, 0)),
@@ -2661,7 +2668,7 @@ fn a_cached_alias_meets_the_zones_in_force() {
                     }
                     let again = answer_from(&service, &outside).await;
                     assert_eq!(sized(&again), (Rcode::SERVFAIL, 0), "{case}: again");
-                    reload(3, None);
+                    reload(Revision::new(3), None);
                     let back = answer_from(&service, &outside).await;
                     assert_eq!(sized(&back), (Rcode::NOERROR, served), "{case}");
                     assert_eq!(asked.load(Ordering::Relaxed), 1, "{case}: from the cache");
@@ -2713,7 +2720,7 @@ async fn a_stale_alias_meets_the_zones_in_force() {
             .with_query_log(telemetry.log.clone());
         let settings = service.settings();
         service.reload(
-            1,
+            Revision::new(1),
             Settings {
                 zones: example_with("192.0.2.1", None),
                 rebinding: rebinding(true),
@@ -2730,7 +2737,7 @@ async fn a_stale_alias_meets_the_zones_in_force() {
     for (service, printer, expected, telemetry, _dir) in services {
         let zones = example_with("192.0.2.1", printer);
         let settings = service.settings();
-        service.reload(2, Settings { zones, ..settings });
+        service.reload(Revision::new(2), Settings { zones, ..settings });
         for _ in 0..2 {
             let message = answer_from(&service, &query).await;
             assert_eq!(sized(&message), expected, "{printer:?}");
@@ -2781,10 +2788,10 @@ fn a_held_alias_meets_the_zones_in_force() {
             let plain = query_for(&wire_of("www.example"), RecordType::A);
             let mut checking_disabled = plain.clone();
             checking_disabled[3] |= 0x10;
-            reload(2, None);
+            reload(Revision::new(2), None);
             let data = answer_from(&service, &checking_disabled).await;
             assert_eq!(sized(&data), (Rcode::NOERROR, 1));
-            reload(3, Some("192.168.1.20"));
+            reload(Revision::new(3), Some("192.168.1.20"));
             assert_eq!(
                 sized(&answer_from(&service, &plain).await),
                 (Rcode::SERVFAIL, 0)
@@ -2793,7 +2800,7 @@ fn a_held_alias_meets_the_zones_in_force() {
             let refusal = answer_from(&service, &checking_disabled).await;
             assert_eq!(sized(&refusal), (Rcode::SERVFAIL, 0));
             assert_eq!(refused(), 1);
-            reload(4, None);
+            reload(Revision::new(4), None);
             let back = answer_from(&service, &checking_disabled).await;
             assert_eq!(sized(&back), (Rcode::NOERROR, 1));
         });
@@ -2812,7 +2819,7 @@ async fn a_joined_flight_meets_the_zones_in_force() {
     .await;
     let service = service();
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             forwarding: Forwarding::to(vec![upstream]),
             zones: example_with("192.0.2.1", None),
@@ -2961,7 +2968,7 @@ async fn an_alias_into_a_stopped_zone_is_refused() {
             answering_upstream(vec![alias("www.example.com", "new.example.test")]).await;
         let service = service();
         service.reload(
-            1,
+            Revision::new(1),
             Settings {
                 forwarding: Forwarding::to(vec![upstream]),
                 zones,
@@ -3039,7 +3046,7 @@ async fn forwarding_into(
     let (upstream, asked) = answering_upstream(records).await;
     let service = service();
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             forwarding: Forwarding::to(vec![upstream]),
             zones: stopping(stopped),
@@ -3408,7 +3415,7 @@ async fn an_answer_that_names_a_stopped_zone_without_an_alias_answers_servfail()
                 let upstream = answering_wire(answers, authorities, raw).await;
                 let service = service();
                 service.reload(
-                    1,
+                    Revision::new(1),
                     Settings {
                         forwarding: Forwarding::to(vec![upstream]),
                         zones: stopping(stopped),
@@ -3455,7 +3462,7 @@ async fn a_cached_cname_made_by_a_dname_meets_the_zones_in_force() {
             assert_eq!(sized(&first), (Rcode::NOERROR, 3), "{check} {stopped}");
             let zones = stopping(stopped);
             let settings = service.settings();
-            service.reload(2, Settings { zones, ..settings });
+            service.reload(Revision::new(2), Settings { zones, ..settings });
             for query in [&cname, &quiet] {
                 let message = answer_from(&service, query).await;
                 assert_eq!(sized(&message), expected, "{check} {stopped}");
@@ -3504,7 +3511,7 @@ async fn a_stale_cname_made_by_a_dname_meets_the_zones_in_force() {
             .with_query_log(telemetry.log.clone());
         let settings = service.settings();
         service.reload(
-            1,
+            Revision::new(1),
             Settings {
                 zones: stopping(false),
                 ..settings
@@ -3520,7 +3527,7 @@ async fn a_stale_cname_made_by_a_dname_meets_the_zones_in_force() {
     for (service, stopped, expected, telemetry, _dir) in services {
         let zones = stopping(stopped);
         let settings = service.settings();
-        service.reload(2, Settings { zones, ..settings });
+        service.reload(Revision::new(2), Settings { zones, ..settings });
         let message = answer_from(&service, &cname).await;
         assert_eq!(sized(&message), expected, "stopped {stopped}");
         if let Some(record) = message.answers.first() {
@@ -3836,7 +3843,7 @@ async fn a_cached_answer_into_a_stopped_zone_answers_servfail() {
             ] {
                 let zones = stopping(stopped);
                 let settings = service.settings();
-                service.reload(generation, Settings { zones, ..settings });
+                service.reload(Revision::new(generation), Settings { zones, ..settings });
                 for (query, expected) in [(&loud, first), (&quiet, after)] {
                     let message = answer_from(&service, query).await;
                     let case = format!("{name} {qtype} {check} {stopped} {}", query == &loud);
@@ -3906,7 +3913,7 @@ fn a_held_chain_into_a_stopped_zone_answers_servfail() {
                 let zones = stopping(stopped);
                 let settings = service.settings();
                 service.reload(
-                    2,
+                    Revision::new(2),
                     Settings {
                         zones,
                         rebinding,
@@ -3977,7 +3984,7 @@ async fn a_secure_chain_into_a_stopped_zone_has_no_ad() {
         let rebinding = tadoru_core::Rebinding::new(false, Vec::new(), Vec::new(), Vec::new());
         let settings = service.settings();
         service.reload(
-            2,
+            Revision::new(2),
             Settings {
                 zones,
                 rebinding,
@@ -4117,7 +4124,7 @@ async fn the_check_of_rebinding_reads_resolver_arpa_in_the_built_in_zone() {
         let (upstream, _) = answering_upstream(vec![alias("www.example.com", target)]).await;
         let service = service();
         service.reload(
-            1,
+            Revision::new(1),
             Settings {
                 forwarding: Forwarding::to(vec![upstream]),
                 forwards: tadoru_core::Forwards::of(
@@ -4800,7 +4807,7 @@ fn a_local_alias_to_a_blocked_target_is_blocked_once() {
                         },
                         Vec::new(),
                     ));
-                    service.reload(2, settings);
+                    service.reload(Revision::new(2), settings);
                     let service = service
                         .with_upstreams(vec![upstream])
                         .with_query_log(telemetry.log.clone());
@@ -5491,7 +5498,7 @@ fn blocking(
 
     let service = service().with_sources(held);
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             blocking: Blocking {
                 enabled: true,
@@ -5602,7 +5609,7 @@ fn grouped_over(
     let (entries, _) = rules_of(baseline_block, &[]);
     let service = service().with_sources(held);
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             blocking: Blocking {
                 entries: Arc::new(entries),
@@ -6451,7 +6458,7 @@ fn designating(service: DnsService) -> DnsService {
         zones: served_zones_from(&[]),
         ..settings_of(&service)
     };
-    service.reload(2, settings);
+    service.reload(Revision::new(2), settings);
     service
 }
 
@@ -6507,7 +6514,7 @@ async fn the_designation_answers_nodata_outside_its_conditions() {
     assert_nodata(&a, "type A");
 
     service.reload(
-        3,
+        Revision::new(3),
         Settings {
             encrypted_recursion: listing(&["10.0.0.0/8"]),
             ..settings_of(&service)
@@ -6537,7 +6544,7 @@ async fn the_designation_waits_for_a_certificate() {
     let service = designating(with_dead_upstream(service()).await);
     let serves = Arc::new(std::sync::atomic::AtomicBool::new(false));
     service.reload(
-        3,
+        Revision::new(3),
         Settings {
             certificate_serves: Some(Arc::clone(&serves)),
             ..settings_of(&service)
@@ -6559,7 +6566,7 @@ async fn the_designation_waits_for_a_certificate() {
 async fn a_client_outside_the_plain_list_gets_nodata_and_counts_as_a_stranger() {
     let service = designating(with_dead_upstream(service()).await);
     service.reload(
-        3,
+        Revision::new(3),
         Settings {
             recursion: listing(&["10.0.0.0/8"]),
             rates: tadoru_core::RateLimits::new(1, Vec::new()),
@@ -6592,7 +6599,7 @@ async fn a_blocklist_entry_for_resolver_arpa_changes_no_answer() {
 
     let none = blocked().await;
     none.reload(
-        3,
+        Revision::new(3),
         Settings {
             designation: None,
             ..settings_of(&none)
@@ -6620,7 +6627,7 @@ async fn a_blocklist_entry_for_resolver_arpa_changes_no_answer() {
     assert_nodata(&a, "a type other than SVCB");
 
     service.reload(
-        3,
+        Revision::new(3),
         Settings {
             encrypted_recursion: listing(&["10.0.0.0/8"]),
             ..settings_of(&service)
@@ -6676,7 +6683,7 @@ async fn a_client_that_follows_the_records_keeps_its_group() {
     let built = designation::Designation::new(&target, &[listening(a), listening(b)], "/")
         .keeping(answered);
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             designation: built,
             encrypted_recursion: everybody(),
@@ -6829,7 +6836,7 @@ async fn a_discovery_row_names_the_policy_it_met() {
 /// The switch is left as it is.
 fn set_enabled(service: &DnsService, enabled: bool) {
     let running = settings_of(service);
-    let revision = service.inner.policy.load().revision + 1;
+    let revision = Revision::new(service.inner.policy.load().revision.value() + 1);
     service.reload(
         revision,
         Settings {
@@ -7223,7 +7230,7 @@ async fn a_refresh_that_adds_the_target_changes_the_next_answer() {
     let held = Arc::new(ArcSwap::new(compiled(&["ads.example"])));
     let service = service().with_sources(Arc::clone(&held));
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             groups: Arc::new(Groups::new(
                 Group {
@@ -7248,7 +7255,7 @@ async fn a_refresh_that_adds_the_target_changes_the_next_answer() {
 async fn a_relay_loses_the_records_it_cannot_follow() {
     let service = designating(service());
     service.reload(
-        3,
+        Revision::new(3),
         Settings {
             http_trust: crate::tests::access_list(&["192.0.2.1"]),
             ..settings_of(&service)
@@ -7266,7 +7273,7 @@ async fn a_relay_loses_the_records_it_cannot_follow() {
 
     // A load balancer at 192.0.2.40 names a client that is itself in the list.
     service.reload(
-        4,
+        Revision::new(4),
         Settings {
             http_trust: tadoru_core::AccessList::default(),
             proxy_protocol_from: vec![dns_proto::IpNet::parse("192.0.2.0/24").unwrap()],
@@ -7299,7 +7306,7 @@ async fn a_relay_loses_the_records_it_cannot_follow() {
 async fn a_denied_proxy_keeps_the_records_of_doh() {
     let service = designating(service());
     service.reload(
-        3,
+        Revision::new(3),
         Settings {
             http_trust: crate::tests::access_list(&["192.0.2.0/24", "!192.0.2.1"]),
             ..settings_of(&service)
@@ -7797,7 +7804,7 @@ async fn a_set_compiled_under_other_settings_is_not_read() {
     // The same source id, and a fingerprint the revision does not name.
     let id = blocklist::SourceId::new("ours").expect("an id");
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             blocking: Blocking {
                 enabled: true,
@@ -8001,7 +8008,7 @@ async fn a_blocked_row_names_the_group_until_clients_go_off() {
     // One field changed, so the group list and the client table are the ones that answered
     // the first query.
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             privacy: query_log::Privacy {
                 store_clients: false,
@@ -8051,7 +8058,7 @@ async fn every_row_names_the_group_until_clients_go_off() {
     assert_eq!(rows[0].client_group.as_deref(), Some("default"));
 
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             privacy: query_log::Privacy {
                 store_clients: false,
@@ -8112,7 +8119,7 @@ async fn a_pattern_blocks_a_name_no_list_holds() {
 
     // Names off takes the pattern out and leaves the origin, the same as a name rule.
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             privacy: query_log::Privacy {
                 store_names: false,
@@ -8578,7 +8585,7 @@ async fn an_allow_source_answers_a_name_that_a_block_source_blocks() {
     }
     let service = service().with_sources(Arc::new(ArcSwap::from_pointee(held)));
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             clients: Arc::new(clients),
             groups: Arc::new(Groups::new(Group::default(), written)),
@@ -8718,7 +8725,7 @@ async fn a_reload_adds_moves_and_removes_a_pattern() {
             })
             .to_vec();
         service.reload(
-            revision,
+            Revision::new(revision),
             Settings {
                 groups: Arc::new(Groups::new(Group::default(), rest)),
                 ..running
@@ -8782,7 +8789,7 @@ async fn a_pattern_is_not_tested_for_a_bypass_or_a_group_that_is_off() {
         }],
     );
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             blocking: Blocking {
                 bypass: vec![dns_proto::IpNet::parse("192.0.2.10/32").expect("a subnet")],
@@ -8837,7 +8844,7 @@ async fn a_blocked_name_never_reaches_an_upstream() {
     let (upstream, asked) = counting_upstream([203, 0, 113, 9]).await;
     let service = blocking(&["ads.example.com"], &[], &[], &[]);
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             forwarding: Forwarding::to(vec![upstream]),
             ..settings_of(&service)
@@ -8928,7 +8935,7 @@ async fn a_cached_answer_does_not_beat_a_rule() {
 
     // First with nothing blocked, so the real answer lands in the cache.
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             forwarding: Forwarding::to(vec![upstream.clone()]),
             ..settings()
@@ -8941,7 +8948,7 @@ async fn a_cached_answer_does_not_beat_a_rule() {
 
     // Then with the list, which is what an operator adding a source looks like.
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             forwarding: Forwarding::to(vec![upstream]),
             ..running
@@ -8968,7 +8975,7 @@ async fn the_cache_does_not_learn_a_block() {
     let upstream = fake_upstream([203, 0, 113, 9]).await;
     let service = blocking(&["ads.example.com"], &[], &[], &[]);
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             forwarding: Forwarding::to(vec![upstream.clone()]),
             ..settings_of(&service)
@@ -8986,7 +8993,7 @@ async fn the_cache_does_not_learn_a_block() {
     // The same service with the lists taken away, which is what an allow entry or a
     // removed source looks like to the query path.
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             forwarding: Forwarding::to(vec![upstream]),
             ..settings()
@@ -9327,7 +9334,7 @@ fn cloaking(block: &[&str], allow: &[&str], upstream: Upstream) -> DnsService {
     let held = Arc::new(ArcSwap::new(cloaking_sources(block, allow)));
     let service = service().with_sources(held);
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             forwarding: Forwarding::to(vec![upstream]),
             groups: Arc::new(Groups::new(
@@ -9622,7 +9629,7 @@ async fn the_cache_holds_the_real_answer_behind_a_block() {
     // The same service with no list at all, which is what another group looks like to the
     // query path.
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             forwarding: Forwarding::to(vec![upstream]),
             ..settings()
@@ -9653,7 +9660,7 @@ async fn turning_the_second_test_on_takes_effect_on_the_next_query() {
         cloaking(&["tracker.adtech.test"], &[], upstream).with_query_log(telemetry.log.clone());
     let running = settings_of(&service);
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             groups: Arc::new(Groups::new(
                 Group {
@@ -9680,7 +9687,7 @@ async fn turning_the_second_test_on_takes_effect_on_the_next_query() {
     );
 
     // One field changed, and the answer the cache holds is the same one.
-    service.reload(2, running);
+    service.reload(Revision::new(2), running);
     let after = answer_from(&service, &cloaked_query()).await;
 
     assert_eq!(
@@ -9967,7 +9974,7 @@ async fn a_long_chain_is_refused_where_the_group_blocks_nothing_too() {
     // Every way to hold a rule empty, which is what a fresh install looks like. The group of
     // `cloaking` names a source, and a source with no rule in it is still a source.
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             forwarding: Forwarding::to(vec![upstream]),
             ..settings()
@@ -9985,7 +9992,7 @@ async fn a_long_chain_is_refused_where_the_group_blocks_nothing_too() {
     let (upstream, _) = answering_upstream(long_chain(16)).await;
     let within = cloaking(&[], &[], upstream.clone());
     within.reload(
-        2,
+        Revision::new(2),
         Settings {
             forwarding: Forwarding::to(vec![upstream]),
             ..settings()
@@ -10121,7 +10128,7 @@ async fn a_rule_that_cannot_block_leaves_an_answer_alone() {
         // source. A shape naming a key an empty map does not hold is a source no query reads.
         let service = service().with_sources(Arc::new(ArcSwap::new(sources)));
         service.reload(
-            1,
+            Revision::new(1),
             Settings {
                 forwarding: Forwarding::to(vec![upstream.clone()]),
                 blocking,
@@ -10174,7 +10181,7 @@ async fn one_cached_answer_serves_a_group_with_the_test_off_and_one_with_it_on()
         .claim_address(std::net::IpAddr::from([192, 0, 2, 11]), client)
         .expect("one address once");
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             clients: Arc::new(clients),
             groups: Arc::new(Groups::new(
@@ -10376,7 +10383,7 @@ async fn store_names_off_clears_the_chain() {
     let service =
         cloaking(&["tracker.adtech.test"], &[], upstream).with_query_log(telemetry.log.clone());
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             privacy: query_log::Privacy {
                 store_names: false,
@@ -14379,7 +14386,9 @@ async fn a_reload_keeps_or_leaves_the_open_flights_with_the_store() {
         while !was_held(&dnskey) {
             tokio::task::yield_now().await;
         }
-        world.service.reload(1, world.settings.clone());
+        world
+            .service
+            .reload(Revision::new(1), world.settings.clone());
         let kept = world.forward(false).await;
         assert!(
             tokio::time::timeout(Duration::ZERO, waited.notified())
@@ -14389,7 +14398,7 @@ async fn a_reload_keeps_or_leaves_the_open_flights_with_the_store() {
         );
         assert_eq!(world.heard("example.", RecordType::DS), 1);
         world.service.reload(
-            2,
+            Revision::new(2),
             Settings {
                 dnssec: Some(OpenWorld::validator(&world.root, &world.kept)),
                 ..world.settings.clone()
@@ -14804,7 +14813,7 @@ async fn a_forwarded_row_names_the_upstream_that_answered() {
     // Names off in the settings of the query, while the store still writes names: the row
     // that `row_for` hands over carries no upstream.
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             privacy: query_log::Privacy {
                 store_names: false,
@@ -15678,7 +15687,7 @@ async fn aggressive_nsec_off_asks_upstream_and_keeps_the_cache() {
 
     let off = with(false);
     assert!(!service.moves_cache_generation(&off));
-    service.reload(2, off);
+    service.reload(Revision::new(2), off);
     assert_eq!(service.cache_generation(), generation);
     assert_eq!(service.inner.cache.span_zones(), 0, "the store is empty");
     let before = asked.lock().unwrap().len();
@@ -15890,7 +15899,7 @@ async fn a_forward_that_strips_them_is_named_by_its_suffix() {
         Vec::new(),
     );
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             dnssec: Some(validating(root.anchor())),
             ..service.inner.policy.load().settings.clone()
@@ -17765,7 +17774,7 @@ async fn a_reload_keeps_the_health_of_an_unchanged_suffix() {
         ]),
         ..settings_of(&service)
     };
-    service.reload(2, settings);
+    service.reload(Revision::new(2), settings);
     let policy = service.inner.policy.load();
     assert_eq!(policy.by_suffix.len(), 2);
     assert!(
@@ -17801,12 +17810,12 @@ async fn changing_a_forward_moves_the_cache_generation() {
         forwards: tadoru_core::Forwards::of(vec![forward_to("home.lan", second)]),
         ..settings_of(&service)
     };
-    service.reload(2, settings.clone());
+    service.reload(Revision::new(2), settings.clone());
     let moved = service.cache_generation();
     assert_ne!(moved, before, "a changed destination is a changed answer");
 
     // The same map again changes nothing, so an edit elsewhere keeps the cache.
-    service.reload(3, settings);
+    service.reload(Revision::new(3), settings);
     assert_eq!(service.cache_generation(), moved);
 }
 
@@ -17843,7 +17852,7 @@ async fn a_forward_that_turns_encrypted_moves_the_cache_generation() {
         service.moves_cache_generation(&encrypted("dns.corp.example")),
         "plain to encrypted on the same socket is a different route"
     );
-    service.reload(2, encrypted("dns.corp.example"));
+    service.reload(Revision::new(2), encrypted("dns.corp.example"));
     assert!(
         !service.moves_cache_generation(&encrypted("dns.corp.example")),
         "the same encrypted forward built again"
@@ -17867,7 +17876,7 @@ async fn a_reload_keeps_the_health_of_an_encrypted_forward_alone_if_its_name_hol
     assert_eq!(before.len(), 1, "one address, one slot");
     let reload = |generation: u64, name: &str| {
         service.reload(
-            generation,
+            Revision::new(generation),
             Settings {
                 forwards: tadoru_core::Forwards::of(vec![forward_over_tls("corp.example", name)]),
                 ..settings_of(&service)
@@ -17901,17 +17910,17 @@ async fn changing_ecs_send_moves_the_cache_generation() {
         ..settings_of(&service)
     };
     let bits = Some(tadoru_core::SendBits { v4: 24, v6: 56 });
-    service.reload(2, sending(bits, "192.0.2.0/24"));
+    service.reload(Revision::new(2), sending(bits, "192.0.2.0/24"));
     let moved = service.cache_generation();
     assert_ne!(moved, before, "a subnet now goes out");
-    service.reload(3, sending(bits, "198.51.100.0/24"));
+    service.reload(Revision::new(3), sending(bits, "198.51.100.0/24"));
     assert_eq!(
         service.cache_generation(),
         moved,
         "trust decides no stored answer"
     );
     service.reload(
-        4,
+        Revision::new(4),
         sending(
             Some(tadoru_core::SendBits { v4: 16, v6: 56 }),
             "192.0.2.0/24",
@@ -17927,7 +17936,7 @@ async fn the_stale_settings_do_not_move_the_cache_generation() {
     let service = DnsService::new().built_with(zoned_settings());
     let before = service.cache_generation();
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             stale_wait: Duration::ZERO,
             stale_reset_ttl: Ttl::new(300).unwrap(),
@@ -17960,11 +17969,11 @@ async fn changing_ecs_exclude_moves_the_cache_generation() {
         walk: Some(WalkBase::Root(walking(excluded))),
         ..settings_of(&service)
     };
-    service.reload(2, recursing(&["a.example", "b.example"]));
+    service.reload(Revision::new(2), recursing(&["a.example", "b.example"]));
     let before = service.cache_generation();
-    service.reload(3, recursing(&["b.example", "a.example"]));
+    service.reload(Revision::new(3), recursing(&["b.example", "a.example"]));
     assert_eq!(service.cache_generation(), before, "the same list");
-    service.reload(4, recursing(&["a.example"]));
+    service.reload(Revision::new(4), recursing(&["a.example"]));
     assert_ne!(service.cache_generation(), before, "a suffix left the list");
 }
 
@@ -18416,7 +18425,7 @@ async fn a_reload_changes_where_the_next_query_goes() {
     assert_eq!(asked_first.load(Ordering::Relaxed), 1);
 
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             forwarding: Forwarding::to(vec![second]),
             ..settings()
@@ -18459,7 +18468,7 @@ async fn the_cache_survives_a_reload() {
     // A new generation that changes a setting the answer does not depend on.
     let mut settings = service.settings();
     settings.deadline = Duration::from_secs(3);
-    service.reload(2, settings);
+    service.reload(Revision::new(2), settings);
 
     let mut again = Vec::new();
     service
@@ -18527,7 +18536,7 @@ async fn a_reload_keeps_the_latency_history_unless_it_stops_being_comparable() {
             ..resolver::RetryPolicy::default()
         },
     );
-    service.reload(2, settings);
+    service.reload(Revision::new(2), settings);
     let kept = service
         .inner
         .policy
@@ -18552,7 +18561,7 @@ async fn a_reload_keeps_the_latency_history_unless_it_stops_being_comparable() {
             ..resolver::RetryPolicy::default()
         },
     );
-    service.reload(2, settings);
+    service.reload(Revision::new(2), settings);
     let other = service
         .inner
         .policy
@@ -18573,7 +18582,7 @@ async fn a_reload_keeps_the_latency_history_unless_it_stops_being_comparable() {
         resolver::UpstreamClient::new().with_timeout(Duration::from_secs(5)),
         resolver::RetryPolicy::default(),
     );
-    service.reload(3, settings);
+    service.reload(Revision::new(3), settings);
     let fresh = service
         .inner
         .policy
@@ -18591,7 +18600,7 @@ async fn a_reload_keeps_the_latency_history_unless_it_stops_being_comparable() {
     let (other, _) = counting_upstream([192, 0, 2, 2]).await;
     let mut settings = service.settings();
     settings.forwarding = Forwarding::to(vec![upstream, other]);
-    service.reload(4, settings);
+    service.reload(Revision::new(4), settings);
     let changed = service
         .inner
         .policy
@@ -18630,7 +18639,7 @@ async fn a_query_in_flight_finishes_on_the_settings_it_started_with() {
     // short of its answer.
     tokio::time::sleep(Duration::from_millis(50)).await;
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             forwarding: Forwarding::to(vec![fast]),
             ..settings()
@@ -18684,7 +18693,7 @@ async fn queries_and_reloads_at_once_answer_completely() {
                     Forwarding::to(Vec::new())
                 };
                 settings.deadline = Duration::from_millis(500 + revision);
-                service.reload(revision, settings);
+                service.reload(Revision::new(revision), settings);
                 tokio::task::yield_now().await;
             }
         })
@@ -18825,7 +18834,7 @@ async fn a_new_upstream_list_is_not_covered_by_the_old_ones_failure() {
     let (working, asked) = counting_upstream([203, 0, 113, 50]).await;
     let mut settings = service.settings();
     settings.forwarding = Forwarding::to(vec![working]);
-    service.reload(2, settings);
+    service.reload(Revision::new(2), settings);
     out.clear();
     service
         .handle(&query, context(Transport::Udp), &mut out)
@@ -19402,7 +19411,7 @@ async fn a_reload_is_seen_by_every_clone() {
     assert!(before.answers.is_empty(), "no zone yet");
 
     third.reload(
-        7,
+        Revision::new(7),
         Settings {
             deadline: Duration::from_millis(1_234),
             ..zoned_settings()
@@ -19477,7 +19486,7 @@ async fn a_builder_on_a_clone_leaves_the_original_alone() {
     assert_eq!(original.settings().deadline, deadline, "the original moved");
     assert!(!Arc::ptr_eq(&original.inner, &built.inner));
 
-    original.reload(9, settings_of(&original));
+    original.reload(Revision::new(9), settings_of(&original));
     assert_eq!(original.revision(), 9);
     assert_ne!(
         built.revision(),
@@ -19938,7 +19947,7 @@ async fn turning_a_switch_off_applies_to_the_next_query() {
     );
 
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             privacy: query_log::Privacy {
                 store_names: false,
@@ -20017,7 +20026,7 @@ async fn the_row_keeps_the_transport_and_the_aa_bit_that_went_out() {
     // Then nobody may recurse, so the same name outside the zones is a REFUSED that this
     // server writes.
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             recursion: allowing(Vec::new()),
             ..settings_of(&service)
@@ -20301,7 +20310,7 @@ async fn a_blocked_query_becomes_a_row_naming_the_rule() {
         },
     );
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             privacy: query_log::Privacy {
                 store_names: false,
@@ -20418,7 +20427,7 @@ async fn the_origin_survives_both_privacy_switches() {
         },
     );
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             privacy: query_log::Privacy {
                 store_names: false,
@@ -20911,7 +20920,7 @@ impl metrics::Recorder for CountOf {
 fn housed(check: tadoru_core::Rebinding, upstream: Upstream) -> DnsService {
     let service = service();
     service.reload(
-        1,
+        Revision::new(1),
         Settings {
             forwarding: Forwarding::to(vec![upstream]),
             rebinding: check,
@@ -20997,7 +21006,7 @@ async fn refusal_line_across_a_reload(before: bool, after: bool) -> String {
     let (upstream, _, came, release) = held_upstream(table, key, 1).await;
     let service = housed(tadoru_core::Rebinding::default(), upstream);
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             privacy: query_log::Privacy {
                 store_names: before,
@@ -21021,7 +21030,7 @@ async fn refusal_line_across_a_reload(before: bool, after: bool) -> String {
         .await
         .expect("the query reaches the upstream");
     service.reload(
-        3,
+        Revision::new(3),
         Settings {
             privacy: query_log::Privacy {
                 store_names: after,
@@ -21785,7 +21794,7 @@ async fn a_prefix_this_house_wrote_is_refused_as_an_address_and_as_an_alias() {
     let housed_here = |check: tadoru_core::Rebinding, upstream: Upstream| {
         let service = service();
         service.reload(
-            1,
+            Revision::new(1),
             Settings {
                 forwarding: Forwarding::to(vec![upstream]),
                 rebinding: check,
@@ -21917,7 +21926,7 @@ async fn a_prefix_that_arrives_leaves_the_cache_behind() {
         forwarding: Forwarding::to(vec![upstream]),
         ..settings()
     };
-    service.reload(1, empty.clone());
+    service.reload(Revision::new(1), empty.clone());
     let query = query_for(&wire_of("tracker.example.com"), RecordType::AAAA);
 
     assert_eq!(answer_from(&service, &query).await.rcode(), Rcode::NOERROR);
@@ -21929,7 +21938,7 @@ async fn a_prefix_that_arrives_leaves_the_cache_behind() {
     );
 
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             rebinding: tadoru_core::Rebinding::new(
                 true,
@@ -21971,7 +21980,7 @@ async fn a_nat64_prefix_that_arrives_leaves_the_cache_behind() {
         forwarding: Forwarding::to(vec![upstream]),
         ..settings()
     };
-    service.reload(1, empty.clone());
+    service.reload(Revision::new(1), empty.clone());
     let query = query_for(&wire_of("tracker.example.com"), RecordType::AAAA);
 
     assert_eq!(answer_from(&service, &query).await.rcode(), Rcode::NOERROR);
@@ -21983,7 +21992,7 @@ async fn a_nat64_prefix_that_arrives_leaves_the_cache_behind() {
     );
 
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             rebinding: tadoru_core::Rebinding::new(
                 true,
@@ -22028,7 +22037,7 @@ async fn an_alias_into_a_local_hint_is_refused() {
         let (upstream, _) = answering_upstream(vec![alias("www.example.com", target)]).await;
         let service = service();
         service.reload(
-            1,
+            Revision::new(1),
             Settings {
                 forwarding: Forwarding::to(vec![upstream]),
                 zones: zones_from(&[("example-test", "example.test.", text)]),
@@ -22081,7 +22090,7 @@ async fn a_service_target_into_this_network_is_refused() {
         let (upstream, _) = answering_upstream(vec![record]).await;
         let service = service();
         service.reload(
-            1,
+            Revision::new(1),
             Settings {
                 forwarding: Forwarding::to(vec![upstream]),
                 zones: zones_from(&[("example-test", "example.test.", text)]),
@@ -22127,7 +22136,7 @@ async fn an_alias_to_an_aname_owner_reads_its_set() {
             answering_upstream(vec![alias("www.example.com", "lb.example.test")]).await;
         let service = service();
         service.reload(
-            1,
+            Revision::new(1),
             Settings {
                 forwarding: Forwarding::to(vec![upstream]),
                 zones: zones_from(&[("example-test", "example.test.", text)]),
@@ -22187,7 +22196,7 @@ async fn an_alias_to_an_aname_owner_reads_its_targets() {
         let (upstream, _) = answering_upstream(vec![alias("www.example.com", owner)]).await;
         let service = service();
         service.reload(
-            1,
+            Revision::new(1),
             Settings {
                 forwarding: Forwarding::to(vec![upstream]),
                 zones: zones_from(&[("example-test", "example.test.", text)]),
@@ -22231,7 +22240,7 @@ async fn an_owner_whose_target_can_answer_inside_is_read_as_inside() {
         let (upstream, _) = answering_upstream(vec![alias("www.example.com", owner)]).await;
         let service = service();
         service.reload(
-            1,
+            Revision::new(1),
             Settings {
                 forwarding: Forwarding::to(vec![upstream]),
                 zones: zones_from(&[("example-test", "example.test.", text)]),
@@ -22632,7 +22641,7 @@ async fn an_alias_into_localhost_is_refused_and_one_into_an_empty_served_zone_is
         let (upstream, _) = answering_upstream(vec![alias("evil.example.com", target)]).await;
         let service = service();
         service.reload(
-            1,
+            Revision::new(1),
             Settings {
                 forwarding: Forwarding::to(vec![upstream]),
                 rebinding: tadoru_core::Rebinding::default(),
@@ -22940,7 +22949,7 @@ async fn turning_the_check_on_leaves_the_cache_behind() {
         ..settings()
     };
     let service = service();
-    service.reload(1, off.clone());
+    service.reload(Revision::new(1), off.clone());
     let query = query_for(&wire_of("tracker.example.com"), RecordType::A);
 
     assert_eq!(answer_from(&service, &query).await.rcode(), Rcode::NOERROR);
@@ -22952,7 +22961,7 @@ async fn turning_the_check_on_leaves_the_cache_behind() {
     );
 
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             rebinding: tadoru_core::Rebinding::default(),
             ..off
@@ -22986,13 +22995,13 @@ async fn reordering_the_allow_list_keeps_the_cache() {
         ..settings()
     };
     let service = service();
-    service.reload(1, first.clone());
+    service.reload(Revision::new(1), first.clone());
     let query = query_for(&wire_of("www.example.com"), RecordType::A);
 
     assert_eq!(answer_from(&service, &query).await.rcode(), Rcode::NOERROR);
 
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             rebinding: tadoru_core::Rebinding::new(
                 true,

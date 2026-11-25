@@ -982,7 +982,10 @@ mod limits {
         let service = of_example(roomy());
         let mut settings = service.settings();
         settings.rate_prefix = crate::rate::Grouping::of_lengths(32, 128);
-        service.reload(service.revision() + 1, settings);
+        service.reload(
+            tadoru_core::Revision::new(service.revision().value() + 1),
+            settings,
+        );
         let places = |client: &str| service.transfer_places(ip(client));
         let read = |address, prefix| crate::TransferPlaces { address, prefix };
         let four = transfer(from(&service, "192.0.2.1").await);
@@ -1290,7 +1293,7 @@ mod limits {
         drop(transfer(from(&service, "192.0.2.1").await));
         assert!(busy(&from(&service, "192.0.2.1").await));
         let settings = service.settings();
-        service.reload(2, settings);
+        service.reload(tadoru_core::Revision::new(2), settings);
         assert!(busy(&from(&service, "192.0.2.1").await));
     }
 

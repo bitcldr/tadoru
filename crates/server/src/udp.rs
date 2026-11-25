@@ -1332,7 +1332,7 @@ mod tests {
         assert_eq!(offered().await, Some(1232));
         let running = service.settings();
         service.reload(
-            2,
+            tadoru_core::Revision::new(2),
             pipeline::Settings {
                 edns_answer_payload: 1400,
                 ..running
@@ -1500,7 +1500,7 @@ mod tests {
             if listed {
                 let running = service.settings();
                 service.reload(
-                    1,
+                    tadoru_core::Revision::new(1),
                     pipeline::Settings {
                         proxy_protocol_from: vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()],
                         ..running
@@ -1667,7 +1667,7 @@ mod tests {
                 false => Vec::new(),
             };
             service.reload(
-                1,
+                tadoru_core::Revision::new(1),
                 pipeline::Settings {
                     proxy_protocol_from: listed,
                     ..running

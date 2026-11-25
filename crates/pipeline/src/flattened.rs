@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use dns_proto::{Name, RData, Record, RecordType, Ttl};
+use tadoru_core::Revision;
 use zone::ZoneId;
 
 /// Which set: the zone that holds the owner, and the name of the owner. Two zones never share a
@@ -326,7 +327,7 @@ pub struct Flattened {
 /// publish judged the sets again.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Fence {
-    revision: u64,
+    revision: Revision,
     moves: u64,
 }
 
@@ -342,7 +343,7 @@ pub(crate) enum Dropped {
 impl Flattened {
     /// A map with no owner, that takes the sets of lookups of `revision`. A service built with new
     /// settings keeps its revision and gets a map of its own.
-    pub(crate) fn at(revision: u64) -> Self {
+    pub(crate) fn at(revision: Revision) -> Self {
         Self {
             slots: ArcSwap::default(),
             fence: Mutex::new(Fence { revision, moves: 0 }),
@@ -374,7 +375,7 @@ impl Flattened {
     /// is gone, and its set must not bring it back. A set is refused where `revision` is not the
     /// revision that the last reload handed over: the lookup ran under a policy that queries no
     /// longer read.
-    pub fn insert(&self, key: &OwnerKey, revision: u64, set: FlatSet) -> bool {
+    pub fn insert(&self, key: &OwnerKey, revision: Revision, set: FlatSet) -> bool {
         let fence = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
         if fence.revision != revision {
             return false;
@@ -409,7 +410,7 @@ impl Flattened {
     /// (`DnsService::flatten_lookup_of`), and say whether it was taken, as [`Flattened::fail`]
     /// does. A refusal is no passing failure: the last set came from a chain that the rule now
     /// refuses as well, so the owner answers Not Ready until a lookup passes.
-    pub fn forbid(&self, key: &OwnerKey, revision: u64) -> bool {
+    pub fn forbid(&self, key: &OwnerKey, revision: Revision) -> bool {
         let fence = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
         if fence.revision != revision {
             return false;
@@ -435,7 +436,7 @@ impl Flattened {
     /// The failure is refused for an owner that the map does not hold, or where `revision` is not
     /// the revision that the last reload handed over, as a set is. The check and the mark take the
     /// lock of the hand-over, so a failure that a reload discards marks nothing.
-    pub fn fail(&self, key: &OwnerKey, revision: u64, now: Instant) -> bool {
+    pub fn fail(&self, key: &OwnerKey, revision: Revision, now: Instant) -> bool {
         let fence = self.fence.lock().unwrap_or_else(PoisonError::into_inner);
         if fence.revision != revision {
             return false;
@@ -454,7 +455,7 @@ impl Flattened {
     }
 
     /// The revision that the last reload handed over: the one revision whose sets are written.
-    pub fn revision(&self) -> u64 {
+    pub fn revision(&self) -> Revision {
         self.fence
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -468,7 +469,7 @@ impl Flattened {
     /// lookup.
     pub(crate) fn hand_over(
         &self,
-        revision: u64,
+        revision: Revision,
         dropped: &Dropped,
         keeps: impl Fn(&OwnerKey, &FlatSet) -> bool,
     ) {
@@ -760,14 +761,14 @@ mod tests {
         let set = FlatSet::new(vec![Ipv4Addr::new(192, 0, 2, 1)], Vec::new(), now, now);
         flattened.add(key("home", "home.arpa"));
         assert_eq!(flattened.get(&key("home", "home.arpa")), None);
-        assert!(flattened.insert(&key("home", "home.arpa"), 0, set.clone()));
+        assert!(flattened.insert(&key("home", "home.arpa"), Revision::new(0), set.clone()));
         assert_eq!(
             flattened.get(&key("home", "HOME.arpa")).as_deref(),
             Some(&set)
         );
         assert_eq!(flattened.get(&key("other", "home.arpa")), None);
         flattened.add(key("other", "home.arpa"));
-        assert!(flattened.insert(&key("other", "home.arpa"), 0, set.clone()));
+        assert!(flattened.insert(&key("other", "home.arpa"), Revision::new(0), set.clone()));
         flattened.remove(&key("home", "home.arpa"));
         assert_eq!(flattened.get(&key("home", "home.arpa")), None);
         assert_eq!(
@@ -784,7 +785,7 @@ mod tests {
         let now = Instant::now();
         let flattened = Flattened::default();
         let set = FlatSet::new(vec![Ipv4Addr::new(192, 0, 2, 1)], Vec::new(), now, now);
-        assert!(!flattened.insert(&key("home", "home.arpa"), 0, set.clone()));
+        assert!(!flattened.insert(&key("home", "home.arpa"), Revision::new(0), set.clone()));
         assert_eq!(flattened.get(&key("home", "home.arpa")), None);
 
         flattened.add(key("home", "home.arpa"));
@@ -794,7 +795,7 @@ mod tests {
             slot.store(Some(Arc::new(set.clone())));
         }
         assert_eq!(flattened.get(&key("home", "home.arpa")), None);
-        assert!(!flattened.insert(&key("home", "home.arpa"), 0, set));
+        assert!(!flattened.insert(&key("home", "home.arpa"), Revision::new(0), set));
         assert_eq!(flattened.get(&key("home", "home.arpa")), None);
     }
 
@@ -807,9 +808,9 @@ mod tests {
         let first = FlatSet::new(vec![Ipv4Addr::new(192, 0, 2, 1)], Vec::new(), now, now);
         let second = FlatSet::new(vec![Ipv4Addr::new(192, 0, 2, 2)], Vec::new(), now, now);
         flattened.add(key("home", "home.arpa"));
-        assert!(flattened.insert(&key("home", "home.arpa"), 0, first));
+        assert!(flattened.insert(&key("home", "home.arpa"), Revision::new(0), first));
         let before = flattened.slots.load_full();
-        assert!(flattened.insert(&key("home", "home.arpa"), 0, second.clone()));
+        assert!(flattened.insert(&key("home", "home.arpa"), Revision::new(0), second.clone()));
         flattened.add(key("home", "home.arpa"));
         assert!(Arc::ptr_eq(&before, &flattened.slots.load_full()));
         assert_eq!(
@@ -850,30 +851,37 @@ mod tests {
         let set = FlatSet::new(vec![Ipv4Addr::new(192, 0, 2, 1)], Vec::new(), now, now);
         let home = key("home", "home.arpa");
         flattened.add(home.clone());
-        assert!(flattened.insert(&home, 0, set.clone()));
+        assert!(flattened.insert(&home, Revision::new(0), set.clone()));
 
-        flattened.hand_over(1, &Dropped::These(Vec::new()), |_, _| true);
+        flattened.hand_over(Revision::new(1), &Dropped::These(Vec::new()), |_, _| true);
         assert_eq!(flattened.get(&home).as_deref(), Some(&set));
         assert!(
-            !flattened.insert(&home, 0, set.clone()),
+            !flattened.insert(&home, Revision::new(0), set.clone()),
             "an older revision"
         );
         assert!(
-            !flattened.insert(&home, 2, set.clone()),
+            !flattened.insert(&home, Revision::new(2), set.clone()),
             "a revision not handed over"
         );
-        assert!(flattened.insert(&home, 1, set.clone()));
+        assert!(flattened.insert(&home, Revision::new(1), set.clone()));
 
         let other = key("other", "home.arpa");
         flattened.add(other.clone());
-        assert!(flattened.insert(&other, 1, set.clone()));
-        flattened.hand_over(2, &Dropped::These(vec![other.clone()]), |_, _| true);
+        assert!(flattened.insert(&other, Revision::new(1), set.clone()));
+        flattened.hand_over(
+            Revision::new(2),
+            &Dropped::These(vec![other.clone()]),
+            |_, _| true,
+        );
         assert_eq!(flattened.get(&home).as_deref(), Some(&set));
         assert_eq!(flattened.get(&other), None);
 
-        flattened.hand_over(3, &Dropped::All, |_, _| true);
+        flattened.hand_over(Revision::new(3), &Dropped::All, |_, _| true);
         assert_eq!(flattened.get(&home), None);
-        assert!(flattened.insert(&home, 3, set.clone()), "the slot stays");
+        assert!(
+            flattened.insert(&home, Revision::new(3), set.clone()),
+            "the slot stays"
+        );
         assert_eq!(flattened.get(&home).as_deref(), Some(&set));
     }
 
@@ -884,26 +892,32 @@ mod tests {
         let now = Instant::now();
         let flattened = Flattened::default();
         let home = key("home", "home.arpa");
-        assert!(!flattened.fail(&home, 0, now), "no slot");
+        assert!(!flattened.fail(&home, Revision::new(0), now), "no slot");
         flattened.add(home.clone());
-        assert!(flattened.fail(&home, 0, now), "a slot with no set");
+        assert!(
+            flattened.fail(&home, Revision::new(0), now),
+            "a slot with no set"
+        );
         assert_eq!(flattened.get(&home), None);
         let set = FlatSet::read(Vec::new(), Vec::new(), now, Ttl::new(60).unwrap());
-        assert!(flattened.insert(&home, 0, set.clone()));
-        assert!(flattened.fail(&home, 0, now));
+        assert!(flattened.insert(&home, Revision::new(0), set.clone()));
+        assert!(flattened.fail(&home, Revision::new(0), now));
         assert_eq!(
             flattened.get(&home).as_deref(),
             Some(&set.clone().with_failed(true))
         );
-        assert!(flattened.insert(&home, 0, set.clone()));
-        assert!(flattened.fail(&home, 0, set.stale_until()));
+        assert!(flattened.insert(&home, Revision::new(0), set.clone()));
+        assert!(flattened.fail(&home, Revision::new(0), set.stale_until()));
         assert_eq!(
             flattened.get(&home).as_deref(),
             Some(&set),
             "past its limit"
         );
-        flattened.hand_over(1, &Dropped::These(Vec::new()), |_, _| true);
-        assert!(!flattened.fail(&home, 0, now), "another revision");
+        flattened.hand_over(Revision::new(1), &Dropped::These(Vec::new()), |_, _| true);
+        assert!(
+            !flattened.fail(&home, Revision::new(0), now),
+            "another revision"
+        );
         assert_eq!(flattened.get(&home).as_deref(), Some(&set));
     }
 

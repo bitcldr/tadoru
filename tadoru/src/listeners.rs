@@ -3831,7 +3831,7 @@ pub(crate) mod tests {
     fn trust_as(service: &DnsService, snapshot: &Snapshot) {
         let running = service.settings();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             pipeline::Settings {
                 http_trust: snapshot.node.http_trust().clone(),
                 http_client_header: Box::from(snapshot.node.http_client_header()),

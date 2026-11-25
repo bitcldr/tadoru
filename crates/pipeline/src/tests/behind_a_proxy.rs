@@ -27,7 +27,7 @@ fn one(text: &str) -> dns_proto::IpNet {
 fn opened(service: DnsService) -> DnsService {
     let running = settings_of(&service);
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             encrypted_recursion: everybody(),
             ..running

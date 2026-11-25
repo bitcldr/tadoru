@@ -1380,7 +1380,7 @@ mod tests {
         assert_eq!(ask(&listed).await, Rcode::NOTIMP, "the list of the zone");
         let running = service.settings();
         service.reload(
-            2,
+            tadoru_core::Revision::new(2),
             crate::Settings {
                 zone_query_from: world,
                 ..running
@@ -1702,7 +1702,7 @@ mod tests {
             .open_to_every_address();
         let running = service.settings();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             crate::Settings {
                 edns_answer_payload: 1400,
                 ..running

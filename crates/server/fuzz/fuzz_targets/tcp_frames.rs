@@ -58,7 +58,7 @@ fn service() -> &'static DnsService {
         let service = DnsService::new().with_zones(Arc::new(zones));
         let running = service.settings();
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             Settings {
                 zone_query_from: everyone,
                 rates: tadoru_core::RateLimits::off(),

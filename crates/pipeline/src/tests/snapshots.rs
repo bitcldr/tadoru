@@ -212,7 +212,7 @@ async fn the_dnssec_word_of_a_forward_decides_the_answers() {
         identity::AnswerIdentity::of(&insecure).to_bytes(),
         "the note stays out of the snapshot"
     );
-    service.reload(2, noted);
+    service.reload(Revision::new(2), noted);
     assert_eq!(
         service.cache_generation(),
         before,
@@ -220,11 +220,11 @@ async fn the_dnssec_word_of_a_forward_decides_the_answers() {
     );
 
     let validate = with(tadoru_core::Dnssec::Validate);
-    service.reload(3, validate.clone());
+    service.reload(Revision::new(3), validate.clone());
     let validated = service.cache_generation();
     assert_ne!(validated, before, "insecure to validate");
     // The reverse too: a state judged under `validate` is not an answer for `insecure`.
-    service.reload(4, insecure.clone());
+    service.reload(Revision::new(4), insecure.clone());
     assert_ne!(
         service.cache_generation(),
         validated,
@@ -308,7 +308,7 @@ async fn the_sha1_word_decides_the_answers() {
     // store of the ordinary route where the generation stays, as `insecure` does here, and
     // then the forward keeps its links too. A new store of the ordinary route gives the
     // forward a new one (`renew_chains`).
-    service.reload(2, insecure.clone());
+    service.reload(Revision::new(2), insecure.clone());
     assert_eq!(service.cache_generation(), before, "the same word");
     assert!(Arc::ptr_eq(&links(&service), &first), "the same word");
     let renewed = under(resolver::Sha1::Insecure);
@@ -318,12 +318,12 @@ async fn the_sha1_word_decides_the_answers() {
         "a new validator with the same word"
     );
     let validate = under(resolver::Sha1::Validate);
-    service.reload(3, validate.clone());
+    service.reload(Revision::new(3), validate.clone());
     let validated = service.cache_generation();
     assert_ne!(validated, before, "insecure to validate");
     let proved = links(&service);
     assert!(!Arc::ptr_eq(&proved, &first), "insecure to validate");
-    service.reload(4, insecure.clone());
+    service.reload(Revision::new(4), insecure.clone());
     assert_ne!(
         service.cache_generation(),
         validated,
@@ -450,7 +450,7 @@ async fn an_answer_from_while_names_were_off_stays_out_of_the_snapshot() {
         ..on.clone()
     };
     let service = DnsService::new().built_with(on.clone());
-    service.reload(1, off);
+    service.reload(Revision::new(1), off);
     let query = query_for(b"\x03www\x07example\x03com\x00", RecordType::A);
     let mut out = Vec::new();
     service
@@ -462,7 +462,7 @@ async fn an_answer_from_while_names_were_off_stays_out_of_the_snapshot() {
         "a snapshot with names off"
     );
 
-    service.reload(2, on);
+    service.reload(Revision::new(2), on);
     assert_eq!(service.names_turned_off(), 1);
     let bytes = service.cache_snapshot().expect("store_names is on");
     let read = cache::snapshot::decode(&bytes).expect("a snapshot");
@@ -499,14 +499,14 @@ async fn a_fetch_from_while_names_were_off_that_ends_late_stays_out() {
         ..on.clone()
     };
     let service = DnsService::new().built_with(on.clone());
-    service.reload(1, off);
+    service.reload(Revision::new(1), off);
     let query = query_for(b"\x04late\x07example\x03com\x00", RecordType::A);
     let mut out = Vec::new();
     service
         .handle(&query, context(Transport::Udp), &mut out)
         .await;
     assert_eq!(asked.load(Ordering::SeqCst), 1);
-    service.reload(2, on);
+    service.reload(Revision::new(2), on);
     assert!(
         service.cache_snapshot().is_none(),
         "a snapshot while the fetch runs"
@@ -548,7 +548,7 @@ async fn a_fetch_from_while_names_were_off_outlives_reload_zones() {
         ..on.clone()
     };
     let service = DnsService::new().built_with(on.clone());
-    service.reload(1, off);
+    service.reload(Revision::new(1), off);
     let query = query_for(b"\x04late\x07example\x03com\x00", RecordType::A);
     let mut out = Vec::new();
     service
@@ -556,7 +556,7 @@ async fn a_fetch_from_while_names_were_off_outlives_reload_zones() {
         .await;
     assert_eq!(asked.load(Ordering::SeqCst), 1);
     service.reload_zones(service.settings().zones, None);
-    service.reload(2, on);
+    service.reload(Revision::new(2), on);
     assert!(
         service.cache_snapshot().is_none(),
         "a snapshot while the fetch runs"
@@ -579,7 +579,7 @@ async fn a_fetch_from_while_names_were_off_outlives_a_builder() {
         ..on.clone()
     };
     let service = DnsService::new().built_with(on.clone());
-    service.reload(1, off);
+    service.reload(Revision::new(1), off);
     let query = query_for(b"\x04late\x07example\x03com\x00", RecordType::A);
     let mut out = Vec::new();
     service
@@ -588,7 +588,7 @@ async fn a_fetch_from_while_names_were_off_outlives_a_builder() {
     assert_eq!(asked.load(Ordering::SeqCst), 1);
     let zones = service.settings().zones;
     let built = service.with_zones(zones);
-    built.reload(2, on);
+    built.reload(Revision::new(2), on);
     assert!(
         built.cache_snapshot().is_none(),
         "a snapshot while the fetch runs"
@@ -605,7 +605,7 @@ async fn a_clone_with_names_off_keeps_the_other_from_a_snapshot() {
     let first = DnsService::new().built_with(on.clone());
     let second = first.clone().with_zones(first.settings().zones);
     second.reload(
-        1,
+        Revision::new(1),
         Settings {
             privacy: query_log::Privacy {
                 store_names: false,
@@ -633,7 +633,7 @@ async fn a_clone_with_names_off_keeps_the_other_from_a_snapshot() {
         first.cache_snapshot().is_none(),
         "a snapshot while the clone runs with names off"
     );
-    second.reload(2, on);
+    second.reload(Revision::new(2), on);
     let bytes = first
         .cache_snapshot()
         .expect("no policy runs with names off");
@@ -821,7 +821,7 @@ async fn a_reload_during_a_restore_leaves_it_under_the_old_generation() {
             if !reloaded {
                 reloaded = true;
                 second.reload(
-                    2,
+                    Revision::new(2),
                     Settings {
                         forwarding: Forwarding::to(vec![upstream.clone(), upstream_at(7)]),
                         ..settings_of(&second)

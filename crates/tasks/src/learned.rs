@@ -1129,7 +1129,7 @@ mod tests {
             resolver::UpstreamClient::new().with_payload_size(4096),
             resolver::RetryPolicy::default(),
         );
-        service.reload(1, settings);
+        service.reload(tadoru_core::Revision::new(1), settings);
         let marks = service.payload_marks();
         let (held, _) = started_on(service, dir.path(), &live, |_| {
             client().with_payload_size(4096)

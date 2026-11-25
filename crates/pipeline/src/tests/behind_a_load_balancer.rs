@@ -67,7 +67,7 @@ async fn a_row_names_the_load_balancer_in_via() {
 
     let running = service.settings();
     service.reload(
-        2,
+        Revision::new(2),
         Settings {
             privacy: query_log::Privacy {
                 store_clients: false,

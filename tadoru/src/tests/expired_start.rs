@@ -26,7 +26,7 @@ async fn a_start_from_an_expired_file_answers_servfail_22() {
     live.publish_after(snapshot, |snapshot| {
         start.commit(&snapshot.stubs);
         service.reload(
-            1,
+            tadoru_core::Revision::new(1),
             crate::build_settings(snapshot, &crate::Walking::default()),
         );
     });

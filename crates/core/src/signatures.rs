@@ -7,6 +7,8 @@
 
 use std::sync::Mutex;
 
+use crate::Revision;
+
 /// What one probe of every route found.
 ///
 /// Three outcomes per route, and two of them are here: the route answered without the signatures, or
@@ -45,7 +47,7 @@ pub struct Signatures(Mutex<Held>);
 /// would be the lasting one.
 #[derive(Debug, Default)]
 struct Held {
-    revision: u64,
+    revision: Revision,
     report: Option<Report>,
 }
 
@@ -53,7 +55,7 @@ impl Signatures {
     /// Record what the probe of `revision` found, unless a later revision reported already.
     ///
     /// `None` is a server where no route validates, and there is then nothing to report.
-    pub fn record(&self, revision: u64, report: Option<Report>) {
+    pub fn record(&self, revision: Revision, report: Option<Report>) {
         let mut held = self.lock();
         // Equal revisions are not a race: the first generation reports at revision zero, and a
         // probe of the same revision read the same policy, so it is the newer word about it.
@@ -96,11 +98,11 @@ mod tests {
     fn the_report_holds_what_the_last_probe_found() {
         let found = Signatures::default();
         assert_eq!(found.report(), None, "nothing probed yet");
-        found.record(7, Some(stripping("corp.example.")));
+        found.record(Revision::new(7), Some(stripping("corp.example.")));
         assert_eq!(found.report(), Some(stripping("corp.example.")));
-        found.record(8, Some(Report::default()));
+        found.record(Revision::new(8), Some(Report::default()));
         assert_eq!(found.report(), Some(Report::default()));
-        found.record(9, None);
+        found.record(Revision::new(9), None);
         assert_eq!(found.report(), None, "validation went off");
     }
 
@@ -121,14 +123,14 @@ mod tests {
     #[test]
     fn an_older_probe_cannot_overwrite_a_newer_report() {
         let found = Signatures::default();
-        found.record(5, Some(stripping("upstreams")));
-        found.record(4, Some(Report::default()));
+        found.record(Revision::new(5), Some(stripping("upstreams")));
+        found.record(Revision::new(4), Some(Report::default()));
         assert_eq!(
             found.report(),
             Some(stripping("upstreams")),
             "revision 4 arrived after 5 and was dropped"
         );
-        found.record(5, Some(Report::default()));
+        found.record(Revision::new(5), Some(Report::default()));
         assert_eq!(
             found.report(),
             Some(Report::default()),
