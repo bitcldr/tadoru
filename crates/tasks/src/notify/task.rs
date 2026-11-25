@@ -346,7 +346,7 @@ fn dropped_line(aim: &Aim, serial: Serial) {
 
 /// The task of NOTIFY of the binary: the way to stop it, and the guard that joins it.
 #[derive(Debug)]
-pub(crate) struct Notifier {
+pub struct Notifier {
     stop: oneshot::Sender<()>,
     ended: JoinHandle<()>,
 }
@@ -354,7 +354,7 @@ pub(crate) struct Notifier {
 impl Notifier {
     /// Stop the task, and wait until it and every round of it have ended, so no NOTIFY goes out
     /// after the return. A round in flight is cut, and the next start notifies again.
-    pub(crate) async fn stop(self) {
+    pub async fn stop(self) {
         let _ = self.stop.send(());
         let _ = self.ended.await;
     }
@@ -364,7 +364,7 @@ impl Notifier {
 /// longer fail and zone transfers are open. `service` gives the places that
 /// transfers hold, and `client_of` the client of each revision, which `clients` of the binary
 /// makes. Dropping the [`Notifier`] stops the task too, without the wait of [`Notifier::stop`].
-pub(crate) fn start(
+pub fn start(
     service: pipeline::DnsService,
     live: &Arc<config::Live>,
     client_of: impl Fn(&config::Snapshot) -> UpstreamClient + Send + 'static,

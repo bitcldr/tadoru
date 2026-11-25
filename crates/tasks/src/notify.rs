@@ -23,7 +23,7 @@
 //!
 //! [`task`] runs the plan: it reads the zones, sends the rounds, and logs and counts their ends.
 
-pub(crate) mod task;
+pub mod task;
 
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};

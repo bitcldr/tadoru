@@ -4,7 +4,7 @@
 //! runs.
 
 mod accounts;
-mod aname;
+use tasks::aname;
 mod anchors;
 mod auth_log;
 mod cache_routes;
@@ -18,12 +18,12 @@ mod designation;
 mod dns01_wait;
 mod dns_client_route;
 mod expiry_sweep;
-mod learned;
+use tasks::learned;
 mod listeners;
 mod logging;
 mod metric_descriptions;
 mod negative;
-mod notify;
+use tasks::notify;
 mod outbound_ways;
 mod record_prune;
 mod release_check;
@@ -4575,6 +4575,8 @@ mod tests {
     mod expired_start;
     /// Each stage of the checks of this machine refuses with the variant of its cause.
     mod machine_refusals;
+    /// The task of NOTIFY with the clients that the binary makes for each revision.
+    mod notify_clients;
     /// The update check through the commit of a revision and the start.
     pub(crate) mod update_check;
     /// `recursion_parallel` through the binary. The routes of the walk need debug

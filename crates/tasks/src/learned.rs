@@ -269,7 +269,7 @@ fn load(
 /// stopped, and the publish of the replay of the journals. Each loads the files for its revision
 /// before the pipeline reloads, so no revision of the start is served without the servers that
 /// its stubs kept. Review found the load after the reconcile, which can start the listeners.
-pub(crate) struct Start {
+pub struct Start {
     state_root: PathBuf,
     held: Arc<pipeline::LearnedStubs>,
     state: Mutex<Loading>,
@@ -286,7 +286,7 @@ enum Loading {
 
 impl Start {
     /// The load of the files under `state_root` into `held`, which the pipeline routes from.
-    pub(crate) fn new(state_root: PathBuf, held: Arc<pipeline::LearnedStubs>) -> Self {
+    pub fn new(state_root: PathBuf, held: Arc<pipeline::LearnedStubs>) -> Self {
         Self {
             state_root,
             held,
@@ -297,7 +297,7 @@ impl Start {
     /// Load the files for the stubs of a revision that a commit of the start puts in force,
     /// inside the publishing lock and before the pipeline reloads. A stub whose file an earlier
     /// commit loaded, and that this revision does not load, forgets its servers.
-    pub(crate) fn commit(&self, stubs: &zone::Stubs) {
+    pub fn commit(&self, stubs: &zone::Stubs) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let Loading::Commits(before) = &*state else {
             return;
@@ -488,7 +488,7 @@ impl Task {
 /// The task then ends, and the refreshes in flight go with it, because the end drops their set.
 /// A strong hold would own the sender of the signal, and the arm for a closed signal could never
 /// run.
-pub(crate) fn watch(
+pub fn watch(
     service: pipeline::DnsService,
     live: &Arc<config::Live>,
     start: &Start,
@@ -583,17 +583,17 @@ pub(crate) fn watch(
     ended
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-pub(crate) mod testing {
+pub mod testing {
     use super::*;
     use dns_proto::{Name, Serial};
 
-    pub(crate) fn name(text: &str) -> Name<'static> {
+    pub fn name(text: &str) -> Name<'static> {
         Name::from_text(text).unwrap()
     }
 
-    pub(crate) fn corp() -> zone::ZoneId {
+    pub fn corp() -> zone::ZoneId {
         zone::ZoneId::new("corp").unwrap()
     }
 
@@ -601,7 +601,7 @@ pub(crate) mod testing {
     pub(crate) type Wanted<'a> = (&'a str, &'a str, &'a [SocketAddr], bool);
 
     /// The revision `revision` with the stubs of `stubs`.
-    pub(crate) fn revision(revision: u64, stubs: &[Wanted<'_>]) -> config::Snapshot {
+    pub fn revision(revision: u64, stubs: &[Wanted<'_>]) -> config::Snapshot {
         let stubs = stubs
             .iter()
             .map(|(id, apex, primaries, on)| {
@@ -632,7 +632,7 @@ pub(crate) mod testing {
     }
 
     /// What `corp.example` learned at `refreshed` from `primaries`: `dc1` at 10.0.0.54.
-    pub(crate) fn learned_at(refreshed: SystemTime, primaries: &[SocketAddr]) -> zone::LearnedStub {
+    pub fn learned_at(refreshed: SystemTime, primaries: &[SocketAddr]) -> zone::LearnedStub {
         let servers = zone::StubServers::read(
             &name("corp.example"),
             "$TTL 300\n@ IN NS dc1\ndc1 IN A 10.0.0.54\n",

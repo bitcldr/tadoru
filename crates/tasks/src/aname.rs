@@ -62,7 +62,7 @@ const IN_FLIGHT: usize = 16;
 /// Start the task. It follows the owners of the revision in force at each turn, so a revision that
 /// adds an owner starts its lookup at once, and one that takes an owner away drops its set. It
 /// publishes where each owner stands into `published`.
-pub(crate) fn watch(
+pub fn watch(
     service: DnsService,
     live: Arc<config::Live>,
     published: Arc<arc_swap::ArcSwap<tadoru_core::AnameReport>>,
@@ -694,13 +694,13 @@ fn wait_after_skip(skips: u32) -> Duration {
     (FIRST_SKIP_WAIT * 2u32.pow(doublings)).min(LONGEST_SKIP_WAIT)
 }
 
-#[cfg(test)]
-pub(crate) mod testing {
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing {
     use super::*;
 
     /// Somewhere to keep what was logged, so the test can read it.
     #[derive(Clone, Default)]
-    pub(crate) struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
+    pub struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
 
     impl std::io::Write for Kept {
         fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
@@ -726,7 +726,7 @@ pub(crate) mod testing {
 
     impl Kept {
         /// What was logged so far.
-        pub(crate) fn text(&self) -> String {
+        pub fn text(&self) -> String {
             String::from_utf8_lossy(
                 &self
                     .0
@@ -746,7 +746,7 @@ pub(crate) mod testing {
         /// then reads as never wanted, and this test logs nothing. With two dispatchers, the
         /// interest comes from every dispatcher alive, this one included. Found as a test that
         /// logged nothing in about one full run in twelve.
-        pub(crate) fn subscriber(&self, level: tracing::Level) -> impl tracing::Subscriber + use<> {
+        pub fn subscriber(&self, level: tracing::Level) -> impl tracing::Subscriber + use<> {
             static SECOND: std::sync::LazyLock<tracing::Dispatch> =
                 std::sync::LazyLock::new(|| {
                     tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())

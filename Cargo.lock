@@ -2890,10 +2890,21 @@ dependencies = [
 name = "tasks"
 version = "0.1.0"
 dependencies = [
+ "arc-swap",
+ "config",
+ "dns-proto",
+ "metrics",
+ "metrics-exporter-prometheus",
+ "pipeline",
+ "resolver",
+ "ring",
  "tadoru-core",
+ "tempfile",
  "tokio",
  "toml",
+ "tracing",
  "tracing-subscriber",
+ "zone",
 ]
 
 [[package]]

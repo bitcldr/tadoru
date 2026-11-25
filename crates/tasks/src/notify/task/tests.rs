@@ -14,7 +14,6 @@ use zone::{NotifyTargets, Overrides, Zone, ZoneId, Zones};
 
 use super::*;
 use crate::aname::testing::Kept;
-use crate::clients;
 
 mod transfers;
 
@@ -23,12 +22,6 @@ mod transfers;
 struct Got {
     apex: String,
     serial: Option<u32>,
-    /// The source of the datagram, which one test on Linux reads.
-    #[cfg_attr(
-        not(target_os = "linux"),
-        allow(dead_code, reason = "read by a test that runs on Linux alone")
-    )]
-    from: SocketAddr,
 }
 
 /// What a fake secondary sends back to the copies of one round.
@@ -78,7 +71,6 @@ impl Secondary {
                 let _ = seen.send(Got {
                     apex: request.apex().to_string(),
                     serial: request.serial().map(Serial::value),
-                    from,
                 });
                 let flags = match plan[round.min(plan.len() - 1)] {
                     Answer::Noerror => [0xa4, 0x00],
@@ -1002,115 +994,6 @@ async fn a_stop_waits_for_the_drop_of_each_round() {
         dropped.load(std::sync::atomic::Ordering::SeqCst),
         "the stop returned before the round was dropped"
     );
-}
-
-/// The revision `revision` of `node`, with the zone `example` at `serial` notifying `targets`.
-#[cfg(target_os = "linux")]
-fn on_node(
-    revision: u64,
-    node: config::Node,
-    serial: u32,
-    targets: &[SocketAddr],
-) -> config::Snapshot {
-    config::Snapshot::new(
-        revision,
-        node,
-        config::Server::default(),
-        config::Blocking::default(),
-        Default::default(),
-        BTreeMap::new(),
-        zones(vec![notifying(read("example", serial, ""), targets, None)]),
-    )
-}
-
-/// A `node.toml` whose `outbound_addresses` names `source`.
-#[cfg(target_os = "linux")]
-fn sourced(source: &str) -> config::Node {
-    let raw: config::raw::Node =
-        toml::from_str(&format!("outbound_addresses = [\"{source}\"]\n")).unwrap();
-    config::Node::validate(raw, std::path::Path::new("node.toml")).unwrap()
-}
-
-/// The clients of [`clients`] follow `outbound_addresses` of each revision. The start round of
-/// revision 1 leaves from 127.0.0.2. Revision 2 names 127.0.0.3 and moves the serial, and its round
-/// leaves from 127.0.0.3. Linux alone, where every address of 127.0.0.0/8 binds. Break: keep the
-/// client of the first revision for good, and the second round leaves from 127.0.0.2.
-#[cfg(target_os = "linux")]
-#[tokio::test(start_paused = true)]
-async fn a_revision_moves_the_source_of_the_next_round() {
-    beat();
-    let mut secondary = Secondary::new(true).await;
-    let to = [secondary.address];
-    let live = Arc::new(config::Live::new(on_node(1, sourced("127.0.0.2"), 1, &to)));
-    let made = clients(resolver::SocketBudget::default(), Arc::default());
-    let _task = watch(pipeline::DnsService::new(), &live, made);
-    pass(5).await;
-    live.publish(on_node(2, sourced("127.0.0.3"), 2, &to));
-    pass(5).await;
-    let got: Vec<_> = secondary
-        .got()
-        .into_iter()
-        .map(|got| (got.serial, got.from.ip().to_string()))
-        .collect();
-    assert_eq!(
-        got,
-        [
-            (Some(1), String::from("127.0.0.2")),
-            (Some(2), String::from("127.0.0.3"))
-        ]
-    );
-}
-
-/// Every revision of [`clients`] counts against the one socket budget of the run. With a budget of
-/// one socket, the round of revision 1 to a secondary that never answers holds it. Revision 2 adds
-/// a zone with another secondary: its round fails before any datagram, and the count says `failed`.
-/// Control: once the first round ends, after its 6 copies, a change of the new zone notifies its
-/// secondary. Break: give each revision a budget of its own, and the round of revision 2 sends at
-/// once.
-#[tokio::test(start_paused = true)]
-async fn the_rounds_of_every_revision_share_the_sockets_of_the_run() {
-    beat();
-    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
-    let metrics = recorder.handle();
-    let _metrics = metrics::set_default_local_recorder(&recorder);
-    let mut silent = Secondary::new(false).await;
-    let mut other = Secondary::new(true).await;
-    let (held, to) = (silent.address, other.address);
-    let with = move |revision: u64, second: u32| {
-        let mut zones_of = vec![notifying(read("held", 1, ""), &[held], None)];
-        if second > 0 {
-            zones_of.push(notifying(read("other", second, ""), &[to], None));
-        }
-        config::Snapshot::new(
-            revision,
-            config::Node::default(),
-            config::Server::default(),
-            config::Blocking::default(),
-            Default::default(),
-            BTreeMap::new(),
-            zones(zones_of),
-        )
-    };
-    let live = Arc::new(config::Live::new(with(1, 0)));
-    let made = clients(resolver::SocketBudget::new(1), Arc::default());
-    let _task = watch(pipeline::DnsService::new(), &live, made);
-    pass(5).await;
-    live.publish(with(2, 1));
-    pass(5).await;
-    assert!(other.got().is_empty(), "the round of revision 2 sent");
-    assert!(
-        metrics
-            .render()
-            .contains("dns_notify_rounds_total{outcome=\"failed\"} 1"),
-        "{}",
-        metrics.render()
-    );
-    pass(130).await;
-    assert_eq!(silent.got().len(), 6, "the round that held the socket");
-    live.publish(with(3, 2));
-    pass(5).await;
-    let serials: Vec<_> = other.got().into_iter().map(|got| got.serial).collect();
-    assert_eq!(serials, [Some(2)], "the control");
 }
 
 /// With the default of `query_from`, which holds the private ranges alone, a target outside them

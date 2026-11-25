@@ -2,6 +2,10 @@
 //! starts each task, gives it what it reads, and stops it. This crate names neither the listeners,
 //! ACME nor the API, and only the binary names this crate.
 
+pub mod aname;
+pub mod learned;
+pub mod notify;
+
 /// Seconds since the Unix epoch, for the rows the command log stamps.
 ///
 /// Before 1970 is not a time this server runs at, so a clock that says so gets zero rather than a

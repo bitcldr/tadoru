@@ -40,6 +40,18 @@ const ADDITIVE: &[(&str, &str, &str)] = &[
         "`telemetry::test_pages`, which reads the pages of a database file for a test and which no \
          path of production calls",
     ),
+    (
+        "crates/tasks/src/aname.rs",
+        "any(test, feature = \"test-support\")",
+        "`testing::Kept`, which keeps the log lines of a test for it to read and which no path of \
+         production calls",
+    ),
+    (
+        "crates/tasks/src/learned.rs",
+        "any(test, feature = \"test-support\")",
+        "`testing`, which builds the stubs, the revisions and what a stub learned for a test and \
+         which no path of production calls",
+    ),
 ];
 
 #[test]

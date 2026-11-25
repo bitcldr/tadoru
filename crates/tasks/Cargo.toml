@@ -12,15 +12,42 @@ description = "The long-running tasks that keep the zones, the resolver and the 
 # API. `tests/boundary.rs` holds both rules.
 [dependencies]
 tadoru-core.workspace = true
-# `JoinError`, which `ended` turns into the type of a task that ended without its result.
-tokio = { workspace = true, features = ["rt"] }
+# The names, the records and the serials that the tasks read and send.
+dns-proto.workspace = true
+# The revision in force and its signals, which each task follows, and the files of what the stubs
+# learned.
+config.workspace = true
+# The query path: the lookups of the flattening task, the routes of the stubs that learn, the places
+# that transfers hold, and the names of the metrics.
+pipeline.workspace = true
+# The client that asks the primaries of a stub and sends each NOTIFY.
+resolver.workspace = true
+# The zones, the ANAME owners and the stubs of a revision.
+zone.workspace = true
+# The spawn, the timers, the select and the stop of each task. `JoinError` too, which `ended` turns
+# into the type of a task that ended without its result.
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing.workspace = true
+metrics.workspace = true
+# The report of the flattening task, which the API reads without a lock.
+arc-swap.workspace = true
+# The random wait before a round of NOTIFY.
+ring.workspace = true
 # A fixture behind `test-support` can name normal dependencies alone, because the binary builds
 # this crate as a library, without its dev-dependencies. The feature turns this one on.
 tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
-# The manifests that `tests/boundary.rs` reads.
+# The manifests that `tests/boundary.rs` reads, and the settings that the tests of NOTIFY write.
 toml.workspace = true
+# A paused clock, the fake primaries and secondaries on loopback, and the tests on two threads.
+tokio = { workspace = true, features = ["net", "rt-multi-thread", "test-util"] }
+# The log lines that the tests read.
+tracing-subscriber.workspace = true
+# The counts that the tests read.
+metrics-exporter-prometheus.workspace = true
+# The state root of the tests of the stubs that learn.
+tempfile.workspace = true
 
 [features]
 # The fixtures that the tests of the binary use, in a build with debug assertions only.
