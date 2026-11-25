@@ -21,6 +21,11 @@ pub const TLS_HANDSHAKE_FAILURES: &str = "dns_api_tls_handshake_failures_total";
 /// Answers of 429 for failed attempts, labelled `door` and `class`: `login` or `credential`.
 pub const ATTEMPTS_REFUSED: &str = "dns_api_attempts_refused_total";
 
+/// The alarms of failed logins at one account over every address: one each time the failures of
+/// an account reach the threshold in a sliding hour, and at most one an hour for each account. So
+/// it counts crossings, not accounts. No label, so no name of an account reaches the endpoint.
+pub const ACCOUNTS_GUESSED: &str = "dns_api_accounts_guessed_total";
+
 /// Answers of 503 `busy`, where the bodies in flight filled their budget, labelled `door`.
 pub const BODIES_WAITING: &str = "dns_api_bodies_waiting_total";
 
@@ -192,6 +197,7 @@ mod tests {
         );
         assert_eq!(ATTEMPTS_REFUSED, "dns_api_attempts_refused_total");
         assert_eq!(BODIES_WAITING, "dns_api_bodies_waiting_total");
+        assert_eq!(ACCOUNTS_GUESSED, "dns_api_accounts_guessed_total");
         assert_eq!(QUIC_HANDSHAKES, "dns_api_quic_handshakes");
         assert_eq!(QUIC_RETRIES, "dns_api_quic_retries_total");
         assert_eq!(QUIC_REFUSED, "dns_api_quic_refused_total");

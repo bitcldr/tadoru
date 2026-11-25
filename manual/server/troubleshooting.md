@@ -3163,6 +3163,24 @@ that the build cannot read:
 tadoru accounts password alice --password-file ./passphrase
 ```
 
+## An account that many addresses guess at
+
+The log holds this line at the level WARN, with the name of an account:
+
+```
+the failed logins at one account reached the threshold of an hour, from every address together
+```
+
+The failed logins at that account, over every address and door together, reached 50 in an hour.
+Each address is held to 10 failed logins a minute at one name, so many addresses at once, or one
+address for five minutes or more, are guessing at its password. `account=an unknown name` stands
+for every name that has no account. `dns_api_accounts_guessed_total` counts these lines.
+
+The server makes nobody wait for it, so the owner can still log in. Look at the lines `a login
+failed` for the clients that guess. Keep the console and the API off the internet where you can,
+or behind a proxy of `api_trust` that names each client. Make sure that the password of the
+account is long and used nowhere else, and change it if it is not.
+
 ## A log setting the server will not take
 
 `log_level` and `log_format` are refused when the word is not one of the choices, and the message

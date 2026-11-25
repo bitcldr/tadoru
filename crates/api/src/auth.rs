@@ -24,6 +24,7 @@ use tadoru_core::{Presented, Role, Secret, token_matches};
 use crate::ApiState;
 use crate::problem::Problem;
 
+mod guessed;
 mod reads;
 
 pub use reads::Reads;
@@ -928,6 +929,8 @@ fn bucket(key: &str) -> &str {
 #[derive(Debug, Default)]
 pub struct Attempts {
     counted: Mutex<HashMap<String, Count>>,
+    /// The failed logins of each account over every address, which only report.
+    accounts: guessed::Accounts,
 }
 
 /// What one key holds in its window.
@@ -1083,6 +1086,20 @@ impl Attempts {
             attempts: self,
             keys,
         })
+    }
+
+    /// A failed login at `account`, its id and its stored name, or at a name with no account, in
+    /// the count of each account over every address. It delays and refuses nothing. The caller
+    /// settles its reservation first, so the two locks are never held together.
+    pub(crate) fn account_failed(&self, account: Option<(&str, &str)>) {
+        self.accounts.failed(account, Instant::now());
+    }
+
+    /// The entries of the count of each account, and whether one is the entry of every name with
+    /// no account, for a test.
+    #[cfg(test)]
+    pub(crate) fn accounts_counted(&self) -> (usize, bool) {
+        self.accounts.counted()
     }
 
     /// Refuse an attempt with 429 where one of its keys has had too many, as [`Attempts::allow`]

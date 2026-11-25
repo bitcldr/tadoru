@@ -188,6 +188,18 @@ account. Where no account has the name, the line says `an unknown name`. It neve
 password, or a name that no account has, because operators read the recent lines of the log, and
 such a name can be a password that went into the wrong field.
 
+The server also counts the failed logins of each account over every address and door together,
+in a sliding hour. A wrong current password on a change of your own password counts there too.
+When one account reaches 50 in an hour, the server writes one line at `WARN`, `the failed logins
+at one account reached the threshold of an hour, from every address together`, with the name of
+the account, and adds one to `dns_api_accounts_guessed_total`. It writes no other such line for
+that account in the hour after. A good login does not clear the count, so the owner who logs in
+while others guess does not hide the guessing. Every name with no account counts as one, and its
+line says `an unknown name`. Even so, somebody who can read the metrics and makes failed logins of
+their own can learn from the counter whether a name has an account. That is one more reason to
+keep `metrics_listen` on an address that only you can reach.
+This count makes nobody wait and refuses nothing. The limits above still decide each answer.
+
 ## Names and passwords
 
 A name is lower case letters, digits, and `-` `_` `.` at most 64 characters. Anything else

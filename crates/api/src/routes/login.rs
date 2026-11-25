@@ -1,0 +1,67 @@
+//! The parts of the routes that check a password: the answers of a login that are the same for a
+//! name with an account and a name without one, so that neither the time nor the answer tells a
+//! stranger which names are real, the place in the queue of the hash, and what became of a change
+//! of a password.
+
+use axum::http::StatusCode;
+
+use crate::ApiState;
+use crate::problem::Problem;
+
+/// What became of a change of a password, beside the refusals of the store.
+pub(super) enum Changed {
+    /// The store answered, or the change could not reach it, as [`state::Replaced`] says.
+    Stored(state::Replaced),
+    /// A change of one's own password named a current password that is not the one stored. It
+    /// is a guess at the password, so the count of the account reads it as a failed login.
+    WrongCurrent,
+}
+
+/// A 500 of `POST /api/session`, with no cause in it. The same answer whether the name has an
+/// account or not, so it tells a stranger nothing about the names.
+pub(super) fn failed_login(title: &str) -> Problem {
+    Problem::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "storage",
+        title,
+        "the server could not finish the login. The log of the server says why",
+    )
+}
+
+/// A verifier that no password matches.
+///
+/// Made at first use by hashing a secret nobody kept, rather than written down
+/// here. A hand-written one has to be a valid argon2id string, or the check against
+/// it fails at once, and a check that fails at once is the timing signal this
+/// exists to remove: a name that does not exist answered two thousand times faster,
+/// which tells anybody probing which names are real. Found by the test.
+pub(super) static ABSENT_VERIFIER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    tadoru_core::hash_password(&tadoru_core::Secret::generate(32))
+        .unwrap_or_else(|_| String::from("$argon2id$"))
+});
+
+/// A place in the queue for the password hash, or nothing.
+///
+/// The hash itself is limited to a few at once, and waiting for a turn is bounded by
+/// **time** rather than by a queue length: a flood of logins otherwise leaves
+/// thousands of requests waiting, each holding its body in memory. Found by review.
+pub(super) async fn waiting_to_hash(state: &ApiState) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    tokio::time::timeout(HASHING_WAIT, state.hashing.clone().acquire_owned())
+        .await
+        .ok()?
+        .ok()
+}
+
+/// How long a request waits for its turn at the password hash.
+const HASHING_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The one answer when too many people are logging in at once.
+pub(super) fn busy_hashing() -> Problem {
+    Problem::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "too-busy",
+        "Too many passwords are being checked at once",
+        "this server checks a few passwords at a time on purpose, because the check is \
+         deliberately slow. Try again in a moment",
+    )
+}

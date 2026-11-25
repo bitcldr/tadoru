@@ -32,6 +32,8 @@ use crate::setting_rules::SettingRules;
 use crate::settings_file::SettingsFile;
 use crate::{ApiState, Blocking, WRITE_TIMEOUT, auth, setup as setup_token};
 
+#[path = "routes/login.rs"]
+mod login;
 #[path = "routes/query_cursor.rs"]
 mod query_cursor;
 #[path = "routes/query_filter.rs"]
@@ -40,6 +42,7 @@ mod query_filter;
 mod query_path;
 #[path = "routes/vocabulary.rs"]
 mod vocabulary;
+use login::{ABSENT_VERIFIER, Changed, busy_hashing, failed_login, waiting_to_hash};
 
 pub use query_cursor::{QueryOrder, QuerySort};
 pub use query_filter::{QueryPolicy, QuerySource};
@@ -4122,17 +4125,6 @@ fn unwritten_setup(refusal: Refusal) -> Problem {
     }
 }
 
-/// A 500 of `POST /api/session`, with no cause in it. The same answer whether the name has an
-/// account or not, so it tells a stranger nothing about the names.
-fn failed_login(title: &str) -> Problem {
-    Problem::new(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "storage",
-        title,
-        "the server could not finish the login. The log of the server says why",
-    )
-}
-
 /// A 500 of `POST /api/setup`, with no cause in it.
 fn failed_setup(title: &str) -> Problem {
     Problem::new(
@@ -4348,9 +4340,11 @@ async fn log_in(
         Ok(attempt) => attempt,
         Err(problem) => return problem.into_response(),
     };
-    // The name of the stored account, which the line of a failed login names. The typed name is
-    // text of the caller, so the line never holds it.
-    let stored = account.as_ref().map(|account| account.name.clone());
+    // The id and the name of the stored account, which the count of the account and the line of
+    // a failed login name. The typed name is text of the caller, so the line never holds it.
+    let stored = account
+        .as_ref()
+        .map(|found| (found.id.clone(), found.name.clone()));
     let checked = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         // A name with no account, or an account with no password, is hashed against a
@@ -4400,6 +4394,10 @@ async fn log_in(
 
     let Some(account) = account.filter(|account| account.can_log_in()) else {
         attempt.failed();
+        let stored = stored
+            .as_ref()
+            .map(|(id, name)| (id.as_str(), name.as_str()));
+        state.attempts.account_failed(stored);
         // The client on a TCP door, and the uid on the socket. Never the password, and never
         // the typed name: the name of the stored account where the login found one, and "an
         // unknown name" where it found none.
@@ -4408,7 +4406,7 @@ async fn log_in(
             ?door,
             client = address.map(tracing::field::display),
             uid,
-            user = stored.as_deref().unwrap_or("an unknown name"),
+            user = stored.map_or("an unknown name", |(_, name)| name),
             "a login failed"
         );
         return Problem::new(
@@ -4540,18 +4538,6 @@ async fn read_session(
     )
         .into_response()
 }
-
-/// A verifier that no password matches.
-///
-/// Made at first use by hashing a secret nobody kept, rather than written down
-/// here. A hand-written one has to be a valid argon2id string, or the check against
-/// it fails at once, and a check that fails at once is the timing signal this
-/// exists to remove: a name that does not exist answered two thousand times faster,
-/// which tells anybody probing which names are real. Found by the test.
-static ABSENT_VERIFIER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    tadoru_core::hash_password(&tadoru_core::Secret::generate(32))
-        .unwrap_or_else(|_| String::from("$argon2id$"))
-});
 
 /// End this session.
 ///
@@ -6640,10 +6626,10 @@ async fn set_password(
         // it, so its first password is an administrator's to set.
         let expected = if own {
             let Some(verifier) = target.verifier.as_deref() else {
-                return Ok(state::Replaced::Moved);
+                return Ok(Changed::Stored(state::Replaced::Moved));
             };
             let Some(current) = current else {
-                return Ok(state::Replaced::Moved);
+                return Ok(Changed::Stored(state::Replaced::Moved));
             };
             // A verifier this build cannot read is damage and not a wrong password, the
             // same as it is at login. Answering "that is not the password being replaced"
@@ -6651,7 +6637,7 @@ async fn set_password(
             // Found by review.
             match tadoru_core::verify_password(&current, verifier) {
                 Ok(true) => {}
-                Ok(false) => return Ok(state::Replaced::Moved),
+                Ok(false) => return Ok(Changed::WrongCurrent),
                 Err(problem) => return Err(Refusal::Damaged(problem.to_string())),
             }
             Some(verifier.to_string())
@@ -6668,23 +6654,35 @@ async fn set_password(
         // it was checked against goes with it, so a change made while this was hashing
         // is not overwritten by a decision taken before that change. Both found by
         // review.
-        Ok(auth.set_password(&target.id, &verifier, expected.as_deref(), &by, now)?)
+        let replaced = auth.set_password(&target.id, &verifier, expected.as_deref(), &by, now)?;
+        Ok(Changed::Stored(replaced))
     })
     .await;
 
     match changed {
-        Ok(Ok(state::Replaced::Applied)) => {
+        Ok(Ok(Changed::Stored(state::Replaced::Applied))) => {
             if let Some(attempt) = attempt {
                 attempt.succeeded();
             }
             tracing::info!(by = %caller.name, user = %account.name, "a password was set");
             StatusCode::NO_CONTENT.into_response()
         }
-        Ok(Ok(state::Replaced::Missing)) => no_such_account(&account.name).into_response(),
-        Ok(Ok(state::Replaced::Moved)) => {
+        Ok(Ok(Changed::Stored(state::Replaced::Missing))) => {
+            no_such_account(&account.name).into_response()
+        }
+        Ok(Ok(Changed::Stored(state::Replaced::Moved))) => {
             if let Some(attempt) = attempt {
                 attempt.failed();
             }
+            not_the_password_being_replaced().into_response()
+        }
+        // A guess at the password, which the count of the account reads as a failed login.
+        Ok(Ok(Changed::WrongCurrent)) => {
+            if let Some(attempt) = attempt {
+                attempt.failed();
+            }
+            let guessed = (account.id.as_str(), account.name.as_str());
+            state.attempts.account_failed(Some(guessed));
             not_the_password_being_replaced().into_response()
         }
         Ok(Err(refusal)) => refusal.into_problem().into_response(),
@@ -6960,32 +6958,6 @@ async fn revoke_token(
         )
         .into_response(),
     }
-}
-
-/// A place in the queue for the password hash, or nothing.
-///
-/// The hash itself is limited to a few at once, and waiting for a turn is bounded by
-/// **time** rather than by a queue length: a flood of logins otherwise leaves
-/// thousands of requests waiting, each holding its body in memory. Found by review.
-async fn waiting_to_hash(state: &ApiState) -> Option<tokio::sync::OwnedSemaphorePermit> {
-    tokio::time::timeout(HASHING_WAIT, state.hashing.clone().acquire_owned())
-        .await
-        .ok()?
-        .ok()
-}
-
-/// How long a request waits for its turn at the password hash.
-const HASHING_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// The one answer when too many people are logging in at once.
-fn busy_hashing() -> Problem {
-    Problem::new(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "too-busy",
-        "Too many passwords are being checked at once",
-        "this server checks a few passwords at a time on purpose, because the check is \
-         deliberately slow. Try again in a moment",
-    )
 }
 
 /// The one answer every failed redemption gives.
@@ -8747,6 +8719,11 @@ mod write_charge_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "routes/check_clients_tests.rs"]
 mod check_clients_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "routes/account_failures_tests.rs"]
+mod account_failures_tests;
 
 #[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
