@@ -1,6 +1,6 @@
 # The crates
 
-The Tadoru workspace has 20 crates and one binary, and each one has one job. The binary, `tadoru`, wires the crates
+The Tadoru workspace has 21 crates and one binary, and each one has one job. The binary, `tadoru`, wires the crates
 together. One more crate, `xtask`, holds the release tasks and is not part of the server. This page says what
 each crate holds.
 
@@ -14,6 +14,7 @@ plain bytes.
 | -------------------------- | ---------------------------------------------------------------------------------------- |
 | `crates/dns-proto`         | The DNS wire format. No input or output, no async, and it never panics on network input  |
 | `crates/core`              | Shared types: cache keys, secrets, and password and token hashing                        |
+| `crates/cert-files`        | Readers of certificate files: the trust store of the machine, with a bound. Judges none  |
 | `crates/file-io`           | File helpers: a write that no reader sees half of, a TOML date, the error of a file      |
 | `crates/cache`             | The bounded in-memory cache, sharded and synchronous                                     |
 | `crates/blocklist`         | Compiles lists, entries and pattern rules into what a query is tested against. Pure      |

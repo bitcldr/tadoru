@@ -222,6 +222,7 @@ http3-quic = { path = "crates/http3-quic" }
 zone = { path = "crates/zone" }
 tasks = { path = "crates/tasks" }
 file-io = { path = "crates/file-io" }
+cert-files = { path = "crates/cert-files" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -167,6 +167,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cert-files"
+version = "0.1.0"
+dependencies = [
+ "openssl-probe",
+ "rustix",
+ "rustls-native-certs",
+ "rustls-pki-types",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -246,6 +256,7 @@ dependencies = [
  "blake3",
  "blocklist",
  "cbc",
+ "cert-files",
  "der",
  "des",
  "dns-proto",

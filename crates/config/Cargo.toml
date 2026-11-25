@@ -37,6 +37,8 @@ tadoru-core.workspace = true
 # The write that no reader sees half of, the line where a TOML file stopped reading, a TOML date
 # as a moment, and the error of a file of the server.
 file-io.workspace = true
+# The bounded read of the trust store of the machine, which `config::trust_store` names.
+cert-files.workspace = true
 # `blocking.toml` becomes the checked types of `blocklist` while a generation is checked,
 # so a bad source id is a refused revision rather than a value the refresh task defends
 # against.
