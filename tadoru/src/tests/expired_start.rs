@@ -1,11 +1,11 @@
 //! A start from an expired `stub.zone` answers through the settings that the binary builds.
 
 use super::*;
-use crate::learned::Start;
-use crate::learned::testing::{corp, learned_at, name, revision};
 use dns_proto::{Class, Message, Rcode, RecordType};
 use std::net::SocketAddr;
 use std::time::SystemTime;
+use tasks::learned::Start;
+use tasks::learned::testing::{corp, learned_at, name, revision};
 
 /// A start from a `stub.zone` past its expire answers SERVFAIL with code 22 under the stub, at
 /// once and asking no server, through the settings that the binary builds for the revision.

@@ -344,7 +344,7 @@ fn dropped_line(aim: &Aim, serial: Serial) {
     counter!(ROUNDS, "outcome" => "dropped").increment(1);
 }
 
-/// The task of NOTIFY of the binary: the way to stop it, and the guard that joins it.
+/// The task of NOTIFY: the way to stop it, and the guard that joins it.
 #[derive(Debug)]
 pub struct Notifier {
     stop: oneshot::Sender<()>,

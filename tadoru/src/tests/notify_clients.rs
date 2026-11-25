@@ -1,4 +1,4 @@
-//! The task of NOTIFY as the binary starts it, through `notify::task::start` with the clients of
+//! The task of NOTIFY as the binary starts it, through `tasks::notify::task::start` with the clients of
 //! [`clients`], against fake secondaries on `127.0.0.1` under a paused clock. Each request that a
 //! secondary gets is read through `Received::read`.
 
@@ -125,7 +125,7 @@ async fn a_revision_moves_the_source_of_the_next_round() {
     let first = vec![notifying("example", 1, &to)];
     let live = Arc::new(config::Live::new(on_node(1, sourced("127.0.0.2"), first)));
     let made = clients(resolver::SocketBudget::default(), Arc::default());
-    let _task = notify::task::start(pipeline::DnsService::new(), &live, made);
+    let _task = tasks::notify::task::start(pipeline::DnsService::new(), &live, made);
     pass(5).await;
     let second = vec![notifying("example", 2, &to)];
     live.publish(on_node(2, sourced("127.0.0.3"), second));
@@ -168,7 +168,7 @@ async fn the_rounds_of_every_revision_share_the_sockets_of_the_run() {
     };
     let live = Arc::new(config::Live::new(with(1, 0)));
     let made = clients(resolver::SocketBudget::new(1), Arc::default());
-    let _task = notify::task::start(pipeline::DnsService::new(), &live, made);
+    let _task = tasks::notify::task::start(pipeline::DnsService::new(), &live, made);
     pass(5).await;
     live.publish(with(2, 1));
     pass(5).await;

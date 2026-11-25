@@ -19,8 +19,8 @@ use super::fakes::{
     json as ok, yielding,
 };
 use super::*;
-use crate::aname::testing::Kept;
 use crate::release_check::{Draws, Parts, Reason, ReleaseCheck, Source, Wall};
+use tasks::aname::testing::Kept;
 
 const RUNNING: &str = "0.1.0";
 const MINUTE: Duration = Duration::from_secs(60);
