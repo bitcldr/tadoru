@@ -25,6 +25,7 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::IntoResponse as _;
 use serde::Serialize;
+use tadoru_core::Revision;
 
 use crate::problem::Problem;
 use crate::routes::now_seconds;
@@ -40,7 +41,8 @@ pub struct Checkpointed {
     pub result: CheckpointResult,
     /// The revision that holds the zone at its files: the one the command made, or the one that
     /// runs.
-    pub revision: u64,
+    #[schema(value_type = u64)]
+    pub revision: Revision,
     /// The command of the checkpoint, where it made one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
@@ -218,14 +220,14 @@ fn answer(id: &zone::ZoneId, done: &config::HandCheckpoint) -> Checkpointed {
         config::Checkpointed::Made(applied) => Checkpointed {
             zone: id.to_string(),
             result: CheckpointResult::Made,
-            revision: applied.revision,
+            revision: Revision::new(applied.revision),
             command: Some(applied.id.to_string()),
             text,
         },
         config::Checkpointed::Already { revision } => Checkpointed {
             zone: id.to_string(),
             result: CheckpointResult::Already,
-            revision: *revision,
+            revision: Revision::new(*revision),
             command: None,
             text: None,
         },

@@ -16,6 +16,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::{Extension, Json};
 use blocklist::{Action, SourceId};
 use serde::Serialize;
+use tadoru_core::Revision;
 
 use super::batch::{Planned, planned};
 use super::check::{Continuity, Verdict, check};
@@ -72,7 +73,8 @@ pub struct UploadQuery {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct ListUploaded {
     /// The revision that the upload made, or the one that runs where nothing changed.
-    pub revision: u64,
+    #[schema(value_type = u64)]
+    pub revision: Revision,
     /// The command of the change. Absent where nothing changed.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -338,7 +340,7 @@ pub async fn upload(
             accept_pass(
                 &state,
                 &asked.source,
-                unchanged.revision(),
+                unchanged.revision().value(),
                 checksum,
                 deadline,
             )
@@ -560,7 +562,7 @@ fn answer(
     };
     let uploaded = match landed {
         Landed::Applied(applied) => ListUploaded {
-            revision: applied.revision,
+            revision: Revision::new(applied.revision),
             command: Some(applied.id.to_string()),
             source,
             created,
@@ -571,7 +573,7 @@ fn answer(
             pass_running,
         },
         Landed::Repeat(repeated) => ListUploaded {
-            revision: repeated.first().revision,
+            revision: Revision::new(repeated.first().revision),
             command: Some(repeated.first().id.to_string()),
             source,
             created: None,

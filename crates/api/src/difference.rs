@@ -20,6 +20,7 @@ use axum::response::IntoResponse;
 use config::changes::{Change, reads_settings, setting_values};
 use config::{CommandError, generation::Digests};
 use serde::{Deserialize, Serialize};
+use tadoru_core::Revision;
 
 use crate::problem::Problem;
 use crate::{ApiState, auth};
@@ -57,7 +58,8 @@ const LONGEST_PATH: usize = 4096;
 #[derive(Debug, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct Difference {
     /// The revision of the path, whose content a rollback brings back.
-    pub revision: u64,
+    #[schema(value_type = u64)]
+    pub revision: Revision,
     /// The revision that runs, which the files are compared with. A later page can name another
     /// one where a change landed in between, and then the reader starts again.
     pub running: u64,

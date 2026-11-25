@@ -22,7 +22,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use config::{Command, CommandError, Payload};
 use serde::Serialize;
-use tadoru_core::Role;
+use tadoru_core::{Revision, Role};
 
 use crate::guard::{Charge, TheGuardAnswers};
 use crate::list_upload::read::ListFileIsBinary;
@@ -258,7 +258,8 @@ pub struct Health {
     /// answer at all, which is the only honest liveness check.
     pub live: bool,
     /// The generation the query path is using.
-    pub revision: u64,
+    #[schema(value_type = u64)]
+    pub revision: Revision,
     /// Each entry of `listen`, as `node.toml` writes it back: the address with its port, and `@`
     /// with the device after them for an entry that names one, such as `"192.0.2.1:53@eth0"`.
     pub listen: Vec<String>,
@@ -903,7 +904,8 @@ pub struct EmptySource {
 pub struct Failure {
     /// The revision the refused change asked for. The number is spent: a refusal is
     /// in the history like anything else.
-    pub revision: u64,
+    #[schema(value_type = u64)]
+    pub revision: Revision,
     /// Why it was refused, in the words the caller was given.
     pub problem: String,
     /// When it was refused, in seconds since the Unix epoch.
@@ -993,7 +995,7 @@ async fn health(
             .problem
             .zip(row.revision)
             .map(|(problem, revision)| Failure {
-                revision,
+                revision: Revision::new(revision),
                 problem,
                 at: row.finished_at.unwrap_or(row.received_at),
             }),
@@ -1042,7 +1044,7 @@ async fn health(
         .map(query_log::TelemetryStore::reports);
     Json(Health {
         live: true,
-        revision: snapshot.revision,
+        revision: Revision::new(snapshot.revision),
         listen: snapshot
             .node
             .listen()
@@ -6973,10 +6975,12 @@ fn refuse_setup() -> Problem {
 
 /// One revision, as the history shows it.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
-pub struct Revision {
+#[schema(as = Revision)]
+pub struct RevisionRow {
     /// The number this change became. Numbers only ever go up, including for a
     /// rollback and for a change that was refused.
-    pub revision: u64,
+    #[schema(value_type = u64)]
+    pub revision: Revision,
     /// The command that asked for it. A client whose change timed out with no key to
     /// retry with looks for this.
     pub command: String,
@@ -7074,7 +7078,7 @@ impl RevisionPage {
     tag = "revisions",
     params(RevisionPage),
     responses(
-        (status = 200, body = Vec<Revision>, description = "One page of the history, newest first. A refused change is here too, with the reason. An empty array is the end of the history", example = json!([{"revision": 2, "command": "api:2644e6b680cedf4d73fba923", "summary": "set max_retries to 4 in server.toml", "origin": "api", "actor": "alice", "state": "activated", "at": 1789137416, "tag": "\"2.4f1c09a2be57d3e8106fa9c4d2b0e771\"", "running": true, "restorable": false, "changed": {"files": [{"file": "server.toml", "change": "replaced", "settings": ["max_retries"]}]}}])),
+        (status = 200, body = Vec<RevisionRow>, description = "One page of the history, newest first. A refused change is here too, with the reason. An empty array is the end of the history", example = json!([{"revision": 2, "command": "api:2644e6b680cedf4d73fba923", "summary": "set max_retries to 4 in server.toml", "origin": "api", "actor": "alice", "state": "activated", "at": 1789137416, "tag": "\"2.4f1c09a2be57d3e8106fa9c4d2b0e771\"", "running": true, "restorable": false, "changed": {"files": [{"file": "server.toml", "change": "replaced", "settings": ["max_retries"]}]}}])),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "`before` is not a revision, or `limit` is not a number from 1 to 1000"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the history failed, or the listing of the kept configurations did not read (`storage`). A listing that fails is never a page where every row reads `restorable` false"),
@@ -7143,16 +7147,16 @@ async fn revisions(
         .into_response(),
         Ok(Ok((rows, Ok(kept)))) => {
             // `revisions` reads the rows with a revision alone, so `filter_map` drops nothing.
-            let history: Vec<Revision> = rows
+            let history: Vec<RevisionRow> = rows
                 .into_iter()
                 .filter_map(|(tag, recorded, row)| {
                     let revision = row.revision?;
                     let restorable =
                         recorded && kept.binary_search(&revision).is_ok() && revision != running;
                     let changed = changed_of(&row);
-                    Some(Revision {
+                    Some(RevisionRow {
                         tag: tag.as_ref().map(crate::entity_tag::header),
-                        revision,
+                        revision: Revision::new(revision),
                         command: row.id.to_string(),
                         summary: row.summary,
                         origin: RevisionOrigin::from(&row.origin),
@@ -7265,7 +7269,8 @@ async fn rollback(
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Applied {
     /// The revision the change became.
-    pub revision: u64,
+    #[schema(value_type = u64)]
+    pub revision: Revision,
     /// The identifier it was recorded under, so a client can ask about it.
     pub command: String,
     /// What the rows already written still carry. Present for a change that turned a
@@ -7872,7 +7877,7 @@ fn refused(state: &ApiState, error: &CommandError, refine: Refinement) -> axum::
         CommandError::AlreadyApplied(applied) => (
             StatusCode::OK,
             Json(Applied {
-                revision: applied.revision,
+                revision: Revision::new(applied.revision),
                 command: applied.id.to_string(),
                 // A retry is answered with what the first attempt got, and what the
                 // log still carries is a fact about now rather than about then.
@@ -8244,7 +8249,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
         Ok(Ok(applied)) => (
             StatusCode::OK,
             Json(Applied {
-                revision: applied.revision,
+                revision: Revision::new(applied.revision),
                 command: applied.id.to_string(),
                 // After the change, so a row written between the request and the
                 // change is counted.
@@ -8396,7 +8401,7 @@ pub(crate) fn now_seconds() -> i64 {
         ClientGroup,
         config::raw::Clients,
         crate::setting_rules::ClientsPatch,
-        Revision,
+        RevisionRow,
         crate::difference::Difference,
         crate::difference::FileDifference,
         crate::difference::SettingDifference,

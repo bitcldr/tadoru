@@ -8,6 +8,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use config::{CommandError, ConfigError};
 use serde::Serialize;
+use tadoru_core::Revision;
 
 /// One failure, as RFC 9457 describes it.
 ///
@@ -37,7 +38,8 @@ pub struct Problem {
     pub line: Option<usize>,
     /// What is running now. Present on a conflict, and absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub current_revision: Option<u64>,
+    #[schema(value_type = Option<u64>)]
+    pub current_revision: Option<Revision>,
     /// Each source of a `403 needs-admin`, with what its change gives that an admin alone gives.
     /// Absent on every other answer.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -245,7 +247,7 @@ impl Problem {
     /// A change written against a revision that is no longer current.
     pub fn conflict(current: Option<u64>, detail: impl Into<String>) -> Self {
         Self {
-            current_revision: current,
+            current_revision: current.map(Revision::new),
             ..Self::new(
                 StatusCode::CONFLICT,
                 "stale-revision",

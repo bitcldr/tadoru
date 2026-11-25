@@ -82,8 +82,8 @@ pub struct NoChange {
 
 impl NoChange {
     /// The revision that runs, which is the base of the request.
-    pub fn revision(&self) -> u64 {
-        self.revision
+    pub fn revision(&self) -> tadoru_core::Revision {
+        tadoru_core::Revision::new(self.revision)
     }
 }
 

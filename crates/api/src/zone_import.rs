@@ -1413,7 +1413,7 @@ mod tests {
                 .expect("the 409 of a stale tag");
             assert_eq!(problem.status, 409, "{line}");
             assert_eq!(problem.kind, "/problems/stale-revision", "{line}");
-            assert_eq!(problem.current_revision, Some(missing), "{line}");
+            assert_eq!(problem.current_revision.unwrap(), missing, "{line}");
         }
         let tagged = against_of(&format!("\"{missing}.0123456789abcdef0123456789abcdef\""));
         assert!(

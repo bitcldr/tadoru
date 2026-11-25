@@ -17,6 +17,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use config::list_import::{self, Refused, Untaken, Which, Written};
 use serde::Serialize;
+use tadoru_core::Revision;
 
 use crate::list_upload::landing::{self, Act, Landed};
 use crate::list_upload::write::{self, Request};
@@ -82,7 +83,8 @@ pub struct ImportQuery {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct ListImported {
     /// The revision that the import made, or the one that runs where nothing changed.
-    pub revision: u64,
+    #[schema(value_type = u64)]
+    pub revision: Revision,
     /// The command of the change, or of the first try on a repeat. A keyed file that adds nothing
     /// has one too, because it makes a revision of its own. Absent only where the request had no
     /// key and the file added nothing.
@@ -519,7 +521,7 @@ fn answer(landed: Landed, counts: Option<&Counts>) -> Response {
         Landed::Applied(applied) => {
             let (added, already, address) = counted(counts);
             ListImported {
-                revision: applied.revision,
+                revision: Revision::new(applied.revision),
                 command: Some(applied.id.to_string()),
                 added,
                 already,
@@ -531,7 +533,7 @@ fn answer(landed: Landed, counts: Option<&Counts>) -> Response {
         // A repeat says what the ledger keeps, and no count of this request: the counts of the
         // first try are not kept, and this one did not write.
         Landed::Repeat(repeated) => ListImported {
-            revision: repeated.first().revision,
+            revision: Revision::new(repeated.first().revision),
             command: Some(repeated.first().id.to_string()),
             added: None,
             already: None,
@@ -558,7 +560,7 @@ fn answer(landed: Landed, counts: Option<&Counts>) -> Response {
 /// The answer of a file that adds nothing, sent with no key, against revision `base`.
 fn answer_unchanged(base: u64, counts: &Counts) -> Response {
     let imported = ListImported {
-        revision: base,
+        revision: Revision::new(base),
         command: None,
         added: Some(counts.added as u64),
         already: Some(counts.already as u64),

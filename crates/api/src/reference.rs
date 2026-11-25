@@ -1022,4 +1022,42 @@ mod tests {
             "the page has a section for something the schema does not serve"
         );
     }
+
+    /// The plain schema of a number that may be absent.
+    const NUMBER: &str = r#"{"format":"int64","minimum":0,"type":"integer"}"#;
+    const MAYBE_NUMBER: &str = r#"{"format":"int64","minimum":0,"type":["integer","null"]}"#;
+
+    /// Each field that holds a typed revision or time states the schema of the plain number it
+    /// was: the same type, the same `minimum`, and `null` only where the field may be absent.
+    /// The literals are the schemas of the document before the fields were typed, so a
+    /// `value_type` of another number, or one that lost its `Option`, fails here.
+    const TYPED_FIELDS: &[(&str, &str, &str)] = &[
+        ("Health", "revision", NUMBER),
+        ("Failure", "revision", NUMBER),
+        ("Revision", "revision", NUMBER),
+        ("Applied", "revision", NUMBER),
+        ("Difference", "revision", NUMBER),
+        ("CheckedChange", "revision", MAYBE_NUMBER),
+        ("ListImported", "revision", NUMBER),
+        ("ListUploaded", "revision", NUMBER),
+        ("Checkpointed", "revision", NUMBER),
+        ("Thawed", "revision", NUMBER),
+        ("Problem", "current_revision", MAYBE_NUMBER),
+    ];
+
+    #[test]
+    fn a_typed_field_keeps_the_schema_of_its_plain_number() {
+        use utoipa::OpenApi as _;
+
+        let document = serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap();
+        let schemas = &document["components"]["schemas"];
+        for (schema, field, want) in TYPED_FIELDS {
+            let mut held = schemas[schema]["properties"][field].clone();
+            assert!(held.is_object(), "{schema} has no field {field}");
+            held.as_object_mut().unwrap().remove("description");
+            held.as_object_mut().unwrap().remove("example");
+            let want: serde_json::Value = serde_json::from_str(want).unwrap();
+            assert_eq!(held, want, "the schema of {schema}.{field}");
+        }
+    }
 }

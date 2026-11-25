@@ -9170,7 +9170,7 @@ mod tests {
         };
         let health = serde_json::to_value(api::routes::Health {
             live: true,
-            revision: 12,
+            revision: tadoru_core::Revision::new(12),
             listen: Vec::new(),
             upstreams: 0,
             last_failure: None,
@@ -9214,7 +9214,7 @@ mod tests {
         ] {
             let health = serde_json::to_value(api::routes::Health {
                 live: true,
-                revision: 12,
+                revision: tadoru_core::Revision::new(12),
                 listen: Vec::new(),
                 upstreams: 0,
                 last_failure: None,

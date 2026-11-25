@@ -27,6 +27,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 use dns_proto::Serial;
 use serde::Serialize;
+use tadoru_core::Revision;
 
 use crate::problem::Problem;
 use crate::routes::{Step, now_seconds};
@@ -52,7 +53,8 @@ pub struct Thawed {
     /// The id of the zone.
     pub zone: String,
     /// The revision that the thaw made, with the files of the zone in it.
-    pub revision: u64,
+    #[schema(value_type = u64)]
+    pub revision: Revision,
     /// The command of the thaw.
     pub command: String,
 }
@@ -250,7 +252,7 @@ async fn thawed(
         Ok(Ok(config::Thaw::Made(applied))) => {
             return Json(Thawed {
                 zone: id.to_string(),
-                revision: applied.revision,
+                revision: Revision::new(applied.revision),
                 command: applied.id.to_string(),
             })
             .into_response();
@@ -560,7 +562,7 @@ fn replay_of(
             Some((zone, why)) if zone == *id => thaw_unfinished(id, revision, &why).into_response(),
             _ => Json(Thawed {
                 zone: id.to_string(),
-                revision,
+                revision: Revision::new(revision),
                 command: row.id.to_string(),
             })
             .into_response(),

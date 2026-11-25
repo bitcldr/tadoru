@@ -27,6 +27,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse as _;
 use config::{Command, CommandError, Payload};
 use serde::Serialize;
+use tadoru_core::Revision;
 
 use crate::guard::Charge;
 use crate::problem::Problem;
@@ -43,7 +44,8 @@ pub struct CheckedChange {
     /// that holds what it writes. Where `command` is present, the revision that command became.
     /// Absent where no revision runs.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub revision: Option<u64>,
+    #[schema(value_type = Option<u64>)]
+    pub revision: Option<Revision>,
     /// Whether the save would make no new revision. Without an `Idempotency-Key`, that is a change
     /// that writes what already runs. With a key, that is a key that names a change already
     /// applied, and a save with a key makes a revision even where the change writes what runs.
@@ -250,14 +252,14 @@ fn answer(
             return crate::routes::needs_admin(caller, &grants).into_response();
         }
         Ok(config::CheckedChange::Passed { revision, node, .. }) => CheckedChange {
-            revision,
+            revision: revision.map(Revision::new),
             unchanged: false,
             command: None,
             waits_for_restart: waits_for_restart(state, &node),
             results_owed,
         },
         Ok(config::CheckedChange::Unchanged { revision }) => CheckedChange {
-            revision: Some(revision),
+            revision: Some(Revision::new(revision)),
             unchanged: true,
             command: None,
             waits_for_restart: running(),
@@ -265,7 +267,7 @@ fn answer(
         },
         // The answer of the repeat of a command that the ledger holds, as the save gives it again.
         Err(CommandError::AlreadyApplied(applied)) => CheckedChange {
-            revision: Some(applied.revision),
+            revision: Some(Revision::new(applied.revision)),
             unchanged: true,
             command: Some(applied.id.to_string()),
             waits_for_restart: running(),

@@ -222,7 +222,7 @@ fn applied_answer(applied: &config::Applied) -> Response {
     (
         StatusCode::OK,
         Json(crate::routes::Applied {
-            revision: applied.revision,
+            revision: tadoru_core::Revision::new(applied.revision),
             command: applied.id.to_string(),
             still_stored: Vec::new(),
             waits_for_restart: Vec::new(),
