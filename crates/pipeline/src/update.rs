@@ -1044,7 +1044,6 @@ fn header_only(query: &[u8], rcode: Rcode) -> [u8; 12] {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use std::sync::Arc;
-    use std::time::Instant;
 
     use dns_proto::{Edns, Name, RData, Record, RecordType, Ttl};
     use zone::{NamePattern, UpdatePolicy, UpdateRule, UpdateTypes, Zone, ZoneId};
@@ -1110,16 +1109,13 @@ mod tests {
     }
 
     fn context(client: &str, transport: Transport) -> QueryContext {
-        QueryContext {
-            client: crate::tests::peer(format!("{client}:53535").parse().unwrap()),
-            arrived_on: "192.0.2.53:53".parse().unwrap(),
+        QueryContext::new(
+            crate::tests::peer(format!("{client}:53535").parse().unwrap()),
+            "192.0.2.53:53".parse().unwrap(),
             transport,
-            max_udp_payload: Edns::DEFAULT_PAYLOAD_SIZE,
-            received_at: Instant::now(),
-            client_address: None,
-            relays: Relays::PLAIN,
-            gate: None,
-        }
+            Edns::DEFAULT_PAYLOAD_SIZE,
+            Relays::PLAIN,
+        )
     }
 
     /// The bytes of the response to `query` under `ctx`.
@@ -1202,8 +1198,9 @@ mod tests {
             &[add("laptop.example.test", address())],
             true,
         );
-        let mut ctx = context("198.51.100.7", Transport::Tcp);
-        ctx.client_address = Some("192.0.2.1".parse().unwrap());
+        let ctx = context("198.51.100.7", Transport::Tcp)
+            .with_client_address("192.0.2.1".parse().unwrap())
+            .unwrap();
         let (message, _) = ask_with(&query, ctx).await;
         assert_eq!(message.rcode(), Rcode::NOTIMP);
         assert!(
@@ -1514,9 +1511,10 @@ mod tests {
             ..service.inner.policy.load().settings.clone()
         };
         let service = service.built_with(settings);
-        let context = |client: &str, transport| QueryContext {
-            client_address: Some(client.parse().unwrap()),
-            ..context("203.0.113.9", transport)
+        let context = |client: &str, transport| {
+            context("203.0.113.9", transport)
+                .with_client_address(client.parse().unwrap())
+                .expect("a claim a rule can name")
         };
         for (client, asked, updated) in [
             ("::ffff:192.0.2.1", Rcode::NOERROR, Rcode::NOTAUTH),
@@ -1709,10 +1707,7 @@ mod tests {
             },
         );
         let query = update("example.test", RecordType::SOA, &[], true);
-        let ctx = QueryContext {
-            max_udp_payload: 4096,
-            ..context("192.0.2.1", Transport::Udp)
-        };
+        let ctx = context("192.0.2.1", Transport::Udp).with_max_udp_payload(4096);
         let mut out = Vec::new();
         assert_eq!(
             service.handle(&query, ctx, &mut out).await,
@@ -2654,12 +2649,10 @@ mod tests {
         ));
         let proxy: IpAddr = "192.0.2.200".parse().unwrap();
         let claimed = || {
-            QueryContext {
-                client: crate::tests::peer(std::net::SocketAddr::new(proxy, 40000)),
-                ..context("192.0.2.1", Transport::Tcp)
-            }
-            .with_client_address("192.0.2.1".parse().unwrap())
-            .unwrap()
+            context("192.0.2.1", Transport::Tcp)
+                .with_client(crate::tests::peer(std::net::SocketAddr::new(proxy, 40000)))
+                .with_client_address("192.0.2.1".parse().unwrap())
+                .unwrap()
         };
         let owner = "laptop.example.test";
         let mut badvers = update(

@@ -145,14 +145,16 @@ async fn a_deny_entry_added_while_a_request_waits_refuses_its_claim() {
         http_trust: crate::tests::access_list(&["198.51.100.0/24"]),
         ..zoned_settings()
     });
-    let claimed = || QueryContext {
-        client: crate::tests::peer("198.51.100.7:40000".parse().expect("an address")),
-        relays: Relays::Ip {
-            proxy_header: false,
-            http: claim("198.51.100.7", Some("X-Forwarded-For")),
-        },
-        gate: Some(Arc::new(ConnectionGate::default())),
-        ..context(Transport::Https)
+    let claimed = || {
+        context(Transport::Https)
+            .with_client(crate::tests::peer(
+                "198.51.100.7:40000".parse().expect("an address"),
+            ))
+            .with_relays(Relays::Ip {
+                proxy_header: false,
+                http: claim("198.51.100.7", Some("X-Forwarded-For")),
+            })
+            .with_gate(Arc::new(ConnectionGate::default()))
     };
     let query = query_for(b"\x07example\x04test\x00", RecordType::A);
     let mut out = Vec::new();
@@ -187,17 +189,17 @@ async fn a_revoked_claim_closes_the_connection_with_no_answer() {
         ..zoned_settings()
     });
     let gate = Arc::new(ConnectionGate::default());
-    let relayed = || QueryContext {
-        client: crate::tests::peer(SocketAddr::new(
-            BALANCER.parse().expect("an address"),
-            40000,
-        )),
-        relays: Relays::Ip {
-            proxy_header: true,
-            http: None,
-        },
-        gate: Some(Arc::clone(&gate)),
-        ..context(Transport::Tcp)
+    let relayed = || {
+        context(Transport::Tcp)
+            .with_client(crate::tests::peer(SocketAddr::new(
+                BALANCER.parse().expect("an address"),
+                40000,
+            )))
+            .with_relays(Relays::Ip {
+                proxy_header: true,
+                http: None,
+            })
+            .with_gate(Arc::clone(&gate))
     };
     let query = query_for(b"\x07example\x04test\x00", RecordType::A);
     let mut out = Vec::new();
@@ -242,18 +244,18 @@ async fn a_request_with_no_query_is_admitted_as_a_query_is() {
         ..zoned_settings()
     });
     let gate = Arc::new(ConnectionGate::default());
-    let relayed = || QueryContext {
-        client: crate::tests::peer(SocketAddr::new(
-            BALANCER.parse().expect("an address"),
-            40000,
-        )),
-        relays: Relays::Ip {
-            proxy_header: true,
-            http: None,
-        },
-        gate: Some(Arc::clone(&gate)),
-        ..context(Transport::Https)
+    let ungated = || {
+        context(Transport::Https)
+            .with_client(crate::tests::peer(SocketAddr::new(
+                BALANCER.parse().expect("an address"),
+                40000,
+            )))
+            .with_relays(Relays::Ip {
+                proxy_header: true,
+                http: None,
+            })
     };
+    let relayed = || ungated().with_gate(Arc::clone(&gate));
     let before = tokio::time::Instant::now();
     let admitted = service.admit_request(&relayed()).expect("admitted");
     assert!(admitted >= before + zoned_settings().deadline);
@@ -272,9 +274,6 @@ async fn a_request_with_no_query_is_admitted_as_a_query_is() {
 
     service.reload(Revision::new(3), running);
     assert_eq!(service.admit_request(&relayed()), None, "a drained gate");
-    let gateless = QueryContext {
-        gate: None,
-        ..relayed()
-    };
+    let gateless = ungated();
     assert!(service.admit_request(&gateless).is_some());
 }

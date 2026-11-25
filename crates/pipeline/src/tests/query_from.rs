@@ -47,10 +47,7 @@ async fn asked(
         query[2] = 0x00;
     }
     let ip: std::net::IpAddr = client.parse().expect("a valid address");
-    let ctx = QueryContext {
-        client: crate::tests::peer(SocketAddr::new(ip, 53535)),
-        ..context(transport)
-    };
+    let ctx = context(transport).with_client(crate::tests::peer(SocketAddr::new(ip, 53535)));
     let mut out = Vec::new();
     service.handle(&query, ctx, &mut out).await;
     let message = Message::parse(&out).expect("a response").into_owned();
@@ -582,10 +579,7 @@ const REVERSE: &str = "$TTL 300\n\
 /// The bytes of the answer to `name` of type `qtype` from `client` over UDP.
 async fn bytes_of(service: &DnsService, name: &[u8], qtype: RecordType, client: &str) -> Vec<u8> {
     let ip: std::net::IpAddr = client.parse().expect("a valid address");
-    let ctx = QueryContext {
-        client: crate::tests::peer(SocketAddr::new(ip, 53535)),
-        ..context(Transport::Udp)
-    };
+    let ctx = context(Transport::Udp).with_client(crate::tests::peer(SocketAddr::new(ip, 53535)));
     let mut out = Vec::new();
     service.handle(&query_for(name, qtype), ctx, &mut out).await;
     out
@@ -704,10 +698,7 @@ async fn answering_at(records: Vec<Record<'static>>) -> (std::net::SocketAddr, A
 /// The bytes of the answer to `query` from `client` over UDP.
 async fn raw(service: &DnsService, query: &[u8], client: &str) -> Vec<u8> {
     let ip: std::net::IpAddr = client.parse().expect("a valid address");
-    let ctx = QueryContext {
-        client: crate::tests::peer(SocketAddr::new(ip, 53535)),
-        ..context(Transport::Udp)
-    };
+    let ctx = context(Transport::Udp).with_client(crate::tests::peer(SocketAddr::new(ip, 53535)));
     let mut out = Vec::new();
     service.handle(query, ctx, &mut out).await;
     out
@@ -1004,16 +995,14 @@ async fn the_list_reads_the_address_that_a_proxy_names() {
         (outside_balancer, OUTSIDE, Rcode::REFUSED),
     ] {
         let peer: std::net::IpAddr = peer.parse().expect("an address");
-        let ctx = QueryContext {
-            client: crate::tests::peer(SocketAddr::new(peer, 53535)),
-            relays: Relays::Ip {
+        let ctx = context(Transport::Udp)
+            .with_client(crate::tests::peer(SocketAddr::new(peer, 53535)))
+            .with_relays(Relays::Ip {
                 proxy_header: true,
                 http: None,
-            },
-            ..context(Transport::Udp)
-        }
-        .with_client_address(claimed.parse().expect("an address"))
-        .expect("a claim this test makes");
+            })
+            .with_client_address(claimed.parse().expect("an address"))
+            .expect("a claim this test makes");
         let mut out = Vec::new();
         let response = service.handle(&query, ctx, &mut out).await;
         assert_eq!(response, Response::Answered, "{peer} naming {claimed}");

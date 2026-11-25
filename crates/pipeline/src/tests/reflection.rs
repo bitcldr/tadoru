@@ -90,10 +90,7 @@ fn reflecting() -> DnsService {
 
 fn ctx(client: &str, transport: Transport) -> QueryContext {
     let ip: std::net::IpAddr = client.parse().expect("an address");
-    QueryContext {
-        client: crate::tests::peer(SocketAddr::new(ip, 53535)),
-        ..context(transport)
-    }
+    context(transport).with_client(crate::tests::peer(SocketAddr::new(ip, 53535)))
 }
 
 async fn ask_from(

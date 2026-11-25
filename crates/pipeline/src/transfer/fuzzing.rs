@@ -157,16 +157,15 @@ pub async fn stream_for_fuzzing(data: &[u8]) -> Option<Result<(), String>> {
 
 /// The context of a query from `sender` over `transport`.
 fn context(sender: [u8; 4], transport: Transport, server_limit: u16) -> Option<QueryContext> {
-    Some(QueryContext {
-        client: crate::PeerAddress::new(SocketAddr::from((sender, 53535)))?,
-        arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
+    let client = crate::PeerAddress::new(SocketAddr::from((sender, 53535)))?;
+    let arrived_on = SocketAddr::from(([192, 0, 2, 53], 53));
+    Some(QueryContext::new(
+        client,
+        arrived_on,
         transport,
-        max_udp_payload: server_limit,
-        received_at: std::time::Instant::now(),
-        client_address: None,
-        relays: Relays::PLAIN,
-        gate: None,
-    })
+        server_limit,
+        Relays::PLAIN,
+    ))
 }
 
 /// What `service` does with `query`: through `handle_stream` over a stream, and through `handle`,
@@ -177,7 +176,7 @@ async fn entered(
     context: QueryContext,
     out: &mut Vec<u8>,
 ) -> Streamed {
-    match context.transport {
+    match context.transport() {
         Transport::Udp => Streamed::Once(service.handle(query, context, out).await),
         _ => service.handle_stream(query, context, out).await,
     }
@@ -782,16 +781,13 @@ mod tests {
     /// stranger, as one message.
     async fn answer_of(query: &[u8], transport: Transport, named: bool) -> Vec<u8> {
         let sender = if named { NAMED } else { STRANGER };
-        let context = QueryContext {
-            client: crate::PeerAddress::new(SocketAddr::from((sender, 53535))).unwrap(),
-            arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
+        let context = QueryContext::new(
+            crate::PeerAddress::new(SocketAddr::from((sender, 53535))).unwrap(),
+            SocketAddr::from(([192, 0, 2, 53], 53)),
             transport,
-            max_udp_payload: 1232,
-            received_at: std::time::Instant::now(),
-            client_address: None,
-            relays: Relays::PLAIN,
-            gate: None,
-        };
+            1232,
+            Relays::PLAIN,
+        );
         let mut out = Vec::new();
         let service = DnsService::new()
             .with_zones(zones())
@@ -933,16 +929,13 @@ mod tests {
     #[tokio::test]
     async fn nothing_follows_the_end_of_a_transfer() {
         let query = wire(&query("home.arpa", RecordType::AXFR, None));
-        let context = QueryContext {
-            client: crate::PeerAddress::new(SocketAddr::from((NAMED, 53535))).unwrap(),
-            arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
-            transport: Transport::Tcp,
-            max_udp_payload: 1232,
-            received_at: std::time::Instant::now(),
-            client_address: None,
-            relays: Relays::PLAIN,
-            gate: None,
-        };
+        let context = QueryContext::new(
+            crate::PeerAddress::new(SocketAddr::from((NAMED, 53535))).unwrap(),
+            SocketAddr::from(([192, 0, 2, 53], 53)),
+            Transport::Tcp,
+            1232,
+            Relays::PLAIN,
+        );
         let mut out = Vec::new();
         let service = DnsService::new()
             .with_zones(zones())

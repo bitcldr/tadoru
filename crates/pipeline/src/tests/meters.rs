@@ -57,10 +57,7 @@ fn ask(
     client: &str,
 ) -> Rcode {
     let ip: std::net::IpAddr = client.parse().expect("a valid address");
-    let ctx = QueryContext {
-        client: crate::tests::peer(SocketAddr::new(ip, 53535)),
-        ..context(transport)
-    };
+    let ctx = context(transport).with_client(crate::tests::peer(SocketAddr::new(ip, 53535)));
     let mut out = Vec::new();
     let outcome = runtime.block_on(service.handle(query, ctx, &mut out));
     assert_eq!(outcome, Response::Answered, "it answered nothing");

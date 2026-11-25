@@ -246,10 +246,10 @@ fn named(text: &str) -> Vec<u8> {
 }
 
 fn from(client: &str) -> QueryContext {
-    QueryContext {
-        client: crate::tests::peer(SocketAddr::new(client.parse().expect("an address"), 53535)),
-        ..context(Transport::Udp)
-    }
+    context(Transport::Udp).with_client(crate::tests::peer(SocketAddr::new(
+        client.parse().expect("an address"),
+        53535,
+    )))
 }
 
 /// Cached answers spend no resolution budget. With a budget of one, the one miss warms

@@ -5,10 +5,10 @@ const PROXY: &str = "192.0.2.200";
 const CLAIMED: &str = "198.51.100.7";
 
 fn from_proxy() -> QueryContext {
-    QueryContext {
-        client: crate::tests::peer(SocketAddr::new(PROXY.parse().expect("an address"), 40000)),
-        ..context(Transport::Https)
-    }
+    context(Transport::Https).with_client(crate::tests::peer(SocketAddr::new(
+        PROXY.parse().expect("an address"),
+        40000,
+    )))
 }
 
 fn claiming(client: &str) -> QueryContext {

@@ -6,13 +6,10 @@ const BALANCER: &str = "203.0.113.1";
 const CLAIMED: &str = "192.0.2.10";
 
 fn from_balancer() -> QueryContext {
-    QueryContext {
-        client: crate::tests::peer(SocketAddr::new(
-            BALANCER.parse().expect("an address"),
-            40000,
-        )),
-        ..context(Transport::Tcp)
-    }
+    context(Transport::Tcp).with_client(crate::tests::peer(SocketAddr::new(
+        BALANCER.parse().expect("an address"),
+        40000,
+    )))
 }
 
 fn claiming(client: &str) -> QueryContext {
@@ -97,13 +94,14 @@ async fn a_row_from_the_unix_socket_names_no_relay() {
         .with_query_log(telemetry.log.clone())
         .built_with(zoned_settings());
     let header = service.settings().http_client_header.clone();
-    let socket = QueryContext {
-        client: crate::tests::peer(SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), 0)),
-        relays: Relays::UnixSocket { header },
-        ..context(Transport::Https)
-    }
-    .with_client_address(CLAIMED.parse().expect("an address"))
-    .expect("a client address");
+    let socket = context(Transport::Https)
+        .with_client(crate::tests::peer(SocketAddr::new(
+            std::net::Ipv4Addr::LOCALHOST.into(),
+            0,
+        )))
+        .with_relays(Relays::UnixSocket { header })
+        .with_client_address(CLAIMED.parse().expect("an address"))
+        .expect("a client address");
     let (response, _) = ask(&service, &named("example.test"), socket).await;
     assert_eq!(response, Response::Answered);
     let rows = wait_for_rows(&telemetry.store, 1);
@@ -225,10 +223,7 @@ async fn one_address_is_one_client_through_either_header() {
                     ),
                     ..zoned_settings()
                 });
-            let ctx = QueryContext {
-                transport,
-                ..claiming("198.51.100.7")
-            };
+            let ctx = claiming("198.51.100.7").with_transport(transport);
             ask(&service, query, ctx).await;
             let rows = wait_for_rows(&telemetry.store, 1);
             assert_eq!(rows[0].client_name.as_deref(), Some(want), "{transport:?}");
@@ -272,14 +267,8 @@ async fn both_forms_of_one_client_are_one_client() {
                 clients: Arc::new(super::named("laptop", CLAIMED)),
                 ..zoned_settings()
             });
-        let plain = QueryContext {
-            transport,
-            ..claiming(CLAIMED)
-        };
-        let mapped = QueryContext {
-            transport,
-            ..claiming("::ffff:192.0.2.10")
-        };
+        let plain = claiming(CLAIMED).with_transport(transport);
+        let mapped = claiming("::ffff:192.0.2.10").with_transport(transport);
         assert_eq!(plain.client_ip(), mapped.client_ip());
         let (_, out) = ask(&service, &away, mapped.clone()).await;
         assert_ne!(
@@ -411,11 +400,13 @@ mod updates {
         relays: Relays,
         claimed: Option<&str>,
     ) -> QueryContext {
-        QueryContext {
-            client: crate::tests::peer(SocketAddr::new(peer.parse().expect("an address"), 40000)),
-            relays,
-            client_address: claimed.map(|claimed| claimed.parse().expect("an address")),
-            ..context(transport)
+        let peer = crate::tests::peer(SocketAddr::new(peer.parse().expect("an address"), 40000));
+        let ctx = context(transport).with_client(peer).with_relays(relays);
+        match claimed {
+            Some(claimed) => ctx
+                .with_client_address(claimed.parse().expect("an address"))
+                .expect("a claim a rule can name"),
+            None => ctx,
         }
     }
 
@@ -541,7 +532,7 @@ mod updates {
             from(BALANCER, Transport::Tls, header, Some(CLAIMED)),
             from(CLAIMED, Transport::Quic, quic, None),
         ] {
-            let transport = ctx.transport;
+            let transport = ctx.transport();
             let (service, mut requests) = served();
             let query = adding("example.test", "laptop.example.test");
             let answer = sent(&service, &mut requests, query, ctx).await;

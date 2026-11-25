@@ -159,3 +159,39 @@ async fn a_mapped_claim_is_one_client_through_handle() {
     assert_eq!(named_as("branch"), 2, "{claimed:?}");
     assert_eq!(named_as("laptop"), 2, "{claimed:?}");
 }
+
+/// The lines of the fields of `QueryContext` in `source` that are public, in any form.
+fn public_fields(source: &str) -> Vec<String> {
+    let start = source
+        .find("pub struct QueryContext {")
+        .expect("the struct is in its file");
+    let body = &source[start..];
+    let end = body.find("\n}\n").expect("the struct ends");
+    body[..end]
+        .lines()
+        .skip(1)
+        .map(str::trim)
+        .filter(|line| line.starts_with("pub ") || line.starts_with("pub("))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// No field of `QueryContext` is public, not even to this crate, so a module of this crate cannot
+/// set the claimed address without its clean either. The doc tests of the struct hold the same
+/// rule for other crates. The control is the same text with one field made `pub(crate)`, which
+/// the check finds.
+#[test]
+fn no_field_of_the_context_is_public() {
+    let source = include_str!("../context.rs");
+    assert_eq!(public_fields(source), Vec::<String>::new());
+    let opened = source.replacen(
+        "    client_address: Option<IpAddr>,",
+        "    pub(crate) client_address: Option<IpAddr>,",
+        1,
+    );
+    assert_ne!(opened, source, "the control found no field to open");
+    assert_eq!(
+        public_fields(&opened),
+        ["pub(crate) client_address: Option<IpAddr>,"]
+    );
+}

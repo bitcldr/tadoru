@@ -113,16 +113,13 @@ fn aged_records_lose_the_seconds_spent() {
 }
 
 fn context(transport: Transport) -> QueryContext {
-    QueryContext {
-        client: crate::tests::peer("192.0.2.1:53535".parse().expect("valid address")),
-        arrived_on: "192.0.2.53:53".parse().expect("valid address"),
+    QueryContext::new(
+        crate::tests::peer("192.0.2.1:53535".parse().expect("valid address")),
+        "192.0.2.53:53".parse().expect("valid address"),
         transport,
-        max_udp_payload: Edns::DEFAULT_PAYLOAD_SIZE,
-        received_at: Instant::now(),
-        client_address: None,
-        relays: Relays::PLAIN,
-        gate: None,
-    }
+        Edns::DEFAULT_PAYLOAD_SIZE,
+        Relays::PLAIN,
+    )
 }
 
 /// A recursion access list that holds every client, of either family.
@@ -285,10 +282,9 @@ async fn a_client_outside_the_list_is_refused_for_the_home_arpa_ds_query() {
     let service = service.built_with(settings);
     let query = query_with_dnssec_ok(b"\x04home\x04arpa\x00", RecordType::DS);
 
-    let outside = QueryContext {
-        client: crate::tests::peer("198.51.100.9:53535".parse().expect("valid address")),
-        ..context(Transport::Udp)
-    };
+    let outside = context(Transport::Udp).with_client(crate::tests::peer(
+        "198.51.100.9:53535".parse().expect("valid address"),
+    ));
     let mut out = Vec::new();
     service.handle(&query, outside, &mut out).await;
     assert_eq!(
@@ -330,10 +326,7 @@ async fn answer_within(
     server_limit: u16,
 ) -> (Response, Vec<u8>) {
     let mut out = Vec::new();
-    let ctx = QueryContext {
-        max_udp_payload: server_limit,
-        ..context(transport)
-    };
+    let ctx = context(transport).with_max_udp_payload(server_limit);
     let service = service();
     service.reload(
         Revision::new(1),
@@ -513,8 +506,8 @@ fn built(each: &[(&str, &str, &str)], served: zone::Served) -> Arc<zone::Zones> 
 fn the_observed_part_carries_the_socket_and_nothing_else() {
     let ctx = context(Transport::Tcp);
     let observed = ctx.observed();
-    assert_eq!(observed.client, ctx.client);
-    assert_eq!(observed.arrived_on, ctx.arrived_on);
+    assert_eq!(observed.client, ctx.client());
+    assert_eq!(observed.arrived_on, ctx.arrived_on());
     assert_eq!(observed.transport, Transport::Tcp);
 }
 
@@ -4876,10 +4869,9 @@ fn a_local_alias_to_a_blocked_target_is_blocked_once() {
 async fn the_answer_side_test_does_not_run_outside_the_recursion_list() {
     let query = query_for(b"\x04away\x07example\x04test\x00", RecordType::A);
     // A stranger, for a name a zone of this server holds.
-    let outside = QueryContext {
-        client: crate::tests::peer("198.51.100.7:53535".parse().expect("valid address")),
-        ..context(Transport::Udp)
-    };
+    let outside = context(Transport::Udp).with_client(crate::tests::peer(
+        "198.51.100.7:53535".parse().expect("valid address"),
+    ));
 
     // With the switch on and with it off, because the row value carried both cases.
     for switch in [
@@ -5688,10 +5680,7 @@ async fn answer_as(service: &DnsService, query: &[u8], client: &str) -> Message<
     // Built from the parsed address rather than a formatted string, so a v6 address does
     // not turn into a socket address text cannot tell from a v4 one with extra colons.
     let ip: std::net::IpAddr = client.parse().expect("a valid address");
-    let ctx = QueryContext {
-        client: crate::tests::peer(SocketAddr::new(ip, 53535)),
-        ..context(Transport::Udp)
-    };
+    let ctx = context(Transport::Udp).with_client(crate::tests::peer(SocketAddr::new(ip, 53535)));
     let outcome = service.handle(query, ctx, &mut out).await;
     assert_eq!(outcome, Response::Answered, "it answered nothing");
     Message::parse(&out)
@@ -6496,10 +6485,7 @@ async fn the_designation_answers_the_set_of_the_address_asked() {
 #[tokio::test]
 async fn the_designation_answers_nodata_outside_its_conditions() {
     let service = designating(with_dead_upstream(service()).await);
-    let elsewhere = QueryContext {
-        arrived_on: "192.0.2.54:53".parse().unwrap(),
-        ..context(Transport::Udp)
-    };
+    let elsewhere = context(Transport::Udp).with_arrived_on("192.0.2.54:53".parse().unwrap());
     let mut out = Vec::new();
     let outcome = service
         .handle(
@@ -6610,10 +6596,7 @@ async fn a_blocklist_entry_for_resolver_arpa_changes_no_answer() {
     assert_nodata(&answer, "no designation");
 
     let other = blocked().await;
-    let elsewhere = QueryContext {
-        arrived_on: "192.0.2.54:53".parse().unwrap(),
-        ..context(Transport::Udp)
-    };
+    let elsewhere = context(Transport::Udp).with_arrived_on("192.0.2.54:53".parse().unwrap());
     let mut out = Vec::new();
     other
         .handle(
@@ -6694,10 +6677,7 @@ async fn a_client_that_follows_the_records_keeps_its_group() {
         },
     );
     let ask = |arrived_on: &str, transport, name: &'static [u8], qtype| {
-        let ctx = QueryContext {
-            arrived_on: arrived_on.parse().unwrap(),
-            ..context(transport)
-        };
+        let ctx = context(transport).with_arrived_on(arrived_on.parse().unwrap());
         let service = &service;
         async move {
             let mut out = Vec::new();
@@ -7281,16 +7261,14 @@ async fn a_relay_loses_the_records_it_cannot_follow() {
             ..settings_of(&service)
         },
     );
-    let ctx = QueryContext {
-        client: crate::tests::peer("192.0.2.40:4000".parse().unwrap()),
-        relays: Relays::Ip {
+    let ctx = context(Transport::Udp)
+        .with_client(crate::tests::peer("192.0.2.40:4000".parse().unwrap()))
+        .with_relays(Relays::Ip {
             proxy_header: true,
             http: None,
-        },
-        ..context(Transport::Udp)
-    }
-    .with_client_address("192.0.2.41".parse().unwrap())
-    .unwrap();
+        })
+        .with_client_address("192.0.2.41".parse().unwrap())
+        .unwrap();
     let mut out = Vec::new();
     service.handle(&query, ctx, &mut out).await;
     assert_nodata(
@@ -17627,10 +17605,9 @@ async fn a_client_outside_the_list_is_refused_for_a_forwarded_name() {
     );
 
     // A stranger on the internet, for the same name.
-    let outside = QueryContext {
-        client: crate::tests::peer("198.51.100.7:53535".parse().expect("valid address")),
-        ..context(Transport::Udp)
-    };
+    let outside = context(Transport::Udp).with_client(crate::tests::peer(
+        "198.51.100.7:53535".parse().expect("valid address"),
+    ));
     let mut out = Vec::new();
     service.handle(&query, outside, &mut out).await;
     let message = Message::parse(&out).unwrap();
@@ -17641,10 +17618,9 @@ async fn a_client_outside_the_list_is_refused_for_a_forwarded_name() {
     );
 
     // The same name, for a client of the house, reaches the router.
-    let inside = QueryContext {
-        client: crate::tests::peer("10.0.0.5:53535".parse().expect("valid address")),
-        ..context(Transport::Udp)
-    };
+    let inside = context(Transport::Udp).with_client(crate::tests::peer(
+        "10.0.0.5:53535".parse().expect("valid address"),
+    ));
     let mut out = Vec::new();
     service.handle(&query, inside, &mut out).await;
     assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::NOERROR);
@@ -20179,8 +20155,8 @@ fn each_update_counts_by_its_result() {
         let (service, add) = (service.clone(), add.clone());
         async move {
             let mut out = Vec::new();
-            let mut ctx = context(Transport::Udp);
-            ctx.client = crate::tests::peer(format!("{client}:53535").parse().expect("an address"));
+            let peer = crate::tests::peer(format!("{client}:53535").parse().expect("an address"));
+            let ctx = context(Transport::Udp).with_client(peer);
             service.handle(&add, ctx, &mut out).await;
         }
     };
@@ -20676,10 +20652,9 @@ async fn a_refusal_is_not_larger_than_the_query() {
     let service = housebound(Vec::new());
     let query = query_for(b"\x07example\x03com\x00", RecordType::A);
     let mut out = Vec::new();
-    let ctx = QueryContext {
-        client: crate::tests::peer("198.51.100.7:53535".parse().expect("a valid address")),
-        ..context(Transport::Udp)
-    };
+    let ctx = context(Transport::Udp).with_client(crate::tests::peer(
+        "198.51.100.7:53535".parse().expect("a valid address"),
+    ));
 
     service.handle(&query, ctx, &mut out).await;
 
@@ -20715,9 +20690,10 @@ async fn a_refusal_is_not_larger_than_the_query() {
 #[tokio::test]
 async fn a_compressed_question_expands_when_the_refusal_writes_it_out() {
     let service = housebound(Vec::new());
-    let ctx = || QueryContext {
-        client: crate::tests::peer("198.51.100.7:53535".parse().expect("a valid address")),
-        ..context(Transport::Udp)
+    let ctx = || {
+        context(Transport::Udp).with_client(crate::tests::peer(
+            "198.51.100.7:53535".parse().expect("a valid address"),
+        ))
     };
 
     // Header: the ID reads as the name, no flags, one question. Then the question: a pointer

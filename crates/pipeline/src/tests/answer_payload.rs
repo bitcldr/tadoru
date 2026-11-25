@@ -52,10 +52,7 @@ async fn ask(service: &DnsService, query: &[u8], transport: Transport) -> Vec<u8
 
 /// [`ask`], under the cap `cap` of a listener.
 async fn ask_under(service: &DnsService, query: &[u8], transport: Transport, cap: u16) -> Vec<u8> {
-    let ctx = QueryContext {
-        max_udp_payload: cap,
-        ..context(transport)
-    };
+    let ctx = context(transport).with_max_udp_payload(cap);
     let mut out = Vec::new();
     let response = match transport.is_datagram() {
         true => service.handle(query, ctx, &mut out).await,
@@ -247,10 +244,7 @@ async fn at_1232_the_answers_are_those_of_before() {
     ] {
         for transport in [Transport::Udp, Transport::Tcp] {
             let now = ask(&service, &query, transport).await;
-            let ctx = QueryContext {
-                max_udp_payload: Edns::DEFAULT_PAYLOAD_SIZE,
-                ..context(transport)
-            };
+            let ctx = context(transport).with_max_udp_payload(Edns::DEFAULT_PAYLOAD_SIZE);
             let mut before = Vec::new();
             service.handle(&query, ctx, &mut before).await;
             assert_eq!(now, before, "{transport:?}");

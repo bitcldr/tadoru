@@ -638,13 +638,10 @@ async fn the_encrypted_list_decides_a_query_over_tls() {
         let service = service.clone();
         async move {
             let mut out = Vec::new();
-            let ctx = QueryContext {
-                client: crate::tests::peer(SocketAddr::new(
-                    INSIDE.parse().expect("an address"),
-                    53535,
-                )),
-                ..context(transport)
-            };
+            let ctx = context(transport).with_client(crate::tests::peer(SocketAddr::new(
+                INSIDE.parse().expect("an address"),
+                53535,
+            )));
             service
                 .handle(&query("www.example.com"), ctx, &mut out)
                 .await;
@@ -800,12 +797,12 @@ async fn a_costly_failure_holds_the_prefix_off_for_a_second() {
 /// client its PROXY header named.
 async fn answer_behind(service: &DnsService, query: &[u8], claimed: &str) -> Message<'static> {
     let mut out = Vec::new();
-    let ctx = QueryContext {
-        client: crate::tests::peer("203.0.113.1:40000".parse().expect("an address")),
-        ..context(Transport::Tcp)
-    }
-    .with_client_address(claimed.parse().expect("an address"))
-    .expect("a client address");
+    let ctx = context(Transport::Tcp)
+        .with_client(crate::tests::peer(
+            "203.0.113.1:40000".parse().expect("an address"),
+        ))
+        .with_client_address(claimed.parse().expect("an address"))
+        .expect("a client address");
     let outcome = service.handle(query, ctx, &mut out).await;
     assert_eq!(outcome, Response::Answered, "it answered nothing");
     Message::parse(&out)
@@ -1352,12 +1349,12 @@ async fn the_outgoing_subnet_comes_from_the_claimed_client() {
         },
     );
     let behind = |client: &str| {
-        QueryContext {
-            client: crate::tests::peer("192.0.2.200:40000".parse().expect("an address")),
-            ..context(Transport::Https)
-        }
-        .with_client_address(client.parse().expect("an address"))
-        .expect("a client address")
+        context(Transport::Https)
+            .with_client(crate::tests::peer(
+                "192.0.2.200:40000".parse().expect("an address"),
+            ))
+            .with_client_address(client.parse().expect("an address"))
+            .expect("a client address")
     };
     for (client, walks) in [("93.184.216.34", 1), ("93.184.1.1", 1), ("94.1.1.1", 2)] {
         let mut out = Vec::new();
@@ -1441,12 +1438,10 @@ async fn a_mapped_claim_meets_ecs_as_its_ipv4_address() {
         },
     );
     let behind = |client: &str| {
-        QueryContext {
-            client: crate::tests::peer("192.0.2.200:40000".parse().unwrap()),
-            ..context(Transport::Https)
-        }
-        .with_client_address(client.parse().unwrap())
-        .unwrap()
+        context(Transport::Https)
+            .with_client(crate::tests::peer("192.0.2.200:40000".parse().unwrap()))
+            .with_client_address(client.parse().unwrap())
+            .unwrap()
     };
     let carrying = |text: &str| {
         let mut message = Message::parse(&query(text)).unwrap().into_owned();

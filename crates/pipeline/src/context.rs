@@ -2,8 +2,8 @@
 //! getters.
 //!
 //! The address that a relay claims for the client is cleaned once, by
-//! [`QueryContext::with_client_address`], and every reader gets that form. No field is public
-//! outside this crate, so no other crate can set an address that skipped the clean.
+//! [`QueryContext::with_client_address`], and every reader gets that form. No field is public, so
+//! no caller can set an address that skipped the clean.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -49,34 +49,35 @@ use crate::{ConnectionGate, PeerAddress, Relays, Transport};
 /// assert_eq!(context.client_address(), Some("192.0.2.1".parse().unwrap()));
 /// ```
 ///
-/// These tests hold the rule for other crates only.
+/// These tests hold the rule for other crates only. Inside this crate, a test that reads this
+/// file refuses a public field.
 #[derive(Debug, Clone)]
 pub struct QueryContext {
     /// The peer, as the socket reported it. The transport reads it through [`PeerAddress::new`]
     /// and drops a peer in the mapped form, which no socket of this server gives for a real
     /// client. The address a datagram is answered to stays with the transport, outside this type.
-    pub(crate) client: PeerAddress,
+    client: PeerAddress,
     /// The local address the query was sent to, which names the listener.
     ///
     /// Every transport knows it: a UDP worker reads it from its own socket, and
     /// a TCP transport reads it from the accepted connection.
-    pub(crate) arrived_on: SocketAddr,
-    pub(crate) transport: Transport,
+    arrived_on: SocketAddr,
+    transport: Transport,
     /// The largest UDP response this server will send, before the peer's own
     /// limit is taken into account. Ignored on a stream transport. A listener sets its cap, and
     /// [`DnsService::handle`](crate::DnsService::handle) lowers it to `edns_answer_payload` of
     /// the policy that answers, which is also the size that the OPT record of the answer offers.
-    pub(crate) max_udp_payload: u16,
-    pub(crate) received_at: Instant,
+    max_udp_payload: u16,
+    received_at: Instant,
     /// The address of the client behind a trusted proxy, which the proxy named in a header.
     /// `None` where nobody claimed one, and then `client` is the client. Only
     /// [`QueryContext::with_client_address`] sets it, so it is in its clean form.
-    pub(crate) client_address: Option<IpAddr>,
+    client_address: Option<IpAddr>,
     /// The claims the transport acted on, so that `handle` can check them against the policy that
     /// admits this query.
-    pub(crate) relays: Relays,
+    relays: Relays,
     /// The gate of the connection this query came on, or `None` for a datagram.
-    pub(crate) gate: Option<Arc<ConnectionGate>>,
+    gate: Option<Arc<ConnectionGate>>,
 }
 
 impl QueryContext {
@@ -143,6 +144,38 @@ impl QueryContext {
     #[must_use]
     pub(crate) const fn with_received_at(mut self, at: Instant) -> Self {
         self.received_at = at;
+        self
+    }
+
+    /// The same, from the peer `client`, for a test that asks from another peer.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn with_client(mut self, client: PeerAddress) -> Self {
+        self.client = client;
+        self
+    }
+
+    /// The same, to the listener at `arrived_on`, for a test of another listener.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn with_arrived_on(mut self, arrived_on: SocketAddr) -> Self {
+        self.arrived_on = arrived_on;
+        self
+    }
+
+    /// The same, over `transport`, for a test of another transport.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn with_transport(mut self, transport: Transport) -> Self {
+        self.transport = transport;
+        self
+    }
+
+    /// The same, with the cap `max_udp_payload` of another listener, for a test.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn with_max_udp_payload(mut self, max_udp_payload: u16) -> Self {
+        self.max_udp_payload = max_udp_payload;
         self
     }
 

@@ -104,16 +104,13 @@ pub async fn stranger_for_fuzzing(data: &[u8]) -> Option<Result<(), String>> {
     );
     let mut last = (Response::Drop, Vec::new());
     for _ in 0..3 {
-        let ctx = QueryContext {
-            client: crate::PeerAddress::new(SocketAddr::from((STRANGER, 53535)))?,
-            arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
-            transport: Transport::Udp,
-            max_udp_payload: server_limit,
-            received_at: std::time::Instant::now(),
-            client_address: None,
-            relays: Relays::PLAIN,
-            gate: None,
-        };
+        let ctx = QueryContext::new(
+            crate::PeerAddress::new(SocketAddr::from((STRANGER, 53535)))?,
+            SocketAddr::from(([192, 0, 2, 53], 53)),
+            Transport::Udp,
+            server_limit,
+            Relays::PLAIN,
+        );
         let mut out = Vec::new();
         let outcome = service.handle(query, ctx, &mut out).await;
         if outcome == Response::Drop && !out.is_empty() {
@@ -297,16 +294,13 @@ mod tests {
                 ..running
             },
         );
-        let ctx = QueryContext {
-            client: crate::PeerAddress::new(SocketAddr::from((STRANGER, 53535))).unwrap(),
-            arrived_on: SocketAddr::from(([192, 0, 2, 53], 53)),
-            transport: Transport::Udp,
-            max_udp_payload: 1232,
-            received_at: std::time::Instant::now(),
-            client_address: None,
-            relays: Relays::PLAIN,
-            gate: None,
-        };
+        let ctx = QueryContext::new(
+            crate::PeerAddress::new(SocketAddr::from((STRANGER, 53535))).unwrap(),
+            SocketAddr::from(([192, 0, 2, 53], 53)),
+            Transport::Udp,
+            1232,
+            Relays::PLAIN,
+        );
         let mut out = Vec::new();
         let outcome = service.handle(query, ctx, &mut out).await;
         assert!(past_the_bar(query, &outcome, &out).is_err());

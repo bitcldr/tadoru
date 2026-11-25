@@ -59,9 +59,10 @@ async fn a_stranger_is_refused_with_code_18_over_a_connection() {
     };
     let service = service.built_with(settings);
     let query = query_with_edns(b"\x07example\x03com\x00", RecordType::A, 1232);
-    let stranger = |transport| QueryContext {
-        client: crate::tests::peer("198.51.100.7:53535".parse().expect("a valid address")),
-        ..context(transport)
+    let stranger = |transport| {
+        context(transport).with_client(crate::tests::peer(
+            "198.51.100.7:53535".parse().expect("a valid address"),
+        ))
     };
 
     let mut out = Vec::new();

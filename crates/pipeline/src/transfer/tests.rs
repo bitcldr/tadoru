@@ -105,16 +105,13 @@ pub(super) fn example() -> DnsService {
 
 pub(super) fn context(client: &str, transport: Transport) -> QueryContext {
     let ip: IpAddr = client.parse().expect("an address this test wrote");
-    QueryContext {
-        client: crate::tests::peer(SocketAddr::new(ip, 53535)),
-        arrived_on: "192.0.2.53:53".parse().expect("an address"),
+    QueryContext::new(
+        crate::tests::peer(SocketAddr::new(ip, 53535)),
+        "192.0.2.53:53".parse().expect("an address"),
         transport,
-        max_udp_payload: Edns::DEFAULT_PAYLOAD_SIZE,
-        received_at: Instant::now(),
-        client_address: None,
-        relays: Relays::PLAIN,
-        gate: None,
-    }
+        Edns::DEFAULT_PAYLOAD_SIZE,
+        Relays::PLAIN,
+    )
 }
 
 /// A query for `name` of `qtype`, with an OPT record where `opt` is true.
@@ -302,13 +299,14 @@ async fn the_default_of_query_from_refuses_a_public_secondary_and_takes_a_privat
 /// form included. The inverse is refused.
 #[tokio::test]
 async fn the_requester_is_the_client_that_a_trusted_proxy_names() {
-    let behind = |relay: &str, claimed: &str| QueryContext {
-        client_address: Some(claimed.parse().expect("an address")),
-        relays: Relays::Ip {
-            proxy_header: true,
-            http: None,
-        },
-        ..context(relay, Transport::Tcp)
+    let behind = |relay: &str, claimed: &str| {
+        context(relay, Transport::Tcp)
+            .with_client_address(claimed.parse().expect("an address"))
+            .expect("a claim a rule can name")
+            .with_relays(Relays::Ip {
+                proxy_header: true,
+                http: None,
+            })
     };
     let trusting = |relays: &str| {
         let service = example();
