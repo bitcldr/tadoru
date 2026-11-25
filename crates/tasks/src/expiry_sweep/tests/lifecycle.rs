@@ -8,7 +8,7 @@ use super::tasks::{
     until,
 };
 use super::*;
-use ::tasks::aname::testing::Kept;
+use crate::aname::testing::Kept;
 
 /// Freeze `example-test`, so the sweep passes over it.
 fn freeze(manager: &config::ConfigManager) {

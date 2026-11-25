@@ -20,7 +20,7 @@ const TARGET: &str = "tadoru::expiry_sweep::task";
 const COALESCE: Duration = Duration::from_secs(1);
 
 /// What the task sweeps with.
-pub(crate) struct Sweeper {
+pub struct Sweeper {
     pub(crate) manager: Arc<ConfigManager>,
     pub(crate) live: Arc<config::Live>,
     pub(crate) clock: Arc<SharedClock>,
@@ -51,7 +51,7 @@ pub(crate) struct Sweeper {
 
 impl Sweeper {
     /// The sweeper of the server: `busy` says whether an update waits in the queue.
-    pub(crate) fn new(
+    pub fn new(
         manager: Arc<ConfigManager>,
         live: Arc<config::Live>,
         clock: Arc<SharedClock>,
@@ -93,13 +93,13 @@ pub(crate) struct Counts {
 }
 
 /// The task and its stop.
-pub(crate) struct Running {
+pub struct Running {
     stop: tokio::sync::watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
 }
 
 /// Start the task of `sweeper` on the runtime of the caller.
-pub(crate) fn start(sweeper: Sweeper) -> Running {
+pub fn start(sweeper: Sweeper) -> Running {
     let (stop, stopped) = tokio::sync::watch::channel(false);
     // Made before the spawn and moved into the task, so an abort before its first poll still
     // publishes its end.
@@ -273,7 +273,7 @@ impl Running {
 
     /// The stop: no sweep starts after it, and it returns once the sweep in flight has returned, so
     /// the zone clock can stop after it.
-    pub(crate) async fn stop(self) {
+    pub async fn stop(self) {
         let _ = self.stop.send(true);
         if let Err(error) = self.task.await {
             tracing::error!(

@@ -21,17 +21,17 @@ const TARGET: &str = "tadoru::zone_clock";
 
 /// How often the task ticks the clock: the step test, the bound of the clock against the wall, the
 /// end of a quiet hour and the hourly write.
-pub(crate) const EVERY: Duration = Duration::from_secs(60);
+pub const EVERY: Duration = Duration::from_secs(60);
 
 /// The clock of this run and the task that ticks it.
-pub(crate) struct Running {
-    pub(crate) shared: Arc<SharedClock>,
+pub struct Running {
+    pub shared: Arc<SharedClock>,
     ticking: tokio::task::JoinHandle<()>,
 }
 
 /// What the zones of the active generation say: a zone with `record_expiry`, frozen or stopped
 /// too, relies on the clock.
-pub(crate) fn reliance(zones: &zone::Zones) -> Reliance {
+pub fn reliance(zones: &zone::Zones) -> Reliance {
     match zones.iter().any(zone::Zone::record_expiry) {
         true => Reliance::RecordExpiry,
         false => Reliance::Nothing,
@@ -40,7 +40,7 @@ pub(crate) fn reliance(zones: &zone::Zones) -> Reliance {
 
 /// Start the clock on `state_root`, with the gate of the process, and its tick every `every`:
 /// [`EVERY`] in the server.
-pub(crate) fn start(
+pub fn start(
     state_root: &Path,
     zones: &zone::Zones,
     gate: Arc<ClockGate>,
@@ -83,7 +83,7 @@ pub(crate) async fn ticks(shared: Arc<SharedClock>, every: Duration) {
 impl Running {
     /// The clean stop: the tick ends first, then the clock clears its running mark. No write of
     /// the clock follows.
-    pub(crate) async fn stop(self) {
+    pub async fn stop(self) {
         self.ticking.abort();
         let _ = self.ticking.await;
         let shared = self.shared;

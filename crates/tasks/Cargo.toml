@@ -46,8 +46,14 @@ tokio = { workspace = true, features = ["net", "rt-multi-thread", "test-util"] }
 tracing-subscriber.workspace = true
 # The counts that the tests read.
 metrics-exporter-prometheus.workspace = true
-# The state root of the tests of the stubs that learn.
+# The state root of the tests of the stubs that learn, of the zone clock and of the expiry sweep.
 tempfile.workspace = true
+# The hook of `config` that makes the next new journal fail, for the tests of the expiry sweep.
+config = { workspace = true, features = ["test-support"] }
+# The rows and the health that the API shows, which the tests of the expiry sweep hold its report
+# to, and their JSON.
+api.workspace = true
+serde_json.workspace = true
 
 [features]
 # The fixtures that the tests of the binary use, in a build with debug assertions only.

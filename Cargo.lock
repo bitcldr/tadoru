@@ -2913,6 +2913,7 @@ dependencies = [
 name = "tasks"
 version = "0.1.0"
 dependencies = [
+ "api",
  "arc-swap",
  "config",
  "dns-proto",
@@ -2921,6 +2922,7 @@ dependencies = [
  "pipeline",
  "resolver",
  "ring",
+ "serde_json",
  "tadoru-core",
  "tempfile",
  "tokio",

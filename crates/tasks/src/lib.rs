@@ -3,8 +3,10 @@
 //! ACME nor the API, and only the binary names this crate.
 
 pub mod aname;
+pub mod expiry_sweep;
 pub mod learned;
 pub mod notify;
+pub mod zone_clock;
 
 /// Seconds since the Unix epoch, for the rows the command log stamps.
 ///

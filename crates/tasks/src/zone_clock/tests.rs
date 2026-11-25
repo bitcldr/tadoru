@@ -314,7 +314,7 @@ fn a_daily_warning_goes_once_a_day() {
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn a_write_that_keeps_failing_warns_once() {
-    let kept = tasks::aname::testing::Kept::default();
+    let kept = crate::aname::testing::Kept::default();
     let _log = tracing::subscriber::set_default(kept.subscriber(tracing::Level::WARN));
     let dir = tempfile::tempdir().unwrap();
     let controls = Controls::new(at(T));
@@ -346,7 +346,7 @@ async fn a_write_that_keeps_failing_warns_once() {
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn a_write_that_takes_ends_the_limit_of_the_warning() {
-    let kept = tasks::aname::testing::Kept::default();
+    let kept = crate::aname::testing::Kept::default();
     let _log = tracing::subscriber::set_default(kept.subscriber(tracing::Level::WARN));
     let dir = tempfile::tempdir().unwrap();
     let controls = Controls::new(at(T));

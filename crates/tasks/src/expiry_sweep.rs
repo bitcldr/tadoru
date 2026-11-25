@@ -14,4 +14,4 @@ mod task;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
 
-pub(crate) use task::{Sweeper, start};
+pub use task::{Sweeper, start};

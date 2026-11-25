@@ -12,11 +12,7 @@ use std::path::{Path, PathBuf};
 
 /// The files of the tasks, each as a path below `tadoru/src/`. A file that is not there any more
 /// has moved to the crate `tasks`, and the scan of that folder reads it.
-const FILES: [&str; 10] = [
-    "zone_clock.rs",
-    "expiry_sweep.rs",
-    "expiry_sweep/schedule.rs",
-    "expiry_sweep/task.rs",
+const FILES: [&str; 6] = [
     "negative.rs",
     "anchors.rs",
     "snapshots.rs",

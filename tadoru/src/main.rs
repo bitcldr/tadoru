@@ -17,7 +17,7 @@ mod commit;
 mod designation;
 mod dns01_wait;
 mod dns_client_route;
-mod expiry_sweep;
+use tasks::expiry_sweep;
 mod host_name;
 use tasks::learned;
 mod listeners;
@@ -40,7 +40,7 @@ mod tlsa;
 mod transfer_rules;
 mod trust_store;
 mod updates;
-mod zone_clock;
+use tasks::zone_clock;
 mod zone_reach;
 
 use std::collections::HashSet;
