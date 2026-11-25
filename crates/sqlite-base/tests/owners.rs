@@ -183,6 +183,20 @@ const SITES: &[(&str, &str, Role)] = &[
         "read_only",
         Role::Owner("telemetry.sqlite"),
     ),
+    // The probe of the move aside of a damaged query log: a connection that folds the write-ahead
+    // log in and closes, so the start can tell whether another process holds the file.
+    (
+        "crates/query-log/src/damage.rs",
+        "unheld",
+        Role::Owner("telemetry.sqlite"),
+    ),
+    // A fixture of the tests behind `test-support` and debug assertions: a whole query log at
+    // version 19, which the damage of the tests then writes over.
+    (
+        "crates/query-log/src/testing.rs",
+        "whole_at_nineteen",
+        Role::Owner("telemetry.sqlite"),
+    ),
 ];
 
 /// The module of each store: the files whose path starts so may own it.
