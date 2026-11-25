@@ -10,10 +10,14 @@ description = "Domain types more than one Tadoru crate needs, so that the depend
 dns-proto.workspace = true
 argon2.workspace = true
 rand.workspace = true
+serde.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

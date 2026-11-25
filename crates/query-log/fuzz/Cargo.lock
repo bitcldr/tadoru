@@ -627,6 +627,7 @@ dependencies = [
  "argon2",
  "dns-proto",
  "rand",
+ "serde",
  "sha2",
  "subtle",
  "thiserror",

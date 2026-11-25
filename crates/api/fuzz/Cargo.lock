@@ -1879,6 +1879,7 @@ dependencies = [
  "argon2",
  "dns-proto",
  "rand 0.9.5",
+ "serde",
  "sha2",
  "subtle",
  "thiserror",

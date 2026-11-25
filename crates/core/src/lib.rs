@@ -1,5 +1,5 @@
-//! Shared domain types: cache keys, access lists, clients, command ids, the clock gate and the
-//! destinations of a query.
+//! Shared domain types: cache keys, access lists, clients, command ids, the clock gate, the
+//! revision of the configuration, times of the wall clock and the destinations of a query.
 //!
 //! This crate exists to keep dependency arrows pointing one way (for example, cache keys live here
 //! so `resolver` can depend on `cache` and never the reverse).
@@ -34,6 +34,7 @@ pub mod recursion;
 pub mod redact;
 pub mod release;
 pub mod retry;
+pub mod revision;
 pub mod route;
 pub mod secret;
 pub mod serving;
@@ -44,6 +45,7 @@ pub mod task_ended;
 pub mod transport;
 pub mod value;
 pub mod verifier;
+pub mod wall_time;
 
 pub use access::{AccessEntry, AccessList, AccessProblem, Sign};
 pub use account::{Role, check_display, check_name};
@@ -88,6 +90,7 @@ pub use release::{
     Newest, Prereleases, Release, ReleaseFlags, ReleaseNameProblem, Version, VersionPart,
     VersionProblem, dev_version, effective_version,
 };
+pub use revision::Revision;
 pub use route::{
     Bypass, BypassProblem, Destination, PasswordMisfit, Proxy, ProxyKind, ProxyProblem,
     RequestKind, Route, RouteProblem, Routes, Target, UserMisfit,
@@ -107,3 +110,4 @@ pub use verifier::{
     Presented, VerifierError, hash_password, hash_token, token_matches, verifier_is_usable,
     verify_password,
 };
+pub use wall_time::{UnixMillis, UnixSeconds};
