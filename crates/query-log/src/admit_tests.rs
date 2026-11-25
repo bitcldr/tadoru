@@ -693,6 +693,59 @@ fn a_mount_with_too_little_free_room_writes_nothing() {
     assert_eq!(rows, 0);
 }
 
+/// A flush of counts that a store in memory has no room for writes no counted row, counts its
+/// questions lost as `store_full` over the times of their hours, and the health shows the stall.
+/// Break: write the flush whatever the room, and the counted rows are there and nothing is lost.
+#[test]
+fn a_flush_with_no_room_counts_its_questions_lost() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let (placed, mut connection) = placed(&roots);
+    let held = placed.file.held().unwrap();
+    let stage = Stage::new(Lifecycle::Ready);
+    let (dropped, privacy, live) = (Arc::<Dropped>::default(), everything(), Live::default());
+    let sink = Sink {
+        connection: &mut connection,
+        dropped: &dropped,
+        privacy: &privacy,
+        live: &live,
+        memory: Some(held),
+        stage: &stage,
+        refused: std::cell::Cell::new(false),
+        counts: std::cell::RefCell::default(),
+    };
+    let hour = 400 * 24 * HOUR_MS;
+    for at in [hour + 5, hour + 900] {
+        let facts = QueryFacts {
+            elapsed: std::time::Duration::from_micros(100),
+            ..t::facts(at, 1, 0, Source::Forwarded)
+        };
+        sink.count(&QueryCount::new(&facts, Privacy::STORE_ALL));
+    }
+    let tally = Counters::default();
+    hook::give_free(held.path(), MIB);
+    metrics::with_local_recorder(&tally, || sink.flush_counts(counted::When::Now));
+    hook::clear(held.path());
+    assert_eq!(tally.of("dns_querylog_dropped_total{reason=store_full}"), 2);
+    let counted: i64 = sink
+        .connection
+        .query_row("SELECT count(*) FROM queries_counted", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(counted, 0);
+    assert_eq!(
+        dropped.take(),
+        Some(Window {
+            lost: 2,
+            first_at: hour + 5,
+            last_at: hour + 900,
+        })
+    );
+    assert!(matches!(
+        *stage.stall.lock().unwrap(),
+        Some(admit::Stall::Full(Full::Mount { free })) if free == MIB
+    ));
+}
+
 /// For the check of a release, on a real tmpfs of 16 MiB that root mounts, named by
 /// `TADORU_TEST_TMPFS`: a real read pins a snapshot, rows fill the store until
 /// `full`, and the read ends. Recording goes on with no room added, and SQLite never finds the
@@ -1188,8 +1241,9 @@ fn sink_of<'s>(store: &'s Driven, connection: &'s mut Connection, refused: bool)
 /// pass with its prune, which is due in memory where the data passes its bound. In the steady state
 /// a turn removes about its 256 rows, far more than the two chunks of `Budget::rows` that two
 /// passes of one chunk would. The rows lie in one fixed hour, and nothing else reads the store. The
-/// pass of the fold on a snapshot is out of scope, as [`Turns`] says. Break: one delete chunk a
-/// pass.
+/// pass of the fold on a snapshot is out of scope, as [`Turns`] says. Each turn also flushes the
+/// counts of a new hour older than every row, which the prune by size takes first. Breaks: one
+/// delete chunk a pass; leave the counts out of the prune by size, and all 80 hours stay.
 #[test]
 fn the_prune_by_size_keeps_up_with_the_rows_in_memory() {
     let roots = roots();
@@ -1218,6 +1272,25 @@ fn the_prune_by_size_keeps_up_with_the_rows_in_memory() {
                 })
             })
             .collect();
+        // The counts of an hour older than every row, a new one each turn: the prune by size takes
+        // them first, as the oldest data.
+        let mut counts = counted::Counts::default();
+        for value in 0..40u16 {
+            let facts = QueryFacts {
+                elapsed: std::time::Duration::from_micros(100),
+                ..t::facts(at - (3 + turn) * HOUR_MS, 1 + value, 0, Source::Forwarded)
+            };
+            counts.add(
+                &QueryCount::new(&facts, Privacy::STORE_ALL),
+                Privacy::STORE_ALL,
+            );
+        }
+        counted::flush(
+            &store.connection.borrow(),
+            &counts.take(),
+            Privacy::STORE_ALL,
+        )
+        .unwrap();
         let folded = turns.fold(rows);
         assert!(folded.is_ok(), "turn {turn}: {folded:?}");
         let removed = (before + 256).saturating_sub(count_rows(&store.connection.borrow()));
@@ -1231,6 +1304,19 @@ fn the_prune_by_size_keeps_up_with_the_rows_in_memory() {
         "a turn removed {most} rows at most, chunks of {chunk}"
     );
     assert_eq!(store.lost(), 0, "rows were lost");
+    let hours: i64 = store
+        .connection
+        .borrow()
+        .query_row(
+            "SELECT COUNT(DISTINCT hour) FROM queries_counted",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        hours < 40,
+        "the prune by size left the counts of {hours} hours of 80"
+    );
 }
 
 /// The test of every path: a store near its room, with 40 hours of folded buckets and long lists, a

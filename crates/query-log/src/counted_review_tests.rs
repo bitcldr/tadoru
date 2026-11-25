@@ -73,10 +73,10 @@ fn counted_questions(store: &TelemetryStore) -> i64 {
 }
 
 /// The handle dropped with no stop asked, as the drop of a whole `Telemetry` drops it before its
-/// writer: the writer sees the queue close, ends, and still flushes the counts that wait, within
-/// the 5 s before a flush is due. The pause before the stop lets the writer see the close first;
-/// where it does not, the drain flushes them, so the pause decides only whether the break shows.
-/// Break: drop the flush before the writer ends at a queue that closed, and the counts are gone.
+/// writer: the writer sees the queue close and ends there, and still flushes the counts that wait,
+/// within the 5 s before a flush is due. The test waits until the writer ended at the close, so the
+/// stop that the drop of the writer asks for comes after it. Break: drop the flush before the
+/// writer ends at a queue that closed, and the counts are gone.
 #[test]
 fn counts_that_wait_when_the_handle_closes_are_flushed() {
     let dir = tempfile::tempdir().unwrap();
@@ -85,7 +85,15 @@ fn counts_that_wait_when_the_handle_closes_are_flushed() {
         log.count(count(HOUR + at));
     }
     drop(log);
-    std::thread::sleep(Duration::from_secs(1));
+    let file = dir.path().join(FILE);
+    let stop = std::time::Instant::now() + Duration::from_secs(30);
+    while !counted::ended_at_close::has(&file) {
+        assert!(
+            std::time::Instant::now() < stop,
+            "the writer did not end at the close in 30 s"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     drop(writer);
     drop(store);
     let again = TelemetryStore::open(dir.path(), Retention::default()).unwrap();

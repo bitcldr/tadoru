@@ -680,3 +680,33 @@ pub(crate) fn clear_transports(connection: &Connection) -> Result<usize, StoreEr
         )
         .map_err(|error| StoreError::failed("clearing the transports of the counts", &error))
 }
+
+/// The files whose writer ended at a queue that closed, for the test that the counts that wait are
+/// flushed there: it waits for that end, not for a time.
+#[cfg(test)]
+pub(crate) mod ended_at_close {
+    use std::path::{Path, PathBuf};
+    use std::sync::{Mutex, PoisonError};
+
+    static ENDED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    fn file_of(path: &Path) -> PathBuf {
+        path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    pub(crate) fn record(path: &Path) {
+        ENDED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(file_of(path));
+    }
+
+    /// Whether the writer of the store at `path` ended at a queue that closed.
+    pub(crate) fn has(path: &Path) -> bool {
+        let file = file_of(path);
+        ENDED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&file)
+    }
+}

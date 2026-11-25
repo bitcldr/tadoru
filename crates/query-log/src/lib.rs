@@ -3433,6 +3433,8 @@ fn write_rows(
             // that wait are flushed now: the handle can close before the stop is set, and the
             // flush of the turn waits for its 5 s.
             sink.flush_counts(counted::When::Now);
+            #[cfg(test)]
+            counted::ended_at_close::record(path);
             return Ended::Stopped;
         }
     }
