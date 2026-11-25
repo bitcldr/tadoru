@@ -19,9 +19,10 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use blocklist::record::Unreached;
 use blocklist::{Compiled, Compiler, Counts, Rules, Sources, artifact, gate, record};
-use config::blocking::{Origin, Source};
+use config::blocking::{Blocking, Origin, Source};
 use config::{Live, Roots};
 use sha2::Digest as _;
+use tadoru_core::{Revision, UnixSeconds};
 
 use crate::fetch::{Asking, Fetched, Fetcher, Password, Problem, Way};
 use crate::store;
@@ -179,23 +180,23 @@ fn declared_expiry(outcome: &Outcome) -> Option<u32> {
 pub enum NotTheFile {
     /// The revision holds no file at the path of the source.
     #[error("revision {revision} holds no file at {path}")]
-    Absent { revision: u64, path: PathBuf },
+    Absent { revision: Revision, path: PathBuf },
     /// The revision has a file there, and it does not read as the revision recorded it.
     #[error("the file {path} of revision {revision} does not read: {why}")]
     Unreadable {
-        revision: u64,
+        revision: Revision,
         path: PathBuf,
         why: String,
     },
     /// The file of the revision is another body than the one the stored set was compiled from.
     #[error("the stored set was compiled from another file than {path} of revision {revision}")]
-    Other { revision: u64, path: PathBuf },
+    Other { revision: Revision, path: PathBuf },
     /// Another revision went in force before the fetch of a pass of `revision` started, so the
     /// pass fetches nothing, and the revision that runs reads the source again.
     #[error(
         "revision {revision} no longer runs, so the source is read again under the one that runs"
     )]
-    Overtaken { revision: u64 },
+    Overtaken { revision: Revision },
 }
 
 /// The blake3 of the list file at `path` of `revision`, read with
@@ -203,10 +204,10 @@ pub enum NotTheFile {
 /// a list file, so a caller on a runtime runs it on a blocking thread.
 fn revision_file(
     manager: &config::ConfigManager,
-    revision: u64,
+    revision: Revision,
     path: &std::path::Path,
 ) -> Result<blocklist::Checksum, NotTheFile> {
-    match manager.file_of(revision, path) {
+    match manager.file_of(revision.value(), path) {
         Ok(Some(bytes)) => Ok(blocklist::Checksum::new(*blake3::hash(&bytes).as_bytes())),
         Ok(None) => Err(NotTheFile::Absent {
             revision,
@@ -223,7 +224,7 @@ fn revision_file(
 /// `body` against the file of `revision` that `file` says, at `path`.
 fn judged(
     file: Result<blocklist::Checksum, NotTheFile>,
-    revision: u64,
+    revision: Revision,
     path: &std::path::Path,
     body: &blocklist::Checksum,
 ) -> Result<(), NotTheFile> {
@@ -251,7 +252,7 @@ fn judged(
 /// thread.
 pub struct RevisionFiles {
     manager: Arc<config::ConfigManager>,
-    revision: u64,
+    revision: Revision,
     /// The digests of the recorded manifest, read at the first need: `None` until then, and
     /// `Some(None)` where the record did not read.
     recorded: Option<Option<config::generation::Digests>>,
@@ -261,7 +262,7 @@ pub struct RevisionFiles {
 
 impl RevisionFiles {
     /// The files of `revision`, with nothing read yet.
-    pub fn new(manager: Arc<config::ConfigManager>, revision: u64) -> Self {
+    pub fn new(manager: Arc<config::ConfigManager>, revision: Revision) -> Self {
         Self {
             manager,
             revision,
@@ -273,7 +274,7 @@ impl RevisionFiles {
     /// The digests of the recorded manifest, or `None` where the record does not read.
     fn recorded(&mut self) -> Option<&config::generation::Digests> {
         if self.recorded.is_none() {
-            self.recorded = Some(self.manager.recorded_digests(self.revision).ok());
+            self.recorded = Some(self.manager.recorded_digests(self.revision.value()).ok());
         }
         self.recorded.as_ref().and_then(Option::as_ref)
     }
@@ -387,7 +388,7 @@ fn checkout_file(root: &std::path::Path, path: &std::path::Path) -> InCheckout {
 /// that is the ordinary case rather than a fault.
 pub async fn load(
     manager: &Arc<config::ConfigManager>,
-    revision: u64,
+    revision: Revision,
     blocking: &config::blocking::Blocking,
     held: &Arc<ArcSwap<Sources>>,
 ) -> std::collections::BTreeMap<blocklist::SourceId, i64> {
@@ -938,7 +939,7 @@ impl Refresher {
     pub async fn accept_after(
         self: &Arc<Self>,
         id: &blocklist::SourceId,
-        revision: u64,
+        revision: Revision,
         checksum: blocklist::Checksum,
         deadline: tokio::time::Instant,
     ) -> Accepting {
@@ -958,7 +959,7 @@ impl Refresher {
         let id = id.clone();
         let (answer, wait) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            let done = refresher.pass_pinned(&id, revision, checksum).await;
+            let done = refresher.pass_pinned(&id, revision.value(), checksum).await;
             drop(pass);
             let _ = answer.send(done);
         });
@@ -1197,7 +1198,7 @@ impl Refresher {
             self.fetcher.as_ref(),
             way,
             source,
-            Revision {
+            PassRevision {
                 manager: &self.manager,
                 number: revision,
             },
@@ -1444,7 +1445,7 @@ impl NextReads {
     /// second, so it follows a step of the wall clock and is never in the past while the deadline
     /// is ahead.
     #[must_use]
-    pub fn next_at(&self, source: &Source, blocking: &config::blocking::Blocking) -> Option<i64> {
+    pub fn next_at(&self, source: &Source, blocking: &Blocking) -> Option<UnixSeconds> {
         let next = self.0.get(source.id())?;
         if !next.stands_for(source, blocking.limits_for(source)) {
             return None;
@@ -1456,7 +1457,8 @@ impl NextReads {
             return None;
         }
         let seconds = left.as_secs() + u64::from(left.subsec_nanos() > 0);
-        Some(unix_time().saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX)))
+        let at = unix_time().saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX));
+        Some(UnixSeconds::new(at))
     }
 }
 
@@ -1660,7 +1662,7 @@ pub async fn keep_current(
                 fetcher.as_ref(),
                 &way,
                 source,
-                Revision {
+                PassRevision {
                     manager,
                     number: running,
                 },
@@ -2116,7 +2118,7 @@ fn keys(sources: &[Source]) -> Vec<blocklist::SourceKey> {
 /// The revision whose generation a pass reads a list file from: the revision of the snapshot that
 /// named the source, among the generations of `manager`.
 #[derive(Clone, Copy)]
-pub(crate) struct Revision<'a> {
+pub(crate) struct PassRevision<'a> {
     pub(crate) manager: &'a Arc<config::ConfigManager>,
     pub(crate) number: u64,
 }
@@ -2208,7 +2210,7 @@ pub(crate) async fn pass_over(
     fetcher: Option<&Fetcher>,
     way: &Way,
     source: &Source,
-    revision: Revision<'_>,
+    revision: PassRevision<'_>,
     serving: Option<&Rules>,
     limits: gate::Limits,
     accepting: Option<blocklist::Checksum>,
@@ -2348,7 +2350,7 @@ pub(crate) async fn pass_over(
             {
                 return Err(Unread {
                     why: NotTheFile::Overtaken {
-                        revision: revision.number,
+                        revision: Revision::new(revision.number),
                     },
                     lasting: false,
                 });
@@ -2455,7 +2457,7 @@ pub(crate) async fn pass_over(
                 // file is not there half a minute later either.
                 Ok(Ok(None)) => {
                     let absent = NotTheFile::Absent {
-                        revision: number,
+                        revision: Revision::new(number),
                         path,
                     };
                     return Ok((Outcome::NoFile(absent.to_string()), None));
@@ -2464,7 +2466,7 @@ pub(crate) async fn pass_over(
                     return Err(Unread {
                         lasting: lasting(&error),
                         why: NotTheFile::Unreadable {
-                            revision: number,
+                            revision: Revision::new(number),
                             path,
                             why: error.to_string(),
                         },
@@ -2474,7 +2476,7 @@ pub(crate) async fn pass_over(
                     return Err(Unread {
                         lasting: false,
                         why: NotTheFile::Unreadable {
-                            revision: number,
+                            revision: Revision::new(number),
                             path,
                             why: format!("the read did not finish: {}", ended(&error)),
                         },
@@ -2764,11 +2766,7 @@ async fn read_and_publish(
 /// A clock before 1970 gives zero rather than a panic. A wrong time in a record is better than a
 /// refresh task that stops.
 fn unix_time() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| {
-            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
-        })
+    UnixSeconds::of(std::time::SystemTime::now()).value()
 }
 
 /// One file of the checkout, read from inside the config root, for the offline status, which
@@ -3234,7 +3232,7 @@ mod tests {
         serving: Option<&Rules>,
         limits: gate::Limits,
     ) -> (Outcome, Option<Compiled>) {
-        let revision = Revision {
+        let revision = PassRevision {
             manager,
             number: current(manager),
         };
@@ -3645,7 +3643,7 @@ mod tests {
         // does this before it binds a listener, so the sources come from the generation rather
         // than from anything published yet.
         let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
-        load(&manager, 1, &blocking, &sources).await;
+        load(&manager, Revision::new(1), &blocking, &sources).await;
 
         let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
         let serving = sources.load();
@@ -3727,14 +3725,14 @@ mod tests {
         // A start loads the stored set with the same scope, and holds it to the same floor.
         let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
         let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
-        load(&manager, loosened, &loose, &sources).await;
+        load(&manager, Revision::new(loosened), &loose, &sources).await;
         assert_eq!(
             sources.load().get(&key).map(|set| set.scope),
             Some(blocklist::Exceptions::Global)
         );
         let (tightened, strict) = file(3);
         let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
-        load(&manager, tightened, &strict, &sources).await;
+        load(&manager, Revision::new(tightened), &strict, &sources).await;
         assert!(
             sources.load().is_empty(),
             "a stored set of two block rules loaded under a floor of three"
@@ -3825,7 +3823,7 @@ mod tests {
         // A restart: the stored set loads with the global scope, under the key of the allow source.
         let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
         let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
-        load(&manager, loosened, &loose, &sources).await;
+        load(&manager, Revision::new(loosened), &loose, &sources).await;
         let serving = sources.load();
         let set = serving
             .get(&key)
@@ -3834,7 +3832,7 @@ mod tests {
         assert_eq!(set.rules.rules_of(blocklist::Action::Allow), 4);
         let (tightened, strict) = file(allow, 5);
         let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
-        load(&manager, tightened, &strict, &sources).await;
+        load(&manager, Revision::new(tightened), &strict, &sources).await;
         assert!(
             sources.load().is_empty(),
             "a stored set of four allow rules loaded under a floor of five"
@@ -3849,7 +3847,7 @@ mod tests {
             "a block source has the key of the allow source of before"
         );
         let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
-        load(&manager, blocked, &block, &sources).await;
+        load(&manager, Revision::new(blocked), &block, &sources).await;
         assert!(
             sources.load().is_empty(),
             "a set compiled as allow loaded for a block source"
@@ -3892,7 +3890,7 @@ mod tests {
         assert_eq!(found.artifact.inputs.to_string(), before);
 
         let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
-        load(&manager, 1, &blocking, &sources).await;
+        load(&manager, Revision::new(1), &blocking, &sources).await;
         let key = blocklist::SourceKey::new(
             source.id().clone(),
             blocklist::Checksum::parse(before).expect("a checksum"),
@@ -3928,7 +3926,7 @@ mod tests {
     /// `body` against the file `blocklists/ours.txt` of `revision`, as a start reads it.
     fn against(
         manager: &config::ConfigManager,
-        revision: u64,
+        revision: Revision,
         body: &blocklist::Checksum,
     ) -> Result<(), NotTheFile> {
         let path = std::path::Path::new("blocklists/ours.txt");
@@ -3942,7 +3940,7 @@ mod tests {
         blocking: &config::blocking::Blocking,
     ) -> Vec<String> {
         let sources = Arc::new(ArcSwap::from_pointee(Sources::empty()));
-        let loaded = load(manager, revision, blocking, &sources).await;
+        let loaded = load(manager, Revision::new(revision), blocking, &sources).await;
         let serving = sources.load();
         assert_eq!(
             loaded.len(),
@@ -4045,7 +4043,7 @@ mod tests {
         );
         let stored = store::held(&roots.state.path, back.sources()[0].id()).expect("the set");
         assert!(matches!(
-            against(&manager, rolled, &stored.artifact.record.body),
+            against(&manager, Revision::new(rolled), &stored.artifact.record.body),
             Err(NotTheFile::Other { revision, .. }) if revision == rolled
         ));
 
@@ -4066,7 +4064,7 @@ mod tests {
         );
         assert_eq!(served(&manager, gone, &without).await, Vec::<String>::new());
         assert!(matches!(
-            against(&manager, gone, &stored.artifact.record.body),
+            against(&manager, Revision::new(gone), &stored.artifact.record.body),
             Err(NotTheFile::Absent { revision, .. }) if revision == gone
         ));
     }
@@ -4104,8 +4102,8 @@ mod tests {
         std::fs::write(&file, "b.example.com\n").unwrap();
         let stored = store::held(&roots.state.path, blocking.sources()[0].id()).expect("the set");
         assert!(matches!(
-            against(&manager, 1, &stored.artifact.record.body),
-            Err(NotTheFile::Unreadable { revision: 1, .. })
+            against(&manager, Revision::new(1), &stored.artifact.record.body),
+            Err(NotTheFile::Unreadable { revision, .. }) if revision == 1
         ));
         assert_eq!(served(&manager, 1, &blocking).await, Vec::<String>::new());
     }
@@ -5001,9 +4999,8 @@ mod tests {
                 .sources()
                 .iter()
                 .find(|source| source.id().as_str() == id)?;
-            self.refresher
-                .next_reads()
-                .next_at(source, &snapshot.blocking)
+            let reads = self.refresher.next_reads();
+            Some(reads.next_at(source, &snapshot.blocking)?.value())
         }
 
         /// The monotonic deadline of `id` that the sweep last published, whatever it stands for.
@@ -5643,8 +5640,9 @@ mod tests {
 
         // The restart: nothing serves, then the start loads, then the first sweep runs.
         let snapshot = bench.live.snapshot();
+        let revision = Revision::new(snapshot.revision);
         let held = Arc::new(ArcSwap::from_pointee(Sources::empty()));
-        let loaded = load(&bench.manager, snapshot.revision, &snapshot.blocking, &held).await;
+        let loaded = load(&bench.manager, revision, &snapshot.blocking, &held).await;
         assert!(loaded.is_empty(), "the stored set of the old file served");
         assert!(held.load().is_empty());
         let restarted = Bench {
@@ -5712,11 +5710,11 @@ mod tests {
         let shown = ahead.next_at(source, &blocking).expect("a time ahead");
         let after = unix_time();
         assert!(
-            shown > before + 3599 && shown <= after + 3600,
+            shown.value() > before + 3599 && shown.value() <= after + 3600,
             "{shown} from {before}..{after}"
         );
         // A fifth of a second left rounds up to the next second, never to the second now.
-        let before = unix_time();
+        let before = UnixSeconds::of(std::time::SystemTime::now());
         let soon = at(tokio::time::Instant::now() + Duration::from_millis(200));
         let shown = soon.next_at(source, &blocking).expect("a time ahead");
         assert!(shown > before, "{shown} is in the past of {before}");
@@ -6175,7 +6173,7 @@ mod tests {
         let snapshot = bench.live.snapshot();
         load(
             &bench.manager,
-            snapshot.revision,
+            Revision::new(snapshot.revision),
             &snapshot.blocking,
             &fresh,
         )
@@ -6610,7 +6608,7 @@ mod tests {
     #[tokio::test]
     async fn an_accept_before_any_pass_of_the_timer_publishes_the_list() {
         let bench = accepts(40);
-        let revision = current(&bench.manager);
+        let revision = Revision::new(current(&bench.manager));
         let Accepting::Started(pass) = bench
             .refresher
             .accept_after(&bench.id(), revision, blake(&ours(40)), Accepts::later())
@@ -6639,7 +6637,7 @@ mod tests {
             panic!("the pass ran");
         };
         assert_eq!(refused.refused, Some(blake(&ours(30))), "{refused:?}");
-        let revision = bench.list(40);
+        let revision = Revision::new(bench.list(40));
         let Accepting::Started(pass) = bench
             .refresher
             .accept_after(&bench.id(), revision, blake(&ours(40)), Accepts::later())
@@ -6662,7 +6660,7 @@ mod tests {
     async fn a_revision_that_moves_during_an_accept_keeps_memory_and_disk_as_they_were() {
         let bench = accepts(100);
         bounded(bench.refresher.one(&bench.id(), None)).await;
-        let revision = bench.list(40);
+        let revision = Revision::new(bench.list(40));
         let (entered, gate) = (
             Arc::new(tokio::sync::Semaphore::new(0)),
             Arc::new(tokio::sync::Semaphore::new(0)),
@@ -6717,7 +6715,7 @@ mod tests {
     #[tokio::test]
     async fn an_accept_with_no_guard_by_its_deadline_starts_nothing() {
         let bench = accepts(40);
-        let revision = current(&bench.manager);
+        let revision = Revision::new(current(&bench.manager));
         let holding = bench.passing.try_hold().expect("the guard is free");
         let deadline = tokio::time::Instant::now() + Duration::from_millis(200);
         let answer = bench
@@ -6761,7 +6759,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_guard_taken_after_the_deadline_starts_nothing() {
         let bench = accepts(40);
-        let revision = current(&bench.manager);
+        let revision = Revision::new(current(&bench.manager));
         let holding = bench.passing.try_hold().expect("the guard is free");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
         let refresher = Arc::clone(&bench.refresher);
@@ -6791,7 +6789,7 @@ mod tests {
     #[tokio::test]
     async fn an_accept_pass_runs_on_with_its_guard_and_publishes() {
         let bench = accepts(40);
-        let revision = current(&bench.manager);
+        let revision = Revision::new(current(&bench.manager));
         let (entered, gate) = (
             Arc::new(tokio::sync::Semaphore::new(0)),
             Arc::new(tokio::sync::Semaphore::new(0)),
@@ -6832,7 +6830,7 @@ mod tests {
     #[tokio::test]
     async fn a_held_disk_write_of_an_accept_leaves_the_runtime_free() {
         let bench = accepts(40);
-        let revision = current(&bench.manager);
+        let revision = Revision::new(current(&bench.manager));
         let (started, release) = hooks::hold_commit(&bench.roots.state.path);
         let Accepting::Started(pass) = bench
             .refresher
@@ -6868,7 +6866,7 @@ mod tests {
     #[tokio::test]
     async fn an_accept_of_another_checksum_is_superseded_with_no_record() {
         let bench = accepts(40);
-        let revision = current(&bench.manager);
+        let revision = Revision::new(current(&bench.manager));
         let Accepting::Started(pass) = bench
             .refresher
             .accept_after(&bench.id(), revision, blake(&ours(41)), Accepts::later())
@@ -6889,7 +6887,7 @@ mod tests {
     #[tokio::test]
     async fn an_accept_of_an_older_revision_is_superseded() {
         let bench = accepts(40);
-        let revision = current(&bench.manager);
+        let revision = Revision::new(current(&bench.manager));
         bench.list(41);
         let Accepting::Started(pass) = bench
             .refresher
@@ -6909,7 +6907,7 @@ mod tests {
     #[tokio::test]
     async fn an_accept_pass_that_panics_gives_the_guard_back() {
         let bench = accepts(40);
-        let revision = current(&bench.manager);
+        let revision = Revision::new(current(&bench.manager));
         bench.refresher.panic_at(bench.id());
         let Accepting::Started(pass) = bench
             .refresher

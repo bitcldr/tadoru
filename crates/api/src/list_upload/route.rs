@@ -396,7 +396,12 @@ async fn running_accept(
     #[cfg(test)]
     hooks::before_accept(source.as_str()).await;
     let pass = match refresher
-        .accept_after(source, revision, checksum, deadline)
+        .accept_after(
+            source,
+            tadoru_core::Revision::new(revision),
+            checksum,
+            deadline,
+        )
         .await
     {
         blocklist_sources::Accepting::NotStarted => return Accept::Ended { published: false },

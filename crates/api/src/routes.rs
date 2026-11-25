@@ -1625,7 +1625,7 @@ pub(crate) fn report_of(
     source: &config::blocking::Source,
     held: &blocklist::Sources,
     records: &blocklist::record::Records,
-    next_at: Option<i64>,
+    next_at: Option<tadoru_core::UnixSeconds>,
     sees: Sees,
 ) -> SourceReport {
     let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
@@ -1661,7 +1661,7 @@ pub(crate) fn report_of(
         }),
         last_attempt: last.map(|attempt| last_attempt_of(attempt, sees)),
         interval_minutes: last.and_then(|attempt| attempt.interval_minutes),
-        next_at,
+        next_at: next_at.map(tadoru_core::UnixSeconds::value),
     }
 }
 

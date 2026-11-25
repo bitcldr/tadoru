@@ -1527,7 +1527,8 @@ fn load_blocklists(
             signal = stops.asked() => Err(signal),
             loaded = async {
                 held_for_tests_async("TADORU_TEST_HOLD_IN_LOAD").await;
-                blocklist_sources::load(manager, held.revision, &held.blocking, compiled).await
+                let revision = tadoru_core::Revision::new(held.revision);
+                blocklist_sources::load(manager, revision, &held.blocking, compiled).await
             } => Ok(loaded),
         }
     })

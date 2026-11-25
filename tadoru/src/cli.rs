@@ -6596,7 +6596,7 @@ fn offline_rows(roots: &Roots) -> Result<(Vec<Reported>, Vec<String>), String> {
         .current()
         .map_err(|error| error.to_string())?;
     // The list files of the running revision, judged by the rule of a start.
-    let mut files = revision.map(|revision| {
+    let mut files = revision.map(tadoru_core::Revision::new).map(|revision| {
         blocklist_sources::RevisionFiles::new(std::sync::Arc::clone(&manager), revision)
     });
     say_unreadable(roots);
@@ -6898,7 +6898,7 @@ fn pass_over_held(
         ));
     }
     let said = running.map_or_else(Vec::new, |revision| {
-        edits_waiting(&manager, revision, source)
+        edits_waiting(&manager, tadoru_core::Revision::new(revision), source)
     });
     for line in &said {
         eprintln!("{line}");
@@ -6992,7 +6992,7 @@ fn pass_over_held(
 /// revision and the next start judges the edit, as the status says.
 fn edits_waiting(
     manager: &std::sync::Arc<ConfigManager>,
-    revision: u64,
+    revision: tadoru_core::Revision,
     source: &config::blocking::Source,
 ) -> Vec<String> {
     let mut files = blocklist_sources::RevisionFiles::new(std::sync::Arc::clone(manager), revision);
@@ -12542,7 +12542,10 @@ mod tests {
             .build()
             .unwrap()
             .block_on(blocklist_sources::load(
-                &manager, revision, &blocking, &held,
+                &manager,
+                tadoru_core::Revision::new(revision),
+                &blocking,
+                &held,
             ));
         loaded.keys().map(|id| String::from(id.as_str())).collect()
     }

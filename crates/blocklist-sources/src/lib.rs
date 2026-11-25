@@ -9,6 +9,29 @@
 //!
 //! What is here is the fetch, the refresh task that reads and compiles what it fetched, and the
 //! files of the compiled sets.
+//!
+//! A revision crosses the boundary as a [`tadoru_core::Revision`], never as a bare number or a
+//! cache generation, so the files of one revision are not read under another number:
+//!
+//! ```compile_fail
+//! fn files(manager: std::sync::Arc<config::ConfigManager>) {
+//!     let _ = blocklist_sources::RevisionFiles::new(manager, tadoru_core::Generation::new(1));
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! fn files(manager: std::sync::Arc<config::ConfigManager>) {
+//!     let _ = blocklist_sources::RevisionFiles::new(manager, 1_u64);
+//! }
+//! ```
+//!
+//! The same line with a revision builds:
+//!
+//! ```
+//! fn files(manager: std::sync::Arc<config::ConfigManager>) {
+//!     let _ = blocklist_sources::RevisionFiles::new(manager, tadoru_core::Revision::new(1));
+//! }
+//! ```
 
 #[cfg(test)]
 mod catalog_check;
