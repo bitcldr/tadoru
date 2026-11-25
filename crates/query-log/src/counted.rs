@@ -247,6 +247,9 @@ pub(crate) struct Counts {
     seen: BTreeMap<(i64, Facet), std::collections::BTreeSet<i64>>,
     spans: BTreeMap<i64, Span>,
     last_flush: Instant,
+    /// Why the last piece of a flush went back to the map, for the counts that are still there at
+    /// the stop.
+    held_back: Option<super::Loss>,
 }
 
 impl Default for Counts {
@@ -256,6 +259,7 @@ impl Default for Counts {
             seen: BTreeMap::new(),
             spans: BTreeMap::new(),
             last_flush: Instant::now(),
+            held_back: None,
         }
     }
 }
@@ -351,9 +355,35 @@ impl Counts {
         self.values.len()
     }
 
+    /// Put back a piece of a flush that was refused or did not commit, for the next flush, with
+    /// why. The facets of an hour then go to the file together, so its counts never disagree.
+    pub(crate) fn put_back(&mut self, piece: Taken, why: super::Loss) {
+        for (key, tally) in piece.values {
+            let held = self.values.entry(key).or_default();
+            held.count = held.count.saturating_add(tally.count);
+            held.elapsed_us = held.elapsed_us.saturating_add(tally.elapsed_us);
+        }
+        for (hour, span) in piece.spans {
+            let held = self.spans.entry(hour).or_insert(Span {
+                questions: 0,
+                ..span
+            });
+            held.questions = held.questions.saturating_add(span.questions);
+            held.first_at = held.first_at.min(span.first_at);
+            held.last_at = held.last_at.max(span.last_at);
+        }
+        self.held_back = Some(why);
+    }
+
+    /// Why counts were held back last, where some were.
+    pub(crate) const fn held_back(&self) -> Option<super::Loss> {
+        self.held_back
+    }
+
     /// Take the map for a flush, and start the time of the next one.
     pub(crate) fn take(&mut self) -> Taken {
         self.last_flush = Instant::now();
+        self.held_back = None;
         // The types and codes of the hours before the last two of the map go: no count reaches
         // them again but a late one, which the file caps at its flush.
         if let Some(&newest) = self.spans.keys().next_back() {
@@ -662,16 +692,16 @@ impl super::Sink<'_> {
         counts.add(count, self.privacy.reading());
     }
 
-    /// The most values of a flush: on the disk [`MOST_VALUES`], and in memory as many as the bound
-    /// of a flush fits in the reserve of the room, so a flush is due before it passes it.
-    fn most_values(&self) -> usize {
+    /// The most values of one piece of a flush: on the disk the whole map, and in memory the most
+    /// whose bound fits the reserve of the room, at least one.
+    pub(crate) fn piece_values(&self) -> usize {
         let Some(held) = self.memory else {
-            return MOST_VALUES;
+            return usize::MAX;
         };
         let reserve = super::admit::reserve(held.room());
         let mut most = 1;
-        while most < MOST_VALUES && super::admit::flush_bound(most as u64 * 2 + 5) <= reserve {
-            most *= 2;
+        while most < MOST_VALUES && super::admit::flush_bound(most as u64 + 1) <= reserve {
+            most += 1;
         }
         most
     }
@@ -680,9 +710,10 @@ impl super::Sink<'_> {
     /// room for, loses its counts, and counts them lost over the times of their hours.
     pub(crate) fn flush_counts(&self, when: When) {
         let mut counts = self.counts.borrow_mut();
-        let most = self.most_values();
+        // The same cadence in memory as on the disk: the pieces keep each write within the
+        // reserve, so a small room does not flush more often.
         let go = match when {
-            When::Due => counts.due(most),
+            When::Due => counts.due(MOST_VALUES),
             When::Now => !counts.is_empty(),
         };
         if !go {
@@ -691,23 +722,51 @@ impl super::Sink<'_> {
         let taken = counts.take();
         drop(counts);
         // In memory each piece fits the reserve, and is admitted on its own, as a batch of rows is
-        // cut in pieces. A piece with no room is lost, and the next ones are tried.
+        // cut in pieces. A piece with no room, or that does not commit, goes back to the map for the
+        // next flush, so the facets of an hour reach the file together. A map that holds back more
+        // than twice its bound loses the piece instead, and counts it lost.
         let pieces = match self.memory {
-            Some(_) => taken.pieces(most),
+            Some(_) => taken.pieces(self.piece_values()),
             None => vec![taken],
         };
         for piece in pieces {
-            if self.memory.is_some()
-                && let Err(loss) = self.admits(super::admit::flush_bound(piece.values() as u64))
-            {
-                let loss = loss.map_or(super::Loss::StoreFull, |_| super::Loss::StoreUnmeasured);
-                self.lose(&piece, loss);
+            let refused = match self.memory {
+                Some(_) => self
+                    .admits(super::admit::flush_bound(piece.values() as u64))
+                    .err()
+                    .map(|loss| {
+                        loss.map_or(super::Loss::StoreFull, |_| super::Loss::StoreUnmeasured)
+                    }),
+                None => None,
+            };
+            let failed = refused.or_else(|| {
+                flush(self.connection, &piece, self.privacy.reading())
+                    .err()
+                    .map(|error| {
+                        tracing::error!(target: TARGET, %error, questions = piece.questions(), "could not write the counts of the query log");
+                        super::Loss::WriteFailed
+                    })
+            });
+            let Some(loss) = failed else {
                 continue;
+            };
+            let mut counts = self.counts.borrow_mut();
+            match counts.values.len() + piece.values() > 2 * MOST_VALUES {
+                true => {
+                    drop(counts);
+                    self.lose(&piece, loss);
+                }
+                false => counts.put_back(piece, loss),
             }
-            if let Err(error) = flush(self.connection, &piece, self.privacy.reading()) {
-                tracing::error!(target: TARGET, %error, questions = piece.questions(), "could not write the counts of the query log");
-                self.lose(&piece, super::Loss::WriteFailed);
-            }
+        }
+    }
+
+    /// Count the counts that are still held back at the stop as lost, for the reason that held
+    /// them back.
+    pub(crate) fn lose_held_back(&self) {
+        let held = self.counts.borrow().held_back();
+        if let Some(loss) = held {
+            self.lose_counts(loss);
         }
     }
 

@@ -693,9 +693,10 @@ fn a_mount_with_too_little_free_room_writes_nothing() {
     assert_eq!(rows, 0);
 }
 
-/// A flush of counts that a store in memory has no room for writes no counted row, counts its
-/// questions lost as `store_full` over the times of their hours, and the health shows the stall.
-/// Break: write the flush whatever the room, and the counted rows are there and nothing is lost.
+/// A flush of counts that a store in memory has no room for writes no counted row, holds its
+/// counts back, and the health shows the stall. At the stop, the counts still held count lost as
+/// `store_full` over the times of their hours. Break: write the flush whatever the room, and the
+/// counted rows are there and nothing is lost.
 #[test]
 fn a_flush_with_no_room_counts_its_questions_lost() {
     let roots = roots();
@@ -724,7 +725,11 @@ fn a_flush_with_no_room_counts_its_questions_lost() {
     }
     let tally = Counters::default();
     hook::give_free(held.path(), MIB);
-    metrics::with_local_recorder(&tally, || sink.flush_counts(counted::When::Now));
+    metrics::with_local_recorder(&tally, || {
+        sink.flush_counts(counted::When::Now);
+        assert_eq!(dropped.total(), 0, "a held count was counted lost");
+        sink.lose_held_back();
+    });
     hook::clear(held.path());
     assert_eq!(tally.of("dns_querylog_dropped_total{reason=store_full}"), 2);
     let counted: i64 = sink
@@ -802,6 +807,70 @@ fn a_flood_of_types_in_memory_loses_no_count() {
         )
         .unwrap();
     assert_eq!(questions, 900);
+}
+
+/// A flush cut in two pieces near the edge of full, the first refused and the second written:
+/// the first goes back to the map, and once room comes back the next flush writes it. So the
+/// facets of the hour agree: the questions of how they were answered equal those of their bands,
+/// and the bucket has bands. Break: lose a refused piece at once, and the hour holds bands with
+/// no question.
+#[test]
+fn the_pieces_of_a_flush_reach_the_file_together() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let (placed, mut connection) = placed(&roots);
+    let held = placed.file.held().unwrap();
+    let stage = Stage::new(Lifecycle::Ready);
+    let (dropped, privacy, live) = (Arc::<Dropped>::default(), everything(), Live::default());
+    let sink = Sink {
+        connection: &mut connection,
+        dropped: &dropped,
+        privacy: &privacy,
+        live: &live,
+        memory: Some(held),
+        stage: &stage,
+        refused: std::cell::Cell::new(false),
+        counts: std::cell::RefCell::default(),
+    };
+    let most = sink.piece_values();
+    let hour = 400 * 24 * HOUR_MS;
+    // How, code and transport take a value each, the types fill the first piece, and the bands
+    // after them make a second piece of bands alone.
+    let types = most - 3;
+    let bands = 10;
+    for n in 0..types.max(bands) {
+        let facts = QueryFacts {
+            transport: Some(Transport::Udp),
+            elapsed: std::time::Duration::from_micros(bands::EDGES_US[n % bands] as u64),
+            ..t::facts(
+                hour + n as i64,
+                1 + (n % types) as u16,
+                0,
+                Source::Forwarded,
+            )
+        };
+        sink.count(&QueryCount::new(&facts, Privacy::STORE_ALL));
+    }
+    let reserve = admit::reserve(held.room());
+    let second = types.max(bands) + 3 + bands - most;
+    hook::give_free(held.path(), reserve + admit::flush_bound(second as u64));
+    sink.flush_counts(counted::When::Now);
+    hook::clear(held.path());
+    sink.flush_counts(counted::When::Now);
+    let sum = |facet: i64| -> i64 {
+        sink.connection
+            .query_row(
+                "SELECT COALESCE(SUM(count), 0) FROM queries_counted WHERE facet = ?1",
+                [facet],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(sum(0), sum(4), "how and bands disagree");
+    assert_eq!(sum(0), types.max(bands) as i64);
+    let bucket = bucket_of(sink.connection, hour, Privacy::STORE_ALL).unwrap();
+    assert!(bucket.bands.is_some(), "the hour has no bands");
+    assert_eq!(dropped.total(), 0);
 }
 
 /// For the check of a release, on a real tmpfs of 16 MiB that root mounts, named by

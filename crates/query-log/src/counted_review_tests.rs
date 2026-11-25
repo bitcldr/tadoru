@@ -250,12 +250,13 @@ fn a_failed_batch_loses_its_rows_and_keeps_the_counts() {
     assert_eq!(hours[0].queries, 3);
 }
 
-/// A flush that does not commit counts its questions lost. Break: let a failed flush count
-/// nothing, and the counter holds 0.
+/// A flush that does not commit holds its counts back for the next flush, and counts them lost
+/// only at the stop, where they are still held. Break: count a failed flush lost at once, and the
+/// counter holds 2 before the stop.
 #[test]
-fn a_failed_flush_counts_its_questions_lost() {
+fn a_failed_flush_holds_its_counts_and_loses_them_at_the_stop() {
     let dir = tempfile::tempdir().unwrap();
-    let telemetry = opened(dir.path());
+    let Telemetry { log, store, writer } = opened(dir.path());
     Connection::open(dir.path().join(FILE))
         .unwrap()
         .execute_batch(
@@ -263,11 +264,13 @@ fn a_failed_flush_counts_its_questions_lost() {
              BEGIN SELECT RAISE(ABORT, 'a test refuses the counts'); END",
         )
         .unwrap();
-    telemetry.log.count(count(HOUR + 5));
-    telemetry.log.count(count(HOUR + 9));
-    telemetry.store.fold_now(&telemetry.log).unwrap();
-    assert_eq!(telemetry.log.dropped_ever(), 2);
-    assert_eq!(counted_questions(&telemetry.store), 0);
+    log.count(count(HOUR + 5));
+    log.count(count(HOUR + 9));
+    store.fold_now(&log).unwrap();
+    assert_eq!(log.dropped_ever(), 0, "a held count was counted lost");
+    assert_eq!(counted_questions(&store), 0);
+    drop(writer);
+    assert_eq!(log.dropped_ever(), 2);
 }
 
 /// An hour with a row kept one in 2 and no count flushed yet is not exact, live and folded, and

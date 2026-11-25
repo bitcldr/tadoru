@@ -898,3 +898,33 @@ fn the_counts_go_at_the_age_of_a_reload() {
         assert_eq!(hours_in(&connection, table), hours[1..], "{table}");
     }
 }
+
+/// A prune by age of the counts whose delete fails does not make the next pass due at once: only a
+/// pass that the deadline or its cap stopped after a step leaves hours for the next pass. So a
+/// lasting failure waits the interval of the prune, and does not warn every turn. Break: say that
+/// hours are left whenever old counts stay, and the pass is due at once.
+#[test]
+fn a_failed_prune_of_the_counts_waits_its_interval() {
+    let (_dir, connection, path) = log();
+    let old = now_millis() - 40 * 24 * HOUR_MS;
+    connection
+        .execute(
+            "INSERT INTO queries_counted (hour, facet, value, count) VALUES (?1, 0, 0, 1)",
+            [old - old.rem_euclid(HOUR_MS)],
+        )
+        .unwrap();
+    connection
+        .execute_batch(
+            "CREATE TRIGGER fail BEFORE DELETE ON queries_counted
+             BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        )
+        .unwrap();
+    let limits = Limits::new(Retention::default());
+    limits.set(days(10));
+    let mut pruning = Pruning::new();
+    pruning.run(&connection, &limits, &path);
+    assert!(
+        !pruning.due(),
+        "a failed prune of the counts is due at once"
+    );
+}

@@ -3433,6 +3433,7 @@ fn write_rows(
             // that wait are flushed now: the handle can close before the stop is set, and the
             // flush of the turn waits for its 5 s.
             sink.flush_counts(counted::When::Now);
+            sink.lose_held_back();
             #[cfg(test)]
             counted::ended_at_close::record(path);
             return Ended::Stopped;
@@ -4755,6 +4756,7 @@ fn drain(
         // left the rows behind it unwritten. Found by review.
         if empty {
             sink.flush_counts(counted::When::Now);
+            sink.lose_held_back();
             return;
         }
 
@@ -4782,6 +4784,7 @@ fn drain(
         }
     }
     sink.flush_counts(counted::When::Now);
+    sink.lose_held_back();
 }
 
 /// How many batches a shutdown writes at most.
@@ -5086,22 +5089,37 @@ fn prune_within(
     // The counts of the hours that the cutoff passed whole go with their rows, whole hours a step,
     // each step within its room and the budget, as the rows go.
     let mut counted_aged = 0;
-    while counted_aged < PRUNE_ROWS && deadline.may_go() && admit::steps::may_run(connection, path)
-    {
+    // Whether the loop ended by itself: no hour left, a failed delete, or the room. Only a loop
+    // that the deadline or the cap stopped after a step leaves hours for the next pass at once,
+    // so a lasting failure or a held store waits the interval of the prune.
+    let mut ended = false;
+    let mut stepped = false;
+    while counted_aged < PRUNE_ROWS && deadline.may_go() {
+        if !admit::steps::may_run(connection, path) {
+            ended = true;
+            break;
+        }
         match counted::prune_by_age(connection, cutoff, chunk) {
-            Ok(0) => break,
+            Ok(0) => {
+                ended = true;
+                break;
+            }
             Ok(removed) => {
+                stepped = true;
                 counted_aged += i64::try_from(removed).unwrap_or(0);
                 deadline.stepped(upkeep::Step::AgeChunk);
                 step_back(connection, path);
             }
             Err(error) => {
                 tracing::warn!(target: TARGET, %error, "could not prune the counts of the query log by age");
+                ended = true;
                 break;
             }
         }
     }
-    age_left |= counted::left_by_age(connection, cutoff);
+    if stepped && !ended {
+        age_left |= counted::left_by_age(connection, cutoff);
+    }
 
     // By size, oldest first, and bounded the same way.
     //
