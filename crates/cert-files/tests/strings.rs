@@ -1,6 +1,6 @@
 //! No string of `cert-files` holds a run of spaces between two words: the problems of a read of the
-//! trust store, which a person reads in a log line or on standard error. `config` and `file-io`
-//! hold the same scan over their own sources.
+//! trust store and the refusals of a PKCS #12 file, which a person reads in a log line or on
+//! standard error. `config` and `file-io` hold the same scan over their own sources.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

@@ -36,7 +36,9 @@ config.workspace = true
 # The atomic write of the trust anchor file, its TOML dates, and the line where it stopped reading,
 # and the TOML date of the changed line of the config history that the command line prints.
 file-io.workspace = true
-# The bounded read of the trust store of the machine, for the clients of the encrypted forwarders.
+# The bounded read of the trust store of the machine, for the clients of the encrypted forwarders,
+# and the reader of the PKCS #12 file of `tls_pkcs12_file`, opened with a borrowed
+# `cert_files::Password`.
 cert-files.workspace = true
 metrics.workspace = true
 resolver.workspace = true
