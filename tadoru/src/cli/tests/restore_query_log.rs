@@ -5,6 +5,7 @@
 use query_log::gate::{self, Reported, Room};
 
 use super::*;
+use crate::cli::restore_query_log::{query_log_note, query_log_warning};
 
 /// A staged state root holding a query log at `version` with some rows.
 fn staged_at(version: usize) -> tempfile::TempDir {
@@ -253,4 +254,80 @@ fn the_migrations_are_contiguous() {
         let dir = staged_at(version as usize);
         assert_eq!(gate::version(dir.path()).unwrap(), version);
     }
+}
+
+/// The note tells three cases apart, and each names what is true. A log with no room for its
+/// upgrade gives the room and the staging folder, and no "copies it once". A migration that
+/// failed names the staging folder and the error, and says the restored server tries again.
+/// A file this build cannot read keeps its note. Break: send `MigrationFailed` to the arm of
+/// an unreadable file, and its note says the file is not one this build can read.
+#[test]
+fn the_note_of_a_query_log_tells_the_three_failures_apart() {
+    let path = || std::path::PathBuf::from("/state/telemetry.sqlite");
+    let short = query_log_note(&state::StoreError::NoRoom {
+        path: path(),
+        needed: 2_000,
+        free: 1_000,
+    });
+    assert!(
+        short.contains("needs 2000 bytes free and had 1000 in the staging directory /state,"),
+        "{short}"
+    );
+    assert!(short.contains("upgrades it at its start"), "{short}");
+    assert!(!short.contains("copies it once"), "{short}");
+    assert!(!short.contains("not one this build can read"), "{short}");
+
+    let failed = query_log_note(&state::StoreError::MigrationFailed {
+        path: path(),
+        version: 11,
+        problem: String::from("database or disk is full"),
+        schema: false,
+    });
+    assert!(
+        failed.contains("did not finish in the staging directory /state,"),
+        "{failed}"
+    );
+    assert!(
+        failed.contains("migration to version 11 failed"),
+        "{failed}"
+    );
+    assert!(failed.contains("database or disk is full"), "{failed}");
+    assert!(
+        failed.contains("tries the upgrade again at its start"),
+        "{failed}"
+    );
+    assert!(!failed.contains("not one this build can read"), "{failed}");
+
+    let schema = query_log_note(&state::StoreError::MigrationFailed {
+        path: path(),
+        version: 11,
+        problem: String::from("duplicate column name: client_group"),
+        schema: true,
+    });
+    assert!(schema.contains("not the one its version names"), "{schema}");
+    assert!(schema.contains("until you replace that file"), "{schema}");
+    assert!(!schema.contains("tries the upgrade again"), "{schema}");
+
+    let full = query_log_note(&state::StoreError::Unopenable {
+        path: path(),
+        problem: String::from("database or disk is full"),
+    });
+    assert!(
+        full.contains("the open of this archive's query log failed"),
+        "{full}"
+    );
+    assert!(!full.contains("not one this build can read"), "{full}");
+    let damaged = query_log_note(&state::StoreError::NotADatabase {
+        path: path(),
+        problem: String::from("file is not a database"),
+    });
+    assert!(damaged.contains("not one this build can read"), "{damaged}");
+
+    let other = query_log_note(&state::StoreError::SchemaFromTheFuture {
+        path: path(),
+        found: 12,
+        known: 11,
+    });
+    assert!(other.contains("not one this build can read"), "{other}");
+    assert!(!other.contains("staging directory"), "{other}");
 }
