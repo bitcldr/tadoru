@@ -2756,6 +2756,7 @@ pub(crate) mod tests {
     use config::{Node, Server, Snapshot};
 
     mod console_http3;
+    mod free_port;
 
     #[cfg(target_os = "linux")]
     pub(crate) use super::device::tests::devices_bind;
@@ -2815,38 +2816,7 @@ pub(crate) mod tests {
         )
     }
 
-    /// A loopback address whose port is free, and that no other test of this process takes.
-    ///
-    /// The ports come from 20000 to 31999, below the ranges that Linux (from 32768) and macOS (from
-    /// 49152) lend out by default to a socket that asks for any port. Each process takes a block of
-    /// 1000 of them by its id, and its tests take the ports of the block one after another. A port
-    /// the system lent and took back raced with the sockets of the tests that ran beside this one:
-    /// one of them bound it first, and the listener failed with "Address already in use" in about
-    /// one full run in three. A runner whose own range reaches below 32000 can still collide.
-    pub(crate) fn free_address() -> SocketAddr {
-        use std::sync::atomic::{AtomicU32, Ordering};
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        const FIRST: u32 = 20_000;
-        const BLOCK: u32 = 1_000;
-        const BLOCKS: u32 = 12;
-        let block = std::process::id() % BLOCKS;
-        for _ in 0..BLOCKS * BLOCK {
-            let step = NEXT.fetch_add(1, Ordering::Relaxed) % (BLOCKS * BLOCK);
-            // The block of this process first, then the others, so a full block moves on.
-            let port = FIRST + (block * BLOCK + step) % (BLOCKS * BLOCK);
-            let address = SocketAddr::from(([127, 0, 0, 1], u16::try_from(port).unwrap()));
-            // Free over both transports now, because a listener binds both.
-            if std::net::TcpListener::bind(address).is_ok()
-                && std::net::UdpSocket::bind(address).is_ok()
-            {
-                return address;
-            }
-        }
-        panic!(
-            "no port from {FIRST} to {} is free over TCP and UDP",
-            FIRST + BLOCKS * BLOCK - 1
-        );
-    }
+    pub(crate) use free_port::free_address;
 
     /// The whole cycle: bind for a snapshot, serve it, then serve one that does
     /// not want it.
