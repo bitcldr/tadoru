@@ -22,7 +22,7 @@ name: Scheduled checks
 # case, a release waits until the night ends. The night starts at 03:00 UTC, and the times below
 # say how long it takes.
 #
-# The times on runner01 are estimates: the advisories about 5 minutes (cargo-deny builds cold), the
+# The times on runner01 are estimates: the advisories about 10 minutes (cargo-deny builds cold, then reads each lock), the
 # lists about 10 minutes, the forwarders 8, the root tests
 # 45, the smoke fuzz one job for each crate with a fuzz workspace, 4 to 8 minutes each where the
 # cache holds the build, the rotation 4 jobs of 45 to 90 (not measured: each can build three fuzz
@@ -84,7 +84,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The advisories of the RustSec database over Cargo.lock, as the job `advisories` of `ci.yml` reads
+  # The advisories of the RustSec database over each Cargo.lock, the root one and one of each fuzz
+  # workspace, as the job `advisories` of `ci.yml` reads
   # them on each push. A new advisory arrives with no push, so this reads them each night. First of
   # the chain, because it is the shortest job. The pin of cargo-deny is the one of `ci.yml`.
   advisories:
@@ -116,8 +117,28 @@ jobs:
       - name: Install cargo-deny
         run: cargo install cargo-deny --version 0.22.0 --locked
 
+      # The lock of the root workspace and the lock of each fuzz workspace: a fuzz workspace has its
+      # own Cargo.lock, which nothing else reads. `--locked` fails a lock that is out of date, so a
+      # lock that drifted from its manifest does not pass unread. Each lock is read, and the step
+      # fails at the end if any did.
       - name: cargo deny check advisories
-        run: cargo deny check advisories
+        run: |
+          set -euo pipefail
+          status=0
+          # The first call fetches the advisory database. The others read that snapshot, so every
+          # lock is checked against the same advisories.
+          offline=
+          for manifest in Cargo.toml crates/*/fuzz/Cargo.toml tadoru/fuzz/Cargo.toml; do
+            echo "::group::$manifest"
+            cargo metadata --locked --format-version 1 --manifest-path "$manifest" >/dev/null || echo "::error title=stale lock::$manifest: run cargo update --workspace --manifest-path $manifest"
+            cargo deny --locked $offline --manifest-path "$manifest" check advisories || {
+              echo "::error title=advisories::$manifest"
+              status=1
+            }
+            offline=--offline
+            echo "::endgroup::"
+          done
+          exit "$status"
 
   real-lists:
     needs: advisories

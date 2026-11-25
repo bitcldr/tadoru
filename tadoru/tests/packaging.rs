@@ -1662,6 +1662,118 @@ fn each_install_of_cargo_deny_names_its_version() {
     assert_eq!(seen.len(), 1, "the files name different versions: {seen:?}");
 }
 
+/// The manifests of the workspaces that have a Cargo.lock of their own: the root and each `fuzz`
+/// directory, one level or two levels below the root, as a path with `/` and no leading `./`.
+fn lock_manifests() -> Vec<String> {
+    let skipped = |name: &str| name.starts_with('.') || name == "target" || name == "node_modules";
+    let dirs = |dir: &std::path::Path| -> Vec<PathBuf> {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+            .unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
+            .map(|entry| entry.expect("a directory entry").path())
+            .filter(|path| {
+                path.is_dir()
+                    && !skipped(
+                        &path
+                            .file_name()
+                            .expect("a directory has a name")
+                            .to_string_lossy(),
+                    )
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let root = root();
+    let mut out = vec!["Cargo.toml".to_string()];
+    for first in dirs(&root) {
+        let mut candidates = vec![first.clone()];
+        candidates.extend(dirs(&first));
+        for dir in candidates {
+            if dir.join("fuzz/Cargo.toml").is_file() {
+                let relative = dir.strip_prefix(&root).expect("under the root");
+                out.push(format!("{}/fuzz/Cargo.toml", relative.display()));
+            }
+        }
+    }
+    out
+}
+
+/// Whether `word`, a path of the loop of a job, names `path`. A `*` stands for one whole segment.
+fn word_names(word: &str, path: &str) -> bool {
+    let (word, path): (Vec<&str>, Vec<&str>) =
+        (word.split('/').collect(), path.split('/').collect());
+    word.len() == path.len() && word.iter().zip(&path).all(|(w, p)| *w == "*" || w == p)
+}
+
+/// The job that reads the advisories reads the Cargo.lock of the root and of each fuzz workspace
+/// (each has its own), with `--locked`, so a lock that has drifted from its manifest fails. A fuzz
+/// workspace added later is read with no edit of the job, and the test fails where a word of the
+/// loop no longer names one.
+#[test]
+fn the_advisories_job_reads_each_fuzz_lock() {
+    let manifests = lock_manifests();
+    assert!(
+        manifests.len() > 2 && manifests.iter().any(|m| m == "crates/acme/fuzz/Cargo.toml"),
+        "found only {manifests:?}"
+    );
+    for name in ["ci.yml", "scheduled.yml"] {
+        let text = workflow(name);
+        let (_, job) = jobs(&text)
+            .into_iter()
+            .find(|(job, _)| job == "advisories")
+            .unwrap_or_else(|| panic!("{name} has no job `advisories`"));
+        let step = steps(&job)
+            .into_iter()
+            .find(|step| step.contains("cargo deny"))
+            .unwrap_or_else(|| panic!("{name}: no step runs cargo deny"));
+        let words: Vec<&str> = step
+            .lines()
+            .map(str::trim)
+            .find_map(|line| {
+                line.strip_prefix("for manifest in ")
+                    .and_then(|rest| rest.strip_suffix("; do"))
+            })
+            .unwrap_or_else(|| panic!("{name}: the step has no `for manifest in ...; do`"))
+            .split(' ')
+            .collect();
+        for manifest in &manifests {
+            assert!(
+                words.iter().any(|word| word_names(word, manifest)),
+                "{name}: the advisories job does not read {manifest}; its loop has {words:?}"
+            );
+        }
+        let deny = step
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("cargo deny"))
+            .unwrap_or_else(|| panic!("{name}: no line runs cargo deny"));
+        assert!(
+            deny.starts_with(
+                r#"cargo deny --locked $offline --manifest-path "$manifest" check advisories"#
+            ),
+            "{name}: cargo deny must read each lock with --locked and --manifest-path, not `{deny}`"
+        );
+        // A failed read fails the job: the failure sets `status`, and the step ends on it.
+        assert!(
+            deny.ends_with("|| {") && step.contains("status=1"),
+            "{name}: a failed `cargo deny` must set status=1"
+        );
+        assert_eq!(
+            step.lines().map(str::trim).rfind(|line| !line.is_empty()),
+            Some(r#"exit "$status""#),
+            "{name}: the step must end with exit \"$status\""
+        );
+        assert!(
+            !step.contains("|| true"),
+            "{name}: the step hides a failure with `|| true`"
+        );
+        assert!(
+            !job.contains("continue-on-error"),
+            "{name}: the job `advisories` has continue-on-error"
+        );
+    }
+}
+
 /// Each use of the cache action keeps `~/.cargo/bin` as it is. With the default, the save step of the
 /// action removes the files that were there when it started, which includes `rustup` on a runner that
 /// keeps its home between jobs. The first cache miss then broke every later job of the runner.

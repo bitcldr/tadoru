@@ -9,9 +9,9 @@ runner. The decisions behind them are in `server/00-project/02-decisions.md` of 
 
 | File            | Starts on                                                      | Runs on                                                                        | What it does                                                                                                                                                                                  | Cost                                                                                                                                                           |
 | --------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ci.yml`        | A pull request, a push to `main`, a run by hand                | Hosted for a pull request and a run by hand. The self-hosted runner for a push | The gate. Format, clippy, the Rust tests, the console checks, the workflow lint and the advisories check of the dependencies. A push adds the fuzz replay and the image from source. `ci passed` is the one status                      | About 25 minutes on the runner for a push (an estimate). A pull request uses the hosted minutes of four jobs and the gate, and builds with no cache of `main` |
+| `ci.yml`        | A pull request, a push to `main`, a run by hand                | Hosted for a pull request and a run by hand. The self-hosted runner for a push | The gate. Format, clippy, the Rust tests, the console checks, the workflow lint and the advisories check of the dependencies, in the root lock and in each fuzz lock. A push adds the fuzz replay and the image from source. `ci passed` is the one status                      | About 25 minutes on the runner for a push (an estimate). A pull request uses the hosted minutes of four jobs and the gate, and builds with no cache of `main` |
 | `release.yml`   | A passed CI run of a push to `main`, a tag `v*`, a run by hand | The self-hosted runner                                                         | The release of one commit: `plan`, `build`, four test jobs and `publish`                                                                                                                      | About 10 minutes without `publish`. No hosted minute                                                                                                           |
-| `scheduled.yml` | 03:00 UTC each day, a run by hand                              | The self-hosted runner                                                         | The advisories of the dependencies, the published lists, the public forwarders, the three root tests, the smoke fuzz and the fuzz rotation. On Sunday also the benchmark run, the comparison with BIND, the bound and the lookups | About 4 hours a night, 5 on Sunday. No hosted minute                                                                                                           |
+| `scheduled.yml` | 03:00 UTC each day, a run by hand                              | The self-hosted runner                                                         | The advisories of the dependencies, in the root lock and in each fuzz lock, the published lists, the public forwarders, the three root tests, the smoke fuzz and the fuzz rotation. On Sunday also the benchmark run, the comparison with BIND, the bound and the lookups | About 4 hours a night, 5 on Sunday. No hosted minute                                                                                                           |
 
 ## What runs where
 
@@ -32,6 +32,20 @@ runner. The decisions behind them are in `server/00-project/02-decisions.md` of 
 - A run by hand of `scheduled.yml` takes the input `suite`: `all`, `advisories`, `bench`, `differential`, `blocklists`,
   `forwarders`, `bounds`, `lookups`, `smoke-fuzz`, `fuzz-rotation` or `root-tests`. `fuzz_slot` and `fuzz_minutes`
   choose the night and the minutes of the rotation.
+
+## Keep the fuzz locks in step
+
+Each fuzz workspace has a `Cargo.lock` of its own, and the job `advisories` of `ci.yml` and `scheduled.yml` reads all of
+them, the root one too, with `--locked`. A change of a `Cargo.toml` of the root workspace, such as a feature of a
+dependency, can leave a fuzz lock behind, and the job then fails with the error `stale lock`. After such a change, bring
+every fuzz lock in line:
+
+```sh
+for m in crates/*/fuzz/Cargo.toml tadoru/fuzz/Cargo.toml; do cargo update --workspace --manifest-path "$m"; done
+```
+
+A fuzz workspace that is added later is read with no edit of the job. A fuzz lock that an advisory names moves with
+`cargo update --manifest-path <fuzz Cargo.toml> -p <crate>`.
 
 ## Add a fuzz target
 

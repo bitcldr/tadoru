@@ -1,6 +1,7 @@
-# The one check that runs: `cargo deny check advisories`, in ci.yml on each push and by hand. It
-# reads the RustSec advisory database and fails on an advisory that names a crate of Cargo.lock.
-# Licenses, bans and sources are not checked here.
+# The one check that runs: `cargo deny check advisories`, in ci.yml on each pull request and push, by
+# hand, and each night in scheduled.yml. It reads the RustSec advisory database and fails on an
+# advisory that names a crate of one of the 18 locks: the root Cargo.lock, and the Cargo.lock of each
+# fuzz workspace. Licenses, bans and sources are not checked here.
 
 [advisories]
 # The current rules of cargo-deny: an advisory of any kind fails the check, and a yanked crate

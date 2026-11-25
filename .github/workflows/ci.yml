@@ -512,7 +512,8 @@ jobs:
           exit "$status"
 
   # `cargo deny check advisories`, with the rules of deny.toml: it reads the RustSec advisory database
-  # and fails on a crate of Cargo.lock that an advisory names, or that was yanked. It runs on a pull
+  # and fails on a crate of a lock that an advisory names, or that was yanked. It reads the Cargo.lock
+  # of the root and the Cargo.lock of each fuzz workspace. It runs on a pull
   # request, on a push and by hand. A new advisory arrives with no push, so a red run can come on a
   # commit that changed nothing. Move the pin of cargo-deny in a commit of its own.
   advisories:
@@ -543,8 +544,28 @@ jobs:
       - name: Install cargo-deny
         run: cargo install cargo-deny --version 0.22.0 --locked
 
+      # The lock of the root workspace and the lock of each fuzz workspace: a fuzz workspace has its
+      # own Cargo.lock, which nothing else reads. `--locked` fails a lock that is out of date, so a
+      # lock that drifted from its manifest does not pass unread. Each lock is read, and the step
+      # fails at the end if any did.
       - name: cargo deny check advisories
-        run: cargo deny check advisories
+        run: |
+          set -euo pipefail
+          status=0
+          # The first call fetches the advisory database. The others read that snapshot, so every
+          # lock is checked against the same advisories.
+          offline=
+          for manifest in Cargo.toml crates/*/fuzz/Cargo.toml tadoru/fuzz/Cargo.toml; do
+            echo "::group::$manifest"
+            cargo metadata --locked --format-version 1 --manifest-path "$manifest" >/dev/null || echo "::error title=stale lock::$manifest: run cargo update --workspace --manifest-path $manifest"
+            cargo deny --locked $offline --manifest-path "$manifest" check advisories || {
+              echo "::error title=advisories::$manifest"
+              status=1
+            }
+            offline=--offline
+            echo "::endgroup::"
+          done
+          exit "$status"
 
   # The image of packaging/Dockerfile, built from the source of this commit, as manual/server/install.md
   # builds it. It starts, answers its own health check and one query, and names its commit. It
