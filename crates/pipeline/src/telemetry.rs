@@ -65,9 +65,10 @@ pub const RECURSION_FAILURES: &str = "dns_recursion_failures_total";
 
 /// Queries this server refused to serve, labelled by the reason.
 ///
-/// Three labels. `recursion` is a
+/// `recursion` is a
 /// client outside `allow_recursion`, `rebinding` is an answer from outside that points at a
-/// private address, and `zone` is a client outside `query_from` of a zone.
+/// private address, and `zone` is a client outside `query_from` of a zone. `transfer` is a zone
+/// transfer refused, and `proxy_datagram` an update that came over UDP behind a PROXY header.
 /// The first makes a scan visible: a resolver on a public address gets found,
 /// and without this an operator reads a busy server and cannot tell whose queries those are.
 /// The response counter beside it says the response code without saying why, and a refusal that
@@ -128,6 +129,11 @@ pub const NOTIFY_WAITING: &str = "dns_notify_waiting";
 /// and an answer whose alias leads at a name this server answers privately itself. One setting turns
 /// both off and one list excuses a name from both, so one counter is what an operator reads.
 pub const REFUSED_REBINDING: &str = "rebinding";
+
+/// The reason label of [`REFUSED`] for an update that came over UDP behind a PROXY header. Anybody
+/// who forges the address of the load balancer can choose the client that such a header names, so
+/// the update is refused whatever the header says.
+pub const REFUSED_PROXY_DATAGRAM: &str = "proxy_datagram";
 
 /// Queries a rate limit refused, by `limit` and by `scope`, which is `address` or `prefix`.
 /// Over UDP such a query gets no answer, so this

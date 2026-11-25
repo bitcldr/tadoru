@@ -679,7 +679,9 @@ udp = true
 
 - `udp` is `false` unless the rule says `true`. A rule without it takes an update over TCP
   (Transmission Control Protocol, [RFC 9293](https://datatracker.ietf.org/doc/html/rfc9293)), DNS
-  over TLS and DNS over QUIC alone. An update over DNS over HTTPS is always refused.
+  over TLS and DNS over QUIC alone. An update over DNS over HTTPS is always refused. So is an
+  update over UDP that comes through a load balancer with a PROXY header, whatever client the
+  header names.
 - Kea, ISC dhcpd and Windows DHCP send updates over UDP (User Datagram Protocol, [RFC
   768](https://datatracker.ietf.org/doc/html/rfc768)). So the rule of a DHCP server needs `udp =
   true`. Keep such a rule to one address and to the names below one name, as the example does.

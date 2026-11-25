@@ -30,7 +30,7 @@
 //! | `search`    | The blocking search, which asks the functions of the query path and writes nothing  |
 //!
 //! The rest are helpers of those stages: `rate` (the window of each client), `gate` (the
-//! admission of the queries of one connection), `scoped` (answers true for part of the
+//! admission of the queries of one connection), `relayed` (the claims of a relay), `scoped` (answers true for part of the
 //! internet), `flattened` (the address sets of ANAME owners), `designation` (the SVCB records of
 //! the resolver name), `identity` (the configuration a cached answer depends on), `meters`,
 //! `telemetry` and `path_text`.
@@ -48,6 +48,7 @@ mod meters;
 mod path_text;
 mod policy;
 pub mod rate;
+mod relayed;
 mod restore;
 mod route;
 mod row;
@@ -72,6 +73,7 @@ use policy::{
     Blocked, BuiltIn, Hit, Judged, Policy, Report, blocked_record, built_in, judged, report_of,
     report_record, without_blocked_additionals,
 };
+use relayed::admit_under;
 use route::{
     ChainRoute, Epochs, Route, RouteWalk, build_stub_routes, build_suffix_forwarders, renew_chains,
     route_stub_servers, stubs_in_force_of,
@@ -237,35 +239,6 @@ impl Relays {
             Self::Quic { http } => http.as_ref().is_none_or(http_matches),
             Self::UnixSocket { header } => header_matches(header),
         }
-    }
-}
-
-/// Admit one request of `ctx` under `settings`, and give its deadline. `None` where the request
-/// gets [`Response::Close`].
-///
-/// First the claims the transport acted on, against the policy that admits this request, before
-/// anything reads a claim. A revision between the
-/// transport's read of the lists and this one would otherwise let a revoked claim pass under the
-/// new policy. The connection stops admitting, and the queries it admitted before finish under the
-/// policy they started with.
-///
-/// Then the deadline, from the same policy. A connection admits the request through its gate,
-/// which keeps the latest deadline it gave, so the drain of the connection knows when the last
-/// admitted query can still answer. A gate that drains admits nothing.
-fn admit_under(ctx: &QueryContext, settings: &Settings) -> Option<tokio::time::Instant> {
-    if !ctx.relays.trusted_by(ctx.client.ip(), settings) {
-        if let Some(gate) = &ctx.gate {
-            gate.close();
-        }
-        tracing::debug!(
-            client = %ctx.client,
-            "refused a request: its transport acted on a claim the policy no longer trusts"
-        );
-        return None;
-    }
-    match &ctx.gate {
-        Some(gate) => gate.admit(settings.deadline),
-        None => Some(tokio::time::Instant::now() + settings.deadline),
     }
 }
 
@@ -2475,8 +2448,7 @@ impl DnsService {
                         .meters
                         .now()
                         .count_query(ctx.transport, Opcode::UPDATE);
-                    let mut verdict =
-                        update::judge(zones, query_from, &read, sender, ctx.transport);
+                    let mut verdict = relayed::judged(zones, query_from, &read, &ctx);
                     // An OPT record of a version this server does not speak is BADVERS, which
                     // `update::write` answers. It never reaches the command applier. Review found
                     // it queued.
@@ -2516,7 +2488,7 @@ impl DnsService {
                     self.inner.meters.now().count_malformed(ctx.transport);
                     (
                         None,
-                        update::unread(zones, query_from, query, &error, sender),
+                        relayed::unread(zones, query_from, query, &error, &ctx),
                     )
                 }
             };

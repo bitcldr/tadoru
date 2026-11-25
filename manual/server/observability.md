@@ -641,7 +641,7 @@ a point in time is a Unix time in seconds.
 | `dns_query_duration_seconds`     | histogram | `transport`           | The time from a query arriving to its answer being written      |
 | `dns_malformed_packets_total`    | counter   | `transport`           | Packets that do not read. A query gets no answer, and an update gets the header alone |
 | `dns_truncated_responses_total`  | counter   |                       | Answers too large for UDP, sent with the TC bit                 |
-| `dns_refused_total`              | counter   | `reason`              | Queries the server refuses to serve: `recursion` for a client outside `allow_recursion`, `zone` for a client outside `query_from`, `rebinding` for an answer that points at a private address, and `transfer` for a zone transfer refused, or answered NOTAUTH |
+| `dns_refused_total`              | counter   | `reason`              | Queries the server refuses to serve: `recursion` for a client outside `allow_recursion`, `zone` for a client outside `query_from`, `rebinding` for an answer that points at a private address, `transfer` for a zone transfer refused, or answered NOTAUTH, and `proxy_datagram` for a dynamic update over UDP behind a PROXY header |
 | `dns_transfers_total`            | counter   | `kind`, `outcome`     | Zone transfers, by `axfr` or `ixfr`, and by `sent` whole, `cut` before their last message, `busy` past a limit, or `failed` at a stopped zone. An IXFR over TCP answered with the SOA alone counts as `ixfr` and `sent` too |
 | `dns_transfers_in_flight`        | gauge     |                       | Zone transfers that stream now |
 | `dns_transfer_bytes_total`       | counter   |                       | The octets of every message of every zone transfer |

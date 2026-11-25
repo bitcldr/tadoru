@@ -1128,7 +1128,8 @@ HAProxy relays no UDP, so plain DNS over UDP does not go through it.
 
 A load balancer that relays UDP with a header can be listed too. Anybody who can forge the source
 address of that load balancer can then choose the client address of a datagram. List a UDP load
-balancer only where nobody outside can forge its address, and prefer TCP otherwise.
+balancer only where nobody outside can forge its address, and prefer TCP otherwise. A dynamic
+update that comes this way is refused, whatever client the header names.
 
 ### A proxy behind the load balancer
 

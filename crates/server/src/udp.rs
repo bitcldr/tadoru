@@ -1618,6 +1618,108 @@ mod tests {
             );
             assert_eq!(tally.total(telemetry::UDP_DROPPED), 1);
         }
+
+        /// An update of `example.test` that adds an A record below its apex.
+        fn update_bytes() -> Vec<u8> {
+            let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
+            dns_proto::Name::from_text("example.test")
+                .unwrap()
+                .write(&mut bytes);
+            bytes.extend_from_slice(&RecordType::SOA.value().to_be_bytes());
+            bytes.extend_from_slice(&Class::IN.value().to_be_bytes());
+            let record = dns_proto::Record::new(
+                dns_proto::Name::from_text("laptop.example.test").unwrap(),
+                Class::IN,
+                dns_proto::Ttl::new(300).unwrap(),
+                dns_proto::RData::A("192.0.2.77".parse().unwrap()),
+            );
+            record.write(&mut bytes).unwrap();
+            bytes
+        }
+
+        /// A service of `example.test` whose rule lets the client of [`client`] and the load
+        /// balancer on loopback update it over UDP, with no channel of updates, so an update that
+        /// passes every rule is answered NOTIMP. The load balancer is listed where `listed` holds.
+        fn updated(listed: bool) -> DnsService {
+            let rule = zone::UpdateRule::new(
+                vec![
+                    dns_proto::IpNet::parse("198.51.100.7").unwrap(),
+                    dns_proto::IpNet::parse("127.0.0.1").unwrap(),
+                ],
+                vec![zone::NamePattern::parse("*.example.test").unwrap()],
+                zone::UpdateTypes::Only(vec![RecordType::A]),
+                true,
+            )
+            .unwrap();
+            let held: Vec<zone::Zone> = zones()
+                .iter()
+                .filter(|zone| zone.origin() == zone::Origin::Operator)
+                .map(|zone| {
+                    let policy = zone::UpdatePolicy::new(vec![rule.clone()]);
+                    zone.clone().with_policy(policy)
+                })
+                .collect();
+            let zones = zone::Zones::new(held, zone::Served::Upstream).unwrap();
+            let service = DnsService::new().with_zones(Arc::new(zones));
+            let running = service.settings();
+            let listed = match listed {
+                true => vec![dns_proto::IpNet::parse("127.0.0.1").unwrap()],
+                false => Vec::new(),
+            };
+            service.reload(
+                1,
+                pipeline::Settings {
+                    proxy_protocol_from: listed,
+                    ..running
+                },
+            );
+            service
+        }
+
+        /// The code of the answer to `header` and an update in one datagram.
+        async fn update_through(socket: &UdpSocket, to: SocketAddr, header: &[u8]) -> Rcode {
+            let mut datagram = header.to_vec();
+            datagram.extend_from_slice(&update_bytes());
+            socket.send_to(&datagram, to).await.unwrap();
+            let mut buffer = [0u8; DATAGRAM];
+            let received =
+                tokio::time::timeout(Duration::from_secs(5), socket.recv_from(&mut buffer))
+                    .await
+                    .expect("an answer")
+                    .unwrap();
+            assert_eq!(received.1, to, "the answer came from another address");
+            Message::parse(&buffer[..received.0])
+                .expect("an answer with no header in front")
+                .rcode()
+        }
+
+        /// An update behind a PROXY header is REFUSED at the load balancer: a header that names a
+        /// client that the rule admits, a `LOCAL` header, and a `PROXY` header of the family
+        /// `UNSPEC`, which names no client either. The control: the same update with no header,
+        /// from the load balancer itself where it is not listed, passes every rule. Break: a
+        /// worker that builds a context with no relay, or a refusal of the claim alone.
+        #[tokio::test]
+        async fn an_update_behind_a_proxy_header_is_refused() {
+            let (socket, address, _running) = worker_with(updated(false)).await;
+            assert_eq!(
+                update_through(&socket, address, b"").await,
+                Rcode::NOTIMP,
+                "the update with no header passes the rules"
+            );
+            let (socket, address, _running) = worker_with(updated(true)).await;
+            let unspec = [
+                0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A, 0x21, 0x02,
+                0x00, 0x00,
+            ];
+            for (header, form) in [
+                (proxy_v2(client(), Carrier::Datagram, b""), "a client"),
+                (proxy_v2(Header::Local, Carrier::Datagram, b""), "LOCAL"),
+                (unspec.to_vec(), "UNSPEC"),
+            ] {
+                let rcode = update_through(&socket, address, &header).await;
+                assert_eq!(rcode, Rcode::REFUSED, "{form}");
+            }
+        }
     }
 
     /// A datagram whose source is in the mapped form gets no answer and is counted, and no rule
