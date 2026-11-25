@@ -1722,24 +1722,11 @@ impl std::fmt::Debug for RoomHook {
     }
 }
 
-/// What a cut of a full table drops from a shard: first the holds that ended, over every shard,
-/// and only then the least recently used half.
-#[derive(Debug, Clone, Copy)]
-enum Cut {
-    Ended,
-    Older,
-}
-
-impl Cut {
-    /// Drop from `map` what this cut drops at `now`, and say how many went.
-    fn apply(self, map: &mut HashMap<HeldKey<'static>, Hold>, now: Instant) -> usize {
-        let before = map.len();
-        match self {
-            Self::Ended => map.retain(|_, hold| hold.until > now),
-            Self::Older => drop_older_half(map, |hold| hold.used.get()),
-        }
-        before - map.len()
-    }
+/// Drop from `map` the holds that ended by `now`, and say how many went.
+fn drop_ended(map: &mut HashMap<HeldKey<'static>, Hold>, now: Instant) -> usize {
+    let before = map.len();
+    map.retain(|_, hold| hold.until > now);
+    before - map.len()
 }
 
 /// The held failures of one shard, and the grouping their prefixes are of.
@@ -1797,12 +1784,12 @@ impl Suppressed {
 
     /// Hold the failure of `question` for `client`'s prefix until [`SUPPRESSION`] from `now`.
     ///
-    /// Where the table is full, room is made in two rounds, one shard lock at a time: first the
-    /// holds that ended, in the shard of the name and then in each other shard, and only where none
-    /// ended, the half met least recently, of the shard of the name first and then of the others.
-    /// So a live hold goes only where no ended hold is left to take its place. The round stops at
-    /// the first shard that gives up holds, and the caller keeps one of their places for itself,
-    /// so no other hold can take it before it goes in.
+    /// Where the table is full, room is made one shard lock at a time: first the holds that ended,
+    /// in the shard of the name and then in each other shard, stopping at the first that gives up
+    /// holds, and only where none ended, the half of the whole table met least recently. So a live
+    /// hold goes only where no ended hold is left to take its place, and never before a hold met
+    /// less recently in any shard. The caller keeps one of the places that went for itself, so no
+    /// other hold can take it before it goes in.
     pub fn hold(&self, client: IpAddr, question: &Question<'_>, now: Instant) {
         // The one copy of the name, before the lock: the table keeps it.
         let name = question.name.clone().into_owned();
@@ -1819,7 +1806,7 @@ impl Suppressed {
             return;
         }
         if !self.take_place() {
-            let ended = Cut::Ended.apply(&mut held.map, now);
+            let ended = drop_ended(&mut held.map, now);
             match ended.checked_sub(1) {
                 Some(rest) => self.give_back(rest),
                 None => {
@@ -1843,37 +1830,86 @@ impl Suppressed {
     }
 
     /// Make room in a full table for a hold of shard `at`, with no shard held, and keep one place
-    /// for it: the holds that ended in each other shard, then the half met least recently of shard
-    /// `at` and then of each other shard. `false` only where every shard is empty and every place
-    /// is kept by a hold on its way in, which a table of thousands of places does not meet.
+    /// for it: the holds that ended in each other shard, and where none did, the half of the whole
+    /// table met least recently ([`Suppressed::drop_older_half_of_table`]). `false` only where
+    /// every shard is empty and every place is kept by a hold on its way in, which a table of
+    /// thousands of places does not meet.
     fn make_room(&self, at: usize, now: Instant) -> bool {
         let shards = self.shards.len();
-        let others = (1..shards).map(|step| (at + step) & (shards - 1));
-        let rounds = others.clone().map(|index| (index, Cut::Ended)).chain(
-            std::iter::once(at)
-                .chain(others)
-                .map(|index| (index, Cut::Older)),
-        );
-        for (index, cut) in rounds {
+        for index in (1..shards).map(|step| (at + step) & (shards - 1)) {
             if self.take_place() {
                 return true;
             }
-            let freed = {
+            let ended = {
                 let mut shard = lock_held(&self.shards[index]);
-                let freed = cut.apply(&mut shard.map, now);
+                let ended = drop_ended(&mut shard.map, now);
                 // All but the one place this caller keeps go back under the lock of the shard.
-                self.give_back(freed.saturating_sub(1));
-                freed
+                self.give_back(ended.saturating_sub(1));
+                ended
             };
-            if freed > 0 {
-                #[cfg(test)]
-                if let Some(hook) = lock_held(&self.after_room.0).take() {
-                    hook(self);
-                }
+            if ended > 0 {
                 return true;
             }
         }
+        if self.take_place() {
+            return true;
+        }
+        if self.drop_older_half_of_table(at) {
+            #[cfg(test)]
+            if let Some(hook) = lock_held(&self.after_room.0).take() {
+                hook(self);
+            }
+            return true;
+        }
         self.take_place()
+    }
+
+    /// Drop the half of the whole table that a query met least recently, and keep one of their
+    /// places for the caller: `true` where it kept one. One shard lock at a time and never two, as
+    /// every call here: one pass reads the times of use and finds the time that cuts the half, and
+    /// one or two drop, from shard `at` on. Where many holds share the time of the cut, the strict
+    /// test of the first drops too few, so the second takes the rest of the half at that time too.
+    ///
+    /// The half of the whole table, not of one shard. A shard is picked by the hash of a name, not
+    /// by its size, so a cut of the shard of each new hold drove one shard down round after round,
+    /// until it dropped holds that a query had met a moment before while another shard kept far
+    /// older ones. Found by review. A hold that a query meets between the passes is newer than the
+    /// cut and stays.
+    fn drop_older_half_of_table(&self, at: usize) -> bool {
+        let shards = self.shards.len();
+        let order = || (0..shards).map(|step| &self.shards[(at + step) & (shards - 1)]);
+        let mut times: Vec<Instant> = Vec::with_capacity(self.len());
+        for shard in order() {
+            times.extend(lock_held(shard).map.values().map(|hold| hold.used.get()));
+        }
+        let Some(last) = times.len().div_ceil(2).checked_sub(1) else {
+            return false;
+        };
+        let half = last + 1;
+        let (_, &mut cut, _) = times.select_nth_unstable(last);
+        let (mut dropped, mut kept) = (0, false);
+        for strict in [true, false] {
+            for shard in order() {
+                if dropped >= half {
+                    break;
+                }
+                let mut held = lock_held(shard);
+                let before = held.map.len();
+                held.map.retain(|_, hold| {
+                    let used = hold.used.get();
+                    let older = if strict { used < cut } else { used <= cut };
+                    let drop = older && dropped < half;
+                    dropped += usize::from(drop);
+                    !drop
+                });
+                let gone = before - held.map.len();
+                // All but the one place this caller keeps go back under the lock of the shard.
+                let keep = !kept && gone > 0;
+                self.give_back(gone - usize::from(keep));
+                kept |= keep;
+            }
+        }
+        kept
     }
 
     /// A place in the bound for a new hold, where one is free.

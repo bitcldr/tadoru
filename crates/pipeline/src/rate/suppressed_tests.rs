@@ -187,6 +187,58 @@ fn ended_holds_go_before_live_ones() {
     }
 }
 
+/// A full table drops the holds met least recently over the whole table, whichever shard the new
+/// hold lands in. Round after round, new holds of one name land in its shard and the table is
+/// filled again from the other shard with holds met long ago, so a cut of the shard of the new hold
+/// alone drove that shard down and dropped holds met a moment before, while the other shard kept
+/// the old ones. No chance is in it: the two names are picked by the shards of this table. Break:
+/// cut the older half of the shard of the new hold in place of the table's.
+#[test]
+fn a_cut_drops_the_holds_of_the_table_met_least_recently() {
+    let held = Suppressed::sharded(Grouping::DEFAULT, 2, 64);
+    let start = Instant::now();
+    let asked = question("slow.example.com");
+    let old = elsewhere(&held, &asked.name);
+    let mine = held.index(&asked.name);
+    let mut met: Vec<u32> = Vec::new();
+    let mut next = 0;
+    // Eight holds of the name and 56 of the other. The name keeps fewer than half of the table
+    // through every round, so a half cut of the table never needs one of its holds.
+    for _ in 0..8 {
+        held.hold(prefix(next), &asked, start);
+        met.push(next);
+        next += 1;
+    }
+    while held.len() < held.most {
+        held.hold(prefix(next), &old, start);
+        next += 1;
+    }
+    for round in 1..=8u64 {
+        let then = start + Duration::from_millis(10 * round);
+        // Every hold of the name is met again, so each is newer than every hold of the other.
+        for at in &met {
+            assert!(
+                held.holds(prefix(*at), &asked, then),
+                "round {round}: the hold of prefix {at}, met a moment ago, went; shards {:?}",
+                sizes(&held)
+            );
+        }
+        held.hold(prefix(next), &asked, then);
+        met.push(next);
+        next += 1;
+        // The table fills again with holds of the other name, met long ago.
+        while held.len() < held.most {
+            held.hold(prefix(next), &old, start);
+            next += 1;
+        }
+        assert!(
+            sizes(&held)[mine] >= met.len(),
+            "round {round}: {:?}",
+            sizes(&held)
+        );
+    }
+}
+
 /// The wire bytes of `fail<at>.example.com` with the case of each letter of the first label flipped
 /// by `upper`, so a name borrowed from them is another case of the same name.
 fn failing_wire(at: usize, upper: bool) -> Vec<u8> {
