@@ -675,7 +675,7 @@ mod os {
                 _ => return Err(Refused::Changed(shown)),
             }
             // Past the rename the file holds the bytes, so a flush that fails warns, as
-            // `atomic::write_bytes` does.
+            // `file_io::atomic::write_bytes` does.
             flush(&self.held, &self.shown);
             Ok(())
         }

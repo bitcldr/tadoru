@@ -33,7 +33,8 @@ state.workspace = true
 query-log.workspace = true
 tadoru-core.workspace = true
 config.workspace = true
-# The atomic write of the trust anchor file, its TOML dates, and the line where it stopped reading.
+# The atomic write of the trust anchor file, its TOML dates, and the line where it stopped reading,
+# and the TOML date of the changed line of the config history that the command line prints.
 file-io.workspace = true
 # The bounded read of the trust store of the machine, for the clients of the encrypted forwarders.
 cert-files.workspace = true
