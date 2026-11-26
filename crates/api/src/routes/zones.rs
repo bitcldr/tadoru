@@ -1,0 +1,129 @@
+//! The routes of `/api/zones`: where the router mounts them, which paths they take, and what the
+//! OpenAPI document says about them.
+
+use axum::Router;
+use axum::routing::{get, post, put};
+use utoipa::OpenApi as _;
+
+use crate::ApiState;
+
+/// The paths of these routes, for the test that asserts the schema covers them.
+pub(super) const PATHS: &[&str] = &[
+    "/api/zones",
+    "/api/zones/{id}",
+    "/api/zones/{id}/records",
+    "/api/zones/{id}/records/import",
+    "/api/zones/{id}/export",
+    "/api/zones/{id}/import",
+    "/api/zones/{id}/freeze",
+    "/api/zones/{id}/thaw",
+    "/api/zones/{id}/checkpoint",
+];
+
+/// Mounts the routes of `/api/zones` on the router.
+pub(super) fn mount(router: Router<ApiState>) -> Router<ApiState> {
+    router
+        .route(
+            "/zones",
+            get(crate::zones::list).post(crate::zone_changes::create),
+        )
+        .route(
+            "/zones/{id}",
+            get(crate::zones::one)
+                .patch(crate::zone_changes::patch)
+                .delete(crate::zone_changes::delete),
+        )
+        .route(
+            "/zones/{id}/records",
+            get(crate::zones::records).post(crate::zone_records::change),
+        )
+        .route(
+            "/zones/{id}/records/import",
+            post(crate::zone_records::import::merge),
+        )
+        .route("/zones/{id}/export", get(crate::zones::export))
+        // One master file, which no other route takes.
+        .route(
+            "/zones/{id}/import",
+            put(crate::zone_import::import)
+                .layer(axum::extract::DefaultBodyLimit::max(crate::IMPORT_BODY)),
+        )
+        .route("/zones/{id}/freeze", post(crate::zone_freeze::freeze))
+        .route("/zones/{id}/thaw", post(crate::zone_freeze::thaw))
+        .route(
+            "/zones/{id}/checkpoint",
+            post(crate::zone_checkpoint::checkpoint),
+        )
+}
+
+/// What the document says about the routes of `/api/zones`, and about the types that only they
+/// name. The document of the API takes it in whole.
+#[derive(utoipa::OpenApi)]
+#[openapi(
+    paths(
+        crate::zones::list,
+        crate::zones::one,
+        crate::zone_changes::create,
+        crate::zone_changes::patch,
+        crate::zone_changes::delete,
+        crate::zone_import::import,
+        crate::zones::records,
+        crate::zone_records::change,
+        crate::zone_records::import::merge,
+        crate::zones::export,
+        crate::zone_freeze::freeze,
+        crate::zone_freeze::thaw,
+        crate::zone_checkpoint::checkpoint,
+    ),
+    components(schemas(
+        crate::zones::ZoneRow,
+        crate::zone_changes::NewZone,
+        crate::zone_freeze::Frozen,
+        crate::zone_freeze::Thawed,
+        crate::zone_freeze::ThawAsked,
+        crate::zone_checkpoint::Checkpointed,
+        crate::zone_checkpoint::CheckpointResult,
+        crate::zone_checkpoint::CheckpointText,
+        crate::zone_records::RecordProblem,
+        crate::zone_records::RecordRefusal,
+        crate::zone_records::RecordsChanged,
+        crate::zone_records::import::RecordsImported,
+        crate::zone_records::ChangeResult,
+        crate::zone_records::LineOutcome,
+        crate::zone_records::RecordList,
+        crate::zone_records::RecordOutcomes,
+        crate::zone_records::request::RecordChange,
+        crate::zone_records::request::SetTtl,
+        crate::zone_records::request::ReplaceItem,
+        crate::zone_records::request::NoteItem,
+        crate::zones::ZoneKind,
+        crate::zones::ZoneEdits,
+        crate::zones::StubRow,
+        crate::zones::StubKind,
+        crate::zones::StubState,
+        crate::zones::StubTimersRow,
+        crate::zones::StubServerRow,
+        crate::zones::ReplicationRow,
+        crate::zones::NsTtlRow,
+        crate::zones::TransferRow,
+        crate::zones::TransferRuleRow,
+        crate::zones::AnameRow,
+        crate::zones::AnameState,
+        crate::zones::RecordsPage,
+        crate::zones::RecordLine,
+    ))
+)]
+struct ZonesDoc;
+
+/// Adds what `ZonesDoc` says to the document, before the modifiers that read its paths run.
+pub struct AddZones;
+
+impl utoipa::Modify for AddZones {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        openapi.merge(ZonesDoc::openapi());
+    }
+}
+
+#[cfg(test)]
+#[path = "zones_tests.rs"]
+mod tests;

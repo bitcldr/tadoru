@@ -43,7 +43,10 @@ mod query_path;
 mod stats;
 #[path = "routes/vocabulary.rs"]
 mod vocabulary;
+#[path = "routes/zones.rs"]
+mod zones;
 use login::{ABSENT_VERIFIER, Changed, busy_hashing, failed_login, waiting_to_hash};
+use zones::AddZones;
 
 pub use query_cursor::{QueryOrder, QuerySort};
 pub use query_filter::{QueryPolicy, QuerySource};
@@ -159,47 +162,17 @@ pub fn router() -> Router<ApiState> {
         )
         .route("/cache", get(crate::cache::browse))
         .route("/cache/flush", post(crate::cache::flush))
-        .route("/dns-client", post(crate::dns_client::route::ask_server))
-        .route(
-            "/zones",
-            get(crate::zones::list).post(crate::zone_changes::create),
-        )
-        .route(
-            "/zones/{id}",
-            get(crate::zones::one)
-                .patch(crate::zone_changes::patch)
-                .delete(crate::zone_changes::delete),
-        )
-        .route(
-            "/zones/{id}/records",
-            get(crate::zones::records).post(crate::zone_records::change),
-        )
-        .route(
-            "/zones/{id}/records/import",
-            post(crate::zone_records::import::merge),
-        )
-        .route("/zones/{id}/export", get(crate::zones::export))
-        // One master file, which no other route takes.
-        .route(
-            "/zones/{id}/import",
-            put(crate::zone_import::import)
-                .layer(axum::extract::DefaultBodyLimit::max(crate::IMPORT_BODY)),
-        )
-        .route("/zones/{id}/freeze", post(crate::zone_freeze::freeze))
-        .route("/zones/{id}/thaw", post(crate::zone_freeze::thaw))
-        .route(
-            "/zones/{id}/checkpoint",
-            post(crate::zone_checkpoint::checkpoint),
-        )
-        .route("/zone-clock/resume", post(crate::zone_clock_resume::resume));
+        .route("/dns-client", post(crate::dns_client::route::ask_server));
+    let router =
+        zones::mount(router).route("/zone-clock/resume", post(crate::zone_clock_resume::resume));
     // A probe that answers the door of its request, so a test of the real router can see it.
     #[cfg(test)]
     let router = router.route("/door", get(tests::the_door));
     router
 }
 
-/// What the paths are, for the test that asserts the schema covers them.
-pub const PATHS: &[&str] = &[
+/// The paths outside `/api/zones`.
+const OTHER_PATHS: &[&str] = &[
     "/api/health",
     "/api/info",
     "/api/openapi.json",
@@ -245,17 +218,32 @@ pub const PATHS: &[&str] = &[
     "/api/cache",
     "/api/cache/flush",
     "/api/dns-client",
-    "/api/zones",
-    "/api/zones/{id}",
-    "/api/zones/{id}/records",
-    "/api/zones/{id}/records/import",
-    "/api/zones/{id}/export",
-    "/api/zones/{id}/import",
-    "/api/zones/{id}/freeze",
-    "/api/zones/{id}/thaw",
-    "/api/zones/{id}/checkpoint",
     "/api/zone-clock/resume",
 ];
+
+/// What the paths are, for the test that asserts the schema covers them.
+pub const PATHS: &[&str] = &ALL_PATHS;
+
+const ALL_PATHS: [&str; OTHER_PATHS.len() + zones::PATHS.len()] = joined(OTHER_PATHS, zones::PATHS);
+
+/// The two lists in one array, in order.
+const fn joined<const N: usize>(
+    first: &[&'static str],
+    second: &[&'static str],
+) -> [&'static str; N] {
+    let mut all = [""; N];
+    let mut at = 0;
+    while at < first.len() {
+        all[at] = first[at];
+        at += 1;
+    }
+    let mut next = 0;
+    while next < second.len() {
+        all[at + next] = second[next];
+        next += 1;
+    }
+    all
+}
 
 /// Whether the server is answering, and what it is answering with.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
@@ -7545,20 +7533,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::cache::browse,
         crate::cache::flush,
         crate::dns_client::route::ask_server,
-        crate::zones::list,
-        crate::zones::one,
-        crate::zone_changes::create,
-        crate::zone_changes::patch,
-        crate::zone_changes::delete,
-        crate::zone_import::import,
-        crate::zones::records,
-        crate::zone_records::change,
-        crate::zone_records::import::merge,
-        crate::zones::export,
-        crate::zone_freeze::freeze,
-        crate::zone_freeze::thaw,
         crate::zone_clock_resume::resume,
-        crate::zone_checkpoint::checkpoint,
         crate::node_secrets::read_node_secrets,
         crate::node_secrets::write_node_secret,
         crate::node_secrets::clear_node_secret,
@@ -7678,7 +7653,6 @@ pub(crate) fn now_seconds() -> i64 {
         crate::cache::FlushCache,
         crate::cache::CacheFlushed,
         crate::cache::FlushCounts,
-        crate::zones::ZoneRow,
         crate::expiry::ZoneExpiryRow,
         crate::expiry::BlockedReason,
         crate::expiry::PassedState,
@@ -7689,41 +7663,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::expiry::HoldEndWord,
         crate::expiry::UnwrittenStep,
         crate::expiry::ExpiryZoneHealth,
-        crate::zone_changes::NewZone,
-        crate::zone_freeze::Frozen,
         crate::zone_clock_resume::ZoneClockResumed,
-        crate::zone_freeze::Thawed,
-        crate::zone_freeze::ThawAsked,
-        crate::zone_checkpoint::Checkpointed,
-        crate::zone_checkpoint::CheckpointResult,
-        crate::zone_checkpoint::CheckpointText,
-        crate::zone_records::RecordProblem,
-        crate::zone_records::RecordRefusal,
-        crate::zone_records::RecordsChanged,
-        crate::zone_records::import::RecordsImported,
-        crate::zone_records::ChangeResult,
-        crate::zone_records::LineOutcome,
-        crate::zone_records::RecordList,
-        crate::zone_records::RecordOutcomes,
-        crate::zone_records::request::RecordChange,
-        crate::zone_records::request::SetTtl,
-        crate::zone_records::request::ReplaceItem,
-        crate::zone_records::request::NoteItem,
-        crate::zones::ZoneKind,
-        crate::zones::ZoneEdits,
-        crate::zones::StubRow,
-        crate::zones::StubKind,
-        crate::zones::StubState,
-        crate::zones::StubTimersRow,
-        crate::zones::StubServerRow,
-        crate::zones::ReplicationRow,
-        crate::zones::NsTtlRow,
-        crate::zones::TransferRow,
-        crate::zones::TransferRuleRow,
-        crate::zones::AnameRow,
-        crate::zones::AnameState,
-        crate::zones::RecordsPage,
-        crate::zones::RecordLine,
         ZoneState,
         ZoneHealthState,
         QueryLogHealth,
@@ -7758,6 +7698,7 @@ pub(crate) fn now_seconds() -> i64 {
         description = "The management API. Every change is a command and every read is what the server is running.",
     ),
     modifiers(
+        &AddZones,
         &HowToAuthenticate,
         &TheGuardAnswers,
         &HealthIsEither,
