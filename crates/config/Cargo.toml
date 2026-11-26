@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Where the configuration lives and what it says, and the one write path that changes it, the journal of each zone included."
+description = "The configuration manager: the config root and its files, the generations and the watcher, and the command applier, which still writes the journal of each zone and the serial witness."
 
 # Rule: owns the config roots, the file set, and the parsing. It reads and
 # writes files and knows nothing about DNS.

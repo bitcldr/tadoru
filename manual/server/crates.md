@@ -21,7 +21,7 @@ plain bytes.
 | `crates/blocklist-sources` | Fetches a source and keeps the sets current: HTTPS, files and the timer                  |
 | `crates/zone`              | The authoritative engine. It compiles a master file, then answers from it. Pure          |
 | `crates/resolver`          | The upstream client, retries and failover, the walk from the root, and DNSSEC validation |
-| `crates/config`            | The configuration manager: files, [revision](glossary.md#revision)s, the watcher and the write path              |
+| `crates/config`            | The configuration manager: the config root, [revision](glossary.md#revision)s, the generations, the watcher and the write path |
 | `crates/state`             | The SQLite stores but the query log, with the backup, the restore and the rewrite        |
 | `crates/zone-store`        | The zone files of the state root: the journals, the learned stubs and the zone clock     |
 | `crates/sqlite-base`       | What every SQLite store shares: the open and the migration of a file, and its error      |
@@ -57,6 +57,10 @@ state and the query log.
 ## Who writes what
 
 One crate, `crates/config`, writes the configuration files. The API never writes a configuration file itself.
+`crates/config` also holds the generations, `projected.toml`, the lists that the watcher owes and the snapshot that the
+server runs. Other crates hold what it once held: `crates/file-io` the write that no reader sees half of,
+`crates/cert-files` the reads of certificate files, `crates/tasks` the tasks that run beside the server, and
+`crates/core` the shared types.
 A secret never lives in a configuration file.
 
 The files of the zones in the state root belong to `crates/zone-store`. `crates/config` calls the writes of a journal. The

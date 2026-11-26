@@ -1,8 +1,22 @@
-//! Where configuration lives, and what it says.
+//! The configuration manager: where configuration lives, what it says, and the one write path
+//! that changes it.
 //!
-//! This crate owns the two storage roots, the file set, and the reading and
-//! validating of it. It knows nothing about DNS: the types it produces are
-//! handed to whoever needs them.
+//! This crate holds:
+//!
+//! - the two storage roots, the file set, and the reading and checking of each file;
+//! - the generations, `projected.toml`, the lists that the watcher owes, and the watcher;
+//! - the snapshot that the server runs, which is `live::Snapshot`;
+//! - the command applier, which writes the config root and, until the writers move into
+//!   `zone-store`, also the journal of each zone and the serial witness.
+//!
+//! It knows nothing about DNS: the types it produces are handed to whoever needs them.
+//!
+//! Some of what it once held lives in other crates now. `zone-store` holds the files of the zones
+//! in the state root: the journals, the learned stubs and the zone clock. `file-io` holds the
+//! write that no reader sees half of. `cert-files` reads the trust store and a PKCS #12 file.
+//! `tasks` holds the tasks that run beside the server, such as the updates, the prune of records
+//! and the cut of the write-ahead log of the account store. `tadoru-core` holds shared types such as the
+//! revision and the words of an ACME record. `zone-store` never depends on this crate.
 
 pub(crate) mod atomic;
 pub mod blocking;
