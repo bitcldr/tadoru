@@ -87,6 +87,7 @@ pub struct Server {
     retention_days: u32,
     retention_mib: u32,
     stats_retention_days: u32,
+    keep_one_row_in: u32,
     zone_defaults: crate::zone_defaults::ZoneDefaults,
 }
 
@@ -507,35 +508,9 @@ impl Server {
         &self.negative_anchors
     }
 
-    /// Whether the query log stores the name that was asked for, the upstream that answered, and
-    /// the path of the answer.
-    pub fn store_names(&self) -> bool {
-        self.store_names
-    }
-
-    /// Whether the query log stores who asked: the address, and the client name.
-    pub fn store_clients(&self) -> bool {
-        self.store_clients
-    }
-
     /// The values a zone gets where nobody wrote one (`[zones]`).
     pub fn zone_defaults(&self) -> &crate::zone_defaults::ZoneDefaults {
         &self.zone_defaults
-    }
-
-    /// How long a query log row is kept.
-    pub fn retention_days(&self) -> u32 {
-        self.retention_days
-    }
-
-    /// The most room that the query log and its statistics take, in MiB.
-    pub fn retention_mib(&self) -> u32 {
-        self.retention_mib
-    }
-
-    /// How long the hourly counts are kept.
-    pub fn stats_retention_days(&self) -> u32 {
-        self.stats_retention_days
     }
 
     /// Milliseconds a resolution can be given. Below 100 nothing finishes, and
@@ -718,6 +693,10 @@ impl Server {
     /// range the console draws, and ten years at the top, as for the rows.
     const STATS_RETENTION: (u32, u32) = (30, 3650);
 
+    /// Keep one question in this many as a row. Past 1,000 the lists of a quiet hour hold almost
+    /// nothing.
+    const KEEP_ONE_ROW_IN: (u32, u32) = (1, 1000);
+
     /// The rule of each setting of this file, for the schema and for the test of the default file.
     ///
     /// Each limit names the const its check reads, so the two cannot hold two numbers. The test in
@@ -826,6 +805,7 @@ impl Server {
         Rule::of("retention_days", &[between(Self::RETENTION)]),
         Rule::of("retention_mib", &[between(Self::RETENTION_MIB)]),
         Rule::of("stats_retention_days", &[between(Self::STATS_RETENTION)]),
+        Rule::of("keep_one_row_in", &[between(Self::KEEP_ONE_ROW_IN)]),
         Rule::of("forward", &[Limit::Tables(Self::MAX_FORWARDS)]),
         Rule::of(
             "negative_trust_anchor",
@@ -1760,6 +1740,10 @@ impl Server {
             },
             retention_mib,
             stats_retention_days,
+            keep_one_row_in: match raw.keep_one_row_in {
+                None => defaults.keep_one_row_in,
+                Some(n) => check::in_range(file, "keep_one_row_in", n, Self::KEEP_ONE_ROW_IN, "")?,
+            },
             zone_defaults: crate::zone_defaults::ZoneDefaults::validate(raw.zones, file)?,
         };
         Ok(Unrouted {
@@ -2555,6 +2539,7 @@ impl Default for Server {
             retention_days: 30,
             retention_mib: 512,
             stats_retention_days: 1826,
+            keep_one_row_in: 1,
             zone_defaults: crate::zone_defaults::ZoneDefaults::default(),
         }
     }
@@ -2984,6 +2969,7 @@ impl From<&Server> for raw::Server {
             retention_days: Some(server.retention_days),
             retention_mib: Some(server.retention_mib),
             stats_retention_days: Some(server.stats_retention_days),
+            keep_one_row_in: Some(server.keep_one_row_in),
             // Always written, so `GET /api/server` names the defaults a zone gets.
             zones: Some(raw::ZoneDefaults::from(&server.zone_defaults)),
         }
@@ -3052,6 +3038,8 @@ impl From<&tadoru_core::NegativeAnchor> for raw::NegativeTrustAnchor {
         }
     }
 }
+
+mod log_settings;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

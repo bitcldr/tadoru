@@ -1157,6 +1157,7 @@ it is about one machine.
 | `retention_days`              | `30`               | 1 to 3650 days                           | How long a query log row is kept                                                                                                |
 | `retention_mib`               | `512`              | 64 to 65536 MiB                          | The most room the data of the query log and its statistics take                                                                 |
 | `stats_retention_days`        | `1826`             | 30 to 3650 days                          | How long the hourly counts are kept                                                                                             |
+| `keep_one_row_in`             | `1`                | 1 to 1000                                | Keep one question in this many as a row, and count the others in the statistics alone ([Keeping one row in N](query-log.md#keeping-one-row-in-n)) |
 
 To forward, name some upstreams:
 
@@ -1834,8 +1835,8 @@ whole list as `forward`, a list of objects, and replaces every `[[forward]]` blo
 [Changing a file over the API](#changing-a-file-over-the-api) says what that does to your comments.
 The arrays of tables of `blocking.toml` and `clients.toml` go in the whole file for now.
 
-`store_names`, `store_clients`, `retention_days`, `retention_mib` and `stats_retention_days` are
-about the query log. [The query log](query-log.md) says what they do to the rows you already have.
+`store_names`, `store_clients`, `retention_days`, `retention_mib`, `stats_retention_days` and
+`keep_one_row_in` are about the query log. [The query log](query-log.md) says what they do to the rows you already have.
 
 `retention_mib` counts the data of the log, its pages in use, which is what the prune measures.
 For a log on the disk, the write-ahead log beside the file does not count. A reader can hold it,

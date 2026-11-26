@@ -1212,6 +1212,16 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # store_clients = true
 
+#: Keep one question in this many as a row of the query log, and count every
+#: other one in the statistics alone, which stay exact. The busiest names and
+#: clients come from the kept rows, each standing for the questions of its
+#: sample. Updates and zone transfers are always kept. A change applies to the
+#: next question.
+#:
+#: Between 1 and 1000.
+
+# keep_one_row_in = 1
+
 #: }}}
 
 #: Zone defaults {{{
@@ -2002,15 +2012,15 @@ mod tests {
         // buffers are not among the 58, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 58);
-        // `root_hints` is not among the 51 of the server. Its default is the list built into the server, which
+        // `root_hints` is not among the 53 of the server. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
-        // `raw::the_manual_names_every_setting`. `zones` is one of the 51, a table, and its own
+        // `raw::the_manual_names_every_setting`. `zones` is one of the 53, a table, and its own
         // keys are counted next: ten, without `name_server` and `ns_ttl`, which have no default
         // either.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            52
+            53
         );
         let written: toml::Table =
             toml::from_str(&uncomment(ConfigFile::Server.default_text())).expect("valid TOML");
