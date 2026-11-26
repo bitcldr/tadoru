@@ -93,15 +93,15 @@ fn each_shape_of_the_report_has_its_fields() {
     assert_eq!(
         shown(&slot),
         json!({"state": "ok", "checked_at": 400, "latest": "0.2.0",
-               "url": "https://github.com/bitcldr/tadoru/releases/tag/v0.2.0", "newer": true})
+               "url": "https://github.com/bitcldr/tadoru/releases/tag/v0.2.0", "prerelease": false, "newer": true})
     );
 
     slot.publish(epoch, failed(500, UpdateReason::Tls)).unwrap();
     assert_eq!(
         shown(&slot),
         json!({"state": "failed", "checked_at": 500, "reason": "tls", "latest": "0.2.0",
-               "url": "https://github.com/bitcldr/tadoru/releases/tag/v0.2.0", "newer": true,
-               "good_at": 400})
+               "url": "https://github.com/bitcldr/tadoru/releases/tag/v0.2.0", "prerelease": false,
+               "newer": true, "good_at": 400})
     );
 }
 
@@ -209,7 +209,8 @@ fn a_restart_keeps_the_report_and_moves_the_epoch() {
     assert_eq!(
         shown(&slot),
         json!({"state": "ok", "checked_at": 1, "latest": "0.3.0-rc.1",
-               "url": "https://github.com/bitcldr/tadoru/releases/tag/v0.3.0-rc.1", "newer": true})
+               "url": "https://github.com/bitcldr/tadoru/releases/tag/v0.3.0-rc.1", "prerelease": true,
+               "newer": true})
     );
     assert_eq!(slot.publish(old, failed(2, UpdateReason::Tls)), Err(Stale));
     slot.publish(new, failed(3, UpdateReason::Tls)).unwrap();
@@ -265,4 +266,71 @@ fn the_compare_and_the_store_are_one_step() {
     slot.stop();
     let _ = slot.update(true);
     assert_eq!(LOCKS.get() - before, 2);
+}
+
+/// A good check whose one release is `tag` with `flags`, for both picks.
+fn flagged(tag: &str, flags: ReleaseFlags) -> Outcome {
+    let releases = [Release::new(tag, flags).unwrap()];
+    let running = Version::parse("0.1.0").unwrap();
+    let pick = |prereleases| {
+        Newest::of(&releases, &running, prereleases)
+            .map(|newest| Latest::new(&newest, format!("{URL}{}", newest.version())))
+    };
+    Outcome::Good(Found::new(
+        UnixSeconds::new(1),
+        pick(Prereleases::Skip),
+        pick(Prereleases::Count),
+    ))
+}
+
+/// `prerelease` of the report after one good check of `tag` with `flags`, counting
+/// pre-releases. `None` where the field is absent.
+fn prerelease_of(tag: &str, flags: ReleaseFlags) -> Option<bool> {
+    let slot = UpdateSlot::new();
+    let epoch = slot.start(Prereleases::Count);
+    slot.publish(epoch, flagged(tag, flags)).unwrap();
+    shown(&slot)["prerelease"].as_bool()
+}
+
+#[test]
+fn prerelease_follows_the_tag_or_the_flag_and_is_absent_with_no_release() {
+    let flag = ReleaseFlags {
+        prerelease: true,
+        ..ReleaseFlags::default()
+    };
+    assert_eq!(prerelease_of("v1.2.0", flag), Some(true));
+    assert_eq!(
+        prerelease_of("v1.2.0-rc.1", ReleaseFlags::default()),
+        Some(true)
+    );
+    assert_eq!(
+        prerelease_of("v1.2.0", ReleaseFlags::default()),
+        Some(false)
+    );
+    // No release named: the field is absent, with the check good, waiting or failed first.
+    let slot = UpdateSlot::new();
+    let epoch = slot.start(Prereleases::Count);
+    assert!(shown(&slot).get("prerelease").is_none());
+    slot.publish(epoch, good(1, &[])).unwrap();
+    assert!(shown(&slot).get("prerelease").is_none());
+    let slot = UpdateSlot::new();
+    let epoch = slot.start(Prereleases::Count);
+    slot.publish(epoch, failed(1, UpdateReason::Connect))
+        .unwrap();
+    assert!(shown(&slot).get("prerelease").is_none());
+}
+
+#[test]
+fn a_failed_check_keeps_the_prerelease_of_the_release_it_keeps() {
+    for (tag, want) in [("v1.2.0-rc.1", true), ("v1.2.0", false)] {
+        let slot = UpdateSlot::new();
+        let epoch = slot.start(Prereleases::Count);
+        slot.publish(epoch, flagged(tag, ReleaseFlags::default()))
+            .unwrap();
+        slot.publish(epoch, failed(2, UpdateReason::Timeout))
+            .unwrap();
+        let report = shown(&slot);
+        assert_eq!(report["state"], "failed");
+        assert_eq!(report["prerelease"], want);
+    }
 }

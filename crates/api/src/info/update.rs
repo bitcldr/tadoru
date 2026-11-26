@@ -47,6 +47,7 @@ pub struct Latest {
     version: Version,
     url: String,
     newer: bool,
+    prerelease: bool,
 }
 
 impl Latest {
@@ -57,6 +58,7 @@ impl Latest {
             version: newest.version().clone(),
             url,
             newer: newest.newer(),
+            prerelease: newest.prerelease(),
         }
     }
 
@@ -70,6 +72,12 @@ impl Latest {
     #[must_use]
     pub fn newer(&self) -> bool {
         self.newer
+    }
+
+    /// Whether it is a pre-release, by its tag or by the flag of the feed.
+    #[must_use]
+    pub fn prerelease(&self) -> bool {
+        self.prerelease
     }
 }
 
@@ -156,6 +164,10 @@ pub struct Update {
     /// release. Absent where no check was good yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     newer: Option<bool>,
+    /// Whether `latest` is a pre-release, by its tag or by the pre-release flag of GitHub. Present
+    /// with `latest`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prerelease: Option<bool>,
     /// The end of the last good check, in seconds since 1970, after a failure. Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<i64>)]
@@ -175,12 +187,13 @@ impl Update {
             latest: None,
             url: None,
             newer: None,
+            prerelease: None,
             good_at: None,
             reason: None,
         }
     }
 
-    /// The fields of a good check: `latest`, `url` and `newer`, or `newer: false` alone.
+    /// The fields of a good check: `latest`, `url`, `prerelease` and `newer`, or `newer: false` alone.
     fn found(state: UpdateState, checked_at: UnixSeconds, latest: Option<&Latest>) -> Self {
         Self {
             state,
@@ -188,6 +201,7 @@ impl Update {
             latest: latest.map(|latest| latest.version.to_string()),
             url: latest.map(|latest| latest.url.clone()),
             newer: Some(latest.is_some_and(Latest::newer)),
+            prerelease: latest.map(Latest::prerelease),
             ..Self::waiting()
         }
     }

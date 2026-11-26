@@ -332,7 +332,7 @@ async fn failures_keep_the_good_result_and_back_off() {
         rig.report(),
         json!({"state": "failed", "checked_at": WALL + 10, "reason": "connect",
                "latest": "0.2.0", "url": "https://github.com/bitcldr/tadoru/releases/tag/v0.2.0",
-               "newer": true, "good_at": WALL})
+               "prerelease": false, "newer": true, "good_at": WALL})
     );
     rig.run_to(3).await;
     assert_eq!(rig.report()["reason"], "limit");
@@ -449,7 +449,7 @@ async fn a_task_that_panicked_starts_again_and_keeps_the_report() {
         rig.report(),
         json!({"state": "ok", "checked_at": WALL, "latest": "0.3.0-rc.1",
                "url": "https://github.com/bitcldr/tadoru/releases/tag/v0.3.0-rc.1",
-               "newer": true})
+               "prerelease": true, "newer": true})
     );
     rig.probe.wait(3).await;
     assert_eq!(rig.probe.deadlines()[2], restarted + MINUTE);

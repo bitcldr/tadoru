@@ -239,6 +239,7 @@ A failure after a good check that found a newer release, which it keeps:
     "good_at": 1789137716,
     "latest": "1.3.0-rc.1",
     "newer": true,
+    "prerelease": true,
     "reason": "timeout",
     "state": "failed",
     "url": "https://github.com/bitcldr/tadoru/releases/tag/v1.3.0-rc.1"
@@ -292,6 +293,7 @@ A good check that found a newer release:
     "checked_at": 1789137716,
     "latest": "1.2.0",
     "newer": true,
+    "prerelease": false,
     "state": "ok",
     "url": "https://github.com/bitcldr/tadoru/releases/tag/v1.2.0"
   },
@@ -7672,6 +7674,7 @@ fields, and the others are absent.
 | `good_at` | integer | no | The end of the last good check, in seconds since 1970, after a failure. Absent otherwise. |
 | `latest` | string | no | The newest counted release of the last good check, without its `v`, such as `1.3.0-rc.1`. Absent where it found none, or where no check was good yet. |
 | `newer` | boolean | no | Whether `latest` is newer than the running version. `false` where a good check found no release. Absent where no check was good yet. |
+| `prerelease` | boolean | no | Whether `latest` is a pre-release, by its tag or by the pre-release flag of GitHub. Present with `latest`. |
 | `reason` | [`UpdateReason`](#schema-updatereason) | no | Why the last check failed. Present while `failed`. |
 | `state` | [`UpdateState`](#schema-updatestate) | yes | `waiting` before the first check, `ok` after a good check, `failed` after a failure. |
 | `url` | string | no | The page of that release on GitHub, built from its tag. Present with `latest`. |
