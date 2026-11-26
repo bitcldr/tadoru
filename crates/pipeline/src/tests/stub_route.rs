@@ -1941,7 +1941,7 @@ mod dnssec {
 
     /// Run `fetch` while each of `dcs` holds its replies for `owner`. Once `members` of the
     /// servers rang for it, release them all, and answer how many questions of `qtype` for
-    /// it they heard when the fetch ended. Each wait has a deadline of 10 s.
+    /// it they heard when the fetch ended and the rung ones had logged. Each wait has a deadline of 10 s.
     async fn heard_while_held(
         dcs: &[Served; 3],
         owner: &str,
@@ -1976,7 +1976,15 @@ mod dnssec {
             .expect("the fetch ends within 10 s")
             .unwrap();
         assert!(!answer.failed, "the route answered");
-        dcs.iter().map(|dc| dc.heard(owner, qtype)).sum()
+        // The fetch ends with the first reply. A server that was released with it logs its
+        // question a moment later, so wait until the rung members are all logged. Nothing
+        // waits for more than that: a server that nobody rang for logs nothing.
+        let heard = || dcs.iter().map(|dc| dc.heard(owner, qtype)).sum::<usize>();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while heard() < members && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        heard()
     }
 
     /// The question of a stub that validates, with DO and CD set as the route sets them.
