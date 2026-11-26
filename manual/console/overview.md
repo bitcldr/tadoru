@@ -366,6 +366,9 @@ on" and the line "Some hours after 10:00 have no list" can show together, as on 
   line can also stand for the first or the second line: an hour before 10:00, or a range with no
   list. An older Tadoru server that does not check the later hours gives this line in
   place of the third line.
+  With "Keep one query in" above 1, this line does not show, because the line about the sample
+  says that the list is an estimate. The one case is a range with no list and no hours read yet:
+  the line then shows, so the list does not say that nothing was blocked.
 
 ## Lists and devices from a sample
 
@@ -380,8 +383,8 @@ come from the kept rows alone, so they can be estimates:
   under more than one number, the line says "These figures are estimates. "Keep one query in" was
   not the same for the whole range, some hours kept no row, or an older Tadoru release did not
   record how its rows were kept. The counts of the page stay exact." Where the query log keeps
-  every query, the lists have no such line. A list with no row never shows this line: it says "No
-  queries in this range".
+  every query, the lists have no such line. A list with no row never shows this line. It shows its
+  own line for no rows, or a line about the hours above.
 - The chart "Active devices per hour". An hour in which the log kept only some of its queries as
   rows counts the devices of the kept rows alone, so the real number can be higher. A gray line
   under the chart says "In some hours, the query log kept only some of its queries as rows. Those

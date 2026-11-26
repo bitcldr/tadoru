@@ -178,3 +178,37 @@ test("each top list shows the notes of its read, and the chart and the card the 
     assert.equal(within(section).queryByText(words("overview.cards.latencyBehind")) !== null, true)
   })
 })
+
+// A server that keeps one query in 10: each list says that its rows are an estimate, the blocked
+// names give no note of exact beside it, and the chart of devices says so too.
+test("each top list and the chart of devices say that they rest on one query in 10", async () => {
+  const sampled = { ...hourOf(), kept: "one_in", one_in: 10 }
+  const since = sampled.hour
+  serve((_request, path) => {
+    if (path === "/api/openapi.json") return documentAnswer("loaded")
+    if (path === "/api/stats/hourly") return json([sampled])
+    if (path === "/api/stats/latency") return json(LATENCY)
+    if (path === "/api/stats/top")
+      return json({
+        ranks: [{ key: "a.example.", queries: 40, blocked: 0 }],
+        names_since: since,
+        names_missing: false,
+        kept: "one_in",
+        one_in: 10,
+      })
+    if (path === "/api/stats/top-blocked")
+      return json({ ...BLOCKED, exact: false, names_since: since, kept: "one_in", one_in: 10 })
+    return undefined
+  })
+  renderPage(Overview, { route: "/", at: "/" })
+  const one = i18n.t("overview.sample.one", { n: 10 })
+  for (const title of ["overview.top.names", "overview.top.blocked", "overview.top.devices"]) {
+    await drawn(words(title), (section) => assert.equal(within(section).queryByText(one) !== null, true, title))
+  }
+  await drawn(words("overview.top.blocked"), (section) => {
+    assert.equal(within(section).queryByText(words("overview.top.blockedInexact")), null)
+  })
+  await drawn(words("overview.devices"), (section) => {
+    assert.equal(within(section).queryByText(words("overview.sample.devices")) !== null, true)
+  })
+})

@@ -1,11 +1,11 @@
 // The notes that say a figure rests on a sample of the query log, which `keep_one_row_in` makes.
 // The counts of the hours stay exact, so only the top lists and the devices of an hour carry them.
-import type { Kept } from "../../lib/api/stats.ts"
+import type { Kept, TopRanks } from "../../lib/api/stats.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 
 // How the rows behind a list or an hour were kept, as the server says it. A read of a server that
 // leaves the fields out counts as `all`.
-export type Sampled = { kept?: Kept; one_in?: number }
+export type Sampled = Partial<Pick<TopRanks, "kept" | "one_in">>
 
 // The note under the rows of a list whose rows stand for more than themselves: `one_in` names N,
 // and `mixed` names none, because the rows of the range were kept under more than one N. A

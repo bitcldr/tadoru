@@ -346,3 +346,16 @@ test("a range that keeps every query and is not exact still gives the note of ex
     { key: "overview.top.blockedInexact", values: {} },
   ])
 })
+
+test("a sampled range with no hours and no names_since gives the note of exact, not an empty list", () => {
+  const inexact = [{ key: "overview.top.blockedInexact", values: {} }]
+  for (const kept of ["one_in", "mixed"] as const) {
+    assert.deepEqual(blockedNotes(undefined, sampled(kept, undefined), "24h"), inexact, kept)
+  }
+  // With the hours, a range that blocked nothing stays empty.
+  assert.deepEqual(blockedNotes(busyFrom(0), sampled("one_in", undefined), "24h"), [])
+})
+
+test("counts_alone says nothing where the counts show that nothing was blocked", () => {
+  assert.deepEqual(blockedNotes(busyFrom(0), sampled("counts_alone", undefined), "24h"), [])
+})

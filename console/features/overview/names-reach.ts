@@ -108,16 +108,29 @@ const BLOCKED_KEYS: NoteKeys = {
 //   means an hour that holds a part of its list, such as an hour of more than 1000 blocked names.
 //   Without the hours, it can also mean an hour before `names_since`, so it names no cause. The
 //   server sets `exact` false for every range with a sampled hour, so this note shows only where
-//   `kept` is `all`. Else the note of the sample says the list is an estimate (`sampleNote`), and
-//   `counts_alone` has its own note (`aloneNote`).
+//   `kept` is `all`, or where a sampled range has no hours and no `names_since`, so its empty list
+//   cannot say that nothing was blocked. Else the note of the sample says the list is an estimate
+//   (`sampleNote`), and `counts_alone` has its own note (`aloneNote`).
 export function blockedNotes(hours: readonly Hour[] | undefined, reach: BlockedReach, range: OverviewRange): Phrase[] {
   const notes = [
     ...beforeNotes(hours, reach, range, (hour) => hour.blocked, BLOCKED_KEYS),
     ...missingNotes(reach, range, BLOCKED_KEYS),
   ]
+  // A sampled range is never exact, so `exact` says nothing there, and the note of the sample says
+  // that the list is an estimate. One case stays: with no hours and no `names_since`, the list
+  // can be empty because it lost its names, and "No blocked queries in this range" would be false.
+  // `counts_alone` has its own note.
   const sampled = reach.kept !== undefined && reach.kept !== "all"
-  if (notes.length === 0 && !reach.exact && !sampled) notes.push({ key: "overview.top.blockedInexact", values: {} })
-  return withAlone(notes, reach)
+  const unknown = sampled && reach.kept !== "counts_alone" && hours === undefined && reach.names_since === undefined
+  if (notes.length === 0 && !reach.exact && (!sampled || unknown)) {
+    notes.push({ key: "overview.top.blockedInexact", values: {} })
+  }
+  // A range of counts alone says so only where blocked queries could be in it: the hours are not
+  // read, or one hour of the range blocked some. Else the counts say that nothing was blocked, and
+  // the list says so.
+  const blockedHere =
+    hours === undefined || hours.some((h) => h.blocked > 0 && h.hour >= reach.from && h.hour <= reach.to)
+  return blockedHere ? withAlone(notes, reach) : notes
 }
 
 // The notes of a list as the page shows them. A list with no read yet has no note. A list whose
