@@ -986,6 +986,67 @@ fn a_held_back_map_waits_the_time_of_a_flush() {
     assert_eq!(parts.0.total(), 0);
 }
 
+/// A map past twice its bound loses its oldest whole hours first, each with every question of it
+/// over its times, and keeps the newest: 40 hours of 256 types, about 10,360 values, at a flush
+/// that the room refuses. Break: drop values one at a time in place of whole hours, and the
+/// counts of the loss and of the map differ.
+#[test]
+fn a_map_past_twice_its_bound_loses_its_oldest_whole_hours() {
+    let roots = roots();
+    let _fake = tmpfs(&roots);
+    let (placed, mut connection) = placed(&roots);
+    let held = placed.file.held().unwrap();
+    let parts = (
+        Arc::<Dropped>::default(),
+        everything(),
+        Live::default(),
+        Stage::new(Lifecycle::Ready),
+    );
+    let sink = memory_sink(&mut connection, held, &parts);
+    let first = 400 * 24 * HOUR_MS;
+    let hours: Vec<i64> = (0..40).map(|at| first + at * HOUR_MS).collect();
+    for &hour in &hours {
+        for qtype in 1..=256u16 {
+            let facts = QueryFacts {
+                elapsed: std::time::Duration::from_micros(100),
+                ..t::facts(hour + i64::from(qtype), qtype, 0, Source::Forwarded)
+            };
+            sink.count(&QueryCount::new(&facts, Privacy::STORE_ALL));
+        }
+    }
+    let values = sink.counts.borrow().values();
+    // How, code, 256 types and a band in each hour.
+    assert_eq!(values, 40 * 259);
+    let dropped_hours = (values - 2 * counted::MOST_VALUES).div_ceil(259);
+    let tally = Counters::default();
+    hook::give_free(held.path(), MIB);
+    metrics::with_local_recorder(&tally, || sink.flush_counts(counted::When::Now));
+    hook::clear(held.path());
+    assert_eq!(
+        tally.of("dns_querylog_dropped_total{reason=store_full}"),
+        256 * dropped_hours as u64
+    );
+    assert_eq!(
+        parts.0.take(),
+        Some(Window {
+            lost: 256 * dropped_hours as u64,
+            first_at: hours[0] + 1,
+            last_at: hours[dropped_hours - 1] + 256,
+        })
+    );
+    let counts = sink.counts.borrow();
+    assert!(
+        counts.values() <= 2 * counted::MOST_VALUES,
+        "{} values",
+        counts.values()
+    );
+    assert!(counts.holds(hours[39]), "the newest hour went");
+    assert!(
+        !counts.holds(hours[dropped_hours - 1]),
+        "a dropped hour stayed"
+    );
+}
+
 /// For the check of a release, on a real tmpfs of 16 MiB that root mounts, named by
 /// `TADORU_TEST_TMPFS`: a real read pins a snapshot, rows fill the store until
 /// `full`, and the read ends. Recording goes on with no room added, and SQLite never finds the

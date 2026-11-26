@@ -360,8 +360,15 @@ impl Counts {
         self.values.len()
     }
 
-    /// Put back a piece of a flush that was refused or did not commit, for the next flush, with
-    /// why. The facets of an hour then go to the file together, so its counts never disagree.
+    /// Whether the map holds counts of `hour`.
+    #[cfg(test)]
+    pub(crate) fn holds(&self, hour: i64) -> bool {
+        self.spans.contains_key(&hour)
+    }
+
+    /// Put back a piece of a flush that was refused or did not commit, with why, so the next flush
+    /// tries it again. Where the store never takes it, its questions count as lost at the stop, or
+    /// with its hour once the map passes twice its bound.
     pub(crate) fn put_back(&mut self, piece: Taken, why: super::Loss) {
         for (key, tally) in piece.values {
             let held = self.values.entry(key).or_default();
@@ -463,8 +470,9 @@ impl Taken {
         self.spans.keys().map(|&hour| self.questions_of(hour)).sum()
     }
 
-    /// The oldest whole hours of the map, with their spans, past `most` values, for a map held back
-    /// so long that it passes its bound: they go, and the rest stays.
+    /// The oldest whole hours of the map, with their spans, past `most` values: they go, and the
+    /// rest stays. Every flush asks it, so a map that passes its bound, as one held back for long
+    /// does, keeps its newest hours.
     pub(crate) fn oldest_past(&mut self, most: usize) -> Taken {
         let mut lost = Taken::default();
         while self.values.len() > most {
@@ -772,8 +780,7 @@ impl super::Sink<'_> {
         }
         // In memory each piece fits the reserve, and is admitted on its own, as a batch of rows is
         // cut in pieces. A piece with no room, or that does not commit, goes back to the map for the
-        // next flush, so the facets of an hour reach the file together. A map that holds back more
-        // than twice its bound loses the piece instead, and counts it lost.
+        // next flush, so the facets of an hour reach the file together.
         let pieces = match self.memory {
             Some(_) => taken.pieces(self.piece_values()),
             None => vec![taken],
