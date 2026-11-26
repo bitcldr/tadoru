@@ -2823,8 +2823,8 @@ impl DnsService {
             .record_duration(ctx.transport(), waited);
 
         // The row, after the answer is written and before this returns. Every
-        // answered query becomes one, and a query this server would not answer at
-        // all does not: there is no client waiting to account for.
+        // answered query becomes a row or a count, and a query this server would not
+        // answer at all does not: there is no client waiting to account for.
         if outcome == Response::Answered
             && let Some(log) = &self.inner.queries
         {

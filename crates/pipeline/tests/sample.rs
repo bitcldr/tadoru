@@ -118,15 +118,38 @@ fn one_question_in_n_is_a_row_and_every_one_is_counted() {
     }
 }
 
-/// A transfer asked over the query path, an AXFR or an IXFR, is always a row, whatever the
-/// sample. Break: sample transfers as other questions, and 10 AXFR at one in 10 leave 1 row.
+/// A transfer asked over the query path, an AXFR or an IXFR, is always a row, whatever the sample,
+/// and it does not move the counter: at one in 10, three AXFR and two IXFR, then an A question,
+/// which is the first that the counter sees, and is kept. Breaks: sample transfers as other
+/// questions, and the five leave one row; let a transfer step the counter, and the A question is
+/// the sixth and is counted.
 #[test]
 fn a_transfer_is_always_a_row() {
     let dir = tempfile::tempdir().unwrap();
     let (service, telemetry) = service(dir.path(), 10);
-    ask(&service, 252, 5);
-    ask(&service, 251, 5);
-    assert_eq!(rows_and_questions(&telemetry), (10, 10));
+    ask(&service, 252, 3);
+    ask(&service, 251, 2);
+    ask(&service, 1, 1);
+    assert_eq!(rows_and_questions(&telemetry), (6, 6));
+}
+
+/// A transfer between kept questions starts no run of N: at one in 10, ten A questions and an AXFR
+/// in turn, three times, leave one run in the file. Break: give a transfer a row of one in 1, and
+/// each transfer and the row after it start a run.
+#[test]
+fn a_transfer_starts_no_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let (service, telemetry) = service(dir.path(), 10);
+    for _ in 0..3 {
+        ask(&service, 1, 10);
+        ask(&service, 252, 1);
+    }
+    telemetry.store.fold_now(&telemetry.log).unwrap();
+    let read = query_log::hold_read(dir.path());
+    let runs: i64 = read
+        .query_row("SELECT COUNT(*) FROM sample_runs", (), |row| row.get(0))
+        .unwrap();
+    assert_eq!(runs, 1);
 }
 
 /// A reload changes N for the next question: at one in 3 the 1st of 3 is kept, then at one in 1

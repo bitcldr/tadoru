@@ -919,11 +919,11 @@ Only an operator or an administrator clears a column.
 `keep_one_row_in` in `server.toml` keeps one question in N as a row of the log. It is 1 by default,
 which keeps every question, and it takes 1 to 1000. The other questions are not written as rows.
 The writer counts them in memory and adds the counts to the statistics. So a busy server writes
-fewer rows, and the log keeps up with more queries. A quick probe ran on one test machine. At one in
-10 it took 20,000 queries a second with no drop. At one in 1 it took 2,000.
+fewer rows, and the log keeps up with more queries.
 
-The server keeps the first question of each N, by one counter for every listener. Updates and zone
-transfers are always rows. A change of the setting applies to the next question, with no restart.
+The server keeps one question of each N that it answers, by one counter that every listener shares.
+Updates and zone transfers are always rows, and they do not move the counter. A change of the
+setting applies to the next question, with no restart, and does not start the count again.
 
 Some figures stay exact for every question. These are the questions of an hour, and the blocked,
 cached and failed ones. So are how they were answered, the transports, the record types, the

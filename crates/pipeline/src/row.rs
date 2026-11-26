@@ -11,8 +11,10 @@ use tadoru_core::ClientName;
 ///
 /// Every question that the log weighs goes through here, so each row of a question holds the N of
 /// the sample that kept it, and its run says how many questions the row stands for. A transfer,
-/// an AXFR or an IXFR, is always a row, and weighs one in the lists of its hour: a secondary that
-/// copies a zone is one question that an operator looks for. A count allocates nothing.
+/// an AXFR or an IXFR, answered here or refused, is always a row with no N, as the row of an
+/// admitted transfer is: it takes no step of the counter and starts no run of N, so a client that
+/// asks for transfers cannot grow the runs, and the lists of its hour weigh it one. A count
+/// allocates nothing.
 pub(crate) fn record_question(
     log: &query_log::QueryLog,
     request: &Message<'_>,
@@ -28,10 +30,13 @@ pub(crate) fn record_question(
             dns_proto::RecordType::AXFR | dns_proto::RecordType::IXFR
         )
     });
-    let one_in = match transfer {
-        true => query_log::OneIn::EVERY,
-        false => settings.sample,
-    };
+    if transfer {
+        log.record(row_for(
+            request, response, ctx, settings, asker, outcome, waited,
+        ));
+        return;
+    }
+    let one_in = settings.sample;
     if log.keeps(one_in) {
         let row = row_for(request, response, ctx, settings, asker, outcome, waited);
         log.record(row.kept_one_in(one_in));

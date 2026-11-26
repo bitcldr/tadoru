@@ -5970,6 +5970,15 @@ mod tests {
 
     /// Revision `revision` of the file `text` of `server.toml`, with a `node.toml` that lets the
     /// loopback ask for recursion and an empty `blocking.toml`.
+    /// `keep_one_row_in` reaches the settings of the pipeline as its sample: 7 gives one in 7, and a
+    /// file with no such key one in 1. Break: give the pipeline one in 1 whatever the file says.
+    #[test]
+    fn keep_one_row_in_reaches_the_sample_of_the_pipeline() {
+        let sample = |text: &str| build_settings(&snapshot_of(text, 1), &Walking::default()).sample;
+        assert_eq!(sample("keep_one_row_in = 7"), query_log::OneIn::of(7));
+        assert_eq!(sample(""), query_log::OneIn::EVERY);
+    }
+
     fn snapshot_of(text: &str, revision: u64) -> config::Snapshot {
         let raw: config::raw::Server = toml::from_str(text).unwrap();
         let server = config::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
