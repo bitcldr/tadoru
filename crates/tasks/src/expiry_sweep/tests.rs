@@ -5,10 +5,10 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use config::zone_clock::{Limit, Reading, Reliance, Sample, SharedClock, ZoneClock};
 use config::{ExpiryOutcome, PassedOver, SweepCheck, SweepRecorded};
 use dns_proto::Serial;
 use tokio::time::Instant;
+use zone_store::zone_clock::{Limit, Reading, Reliance, Sample, SharedClock, ZoneClock};
 
 use super::schedule::{
     ClockRead, FARTHEST, GIVE_WAY, POLL, Parked, REFUSED, Read, Schedule, Trigger, WARN_EVERY,
@@ -151,8 +151,8 @@ fn a_parked_zone_gives_neither_its_records_nor_its_retry() {
         assert!(schedule.due(later).is_empty(), "{parked:?}");
     }
     let held = Read {
-        clock: ClockRead::Blocks(config::zone_clock::Blocked::Held(
-            config::zone_clock::HoldEnd::Resume,
+        clock: ClockRead::Blocks(zone_store::zone_clock::Blocked::Held(
+            zone_store::zone_clock::HoldEnd::Resume,
         )),
         zones: zone(None),
         states: true,

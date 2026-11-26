@@ -7147,7 +7147,7 @@ mod tests {
         let primaries: [SocketAddr; 1] = ["192.0.2.53:53".parse().unwrap()];
         let corp = learned::testing::corp();
         let file = learned::testing::learned_at(std::time::SystemTime::now(), &primaries);
-        config::learned_stubs::write(dir.path(), &corp, &file).unwrap();
+        zone_store::learned_stubs::write(dir.path(), &corp, &file).unwrap();
         let wanted = [("corp", "corp.example", &primaries[..], true)];
         reload.commit(&learned::testing::revision(1, &wanted));
         assert_eq!(held.get(&corp).as_deref(), Some(&file));

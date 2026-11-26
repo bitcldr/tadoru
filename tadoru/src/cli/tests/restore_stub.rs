@@ -83,7 +83,7 @@ fn journal_of(roots: &Roots) -> PathBuf {
         .state
         .path
         .join("zones/corp")
-        .join(config::journal::FILE)
+        .join(zone_store::journal::FILE)
 }
 
 fn leave(roots: &Roots, trace: Trace) {

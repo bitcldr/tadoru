@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use config::zone_clock::{ClockFile, HoldEnd, Reading, Sample, Stored, read};
 use tadoru_core::Clock;
+use zone_store::zone_clock::{ClockFile, HoldEnd, Reading, Sample, Stored, read};
 
 use super::*;
 
@@ -217,8 +217,8 @@ async fn the_loop_writes_again_after_a_failed_write() {
     let dir = tempfile::tempdir().unwrap();
     let controls = Controls::new(at(T));
     let shared = controls.shared(dir.path());
-    config::zone_clock::fail_next_write_for_tests(dir.path());
-    config::zone_clock::fail_next_write_for_tests(dir.path());
+    zone_store::zone_clock::fail_next_write_for_tests(dir.path());
+    zone_store::zone_clock::fail_next_write_for_tests(dir.path());
     let ticking = tokio::spawn(ticks(Arc::clone(&shared), QUICK));
     // A step, with a minute of boot time: the hourly write is 59 minutes away.
     controls.pass(MINUTE);
@@ -228,7 +228,7 @@ async fn the_loop_writes_again_after_a_failed_write() {
     })
     .await;
     assert_eq!(
-        config::zone_clock::clock_failures_left_for_tests(dir.path()),
+        zone_store::zone_clock::clock_failures_left_for_tests(dir.path()),
         0
     );
     assert_eq!(shared.held(), Some(true));
@@ -251,7 +251,7 @@ async fn the_stop_ends_the_loop_and_clears_the_mark() {
     assert_eq!(shared.held(), None);
     assert!(matches!(
         shared.tick(),
-        Err(config::zone_clock::ClockGone::Stopped)
+        Err(zone_store::zone_clock::ClockGone::Stopped)
     ));
 }
 
@@ -320,13 +320,13 @@ async fn a_write_that_keeps_failing_warns_once() {
     let controls = Controls::new(at(T));
     let shared = controls.shared(dir.path());
     for _ in 0..6 {
-        config::zone_clock::fail_next_write_for_tests(dir.path());
+        zone_store::zone_clock::fail_next_write_for_tests(dir.path());
     }
     let ticking = tokio::spawn(ticks(Arc::clone(&shared), QUICK));
     controls.pass(MINUTE);
     controls.jump(10 * MINUTE);
     until("each failure used", || {
-        config::zone_clock::clock_failures_left_for_tests(dir.path()) == 0
+        zone_store::zone_clock::clock_failures_left_for_tests(dir.path()) == 0
     })
     .await;
     ticks_more(&controls, 3).await;
@@ -359,7 +359,7 @@ async fn a_write_that_takes_ends_the_limit_of_the_warning() {
             .count()
     };
     for round in 1..=2 {
-        config::zone_clock::fail_next_write_for_tests(dir.path());
+        zone_store::zone_clock::fail_next_write_for_tests(dir.path());
         controls.pass(MINUTE);
         controls.jump(10 * MINUTE);
         until("the warning of the failed write", || failed() == round).await;

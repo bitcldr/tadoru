@@ -182,6 +182,7 @@ dependencies = [
  "tracing-subscriber",
  "utoipa",
  "zone",
+ "zone-store",
 ]
 
 [[package]]
@@ -2889,6 +2890,7 @@ dependencies = [
  "x509-parser",
  "zeroize",
  "zone",
+ "zone-store",
 ]
 
 [[package]]
@@ -2939,6 +2941,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "zone",
+ "zone-store",
 ]
 
 [[package]]

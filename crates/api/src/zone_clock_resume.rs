@@ -17,9 +17,9 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::IntoResponse as _;
-use config::zone_clock::ResumeRefused;
 use serde::Serialize;
 use tadoru_core::UnixSeconds;
+use zone_store::zone_clock::ResumeRefused;
 
 use crate::problem::Problem;
 use crate::routes::now_seconds;

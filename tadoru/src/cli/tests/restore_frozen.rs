@@ -600,7 +600,7 @@ fn an_orphan_or_a_waiting_thaw_says_what_the_restored_revision_does() {
                 .any(|line| line.contains("zone home-arpa") && line.ends_with(said_of)),
             "{case}: {run}"
         );
-        let frozen = config::journal::frozen_zones(&roots.state.path)
+        let frozen = zone_store::journal::frozen_zones(&roots.state.path)
             .into_iter()
             .any(|(zone, _)| zone.as_str() == "home-arpa");
         assert!(frozen, "{case}: the journal still ends in the freeze");

@@ -4,9 +4,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use config::zone_clock::{ClockGone, SharedClock};
 use config::{ConfigManager, ExpiryOutcome};
 use tokio::time::Instant;
+use zone_store::zone_clock::{ClockGone, SharedClock};
 
 use super::schedule::{ClockRead, POLL, Parked, Read, Schedule, Trigger, Warnings, ZoneRead};
 use tadoru_core::{ExpiryBlocked, ExpiryReport, ExpiryTask};

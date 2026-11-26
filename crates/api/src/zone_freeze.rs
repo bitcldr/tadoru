@@ -363,7 +363,7 @@ async fn entered(
 /// form number. It is hashed, never applied.
 fn identity_of(verb: Verb, id: &zone::ZoneId, serial_bump: bool) -> config::Payload {
     config::Payload::CreateFile {
-        path: std::path::Path::new(config::zones::DIR).join(id.as_str()),
+        path: std::path::Path::new(zone_store::zones::DIR).join(id.as_str()),
         content: format!(
             "tadoru zone {}, form 1\nserial_bump {serial_bump}\n",
             verb.word()

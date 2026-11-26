@@ -312,7 +312,7 @@ fn new_zone(
     if held {
         return Err(zone_exists(id.as_str()));
     }
-    let directory = FilePath::new(config::zones::DIR).join(id.as_str());
+    let directory = FilePath::new(zone_store::zones::DIR).join(id.as_str());
     let file = |name: &str, content: String| config::Payload::CreateFile {
         path: directory.join(name),
         content,
@@ -536,7 +536,7 @@ fn new_zone_identity(asked: &NewZone) -> config::Payload {
         );
     }
     config::Payload::CreateFile {
-        path: PathBuf::from(config::zones::DIR),
+        path: PathBuf::from(zone_store::zones::DIR),
         content: text,
     }
 }
@@ -636,7 +636,7 @@ pub async fn delete(
     };
     // The deletion of the zone, whatever files it holds: a retry of its key after the zone was
     // made again under the id answers the first deletion rather than deleting the new zone.
-    let directory = FilePath::new(config::zones::DIR).join(id.as_str());
+    let directory = FilePath::new(zone_store::zones::DIR).join(id.as_str());
     let identity = config::Payload::DeleteFile {
         path: directory.clone(),
     };
@@ -794,7 +794,7 @@ pub async fn patch(
     };
     let file = format!(
         "{}/{}/{}",
-        config::zones::DIR,
+        zone_store::zones::DIR,
         id.as_str(),
         config::zones::META
     );

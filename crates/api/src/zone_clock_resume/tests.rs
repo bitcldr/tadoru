@@ -7,8 +7,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use config::zone_clock::{ClockFile, Reading, Reliance, Sample, SharedClock, ZoneClock};
 use tadoru_core::{Clock, Role};
+use zone_store::zone_clock::{ClockFile, Reading, Reliance, Sample, SharedClock, ZoneClock};
 
 use tower::ServiceExt as _;
 
@@ -98,7 +98,7 @@ fn local(token: Option<&str>) -> Request<Body> {
 }
 
 fn text(dir: &Path) -> String {
-    std::fs::read_to_string(dir.join(config::zone_clock::FILE)).unwrap()
+    std::fs::read_to_string(dir.join(zone_store::zone_clock::FILE)).unwrap()
 }
 
 fn json(body: &str) -> serde_json::Value {
@@ -117,7 +117,7 @@ async fn a_resume_ends_a_hold() {
     assert_eq!(json(&body)["held_before"], true, "{body}");
     assert_eq!(json(&body)["resumed_at"], T + 660, "{body}");
     assert_eq!(clock.held(), Some(false));
-    let ClockFile::Read(stored) = config::zone_clock::read(&dir) else {
+    let ClockFile::Read(stored) = zone_store::zone_clock::read(&dir) else {
         panic!("the file reads");
     };
     assert_eq!(stored.hold(), None);
@@ -296,7 +296,7 @@ async fn a_failed_sync_of_the_directory_answers_with_its_detail() {
     let (_dirs, state, _controls, dir, token) = held(Role::Operator);
     let clock = Arc::clone(state.zone_clock.as_ref().unwrap());
     let router = crate::testing::router(state, crate::Door::Api);
-    config::zone_clock::fail_next_directory_sync_for_tests(&dir);
+    zone_store::zone_clock::fail_next_directory_sync_for_tests(&dir);
     let (status, _, body) = call(&router, post(Some(&token))).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     let problem = json(&body);
@@ -308,14 +308,17 @@ async fn a_failed_sync_of_the_directory_answers_with_its_detail() {
             .contains("the directory of the state root could not be synced"),
         "{body}"
     );
-    assert_eq!(config::zone_clock::clock_failures_left_for_tests(&dir), 0);
+    assert_eq!(
+        zone_store::zone_clock::clock_failures_left_for_tests(&dir),
+        0
+    );
     assert_eq!(clock.held(), Some(true));
-    let ClockFile::Read(stored) = config::zone_clock::read(&dir) else {
+    let ClockFile::Read(stored) = zone_store::zone_clock::read(&dir) else {
         panic!("the file reads");
     };
     assert_eq!(
         stored.hold().map(|hold| hold.ends()),
-        Some(config::zone_clock::HoldEnd::Resume)
+        Some(zone_store::zone_clock::HoldEnd::Resume)
     );
 }
 

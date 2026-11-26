@@ -2475,7 +2475,7 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// The name of the file of the zone clock in the state root, `config::zone_clock::FILE`. `state`
+/// The name of the file of the zone clock in the state root, `zone_store::zone_clock::FILE`. `state`
 /// cannot depend on `config`, so a test of `config` holds the two names equal.
 pub const ZONE_CLOCK_FILE: &str = "aging.clock";
 

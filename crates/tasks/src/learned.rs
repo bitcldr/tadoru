@@ -9,7 +9,7 @@
 //!
 //! What a refresh learned is kept with the revision held still, and only for a stub that is still
 //! in force with the same apex and primaries. It goes to `stub.zone` first, through
-//! `config::learned_stubs`, and only then to the query path, so a crash after the rename starts on
+//! `zone_store::learned_stubs`, and only then to the query path, so a crash after the rename starts on
 //! the new servers.
 //!
 //! Each commit of the start loads what the stubs of its revision kept in `stub.zone`, before the
@@ -203,7 +203,7 @@ fn settle(
         if current.get(id).is_none_or(|(now, _)| now != identity) {
             return Ok(false);
         }
-        config::learned_stubs::write(state_root, id, &learned)
+        zone_store::learned_stubs::write(state_root, id, &learned)
             .map_err(|error| error.to_string())?;
         held.put(id.clone(), learned);
         service.reload_learned_stubs();
@@ -234,7 +234,7 @@ fn load(
     let learning = learning_in(stubs);
     let mut loaded = BTreeSet::new();
     for (id, (identity, _)) in &learning {
-        match config::learned_stubs::read(state_root, id, &identity.apex, &identity.primaries) {
+        match zone_store::learned_stubs::read(state_root, id, &identity.apex, &identity.primaries) {
             Ok(Some(learned)) => {
                 held.put(id.clone(), learned);
                 loaded.insert(id.clone());
@@ -249,7 +249,7 @@ fn load(
                     "the stub zone did not load its stub.zone, and asks its primaries"
                 );
                 if error.setting.as_deref() == Some("primaries")
-                    && let Err(error) = config::learned_stubs::remove(state_root, id)
+                    && let Err(error) = zone_store::learned_stubs::remove(state_root, id)
                 {
                     tracing::warn!(target: TARGET, zone = %id, %error, "the stub.zone of other primaries stays");
                 }
@@ -257,7 +257,7 @@ fn load(
         }
     }
     let kept: BTreeSet<zone::ZoneId> = learning.keys().cloned().collect();
-    if let Err(error) = config::learned_stubs::remove_all_but(state_root, &kept) {
+    if let Err(error) = zone_store::learned_stubs::remove_all_but(state_root, &kept) {
         tracing::warn!(target: TARGET, %error, "the stub.zone of a stub zone that left the configuration stays");
     }
     (learning, loaded)
@@ -391,8 +391,8 @@ impl Task {
     /// Delete the file of each stub to be forgotten, and forget its servers where that worked.
     fn remove(&mut self, state_root: &Path, held: &pipeline::LearnedStubs) -> bool {
         let mut forgot = false;
-        self.removals
-            .retain(|id| match config::learned_stubs::remove(state_root, id) {
+        self.removals.retain(
+            |id| match zone_store::learned_stubs::remove(state_root, id) {
                 Ok(()) => {
                     held.remove(id);
                     forgot = true;
@@ -407,7 +407,8 @@ impl Task {
                     );
                     true
                 }
-            });
+            },
+        );
         forgot
     }
 
@@ -998,7 +999,7 @@ mod tests {
         let held = pipeline::LearnedStubs::default();
         let service = pipeline::DnsService::new();
         let before = learned_at(SystemTime::now() - Duration::from_secs(3600), &[ours]);
-        config::learned_stubs::write(dir.path(), &corp(), &before).unwrap();
+        zone_store::learned_stubs::write(dir.path(), &corp(), &before).unwrap();
         let stale = Identity {
             apex: name("corp.example"),
             primaries: vec![theirs],
@@ -1018,7 +1019,7 @@ mod tests {
             "the servers of other primaries"
         );
         let apex = name("corp.example");
-        let read = config::learned_stubs::read(dir.path(), &corp(), &apex, &[ours]);
+        let read = zone_store::learned_stubs::read(dir.path(), &corp(), &apex, &[ours]);
         assert_eq!(
             read.unwrap(),
             Some(before),
@@ -1040,7 +1041,7 @@ mod tests {
         );
         assert_eq!(kept, Ok(true));
         assert_eq!(held.get(&corp()).as_deref(), Some(&learned));
-        let read = config::learned_stubs::read(dir.path(), &corp(), &apex, &[ours]);
+        let read = zone_store::learned_stubs::read(dir.path(), &corp(), &apex, &[ours]);
         assert_eq!(read.unwrap(), Some(learned));
     }
 
@@ -1054,7 +1055,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let primaries = [answering.socket];
         let fresh = learned_at(SystemTime::now(), &primaries);
-        config::learned_stubs::write(dir.path(), &corp(), &fresh).unwrap();
+        zone_store::learned_stubs::write(dir.path(), &corp(), &fresh).unwrap();
         let live = Arc::new(config::Live::starting());
         live.publish(revision(1, &[("corp", "corp.example", &primaries, true)]));
         let built = Arc::new(Mutex::new(Vec::new()));
@@ -1073,7 +1074,7 @@ mod tests {
         assert!(learned_dc1(), "the start waited");
         assert_eq!(*answering.from.lock().unwrap(), Some(source));
         let apex = name("corp.example");
-        let read = config::learned_stubs::read(dir.path(), &corp(), &apex, &primaries).unwrap();
+        let read = zone_store::learned_stubs::read(dir.path(), &corp(), &apex, &primaries).unwrap();
         assert_eq!(read.as_ref(), held.get(&corp()).as_deref());
         live.publish(revision(2, &[("corp", "corp.example", &primaries, true)]));
         until_done(|| built.lock().unwrap().contains(&2)).await;
@@ -1162,7 +1163,7 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let file = learned_at(refreshed, &primaries);
-            config::learned_stubs::write(dir.path(), &corp(), &file).unwrap();
+            zone_store::learned_stubs::write(dir.path(), &corp(), &file).unwrap();
             let live = Arc::new(config::Live::starting());
             live.publish(revision(1, &[("corp", "corp.example", &primaries, true)]));
             let (held, ended) = started(dir.path(), &live, |_| client());
@@ -1188,7 +1189,7 @@ mod tests {
         let gone = zone::ZoneId::new("gone").unwrap();
         let snapshot = revision(1, &[("corp", "corp.example", &primaries, true)]);
         let own = learned_at(SystemTime::now(), &primaries);
-        config::learned_stubs::write(dir.path(), &corp(), &own).unwrap();
+        zone_store::learned_stubs::write(dir.path(), &corp(), &own).unwrap();
         let held = pipeline::LearnedStubs::default();
         load(dir.path(), &snapshot.stubs, &held);
         assert!(
@@ -1196,17 +1197,17 @@ mod tests {
             "the file of its primaries did not load"
         );
         let theirs = learned_at(SystemTime::now(), &[other]);
-        config::learned_stubs::write(dir.path(), &corp(), &theirs).unwrap();
+        zone_store::learned_stubs::write(dir.path(), &corp(), &theirs).unwrap();
         let left = learned_at(SystemTime::now(), &primaries);
-        config::learned_stubs::write(dir.path(), &gone, &left).unwrap();
+        zone_store::learned_stubs::write(dir.path(), &gone, &left).unwrap();
         let held = pipeline::LearnedStubs::default();
         load(dir.path(), &snapshot.stubs, &held);
         assert!(
             held.get(&corp()).is_none(),
             "the file of other primaries loaded"
         );
-        assert!(!config::learned_stubs::path(dir.path(), &corp()).exists());
-        assert!(!config::learned_stubs::path(dir.path(), &gone).exists());
+        assert!(!zone_store::learned_stubs::path(dir.path(), &corp()).exists());
+        assert!(!zone_store::learned_stubs::path(dir.path(), &gone).exists());
     }
 
     /// Each commit of the start loads the files for its revision. A stub whose file an earlier
@@ -1220,7 +1221,7 @@ mod tests {
         let held = Arc::new(pipeline::LearnedStubs::default());
         let start = Start::new(dir.path().to_path_buf(), Arc::clone(&held));
         let file = learned_at(SystemTime::now(), &[ours]);
-        config::learned_stubs::write(dir.path(), &corp(), &file).unwrap();
+        zone_store::learned_stubs::write(dir.path(), &corp(), &file).unwrap();
         start.commit(&revision(1, &[("corp", "corp.example", &[ours], true)]).stubs);
         assert!(
             held.get(&corp()).is_some(),
@@ -1234,7 +1235,7 @@ mod tests {
         );
         let known = start.take();
         assert_eq!(known, learning_in(&moved.stubs));
-        config::learned_stubs::write(dir.path(), &corp(), &file).unwrap();
+        zone_store::learned_stubs::write(dir.path(), &corp(), &file).unwrap();
         start.commit(&revision(3, &[("corp", "corp.example", &[ours], true)]).stubs);
         assert!(
             held.get(&corp()).is_none(),
@@ -1288,7 +1289,7 @@ mod tests {
         let ours: SocketAddr = "192.0.2.53:53".parse().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let file = learned_at(SystemTime::now(), &[ours]);
-        config::learned_stubs::write(dir.path(), &corp(), &file).unwrap();
+        zone_store::learned_stubs::write(dir.path(), &corp(), &file).unwrap();
         let held = Arc::new(pipeline::LearnedStubs::default());
         let start = Start::new(dir.path().to_path_buf(), Arc::clone(&held));
         let service = pipeline::DnsService::new().with_learned_stubs(Arc::clone(&held));
@@ -1306,7 +1307,7 @@ mod tests {
         let ended = watch(service, &live, &start, |_| client());
         until_done(|| ended.load(Ordering::SeqCst) >= 1).await;
         assert!(held.get(&corp()).is_none(), "the start's servers stayed");
-        assert!(!config::learned_stubs::path(dir.path(), &corp()).exists());
+        assert!(!zone_store::learned_stubs::path(dir.path(), &corp()).exists());
     }
 
     /// The task ends when the last `Live` goes, because it holds `Live` weakly. The count that
@@ -1362,7 +1363,7 @@ mod tests {
             live.publish(revision(1, &[("corp", "corp.example", &ours, true)]));
             let (held, _) = started(dir.path(), &live, |_| client());
             until_done(|| held.get(&corp()).is_some()).await;
-            let file = config::learned_stubs::path(dir.path(), &corp());
+            let file = zone_store::learned_stubs::path(dir.path(), &corp());
             assert!(file.exists());
             let first = held.get(&corp());
             live.publish(revision(2, next));
@@ -1390,7 +1391,7 @@ mod tests {
         live.publish(revision(2, &[("corp", "corp.example", &ours, false)]));
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(held.get(&corp()), Some(Arc::clone(&learned)));
-        assert!(config::learned_stubs::path(dir.path(), &corp()).exists());
+        assert!(zone_store::learned_stubs::path(dir.path(), &corp()).exists());
         let asked = answering.asked.load(Ordering::SeqCst);
         let before = ended.load(Ordering::SeqCst);
         live.publish(revision(3, &[("corp", "corp.example", &ours, true)]));
@@ -1415,7 +1416,7 @@ mod tests {
         until_done(|| held.get(&corp()).is_some()).await;
         // A directory in the place of the file, with something in it, which no delete of a file
         // takes.
-        let file = config::learned_stubs::path(dir.path(), &corp());
+        let file = zone_store::learned_stubs::path(dir.path(), &corp());
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir_all(file.join("held")).unwrap();
         live.publish(revision(2, &[]));

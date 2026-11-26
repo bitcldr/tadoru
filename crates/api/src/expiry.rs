@@ -259,7 +259,7 @@ pub struct ExpiryZoneHealth {
 /// its first report left no zone in it.
 pub fn health_of(
     report: Option<&ExpiryReport>,
-    clock: Option<&config::zone_clock::ClockSnapshot>,
+    clock: Option<&zone_store::zone_clock::ClockSnapshot>,
     timed: bool,
 ) -> Option<ExpiryHealth> {
     let clock_health = clock.and_then(|snapshot| clock_health_of(report, snapshot, timed));
@@ -312,10 +312,10 @@ pub fn timed_zones<'a>(zones: impl IntoIterator<Item = &'a zone::Zone>) -> bool 
 /// The zone clock of `snapshot` for the health report, beside `report`.
 fn clock_health_of(
     report: Option<&ExpiryReport>,
-    snapshot: &config::zone_clock::ClockSnapshot,
+    snapshot: &zone_store::zone_clock::ClockSnapshot,
     timed: bool,
 ) -> Option<ZoneClockHealth> {
-    use config::zone_clock::{Failed, HoldEnd};
+    use zone_store::zone_clock::{Failed, HoldEnd};
     let holds = |reason: ExpiryBlocked| {
         report.is_some_and(|report| {
             report

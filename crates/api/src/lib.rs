@@ -160,7 +160,7 @@ pub struct ApiState {
     pub clock: Option<Arc<tadoru_core::ClockGate>>,
     /// The zone clock of this run, which the resume route reaches. `None` where
     /// the state is built by hand, and the route then answers `clock-off`.
-    pub zone_clock: Option<Arc<config::zone_clock::SharedClock>>,
+    pub zone_clock: Option<Arc<zone_store::zone_clock::SharedClock>>,
     /// What the scheduler of the expiry sweep last knew of each zone, which it publishes after
     /// each look and each sweep, for `expiry` of `GET /api/zones/{id}` and of the health report.
     /// `None` where the state is built by hand: a group past its time then reads as

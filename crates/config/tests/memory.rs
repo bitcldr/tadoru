@@ -351,15 +351,18 @@ fn the_frozen_journals_hold_no_record() {
     const TEST: &str = "the_frozen_journals_hold_no_record";
     if let Some((step, directory)) = child_step() {
         let state = directory.join("state");
-        let path = state.join("zones/home-arpa").join(config::journal::FILE);
+        let path = state
+            .join("zones/home-arpa")
+            .join(zone_store::journal::FILE);
         match step.as_str() {
             "read" => report(peak_of(|| {
                 let reading = zone::journal::read(&std::fs::read(&path).unwrap()).unwrap();
                 assert_eq!(reading.transactions.len(), 2);
             })),
             "frozen" => report(peak_of(|| {
-                let frozen = config::journal::frozen_zones(&state);
-                let [(zone, config::journal::FrozenJournal::Whole(freeze))] = &frozen[..] else {
+                let frozen = zone_store::journal::frozen_zones(&state);
+                let [(zone, zone_store::journal::FrozenJournal::Whole(freeze))] = &frozen[..]
+                else {
                     panic!("one frozen journal, whole: {frozen:?}");
                 };
                 assert_eq!((zone.as_str(), freeze.sequence), ("home-arpa", 43));
@@ -376,7 +379,7 @@ fn the_frozen_journals_hold_no_record() {
     std::fs::create_dir_all(&zone).unwrap();
     let journal = frozen_journal();
     let file = u64::try_from(journal.len()).unwrap();
-    std::fs::write(zone.join(config::journal::FILE), &journal).unwrap();
+    std::fs::write(zone.join(zone_store::journal::FILE), &journal).unwrap();
     drop(journal);
     let Some(control) = in_a_child(TEST, "read", dir.path()) else {
         return;

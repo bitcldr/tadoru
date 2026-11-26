@@ -381,7 +381,7 @@ async fn a_patch_of_a_stub_that_holds_a_journal_is_refused() {
         .unwrap();
     let held = manager.roots().state.path.join("zones/corp-stub");
     std::fs::create_dir_all(&held).unwrap();
-    std::fs::write(held.join(config::journal::FILE), bytes).unwrap();
+    std::fs::write(held.join(zone_store::journal::FILE), bytes).unwrap();
     let files = files_of(&manager, "corp-stub");
     let (revision, _) = seen(&manager);
     let (status, _, answer) = call(&router, patch("corp-stub", r#"{"enabled": false}"#, &[])).await;
@@ -427,7 +427,7 @@ async fn a_patch_of_a_stub_that_holds_a_journal_is_refused() {
     .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert!(
-        held.join(config::journal::FILE).exists(),
+        held.join(zone_store::journal::FILE).exists(),
         "the journal stays"
     );
 }
@@ -449,7 +449,7 @@ async fn a_rollback_over_a_stub_that_holds_a_journal_is_refused() {
     let before = revision_of(&answer) - 1;
     let held = manager.roots().state.path.join("zones/corp-stub");
     std::fs::create_dir_all(&held).unwrap();
-    std::fs::write(held.join(config::journal::FILE), b"not a journal").unwrap();
+    std::fs::write(held.join(zone_store::journal::FILE), b"not a journal").unwrap();
     let files = files_of(&manager, "corp-stub");
     let (revision, _) = seen(&manager);
     let rollback = |headers: &[(&str, &str)]| {
@@ -496,7 +496,7 @@ async fn a_rollback_over_a_stub_that_holds_a_journal_is_refused() {
     assert_eq!(status, StatusCode::CONFLICT, "{answer}");
     assert!(answer.contains("/problems/zone-frozen"), "{answer}");
 
-    std::fs::remove_file(held.join(config::journal::FILE)).unwrap();
+    std::fs::remove_file(held.join(zone_store::journal::FILE)).unwrap();
     let (status, _, answer) = call(&router, rollback(&[])).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert!(stub(&manager, "corp-stub").enabled());

@@ -17,7 +17,7 @@ async fn a_start_from_an_expired_file_answers_servfail_22() {
         SystemTime::now() - Duration::from_secs(2 * 86_400),
         &primaries,
     );
-    config::learned_stubs::write(dir.path(), &corp(), &expired).unwrap();
+    zone_store::learned_stubs::write(dir.path(), &corp(), &expired).unwrap();
     let held = Arc::new(pipeline::LearnedStubs::default());
     let start = Start::new(dir.path().to_path_buf(), Arc::clone(&held));
     let service = pipeline::DnsService::new().with_learned_stubs(Arc::clone(&held));

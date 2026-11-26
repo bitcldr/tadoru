@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use config::zone_clock::{ClockSnapshot, Failed, HoldEnd};
 use tadoru_core::{ExpiryGate, ExpiryTask, UnixSeconds, ZoneExpiry};
+use zone_store::zone_clock::{ClockSnapshot, Failed, HoldEnd};
 
 use super::*;
 

@@ -17,6 +17,8 @@ dns-proto.workspace = true
 # The revision in force and its signals, which each task follows, and the files of what the stubs
 # learned.
 config.workspace = true
+# The files of what the stubs learned, and the zone clock that its task keeps.
+zone-store.workspace = true
 # The query path: the lookups of the flattening task, the routes of the stubs that learn, the places
 # that transfers hold, and the names of the metrics.
 pipeline.workspace = true
@@ -53,6 +55,9 @@ file-io.workspace = true
 # The hooks of `config` that make the next new journal fail, for the tests of the expiry sweep, and
 # the next write of the zone clock fail, for the tests of the zone clock.
 config = { workspace = true, features = ["test-support"] }
+# The hooks of `zone-store` that make the next write of the zone clock fail, and the next new
+# journal fail, for the same tests.
+zone-store = { workspace = true, features = ["test-support"] }
 # The rows and the health that the API shows, which the tests of the expiry sweep hold its report
 # to, and their JSON.
 api.workspace = true

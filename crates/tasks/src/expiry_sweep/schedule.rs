@@ -11,12 +11,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime};
 
-use config::zone_clock::{Blocked, ClockGone, Limit};
 use config::{ClockBlock, ExpiryOutcome, PassedOver, SweepCheck};
 use tadoru_core::{
     ExpiryBlocked, ExpiryGate, ExpiryReport, ExpiryState, ExpiryTask, UnixSeconds, ZoneExpiry,
 };
 use tokio::time::Instant;
+use zone_store::zone_clock::{Blocked, ClockGone, Limit};
 
 /// The longest that a timer of a zone reaches ahead. A record due later wakes the task at this
 /// bound, which reads the clock again: it bounds the arithmetic, and says nothing of the record.

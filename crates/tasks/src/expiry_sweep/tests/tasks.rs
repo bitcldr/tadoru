@@ -123,7 +123,7 @@ fn journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
         .join("state")
         .join("zones")
         .join("example-test")
-        .join(config::journal::FILE)
+        .join(zone_store::journal::FILE)
 }
 
 /// Let the task run until `done` holds, in steps of 10 ms of the runtime, for [`DEADLINE`] at most.

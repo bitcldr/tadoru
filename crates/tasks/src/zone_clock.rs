@@ -10,11 +10,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use config::zone_clock::{
+use tadoru_core::ClockGate;
+use zone_store::zone_clock::{
     ClockGone, ClockUnread, Found, HoldEnd, Reading, Reliance, SharedClock, Started, Step, Tick,
     Unwritten, ZoneClock,
 };
-use tadoru_core::ClockGate;
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
 const TARGET: &str = "tadoru::zone_clock";

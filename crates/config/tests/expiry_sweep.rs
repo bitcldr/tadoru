@@ -5,11 +5,11 @@
 
 use std::time::{Duration, SystemTime};
 
-use config::zone_clock::{Reading, Reliance, Sample, SharedClock, ZoneClock};
 use config::{
     ClockBlock, ConfigManager, Decided, ExpiryOutcome, PassedOver, Roots, Source, SweepCheck,
     SweepFinished, SweepRecorded,
 };
+use zone_store::zone_clock::{Reading, Reliance, Sample, SharedClock, ZoneClock};
 
 /// The word of `blocked` in `expiry` of a zone for `outcome`, or `None` where nothing blocks it.
 fn reason(outcome: &ExpiryOutcome) -> Option<&'static str> {

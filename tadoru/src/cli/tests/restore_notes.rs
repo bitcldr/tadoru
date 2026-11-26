@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use config::zone_clock::{Found, Reading, SharedClock, ZoneClock};
+use zone_store::zone_clock::{Found, Reading, SharedClock, ZoneClock};
 
 use super::*;
 
@@ -229,7 +229,7 @@ fn a_restore_onto_a_root_with_no_clock_file_holds_the_clock_until_the_resume() {
         note_www(&manager, "k1", "the web", seconds() + 30 * 24 * 3600);
     }
     let reliance = reliance_of(&roots);
-    assert_eq!(reliance, config::zone_clock::Reliance::RecordExpiry);
+    assert_eq!(reliance, zone_store::zone_clock::Reliance::RecordExpiry);
     let (clock, started_at) = ZoneClock::start(&roots.state.path, Reading::now(), reliance);
     assert_eq!(
         started_at.found,
@@ -237,7 +237,7 @@ fn a_restore_onto_a_root_with_no_clock_file_holds_the_clock_until_the_resume() {
         "a new node of record_expiry holds too"
     );
     clock.stop(Reading::now()).unwrap();
-    config::zone_clock::resume_stopped(
+    zone_store::zone_clock::resume_stopped(
         &roots.state.path,
         Reading::now(),
         tadoru_core::Clock::Synchronized,
@@ -258,21 +258,21 @@ fn a_restore_onto_a_root_with_no_clock_file_holds_the_clock_until_the_resume() {
     let first = reliance_of(&other);
     assert_eq!(
         first,
-        config::zone_clock::Reliance::RecordExpiry,
+        zone_store::zone_clock::Reliance::RecordExpiry,
         "after the first start"
     );
     witness::settle_freeze(&other, "home", config::Stated::NotFrozen).unwrap();
     let restored = reliance_of(&other);
     assert_eq!(
         restored,
-        config::zone_clock::Reliance::RecordExpiry,
+        zone_store::zone_clock::Reliance::RecordExpiry,
         "after the statement"
     );
     let (clock, started_at) = ZoneClock::start(&other.state.path, Reading::now(), restored);
     assert_eq!(started_at.found, Found::Lost);
     assert!(clock.hold().is_some(), "held until the resume");
     clock.stop(Reading::now()).unwrap();
-    config::zone_clock::resume_stopped(
+    zone_store::zone_clock::resume_stopped(
         &other.state.path,
         Reading::now(),
         tadoru_core::Clock::Synchronized,
@@ -320,7 +320,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
     let archive = archive_of(&dir, &roots, "listed");
     let (_other_dir, other) = adopted();
     restored_onto(&other, &archive);
-    config::zone_clock::resume_stopped(
+    zone_store::zone_clock::resume_stopped(
         &other.state.path,
         Reading::now(),
         tadoru_core::Clock::Synchronized,
@@ -400,7 +400,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
     let (clock, _) = ZoneClock::start(
         &other.state.path,
         sample(),
-        config::zone_clock::Reliance::RecordExpiry,
+        zone_store::zone_clock::Reliance::RecordExpiry,
     );
     let clock = SharedClock::new(clock, sample, |_| tadoru_core::Clock::Synchronized);
     let now = i64::try_from(seconds()).unwrap() + 7200;

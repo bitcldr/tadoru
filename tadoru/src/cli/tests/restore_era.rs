@@ -412,7 +412,7 @@ fn an_archive_with_a_ledger_over_a_linked_ledger_is_refused() {
         backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
         if frozen {
             freeze_zone(&roots, "home-arpa").unwrap();
-            assert!(!config::journal::frozen_zones(root).is_empty());
+            assert!(!zone_store::journal::frozen_zones(root).is_empty());
         }
         let elsewhere = dir.path().join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();

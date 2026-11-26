@@ -134,7 +134,7 @@ pub async fn checkpoint(
         .into_response();
     }
     let identity = config::Payload::CreateFile {
-        path: std::path::Path::new(config::zones::DIR).join(id.as_str()),
+        path: std::path::Path::new(zone_store::zones::DIR).join(id.as_str()),
         content: String::from("tadoru zone checkpoint, form 1\n"),
     };
     let keyed = match crate::routes::keyed_id(&headers, &identity, &caller) {

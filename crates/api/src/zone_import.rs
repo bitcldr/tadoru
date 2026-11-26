@@ -207,7 +207,7 @@ pub async fn import(
                 Some(payload) => payload,
                 None => {
                     let same = config::Payload::ReplaceFile {
-                        path: FilePath::new(config::zones::DIR)
+                        path: FilePath::new(zone_store::zones::DIR)
                             .join(id.as_str())
                             .join(config::zones::RECORDS),
                         content: (*text).clone(),
@@ -297,7 +297,7 @@ async fn read_text(
 /// `serial`, is another command, and the route holds the text once rather than twice. A make with
 /// no `serial` names the `zone.toml` of the build before `serial`, so its key keeps its command.
 fn identity_of(id: &zone::ZoneId, import: &Import, digest: &[u8; 32]) -> config::Payload {
-    let directory = FilePath::new(config::zones::DIR).join(id.as_str());
+    let directory = FilePath::new(zone_store::zones::DIR).join(id.as_str());
     let records = config::Payload::ReplaceFile {
         path: directory.join(config::zones::RECORDS),
         content: format!("sha256:{}", hex(digest)),

@@ -202,7 +202,7 @@ pub(crate) fn register() {
         auth::LOG_CUT_PENDING => "1 while the write-ahead log of auth.sqlite holds frames that the last cut of the server could not take, and 0 after a cut.",
         querylog::SCRUB_PENDING => "1 while the query log still scrubs its files after a redaction or a start, and 0 once the scrub ended.",
         pipeline::RUNNING_REVISION => "Revision of the configuration that the server serves now.",
-        config::ZONE_CLOCK_HELD => "1 while the zone clock is held, and 0 otherwise. No record expires while it holds.",
+        zone_store::telemetry::ZONE_CLOCK_HELD => "1 while the zone clock is held, and 0 otherwise. No record expires while it holds.",
         config::EXPIRY_BLOCKED => "1 for the reason that holds a record of a zone past its expiry time, by zone identifier and reason, and 0 for a reason that held it before.",
         config::WITNESS_STOPS => "Zones that the serial witness stops now, by reason: witness-bound, witness-fenced, witness-history-lost, freeze-uncertain, or witness.",
         witness::WITNESS_ROWS => "Rows of the serial witness, including rows past the bound, at its last read or write.",

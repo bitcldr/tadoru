@@ -1107,7 +1107,7 @@ fn import_zone(
             ));
         }
     }
-    let directory = PathBuf::from(config::zones::DIR).join(id.as_str());
+    let directory = PathBuf::from(zone_store::zones::DIR).join(id.as_str());
     let meta_path = directory.join(config::zones::META);
     let held = running.contains_key(&meta_path);
 
@@ -1647,12 +1647,12 @@ const ZONE_CLOCK_WAY_OUT: &str = "Nothing answers on the socket, so another comm
 /// alone, which is the one verdict that refuses a resume.
 fn resume_clock(roots: &Roots) -> Result<(), String> {
     let _claim = claim(roots, ZONE_CLOCK_WAY_OUT)?;
-    let sample = config::zone_clock::Reading::now();
+    let sample = zone_store::zone_clock::Reading::now();
     let gate = match sample.reading().wall() < crate::clock::floor() {
         true => tadoru_core::Clock::Wrong,
         false => tadoru_core::Clock::Assumed,
     };
-    let resumed = config::zone_clock::resume_stopped(&roots.state.path, sample, gate)
+    let resumed = zone_store::zone_clock::resume_stopped(&roots.state.path, sample, gate)
         .map_err(|refused| resume_refused(&refused))?;
     println!("{}", resumed_line(resumed.held_before));
     Ok(())
@@ -1688,8 +1688,8 @@ fn resumed_line(held_before: bool) -> &'static str {
 }
 
 /// The words of a refused resume with the server stopped.
-fn resume_refused(refused: &config::zone_clock::ResumeRefused) -> String {
-    use config::zone_clock::ResumeRefused;
+fn resume_refused(refused: &zone_store::zone_clock::ResumeRefused) -> String {
+    use zone_store::zone_clock::ResumeRefused;
     match refused {
         ResumeRefused::Unwritten(error) => format!("{}\n{}", error.still_held(), error.error()),
         ResumeRefused::Unfinished(error) => format!(
@@ -2894,7 +2894,7 @@ struct FrozenLine {
 /// run says what `--yes` does with each journal. `classified` holds the running revision too.
 /// `restored` is the revision that the restore puts back, which the start after it serves.
 fn frozen_lines(classified: Result<Classified, String>, restored: &Restored) -> Vec<FrozenLine> {
-    use config::journal::FrozenAtRestore;
+    use zone_store::journal::FrozenAtRestore;
     let (running, journals) = match classified {
         Ok(classified) => classified,
         Err(why) => {
@@ -2987,7 +2987,7 @@ fn frozen_preview(
     restored: &Restored,
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
-    let journals = config::journal::frozen_zones(&roots.state.path);
+    let journals = zone_store::journal::frozen_zones(&roots.state.path);
     if journals.is_empty() {
         return Ok(());
     }
@@ -2998,8 +2998,8 @@ fn frozen_preview(
         .into_iter()
         .filter(|(zone, _)| !refused.contains(zone))
         .map(|(zone, journal)| {
-            let (config::journal::FrozenJournal::Whole(freeze)
-            | config::journal::FrozenJournal::Damaged(freeze)) = journal;
+            let (zone_store::journal::FrozenJournal::Whole(freeze)
+            | zone_store::journal::FrozenJournal::Damaged(freeze)) = journal;
             (zone, freeze.serial)
         })
         .collect();
@@ -3321,7 +3321,7 @@ fn revision_words(revision: Option<u64>) -> String {
 /// The running revision, and how a restore takes each frozen journal of the state root.
 type Classified = (
     Option<u64>,
-    Vec<(zone::ZoneId, config::journal::FrozenAtRestore)>,
+    Vec<(zone::ZoneId, zone_store::journal::FrozenAtRestore)>,
 );
 
 /// The zones of the revision that a restore puts back.
@@ -3342,7 +3342,7 @@ fn restored_of(manifest: &state::backup::Manifest) -> Restored {
 fn restored_zones(manifest: &state::backup::Manifest) -> std::collections::BTreeSet<zone::ZoneId> {
     let zones = Path::new("generations")
         .join(manifest.revision.to_string())
-        .join(config::zones::DIR);
+        .join(zone_store::zones::DIR);
     manifest
         .entries
         .iter()
@@ -3369,7 +3369,7 @@ fn frozen_at_restore(
     restored: &Restored,
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
-    if config::journal::frozen_zones(&roots.state.path).is_empty() {
+    if zone_store::journal::frozen_zones(&roots.state.path).is_empty() {
         return Ok(());
     }
     let classified = ConfigManager::open_beside(roots)
@@ -17417,7 +17417,7 @@ mod tests {
             .state
             .path
             .join("zones/home-arpa")
-            .join(config::journal::FILE);
+            .join(zone_store::journal::FILE);
         std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
         std::fs::write(&journal, [0x55; 200]).unwrap();
         let refused = zone_text(&roots, "home-arpa").expect_err("a journal that does not read");
