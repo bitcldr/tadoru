@@ -109,6 +109,7 @@ impl AnswerIdentity {
             prefetch: _,
             forwarding,
             privacy: _,
+            sample: _,
             blocking: _,
             recursion: _,
             encrypted_recursion: _,

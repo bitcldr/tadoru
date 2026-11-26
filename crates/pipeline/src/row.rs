@@ -6,6 +6,67 @@ use dns_proto::{InfoCode, Message, Question};
 use std::time::Duration;
 use tadoru_core::ClientName;
 
+/// Record one answered question: as a row where the log keeps it, one in the `sample` of the
+/// settings, and as a count of the statistics alone where it does not.
+///
+/// Every question that the log weighs goes through here, so each row of a question holds the N of
+/// the sample that kept it, and its run says how many questions the row stands for. A transfer,
+/// an AXFR or an IXFR, is always a row, and weighs one in the lists of its hour: a secondary that
+/// copies a zone is one question that an operator looks for. A count allocates nothing.
+pub(crate) fn record_question(
+    log: &query_log::QueryLog,
+    request: &Message<'_>,
+    response: &Message<'_>,
+    ctx: &QueryContext,
+    settings: &Settings,
+    asker: Asker<'_>,
+    (outcome, waited): (Outcome, Duration),
+) {
+    let transfer = request.questions.first().is_some_and(|question| {
+        matches!(
+            question.qtype,
+            dns_proto::RecordType::AXFR | dns_proto::RecordType::IXFR
+        )
+    });
+    let one_in = match transfer {
+        true => query_log::OneIn::EVERY,
+        false => settings.sample,
+    };
+    if log.keeps(one_in) {
+        let row = row_for(request, response, ctx, settings, asker, outcome, waited);
+        log.record(row.kept_one_in(one_in));
+    } else {
+        log.count(count_for(
+            request, response, ctx, settings, &outcome, waited,
+        ));
+    }
+}
+
+/// The count of an answered question that the log keeps no row of: the figures of the statistics,
+/// with the transport under `store_clients`, as the row would hold them.
+fn count_for(
+    request: &Message<'_>,
+    response: &Message<'_>,
+    ctx: &QueryContext,
+    settings: &Settings,
+    outcome: &Outcome,
+    waited: Duration,
+) -> query_log::QueryCount {
+    let arrived = unix_millis().saturating_sub(i64::try_from(waited.as_millis()).unwrap_or(0));
+    let facts = query_log::QueryFacts {
+        elapsed: waited,
+        transport: Some(ctx.transport()),
+        authoritative: Some(response.flags.authoritative()),
+        ..query_log::QueryFacts::new(
+            arrived,
+            request.questions.first().map(|question| question.qtype),
+            response.rcode(),
+            outcome.source,
+        )
+    };
+    query_log::QueryCount::new(&facts, settings.privacy)
+}
+
 /// One answered query, as the log records it.
 ///
 /// The redaction happens here, where the row is made, and not on the way out:

@@ -508,6 +508,9 @@ pub struct Settings {
     ///
     /// Applied where the row is made, because what is not written cannot leak.
     pub privacy: query_log::Privacy,
+    /// Keep one question in this many as a row of the query log (`keep_one_row_in`), and count the
+    /// others in the statistics alone.
+    pub sample: query_log::OneIn,
     /// What this revision blocks.
     pub blocking: Blocking,
     /// Which clients this server does work for.
@@ -710,6 +713,7 @@ impl Default for Settings {
             prefetch: None,
             forwarding: Forwarding::to(Vec::new()),
             privacy: query_log::Privacy::STORE_ALL,
+            sample: query_log::OneIn::EVERY,
             blocking: Blocking::default(),
             recursion: tadoru_core::Recursion::default(),
             encrypted_recursion: tadoru_core::Recursion::default(),
@@ -2854,15 +2858,15 @@ impl DnsService {
                     extended_errors: sent,
                 },
             };
-            log.record(row_for(
+            row::record_question(
+                log,
                 &request,
                 &response,
                 &ctx,
                 &policy.settings,
                 asker,
-                outcome,
-                waited,
-            ));
+                (outcome, waited),
+            );
         }
 
         Streamed::Once(outcome)

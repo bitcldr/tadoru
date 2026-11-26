@@ -914,6 +914,42 @@ deletions left. `tadoru rewrite --only telemetry` clears them, and gives the fil
 
 Only an operator or an administrator clears a column.
 
+## Keeping one row in N
+
+`keep_one_row_in` in `server.toml` keeps one question in N as a row of the log. It is 1 by default,
+which keeps every question, and it takes 1 to 1000. The other questions are not written as rows.
+The writer counts them in memory and adds the counts to the statistics. So a busy server writes
+fewer rows, and the log keeps up with more queries. A quick probe ran on one test machine. At one in
+10 it took 20,000 queries a second with no drop. At one in 1 it took 2,000.
+
+The server keeps the first question of each N, by one counter for every listener. Updates and zone
+transfers are always rows. A change of the setting applies to the next question, with no restart.
+
+Some figures stay exact for every question. These are the questions of an hour, and the blocked,
+cached and failed ones. So are how they were answered, the transports, the record types, the
+response codes and the bands of time. So `GET /api/stats/hourly` and `GET /api/stats/latency` count every question.
+
+These come from the kept rows:
+
+- The busiest names, the busiest clients and the most blocked names. Each kept row stands for the N
+  questions of its sample, and the list of an hour sums to its exact counts. The figure of each
+  name is an estimate.
+- `devices`, which counts the devices of the kept rows alone, so it can be lower than the truth.
+- The 50th, 95th and 99th percentiles, which stay inside the right band of time: a question that no
+  row holds counts at the mean time of the counted questions of its band.
+
+An hour of more than 256 record types counts the rest in one row. So its 32 most frequent types can
+miss a type that came late in a flood. The list of the most blocked names of a
+sampled hour is never `exact`. An hour that holds counts and no kept row has a list of `other`
+alone. So `names_missing` is true for it, as for an hour whose names a switch or a purge took.
+
+`GET /api/queries` and the log page show the kept rows: one question in N, and every update and
+transfer. A search by name or by client finds kept rows alone.
+
+The counts wait in memory for 5 seconds at most, so a crash loses the counts of those seconds. A
+clean stop writes them. Where a write of the counts fails, or a log in memory has no room for it,
+the counts wait for the next write. Counts that still wait at the stop count as dropped.
+
 ## How long a row is kept
 
 `retention_days` is 30 by default, and it takes 1 to 3650. Pruning has a size bound as well. It is

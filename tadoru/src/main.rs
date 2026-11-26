@@ -2897,6 +2897,7 @@ fn build_settings(snapshot: &config::Snapshot, walking: &Walking) -> pipeline::S
         clients: std::sync::Arc::new(clients.clients().clone()),
         // Applied where the row is made, so what is not written cannot leak.
         privacy: privacy_of(settings),
+        sample: query_log::OneIn::of(settings.keep_one_row_in()),
         // The names this server answers for itself, compiled where the revision was checked.
         // The snapshot's own pointer,
         // cloned rather than the zones behind it, so building settings for a revision copies no
