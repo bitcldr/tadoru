@@ -93,8 +93,8 @@ pub fn decode(asked: &LogsQuery) -> Result<Query, LogsQueryError> {
     .ok_or(LogsQueryError::Limit)?;
     Ok(Query {
         level,
-        since_ms: since.map(|seconds| seconds.saturating_mul(1000)),
-        until_ms: until.map(|seconds| seconds.saturating_mul(1000)),
+        since_ms: since.map(|seconds| unsigned_millis(seconds.saturating_mul(1000))),
+        until_ms: until.map(|seconds| unsigned_millis(seconds.saturating_mul(1000))),
         anchor,
         limit,
     })

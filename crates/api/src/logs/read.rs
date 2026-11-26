@@ -8,7 +8,10 @@
 
 use std::sync::{Arc, PoisonError};
 
+use tadoru_core::UnixMillis;
+
 use super::{Entry, Epoch, Level, Reader, Ring, Seq};
+use crate::unsigned::unsigned_millis;
 
 /// A place in the log of one run: the epoch of the run and the seq of a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -115,10 +118,34 @@ impl Limit {
 pub struct Query {
     /// The quietest level to give: `Warn` gives warnings and errors.
     pub level: Level,
-    /// The oldest time to give, in milliseconds since 1970.
-    pub since_ms: Option<u64>,
+    /// The oldest time to give, in milliseconds since 1970. A bare number is not one:
+    ///
+    /// ```compile_fail
+    /// use api::logs::{Anchor, Level, Limit, Query};
+    /// let _ = Query {
+    ///     level: Level::Info,
+    ///     since_ms: Some(1_000_u64),
+    ///     until_ms: None,
+    ///     anchor: Anchor::Newest,
+    ///     limit: Limit::new(1).unwrap(),
+    /// };
+    /// ```
+    ///
+    /// The same query with `UnixMillis` builds:
+    ///
+    /// ```
+    /// use api::logs::{Anchor, Level, Limit, Query};
+    /// let _ = Query {
+    ///     level: Level::Info,
+    ///     since_ms: Some(tadoru_core::UnixMillis::new(1_000)),
+    ///     until_ms: None,
+    ///     anchor: Anchor::Newest,
+    ///     limit: Limit::new(1).unwrap(),
+    /// };
+    /// ```
+    pub since_ms: Option<UnixMillis>,
     /// The newest time to give, in milliseconds since 1970, and not that time itself.
-    pub until_ms: Option<u64>,
+    pub until_ms: Option<UnixMillis>,
     pub anchor: Anchor,
     pub limit: Limit,
 }
@@ -126,8 +153,12 @@ pub struct Query {
 impl Query {
     fn matches(&self, entry: &Entry) -> bool {
         entry.level <= self.level
-            && self.since_ms.is_none_or(|since| entry.at_ms >= since)
-            && self.until_ms.is_none_or(|until| entry.at_ms < until)
+            && self
+                .since_ms
+                .is_none_or(|since| unsigned_millis(entry.at_ms) >= since)
+            && self
+                .until_ms
+                .is_none_or(|until| unsigned_millis(entry.at_ms) < until)
     }
 }
 

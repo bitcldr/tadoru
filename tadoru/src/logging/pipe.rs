@@ -1992,7 +1992,7 @@ fn hand(
         && let Some((writer, meta)) = ring
     {
         let pushed = writer.push(logs::NewLine {
-            at_ms: meta.time,
+            at_ms: logs::saturating_millis(meta.time),
             level: meta.level.into(),
             target: meta.target,
             line: Arc::clone(&line),

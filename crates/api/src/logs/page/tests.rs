@@ -31,7 +31,7 @@ fn line(text: &[u8], level: Level, at_ms: u64) -> NewLine {
     let mut octets = Vec::with_capacity(text.len());
     octets.extend_from_slice(text);
     NewLine {
-        at_ms,
+        at_ms: crate::unsigned::unsigned_millis(at_ms),
         level,
         target: "t".into(),
         line: Arc::new(octets),
@@ -539,8 +539,8 @@ fn the_whole_decode_follows_its_model() {
             };
             Ok(Query {
                 level,
-                since_ms: since.map(|seconds| seconds.saturating_mul(1000)),
-                until_ms: until.map(|seconds| seconds.saturating_mul(1000)),
+                since_ms: since.map(|seconds| unsigned_millis(seconds.saturating_mul(1000))),
+                until_ms: until.map(|seconds| unsigned_millis(seconds.saturating_mul(1000))),
                 anchor,
                 limit: Limit::new(u16::try_from(limit).unwrap()).unwrap(),
             })

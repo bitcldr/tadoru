@@ -9,7 +9,7 @@ fn line(text: &[u8], target: &str) -> NewLine {
     let mut octets = Vec::with_capacity(text.len());
     octets.extend_from_slice(text);
     NewLine {
-        at_ms: 1,
+        at_ms: UnixMillis::new(1),
         level: Level::Info,
         target: target.into(),
         line: Arc::new(octets),
@@ -22,7 +22,7 @@ fn spare(len: usize, capacity: usize, target: &str) -> NewLine {
     octets.resize(len, b'x');
     assert_eq!(octets.capacity(), capacity);
     NewLine {
-        at_ms: 1,
+        at_ms: UnixMillis::new(1),
         level: Level::Info,
         target: target.into(),
         line: Arc::new(octets),
@@ -772,7 +772,7 @@ fn the_ring_follows_its_model() {
                     let mut octets = Vec::with_capacity(capacity);
                     octets.extend_from_slice(text.as_bytes());
                     let pushed = writer.push(NewLine {
-                        at_ms: 1,
+                        at_ms: UnixMillis::new(1),
                         level: Level::Info,
                         target: "t".repeat(target).into(),
                         line: Arc::new(octets),

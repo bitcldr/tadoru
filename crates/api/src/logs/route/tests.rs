@@ -29,7 +29,7 @@ fn served(role: Role) -> (tempfile::TempDir, ApiState, String, Writer, Served) {
 /// Push a line of `text` at `level` and `at_ms` into the ring.
 fn push(writer: &mut Writer, level: Level, at_ms: u64, text: &str) {
     writer.push(NewLine {
-        at_ms,
+        at_ms: crate::unsigned::unsigned_millis(at_ms),
         level,
         target: Box::from("tadoru::test"),
         line: Arc::new(format!("{text}\n").into_bytes()),

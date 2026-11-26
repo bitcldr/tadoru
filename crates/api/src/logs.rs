@@ -22,6 +22,8 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 
+use tadoru_core::UnixMillis;
+
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 mod hooks;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
@@ -98,11 +100,37 @@ impl Seq {
     }
 }
 
+/// The time of `millis` since 1970 for a line, saturated at `i64::MAX`.
+#[must_use]
+pub fn saturating_millis(millis: u64) -> UnixMillis {
+    crate::unsigned::unsigned_millis(millis)
+}
+
 /// A line that the binary offers to the ring.
 #[derive(Debug)]
 pub struct NewLine {
-    /// The time of the event, in milliseconds since 1970.
-    pub at_ms: u64,
+    /// The time of the event, in milliseconds since 1970. A bare number is not one:
+    ///
+    /// ```compile_fail
+    /// let _ = api::logs::NewLine {
+    ///     at_ms: 1_789_134_000_123_u64,
+    ///     level: api::logs::Level::Info,
+    ///     target: "".into(),
+    ///     line: std::sync::Arc::new(Vec::new()),
+    /// };
+    /// ```
+    ///
+    /// The same line with `saturating_millis` builds:
+    ///
+    /// ```
+    /// let _ = api::logs::NewLine {
+    ///     at_ms: api::logs::saturating_millis(1_789_134_000_123),
+    ///     level: api::logs::Level::Info,
+    ///     target: "".into(),
+    ///     line: std::sync::Arc::new(Vec::new()),
+    /// };
+    /// ```
+    pub at_ms: UnixMillis,
     pub level: Level,
     /// The target of the event. The pipe of the binary cuts it to 128 octets, and the ring counts
     /// whatever length it gets.
@@ -655,7 +683,7 @@ impl Writer {
         let seq = self.accept();
         Arc::new(Entry {
             seq,
-            at_ms: line.at_ms,
+            at_ms: u64::try_from(line.at_ms.value()).unwrap_or(0),
             level: line.level,
             target: line.target,
             line: octets,

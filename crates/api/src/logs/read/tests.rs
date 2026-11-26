@@ -26,7 +26,7 @@ fn line(len: usize, level: Level, at_ms: u64) -> NewLine {
     let mut octets = Vec::with_capacity(len);
     octets.resize(len, b'x');
     NewLine {
-        at_ms,
+        at_ms: crate::unsigned::unsigned_millis(at_ms),
         level,
         target: "".into(),
         line: Arc::new(octets),
@@ -216,8 +216,8 @@ fn the_filters_take_the_time_and_the_level_of_each_line() {
     for (level, since_ms, until_ms, expected) in cases {
         let read = reader.read(&Query {
             level,
-            since_ms,
-            until_ms,
+            since_ms: since_ms.map(crate::unsigned::unsigned_millis),
+            until_ms: until_ms.map(crate::unsigned::unsigned_millis),
             ..query(Anchor::Newest)
         });
         assert_eq!(seqs(&read), expected, "{level:?} {since_ms:?} {until_ms:?}");
@@ -405,8 +405,12 @@ fn model(held: &[Line], query: &Query, bound: usize) -> (Vec<u64>, bool, u64, bo
     };
     let matches = |&&(_, at, level, _): &&Line| {
         level <= query.level
-            && query.since_ms.is_none_or(|since| at >= since)
-            && query.until_ms.is_none_or(|until| at < until)
+            && query
+                .since_ms
+                .is_none_or(|since| crate::unsigned::unsigned_millis(at) >= since)
+            && query
+                .until_ms
+                .is_none_or(|until| crate::unsigned::unsigned_millis(at) < until)
     };
     let found: Vec<&Line> = match anchor {
         Anchor::Newest => held.iter().rev().filter(matches).collect(),
@@ -481,8 +485,8 @@ fn reads_follow_the_model() {
             };
             let query = Query {
                 level: LEVELS[usize::try_from(random.below(5)).unwrap()],
-                since_ms: random.time(),
-                until_ms: random.time(),
+                since_ms: random.time().map(crate::unsigned::unsigned_millis),
+                until_ms: random.time().map(crate::unsigned::unsigned_millis),
                 anchor,
                 limit: Limit::new(u16::try_from(1 + random.below(20)).unwrap()).unwrap(),
             };
