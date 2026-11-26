@@ -380,6 +380,15 @@ fn a_damaged_record_refuses_a_convert_out_of_a_frozen_stub_with_no_thaw() {
                     assert_eq!(rule_of(&refused).0, None, "{when:?} {damage}");
                     let words = refused.unwrap_err().to_string();
                     assert!(!words.contains("thaw"), "{when:?} {damage}: {words}");
+                    // A record that does not decode is refused before the row of the command,
+                    // as for every command, so a repeat of the key is judged again.
+                    if damage == "x'00'" {
+                        assert!(
+                            words.contains("could not be read back"),
+                            "{when:?}: {words}"
+                        );
+                        assert!(manager.control.get(&id(name)).unwrap().is_none());
+                    }
                     if damage == "NULL" {
                         assert!(
                             words.contains("the record of the running revision has none")
@@ -797,4 +806,95 @@ fn each_refusal_of_a_convert_carries_its_rule_and_its_setting() {
         refused.contains("are not the files that the running revision records"),
         "{refused}"
     );
+}
+
+/// A primary that this process stops, with no journal, converts at its id to a static stub and to
+/// a learned stub: the convert met no trace of a journal there, so the refusal of a stopped zone,
+/// whose words name a journal command, is not its. Break: the skip of a convert below the branch
+/// of a stopped zone.
+#[test]
+fn a_stopped_primary_with_no_journal_converts_at_its_id() {
+    for target in [Target::StaticStub, learned()] {
+        let (dir, manager, live) = made(Was::Primary);
+        manager
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(example_test(), Arc::from("a test stops it"));
+        assert!(!journal(&dir).exists());
+        submitted(
+            &manager,
+            "convert",
+            convert_of(&manager, target.clone(), None),
+            200,
+        )
+        .unwrap_or_else(|error| panic!("{target:?}: {error}"));
+        assert_eq!(served(&live, "example-test"), Some("stub"), "{target:?}");
+    }
+}
+
+/// A stub over a frozen journal whose directory is gone from the configuration root converts to a
+/// new id, in the process, before the replay and after it, and no answer names a thaw: the stub
+/// that a convert leaves is no frozen zone moved by hand. Break: the check of a vanished frozen
+/// zone judging the stub that the convert leaves, which names a thaw before the replay.
+#[test]
+fn a_frozen_stub_with_its_directory_gone_converts_to_a_new_id() {
+    for when in [When::InProcess, When::BeforeReplay, When::AfterReplay] {
+        let (dir, manager, live) = frozen_stub();
+        let gone = dir.path().join("config/zones/example-test");
+        let moved = |manager: &ConfigManager| {
+            std::fs::remove_dir_all(&gone).ok();
+            let payload = convert_of(manager, Target::StaticStub, Some("example-two"));
+            let answer = submitted(manager, "moved", payload, 210);
+            assert!(answer.is_ok(), "{when:?}: {answer:?}");
+        };
+        let live = match when {
+            When::InProcess => {
+                moved(&manager);
+                live
+            }
+            When::BeforeReplay => {
+                drop(manager);
+                restarted_with(&dir, |manager| moved(manager)).1
+            }
+            When::AfterReplay => {
+                drop(manager);
+                let (manager, live, _replayed) = restarted(&dir);
+                moved(&manager);
+                live
+            }
+        };
+        assert_eq!(served(&live, "example-two"), Some("stub"), "{when:?}");
+    }
+}
+
+/// History of a journal that no zone is tied to counts under every id, so a convert is refused at
+/// its id and with a new id alike, with `zone-journal` and words that name that history and no
+/// other id. Nothing is written. Break: that history read as a trace found under the id, which
+/// says to name a new id and lets the move through.
+#[test]
+fn history_that_no_zone_is_tied_to_names_no_other_id() {
+    for to in [None, Some("example-two")] {
+        let (dir, manager, _live) = made(Was::Static);
+        leave(Trace::Stray, &dir, &manager);
+        let before = written(&dir, &manager);
+        let refused = submitted(
+            &manager,
+            "convert",
+            convert_of(&manager, learned(), to),
+            200,
+        );
+        assert_eq!(
+            rule_of(&refused),
+            (Some(Rule::ZoneJournal), Some("id".into())),
+            "{to:?}"
+        );
+        let words = refused.unwrap_err().to_string();
+        assert!(words.contains("counts under every id"), "{to:?}: {words}");
+        assert!(
+            !words.contains("new id") && !words.contains("another id"),
+            "{words}"
+        );
+        assert_eq!(written(&dir, &manager), before);
+    }
 }

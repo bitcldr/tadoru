@@ -16,13 +16,16 @@ pub(super) enum Trace {
     Found(String),
     /// A source could not be looked at, such as a ledger that does not read, so nothing says.
     Failed(String),
+    /// History of a journal that nothing ties to a zone, which counts under every id alike, so no
+    /// other id is free of it.
+    Untied(String),
 }
 
 impl Trace {
     /// The words of the look.
     pub(super) fn words(&self) -> &str {
         match self {
-            Self::Found(words) | Self::Failed(words) => words,
+            Self::Found(words) | Self::Failed(words) | Self::Untied(words) => words,
         }
     }
 }
@@ -131,7 +134,7 @@ impl ConfigManager {
                 Some(_) => {}
                 None if journal.legacy => {}
                 None => {
-                    return Some(Trace::Found(format!(
+                    return Some(Trace::Untied(format!(
                         "a ledger that holds history of journal {} and no zone for it",
                         hex(&journal.journal)
                     )));

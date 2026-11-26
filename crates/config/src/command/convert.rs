@@ -366,8 +366,20 @@ impl ConfigManager {
                 ),
             )
         };
+        // History that no zone is tied to counts under every id, so it names no other id either.
+        let untied = |at: &zone::ZoneId, what: &str| {
+            refuse(
+                at,
+                format!(
+                    "the id {at} keeps {what}. Such history counts under every id alike. Put the \
+                     journal file of that journal back in the state root, whose header ties it to \
+                     its zone, then convert again"
+                ),
+            )
+        };
         match (self.journal_trace(id), moved_to) {
             (Some(Trace::Failed(why)), _) => return Err(failed(id, &why)),
+            (Some(Trace::Untied(what)), _) => return Err(untied(id, &what)),
             (Some(Trace::Found(what)), None) => {
                 return Err(refuse(
                     id,
@@ -384,6 +396,7 @@ impl ConfigManager {
         };
         match self.journal_trace(to) {
             Some(Trace::Failed(why)) => Err(failed(to, &why)),
+            Some(Trace::Untied(what)) => Err(untied(to, &what)),
             Some(Trace::Found(what)) => Err(refuse(
                 to,
                 format!(

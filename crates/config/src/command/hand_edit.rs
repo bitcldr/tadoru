@@ -141,8 +141,14 @@ impl ConfigManager {
                 Held::Unread(_) | Held::Free => {}
             }
         }
+        // The zone that a convert leaves is the source of the zone that it makes, not a frozen zone
+        // moved by hand, and a stub that it leaves meets no check of its freeze state.
+        let leaves = match payload {
+            Payload::ConvertZone(convert) => Some(&convert.zone),
+            _ => None,
+        };
         match (&parent, created.first()) {
-            (Some(parent), Some(new)) => self.check_no_vanished(parent, new),
+            (Some(parent), Some(new)) => self.check_no_vanished(parent, new, leaves),
             _ => Ok(()),
         }
     }
@@ -392,18 +398,20 @@ impl ConfigManager {
     /// Refuse the command that makes zone `new` where a frozen zone of the running generation
     /// `parent` has no directory in the configuration root: the new zone can be that zone moved
     /// and edited, which the watcher holds for the thaw (`Waiting`). A directory that cannot be
-    /// looked at refuses it too.
+    /// looked at refuses it too. `leaves` is the zone that a convert leaves, which is not judged.
     fn check_no_vanished(
         &self,
         parent: &ConfigGeneration,
         new: &zone::ZoneId,
+        leaves: Option<&zone::ZoneId>,
     ) -> Result<(), CommandError> {
         let root = &self.roots.config.path;
         let frozen = parent
             .manifest
             .iter()
             .filter(|entry| entry.path.ends_with(crate::zones::META))
-            .filter_map(|entry| zone_of(&entry.path));
+            .filter_map(|entry| zone_of(&entry.path))
+            .filter(|id| Some(id) != leaves);
         for id in frozen {
             let held = self.files_held(&id);
             let doubted = match &held {
@@ -631,7 +639,7 @@ impl ConfigManager {
             .collect();
         for new in made {
             if !self.owned_or_absent(&new)? {
-                self.check_no_vanished(parent, &new)?;
+                self.check_no_vanished(parent, &new, None)?;
             }
         }
         let mut ids: Vec<zone::ZoneId> = Vec::new();
@@ -836,6 +844,11 @@ impl ConfigManager {
         if !records && !apex_moved {
             return Ok(());
         }
+        // A convert that keeps the id of the zone met no trace of a journal there, so nothing of a
+        // journal can be repeated or undone, whatever stopped the zone.
+        if converted {
+            return Ok(());
+        }
         let listed = parent.unmarked.iter().any(|listed| listed == id.as_str());
         let journal = self.journal_changes(id, parent, listed)?;
         if let Changes::Unbound = journal {
@@ -887,9 +900,6 @@ impl ConfigManager {
                      first, for example with tadoru zone journal cut or tadoru zone journal remake"
                 ),
             ));
-        }
-        if converted {
-            return Ok(());
         }
         if before.policy().is_some() {
             return Err(refusal(
