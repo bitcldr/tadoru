@@ -126,4 +126,8 @@ pub enum Payload {
         through: zone::Expiry,
         removed: u32,
     },
+    /// Change the kind of a zone between a primary and a stub, or the source of a stub, in one
+    /// revision that keeps its apex, and move it to a new id where one is named. The applier builds
+    /// the files from the running revision under its lock (`ConfigManager::convert_step`).
+    ConvertZone(crate::command::convert::ConvertZone),
 }

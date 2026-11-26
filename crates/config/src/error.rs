@@ -36,6 +36,11 @@ pub enum Rule {
     /// The files of a zone leave no NS record of the apex without an expiry time, the refusal of
     /// [`zone::ZoneError::ApexNsExpiry`].
     ApexNsExpiry,
+    /// A convert to the kind and the source that the zone has already.
+    SameKind,
+    /// A convert that meets a trace of a journal, or a look for one that failed: under the id that
+    /// the zone keeps, or under the new id.
+    ZoneJournal,
 }
 
 impl Rule {
@@ -45,6 +50,8 @@ impl Rule {
             Self::ExpiryPastOn => "expiry-past-on",
             Self::ExpiryHeld => "expiry-held",
             Self::ApexNsExpiry => "apex-ns-expiry",
+            Self::SameKind => "same-kind",
+            Self::ZoneJournal => "zone-journal",
         }
     }
 }

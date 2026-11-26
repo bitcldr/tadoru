@@ -7,6 +7,26 @@
 use super::ConfigManager;
 use super::zone_files::freeze::Held;
 
+/// What the look for a trace of a journal under an id found: a trace, or a look that failed, each
+/// in the words of the look. A look that failed counts as a trace for every writer, so each fails
+/// safe; a convert tells the two apart, because the way out of each differs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Trace {
+    /// A source of a trace is there.
+    Found(String),
+    /// A source could not be looked at, such as a ledger that does not read, so nothing says.
+    Failed(String),
+}
+
+impl Trace {
+    /// The words of the look.
+    pub(super) fn words(&self) -> &str {
+        match self {
+            Self::Found(words) | Self::Failed(words) => words,
+        }
+    }
+}
+
 impl ConfigManager {
     /// The first trace of a journal under the id `id`, or `None` where there is none:
     ///
@@ -20,36 +40,43 @@ impl ConfigManager {
     ///    where it is no row from before migration 5. The header of a journal file of the state
     ///    root ties a journal to its zone too.
     ///
-    /// A look that fails is a trace, so the check fails safe.
-    pub(super) fn journal_trace(&self, id: &zone::ZoneId) -> Option<String> {
+    /// A look that fails is a trace, [`Trace::Failed`], so the check fails safe.
+    pub(super) fn journal_trace(&self, id: &zone::ZoneId) -> Option<Trace> {
+        let found = |words: &str| Some(Trace::Found(words.to_string()));
         match self.files_held(id) {
             Held::Free => {}
-            Held::Frozen(_) => return Some(String::from("a journal that ends in a freeze")),
-            Held::Unread(why) => return Some(format!("a journal that is not read yet: {why}")),
-            Held::Doubted(why) => return Some(format!("a freeze state in doubt: {why}")),
+            Held::Frozen(_) => return found("a journal that ends in a freeze"),
+            Held::Unread(why) => return found(&format!("a journal that is not read yet: {why}")),
+            Held::Doubted(why) => return found(&format!("a freeze state in doubt: {why}")),
         }
         match std::fs::symlink_metadata(self.journal_path(id)) {
-            Ok(_) => return Some(String::from("a journal file in the state root")),
+            Ok(_) => return found("a journal file in the state root"),
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Some(format!("a journal file that cannot be looked at: {error}"));
+                let words = format!("a journal file that cannot be looked at: {error}");
+                return Some(Trace::Failed(words));
             }
             Err(_) => {}
         }
+        let unread = |error: state::StoreError| {
+            Some(Trace::Failed(format!(
+                "a ledger that cannot be read: {error}"
+            )))
+        };
         match self.control.journals_of(id.as_str(), &[]) {
             Ok(journals)
                 if journals
                     .iter()
                     .any(|journal| journal.row.zone.as_deref() == Some(id.as_str())) =>
             {
-                return Some(String::from("a journal that the ledger records"));
+                return found("a journal that the ledger records");
             }
             Ok(_) => {}
-            Err(error) => return Some(format!("a ledger that cannot be read: {error}")),
+            Err(error) => return unread(error),
         }
         match self.control.holds_freeze_statement(id.as_str()) {
-            Ok(true) => return Some(String::from("a statement of its freeze state")),
+            Ok(true) => return found("a statement of its freeze state"),
             Ok(false) => {}
-            Err(error) => return Some(format!("a ledger that cannot be read: {error}")),
+            Err(error) => return unread(error),
         }
         self.unmatched_trace(id)
     }
@@ -63,10 +90,14 @@ impl ConfigManager {
     /// zone is a trace and one that names another zone is none. One that nothing ties counts for
     /// every stub, unless its row is one from before migration 5, which counts for none: a known
     /// gap of the rule of a stub with a trace, which the first write to the journal closes.
-    fn unmatched_trace(&self, id: &zone::ZoneId) -> Option<String> {
+    fn unmatched_trace(&self, id: &zone::ZoneId) -> Option<Trace> {
         let unmatched = match self.control.unmatched_journals(id.as_str()) {
             Ok(unmatched) => unmatched,
-            Err(error) => return Some(format!("a ledger that cannot be read: {error}")),
+            Err(error) => {
+                return Some(Trace::Failed(format!(
+                    "a ledger that cannot be read: {error}"
+                )));
+            }
         };
         let tied_here = |journal: &[u8; 16]| {
             format!(
@@ -75,7 +106,7 @@ impl ConfigManager {
             )
         };
         if let Some(journal) = unmatched.iter().find(|journal| journal.this_zone) {
-            return Some(tied_here(&journal.journal));
+            return Some(Trace::Found(tied_here(&journal.journal)));
         }
         let untied: Vec<&state::UnmatchedJournal> =
             unmatched.iter().filter(|journal| !journal.tied).collect();
@@ -88,22 +119,22 @@ impl ConfigManager {
         {
             Ok(headers) => headers,
             Err(error) => {
-                return Some(format!(
+                return Some(Trace::Failed(format!(
                     "a ledger that holds history of a journal with no zone, and journal files that \
                      cannot be listed: {error}"
-                ));
+                )));
             }
         };
         for journal in untied {
             match headers.get(&journal.journal) {
-                Some(zone) if zone == id => return Some(tied_here(&journal.journal)),
+                Some(zone) if zone == id => return Some(Trace::Found(tied_here(&journal.journal))),
                 Some(_) => {}
                 None if journal.legacy => {}
                 None => {
-                    return Some(format!(
+                    return Some(Trace::Found(format!(
                         "a ledger that holds history of journal {} and no zone for it",
                         hex(&journal.journal)
-                    ));
+                    )));
                 }
             }
         }

@@ -215,6 +215,12 @@ impl Problem {
                 rule.token(),
                 "The apex keeps one NS record with no expiry time",
             ),
+            Some(rule @ config::Rule::SameKind) => {
+                (rule.token(), "The zone is of that kind already")
+            }
+            Some(rule @ config::Rule::ZoneJournal) => {
+                (rule.token(), "A journal is in the way of the convert")
+            }
         };
         Self {
             file: Some(error.file.display().to_string()),

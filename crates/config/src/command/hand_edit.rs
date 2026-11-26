@@ -256,6 +256,12 @@ impl ConfigManager {
     /// a freeze publishes that zone frozen. A change of its settings is refused where a journal of
     /// a primary left any trace under its id, and passes where none did. Any other change of a
     /// stub's files meets the checks of any zone and the check of a hand edit, which refuse it.
+    ///
+    /// A convert out of a stub passes for the stub that it leaves, as its deletion does, so no
+    /// check of a freeze judges that stub and no refusal of it names a thaw: the convert looks for
+    /// the trace itself, under its lock. It judges the zone by the running record `parent` alone,
+    /// never by the files that the command makes, so with no record it is refused. The refusal of
+    /// a hand edit of a stub is not reached for that zone either.
     fn stub_rule(
         &self,
         payload: &Payload,
@@ -263,6 +269,18 @@ impl ConfigManager {
         files: Option<&FileSet>,
         id: &zone::ZoneId,
     ) -> Option<Result<(), CommandError>> {
+        if let Payload::ConvertZone(convert) = payload {
+            if convert.zone != *id {
+                return None;
+            }
+            return match parent.map(|parent| self.kind_in(parent, id)) {
+                Some(Running::Stub) => Some(Ok(())),
+                Some(Running::Primary) => None,
+                Some(Running::Unread(_)) | None => {
+                    Some(Err(super::convert::unread_record_refusal(self, id)))
+                }
+            };
+        }
         let meta = Path::new(crate::zones::DIR)
             .join(id.as_str())
             .join(crate::zones::META);
@@ -282,7 +300,7 @@ impl ConfigManager {
             return Some(Ok(()));
         }
         Some(match self.journal_trace(id) {
-            Some(trace) => Err(refusal(self, id, &stub_with_journal(id, &trace))),
+            Some(trace) => Err(refusal(self, id, &stub_with_journal(id, trace.words()))),
             None => Ok(()),
         })
     }
@@ -303,7 +321,7 @@ impl ConfigManager {
             return Ok(());
         }
         let problem = match self.journal_trace(id) {
-            Some(trace) => stub_with_journal(id, &trace),
+            Some(trace) => stub_with_journal(id, trace.words()),
             None => format!(
                 "zone {id} is a stub zone, and a stub takes no edit of its files by hand. Change \
                  its settings with PATCH /api/zones/{id}, tadoru zone enable {id} or tadoru zone \
@@ -558,6 +576,7 @@ impl ConfigManager {
                     Some(kind) => kind,
                 };
                 if let Some(trace) = self.journal_trace(id) {
+                    let trace = trace.words();
                     let how = match kind {
                         Running::Unread(why) => format!(
                             "its zone.toml of the running revision does not read ({why}), and the \
@@ -569,7 +588,7 @@ impl ConfigManager {
                              that this rollback leaves it",
                         ),
                     };
-                    return Err(refusal(self, id, &rolled_back_stub(id, &how, &trace)));
+                    return Err(refusal(self, id, &rolled_back_stub(id, &how, trace)));
                 }
             }
             for id in ids {
@@ -655,7 +674,8 @@ impl ConfigManager {
                     }
                     if let Some(trace) = self.journal_trace(&id) {
                         let how = "this rollback changes it";
-                        return Err(refusal(self, &id, &rolled_back_stub(&id, how, &trace)));
+                        let trace = trace.words();
+                        return Err(refusal(self, &id, &rolled_back_stub(&id, how, trace)));
                     }
                 }
                 // A zone whose `zone.toml` of the running generation does not read can be a stub,
@@ -666,7 +686,8 @@ impl ConfigManager {
                             "its zone.toml of the running revision does not read ({why}), so \
                              nothing says that this rollback leaves no stub of it"
                         );
-                        return Err(refusal(self, &id, &rolled_back_stub(&id, &how, &trace)));
+                        let trace = trace.words();
+                        return Err(refusal(self, &id, &rolled_back_stub(&id, &how, trace)));
                     }
                 }
                 Running::Primary => {}
@@ -748,19 +769,35 @@ impl ConfigManager {
             if settings_alone(payload, &id) && self.runs_as_stub(parent, &id) {
                 continue;
             }
-            self.check_zone_edit(&id, records, parent, files)?;
+            // The zone that a convert leaves, where the running revision runs it as a stub, by its
+            // `zone.toml` alone: the reader of a zone with records refuses a stub, so it would
+            // refuse every convert out of a stub at its id. The new files meet every check of a
+            // revision all the same.
+            let converted = match payload {
+                Payload::ConvertZone(convert) if convert.zone == id => {
+                    if self.kind_in(parent, &id) == Running::Stub {
+                        continue;
+                    }
+                    true
+                }
+                _ => false,
+            };
+            self.check_zone_edit(&id, records, parent, files, converted)?;
         }
         Ok(())
     }
 
     /// [`ConfigManager::check_hand_edit`] of zone `id`, where `records` says whether the payload
-    /// holds a `*.zone` file of it.
+    /// holds a `*.zone` file of it. `converted` says that a convert leaves the zone: it passes a
+    /// zone that takes updates and one whose journal holds changes past its files, because such a
+    /// journal is a trace, which the convert meets under its own look before these checks.
     fn check_zone_edit(
         &self,
         id: &zone::ZoneId,
         records: bool,
         parent: &ConfigGeneration,
         files: &FileSet,
+        converted: bool,
     ) -> Result<(), CommandError> {
         let meta = Path::new(crate::zones::DIR)
             .join(id.as_str())
@@ -850,6 +887,9 @@ impl ConfigManager {
                      first, for example with tadoru zone journal cut or tadoru zone journal remake"
                 ),
             ));
+        }
+        if converted {
+            return Ok(());
         }
         if before.policy().is_some() {
             return Err(refusal(
@@ -982,7 +1022,7 @@ enum FreezeCut {
 /// batch included. A thaw, a checkpoint and a rollback are no edit of this kind: the thaw and the
 /// checkpoint carry the files that the server made for the zone, and a rollback puts back the
 /// files of a revision that ran.
-fn edited_paths<'a>(payload: &'a Payload, out: &mut Vec<&'a Path>) {
+fn edited_paths(payload: &Payload, out: &mut Vec<PathBuf>) {
     let mut changes = Vec::new();
     edits_of(payload, &mut changes);
     out.extend(changes.into_iter().map(|(path, _)| path));
@@ -1005,19 +1045,19 @@ pub(super) fn zone_of(path: &Path) -> Option<zone::ZoneId> {
 }
 
 /// The refusal of a hand edit of zone `id`, naming its directory in the configuration root.
-fn refusal(manager: &ConfigManager, id: &zone::ZoneId, problem: &str) -> CommandError {
+pub(super) fn refusal(manager: &ConfigManager, id: &zone::ZoneId, problem: &str) -> CommandError {
     CommandError::Invalid(refused(manager, id, problem))
 }
 
 /// The words of a refusal of zone `id`, whose freeze state is in doubt: `what` it
 /// takes not, then the way out of its stop, `way_out`.
-fn doubted(id: &zone::ZoneId, what: &str, way_out: &str) -> String {
+pub(super) fn doubted(id: &zone::ZoneId, what: &str, way_out: &str) -> String {
     format!("zone {id} {what} while its freeze state is not certain: {way_out}")
 }
 
 /// The words of a refusal of zone `id` before the replay of a process that holds the serial witness
 /// has read its journal: `what` it takes not, and `why` it waits.
-fn unreplayed(id: &zone::ZoneId, what: &str, why: &str) -> String {
+pub(super) fn unreplayed(id: &zone::ZoneId, what: &str, why: &str) -> String {
     format!(
         "zone {id} {what} before the replay of the start reads its journal ({why}). Try again once \
          the start has replayed the journals"
@@ -1109,7 +1149,7 @@ fn settings_alone(payload: &Payload, id: &zone::ZoneId) -> bool {
     edits_of(payload, &mut changes);
     let mut seen = false;
     for (path, edit) in changes {
-        if zone_of(path).as_ref() != Some(id) {
+        if zone_of(&path).as_ref() != Some(id) {
             continue;
         }
         if edit != Edit::Setting || path != meta {
@@ -1131,17 +1171,35 @@ enum Edit {
     Delete,
 }
 
-/// Each path that `payload` changes, in its order, and how.
-fn edits_of<'a>(payload: &'a Payload, out: &mut Vec<(&'a Path, Edit)>) {
+/// Each path that `payload` changes, in its order, and how. A convert changes the files of both
+/// directories: it deletes each file of the old directory that the new zone does not write, and
+/// writes each file of the new zone whole.
+fn edits_of(payload: &Payload, out: &mut Vec<(PathBuf, Edit)>) {
     match payload {
-        Payload::Set { path, .. } | Payload::Unset { path, .. } => out.push((path, Edit::Setting)),
+        Payload::Set { path, .. } | Payload::Unset { path, .. } => {
+            out.push((path.clone(), Edit::Setting));
+        }
         Payload::ReplaceFile { path, .. }
         | Payload::CreateFile { path, .. }
         | Payload::ReplaceBytes { path, .. }
         | Payload::CreateBytes { path, .. } => {
-            out.push((path, Edit::Whole));
+            out.push((path.clone(), Edit::Whole));
         }
-        Payload::DeleteFile { path } => out.push((path, Edit::Delete)),
+        Payload::DeleteFile { path } => out.push((path.clone(), Edit::Delete)),
+        Payload::ConvertZone(convert) => {
+            out.extend(
+                convert
+                    .deleted()
+                    .into_iter()
+                    .map(|path| (path, Edit::Delete)),
+            );
+            out.extend(
+                convert
+                    .written()
+                    .into_iter()
+                    .map(|path| (path, Edit::Whole)),
+            );
+        }
         Payload::Batch(members) => {
             for member in members {
                 edits_of(member, out);
@@ -1168,12 +1226,12 @@ fn deleted_whole(payload: &Payload, path: &Path) -> bool {
     changes
         .iter()
         .rev()
-        .find(|(changed, _)| *changed == path)
+        .find(|(changed, _)| changed == path)
         .is_some_and(|(_, edit)| *edit == Edit::Delete)
 }
 
 /// The refusal of a change of the files of zone `id`, which is frozen: [`CommandError::Frozen`].
-fn frozen(manager: &ConfigManager, id: &zone::ZoneId, problem: &str) -> CommandError {
+pub(super) fn frozen(manager: &ConfigManager, id: &zone::ZoneId, problem: &str) -> CommandError {
     CommandError::Frozen(refused(manager, id, problem))
 }
 

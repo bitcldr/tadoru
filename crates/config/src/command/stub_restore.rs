@@ -85,10 +85,11 @@ impl ConfigManager {
                     Some(trace) => StubAtRestore::Changed {
                         trace: match kind {
                             Running::Unread(why) => format!(
-                                "{trace}, and its zone.toml of the running revision does not read \
-                                 ({why}), so it can be a stub"
+                                "{}, and its zone.toml of the running revision does not read \
+                                 ({why}), so it can be a stub",
+                                trace.words()
                             ),
-                            _ => trace,
+                            _ => trace.words().to_string(),
                         },
                         primary: !self.reads_as_stub(after, &id),
                     },

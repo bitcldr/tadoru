@@ -176,6 +176,8 @@ pub enum CheckedChange {
         /// What the change gives that only an admin may give, judged against `revision` under the
         /// same lock ([`crate::grants`]). The caller refuses a role that does not give it.
         grants: crate::grants::Grants,
+        /// The keys of the old `zone.toml` that a convert carries and drops, for a convert.
+        convert: Option<convert::ConvertLists>,
     },
 }
 
@@ -360,6 +362,7 @@ mod absent_files;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod attempts;
 mod blocks;
+pub mod convert;
 mod escapes;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -1774,6 +1777,7 @@ impl ConfigManager {
             revision: current,
             node: Box::new(judged.snapshot.node),
             grants,
+            convert: next.converted,
         })
     }
 
@@ -2280,7 +2284,12 @@ impl ConfigManager {
                 self.changes_for(command, current, &next.files, &moved)
             }
         };
-        self.store_changes(&command.id, changes);
+        // The lists of a convert go into its row before the stage, and the answer of a repeat reads
+        // them there, so a failure to write them fails the convert.
+        match &next.converted {
+            Some(lists) => self.store_converted(&command.id, changes, lists)?,
+            None => self.store_changes(&command.id, changes),
+        }
         let NextSet {
             files,
             deletions,
@@ -2434,6 +2443,7 @@ impl ConfigManager {
         //    Without this, `ReplaceFile` with a broken `server.toml` activated
         //    and the next start refused to come up. Found by review.
         // A checkpoint builds its file from the journal of its zone, which no payload carries.
+        let mut converted = None;
         let (files, checkpoint, serial_notes, put_back_stops, base_node) = match &command.payload {
             Payload::Checkpoint { zone, head } => {
                 let built = self.checkpointed(zone, *head, current)?;
@@ -2444,6 +2454,18 @@ impl ConfigManager {
                     Vec::new(),
                     BaseNode::NotBuilt,
                 )
+            }
+            // A convert builds its files from the running revision under this lock, and meets the
+            // freeze of the zone in its own step, so it does not meet the check below.
+            Payload::ConvertZone(convert) => {
+                let (payload, lists) = self.convert_step(convert, current)?;
+                let lowered = Command {
+                    payload,
+                    ..command.clone()
+                };
+                let (files, notes, stops, base_node) = self.next_files(&lowered, current, now)?;
+                converted = Some(lists);
+                (files, None, notes, stops, base_node)
             }
             // A change of a frozen zone meets the freeze first, even where its files do not build,
             // such as a `Set` of a key that the file cannot hold. Review found
@@ -2491,6 +2513,7 @@ impl ConfigManager {
             serial_notes,
             put_back_stops,
             base_node,
+            converted,
         })
     }
 
@@ -4058,6 +4081,8 @@ struct NextSet {
     put_back_stops: Vec<(zone::ZoneId, String)>,
     /// The `node.toml` that the set was built on, for the place of the telemetry store.
     base_node: BaseNode,
+    /// The keys that a convert carried and dropped, which its row keeps.
+    converted: Option<convert::ConvertLists>,
 }
 
 /// The `node.toml` that a command builds its set on, from the base that
@@ -4334,7 +4359,8 @@ fn is_hand_edit(payload: &Payload) -> bool {
         | Payload::CreateBytes { .. }
         | Payload::DeleteFile { .. }
         | Payload::Set { .. }
-        | Payload::Unset { .. } => true,
+        | Payload::Unset { .. }
+        | Payload::ConvertZone(_) => true,
         Payload::Batch(members) => members.iter().all(is_hand_edit),
         Payload::Rollback { .. }
         | Payload::Checkpoint { .. }
@@ -4410,6 +4436,10 @@ fn touched_paths(payload: &Payload, paths: &mut impl Extend<PathBuf>) {
             for member in members {
                 touched_paths(member, paths);
             }
+        }
+        Payload::ConvertZone(convert) => {
+            paths.extend(convert.files.iter().cloned());
+            paths.extend(convert.written());
         }
         // No file of the set: an adoption changes nothing in it, and the rest are refused by
         // `apply_payload` whatever the set holds.
@@ -4655,6 +4685,17 @@ fn apply_payload(
                 ),
             )));
         }
+        // Its files come from the running revision, which the applier reads under its lock.
+        Payload::ConvertZone(convert) => {
+            return Err(CommandError::Invalid(ConfigError::invalid(
+                &roots.config.path,
+                "payload",
+                format!(
+                    "the convert of zone {} is built by the applier, and is no member of a batch",
+                    convert.zone
+                ),
+            )));
+        }
         // And for an expiry sweep, which the server alone decides.
         Payload::RecordExpiry { zone, .. } => {
             return Err(CommandError::Invalid(ConfigError::invalid(
@@ -4864,7 +4905,8 @@ pub fn edit_text(file: &Path, text: &str, payload: &Payload) -> Result<String, C
         | Payload::AcmeRecord(_)
         | Payload::RecordChange(_)
         | Payload::SerialMove { .. }
-        | Payload::RecordExpiry { .. } => Err(CommandError::Invalid(ConfigError::invalid(
+        | Payload::RecordExpiry { .. }
+        | Payload::ConvertZone(_) => Err(CommandError::Invalid(ConfigError::invalid(
             file,
             "payload",
             "is not a change of one setting, so it does not edit the text of a file",
@@ -5380,6 +5422,7 @@ fn deletions_in(payload: &Payload) -> Vec<PathBuf> {
         Payload::Batch(members) | Payload::Thaw { files: members, .. } => {
             members.iter().flat_map(deletions_in).collect()
         }
+        Payload::ConvertZone(convert) => convert.deleted(),
         // A rollback's deletions are whatever the older revision does not have,
         // which the caller computes from the two file sets: this function sees the
         // payload alone.
@@ -5991,6 +6034,7 @@ fn hash_payload(payload: &Payload, hasher: &mut sha2::Sha256) {
         }
         Payload::AcmeRecord(record) => record.hash(hasher),
         Payload::RecordChange(change) => change.hash(hasher),
+        Payload::ConvertZone(convert) => convert.hash(hasher),
         Payload::SerialMove { zone } => {
             hasher.update(b"serial-move");
             field(zone.as_str().as_bytes(), hasher);
@@ -6206,6 +6250,7 @@ fn summarize(payload: &Payload) -> String {
         }
         Payload::AcmeRecord(record) => record.summary(),
         Payload::RecordChange(change) => change.summary(),
+        Payload::ConvertZone(convert) => convert.summary(),
         Payload::SerialMove { zone } => {
             format!("move the serial of zone {zone} past the serial that it served")
         }

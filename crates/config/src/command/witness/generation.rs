@@ -53,6 +53,8 @@ pub(in crate::command) fn class_of(payload: &Payload) -> Class {
         | Payload::Set { .. }
         | Payload::Unset { .. }
         | Payload::Batch(_) => Class::Edit,
+        // A primary that a convert makes meets the gate as a new zone of the API does.
+        Payload::ConvertZone(_) => Class::Edit,
         Payload::Rollback { .. } | Payload::Adopt => Class::PutBack,
         Payload::Thaw { .. } | Payload::Checkpoint { .. } => Class::JournalBound,
         // None of these makes a revision, and `refuse_no_revision` turns each away before a

@@ -68,6 +68,29 @@ impl ConfigManager {
         }
     }
 
+    /// Write `changes` with the lists of a convert, `lists`, into the row of its command `id`, once.
+    /// The answer of a repeat of the convert reads the lists there, so a failure fails the convert,
+    /// before anything is staged.
+    pub(super) fn store_converted(
+        &self,
+        id: &tadoru_core::CommandId,
+        changes: Option<Changes>,
+        lists: &super::convert::ConvertLists,
+    ) -> Result<(), CommandError> {
+        #[cfg(test)]
+        if FAIL_CONVERTED.with(|fail| fail.replace(false)) {
+            return Err(CommandError::Storage(state::StoreError::Failed {
+                operation: "writing down what a command changed",
+                problem: String::from("the test failed the write"),
+            }));
+        }
+        let lists = super::convert::lists_text(lists)?;
+        let room = state::MAX_CHANGES_BYTES.saturating_sub(lists.len() + 1);
+        let text = row_text_within(changes.unwrap_or_default(), room)?;
+        self.control.set_changes(id, &format!("{text}\n{lists}"))?;
+        Ok(())
+    }
+
     /// What `files` changes from revision `current`, as its record gives it: the digest of each
     /// file from its manifest, and the text of a settings file whose digest differs, read from the
     /// directory of that revision and held to its record.
@@ -161,18 +184,36 @@ impl ConfigManager {
 /// that is past [`state::MAX_CHANGES_BYTES`]. Where long paths keep even that past it, the last
 /// files go, one at a time, counted in `more`, so the row always fits and names the first files.
 fn row_text(changes: Changes) -> Result<String, crate::error::ConfigError> {
+    row_text_within(changes, state::MAX_CHANGES_BYTES)
+}
+
+/// [`row_text`] within `room` bytes.
+fn row_text_within(changes: Changes, room: usize) -> Result<String, crate::error::ConfigError> {
     let text = changes.to_text()?;
-    if text.len() <= state::MAX_CHANGES_BYTES {
+    if text.len() <= room {
         return Ok(text);
     }
     let mut changes = changes.without_settings();
     loop {
         let text = changes.to_text()?;
-        if text.len() <= state::MAX_CHANGES_BYTES || changes.files.pop().is_none() {
+        if text.len() <= room || changes.files.pop().is_none() {
             return Ok(text);
         }
         changes.more += 1;
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether the next write of the lists of a convert on this thread fails
+    /// ([`fail_next_converted`]).
+    static FAIL_CONVERTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Fail the next write of the lists of a convert on this thread, as a ledger that refuses it.
+#[cfg(test)]
+pub(super) fn fail_next_converted() {
+    FAIL_CONVERTED.with(|fail| fail.set(true));
 }
 
 /// The paths of its set that a payload can have changed, where it builds its set on the files of

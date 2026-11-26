@@ -71,6 +71,12 @@ fn written_zone_files<'a>(payload: &'a Payload, out: &mut Vec<(zone::ZoneId, Str
                 written_zone_files(member, out);
             }
         }
+        Payload::ConvertZone(convert) => {
+            if let Some(records) = &convert.records {
+                let zone = convert.arrives_at().clone();
+                out.push((zone, crate::zones::RECORDS.to_owned(), records));
+            }
+        }
         // None of these writes the text of a file of a zone that it brings. A rollback and an
         // adoption put back text that a generation or a start already held, and a checkpoint
         // writes the zone as the server serves it. Every variant is named, so a new one meets this
