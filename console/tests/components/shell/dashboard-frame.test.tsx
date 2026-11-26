@@ -1,6 +1,7 @@
-// The frame of the dashboard, components/shell/dashboard-frame.tsx, before a session: GET /api/info
-// is not open, so the toast of a newer release, the version line and the name of the node read
-// nothing while the session is read, or after the read found none. The frame sits in a router with
+// The frame of the dashboard, components/shell/dashboard-frame.tsx, and its reads of GET /api/info.
+// The route is not open, so the toast of a newer release, the version line and the name of the
+// node read nothing while the session is read, or after the read found none. With a session, the
+// frame reads the info once and the toast names the release. The frame sits in a router with
 // an address in memory, inside the providers of the root route, with no session in the store.
 import assert from "node:assert/strict"
 
@@ -14,6 +15,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router"
 import { render, screen, waitFor } from "@testing-library/react"
+import { toast } from "sonner"
 import { afterEach, test, vi } from "vitest"
 
 import { Providers } from "@/components/providers"
@@ -27,6 +29,7 @@ import { callsTo, serve } from "../../render-page.tsx"
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 function renderFrame() {
@@ -94,4 +97,22 @@ test("no read of GET /api/info goes out after the read found no session", async 
   await waitFor(() => assert.equal(router.state.location.pathname, "/login/"))
   assert.equal(session.state().kind, "none")
   assert.equal(callsTo(net.calls, "GET", "/api/info").length, 0)
+})
+
+// The positive control of the two tests above: with a session, the same frame reads the info once,
+// and the toast that it mounts names the newer release.
+test("with a session, the frame reads GET /api/info once and the toast names the newer release", async () => {
+  window.sessionStorage.clear()
+  const shown = vi.spyOn(toast, "info").mockImplementation(() => 1)
+  const net = serve((_request, path) => {
+    if (path === "/api/session") return json({ id: "1", user: "ada", role: "admin", csrf: "token-1" })
+    return path === "/api/info" ? json(INFO) : undefined
+  })
+  // The store holds the session, as after a login, so the frame shows the page at once.
+  session.set({ identity: { id: "1", user: "ada", role: "admin" }, csrf: "token-1" })
+  renderFrame()
+  await screen.findByText("The page")
+  await waitFor(() => assert.equal(shown.mock.calls.length, 1))
+  assert.equal(shown.mock.calls[0]?.[0], "Tadoru 1.2.0 is out")
+  assert.equal(callsTo(net.calls, "GET", "/api/info").length, 1)
 })

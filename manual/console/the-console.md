@@ -228,14 +228,14 @@ sidebar, and they are its last lines.
 
 ## A newer release
 
-While "Check for updates" is on, a message at the edge of the screen names a newer release. It
+While "Check for updates" is on, a toast at the edge of the screen names a newer release. It
 comes after you log in, for example "Tadoru 1.2.0 is out". Its link "Release notes of 1.2.0" opens
-the page of the release in a new tab. The message goes after 10 seconds. It stays while the
-pointer rests on it, or after you press Alt+T, which moves the focus to it.
+the page of the release in a new tab. The toast goes after 10 seconds. It stays while the pointer
+rests on it, or after you press Alt+T, which moves the focus to it.
 
-The message comes once for each release in a browser tab, also after a reload or a new login in
-that tab. A new tab shows it once more. A failed check that keeps a newer release from an earlier
-check shows it too. After the message goes, the line under the version still names the release.
+The toast comes once for each release in a browser tab, also after a reload or a new login in that
+tab. A new tab shows it once more. A failed check that keeps a newer release from an earlier check
+shows it too. After the toast goes, the line under the version still names the release.
 So does the panel of the status icon on the Overview
 ([What the update check found](overview.md#what-the-update-check-found)).
 

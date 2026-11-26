@@ -134,14 +134,16 @@ export function sourceFiles(folder: string = ROOT): string[] {
 
 // The two files that may use web storage, each with its one use. lib/theme.ts keeps the key
 // "theme" of localStorage, and names the type of the stand-in of localStorage, which a test passes.
-// lib/release-seen.ts takes sessionStorage once, as the store of the releases that the tab named in
-// a toast, and its own code gives the keys. The words can stand in a comment, so the check skips
-// comment lines and looks for code that reads them as names.
+// lib/release-seen.ts reads and writes the keys "releaseToast:<version>" of sessionStorage, with
+// the value "1", and names the type of the stand-in of sessionStorage. The words can stand in a
+// comment, so the check skips comment lines and looks for code that reads them as names.
 const THEME_FILE = join("lib", "theme.ts")
 const THEME_KEY_USE = /\blocalStorage\.(getItem|setItem)\("theme"[,)]/g
 const THEME_STORAGE_TYPE = 'localStorage: Pick<Storage, "getItem" | "setItem">'
 const RELEASE_FILE = join("lib", "release-seen.ts")
-const RELEASE_STORE_USE = "return window.sessionStorage\n"
+const RELEASE_KEY_USE =
+  /\bwin\.sessionStorage\.(getItem\(`releaseToast:\$\{latest\}`\)|setItem\(`releaseToast:\$\{latest\}`, "1"\))/g
+const RELEASE_STORAGE_TYPE = 'sessionStorage: Pick<Storage, "getItem" | "setItem">'
 
 // Whether the file at path, relative to the repository, uses localStorage,
 // sessionStorage or indexedDB, which nothing secret may use.
@@ -151,7 +153,7 @@ export function usesWebStorage(path: string, source: string): boolean {
     .filter((line) => !line.trim().startsWith("//"))
     .join("\n")
   if (path === THEME_FILE) code = code.replace(THEME_KEY_USE, "").replace(THEME_STORAGE_TYPE, "")
-  if (path === RELEASE_FILE) code = code.replace(RELEASE_STORE_USE, "")
+  if (path === RELEASE_FILE) code = code.replace(RELEASE_KEY_USE, "").replace(RELEASE_STORAGE_TYPE, "")
   return /\b(localStorage|sessionStorage|indexedDB)\b/.test(code)
 }
 

@@ -4,35 +4,36 @@
 // across a reload, and ends with the tab. A version is no secret. A set in memory comes first, so
 // a store that refuses a call still gives one toast for each load of the page.
 
-// The part of web storage that this file uses, so a test can pass its own store.
-export type ReleaseStore = Pick<Storage, "getItem" | "setItem">
+// The part of the browser that this file uses, so a test can stand in for it. The console passes
+// window.
+export type ReleaseWindow = {
+  sessionStorage: Pick<Storage, "getItem" | "setItem">
+}
 
 const shown = new Set<string>()
 
-// The store of the tab, or null where the browser refuses web storage.
-function tabStore(): ReleaseStore | null {
-  try {
-    return window.sessionStorage
-  } catch {
-    return null
-  }
+// The window of the tab, or null where there is none, as in Node.
+function tab(): ReleaseWindow | null {
+  return typeof window === "undefined" ? null : window
 }
 
-// True where this tab named the release in a toast before.
-export function wasShown(latest: string, store: ReleaseStore | null = tabStore()): boolean {
+// True where this tab named the release in a toast before. A store that throws counts as empty.
+export function wasShown(latest: string, win: ReleaseWindow | null = tab()): boolean {
   if (shown.has(latest)) return true
+  if (win === null) return false
   try {
-    return store?.getItem(`releaseToast:${latest}`) === "1"
+    return win.sessionStorage.getItem(`releaseToast:${latest}`) === "1"
   } catch {
     return false
   }
 }
 
 // Marks the release as named in a toast, in memory and then in the store.
-export function markShown(latest: string, store: ReleaseStore | null = tabStore()): void {
+export function markShown(latest: string, win: ReleaseWindow | null = tab()): void {
   shown.add(latest)
+  if (win === null) return
   try {
-    store?.setItem(`releaseToast:${latest}`, "1")
+    win.sessionStorage.setItem(`releaseToast:${latest}`, "1")
   } catch {
     // A store that refuses the write leaves the set in memory, which holds for this load.
   }

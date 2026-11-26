@@ -27,14 +27,15 @@ import { VersionLine } from "./version-line"
 
 // The sidebar: the name of the console and its tagline at the top, the
 // groups and pages that the role can see, the link to the help low in the
-// list, and the user menu and the version in the footer, with the version
-// last. It is the inset sidebar of shadcn:
+// list, and the user menu and the version in the footer. Under the version,
+// the line of a newer release is last. It is the inset sidebar of shadcn:
 // it sits on the gray of the sidebar, and the page sits beside it in a
 // rounded panel (SidebarInset in dashboard-frame.tsx). On a wide screen it
 // folds to a rail of icons (collapsible="icon"): the mark, the icon of each
 // page with its name in a tooltip, the icon of the help and the first letter
-// of the user. The group labels and the version hide. On a narrow screen it
-// opens as a sheet, and a move to a page closes the sheet.
+// of the user. The group labels, the version and the line of a release hide.
+// On a narrow screen it opens as a sheet, and a move to a page closes the
+// sheet.
 // The leave guard asks before a move while the page holds changes that are
 // not saved.
 export function ShellSidebar({ session }: { session: Session }) {
@@ -136,8 +137,9 @@ export function ShellSidebar({ session }: { session: Session }) {
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
-      {/* The version of the server is the last line of the sidebar, under
-          the user menu, apart from "Help". The folded rail hides it. */}
+      {/* The version of the server comes under the user menu, apart from
+          "Help", and the line of a newer release under it is the last line of
+          the sidebar. The folded rail hides both lines. */}
       <SidebarFooter>
         <UserMenu session={session} />
         <VersionLine />
