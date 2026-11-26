@@ -21,7 +21,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use config::{Command, CommandError, Payload};
 use serde::Serialize;
-use tadoru_core::{Revision, Role, UnixSeconds};
+use tadoru_core::{Revision, Role, UnixMillis, UnixSeconds};
 
 use crate::guard::{Charge, TheGuardAnswers};
 use crate::list_upload::read::ListFileIsBinary;
@@ -4983,13 +4983,13 @@ async fn replace_clients(
 pub struct Range {
     /// From this moment, in milliseconds since the Unix epoch. Left out, it means the
     /// oldest row the log still holds.
-    #[param(example = 1789134000000_i64)]
-    pub from: Option<i64>,
+    #[param(value_type = Option<i64>, example = 1789134000000_i64)]
+    pub from: Option<UnixMillis>,
     /// To this moment, in milliseconds since the Unix epoch. Left out, there is no upper end, so a
     /// row of the current second, or one with an `at` ahead of the clock of this server, comes
     /// too.
-    #[param(example = 1789137600000_i64)]
-    pub to: Option<i64>,
+    #[param(value_type = Option<i64>, example = 1789137600000_i64)]
+    pub to: Option<UnixMillis>,
     /// One client's address. Leave it out for every client.
     #[param(example = "192.0.2.10")]
     pub client: Option<String>,
@@ -5069,7 +5069,8 @@ pub struct Query {
     /// gives one twice.
     pub id: i64,
     /// When the query arrived, in milliseconds since the Unix epoch.
-    pub at: i64,
+    #[schema(value_type = i64)]
+    pub at: UnixMillis,
     /// Absent for a row written with `store_clients` off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
@@ -5334,8 +5335,8 @@ async fn queries(
     // No upper end where `to` is left out. A default of now, from the clock of this server, drops a
     // row of the current second, and a row whose `at` is ahead of that clock, from the first read
     // and then from every poll, which moves past its `id`. Found by review.
-    let to = asked.to.unwrap_or(i64::MAX);
-    let from = asked.from.unwrap_or(0);
+    let to = asked.to.map_or(i64::MAX, UnixMillis::value);
+    let from = asked.from.map_or(0, UnixMillis::value);
     if from > to {
         return Problem::bad_request(format!("{from} is after {to}, so that range holds nothing"))
             .into_response();
@@ -5392,7 +5393,7 @@ async fn queries(
                 .into_iter()
                 .map(|query_log::Logged { id, row }| Query {
                     id,
-                    at: row.at,
+                    at: UnixMillis::new(row.at),
                     client: row.client.map(|address| address.to_string()),
                     client_name: row.client_name,
                     client_group: row.client_group,
@@ -5526,9 +5527,8 @@ async fn redact(
     client: crate::guard::Client,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    // A change to what is stored, so it needs a role that changes things. Not the
-    // administrator role: removing data is what an operator does with the log they
-    // are responsible for.
+    // A change to what is stored, so it needs a role that changes things. Not the administrator
+    // role: removing data is what an operator does with the log they are responsible for.
     let caller = match auth::writer(&state, &headers, client, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),

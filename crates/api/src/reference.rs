@@ -1087,6 +1087,7 @@ mod tests {
         ("TopList", "names_since", SIGNED),
         ("TopBlocked", "names_since", SIGNED),
         ("Latency", "since", MAYBE_SIGNED),
+        ("Query", "at", SIGNED),
     ];
 
     /// The routes whose `from` and `to` take milliseconds, as a typed time.
@@ -1095,6 +1096,7 @@ mod tests {
         "/api/stats/top",
         "/api/stats/top-blocked",
         "/api/stats/latency",
+        "/api/queries",
     ];
 
     /// A typed revision and a typed time write the plain number, as the fields did before.
