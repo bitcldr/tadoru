@@ -126,6 +126,13 @@ impl<W> Gate<W> {
             state: &self.state,
         }
     }
+
+    /// Whether a holder has the gate now, or a panic of a holder left its mutex poisoned, as a
+    /// test of the applier asks.
+    #[cfg(test)]
+    pub(crate) fn held_for_tests(&self) -> bool {
+        self.open.try_lock().is_err()
+    }
 }
 
 /// The gate, held. Only a guard gives a [`Turn`], and it lets the gate go when it drops.

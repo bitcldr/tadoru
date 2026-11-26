@@ -168,7 +168,7 @@ pub(in crate::command) mod tests {
         let (_dir, manager) = crate::command::tests::manager();
         let clock = || {
             assert!(
-                manager.applying.try_lock().is_err(),
+                manager.applier.held_for_tests(),
                 "the clock was read without the lock"
             );
             1_000

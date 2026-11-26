@@ -336,15 +336,6 @@ impl CommandError {
     }
 }
 
-/// Whether the command applier still takes commands. Behind its lock, so a writer reads it under
-/// the lock it is about to write with, and [`ConfigManager::close`] closes it when no writer holds
-/// the lock.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Gate {
-    Open,
-    Closed,
-}
-
 /// The applier is closed ([`ConfigManager::close`]). Each writer turns it into its own refusal.
 #[derive(Debug)]
 struct Closed;
@@ -468,13 +459,6 @@ pub struct ConfigManager {
     roots: Roots,
     generations: Generations,
     control: ControlStore,
-    /// Serializes application, and is held across the whole of one command.
-    ///
-    /// That looks heavy-handed next to everything else in this server, and it
-    /// is right here: a configuration change is rare, it takes milliseconds,
-    /// and the alternative is a carefully argued interleaving that nobody will
-    /// re-derive in two years.
-    applying: Mutex<Gate>,
     /// Set by [`ConfigManager::close`] before it waits for the lock, so a writer that queued on
     /// the lock before the close, and gets it first, refuses all the same. The gate alone let the
     /// writers that waited ahead of the close write one after another. Review found it.
@@ -537,6 +521,15 @@ pub struct ConfigManager {
     heads: view::Counted<
         std::collections::HashMap<zone::ZoneId, crate::command::journal::updates::Head>,
     >,
+    /// The gate of the command applier, which serializes application and is held across the
+    /// whole of one command, and behind it the books that a writer changes. The state of a book
+    /// is reached only through a turn of the held gate.
+    ///
+    /// That looks heavy-handed next to everything else in this server, and it
+    /// is right here: a configuration change is rare, it takes milliseconds,
+    /// and the alternative is a carefully argued interleaving that nobody will
+    /// re-derive in two years.
+    applier: crate::gate::Gate<applying::Books>,
     /// The zones that the replay of the start stopped, with the reason, which every generation of
     /// this process keeps stopped (`command/journal/updates.rs`).
     stopped: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
@@ -696,7 +689,6 @@ impl ConfigManager {
             roots: roots.clone(),
             generations,
             control,
-            applying: Mutex::new(Gate::Open),
             closing: std::sync::atomic::AtomicBool::new(false),
             live: None,
             preflight: None,
@@ -709,6 +701,7 @@ impl ConfigManager {
             zones_commit: None,
             updates_waiting: None,
             heads: view::Counted::default(),
+            applier: crate::gate::Gate::new(applying::Books::default()),
             stopped: Mutex::default(),
             differing: Mutex::default(),
             owed: Mutex::default(),

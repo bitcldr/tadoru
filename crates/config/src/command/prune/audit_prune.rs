@@ -194,13 +194,13 @@ mod tests {
         LOCK_SEEN.with(|seen| seen.borrow_mut().clear());
         AROUND_DELETE.with(|hook| {
             hook.set(Some(|manager: &ConfigManager| {
-                let held = manager.applying.try_lock().is_err();
+                let held = manager.applier.held_for_tests();
                 LOCK_SEEN.with(|seen| seen.borrow_mut().push(held));
             }));
         });
         let clock_held = std::cell::Cell::new(false);
         let clock = || {
-            clock_held.set(manager.applying.try_lock().is_err());
+            clock_held.set(manager.applier.held_for_tests());
             OLD
         };
         let batch = manager
@@ -216,7 +216,7 @@ mod tests {
         );
         assert!(!held(&manager, &loose));
         assert!(
-            manager.applying.try_lock().is_ok(),
+            !manager.applier.held_for_tests(),
             "the lock goes after the batch"
         );
     }

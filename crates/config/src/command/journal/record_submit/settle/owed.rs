@@ -146,7 +146,7 @@ impl ConfigManager {
     /// disagreement of such a result is logged.
     pub(in crate::command) fn try_owed(&self, id: &zone::ZoneId, clock: &dyn Fn() -> i64) -> Tried {
         #[cfg(test)]
-        TRIED_UNDER_LOCK.with(|under| under.set(Some(self.applying.try_lock().is_err())));
+        TRIED_UNDER_LOCK.with(|under| under.set(Some(self.applier.held_for_tests())));
         let entry = {
             let owed = self
                 .owed

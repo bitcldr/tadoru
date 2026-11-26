@@ -20846,7 +20846,7 @@ fn an_update_is_asked_under_the_lock_before_anything_is_made() {
         std::fs::remove_file(journal(&dir)).unwrap();
         let (manager, _live, _replayed) = restarted(&dir);
         let asked = || {
-            assert!(manager.applying.try_lock().is_err(), "asked under the lock");
+            assert!(manager.applier.held_for_tests(), "asked under the lock");
             wanted
         };
         let outcome = manager.submit_update_while(command("u1", add("a", 1)), 300, &asked, &|| 300);
@@ -20872,7 +20872,7 @@ fn an_update_that_nobody_waits_for_before_its_row_writes_nothing() {
     let (dir, manager, _live) = serving();
     let asked = AtomicUsize::new(0);
     let wanted = || {
-        assert!(manager.applying.try_lock().is_err(), "asked under the lock");
+        assert!(manager.applier.held_for_tests(), "asked under the lock");
         asked.fetch_add(1, Ordering::SeqCst) == 0
     };
     let outcome = manager.submit_update_while(command("u1", add("a", 1)), 200, &wanted, &|| 200);

@@ -3569,10 +3569,7 @@ fn two_samples<'a>(
 ) -> impl Fn() -> i64 + 'a {
     move || {
         let mut given = given.lock().unwrap();
-        let held = matches!(
-            manager.applying.try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
-        );
+        let held = manager.applier.held_for_tests();
         let time = match given.len() {
             0 => {
                 assert!(!held, "the first sample comes before the lock");

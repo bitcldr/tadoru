@@ -3,7 +3,13 @@
 
 use zone::ZoneId;
 
-use crate::command::{Closed, CommandError, ConfigManager, Gate};
+use crate::command::{Closed, CommandError, ConfigManager};
+use crate::gate::GateGuard;
+
+/// The state behind the gate of the applier: what a writer changes, held by aggregate. Only a
+/// turn of the held gate reaches it.
+#[derive(Default)]
+pub(in crate::command) struct Books {}
 
 /// The lock of the command applier, held. A check that must run under the lock takes it as its
 /// first argument, and only [`ConfigManager::hold_applying`] makes one, from the lock of that
@@ -11,7 +17,7 @@ use crate::command::{Closed, CommandError, ConfigManager, Gate};
 /// could not tell a check under the lock from one just before it.
 pub(in crate::command) struct Applying<'a> {
     manager: &'a ConfigManager,
-    _guard: std::sync::MutexGuard<'a, Gate>,
+    _guard: GateGuard<'a, Books>,
 }
 
 /// The lock of the applier, held since a try of every result that this process owes.
@@ -104,11 +110,8 @@ impl ConfigManager {
     /// before it reads or writes anything. The flag is read with the lock held, so a close that
     /// began while this waited is seen.
     pub(in crate::command) fn hold_applying(&self) -> Result<Applying<'_>, Closed> {
-        let guard = self
-            .applying
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if *guard == Gate::Closed || self.closing.load(std::sync::atomic::Ordering::SeqCst) {
+        let guard = self.applier.lock();
+        if !guard.is_open() || self.closing.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(Closed);
         }
         Ok(Applying {
@@ -156,10 +159,6 @@ impl ConfigManager {
     pub fn close(&self) {
         self.closing
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        let mut gate = self
-            .applying
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *gate = Gate::Closed;
+        self.applier.lock().close();
     }
 }

@@ -195,7 +195,7 @@ fn the_lock_is_held_at_each_point_of_a_batch() {
     let start = Instant::now();
     LEDGER_HOOK.with(|hook| {
         hook.set(Some(|manager: &ConfigManager, point| {
-            let held = manager.applying.try_lock().is_err();
+            let held = manager.applier.held_for_tests();
             POINTS.with(|points| points.borrow_mut().push((point, held)));
         }));
     });
