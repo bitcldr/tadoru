@@ -32,9 +32,16 @@ use std::path::{Path, PathBuf};
 /// The trees whose crates the scan reads, below the root of the repository.
 const TREES: [&str; 3] = ["crates", "tadoru", "xtask"];
 
-/// The directories whose files may name any item of the crate: the crate that calls the writes of
-/// a journal, and the crate itself.
-const OWNERS: [&str; 2] = ["crates/config/", "crates/zone-store/"];
+/// The crate itself, whose files may name anything.
+const OWNER: &str = "crates/zone-store/";
+
+/// The crate that calls the writes of a journal, whose files may name any item of `journal`. The
+/// writes of the other two files and each `pub use` of it are held like those of any other crate.
+const CONFIG: &str = "crates/config/";
+
+/// The one file of `config` that holds the private alias of a module, `use zone_store::{journal,
+/// zone_clock}`, which names a module alone. Any other file of it names the item in full.
+const ALIASES: [&str; 1] = ["crates/config/src/lib.rs"];
 
 /// The crates that take `zone-store` in a manifest, as the directory of each.
 const TAKERS: [&str; 4] = ["crates/config", "crates/api", "crates/tasks", "tadoru"];
@@ -42,6 +49,37 @@ const TAKERS: [&str; 4] = ["crates/config", "crates/api", "crates/tasks", "tador
 /// The items of `zone_store::journal` that a file outside the owners can name: the name of the
 /// file, and the reads of the zones that a restore froze. Each is a read.
 const JOURNAL_READS: [&str; 4] = ["FILE", "frozen_zones", "FrozenJournal", "FrozenAtRestore"];
+
+/// A `pub use` of an item of the crate, outside the crate: the file, the path as the scan reads it
+/// (with `crate::journal` for `zone_store::journal` in `config`), and why a public path stays. A
+/// public re-export puts the item at a path that a caller names and that the scan cannot see.
+const PUB_USES: &[(&str, &str, &str)] = &[
+    (
+        "crates/config/src/generation.rs",
+        "zone_store::journal::JournalMark",
+        "a type of the public manifest of a generation, which `config` builds and shows",
+    ),
+    (
+        "crates/config/src/generation.rs",
+        "zone_store::journal::ZoneMarks",
+        "a type of the public manifest of a generation, which `config` builds and shows",
+    ),
+    (
+        "crates/config/src/command/checkpoint.rs",
+        "zone_store::journal::prune::CHECKPOINT_BYTES",
+        "a bound of the checkpoint command, shown next to its retry bounds, which stay in `config`",
+    ),
+    (
+        "crates/config/src/command/checkpoint.rs",
+        "zone_store::journal::prune::CHECKPOINT_TRANSACTIONS",
+        "a bound of the checkpoint command, shown next to its retry bounds, which stay in `config`",
+    ),
+    (
+        "crates/config/src/command/checkpoint.rs",
+        "zone_store::journal::prune::CHECKPOINT_WAIT_SECONDS",
+        "a bound of the checkpoint command, shown next to its retry bounds, which stay in `config`",
+    ),
+];
 
 /// The modules and the items of the crate with nothing to write, which any file can name: the two
 /// modes of a file, the folder of the zones, and the names of the metrics.
@@ -59,6 +97,20 @@ type Write = (
 /// The writes of the files that a module of the crate holds besides the journal. A name of the
 /// module that is not here is a read or a value, and any file can name it.
 const WRITES: &[Write] = &[
+    (
+        "journal",
+        "fail_next_new_journal_for_tests",
+        &[
+            (
+                "crates/tasks/src/expiry_sweep/tests/",
+                "a hook in the tests of the expiry sweep: the next new journal fails",
+            ),
+            (
+                "tadoru/src/cli.rs",
+                "a hook in a test of the command line: the next new journal fails",
+            ),
+        ],
+    ),
     (
         "learned_stubs",
         "write",
@@ -106,7 +158,10 @@ const WRITES: &[Write] = &[
                 "tadoru/src/cli.rs",
                 "`resume` of the command line, with the server stopped",
             ),
-            ("tadoru/src/cli/tests/", "the tests of that command"),
+            (
+                "tadoru/src/cli/tests/restore_notes.rs",
+                "a fixture of the restore tests: a clock resumed with the server stopped",
+            ),
         ],
     ),
     (
@@ -118,22 +173,22 @@ const WRITES: &[Write] = &[
                 "the zone clock task, which starts the clock and ticks it",
             ),
             (
+                "crates/config/src/command/witness/tests/sweeps.rs",
+                "a fixture: a held clock for the tests of the expiry sweep of the applier",
+            ),
+            (
+                "crates/config/tests/expiry_sweep.rs",
+                "a fixture: a held clock for the outcome of the expiry sweep",
+            ),
+            (
                 "crates/api/src/zone_clock_resume/tests.rs",
                 "a fixture: a held clock for the route that resumes it",
             ),
             (
-                "tadoru/src/cli/tests/",
+                "tadoru/src/cli/tests/restore_notes.rs",
                 "a fixture: a clock for the tests of a restore",
             ),
         ],
-    ),
-    (
-        "zone_clock",
-        "Stored",
-        &[(
-            "crates/tasks/",
-            "the zone clock task and its tests, which build the file it writes",
-        )],
     ),
 ];
 
@@ -207,7 +262,7 @@ fn code(source: &str) -> String {
                     at += 1;
                 }
             }
-        } else if c == 'r' && matches!(next, Some('"' | '#')) && !prev_is_ident(&chars, at) {
+        } else if c == 'r' && matches!(next, Some('"' | '#')) && starts_a_raw_string(&chars, at) {
             let mut hashes = 0;
             let mut end = at + 1;
             while chars.get(end) == Some(&'#') {
@@ -263,6 +318,15 @@ fn prev_is_ident(chars: &[char], at: usize) -> bool {
     at > 0 && (chars[at - 1].is_alphanumeric() || chars[at - 1] == '_')
 }
 
+/// Whether the `r` at `at` opens a raw string: no identifier character before it, or a lone `b` or
+/// `c` before it, as in `br"..."` and `cr#"..."#`.
+fn starts_a_raw_string(chars: &[char], at: usize) -> bool {
+    if !prev_is_ident(chars, at) {
+        return true;
+    }
+    matches!(chars[at - 1], 'b' | 'c') && !prev_is_ident(chars, at - 1)
+}
+
 /// Whether the quote at `at` opens a character literal, not a lifetime: `'x'` or `'\..'`.
 fn is_char_literal(chars: &[char], at: usize) -> bool {
     matches!(
@@ -304,6 +368,13 @@ fn tokens(code: &str) -> Vec<Token> {
     found
 }
 
+/// The words that can come before a `::` that starts a path: such a `::` names a crate, not a
+/// module of the name before it.
+const KEYWORDS: [&str; 14] = [
+    "use", "pub", "in", "as", "return", "let", "mut", "ref", "if", "else", "match", "move", "impl",
+    "for",
+];
+
 /// What a use of the crate names, as paths below `zone_store`: a path of no segment is the crate
 /// alone, a last segment `*` is a glob, and `as` after the crate is its rename (`"as"`).
 fn named(code: &str) -> Vec<Vec<String>> {
@@ -313,8 +384,13 @@ fn named(code: &str) -> Vec<Vec<String>> {
         if *token != Token::Word("zone_store".to_owned()) {
             continue;
         }
-        // `a::zone_store` is a path of another crate or a module of this one.
-        if at >= 2 && tokens[at - 1] == Token::Mark(':') && tokens[at - 2] == Token::Mark(':') {
+        // `a::zone_store` is a path of another crate or a module of this one. A leading `::` is
+        // the crate itself: it follows no name, or a keyword such as `use` or `pub`.
+        let after_a_name = at >= 3
+            && tokens[at - 1] == Token::Mark(':')
+            && tokens[at - 2] == Token::Mark(':')
+            && matches!(&tokens[at - 3], Token::Word(before) if !KEYWORDS.contains(&before.as_str()));
+        if after_a_name {
             continue;
         }
         match tokens.get(at + 1) {
@@ -361,7 +437,14 @@ fn tree(tokens: &[Token], mut at: usize, prefix: &[String]) -> (Vec<Vec<String>>
             if tokens.get(at) == Some(&Token::Mark(':'))
                 && tokens.get(at + 1) == Some(&Token::Mark(':'))
             {
-                return tree(tokens, at + 2, &path);
+                // What follows the `::` may be no name, as `::<T>` or a `$item` of a macro. The
+                // path so far still counts.
+                let (below, end) = tree(tokens, at + 2, &path);
+                return if below.is_empty() {
+                    (vec![path], end)
+                } else {
+                    (below, end)
+                };
             }
             if tokens.get(at) == Some(&Token::Word("as".to_owned())) {
                 at += 2;
@@ -372,9 +455,41 @@ fn tree(tokens: &[Token], mut at: usize, prefix: &[String]) -> (Vec<Vec<String>>
     }
 }
 
-/// Whether `shown` is in one of the owners, which may name anything.
+/// Whether `shown` is in the crate itself, which may name anything.
 fn owned(shown: &str) -> bool {
-    OWNERS.iter().any(|owner| shown.starts_with(owner))
+    shown.starts_with(OWNER)
+}
+
+/// The code of `source` as the scan reads it. In `config` the private aliases `crate::journal` and
+/// `crate::zone_clock` stand for the paths of the crate, so they read as `zone_store::` paths.
+fn read_as(shown: &str, source: &str) -> String {
+    let code = code(source);
+    if !shown.starts_with(CONFIG) {
+        return code;
+    }
+    let mut code = code;
+    for module in ["journal", "zone_clock", "learned_stubs"] {
+        code = code.replace(
+            &format!("crate::{module}"),
+            &format!("zone_store::{module}"),
+        );
+    }
+    code
+}
+
+/// The paths of each `pub use` of `code`, below no prefix: a public re-export. A `pub(crate) use`
+/// has a bracket after `pub` and is not one.
+fn pub_uses(code: &str) -> Vec<Vec<String>> {
+    let tokens = tokens(code);
+    let mut found = Vec::new();
+    for at in 0..tokens.len().saturating_sub(1) {
+        if tokens[at] == Token::Word("pub".to_owned())
+            && tokens[at + 1] == Token::Word("use".to_owned())
+        {
+            found.extend(tree(&tokens, at + 2, &[]).0);
+        }
+    }
+    found
 }
 
 /// The writes of `WRITES` that a path names, as indexes: the path of the module and the item, or
@@ -398,7 +513,27 @@ fn faults(shown: &str, source: &str, used: &mut BTreeSet<(usize, usize)>) -> Vec
         return Vec::new();
     }
     let mut bad = Vec::new();
-    for path in named(&code(source)) {
+    let code = read_as(shown, source);
+    let in_config = shown.starts_with(CONFIG);
+    for path in pub_uses(&code) {
+        let text = path.join("::");
+        let of_the_crate = path.first().is_some_and(|first| {
+            first == "zone_store"
+                || (in_config
+                    && ["journal", "zone_clock", "learned_stubs"].contains(&first.as_str()))
+        });
+        if of_the_crate
+            && !PUB_USES
+                .iter()
+                .any(|(file, held, _)| *file == shown && *held == text)
+        {
+            bad.push(format!(
+                "{shown}: `pub use {text}` puts an item of zone-store at a public path of this \
+                 crate. Name `zone_store` where it is used, or list it in PUB_USES with a reason"
+            ));
+        }
+    }
+    for path in named(&code) {
         let text = path.join("::");
         match path.as_slice() {
             [] => bad.push(format!("{shown}: names the crate alone, `zone_store`")),
@@ -409,6 +544,7 @@ fn faults(shown: &str, source: &str, used: &mut BTreeSet<(usize, usize)>) -> Vec
             }
             [first] if FREE.contains(&first.as_str()) => {}
             [first, ..] if FREE.contains(&first.as_str()) => {}
+            [_] if ALIASES.contains(&shown) => {}
             [module] => bad.push(format!(
                 "{shown}: names the module `{module}` alone, so a later line can name a write the \
                  scan cannot see. Name the item in full"
@@ -416,16 +552,20 @@ fn faults(shown: &str, source: &str, used: &mut BTreeSet<(usize, usize)>) -> Vec
             [_, .., last] if last == "*" => {
                 bad.push(format!("{shown}: names a glob, `zone_store::{text}`"));
             }
-            [module, item, ..] if module == "journal" => {
-                if !JOURNAL_READS.contains(&item.as_str()) {
+            [module, ..] if module == "journal" && in_config => {}
+            [module, item, ..] if module == "journal" && JOURNAL_READS.contains(&item.as_str()) => {
+            }
+            [module, ..]
+                if module == "journal" || module == "learned_stubs" || module == "zone_clock" =>
+            {
+                let named = writes_named(&path);
+                if named.is_empty() && module == "journal" {
                     bad.push(format!(
                         "{shown}: `zone_store::{text}` is not a read of the journal that \
                          JOURNAL_READS lists, and only `config` calls the writes of a journal"
                     ));
                 }
-            }
-            [module, ..] if module == "learned_stubs" || module == "zone_clock" => {
-                for index in writes_named(&path) {
+                for index in named {
                     let (_, item, places) = WRITES[index];
                     match places
                         .iter()
@@ -449,15 +589,14 @@ fn faults(shown: &str, source: &str, used: &mut BTreeSet<(usize, usize)>) -> Vec
     bad
 }
 
-/// The faults of the manifest of `directory` (a path from the root), with text `manifest`: the
-/// crate taken by a directory that is not in `TAKERS`, and the crate taken under another name.
-fn manifest_faults(directory: &str, manifest: &str) -> Vec<String> {
-    let table: toml::Table = manifest.parse().expect("a manifest");
-    let mut scopes = vec![&table];
-    if let Some(targets) = table.get("target").and_then(toml::Value::as_table) {
+/// The keys of the dependencies in `manifest` that take `zone-store`, in each table and under each
+/// `[target.*]`: a key of that name, or a key whose `package` is that name.
+fn takes(manifest: &toml::Table) -> Vec<String> {
+    let mut scopes = vec![manifest];
+    if let Some(targets) = manifest.get("target").and_then(toml::Value::as_table) {
         scopes.extend(targets.values().filter_map(toml::Value::as_table));
     }
-    let mut bad = Vec::new();
+    let mut keys = Vec::new();
     for scope in scopes {
         for kind in ["dependencies", "dev-dependencies", "build-dependencies"] {
             let Some(entries) = scope.get(kind).and_then(toml::Value::as_table) else {
@@ -465,18 +604,53 @@ fn manifest_faults(directory: &str, manifest: &str) -> Vec<String> {
             };
             for (key, value) in entries {
                 let package = value.get("package").and_then(toml::Value::as_str);
-                let takes = key == "zone-store" || package == Some("zone-store");
-                if takes && key != "zone-store" {
-                    bad.push(format!(
-                        "{directory}: takes zone-store under the name `{key}`"
-                    ));
-                } else if takes && !TAKERS.contains(&directory.trim_end_matches("/fuzz")) {
-                    bad.push(format!("{directory}: takes zone-store, which it may not"));
+                if key == "zone-store" || package == Some("zone-store") {
+                    keys.push(key.clone());
                 }
             }
         }
     }
-    bad
+    keys
+}
+
+/// The faults of the manifest of `directory` (a path from the root), with text `manifest`: the
+/// crate taken by a directory that is not in `TAKERS`, and the crate taken under another name. The
+/// second element says whether the manifest takes the crate at all.
+fn manifest_faults(directory: &str, manifest: &str) -> (Vec<String>, bool) {
+    let table: toml::Table = manifest.parse().expect("a manifest");
+    let keys = takes(&table);
+    let mut bad = Vec::new();
+    for key in &keys {
+        if key != "zone-store" {
+            bad.push(format!(
+                "{directory}: takes zone-store under the name `{key}`"
+            ));
+        } else if !TAKERS.contains(&directory.trim_end_matches("/fuzz")) {
+            bad.push(format!("{directory}: takes zone-store, which it may not"));
+        }
+    }
+    (bad, !keys.is_empty())
+}
+
+/// The faults of the root manifest, whose `[workspace.dependencies]` a member inherits from under
+/// its own key: an entry that is the crate under another name.
+fn workspace_faults(manifest: &str) -> Vec<String> {
+    let table: toml::Table = manifest.parse().expect("a manifest");
+    let Some(entries) = table
+        .get("workspace")
+        .and_then(|workspace| workspace.get("dependencies"))
+        .and_then(toml::Value::as_table)
+    else {
+        return Vec::new();
+    };
+    entries
+        .iter()
+        .filter(|(key, value)| {
+            key.as_str() != "zone-store"
+                && value.get("package").and_then(toml::Value::as_str) == Some("zone-store")
+        })
+        .map(|(key, _)| format!("the workspace names zone-store under the name `{key}`"))
+        .collect()
 }
 
 /// The root of the repository.
@@ -543,13 +717,15 @@ fn only_the_listed_crates_take_zone_store() {
             let Ok(text) = fs::read_to_string(root().join(&place).join("Cargo.toml")) else {
                 continue;
             };
-            let found = manifest_faults(&place, &text);
-            if text.contains("zone-store") {
+            let (found, takes) = manifest_faults(&place, &text);
+            if takes {
                 taken.insert(place);
             }
             bad.extend(found);
         }
     }
+    let text = fs::read_to_string(root().join("Cargo.toml")).unwrap();
+    bad.extend(workspace_faults(&text));
     assert!(
         bad.is_empty(),
         "a manifest takes zone-store, which the rule of the state root does not let it:\n{}",
@@ -571,7 +747,7 @@ fn only_the_listed_crates_take_zone_store() {
 #[test]
 fn a_source_that_breaks_the_rule_fails() {
     let place = "crates/state/src/thing.rs";
-    let fixtures: [(&str, &str, &str); 14] = [
+    let fixtures: [(&str, &str, &str); 21] = [
         (
             "a write of the journal",
             "fn f() { zone_store::journal::Journal::create(); }",
@@ -631,6 +807,41 @@ fn a_source_that_breaks_the_rule_fails() {
         (
             "a rename of the crate",
             "use zone_store as store;\nfn f() { store::journal::Journal::create(); }",
+            "another name",
+        ),
+        (
+            "a write after a byte raw string with an inner quote",
+            "const A: &[u8] = br#\"{\"a\":\"b\\\"c\"}\"#; fn f() { zone_store::journal::Journal::create(); }",
+            "not a read",
+        ),
+        (
+            "a write after a C raw string with an inner quote",
+            "const A: &CStr = cr#\"{\"a\":\"b\\\"c\"}\"#; fn f() { zone_store::journal::Journal::create(); }",
+            "not a read",
+        ),
+        (
+            "a write with a turbofish on the type",
+            "fn f() { zone_store::journal::Journal::<>::create(); }",
+            "not a read",
+        ),
+        (
+            "a write with a turbofish on the function",
+            "fn f() { zone_store::learned_stubs::write::<>(a, b, c); }",
+            "names the write `write`",
+        ),
+        (
+            "an item that a macro metavariable names",
+            "macro_rules! m { ($item:ident) => { zone_store::journal::$item() }; }",
+            "alone",
+        ),
+        (
+            "a write through a leading path",
+            "use ::zone_store::journal::Journal;",
+            "not a read",
+        ),
+        (
+            "a rename through a leading path",
+            "use ::zone_store as zs;",
             "another name",
         ),
         (
@@ -749,7 +960,7 @@ fn a_manifest_that_breaks_the_rule_fails() {
     ];
     for (directory, text) in broken {
         assert!(
-            !manifest_faults(directory, text).is_empty(),
+            !manifest_faults(directory, text).0.is_empty(),
             "{directory} must fail: {text}"
         );
     }
@@ -769,7 +980,119 @@ fn a_manifest_that_breaks_the_rule_fails() {
         ("crates/state", "[dependencies]\nconfig.workspace = true\n"),
     ];
     for (directory, text) in kept {
-        let found = manifest_faults(directory, text);
+        let (found, _) = manifest_faults(directory, text);
         assert!(found.is_empty(), "{directory}: {found:?}");
     }
+    // A comment that names the crate takes nothing, and a dependency of another name takes nothing.
+    let (found, takes) = manifest_faults(
+        "crates/state",
+        "# the hooks of zone-store\n[dependencies]\nconfig.workspace = true\n",
+    );
+    assert!(found.is_empty() && !takes, "a comment takes the crate");
+}
+
+/// The root manifest that names the crate under another name fails, because a member then takes it
+/// as `zs.workspace = true` and the manifest of the member names no `zone-store`. Breaks: the table
+/// `[workspace.dependencies]` left unread.
+#[test]
+fn a_renamed_entry_of_the_workspace_fails() {
+    let renamed = "[workspace]\nmembers = []\n\n[workspace.dependencies]\n\
+                   zs = { package = \"zone-store\", path = \"crates/zone-store\" }\n";
+    assert!(!workspace_faults(renamed).is_empty(), "{renamed}");
+    let plain = "[workspace]\nmembers = []\n\n[workspace.dependencies]\n\
+                 zone-store = { path = \"crates/zone-store\" }\n";
+    assert!(workspace_faults(plain).is_empty(), "{plain}");
+}
+
+/// A `pub use` of an item of the crate fails wherever it is, a private use passes, and `config` is
+/// held to the writes of the two other files like any crate while it may name its journal. Breaks:
+/// `pub use` read as `use`; the three aliases of `config` read as no path; `config` exempt as a
+/// whole.
+#[test]
+fn a_public_path_to_the_zone_files_and_a_write_of_config_fail() {
+    let lib = "crates/config/src/lib.rs";
+    let refused = [
+        (
+            lib,
+            "pub use zone_store::{journal, learned_stubs, zone_clock};",
+            "pub use",
+        ),
+        (
+            lib,
+            "pub use journal::fail_next_new_journal_for_tests;",
+            "pub use",
+        ),
+        (lib, "pub use crate::zone_clock::ZoneClock;", "pub use"),
+        (
+            "crates/tasks/src/learned.rs",
+            "pub use zone_store::learned_stubs::write;",
+            "pub use",
+        ),
+        (
+            "crates/api/src/lib.rs",
+            "pub use zone_store::zones::DIR;",
+            "pub use",
+        ),
+        (
+            "crates/config/src/command/thaw.rs",
+            "fn f() { zone_store::learned_stubs::remove_all_but(a, b); }",
+            "names the write `remove_all_but`",
+        ),
+        (
+            "crates/config/src/command/thaw.rs",
+            "fn f() { crate::zone_clock::resume_stopped(a, b, c); }",
+            "names the write `resume_stopped`",
+        ),
+        (
+            "crates/config/src/command/thaw.rs",
+            "use zone_store::zone_clock;\nfn f() { zone_clock::write(a, b); }",
+            "alone",
+        ),
+    ];
+    for (place, source, why) in refused {
+        let found = faults(place, source, &mut BTreeSet::new());
+        assert!(
+            found.iter().any(|fault| fault.contains(why)),
+            "{place}: {source} must fail with `{why}`: {found:?}"
+        );
+    }
+    let kept = [
+        (lib, "use zone_store::{journal, zone_clock};"),
+        (lib, "pub(crate) use zone_store::zones::DIR;"),
+        (
+            "crates/config/src/generation.rs",
+            "pub use crate::journal::{JournalMark, ZoneMarks};",
+        ),
+        (
+            "crates/config/src/command/thaw.rs",
+            "fn f() { zone_store::journal::Journal::create(); crate::journal::Journal::place(); }",
+        ),
+        (
+            "crates/tasks/src/learned.rs",
+            "use zone_store::learned_stubs::write;",
+        ),
+    ];
+    for (place, source) in kept {
+        let found = faults(place, source, &mut BTreeSet::new());
+        assert!(found.is_empty(), "{place}: {source}: {found:?}");
+    }
+}
+
+/// A raw string that a byte or a C prefix opens ends at its own quote, so the text of one holds no
+/// code, and the code after it is read. Breaks: the prefix not read, so the string ends at the
+/// first inner quote and reads the rest of it as code or hides code.
+#[test]
+fn a_prefixed_raw_string_is_blanked_whole() {
+    let inner = "const A: &[u8] = br#\"zone_store::journal::Journal::create \" quote\"#;";
+    assert!(!code(inner).contains("zone_store"), "{}", code(inner));
+    let c = "const A: &CStr = cr\"zone_store::journal::Journal::create\";";
+    assert!(!code(c).contains("zone_store"), "{}", code(c));
+    let after =
+        "const A: &[u8] = br#\"a \" b\"#; fn f() { zone_store::journal::Journal::create(); }";
+    assert!(
+        code(after).contains("zone_store::journal"),
+        "{}",
+        code(after)
+    );
+    assert!(faults("crates/state/src/x.rs", c, &mut BTreeSet::new()).is_empty());
 }
