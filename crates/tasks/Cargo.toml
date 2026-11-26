@@ -55,7 +55,8 @@ tokio = { workspace = true, features = ["net", "rt-multi-thread", "test-util"] }
 tracing-subscriber.workspace = true
 # The counts that the tests read.
 metrics-exporter-prometheus.workspace = true
-# The state root of the tests of the stubs that learn, of the zone clock and of the expiry sweep.
+# The state root of the tests of the stubs that learn, of the zone clock, of the expiry sweep, of the
+# update applier, of the prunes and of the auth log task.
 tempfile.workspace = true
 # The hooks of `zone-store`: the next new journal fails, for the tests of the expiry sweep, and the
 # next write of the zone clock fails, for the tests of the zone clock.

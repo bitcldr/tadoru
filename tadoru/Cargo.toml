@@ -140,8 +140,8 @@ bytes.workspace = true
 # to a server on loopback, for the test of the size that the walk offers, and a socket of a query
 # of the DNS client held open, for the tests of its permit.
 resolver = { workspace = true, features = ["test-signing", "test-routes", "test-lingering"] }
-# The hooks of `config` that make a zone due for a checkpoint in the tests of the update loop, and
-# that make a step of a cut or a remake of a journal fail in the tests of the command line.
+# The hooks of `config` that make a step of a cut or a remake of a journal fail in the tests of the
+# command line.
 config = { workspace = true, features = ["test-support"] }
 # The hook of `zone-store` that makes the next new journal fail, in a test of the command line.
 zone-store = { workspace = true, features = ["test-support"] }
