@@ -6861,6 +6861,11 @@ export type StillStored = {
 };
 
 /**
+ * The `dnssec` setting of a stub zone.
+ */
+export type StubDnssec = 'validate' | 'insecure';
+
+/**
  * Where the servers of a stub zone come from.
  */
 export type StubKind = 'static' | 'learned';
@@ -6869,6 +6874,12 @@ export type StubKind = 'static' | 'learned';
  * The servers of a stub zone, and where its last refresh stands.
  */
 export type StubRow = {
+    /**
+     * The `dnssec` setting of this stub in `zone.toml`: `validate` where the file has no such
+     * key. It is a setting, not the whole effect: an insecure `[[forward]]` or stub above this
+     * one turns validation off for the names below it, whatever this says.
+     */
+    dnssec: StubDnssec;
     /**
      * The primaries that the servers below were learned from. They differ from `primaries` for a
      * moment after a revision changes them, until the refresh task forgets the old servers.
@@ -6880,6 +6891,11 @@ export type StubRow = {
      * stub.
      */
     primaries?: Array<string>;
+    /**
+     * The `rebind_protection` setting of this stub in `zone.toml`: `true` where the file has no
+     * such key. It has effect only while the rebinding check of `server.toml` is on.
+     */
+    rebind_protection: boolean;
     /**
      * When the last refresh that worked was, in seconds since 1970. Absent before the first, and
      * for a static stub.
@@ -12027,7 +12043,7 @@ export type OneError = OneErrors[keyof OneErrors];
 
 export type OneResponses = {
     /**
-     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history
+     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history
      */
     200: ZoneRow;
 };

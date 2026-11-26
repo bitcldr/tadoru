@@ -6,7 +6,7 @@ import { anameLines, stubPanel, timerSpan } from "../../../../features/zones/stu
 import { english, withZone } from "../../../helpers.ts"
 
 function stub(parts: Record<string, unknown>): StubRow {
-  return { source: "learned", servers: [], ...parts } as StubRow
+  return { source: "learned", servers: [], dnssec: "validate", rebind_protection: true, ...parts } as StubRow
 }
 
 test("a learned stub gives its source, primaries, servers and refresh", () => {
