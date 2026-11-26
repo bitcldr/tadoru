@@ -100,7 +100,7 @@ fn write_random(
         log.write(&rows);
     }
     rows.iter()
-        .map(|row| row.at.div_euclid(HOUR_MS) * HOUR_MS)
+        .map(|row| row.at().div_euclid(HOUR_MS) * HOUR_MS)
         .collect()
 }
 

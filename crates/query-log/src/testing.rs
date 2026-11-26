@@ -7,7 +7,8 @@
 
 use dns_proto::{InfoCode, Name, Rcode, RecordType};
 use tadoru_core::{
-    ClientName, Destination, Fault, GroupName, PeerName, Undecided, Unsigned, Validation,
+    ClientName, Destination, Fault, GroupName, PeerName, Undecided, UnixMillis, Unsigned,
+    Validation,
 };
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,7 +23,12 @@ pub fn row(facts: QueryFacts<'_>) -> QueryRow {
 
 /// [`QueryFacts::new`] with the type and the code as numbers, and 0 as no question.
 pub fn facts(at: i64, qtype: u16, rcode: u16, source: Source) -> QueryFacts<'static> {
-    QueryFacts::new(at, self::qtype(qtype), self::rcode(rcode), source)
+    QueryFacts::new(
+        UnixMillis::new(at),
+        self::qtype(qtype),
+        self::rcode(rcode),
+        source,
+    )
 }
 
 /// The type of a question, or `None` for 0.

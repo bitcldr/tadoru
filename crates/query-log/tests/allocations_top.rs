@@ -18,6 +18,7 @@ use dns_proto::{Name, Rcode, RecordType};
 use query_log::{
     Kept, OneIn, Privacy, QueryCount, QueryFacts, QueryRow, Retention, Source, TelemetryStore, Top,
 };
+use tadoru_core::UnixMillis;
 
 /// The global allocator, which counts each block that the thread that turned it on allocates.
 struct Counting;
@@ -81,7 +82,9 @@ fn blocks_of_a_top_read(n: u32) -> ([u64; 2], Kept) {
                 name: Some(name.clone()),
                 elapsed: Duration::from_micros(100),
                 ..QueryFacts::new(
-                    FIRST + hour * HOUR_MS + i64::try_from(at).expect("a small index"),
+                    UnixMillis::new(
+                        FIRST + hour * HOUR_MS + i64::try_from(at).expect("a small index"),
+                    ),
                     Some(RecordType::A),
                     Rcode::NOERROR,
                     Source::Forwarded,

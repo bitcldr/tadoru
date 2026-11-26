@@ -4016,11 +4016,11 @@ fn count_while_off(
 ) {
     let lose = |work: Work| match work {
         Work::Row(row) => {
-            dropped.record(row.at);
+            dropped.record(row.at());
             Loss::LogOff.count(1);
         }
         Work::Count(count) => {
-            dropped.record(count.at);
+            dropped.record(count.at());
             Loss::LogOff.count(1);
         }
         Work::Fold { done } => {
@@ -4100,7 +4100,7 @@ fn write_and_clear_as(
             // Recorded against the interval the rows were about, which is what a
             // reader asking about that interval needs to know.
             for row in batch.iter() {
-                dropped.record(row.at);
+                dropped.record(row.at());
             }
         }
     }
@@ -4241,7 +4241,7 @@ impl Sink<'_> {
             let loss = loss.map_or(Loss::StoreFull, |_| Loss::StoreUnmeasured);
             loss.count(piece.len() as u64);
             for row in piece.iter() {
-                self.dropped.record(row.at);
+                self.dropped.record(row.at());
             }
             piece.clear();
             return;
@@ -4797,7 +4797,7 @@ fn drain(
                 tracing::error!(target: TARGET, %error, rows = count, "could not write query log rows at shutdown");
                 Loss::WriteFailed.count(count as u64);
                 for row in &batch {
-                    dropped.record(row.at);
+                    dropped.record(row.at());
                 }
             }
         }
@@ -4854,7 +4854,7 @@ fn write_batch(
                 .and_then(|names| names.name.as_ref())
                 .map(|name| row::name_text(name, &mut text));
             statement.execute(params![
-                row.at,
+                row.at(),
                 // The bytes of the address, which the row holds from version 20.
                 clients
                     .and_then(|clients| clients.address)
@@ -4915,7 +4915,7 @@ fn write_batch(
             #[cfg(test)]
             row_tests::hook::after_a_row(connection);
             live.wrote(
-                row.at.div_euclid(HOUR_MS).saturating_mul(HOUR_MS),
+                row.at().div_euclid(HOUR_MS).saturating_mul(HOUR_MS),
                 connection.last_insert_rowid(),
             );
             runs.after(connection, row)?;

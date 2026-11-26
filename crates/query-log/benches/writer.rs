@@ -70,6 +70,7 @@ use query_log::{
     Telemetry, TelemetryStore, telemetry,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
+use tadoru_core::UnixMillis;
 use tracing_subscriber::EnvFilter;
 
 /// How long the bench waits for the queue to empty after a trial.
@@ -190,7 +191,7 @@ fn facts(seq: u64, at: i64) -> QueryFacts<'static> {
         answers: 1,
         elapsed: Duration::from_micros(300 + seq % 5000),
         ..QueryFacts::new(
-            at,
+            UnixMillis::new(at),
             Some(RecordType::new(1 + (seq % 3) as u16 * 27)),
             Rcode::NOERROR,
             source,

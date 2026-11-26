@@ -489,7 +489,7 @@ fn a_log_of_migration_16_measures_its_lists_once() {
                                           source)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![
-                        row.at,
+                        row.at(),
                         row.clients
                             .as_ref()
                             .and_then(|clients| clients.address)

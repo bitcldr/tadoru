@@ -894,7 +894,7 @@ fn unanswered(
         transport: Some(ctx.transport()),
         authoritative: Some(false),
         ..query_log::QueryFacts::new(
-            0,
+            tadoru_core::UnixMillis::new(0),
             Some(RecordType::SOA),
             Rcode::NOERROR,
             query_log::Source::Local,
@@ -911,8 +911,7 @@ fn answered(
     extended_errors: Vec<InfoCode>,
 ) -> query_log::QueryRow {
     let waited = received_at.elapsed();
-    let arrived =
-        crate::unix_millis().saturating_sub(i64::try_from(waited.as_millis()).unwrap_or(0));
+    let arrived = crate::row::arrived_before(waited);
     row.with_answer(arrived, rcode, waited, extended_errors)
 }
 

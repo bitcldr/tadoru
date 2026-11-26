@@ -80,7 +80,7 @@ use route::{
     ChainRoute, Epochs, Route, RouteWalk, build_stub_routes, build_suffix_forwarders, renew_chains,
     route_stub_servers, stubs_in_force_of,
 };
-use row::{row_for, unix_millis};
+use row::row_for;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use arc_swap::ArcSwap;

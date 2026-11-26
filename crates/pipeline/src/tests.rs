@@ -20042,7 +20042,7 @@ async fn the_row_says_when_the_query_arrived() {
     // A context that says the query arrived a second ago, which is what a slow
     // resolution looks like from here.
     let ctx = context(Transport::Udp).with_received_at(Instant::now() - Duration::from_secs(1));
-    let before = unix_millis();
+    let before = crate::row::unix_millis().value();
     let query = query_for(b"\x07example\x04test\x00", RecordType::A);
     let mut out = Vec::new();
     service.handle(&query, ctx, &mut out).await;

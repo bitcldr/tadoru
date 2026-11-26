@@ -1054,7 +1054,12 @@ fn facts(at: i64) -> QueryFacts<'static> {
     QueryFacts {
         name: Some(Name::from_text("host.example.").unwrap()),
         elapsed: Duration::from_micros(100),
-        ..QueryFacts::new(at, Some(RecordType::A), Rcode::NOERROR, Source::Forwarded)
+        ..QueryFacts::new(
+            tadoru_core::UnixMillis::new(at),
+            Some(RecordType::A),
+            Rcode::NOERROR,
+            Source::Forwarded,
+        )
     }
 }
 

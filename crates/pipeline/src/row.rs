@@ -57,7 +57,7 @@ fn count_for(
     outcome: &Outcome,
     waited: Duration,
 ) -> query_log::QueryCount {
-    let arrived = unix_millis().saturating_sub(i64::try_from(waited.as_millis()).unwrap_or(0));
+    let arrived = arrived_before(waited);
     let facts = query_log::QueryFacts {
         elapsed: waited,
         transport: Some(ctx.transport()),
@@ -99,7 +99,7 @@ pub(crate) fn row_for(
     // When the query **arrived**, which is what a range query asks about. The clock
     // is read here and the wait is taken off it, because a slow query recorded at
     // the moment it finished lands in the wrong minute. Found by review.
-    let arrived = unix_millis().saturating_sub(i64::try_from(waited.as_millis()).unwrap_or(0));
+    let arrived = arrived_before(waited);
     let privacy = settings.privacy;
     let (block_origin, block_list, block_rule, block_name, chain) = match blocked {
         Some(blocked) => (
@@ -185,12 +185,14 @@ pub(crate) fn row_for(
 /// The wall clock, because a row's time has to mean something to somebody reading
 /// it tomorrow. A clock before 1970 gives zero rather than a panic: a wrong
 /// timestamp on one row is better than a query path that stops.
-pub(crate) fn unix_millis() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| {
-            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
-        })
+pub(crate) fn unix_millis() -> tadoru_core::UnixMillis {
+    tadoru_core::UnixMillis::of(std::time::SystemTime::now())
+}
+
+/// When a query that has waited `waited` arrived: now, less the wait, and never before the epoch.
+pub(crate) fn arrived_before(waited: Duration) -> tadoru_core::UnixMillis {
+    let waited = i64::try_from(waited.as_millis()).unwrap_or(i64::MAX);
+    tadoru_core::UnixMillis::new(unix_millis().value().saturating_sub(waited).max(0))
 }
 
 /// The log row's word for the tier that answered.
@@ -230,4 +232,27 @@ pub(crate) fn chain_json(question: &Question<'_>, chain: &Chain) -> Option<Strin
     serde_json::to_string(&names)
         .ok()
         .filter(|text| text.len() <= query_log::MAX_CHAIN_TEXT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A wait longer than the clock has run takes the arrival to the epoch, and never before it.
+    #[test]
+    fn a_wait_past_the_epoch_gives_the_epoch() {
+        assert_eq!(arrived_before(Duration::MAX).value(), 0);
+    }
+
+    /// A wait of a second puts the arrival a second before now.
+    #[test]
+    fn a_wait_puts_the_arrival_before_now() {
+        let before = unix_millis().value();
+        let arrived = arrived_before(Duration::from_secs(1)).value();
+        let after = unix_millis().value();
+        assert!(
+            arrived >= before - 1000 && arrived <= after - 1000,
+            "{arrived} is not a second before {before}..{after}"
+        );
+    }
 }

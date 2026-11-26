@@ -20,7 +20,7 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use dns_proto::{InfoCode, Name, Rcode, RecordType};
-use tadoru_core::{ClientName, Destination, GroupName, Transport, Validation};
+use tadoru_core::{ClientName, Destination, GroupName, Transport, UnixMillis, Validation};
 
 use crate::{
     BlockOrigin, Kind, MAX_CHAIN_TEXT, MAX_NAME_TEXT, MAX_PATH_TEXT, MAX_ROW_CODES, MAX_ROW_TEXT,
@@ -32,10 +32,34 @@ use crate::{
 /// Plain input with public fields: a caller fills what it knows over [`QueryFacts::new`]. It
 /// reaches the store only through [`QueryRow::new`], which applies the settings. Its `Debug` shows
 /// whether each fact that a switch covers is there, and never the fact.
+///
+/// The time is a [`UnixMillis`], so a count of seconds or a bare number does not stand in for it:
+///
+/// ```compile_fail,E0308
+/// use query_log::{QueryFacts, Source};
+///
+/// let _ = QueryFacts::new(1_000, None, dns_proto::Rcode::NOERROR, Source::Cache);
+/// ```
+///
+/// ```compile_fail,E0308
+/// use query_log::{QueryFacts, Source};
+/// use tadoru_core::UnixSeconds;
+///
+/// let _ = QueryFacts::new(UnixSeconds::new(1), None, dns_proto::Rcode::NOERROR, Source::Cache);
+/// ```
+///
+/// The same call with the milliseconds builds:
+///
+/// ```
+/// use query_log::{QueryFacts, Source};
+/// use tadoru_core::UnixMillis;
+///
+/// let _ = QueryFacts::new(UnixMillis::new(1_000), None, dns_proto::Rcode::NOERROR, Source::Cache);
+/// ```
 #[derive(Clone)]
 pub struct QueryFacts<'a> {
     /// When the query arrived, in milliseconds since the Unix epoch.
-    pub at: i64,
+    pub at: UnixMillis,
     /// The address of the client. Under `store_clients`.
     pub client: Option<IpAddr>,
     /// What `clients.toml` calls the client. Under `store_clients`.
@@ -85,7 +109,7 @@ pub struct QueryFacts<'a> {
 impl QueryFacts<'_> {
     /// The facts of a query with everything optional left out, for a caller that fills what it
     /// knows.
-    pub fn new(at: i64, qtype: Option<RecordType>, rcode: Rcode, source: Source) -> Self {
+    pub fn new(at: UnixMillis, qtype: Option<RecordType>, rcode: Rcode, source: Source) -> Self {
         Self {
             at,
             client: None,
@@ -124,15 +148,15 @@ impl QueryFacts<'_> {
 /// ```compile_fail,E0451
 /// use query_log::{Privacy, QueryFacts, QueryRow, Source};
 ///
-/// let facts = QueryFacts::new(0, None, dns_proto::Rcode::NOERROR, Source::Cache);
+/// let facts = QueryFacts::new(tadoru_core::UnixMillis::new(0), None, dns_proto::Rcode::NOERROR, Source::Cache);
 /// let row = QueryRow::new(facts, Privacy::STORE_ALL);
-/// let _ = QueryRow { at: 1, ..row };
+/// let _ = QueryRow { at: tadoru_core::UnixMillis::new(1), ..row };
 /// ```
 ///
 /// ```compile_fail,E0616
 /// use query_log::{Privacy, QueryFacts, QueryRow, Source};
 ///
-/// let facts = QueryFacts::new(0, None, dns_proto::Rcode::NOERROR, Source::Cache);
+/// let facts = QueryFacts::new(tadoru_core::UnixMillis::new(0), None, dns_proto::Rcode::NOERROR, Source::Cache);
 /// let mut row = QueryRow::new(facts, Privacy::STORE_ALL);
 /// row.names = None;
 /// ```
@@ -140,9 +164,9 @@ impl QueryFacts<'_> {
 /// ```compile_fail,E0616
 /// use query_log::{Privacy, QueryFacts, QueryRow, Source};
 ///
-/// let facts = QueryFacts::new(0, None, dns_proto::Rcode::NOERROR, Source::Cache);
+/// let facts = QueryFacts::new(tadoru_core::UnixMillis::new(0), None, dns_proto::Rcode::NOERROR, Source::Cache);
 /// let mut row = QueryRow::new(facts, Privacy::STORE_ALL);
-/// row.at = 1;
+/// row.at = tadoru_core::UnixMillis::new(1);
 /// ```
 ///
 /// The same lines with the constructor alone build, and a test inside the crate builds the lines
@@ -151,7 +175,7 @@ impl QueryFacts<'_> {
 /// ```
 /// use query_log::{Privacy, QueryFacts, QueryRow, Source};
 ///
-/// let facts = QueryFacts::new(0, None, dns_proto::Rcode::NOERROR, Source::Cache);
+/// let facts = QueryFacts::new(tadoru_core::UnixMillis::new(0), None, dns_proto::Rcode::NOERROR, Source::Cache);
 /// let row = QueryRow::new(facts, Privacy::STORE_ALL);
 /// let _ = row.clone();
 /// ```
@@ -160,7 +184,7 @@ impl QueryFacts<'_> {
 /// log line or the message of a failed assertion holds no name and no client.
 #[derive(Clone, PartialEq, Eq)]
 pub struct QueryRow {
-    pub(crate) at: i64,
+    pub(crate) at: UnixMillis,
     pub(crate) qtype: Option<RecordType>,
     pub(crate) rcode: Rcode,
     pub(crate) answers: u32,
@@ -304,7 +328,7 @@ impl QueryRow {
     #[must_use]
     pub fn with_answer(
         self,
-        at: i64,
+        at: UnixMillis,
         rcode: Rcode,
         elapsed: Duration,
         extended_errors: Vec<InfoCode>,
@@ -320,7 +344,7 @@ impl QueryRow {
 
     /// When the query arrived, in milliseconds since the Unix epoch.
     pub(crate) const fn at(&self) -> i64 {
-        self.at
+        self.at.value()
     }
 
     /// The two groups that `privacy` lets the store hold now. The writer calls it with the

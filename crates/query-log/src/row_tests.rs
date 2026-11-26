@@ -56,7 +56,7 @@ use std::time::{Duration, Instant};
 use dns_proto::Rcode;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
-use tadoru_core::Transport;
+use tadoru_core::{Transport, UnixMillis};
 
 use crate::gate::{Gate, Point};
 use crate::testing as t;
@@ -93,7 +93,7 @@ const CLIENT: [&str; 5] = [
 /// with no `..`, so a new fact does not build until this sets it.
 fn marked() -> QueryFacts<'static> {
     QueryFacts {
-        at: 1_000,
+        at: UnixMillis::new(1_000),
         client: Some(IpAddr::from([192, 0, 2, 77])),
         client_name: Some(t::client("hidden-client")),
         client_group: Some(t::group("hidden-client")),
@@ -267,7 +267,7 @@ fn the_writer_writes_the_columns_it_wrote_before() {
     let dir = tempfile::tempdir().unwrap();
     let (telemetry, gate) = held(dir.path(), Privacy::STORE_ALL);
     telemetry.log.record(t::row(QueryFacts {
-        at: 1_000,
+        at: UnixMillis::new(1_000),
         client: Some(IpAddr::from([192, 0, 2, 10])),
         client_name: Some(t::client("kids-tablet")),
         client_group: Some(t::group("kids")),
@@ -409,7 +409,7 @@ fn a_row_finished_after_a_reload_follows_the_switches_at_the_write() {
     );
     telemetry.store.reload(Retention::default(), NAMES_OFF);
     telemetry.log.record(pending.with_answer(
-        1_000,
+        UnixMillis::new(1_000),
         Rcode::REFUSED,
         Duration::from_millis(3),
         t::codes(vec![18]),
@@ -529,7 +529,7 @@ fn a_long_vector_of_codes_keeps_no_buffer_past_the_bound() {
         Privacy::STORE_ALL,
     );
     let answered = t::row(t::facts(1, 6, 0, Source::Local)).with_answer(
-        2,
+        UnixMillis::new(2),
         Rcode::REFUSED,
         Duration::from_millis(1),
         many(),
@@ -550,12 +550,18 @@ fn a_long_vector_of_codes_keeps_no_buffer_past_the_bound() {
 /// fields alone and not on a field that is gone or a syntax that changed.
 #[test]
 fn the_lines_of_the_doc_tests_build_inside_the_crate() {
-    let facts = QueryFacts::new(0, None, Rcode::NOERROR, Source::Cache);
+    let facts = QueryFacts::new(UnixMillis::new(0), None, Rcode::NOERROR, Source::Cache);
     let row = QueryRow::new(facts, Privacy::STORE_ALL);
-    let mut moved = QueryRow { at: 1, ..row };
+    let mut moved = QueryRow {
+        at: UnixMillis::new(1),
+        ..row
+    };
     moved.names = None;
-    moved.at = 2;
-    assert_eq!((moved.at, moved.names.is_none()), (2, true));
+    moved.at = UnixMillis::new(2);
+    assert_eq!(
+        (moved.at, moved.names.is_none()),
+        (UnixMillis::new(2), true)
+    );
 }
 
 /// A small generator of a fixed sequence, so a failure names the same name on every run.
@@ -676,7 +682,7 @@ fn a_row_of_a_wire_name_reads_back_as_the_row_of_its_text() {
     let dir = tempfile::tempdir().unwrap();
     let (telemetry, gate) = held(dir.path(), Privacy::STORE_ALL);
     let facts = |at: i64, name: dns_proto::Name<'static>| QueryFacts {
-        at,
+        at: UnixMillis::new(at),
         name: Some(name),
         ..marked()
     };

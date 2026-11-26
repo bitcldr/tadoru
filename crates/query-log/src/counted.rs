@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use dns_proto::{Rcode, RecordType};
 use rusqlite::{Connection, OptionalExtension, params};
-use tadoru_core::Transport;
+use tadoru_core::{Transport, UnixMillis};
 
 use super::{HOUR_MS, Privacy, QueryFacts, QueryLog, Source, StoreError, bands, transport_index};
 
@@ -57,7 +57,7 @@ impl Default for OneIn {
 /// or a name. `Copy`, so handing it over allocates nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QueryCount {
-    pub(crate) at: i64,
+    pub(crate) at: UnixMillis,
     qtype: Option<RecordType>,
     rcode: Rcode,
     source: Source,
@@ -69,6 +69,11 @@ pub struct QueryCount {
 }
 
 impl QueryCount {
+    /// When the question arrived, in milliseconds since the Unix epoch.
+    pub(crate) const fn at(&self) -> i64 {
+        self.at.value()
+    }
+
     /// The count of the question that `facts` describe, holding only what `privacy` lets the store
     /// hold. Only the time, the type, the code, the source, the AA bit, the time it took and the
     /// transport are read, so the facts need no name and no client.
@@ -104,7 +109,7 @@ impl QueryLog {
     /// Count one question that is not kept as a row, or count it as dropped. Never waits, as
     /// [`QueryLog::record`] does not.
     pub fn count(&self, count: QueryCount) {
-        self.send_or_lose(super::Work::Count(count), count.at);
+        self.send_or_lose(super::Work::Count(count), count.at());
     }
 }
 
@@ -268,7 +273,7 @@ impl Counts {
     /// Add `count`, with the switches of the moment: a transport counted while `store_clients` is
     /// off is left out, as the writer leaves it out of a row.
     pub(crate) fn add(&mut self, count: &QueryCount, privacy: Privacy) {
-        let hour = count.at.div_euclid(HOUR_MS).saturating_mul(HOUR_MS);
+        let hour = count.at().div_euclid(HOUR_MS).saturating_mul(HOUR_MS);
         let elapsed_us = i64::try_from(count.elapsed.as_micros()).unwrap_or(i64::MAX);
         let mut put = |facet: Facet, value: i64, elapsed: i64| {
             let value = match facet.cap() {
@@ -310,12 +315,12 @@ impl Counts {
         );
         let span = self.spans.entry(hour).or_insert(Span {
             questions: 0,
-            first_at: count.at,
-            last_at: count.at,
+            first_at: count.at(),
+            last_at: count.at(),
         });
         span.questions = span.questions.saturating_add(1);
-        span.first_at = span.first_at.min(count.at);
-        span.last_at = span.last_at.max(count.at);
+        span.first_at = span.first_at.min(count.at());
+        span.last_at = span.last_at.max(count.at());
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -733,7 +738,7 @@ pub(crate) enum When {
 impl super::Sink<'_> {
     /// Add one count to the map of the writer.
     pub(crate) fn count(&self, count: &QueryCount) {
-        let hour = count.at.div_euclid(HOUR_MS).saturating_mul(HOUR_MS);
+        let hour = count.at().div_euclid(HOUR_MS).saturating_mul(HOUR_MS);
         let mut counts = self.counts.borrow_mut();
         if counts.needs_seed(hour) {
             counts.seed(hour, stored_values(self.connection, hour));
