@@ -58,7 +58,7 @@ const PRODUCTION: &[(&str, usize)] = &[
     ("crates/resolver/src/iterate.rs", 4530),
     ("crates/state/src/backup.rs", 3297),
     ("crates/zone/src/lib.rs", 4393),
-    ("tadoru/src/cli.rs", 9022),
+    ("tadoru/src/cli.rs", 6881),
     ("tadoru/src/main.rs", 4566),
 ];
 
