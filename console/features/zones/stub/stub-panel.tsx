@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next"
 
 import { STATE_CLASS } from "@/features/zones/state-class"
 import type { StubPanel as Panel } from "@/features/zones/stub/stub"
+import type { StateWord } from "@/features/zones/view"
 import { textOf } from "@/lib/phrase"
 
 // The panel of a stub zone: where its servers come from, the servers, the
@@ -64,15 +65,29 @@ export function StubPanel({ panel }: { panel: Panel }) {
           </ul>
         </Item>
       )}
+      <Item label={t("zones.stub.dnssec")} note={t("zones.stub.dnssecHelp")}>
+        <Setting word={panel.dnssec} />
+      </Item>
+      <Item label={t("zones.stub.rebind")} note={t("zones.stub.rebindHelp")}>
+        <Setting word={panel.rebind} />
+      </Item>
     </dl>
   )
 }
 
-function Item({ label, children }: { label: string; children: React.ReactNode }) {
+function Setting({ word }: { word: StateWord }) {
+  const { t } = useTranslation()
+  return <span className={word.color === null ? undefined : STATE_CLASS[word.color]}>{textOf(word.word, t)}</span>
+}
+
+function Item({ label, note, children }: { label: string; note?: string; children: React.ReactNode }) {
   return (
     <>
       <dt className="text-muted-foreground">{label}</dt>
-      <dd className="min-w-0">{children}</dd>
+      <dd className="min-w-0">
+        {children}
+        {note === undefined ? null : <p className="text-muted-foreground mt-1">{note}</p>}
+      </dd>
     </>
   )
 }

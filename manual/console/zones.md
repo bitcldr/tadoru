@@ -152,8 +152,8 @@ sends nothing and moves the focus to the field. Under the field, it shows this l
 If no server can be reached, the server refuses a static stub.
 
 A new stub tests its answers with DNSSEC, and it refuses answers with private addresses, such as
-`10.0.0.53`. The panel cannot change that yet. To change it, edit `rebind_protection` and `dnssec`
-in the `zone.toml` of the zone on the server.
+`10.0.0.53`. The dialog cannot set that, and the page of the stub shows the two settings after you add it.
+To change them, edit `rebind_protection` and `dnssec` in the `zone.toml` of the zone on the server.
 
 Click "Add zone" in the panel. The page then shows the toast "Zone home.arpa added" with "Show in
 History", closes the panel and reads the list again.
@@ -263,6 +263,16 @@ those servers. The panel shows:
 - "Timers": how long the stub waits to "Refresh" and to "Retry" after a refresh that failed, and how
   long the servers stay good ("Expire") without a refresh that works. Each shows in minutes, hours
   or days.
+- "DNSSEC setting": "Validate" or "Insecure". It is the setting of the zone file, and `Validate` is
+  the default where the file sets none. It is a setting, not the whole effect: an insecure
+  forwarder or stub above this stub turns validation off for the names below it, whatever this
+  says. "Insecure" shows in yellow-brown.
+- "Rebinding protection setting": "On" or "Off". It is the setting of the zone file, and "On" is the
+  default where the file sets none. It has effect only while "Refuse private addresses from
+  outside" is on in the DNS settings. "Off" shows in yellow-brown.
+
+The console only reads the two settings. To change them, edit `dnssec` and `rebind_protection` in
+the `zone.toml` of the zone on the server.
 
 ## Transfers and NOTIFY
 

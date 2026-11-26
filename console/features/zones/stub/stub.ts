@@ -16,7 +16,10 @@ export type Timer = { label: string; span: string }
 // What the panel shows. `primaries` is null for a static stub, which asks
 // none. `refreshes` is false for a static stub, which never refreshes, so it
 // has no row of the last refresh. `refreshed` is a time, or null for "Not yet". `state` and `timers`
-// are null where the server gives none.
+// are null where the server gives none. `dnssec` and `rebind` are the two
+// settings of the zone file, not the effects: a plain word for the default
+// and for a setting that matches it, ochre for a setting that turns a check
+// off, and ochre for a value that this console does not know.
 export type StubPanel = {
   source: Phrase
   primaries: string[] | null
@@ -25,6 +28,8 @@ export type StubPanel = {
   refreshed: string | null
   state: StateWord | null
   timers: Timer[] | null
+  dnssec: StateWord
+  rebind: StateWord
 }
 
 // A state that a newer server sends shows as it comes, in ochre.
@@ -49,6 +54,18 @@ const ANAME_STATES: Readonly<Record<string, StateWord["color"]>> = {
   pending: "ochre",
 }
 
+function dnssecOf(value: string): StateWord {
+  if (value === "validate") return { word: { key: "zones.stub.dnssecOf.validate", values: {} }, color: null }
+  if (value === "insecure") return { word: { key: "zones.stub.dnssecOf.insecure", values: {} }, color: "ochre" }
+  return { word: { key: "zones.stub.dnssecOf.other", values: { value } }, color: "ochre" }
+}
+
+function rebindOf(on: boolean): StateWord {
+  return on
+    ? { word: { key: "zones.stub.rebindOf.on", values: {} }, color: null }
+    : { word: { key: "zones.stub.rebindOf.off", values: {} }, color: "ochre" }
+}
+
 export function stubPanel(stub: StubRow, lang = "en"): StubPanel {
   const { timers } = stub
   return {
@@ -66,6 +83,8 @@ export function stubPanel(stub: StubRow, lang = "en"): StubPanel {
             { label: "zones.stub.retry", span: timerSpan(timers.retry, lang) },
             { label: "zones.stub.expire", span: timerSpan(timers.expire, lang) },
           ],
+    dnssec: dnssecOf(stub.dnssec),
+    rebind: rebindOf(stub.rebind_protection),
   }
 }
 

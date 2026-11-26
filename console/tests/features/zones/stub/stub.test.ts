@@ -33,6 +33,28 @@ test("a learned stub gives its source, primaries, servers and refresh", () => {
   )
 })
 
+test("a stub gives its two settings, plain for the defaults and ochre where a check is off", () => {
+  const defaults = stubPanel(stub({}))
+  assert.deepEqual(defaults.dnssec, { word: { key: "zones.stub.dnssecOf.validate", values: {} }, color: null })
+  assert.deepEqual(defaults.rebind, { word: { key: "zones.stub.rebindOf.on", values: {} }, color: null })
+  const off = stubPanel(stub({ dnssec: "insecure", rebind_protection: false }))
+  assert.deepEqual(off.dnssec, { word: { key: "zones.stub.dnssecOf.insecure", values: {} }, color: "ochre" })
+  assert.deepEqual(off.rebind, { word: { key: "zones.stub.rebindOf.off", values: {} }, color: "ochre" })
+  const later = stubPanel(stub({ dnssec: "strict" }))
+  assert.deepEqual(later.dnssec, {
+    word: { key: "zones.stub.dnssecOf.other", values: { value: "strict" } },
+    color: "ochre",
+  })
+})
+
+test("the words of the two settings say that they are settings, not effects", () => {
+  assert.match(String(english("zones.stub.dnssecHelp")), /not the whole effect/)
+  assert.match(String(english("zones.stub.dnssecHelp")), /insecure forwarder or stub above/)
+  assert.match(String(english("zones.stub.dnssecHelp")), /default is Validate/)
+  assert.match(String(english("zones.stub.rebindHelp")), /only while/)
+  assert.match(String(english("zones.stub.rebindHelp")), /default is On/)
+})
+
 test("a static stub has no primaries, no refresh and no timers", () => {
   const panel = stubPanel(stub({ source: "static" }))
   assert.equal(panel.source.key, "zones.stub.static")

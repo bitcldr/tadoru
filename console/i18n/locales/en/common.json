@@ -3113,6 +3113,19 @@
       "refresh": "Refresh",
       "retry": "Retry",
       "expire": "Expire",
+      "dnssec": "DNSSEC setting",
+      "dnssecOf": {
+        "validate": "Validate",
+        "insecure": "Insecure",
+        "other": "{{value}}"
+      },
+      "dnssecHelp": "The setting of the zone file. The default is Validate, where the file sets none. It is a setting, not the whole effect: an insecure forwarder or stub above this stub turns validation off for the names below it, whatever this says.",
+      "rebind": "Rebinding protection setting",
+      "rebindOf": {
+        "on": "On",
+        "off": "Off"
+      },
+      "rebindHelp": "The setting of the zone file. The default is On, where the file sets none. It has effect only while \"Refuse private addresses from outside\" is on in the DNS settings.",
       "stateOf": {
         "fresh": "Fresh",
         "due": "Due for refresh",
