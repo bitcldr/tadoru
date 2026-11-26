@@ -323,10 +323,12 @@ When a list misses the queries of some hours, a gray line under the list says so
   too, for example "2026-10-30 10:00".
 - "This range has no list. Its hours lost their lists to the size of the query log, to the
   privacy settings or to a clear in the query log." No hour of the range has a list. This line takes the place of the rows.
-- "Some hours after 10:00 lost their lists to the privacy settings or to a clear in the query
-  log." The list starts at 10:00, but some later hours with queries have no list. For example,
-  "Store the names" or "Store the clients" was off for a while. "Clear names" or "Clear devices"
-  in the query log can also clear the lists of the newest hours. The line does not say which
+- "Some hours after 10:00 lost their lists to the privacy settings, to a clear in the query log,
+  or to "Keep one query in", which can keep no row of them." The list starts at 10:00, but some
+  later hours with queries have no list. For example, "Store the names" or "Store the clients"
+  was off for a while. "Clear names" or "Clear devices" in the query log can also clear the lists
+  of the newest hours. And with "Keep one query in" above 1, an hour can have counts and no kept
+  row. The line does not say which
   hours they are. It can show under the line "The list counts from 10:00 on".
 
 An hour with no query has no list either, so a quiet night gives no line.
@@ -344,9 +346,10 @@ on" and the line "Some hours after 10:00 have no list" can show together, as on 
   log, the privacy settings or a clear can also take a list." No hour of the range has a list of
   blocked names. This line takes the place of the rows.
 - "Some hours after 10:00 have no list. An older Tadoru release kept none for them. The privacy
-  settings or a clear can also take a list." The list starts at 10:00, but some later hours with
-  blocked queries have no list of blocked names. For example, "Store the names" was off for a while,
-  or "Clear names" cleared the lists of the newest hours. The line does not say which hours they
+  settings or a clear can also take a list, and so can "Keep one query in", which can keep no row
+  of them." The list starts at 10:00, but some later hours with blocked queries have no list of
+  blocked names. For example, "Store the names" was off for a while, or "Clear names" cleared the
+  lists of the newest hours, or "Keep one query in" was above 1 and kept no blocked row. The line does not say which hours they
   are.
 - "Some hours of this range hold only part of their blocked names, or none." The list can miss
   some names, and no line above shows. An hour keeps its 1000 most blocked names, so an hour that

@@ -822,15 +822,16 @@ The privacy settings are on the DNS page, because `server.toml` holds them. They
   server refuses no change of the days for the memory of a node. Where the days outgrow it, the
   query log and the statistics of that node turn off until a restart with days that fit, and its
   health says why. So raise the memory of such a node first.
-- "Keep one query in": a whole number from 1 to 1000, and 1 by default. The query log keeps one row
-  for each this many queries, and counts the others in the hourly counts only. 1 keeps every query
+- "Keep one query in": a whole number from 1 to 1000, and 1 by default. The query log keeps one query
+  in this many as a row, and counts the others in the hourly counts only. 1 keeps every query
   as a row. A busy server with a larger number writes fewer rows, and the log keeps up with more
   queries. The hourly counts stay exact for every query: how many came, how many were blocked,
   cached or failed, how they were answered, the transports, the record types, the response codes
-  and the bands of time. The busiest names, the busiest clients, the most blocked names, the count
-  of devices and the 50th, 95th and 99th percentiles come from the kept rows alone. Each kept row
-  stands for this many queries, so the figure of a name is an estimate, and the count of devices
-  can be lower than the truth. Updates and zone transfers are always kept as rows. A change
+  and the bands of time. These come from the kept rows: the busiest names, the busiest clients, the
+  most blocked names, the count of devices, and the 50th, 95th and 99th percentiles, which stay
+  inside the right band of time. Each kept row stands for this many queries, so the figure of a
+  name or a client is an estimate. The count of devices counts only the devices of the kept rows,
+  so it can be lower than the truth. Updates and zone transfers are always kept as rows. A change
   applies to the next query, with no restart, and the old rows stay. For example, with 10, a
   server that answers 1,000 queries keeps about 100 of them as rows, and the hourly counts still
   say 1,000. If you enter 0 or a number above 1000, the server refuses the change, and the review

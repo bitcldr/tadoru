@@ -165,6 +165,12 @@ test("each key of the note has a text", () => {
   assert.match(String(english("overview.top.blockedSince")), /An older Tadoru release/)
   assert.match(String(english("overview.top.blockedNone")), /An older Tadoru release/)
   assert.match(String(english("overview.top.blockedMissing")), /An older Tadoru release/)
+  // The notes of hours that lack a list name the setting that keeps one query in N, which can keep no
+  // row of an hour that the counts hold.
+  for (const key of ["overview.top.blockedMissing", "overview.top.reachMissing"]) {
+    assert.ok(String(english(key)).includes('"Keep one query in"'), key)
+    assert.ok(String(english(key)).includes(String(english("settingsFields.server.keep_one_row_in.label"))), key)
+  }
   // The note of exact names no cause, because the server does not say which one it is.
   assert.equal(
     english("overview.top.blockedInexact"),

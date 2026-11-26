@@ -878,8 +878,8 @@
       },
       "keep_one_row_in": {
         "label": "Keep one query in",
-        "short": "The query log keeps one row for each this many queries, and 1 keeps every query.",
-        "help": "The query log keeps one row for each this many queries that the server answers, and counts the others in the hourly counts only. 1, the default, keeps every query as a row. A busy server with a larger number writes fewer rows, and the log keeps up with more queries. The hourly counts stay exact for every query: how many came, how many were blocked, cached or failed, how they were answered, the transports, the record types, the response codes and the bands of time. These come from the kept rows alone: the busiest names, the busiest clients, the most blocked names, the count of devices and the 50th, 95th and 99th percentiles. Each kept row stands for this many queries, so the figure of a name is an estimate, and the count of devices can be lower than the truth. Updates and zone transfers are always kept as rows. A change applies to the next query, with no restart, and the old rows stay. For example, with 10, a server that answers 1,000 queries keeps about 100 of them as rows, and the hourly counts still say 1,000."
+        "short": "The query log keeps one query in this many as a row, so 1 keeps all.",
+        "help": "The query log keeps one query in this many as a row, and counts the others in the hourly counts only. 1, the default, keeps every query as a row. A busy server with a larger number writes fewer rows, and the log keeps up with more queries. The hourly counts stay exact for every query: how many came, how many were blocked, cached or failed, how they were answered, the transports, the record types, the response codes and the bands of time. These come from the kept rows: the busiest names, the busiest clients, the most blocked names, the count of devices, and the 50th, 95th and 99th percentiles, which stay inside the right band of time. Each kept row stands for this many queries, so the figure of a name or a client is an estimate. The count of devices counts only the devices of the kept rows, so it can be lower than the truth. Updates and zone transfers are always kept as rows. A change applies to the next query, with no restart, and the old rows stay. For example, with 10, a server that answers 1,000 queries keeps about 100 of them as rows, and the hourly counts still say 1,000."
       },
       "zones": {
         "default_ttl": {
@@ -1771,11 +1771,11 @@
       "noBlocked": "No blocked queries in this range",
       "blockedSince": "The list counts from {{time}} on. An older Tadoru release kept no list for the hours before it. The size of the query log, the privacy settings or a clear can also take a list.",
       "blockedNone": "This range has no list. An older Tadoru release kept none for its hours. The size of the query log, the privacy settings or a clear can also take a list.",
-      "blockedMissing": "Some hours after {{time}} have no list. An older Tadoru release kept none for them. The privacy settings or a clear can also take a list.",
+      "blockedMissing": "Some hours after {{time}} have no list. An older Tadoru release kept none for them. The privacy settings or a clear can also take a list, and so can \"Keep one query in\", which can keep no row of them.",
       "blockedInexact": "Some hours of this range hold only part of their blocked names, or none.",
       "reachSince": "The list counts from {{time}} on. Older hours lost their lists to the size of the query log, to the privacy settings or to a clear in the query log.",
       "reachNone": "This range has no list. Its hours lost their lists to the size of the query log, to the privacy settings or to a clear in the query log.",
-      "reachMissing": "Some hours after {{time}} lost their lists to the privacy settings or to a clear in the query log."
+      "reachMissing": "Some hours after {{time}} lost their lists to the privacy settings, to a clear in the query log, or to \"Keep one query in\", which can keep no row of them."
     },
     "donut": {
       "answered": "How answered",

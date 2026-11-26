@@ -546,7 +546,10 @@ test("the help of keep_one_row_in says what stays exact, what is a sample and wh
   for (const part of [
     "1, the default, keeps every query as a row",
     "The hourly counts stay exact for every query",
-    "the busiest names, the busiest clients, the most blocked names, the count of devices and the 50th, 95th and 99th percentiles",
+    "the busiest names, the busiest clients, the most blocked names, the count of devices, and the 50th, 95th and 99th percentiles, which stay inside the right band of time",
+    "The query log keeps one query in this many as a row, and counts the others in the hourly counts only",
+    "so the figure of a name or a client is an estimate",
+    "The count of devices counts only the devices of the kept rows, so it can be lower than the truth",
     "estimate",
     "can be lower than the truth",
     "Updates and zone transfers are always kept as rows",

@@ -103,7 +103,7 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "overview.top.blockedMissing",
-    "Some hours after {{time}} have no list. An older Tadoru release kept none for them. The privacy settings or a clear can also take a list.",
+    'Some hours after {{time}} have no list. An older Tadoru release kept none for them. The privacy settings or a clear can also take a list, and so can "Keep one query in", which can keep no row of them.',
   ],
   ["overview.top.blockedInexact", "Some hours of this range hold only part of their blocked names, or none."],
   [
@@ -116,7 +116,7 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "overview.top.reachMissing",
-    "Some hours after {{time}} lost their lists to the privacy settings or to a clear in the query log.",
+    'Some hours after {{time}} lost their lists to the privacy settings, to a clear in the query log, or to "Keep one query in", which can keep no row of them.',
   ],
   ["overview.meaning.cached", "Answered from the cache, with no question to another server"],
   [

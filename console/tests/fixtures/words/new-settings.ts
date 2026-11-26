@@ -322,7 +322,7 @@ export const NEW_SETTINGS_WORDS: readonly (readonly [string, string, string])[] 
   [
     "server.keep_one_row_in",
     "Keep one query in",
-    "The query log keeps one row for each this many queries, and 1 keeps every query.",
+    "The query log keeps one query in this many as a row, so 1 keeps all.",
   ],
   ["blocklists", "Downloads of blocklists", "Downloads of blocklists"],
   ["acme", "Certificate requests (ACME)", "Certificate requests (ACME)"],
