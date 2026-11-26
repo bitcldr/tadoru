@@ -653,9 +653,11 @@ pub struct Server {
     /// How long the hourly counts are kept, in days. 30 to 3650, and 1826 (five years) by default.
     /// At about 60 KiB a day, they must fit a quarter of `retention_mib`, or the file is refused.
     pub stats_retention_days: Option<u32>,
-    /// Keep one question in this many as a row of the query log, and count every other one in the
-    /// statistics alone. 1 to 1000, and 1 by default, which keeps every question. Updates and zone
-    /// transfers are always kept. A change applies to the next question.
+    /// Keep one question in this many as a row of the query log. A question that is not kept as a
+    /// row still counts in the hourly counts, which stay exact; the busiest lists, the devices and
+    /// the percentiles come from the kept rows. 1 to 1000, and 1 by default, which keeps every
+    /// question. Updates and zone transfers are always kept. A change applies to the next
+    /// question, with no restart.
     pub keep_one_row_in: Option<u32>,
     /// The suffixes that go to a resolver of your choosing rather than to `forwarders`. 32 at
     /// most, and none by default. Each is a `[[forward]]` table.

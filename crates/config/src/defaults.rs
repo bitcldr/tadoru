@@ -1206,17 +1206,17 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # stats_retention_days = 1826
 
-#: Whether the query log stores the address that asked. With this off, every
-#: query still produces a row, so the totals stay right and only the machine is
-#: removed.
+#: Whether the query log stores the address that asked. With this off, a query
+#: still produces its row, or its count where keep_one_row_in keeps no row of
+#: it, so the totals stay right and only the machine is removed.
 
 # store_clients = true
 
 #: Keep one question in this many as a row of the query log, and count every
-#: other one in the statistics alone, which stay exact. The busiest names and
-#: clients come from the kept rows, each standing for the questions of its
-#: sample. Updates and zone transfers are always kept. A change applies to the
-#: next question.
+#: other one in the hourly counts alone, which stay exact. The busiest names,
+#: clients and blocked names, the devices and the percentiles come from the
+#: kept rows. Updates and zone transfers are always kept. A change applies to
+#: the next question.
 #:
 #: Between 1 and 1000.
 
