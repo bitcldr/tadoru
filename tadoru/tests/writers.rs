@@ -159,7 +159,7 @@ const WRITES: &[Write] = &[
         "resume_stopped",
         &[
             (
-                "tadoru/src/cli.rs",
+                "tadoru/src/cli/zone.rs",
                 "`resume` of the command line, with the server stopped",
             ),
             (
@@ -1104,7 +1104,7 @@ fn a_place_of_the_list_lets_only_its_own_write() {
     let clear = "use zone_store::learned_stubs::remove_all_but;";
     assert!(!faults("tadoru/src/main.rs", clear, &mut BTreeSet::new()).is_empty());
     let clock = "use zone_store::zone_clock::resume_stopped;";
-    assert!(faults("tadoru/src/cli.rs", clock, &mut BTreeSet::new()).is_empty());
+    assert!(faults("tadoru/src/cli/zone.rs", clock, &mut BTreeSet::new()).is_empty());
     assert!(
         !faults(
             "crates/api/src/zone_clock_resume.rs",
