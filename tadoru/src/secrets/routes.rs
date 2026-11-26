@@ -15,7 +15,7 @@ use api::node_secrets::{
     ChangeAnswer, ChangeAsk, ChangeDone, ChangeFailed, SecretAsk, SecretChange, SecretListing,
     SecretState,
 };
-use tadoru_core::NodeSecret;
+use tadoru_core::{NodeSecret, UnixSeconds};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinError, JoinSet};
 
@@ -234,7 +234,7 @@ fn listing(book: &Book) -> Vec<SecretListing> {
                 Held::Set { changed_at, .. } => SecretState::Set {
                     changed_at: changed_at.and_then(|time| {
                         let since = time.duration_since(UNIX_EPOCH).ok()?;
-                        i64::try_from(since.as_secs()).ok()
+                        i64::try_from(since.as_secs()).ok().map(UnixSeconds::new)
                     }),
                 },
                 Held::Unreadable(fault) => SecretState::Unreadable(*fault),

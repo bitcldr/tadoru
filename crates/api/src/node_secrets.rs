@@ -165,9 +165,27 @@ pub struct SecretListing {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SecretState {
     Unset,
-    /// `changed_at` is the time of the last change of the file, in Unix seconds.
+    /// `changed_at` is the time of the last change of the file, in Unix seconds. A bare number or a
+    /// time in milliseconds is not one:
+    ///
+    /// ```compile_fail
+    /// use api::node_secrets::SecretState;
+    /// let _ = SecretState::Set { changed_at: Some(1_763_100_000_i64) };
+    /// ```
+    ///
+    /// ```compile_fail
+    /// use api::node_secrets::SecretState;
+    /// let _ = SecretState::Set { changed_at: Some(tadoru_core::UnixMillis::new(1)) };
+    /// ```
+    ///
+    /// The same line with seconds builds:
+    ///
+    /// ```
+    /// use api::node_secrets::SecretState;
+    /// let _ = SecretState::Set { changed_at: Some(tadoru_core::UnixSeconds::new(1)) };
+    /// ```
     Set {
-        changed_at: Option<i64>,
+        changed_at: Option<UnixSeconds>,
     },
     /// A file is there or may be there, and it is not read.
     Unreadable(SecretFault),
@@ -213,7 +231,7 @@ impl From<SecretListing> for NodeSecretEntry {
                 name,
                 set: true,
                 readable: true,
-                changed_at: changed_at.map(UnixSeconds::new),
+                changed_at,
                 reason: None,
             },
             SecretState::Unreadable(fault) => Self {

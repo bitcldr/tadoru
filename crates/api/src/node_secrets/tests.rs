@@ -11,6 +11,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tadoru_core::{
     BadValue, NodeSecret, PasswordMisfit, Refusal, Reload, ReloadFailure, Role, SecretFault,
+    UnixSeconds,
 };
 use tower::ServiceExt as _;
 
@@ -1018,7 +1019,7 @@ async fn the_list_shows_each_state() {
         ),
         (
             SecretState::Set {
-                changed_at: Some(1_763_100_000),
+                changed_at: Some(UnixSeconds::new(1_763_100_000)),
             },
             r#"{"name":"tls_pkcs12_password","set":true,"readable":true,"changed_at":1763100000}"#,
         ),
