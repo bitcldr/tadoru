@@ -146,3 +146,133 @@ fn the_row_of_the_apex_stays_and_a_primary_made_meets_the_gate() {
         "{serial} after the row {lab_row}"
     );
 }
+
+/// The files of a new primary `lab.test` at serial 1, as `POST /api/zones` writes them.
+fn new_lab() -> Payload {
+    let file = |name: &str, content: &str| Payload::CreateFile {
+        path: std::path::PathBuf::from(format!("zones/lab-test/{name}")),
+        content: content.into(),
+    };
+    Payload::Batch(vec![
+        file("zone.toml", "name = \"lab.test\"\nkind = \"primary\"\n"),
+        file(
+            "records.zone",
+            "$TTL 300\n@ IN SOA ns.lab.test. admin.lab.test. (1 3600 600 604800 300)\n\
+             @ IN NS ns.lab.test.\nns IN A 192.0.2.7\n",
+        ),
+    ])
+}
+
+/// The files of a static stub `lab.test`, made again.
+fn lab_stub() -> Payload {
+    let file = |name: &str, content: &str| Payload::CreateFile {
+        path: std::path::PathBuf::from(format!("zones/lab-test/{name}")),
+        content: content.into(),
+    };
+    Payload::Batch(vec![
+        file("zone.toml", "name = \"lab.test\"\nkind = \"stub\"\n"),
+        file(
+            "records.zone",
+            "lab.test. 300 IN NS ns.lab.test.\nns.lab.test. 300 IN A 192.0.2.9\n",
+        ),
+    ])
+}
+
+/// The deletion of the zone `lab-test`, with the files that the running revision records for it.
+fn lab_gone(manager: &ConfigManager) -> Payload {
+    let revision = manager.generations.current().unwrap().unwrap();
+    let record = manager.recorded_generation(revision).unwrap().unwrap();
+    Payload::Batch(
+        record
+            .manifest
+            .iter()
+            .filter(|entry| entry.path.starts_with("zones/lab-test"))
+            .map(|entry| Payload::DeleteFile {
+                path: entry.path.clone(),
+            })
+            .collect(),
+    )
+}
+
+/// Write the row of `lab.test` at `past` past its first serial, with the server stopped. The
+/// write of a row as it is is in a build with debug assertions alone.
+#[cfg(debug_assertions)]
+fn lab_row_at(dir: &tempfile::TempDir, past: u32) {
+    let (store, _) = SerialWitness::open(&state_root(dir)).unwrap();
+    let mut held = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
+    held.serial = held.first.plus(past);
+    store.write_row_as_is(&held).unwrap();
+}
+
+/// A primary that a convert makes meets the bound of the serial witness as a new zone of the API
+/// does. With the row of the apex at the last serial inside the bound, the convert of the stub into
+/// a primary is refused with the setting `serial` and the words of the bound, and so is a `Batch`
+/// that makes the same apex, and nothing is written. After a start with the row past the bound,
+/// both land, and the zone is published stopped `witness-bound`. Break: the class of the convert
+/// in the gate a put back, which stops the zone in place of the refusal.
+#[cfg(debug_assertions)]
+#[test]
+fn a_primary_that_a_convert_makes_meets_the_bound_as_a_new_zone_does() {
+    let dir = seeded_pair();
+    let (manager, _live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+    replayed.unwrap();
+    let stub = convert_of(&manager, "lab-test", Target::StaticStub, None);
+    manager
+        .submit(crate::command::tests::command("stub", stub), NOW + 110)
+        .unwrap();
+    drop(manager);
+    lab_row_at(&dir, (1 << 31) - 1);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW + 200, |_| {});
+    replayed.unwrap();
+    let refused_at_bound = |name: &str, payload: Payload| {
+        let before = manager.generations.current().unwrap();
+        let refused = manager.submit(crate::command::tests::command(name, payload), NOW + 210);
+        let Err(CommandError::Invalid(error)) = &refused else {
+            panic!("{name}: {refused:?}");
+        };
+        assert_eq!(error.setting.as_deref(), Some("serial"), "{name}: {error}");
+        assert!(error.problem.contains("2^31"), "{name}: {error}");
+        assert_eq!(manager.generations.current().unwrap(), before, "{name}");
+    };
+    let primary = convert_of(&manager, "lab-test", Target::Primary { serial: None }, None);
+    refused_at_bound("convert", primary);
+    let gone = lab_gone(&manager);
+    manager
+        .submit(crate::command::tests::command("gone", gone), NOW + 220)
+        .unwrap();
+    refused_at_bound("made", new_lab());
+    manager
+        .submit(
+            crate::command::tests::command("again", lab_stub()),
+            NOW + 230,
+        )
+        .unwrap();
+    drop(manager);
+    lab_row_at(&dir, 1 << 31);
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 300, |_| {});
+    replayed.unwrap();
+    let bound = |live: &Live| {
+        stop_in(live, "lab-test")
+            .flatten()
+            .is_some_and(|stop| stop.starts_with(STOP_BOUND))
+    };
+    let primary = convert_of(&manager, "lab-test", Target::Primary { serial: None }, None);
+    manager
+        .submit(
+            crate::command::tests::command("convert-past", primary),
+            NOW + 310,
+        )
+        .unwrap();
+    assert!(bound(&live), "{:?}", stop_in(&live, "lab-test"));
+    let gone = lab_gone(&manager);
+    manager
+        .submit(crate::command::tests::command("gone-past", gone), NOW + 320)
+        .unwrap();
+    manager
+        .submit(
+            crate::command::tests::command("made-past", new_lab()),
+            NOW + 330,
+        )
+        .unwrap();
+    assert!(bound(&live), "{:?}", stop_in(&live, "lab-test"));
+}
