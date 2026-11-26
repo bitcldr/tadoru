@@ -974,7 +974,7 @@ impl ConfigManager {
         let carried = match self.room_after(id, (zone, &applied.zone), &applied.change, &published)
         {
             Err(failure) => return answered(RecordChangeAnswer::again(failure.to_string())),
-            Ok((_, Some(super::room::NoRoom::File(reason)))) => {
+            Ok((_, Some(super::zone_files::room::NoRoom::File(reason)))) => {
                 return store(Refusal {
                     rule: "too-large",
                     status: 422,
@@ -982,7 +982,7 @@ impl ConfigManager {
                     line: None,
                 });
             }
-            Ok((_, Some(super::room::NoRoom::Set { reason, due }))) => {
+            Ok((_, Some(super::zone_files::room::NoRoom::Set { reason, due }))) => {
                 let now = std::time::Instant::now();
                 for (zone, place) in due {
                     self.note_room(&zone, place, now);

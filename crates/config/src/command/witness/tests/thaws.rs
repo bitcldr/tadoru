@@ -627,7 +627,7 @@ fn a_bump_that_crashes_serves_its_serial_at_the_next_start() {
                 assert!(crashed.is_err(), "{at:?}");
             }
             None => {
-                crate::command::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
+                crate::command::zone_files::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
                 let thawed = thaw(&manager, "lab-test", NOW + 20, true).unwrap();
                 assert!(
                     matches!(thawed, crate::command::Thaw::Unfinished { .. }),

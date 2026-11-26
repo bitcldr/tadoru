@@ -5,7 +5,7 @@
 //! same sources.
 
 use super::ConfigManager;
-use super::freeze::Held;
+use super::zone_files::freeze::Held;
 
 impl ConfigManager {
     /// The first trace of a journal under the id `id`, or `None` where there is none:

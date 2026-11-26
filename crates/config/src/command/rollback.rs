@@ -688,7 +688,7 @@ fn scheme_of(root: &Path, files: &FileSet) -> Option<zone::SerialScheme> {
 }
 
 /// The `records.zone` of zone `id`, whose files are `parts`, with its serial moved to `serial`: the
-/// text with only the serial changed ([`super::thaw::serial_moved`]), and else the export of the
+/// text with only the serial changed ([`super::zone_files::thaw::serial_moved`]), and else the export of the
 /// zone with the serial moved, where it reads back as the zone. The second is the canonical
 /// fallback, for a text that an `$INCLUDE` line splits or that ends in a backslash that escapes
 /// nothing. `None` where neither is.
@@ -699,7 +699,7 @@ pub(super) fn moved_text(
     serial: Serial,
 ) -> Option<Rewritten> {
     let (read, document) = crate::zones::document_of(root, id, parts).ok()?;
-    match super::thaw::serial_moved(&read, &document, serial) {
+    match super::zone_files::thaw::serial_moved(&read, &document, serial) {
         Ok(text) => text.map(Rewritten::Kept),
         Err(zone::Rewrite::Canonical) => {
             let mut whole = parts.clone();
@@ -708,7 +708,8 @@ pub(super) fn moved_text(
             if !crate::zones::same_records(&exported, &read) {
                 return None;
             }
-            let text = super::thaw::serial_moved(&exported, &document, serial).ok()??;
+            let text =
+                super::zone_files::thaw::serial_moved(&exported, &document, serial).ok()??;
             whole.records = Some(text.as_str().into());
             crate::zones::one(root, id, &whole)
                 .ok()

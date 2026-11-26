@@ -2954,7 +2954,7 @@ fn a_zone_that_owes_a_result_takes_no_change() {
             thawed.clone(),
             crate::command::tests::by_hand(),
             335,
-            crate::command::thaw::ThawSerial::AsWritten,
+            crate::command::zone_files::thaw::ThawSerial::AsWritten,
         )
         .expect_err("the zone owes a result");
     assert!(thaw.to_string().contains("owes the result"), "{thaw}");

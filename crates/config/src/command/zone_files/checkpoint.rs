@@ -13,9 +13,9 @@ pub use zone_store::journal::prune::{
 
 use tadoru_core::ChangeOrigin;
 
-use super::UpdateFailed;
-use super::updates::{Head, ReadFor};
-use super::{Applied, Command, CommandError, CommandId, ConfigManager, Payload};
+use crate::command::UpdateFailed;
+use crate::command::updates::{Head, ReadFor};
+use crate::command::{Applied, Command, CommandError, CommandId, ConfigManager, Payload};
 use crate::error::ConfigError;
 use crate::generation::{ConfigGeneration, FileSet, JournalMark};
 use zone_store::journal::FILE;
@@ -62,7 +62,7 @@ pub struct StoppedCheckpoint {
 
 /// Who asks for a checkpoint: a person or a command by hand, a trigger, or a freeze.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Asked {
+pub(in crate::command) enum Asked {
     Hand,
     Trigger,
     /// The checkpoint of a freeze, which never binds a listed zone to its files: the freeze
@@ -72,11 +72,11 @@ pub(super) enum Asked {
 
 /// What a checkpoint stages: the file set with the new `records.zone`, and the mark that becomes
 /// both the base and the head of the zone.
-pub(super) struct CheckpointFiles {
-    pub(super) files: FileSet,
-    pub(super) zone: zone::ZoneId,
-    pub(super) head: JournalMark,
-    /// The digest of the journal at `head` ([`super::updates::history_of`]), read with it.
+pub(in crate::command) struct CheckpointFiles {
+    pub(in crate::command) files: FileSet,
+    pub(in crate::command) zone: zone::ZoneId,
+    pub(in crate::command) head: JournalMark,
+    /// The digest of the journal at `head` ([`crate::command::updates::history_of`]), read with it.
     history: [u8; 32],
     /// The base in the header of the journal at `head`, read with it.
     header_base: u64,
@@ -161,7 +161,7 @@ impl ConfigManager {
                 .and_then(|(_, revision)| revision.parse::<u64>().ok());
             return match (row.state, row.revision, already) {
                 (tadoru_core::CommandState::Activated, Some(revision), _) => Ok(HandCheckpoint {
-                    checkpointed: Checkpointed::Made(super::Applied {
+                    checkpointed: Checkpointed::Made(crate::command::Applied {
                         id: row.id,
                         revision,
                     }),
@@ -378,7 +378,10 @@ impl ConfigManager {
 
     /// The refusal of the checkpoint with the server stopped on a manager that serves a server: one
     /// with a hook of a server, or whose live pointer holds a published revision.
-    pub(super) fn serving_refusal(&self, live: &crate::live::Live) -> Option<CommandError> {
+    pub(in crate::command) fn serving_refusal(
+        &self,
+        live: &crate::live::Live,
+    ) -> Option<CommandError> {
         (self.commit.is_some() || live.revision() != crate::live::Live::NOTHING_PUBLISHED).then(
             || {
                 CommandError::Invalid(ConfigError::invalid(
@@ -394,9 +397,9 @@ impl ConfigManager {
     /// [`ConfigManager::checkpoint`] with the lock of the applier held, under the running revision
     /// `current` that the caller read before any check that can fail, for a trigger or a freeze.
     /// Its command has the origin of the zone.
-    pub(super) fn checkpoint_locked(
+    pub(in crate::command) fn checkpoint_locked(
         &self,
-        tried: super::updates::Tried<'_>,
+        tried: crate::command::updates::Tried<'_>,
         zone: &zone::ZoneId,
         now: i64,
         current: Option<u64>,
@@ -414,7 +417,7 @@ impl ConfigManager {
     #[allow(clippy::too_many_arguments)]
     fn checkpoint_kept(
         &self,
-        tried: super::updates::Tried<'_>,
+        tried: crate::command::updates::Tried<'_>,
         zone: &zone::ZoneId,
         now: i64,
         current: Option<u64>,
@@ -622,14 +625,17 @@ impl ConfigManager {
     /// The last whole transaction of the journal of `zone`, or its header base where it holds none.
     /// A journal that is missing, does not read, is of another zone or does not end whole has no
     /// head to checkpoint. It reads the outline, with the refusals of the checkpoint.
-    pub(super) fn journal_head(&self, zone: &zone::ZoneId) -> Result<JournalMark, CommandError> {
+    pub(in crate::command) fn journal_head(
+        &self,
+        zone: &zone::ZoneId,
+    ) -> Result<JournalMark, CommandError> {
         self.journal_outline(zone).map(|reading| mark_of(&reading))
     }
 
     /// The journal of `zone` as [`ConfigManager::journal_outline`] reads it and refuses it, with
     /// every record: the build of the files of a checkpoint keeps its full reading, and its helpers
     /// take the outline of the same pass.
-    pub(super) fn journal_decoded(
+    pub(in crate::command) fn journal_decoded(
         &self,
         zone: &zone::ZoneId,
     ) -> Result<zone::journal::Decoded, CommandError> {
@@ -640,7 +646,7 @@ impl ConfigManager {
     /// whole, or the refusal that says why not. The head of a checkpoint and its check of a freeze
     /// read it, and so do the check of a thaw, the freeze and the mark of a thaw: none takes a
     /// record.
-    pub(super) fn journal_outline(
+    pub(in crate::command) fn journal_outline(
         &self,
         zone: &zone::ZoneId,
     ) -> Result<zone::journal::Outline, CommandError> {
@@ -730,7 +736,7 @@ impl ConfigManager {
     ///
     /// Where [`ConfigManager::checkpoint`] built these files under the same lock, for the same
     /// zone, head and revision, it takes that build rather than building it again.
-    pub(super) fn checkpointed(
+    pub(in crate::command) fn checkpointed(
         &self,
         zone: &zone::ZoneId,
         head: JournalMark,
@@ -794,7 +800,7 @@ impl ConfigManager {
                 &format!("revision {revision} holds no such zone"),
             ));
         }
-        let history = super::updates::history_of(reading);
+        let history = crate::command::updates::history_of(reading);
         // The zone that this process serves at the head, where its head proves it. Otherwise the
         // zone at its files with the journal replayed.
         let snapshot = self.served_at_head(zone, head, history, revision, &record, reading);
@@ -860,7 +866,7 @@ impl ConfigManager {
                 at_head.text_bound().max(read_bound),
             );
         }
-        let scope = super::scope_of(&path);
+        let scope = crate::command::scope_of(&path);
         files.insert(path, (text.into_bytes(), scope));
         Ok(CheckpointFiles {
             files,
@@ -929,7 +935,7 @@ impl ConfigManager {
         CHECKPOINT_REPLAYS.with(|replays| replays.set(replays.get() + 1));
         let root = &self.roots.config.path;
         let served = crate::zones::one(root, zone, parts)?;
-        let recorded = super::updates::ZoneRecord::in_generation(record, zone);
+        let recorded = crate::command::updates::ZoneRecord::in_generation(record, zone);
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         let one = self
             .replay_one(&zones_dir, &served, recorded, revision, ReadFor::Generation)
@@ -967,19 +973,19 @@ impl ConfigManager {
 thread_local! {
     /// How many times a checkpoint on this thread replayed its journal, for the tests that hold
     /// it to the zone served at the head.
-    pub(super) static CHECKPOINT_REPLAYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(in crate::command) static CHECKPOINT_REPLAYS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times a checkpoint on this thread built its files.
-    pub(super) static CHECKPOINT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(in crate::command) static CHECKPOINT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times a trigger on this thread counted the records of a zone one by one.
-    pub(super) static RECORD_COUNTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(in crate::command) static RECORD_COUNTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Whether the next staging of a checkpoint on this thread panics before it takes the build.
-    pub(super) static PANIC_BEFORE_STAGING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(in crate::command) static PANIC_BEFORE_STAGING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// What a test runs once in a checkpoint with the server stopped on this thread, after its
     /// first check that no server runs and before it takes the lock of the applier.
-    pub(super) static BEFORE_STOPPED_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+    pub(in crate::command) static BEFORE_STOPPED_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
     /// How many times the tick on this thread read a zone for its trigger.
-    pub(super) static TRIGGER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(in crate::command) static TRIGGER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Clears the build of the checkpoint that runs when it is dropped, on every way out of the
@@ -1000,7 +1006,7 @@ impl Drop for ClearPrepared<'_> {
 
 /// A build of the files of a checkpoint under revision `revision`, which the staging of its
 /// command takes ([`ConfigManager::checkpointed`]).
-pub(super) struct Prepared {
+pub(in crate::command) struct Prepared {
     revision: u64,
     files: CheckpointFiles,
 }
@@ -1042,7 +1048,7 @@ pub const CHECKPOINT_REPLAY: u64 = 4_000_000;
 /// the zone after each of them, summed. The work only grows, so a zone that shrinks does not fall
 /// back below the limit. `size` is the size of the zone after the last of them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct AfterBase {
+pub(in crate::command) struct AfterBase {
     count: u64,
     bytes: u64,
     work: u64,
@@ -1053,7 +1059,7 @@ impl AfterBase {
     /// The transactions of `reading` past sequence `base`, in a zone of `size` records at the
     /// last of them. The size after each earlier one is worked out back from there, by the
     /// records that each one added and removed.
-    pub(super) fn of(reading: &zone::journal::Outline, base: u64, size: u64) -> Self {
+    pub(in crate::command) fn of(reading: &zone::journal::Outline, base: u64, size: u64) -> Self {
         let mut after = Self::starting(size);
         let mut at = size;
         for frame in reading.frames.iter().rev() {
@@ -1070,7 +1076,7 @@ impl AfterBase {
     }
 
     /// No transaction yet, in a zone of `size` records.
-    pub(super) fn starting(size: u64) -> Self {
+    pub(in crate::command) fn starting(size: u64) -> Self {
         Self {
             size,
             ..Self::default()
@@ -1078,7 +1084,7 @@ impl AfterBase {
     }
 
     /// Count one more transaction: its frame, and the size of the zone after it.
-    pub(super) fn append(&mut self, transaction: &zone::journal::Transaction) {
+    pub(in crate::command) fn append(&mut self, transaction: &zone::journal::Transaction) {
         self.count = self.count.saturating_add(1);
         let counts = zone::journal::Counts::of(transaction);
         self.bytes = self.bytes.saturating_add(frame_length(transaction));
@@ -1090,19 +1096,19 @@ impl AfterBase {
     }
 
     /// The size of the zone, in records, after the last transaction counted.
-    pub(super) fn size(self) -> u64 {
+    pub(in crate::command) fn size(self) -> u64 {
         self.size
     }
 
     /// Whether the transactions past the base pass any of `limits`: their count, their bytes, or
     /// the work of their replay.
-    pub(super) fn due(self, limits: Limits) -> bool {
+    pub(in crate::command) fn due(self, limits: Limits) -> bool {
         self.count > limits.transactions || self.bytes > limits.bytes || self.work > limits.replay
     }
 
     /// Whether the work of their replay passes twice its limit, past which a due zone no longer
     /// gives way to waiting updates.
-    pub(super) fn pressing(self, limits: Limits) -> bool {
+    pub(in crate::command) fn pressing(self, limits: Limits) -> bool {
         self.work > limits.replay.saturating_mul(2)
     }
 }
@@ -1142,7 +1148,7 @@ fn retry_step(limits: Limits, records: u64) -> u64 {
 /// The limits of the triggers: [`CHECKPOINT_TRANSACTIONS`], [`CHECKPOINT_BYTES`] and
 /// [`CHECKPOINT_REPLAY`], or smaller ones that a test sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Limits {
+pub(in crate::command) struct Limits {
     transactions: u64,
     bytes: u64,
     replay: u64,
@@ -1171,7 +1177,7 @@ fn last_change(reading: &zone::journal::Outline, base: u64) -> Option<&zone::jou
 
 /// The point that the replay of a zone starts from, which the triggers count from: the floor of
 /// its chain where it has an anchor, the base of its marks, or else the header base.
-pub(super) fn base_of(
+pub(in crate::command) fn base_of(
     chain: Option<&zone_store::journal::chain::Chain>,
     marks: Option<&crate::generation::ZoneMarks>,
     header_base: u64,
@@ -1193,14 +1199,24 @@ impl ConfigManager {
     /// as grown), once [`CHECKPOINT_RETRY_SECONDS`] passed, or under another running revision. A
     /// zone due already keeps the moment it was first noted, which bounds how long it gives way to
     /// updates. A quiet zone whose moment lies ahead is due at `at`.
-    pub(super) fn note_due(&self, zone: &zone::ZoneId, place: state::JournalPlace, at: Instant) {
+    pub(in crate::command) fn note_due(
+        &self,
+        zone: &zone::ZoneId,
+        place: state::JournalPlace,
+        at: Instant,
+    ) {
         self.note_due_for(zone, place, at, Why::Limit);
     }
 
     /// Note that zone `zone` is due for a checkpoint because the room of the set is full.
     /// The tick checkpoints such a zone whatever its limits say, because its checkpoint gives back
     /// the room past its file. It still gives way to waiting updates as any due zone does.
-    pub(super) fn note_room(&self, zone: &zone::ZoneId, place: state::JournalPlace, at: Instant) {
+    pub(in crate::command) fn note_room(
+        &self,
+        zone: &zone::ZoneId,
+        place: state::JournalPlace,
+        at: Instant,
+    ) {
         self.note_due_for(zone, place, at, Why::Room);
     }
 
@@ -1237,7 +1253,7 @@ impl ConfigManager {
     /// notes it, and so does a start. The other producers call it when they land: an API change of
     /// a record, the removal of an ACME challenge record,
     /// a rollback transaction, and a thaw.
-    pub(super) fn note_quiet(
+    pub(in crate::command) fn note_quiet(
         &self,
         zone: &zone::ZoneId,
         place: state::JournalPlace,
@@ -1325,7 +1341,11 @@ impl ConfigManager {
     /// a change transaction past its base is noted quiet, from the time of the last one. The
     /// caller leaves out the zones that the start stops. A listed zone with no anchor takes no
     /// trigger: it is checkpointed by hand.
-    pub(super) fn note_due_at_start(&self, revision: u64, zones: &[(zone::ZoneId, bool)]) {
+    pub(in crate::command) fn note_due_at_start(
+        &self,
+        revision: u64,
+        zones: &[(zone::ZoneId, bool)],
+    ) {
         let record = self.recorded_generation(revision).ok().flatten();
         let (now, at) = self.clocks();
         for (zone, policy) in zones {
@@ -1336,7 +1356,7 @@ impl ConfigManager {
     /// Note each zone whose update policy the generation of `after` took away, where `before` is
     /// the snapshot it replaced, and that holds a change transaction past its base, as quiet. The
     /// caller holds the lock of the applier, and the clocks are read here, under it.
-    pub(super) fn note_quiet_zones(
+    pub(in crate::command) fn note_quiet_zones(
         &self,
         before: Option<&crate::live::Snapshot>,
         after: &crate::live::Snapshot,
@@ -1408,7 +1428,7 @@ impl ConfigManager {
 
     /// Make the wall clock of the quiet triggers `wall`, for a test.
     #[cfg(test)]
-    pub(super) fn set_wall_clock_for_tests(&self, wall: fn() -> i64) {
+    pub(in crate::command) fn set_wall_clock_for_tests(&self, wall: fn() -> i64) {
         self.checkpoints
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1416,7 +1436,7 @@ impl ConfigManager {
     }
 
     /// The journal file of `zone` in the state root.
-    pub(super) fn journal_path(&self, zone: &zone::ZoneId) -> std::path::PathBuf {
+    pub(in crate::command) fn journal_path(&self, zone: &zone::ZoneId) -> std::path::PathBuf {
         self.roots
             .state
             .path
@@ -1426,7 +1446,7 @@ impl ConfigManager {
     }
 
     /// The limits of the triggers of this manager.
-    pub(super) fn checkpoint_limits(&self) -> Limits {
+    pub(in crate::command) fn checkpoint_limits(&self) -> Limits {
         self.checkpoints
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1454,7 +1474,7 @@ impl ConfigManager {
     /// Make the bound that a read of the gauge settles past `settle`, for a test that counts the
     /// reads of samples a few milliseconds apart.
     #[cfg(test)]
-    pub(super) fn set_gauge_settle_for_tests(&self, settle: std::time::Duration) {
+    pub(in crate::command) fn set_gauge_settle_for_tests(&self, settle: std::time::Duration) {
         self.checkpoints
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1463,7 +1483,7 @@ impl ConfigManager {
 
     /// Make the limit of the replay `replay`, for a test whose zone holds a few records.
     #[cfg(test)]
-    pub(super) fn set_checkpoint_replay_for_tests(&self, replay: u64) {
+    pub(in crate::command) fn set_checkpoint_replay_for_tests(&self, replay: u64) {
         self.checkpoints
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1476,7 +1496,7 @@ impl ConfigManager {
     /// known, it is that size, carried from the last update. Otherwise the zone served is counted
     /// once, and the count kept for that head. A zone that it does not serve counts none, so the
     /// other limits alone hold it.
-    pub(super) fn served_size(&self, zone: &zone::ZoneId) -> u64 {
+    pub(in crate::command) fn served_size(&self, zone: &zone::ZoneId) -> u64 {
         let head = match self.head(zone) {
             Some(Head::At {
                 place, revision, ..
@@ -1503,7 +1523,7 @@ impl ConfigManager {
 
     /// Keep that the zone `zone` served at `place` under revision `revision` holds `records`
     /// records.
-    pub(super) fn note_size(
+    pub(in crate::command) fn note_size(
         &self,
         zone: &zone::ZoneId,
         place: state::JournalPlace,
@@ -1833,7 +1853,7 @@ impl ConfigManager {
 
     /// Whether the zone `zone` that this process serves now has an update policy. A zone that it
     /// does not serve counts as one with a policy, so it takes no quiet checkpoint.
-    pub(super) fn has_policy(&self, zone: &zone::ZoneId) -> bool {
+    pub(in crate::command) fn has_policy(&self, zone: &zone::ZoneId) -> bool {
         self.live.as_ref().is_none_or(|live| {
             live.load()
                 .zones
@@ -2208,7 +2228,7 @@ fn give_way() -> Duration {
 
 /// A zone without an update policy is due this many seconds after the last change transaction past
 /// its base.
-pub(super) const CHECKPOINT_QUIET_SECONDS: u64 = 300;
+pub(in crate::command) const CHECKPOINT_QUIET_SECONDS: u64 = 300;
 
 /// The moment a zone whose last change was made at `time`, on the wall clock that reads `now` at
 /// the moment `at`, is due: [`CHECKPOINT_QUIET_SECONDS`] less the age of the change, and at least
@@ -2223,7 +2243,10 @@ fn quiet_moment(time: u64, now: i64, at: Instant) -> Instant {
 
 /// Each operator's zone of `after` that is not stopped and has no update policy, where the
 /// operator's zone of the same id in `before` had one.
-pub(super) fn policy_removed(before: &zone::Zones, after: &zone::Zones) -> Vec<zone::ZoneId> {
+pub(in crate::command) fn policy_removed(
+    before: &zone::Zones,
+    after: &zone::Zones,
+) -> Vec<zone::ZoneId> {
     after
         .iter()
         .filter(|zone| {
@@ -2279,7 +2302,7 @@ pub enum JournalCount {
 
 /// What the gauge keeps of the journal of a zone between two samples.
 #[derive(Debug, Clone)]
-pub(super) enum GaugeEntry {
+pub(in crate::command) enum GaugeEntry {
     /// One read of the file, under the key of the handle that read it.
     File(GaugeRead),
     /// No file, with the count that it gave under `revision`.
@@ -2288,7 +2311,7 @@ pub(super) enum GaugeEntry {
 
 /// One read of the journal file of a zone for the gauge.
 #[derive(Debug, Clone)]
-pub(super) struct GaugeRead {
+pub(in crate::command) struct GaugeRead {
     key: FileKey,
     /// Whether the inode changed at least [`Checkpoints::gauge_settle`] before the read. A read
     /// that did not settle is not kept past the next sample.
@@ -2344,7 +2367,7 @@ impl FileKey {
 /// system keeps the times of a file to a tick of its clock, of a few milliseconds and on some file
 /// systems of a second. Two writes in one tick leave the same times, and the same length where
 /// the second writes over the first.
-pub(super) const GAUGE_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+pub(in crate::command) const GAUGE_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The header and the sequences of the whole transactions of `bytes`, where they are a journal of
 /// `zone` that a start replays: one that reads, that names `zone`, and that is whole or ends with
@@ -2362,30 +2385,30 @@ fn whole_journal(zone: &zone::ZoneId, bytes: &[u8]) -> Option<(zone::journal::He
 #[cfg(test)]
 thread_local! {
     /// How many times this thread read a journal file for the gauge, for a test.
-    pub(super) static GAUGE_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub(in crate::command) static GAUGE_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The checkpoints of the zones: those that are due, and those that failed, with the limits and
 /// the wall clock of the triggers, and the reads that the gauge `dns_journal_transactions` keeps
 /// between two samples.
 #[derive(Debug)]
-pub(super) struct Checkpoints {
-    pub(super) due: std::collections::BTreeMap<zone::ZoneId, Due>,
-    pub(super) failed: std::collections::HashMap<zone::ZoneId, Failed>,
+pub(in crate::command) struct Checkpoints {
+    pub(in crate::command) due: std::collections::BTreeMap<zone::ZoneId, Due>,
+    pub(in crate::command) failed: std::collections::HashMap<zone::ZoneId, Failed>,
     /// The size of each zone at its head, carried from update to update.
     sizes: std::collections::HashMap<zone::ZoneId, Size>,
     /// What the gauge keeps of the journal of each zone between two samples.
-    pub(super) gauge: std::collections::HashMap<zone::ZoneId, GaugeEntry>,
+    pub(in crate::command) gauge: std::collections::HashMap<zone::ZoneId, GaugeEntry>,
     /// [`GAUGE_SETTLE`], or another bound for a test.
     gauge_settle: std::time::Duration,
     /// The bound of the text of each zone at its head, carried the same way.
-    pub(super) texts: std::collections::HashMap<zone::ZoneId, super::room::TextBound>,
+    pub(in crate::command) texts: std::collections::HashMap<zone::ZoneId, super::room::TextBound>,
     /// The caps that the room of every zone is held to.
-    pub(super) caps: super::room::Caps,
+    pub(in crate::command) caps: super::room::Caps,
     limits: Limits,
     wall: fn() -> i64,
     /// The build of the checkpoint that runs, for the staging of its command.
-    pub(super) prepared: Option<Prepared>,
+    pub(in crate::command) prepared: Option<Prepared>,
 }
 
 impl Default for Checkpoints {
@@ -2407,7 +2430,7 @@ impl Default for Checkpoints {
 
 impl Checkpoints {
     /// Keep the zones that `held` says are still served, and forget the rest.
-    pub(super) fn retain(&mut self, held: impl Fn(&zone::ZoneId) -> bool) {
+    pub(in crate::command) fn retain(&mut self, held: impl Fn(&zone::ZoneId) -> bool) {
         self.due.retain(|zone, _| held(zone));
         self.failed.retain(|zone, _| held(zone));
         self.sizes.retain(|zone, _| held(zone));
@@ -2426,15 +2449,15 @@ struct Size {
 /// A zone due for a checkpoint: where its journal ended when it was noted, since when, and why.
 /// The moment of a quiet zone can lie ahead, and a tick runs no zone before its moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Due {
-    pub(super) place: state::JournalPlace,
-    pub(super) since: Instant,
-    pub(super) why: Why,
+pub(in crate::command) struct Due {
+    pub(in crate::command) place: state::JournalPlace,
+    pub(in crate::command) since: Instant,
+    pub(in crate::command) why: Why,
 }
 
 /// Why a zone is due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Why {
+pub(in crate::command) enum Why {
     /// Past a limit, or due again after a failure. A newer change does not move it.
     Limit,
     /// Quiet: it has no update policy, and its moment is five minutes after its last change. A
@@ -2448,12 +2471,12 @@ pub(super) enum Why {
 /// A checkpoint that failed: the place that was noted, when it failed, and the running revision
 /// that the tick read, where it read one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Failed {
-    pub(super) place: state::JournalPlace,
-    pub(super) at: Instant,
-    pub(super) revision: Option<u64>,
+pub(in crate::command) struct Failed {
+    pub(in crate::command) place: state::JournalPlace,
+    pub(in crate::command) at: Instant,
+    pub(in crate::command) revision: Option<u64>,
     /// The transactions past `place` that make the zone due again ([`retry_step`]).
-    pub(super) step: u64,
+    pub(in crate::command) step: u64,
 }
 
 impl Failed {

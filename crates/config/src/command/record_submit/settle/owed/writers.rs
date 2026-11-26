@@ -164,7 +164,7 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
             }
         }
         "checkpoint" => match manager.checkpoint(id, by_hand(), 130) {
-            Ok(crate::command::checkpoint::Checkpointed::Made(_)) => Ok(()),
+            Ok(crate::command::zone_files::checkpoint::Checkpointed::Made(_)) => Ok(()),
             Ok(other) => Err(format!("{other:?}")),
             Err(error) => Err(words(&error)),
         },
@@ -174,7 +174,7 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
             by_hand(),
             130,
         ) {
-            Ok(crate::command::freeze::Freeze::Made(_)) => Ok(()),
+            Ok(crate::command::zone_files::freeze::Freeze::Made(_)) => Ok(()),
             Ok(other) => Err(format!("{other:?}")),
             Err(error) => Err(words(&error)),
         },
@@ -185,7 +185,7 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
                 tadoru_core::CommandId::new("t7").unwrap(),
                 by_hand(),
                 130,
-                crate::command::thaw::ThawSerial::AsWritten,
+                crate::command::zone_files::thaw::ThawSerial::AsWritten,
             )
             .map(drop)
             .map_err(|error| words(&error)),
@@ -319,7 +319,7 @@ fn a_freeze_tries_again_at_its_second_lock() {
             .unwrap();
         let key = std::rc::Rc::new(std::cell::RefCell::new(None));
         let owed_key = std::rc::Rc::clone(&key);
-        crate::command::freeze::BETWEEN_LOCKS.with(|hook| {
+        crate::command::zone_files::freeze::BETWEEN_LOCKS.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(move |manager: &ConfigManager| {
                 match settles {
                     true => {
@@ -354,7 +354,10 @@ fn a_freeze_tries_again_at_its_second_lock() {
         match settles {
             true => {
                 assert!(
-                    matches!(frozen, Ok(crate::command::freeze::Freeze::Made(_))),
+                    matches!(
+                        frozen,
+                        Ok(crate::command::zone_files::freeze::Freeze::Made(_))
+                    ),
                     "{frozen:?}"
                 );
                 assert!(manager.owed.lock().unwrap().is_empty());
@@ -436,7 +439,7 @@ fn a_stop_at_the_try_is_answered_as_a_stop() {
                     id("t-9"),
                     by_hand(),
                     130,
-                    crate::command::thaw::ThawSerial::AsWritten,
+                    crate::command::zone_files::thaw::ThawSerial::AsWritten,
                 )
                 .map(drop)
         }),
@@ -660,7 +663,7 @@ fn due_for_room(manager: &ConfigManager, id: &zone::ZoneId) {
         .due
         .get_mut(id)
         .unwrap()
-        .why = crate::command::checkpoint::Why::Room;
+        .why = crate::command::zone_files::checkpoint::Why::Room;
 }
 
 /// The tick of the checkpoints tries every owed result right after its lock, as every generation
@@ -684,7 +687,7 @@ fn the_tick_tries_every_owed_result_right_after_its_lock() {
     due_for_room(&manager, &other);
     let ticked = manager.run_one_due_checkpoint(130, std::time::Instant::now(), false);
     assert!(
-        matches!(&ticked, Some((zone, Ok(crate::command::checkpoint::Checkpointed::Made(_)))) if *zone == example()),
+        matches!(&ticked, Some((zone, Ok(crate::command::zone_files::checkpoint::Checkpointed::Made(_)))) if *zone == example()),
         "{ticked:?}"
     );
     assert!(manager.owed_barrier(&other).is_none());
@@ -735,7 +738,7 @@ fn a_checkpoint_with_the_server_stopped_tries_nothing_once_a_server_runs() {
     let answer = std::thread::scope(|scope| {
         let waits = scope.spawn(|| {
             let barrier = Arc::clone(&barrier);
-            crate::command::checkpoint::BEFORE_STOPPED_LOCK.with(|hook| {
+            crate::command::zone_files::checkpoint::BEFORE_STOPPED_LOCK.with(|hook| {
                 *hook.borrow_mut() = Some(Box::new(move || {
                     barrier.wait();
                     barrier.wait();
@@ -769,7 +772,7 @@ fn a_checkpoint_with_the_server_stopped_tries_nothing_once_a_server_runs() {
 fn the_tick_reads_nothing_of_a_zone_that_its_try_stops() {
     let owing = owing(true);
     due_for_room(&owing.manager, &example());
-    crate::command::checkpoint::TRIGGER_READS.with(|reads| reads.set(0));
+    crate::command::zone_files::checkpoint::TRIGGER_READS.with(|reads| reads.set(0));
     let ticked = owing
         .manager
         .run_one_due_checkpoint(130, std::time::Instant::now(), false);
@@ -779,7 +782,7 @@ fn the_tick_reads_nothing_of_a_zone_that_its_try_stops() {
     assert_eq!(*zone, example());
     assert!(error.to_string().contains("stopped"), "{error}");
     assert_eq!(
-        crate::command::checkpoint::TRIGGER_READS.with(std::cell::Cell::get),
+        crate::command::zone_files::checkpoint::TRIGGER_READS.with(std::cell::Cell::get),
         0
     );
     let checkpoints = owing.manager.checkpoints.lock().unwrap();

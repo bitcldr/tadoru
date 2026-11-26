@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 use dns_proto::Serial;
 use tadoru_core::ChangeOrigin;
 
-use super::updates::{Head, ZoneRecord};
-use super::witness::{ThawCause, ThawJudged};
-use super::{Applied, Command, CommandError, CommandId, ConfigManager, Payload, UpdateFailed};
+use crate::command::updates::{Head, ZoneRecord};
+use crate::command::witness::{ThawCause, ThawJudged};
+use crate::command::{
+    Applied, Command, CommandError, CommandId, ConfigManager, Payload, UpdateFailed,
+};
 use crate::error::ConfigError;
 use crate::generation::ThawRecord;
 
@@ -116,7 +118,7 @@ impl ConfigManager {
     /// The rest of [`ConfigManager::thaw`], under the lock of the applier.
     fn thaw_locked(
         &self,
-        tried: super::updates::Tried<'_>,
+        tried: crate::command::updates::Tried<'_>,
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,
@@ -204,7 +206,7 @@ impl ConfigManager {
                 &at_freeze,
                 ZoneRecord::in_generation(&record, zone),
                 revision,
-                super::updates::ReadFor::Generation,
+                crate::command::updates::ReadFor::Generation,
             )
             .map_err(|stop| {
                 self.stop_where_it_differs(zone, &stop);
@@ -225,7 +227,7 @@ impl ConfigManager {
         for change in &changes {
             match change {
                 Payload::ReplaceFile { path, content } | Payload::CreateFile { path, content } => {
-                    let scope = super::scope_of(path);
+                    let scope = crate::command::scope_of(path);
                     edited.insert(path.clone(), (content.clone().into_bytes(), scope));
                 }
                 Payload::DeleteFile { path } => {
@@ -240,7 +242,7 @@ impl ConfigManager {
         // hides a new such backslash.
         let serial_mode = serial;
         if serial == ThawSerial::Bump {
-            super::escapes::refuse_escapes_of(&changes, &self.roots.config.path)?;
+            crate::command::escapes::refuse_escapes_of(&changes, &self.roots.config.path)?;
         }
         // The serial witness, before the record of the thaw binds its serial to the mark that the
         // generation commits: the thaw stays one frame from the head, and moves past the row of
@@ -310,7 +312,7 @@ impl ConfigManager {
             );
             edited.insert(
                 path.clone(),
-                (bumped.clone().into_bytes(), super::scope_of(&path)),
+                (bumped.clone().into_bytes(), crate::command::scope_of(&path)),
             );
             changes.push(Payload::ReplaceFile {
                 path,
@@ -333,7 +335,7 @@ impl ConfigManager {
             serial_before: frozen.serial,
             serial_after: serial,
             time: u64::try_from(now).unwrap_or(0),
-            command: super::updates::command_digest(&id),
+            command: crate::command::updates::command_digest(&id),
             bumped_from,
         };
         let applied = self.apply_locked(
@@ -369,10 +371,10 @@ impl ConfigManager {
                 from = candidate.soa().serial.value(),
                 to = to.value(),
                 witness = witness.value(),
-                reason = super::witness::reason_word(reason),
+                reason = crate::command::witness::reason_word(reason),
                 "moved the serial of a zone past the serial it served"
             );
-            super::witness::count_move(reason);
+            crate::command::witness::count_move(reason);
         }
         // The generation commits the thaw. Where its append failed, the start finishes it, and
         // the answer says why the append failed.
@@ -642,7 +644,7 @@ impl ConfigManager {
             ));
         };
         let mut taken = files.clone();
-        let scope = super::scope_of(&path);
+        let scope = crate::command::scope_of(&path);
         taken.insert(path.clone(), (text, scope));
         let parts = crate::zones::parts_in_set(root, &taken, zone)?;
         let (read, document) = crate::zones::document_of(root, zone, &parts)?;
@@ -709,7 +711,7 @@ impl ConfigManager {
     /// whatever made it: the zone is neither stopped nor unsettled, no other unfinished command
     /// comes first, the journal ends in the freeze that `thaw` follows, and the zone that `files`
     /// make is one that a thaw takes, at the serial that `thaw` records.
-    pub(super) fn check_thaw(
+    pub(in crate::command) fn check_thaw(
         &self,
         zone: &zone::ZoneId,
         thaw: &ThawRecord,
@@ -787,7 +789,7 @@ impl ConfigManager {
         let directory = Path::new(crate::zones::DIR).join(zone.as_str());
         let mut on_disk: std::collections::BTreeMap<PathBuf, Vec<u8>> =
             std::collections::BTreeMap::new();
-        super::walk_set(root, |path, contents, _| {
+        crate::command::walk_set(root, |path, contents, _| {
             if path.starts_with(&directory) && !crate::watcher::skipped(&path).is_some() {
                 on_disk.insert(path, contents);
             }
@@ -831,7 +833,7 @@ impl ConfigManager {
     /// publish that follows keeps. The journal then does not hold the thaw that the running
     /// generation commits, so every later generation is refused until a start appends it
     /// ([`ConfigManager::waiting_thaw`]).
-    pub(super) fn finish_thaw(
+    pub(in crate::command) fn finish_thaw(
         &self,
         zone: &zone::ZoneId,
         thaw: &ThawRecord,
@@ -879,7 +881,7 @@ impl ConfigManager {
     /// the journals. Empty where no generation runs, or where its pointer or its record does not
     /// read: the scan then reads the marks as not known, and keeps every waiting command. The
     /// recovery tries the thaws again after its loop, where the generation reads again.
-    pub(super) fn finish_running_thaws(&self) -> Vec<zone::ZoneId> {
+    pub(in crate::command) fn finish_running_thaws(&self) -> Vec<zone::ZoneId> {
         #[cfg(test)]
         if FAIL_RUNNING_THAWS.with(|fail| fail.replace(false)) {
             return Vec::new();
@@ -900,7 +902,7 @@ impl ConfigManager {
     /// the freeze of the thaw, or past which the ledger knows a transaction, is left to the
     /// replay, which stops the zone for its reason. A torn frame after the freeze is the torn
     /// append of the thaw, and is cut first.
-    pub(super) fn finish_thaws(
+    pub(in crate::command) fn finish_thaws(
         &self,
         generation: &crate::generation::ConfigGeneration,
     ) -> Vec<zone::ZoneId> {
@@ -934,7 +936,7 @@ impl ConfigManager {
     /// for it: the journal is the one that the marks of the zone name, its last whole transaction
     /// is the freeze that the thaw follows, from the serial of the thaw, and the ledger knows
     /// nothing past the freeze. The same predicate reads the journal of a generation that waits
-    /// ([`super::updates::thaw_pending`]). A torn frame after the freeze is the torn append of the
+    /// ([`crate::command::updates::thaw_pending`]). A torn frame after the freeze is the torn append of the
     /// thaw, and is cut first.
     fn append_waiting_thaw(
         &self,
@@ -966,7 +968,7 @@ impl ConfigManager {
             return Ok(Waits::Holds);
         }
         let id = reading.header.id.octets();
-        if !super::updates::thaw_pending(&reading, marks, thaw) {
+        if !crate::command::updates::thaw_pending(&reading, marks, thaw) {
             return Ok(Waits::Not(
                 "the journal is not the one that the generation marks, or does not end in the \
                  freeze of the thaw"
@@ -995,8 +997,8 @@ impl ConfigManager {
                 "a thaw is appended, and the ledger did not take its place"
             );
         }
-        let history = super::updates::history_step(
-            super::updates::history_of(&reading),
+        let history = crate::command::updates::history_step(
+            crate::command::updates::history_of(&reading),
             thaw.sequence,
             &checksum,
         );
@@ -1017,7 +1019,7 @@ impl ConfigManager {
     }
 
     /// [`ConfigManager::waiting_thaw`], with the record of the thaw that waits.
-    pub(super) fn waiting_thaw_record(
+    pub(in crate::command) fn waiting_thaw_record(
         &self,
     ) -> Result<Option<(zone::ZoneId, ThawRecord, String)>, CommandError> {
         let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
@@ -1115,7 +1117,7 @@ impl ConfigManager {
                 .iter()
                 .any(|ours| ours.zone == zone.as_str() && ours == marks);
         same && !matches!(reading.end, zone::journal::End::Damaged { .. })
-            && super::updates::thaw_pending(reading, marks, thaw)
+            && crate::command::updates::thaw_pending(reading, marks, thaw)
             && !self.knows_past(reading.header.id.octets(), thaw.sequence.saturating_sub(1))
     }
 
@@ -1227,7 +1229,10 @@ impl ConfigManager {
     /// here, as on a new machine: the zone starts from its restored files, and the revision that
     /// it records holds no thaw. Every other change, and an `Adopt` beside a journal,
     /// waits as before.
-    pub(super) fn no_waiting_thaw_for(&self, payload: &Payload) -> Result<(), CommandError> {
+    pub(in crate::command) fn no_waiting_thaw_for(
+        &self,
+        payload: &Payload,
+    ) -> Result<(), CommandError> {
         if matches!(payload, Payload::Adopt) && self.waiting_thaws_have_no_journal()? {
             return Ok(());
         }
@@ -1248,7 +1253,7 @@ impl ConfigManager {
     }
 
     /// Refuse a change while a thaw waits for the start ([`ConfigManager::waiting_thaw`]).
-    pub(super) fn no_waiting_thaw(&self) -> Result<(), CommandError> {
+    pub(in crate::command) fn no_waiting_thaw(&self) -> Result<(), CommandError> {
         match self.waiting_thaw()? {
             Some((zone, why)) => Err(CommandError::Invalid(ConfigError::invalid(
                 &self.roots.config.path,
@@ -1298,13 +1303,13 @@ fn holds_thaw(
 thread_local! {
     /// Set by a test to put another journal of the zone, with the same transactions and another
     /// id, in place of its journal before the next append of a thaw.
-    pub(super) static REPLACE_BEFORE_THAW_APPEND: std::cell::Cell<bool> =
+    pub(in crate::command) static REPLACE_BEFORE_THAW_APPEND: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
 }
 
 /// The journal at `path` written again with another id, for a test.
 #[cfg(test)]
-pub(super) fn replace_journal_for_a_test(path: &std::path::Path) {
+pub(in crate::command) fn replace_journal_for_a_test(path: &std::path::Path) {
     let Ok(bytes) = std::fs::read(path) else {
         return;
     };
@@ -1329,7 +1334,7 @@ pub(super) fn replace_journal_for_a_test(path: &std::path::Path) {
 thread_local! {
     /// Whether the next read of the running generation before the scan of the recovery fails on
     /// this thread, as a read error of a moment fails it, for a test.
-    pub(super) static FAIL_RUNNING_THAWS: std::cell::Cell<bool> = const {
+    pub(in crate::command) static FAIL_RUNNING_THAWS: std::cell::Cell<bool> = const {
         std::cell::Cell::new(false)
     };
 }
@@ -1337,7 +1342,7 @@ thread_local! {
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 thread_local! {
     /// Set by a test to fail the next append of a thaw.
-    pub(super) static FAIL_THAW_APPEND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(in crate::command) static FAIL_THAW_APPEND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Fail the next append of a thaw on this thread, for a test of the binary, which cannot fill a
@@ -1357,7 +1362,7 @@ fn fail_next_thaw_append_for_tests() {}
 /// `serial` and nothing else changed ([`zone::Document::apply`]): the thaw with `--serial-bump` and
 /// the rollback both move a serial this way. `None` where the zone holds no SOA record. A text that
 /// `$INCLUDE` splits holds no whole zone to rewrite, and is the error.
-pub(super) fn serial_moved(
+pub(in crate::command) fn serial_moved(
     read: &zone::Zone,
     document: &zone::Document,
     serial: Serial,

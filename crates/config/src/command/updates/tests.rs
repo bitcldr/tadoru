@@ -10,7 +10,7 @@ mod stub_patch;
 mod stub_property;
 mod stub_rollback;
 
-use super::super::checkpoint::{
+use super::super::zone_files::checkpoint::{
     CHECKPOINT_RETRY_SECONDS, CHECKPOINT_RETRY_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS,
 };
 use super::super::{CutDecision, Gone, JournalCommandError, RemakeDecision};
@@ -1958,7 +1958,7 @@ fn an_update_past_the_room_of_a_zone_file_is_refused() {
 #[test]
 fn the_bound_of_a_zone_is_carried_from_update_to_update() {
     let (_dir, manager, live) = serving();
-    let counts = || super::super::room::TEXT_COUNTS.with(std::cell::Cell::get);
+    let counts = || super::super::zone_files::room::TEXT_COUNTS.with(std::cell::Cell::get);
     let start = counts();
     for (name, label) in [("u1", "h1"), ("u2", "h2"), ("u3", "h3")] {
         manager
@@ -2526,7 +2526,7 @@ fn a_dry_run_says_what_the_save_says() {
         records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
     )
     .unwrap();
-    super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
+    super::super::zone_files::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
     manager
         .thaw(
             &example_test(),
@@ -2967,7 +2967,7 @@ fn with_no_live_snapshot_an_edit_that_lowers_the_room_still_passes() {
 
 /// How many times this thread warned that a rollback or a restore passes the room of the set.
 fn room_warnings() -> usize {
-    super::super::room::ROOM_WARNINGS.with(std::cell::Cell::get)
+    super::super::zone_files::room::ROOM_WARNINGS.with(std::cell::Cell::get)
 }
 
 /// A rollback past the room of the set activates with a warning: a rollback is the way out of
@@ -3151,7 +3151,7 @@ fn a_generation_counts_no_bound_that_an_update_carried() {
     manager
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
-    let counts = || super::super::room::TEXT_COUNTS.with(std::cell::Cell::get);
+    let counts = || super::super::zone_files::room::TEXT_COUNTS.with(std::cell::Cell::get);
     let start = counts();
     generation(&manager, "n1", sized_note("n1", 10), 210);
     generation(&manager, "n2", sized_note("n2", 10), 220);
@@ -4309,7 +4309,7 @@ fn the_gauge_counts_the_transactions_past_the_base() {
     manager.set_gauge_settle_for_tests(std::time::Duration::ZERO);
     let id = example_test();
     let count = || manager.journal_transactions().get(&id).copied();
-    let reads = || super::super::checkpoint::GAUGE_READS.with(std::cell::Cell::get);
+    let reads = || super::super::zone_files::checkpoint::GAUGE_READS.with(std::cell::Cell::get);
     assert_eq!(count(), Some(Count(0)), "no journal yet");
     for n in 0..3 {
         update_n(&manager, n, 200 + i64::try_from(n).unwrap());
@@ -4439,7 +4439,7 @@ fn the_gauge_reads_a_journal_that_changed_a_moment_ago_again() {
     let (dir, manager, _live) = serving();
     let id = example_test();
     let count = || manager.journal_transactions().get(&id).copied();
-    let reads = || super::super::checkpoint::GAUGE_READS.with(std::cell::Cell::get);
+    let reads = || super::super::zone_files::checkpoint::GAUGE_READS.with(std::cell::Cell::get);
     update_n(&manager, 0, 200);
     let before = reads();
     assert_eq!(count(), Some(Count(1)));
@@ -4752,12 +4752,12 @@ fn a_failed_large_zone_is_tried_again_after_fewer_transactions() {
 #[test]
 fn an_update_counts_the_records_of_its_zone_once() {
     let (_dir, manager, _live) = serving();
-    super::super::checkpoint::RECORD_COUNTS.with(|counts| counts.set(0));
+    super::super::zone_files::checkpoint::RECORD_COUNTS.with(|counts| counts.set(0));
     for n in 0..3 {
         update_n(&manager, n, 200);
     }
     assert_eq!(
-        super::super::checkpoint::RECORD_COUNTS.with(std::cell::Cell::get),
+        super::super::zone_files::checkpoint::RECORD_COUNTS.with(std::cell::Cell::get),
         1
     );
 }
@@ -5033,7 +5033,7 @@ fn another_journal_retries_at_once_and_a_deleted_zone_is_no_longer_due() {
     };
     manager.checkpoints.lock().unwrap().failed.insert(
         example_test(),
-        super::super::checkpoint::Failed {
+        super::super::zone_files::checkpoint::Failed {
             place: place(1, 50),
             at: std::time::Instant::now(),
             revision: manager.generations.current().unwrap(),
@@ -5067,13 +5067,13 @@ fn another_journal_retries_at_once_and_a_deleted_zone_is_no_longer_due() {
 
 /// The replays and the builds of the checkpoints of this thread, from zero.
 fn checkpoint_counts_from_zero() {
-    super::super::checkpoint::CHECKPOINT_REPLAYS.with(|replays| replays.set(0));
-    super::super::checkpoint::CHECKPOINT_BUILDS.with(|builds| builds.set(0));
+    super::super::zone_files::checkpoint::CHECKPOINT_REPLAYS.with(|replays| replays.set(0));
+    super::super::zone_files::checkpoint::CHECKPOINT_BUILDS.with(|builds| builds.set(0));
 }
 
 /// The replays of the checkpoints of this thread since [`checkpoint_counts_from_zero`].
 fn checkpoint_replays() -> usize {
-    super::super::checkpoint::CHECKPOINT_REPLAYS.with(std::cell::Cell::get)
+    super::super::zone_files::checkpoint::CHECKPOINT_REPLAYS.with(std::cell::Cell::get)
 }
 
 /// Delete the journal of `dir`, start again, and say whether the zone serves `labels`. The
@@ -5243,7 +5243,7 @@ fn a_thaw_of_a_zone_whose_journal_differs_stops_it() {
             crate::command::tests::by_hand(),
             210,
         ),
-        Ok(super::super::freeze::Freeze::Made(_))
+        Ok(super::super::zone_files::freeze::Freeze::Made(_))
     ));
     with_another_history(&manager);
     let refused = manager
@@ -5252,7 +5252,7 @@ fn a_thaw_of_a_zone_whose_journal_differs_stops_it() {
             tadoru_core::CommandId::new("t1").unwrap(),
             crate::command::tests::by_hand(),
             250,
-            super::super::thaw::ThawSerial::AsWritten,
+            super::super::zone_files::thaw::ThawSerial::AsWritten,
         )
         .unwrap_err()
         .to_string();
@@ -5273,7 +5273,7 @@ fn a_checkpoint_builds_its_files_once() {
         Ok(super::super::Checkpointed::Made(_))
     ));
     assert_eq!(
-        super::super::checkpoint::CHECKPOINT_BUILDS.with(std::cell::Cell::get),
+        super::super::zone_files::checkpoint::CHECKPOINT_BUILDS.with(std::cell::Cell::get),
         1
     );
 }
@@ -5284,7 +5284,7 @@ fn a_checkpoint_builds_its_files_once() {
 fn a_checkpoint_that_panics_keeps_no_build() {
     let (_dir, manager, _live) = serving();
     update_n(&manager, 0, 200);
-    super::super::checkpoint::PANIC_BEFORE_STAGING.with(|panic| panic.set(true));
+    super::super::zone_files::checkpoint::PANIC_BEFORE_STAGING.with(|panic| panic.set(true));
     let checkpointed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 250)
     }));
@@ -5986,7 +5986,7 @@ fn a_triggered_checkpoint_of_a_frozen_zone_is_refused() {
             &example_test(),
             400,
             current,
-            super::super::checkpoint::Asked::Trigger,
+            super::super::zone_files::checkpoint::Asked::Trigger,
         )
         .expect_err("a trigger takes no frozen zone");
     assert!(error.to_string().contains("frozen"), "{error}");
@@ -6603,7 +6603,7 @@ fn the_applier_refuses_a_thaw_of_a_stopped_zone() {
 #[test]
 fn a_journal_put_in_place_before_the_append_takes_no_thaw() {
     let (dir, manager, live, frozen) = frozen_serving();
-    super::super::thaw::REPLACE_BEFORE_THAW_APPEND.with(|replace| replace.set(true));
+    super::super::zone_files::thaw::REPLACE_BEFORE_THAW_APPEND.with(|replace| replace.set(true));
     manager
         .submit(
             thaw_command(
@@ -6771,7 +6771,7 @@ fn a_thaw_whose_append_fails_says_that_the_start_finishes_it() {
         records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
     )
     .unwrap();
-    super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
+    super::super::zone_files::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
     let super::super::Thaw::Unfinished { applied, why } = manager
         .thaw(
             &example_test(),
@@ -8059,7 +8059,7 @@ fn a_cut_at_a_freeze_that_a_thaw_waits_for_is_refused() {
         records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
     )
     .unwrap();
-    super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
+    super::super::zone_files::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
     let super::super::Thaw::Unfinished { .. } = manager
         .thaw(
             &example_test(),
@@ -8970,7 +8970,7 @@ fn a_restore_holds_only_a_frozen_zone_that_a_thaw_takes() {
         records_at(frozen.serial.plus(1).value(), "new IN A 192.0.2.9\n"),
     )
     .unwrap();
-    super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
+    super::super::zone_files::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
     manager
         .thaw(
             &example_test(),
@@ -9135,7 +9135,7 @@ fn a_thaw_of_a_zone_that_cannot_take_one_is_refused() {
 #[test]
 fn a_thaw_that_cannot_be_appended_stops_the_zone_and_holds_back_generations() {
     let (dir, manager, live, frozen) = frozen_serving();
-    super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
+    super::super::zone_files::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
     let applied = manager
         .submit(
             thaw_command(
@@ -9339,7 +9339,7 @@ fn started(dir: &tempfile::TempDir) -> (ConfigManager, Arc<Live>, super::super::
 /// freeze, as a crash between the flip and the append leaves it.
 pub(in crate::command) fn thaw_not_appended() -> (tempfile::TempDir, zone::journal::Frozen) {
     let (dir, manager, _live, frozen) = frozen_serving();
-    super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
+    super::super::zone_files::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
     manager
         .submit(
             thaw_command(
@@ -9393,8 +9393,8 @@ fn a_thaw_that_waits_holds_back_every_change_in_every_process() {
     // The recovery tries the thaw twice: before the commands without a revision, and after
     // its loop. Neither appends it here.
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
-    super::super::thaw::FAIL_RUNNING_THAWS.with(|fail| fail.set(true));
-    super::super::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
+    super::super::zone_files::thaw::FAIL_RUNNING_THAWS.with(|fail| fail.set(true));
+    super::super::zone_files::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
     assert!(manager.recover(530).unwrap().thawed.is_empty());
     held_back(&manager, 540);
     drop(manager);
@@ -9444,9 +9444,9 @@ fn a_failed_read_before_the_scan_does_not_skip_the_thaw() {
         .control
         .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 450)
         .unwrap();
-    super::super::thaw::FAIL_RUNNING_THAWS.with(|fail| fail.set(true));
+    super::super::zone_files::thaw::FAIL_RUNNING_THAWS.with(|fail| fail.set(true));
     let recovered = manager.recover(500).unwrap();
-    super::super::thaw::FAIL_RUNNING_THAWS.with(|fail| fail.set(false));
+    super::super::zone_files::thaw::FAIL_RUNNING_THAWS.with(|fail| fail.set(false));
     assert_eq!(recovered.thawed, [example_test()], "{recovered:?}");
     assert_eq!(recovered.waiting, [id("u1")]);
     assert_eq!(
@@ -9537,7 +9537,7 @@ fn a_cut_that_keeps_the_thaw_ends_the_wait() {
 #[test]
 fn a_remake_of_a_swapped_journal_ends_the_wait() {
     let (dir, _frozen) = thaw_not_appended();
-    super::super::thaw::replace_journal_for_a_test(&journal(&dir));
+    super::super::zone_files::thaw::replace_journal_for_a_test(&journal(&dir));
     let (manager, live, recovered) = started(&dir);
     assert!(recovered.thawed.is_empty());
     assert!(example_served(&live).stopped().is_some());
@@ -11045,7 +11045,7 @@ fn a_listed_zone_is_quiet_only_with_an_anchor() {
     let why = manager.checkpoints.lock().unwrap().due[&example_test()].why;
     assert_eq!(
         why,
-        super::super::checkpoint::Why::Quiet,
+        super::super::zone_files::checkpoint::Why::Quiet,
         "a listed zone with the anchor of a remake"
     );
 }
@@ -11147,7 +11147,7 @@ fn a_quiet_zone_runs_five_minutes_after_a_change_past_a_checkpoint_by_hand() {
     );
     assert_eq!(
         manager.checkpoints.lock().unwrap().due[&example_test()].why,
-        super::super::checkpoint::Why::Quiet,
+        super::super::zone_files::checkpoint::Why::Quiet,
         "put back"
     );
     quiet_ran(&manager, manager.run_one_due_checkpoint(600, ready, false));
@@ -11300,13 +11300,13 @@ fn a_stale_entry_ahead_of_a_ripe_one_leaves_the_tick_to_it() {
     let ripe = ready_of(&manager);
     manager.checkpoints.lock().unwrap().due.insert(
         other.clone(),
-        super::super::checkpoint::Due {
+        super::super::zone_files::checkpoint::Due {
             place: state::JournalPlace {
                 journal: [0; 16],
                 sequence: 0,
             },
             since: ripe.checked_sub(std::time::Duration::from_secs(1)).unwrap(),
-            why: super::super::checkpoint::Why::Limit,
+            why: super::super::zone_files::checkpoint::Why::Limit,
         },
     );
     quiet_ran(
@@ -11356,7 +11356,7 @@ fn a_zone_of_this_build_is_never_one_whose_policy_went() {
         .unwrap()
         .with_policy(policy);
     let before = zone::Zones::new(vec![operators], zone::Served::Upstream).unwrap();
-    assert!(super::super::checkpoint::policy_removed(&before, &after).is_empty());
+    assert!(super::super::zone_files::checkpoint::policy_removed(&before, &after).is_empty());
 }
 
 /// A journal made again past a real checkpoint reads as lost past the floor of the remake. The

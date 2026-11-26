@@ -3,7 +3,7 @@
 //!
 //! A checkpoint writes the zone at its head as `records.zone` in a generation, and the generation
 //! holds one master file to [`crate::MAX_ZONE_FILE_BYTES`] and the whole configuration to
-//! [`super::MAX_TOTAL_BYTES`]. A change of records makes no generation, so nothing else holds it
+//! [`crate::command::MAX_TOTAL_BYTES`]. A change of records makes no generation, so nothing else holds it
 //! to either. [`zone::Zone::text_bound`] bounds the export of a zone. A checkpoint writes the
 //! export, or a kept text that fits the room that the other zones leave. So a change that leaves
 //! every zone within the file and the set within the whole leaves every checkpoint writable.
@@ -11,22 +11,22 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use super::updates::Head;
-use super::{ConfigManager, UpdateFailed};
+use crate::command::updates::Head;
+use crate::command::{ConfigManager, UpdateFailed};
 use crate::generation::{ConfigGeneration, FileEntry, FileSet};
 
 /// The caps of the room: one master file, and the whole configuration. A test sets smaller ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Caps {
-    pub(super) file: u64,
-    pub(super) set: u64,
+pub(in crate::command) struct Caps {
+    pub(in crate::command) file: u64,
+    pub(in crate::command) set: u64,
 }
 
 impl Default for Caps {
     fn default() -> Self {
         Self {
             file: crate::MAX_ZONE_FILE_BYTES,
-            set: super::MAX_TOTAL_BYTES,
+            set: crate::command::MAX_TOTAL_BYTES,
         }
     }
 }
@@ -35,7 +35,7 @@ impl Default for Caps {
 /// up to it, or none at its files, and the digests of its `records.zone` and its `zone.toml`. The
 /// zone served is a function of these, so a revision that changes none of them keeps the bound.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct BoundKey {
+pub(in crate::command) struct BoundKey {
     place: Option<(state::JournalPlace, [u8; 32])>,
     records: [u8; 32],
     meta: [u8; 32],
@@ -43,7 +43,7 @@ pub(super) struct BoundKey {
 
 /// [`zone::Zone::text_bound`] of a zone as this process served it, under the key it was counted for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct TextBound {
+pub(in crate::command) struct TextBound {
     key: BoundKey,
     octets: u64,
 }
@@ -51,7 +51,7 @@ pub(super) struct TextBound {
 /// The bound of a zone after a change, with the files it was counted for, which the place of the
 /// append completes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Carried {
+pub(in crate::command) struct Carried {
     key: BoundKey,
     octets: u64,
 }
@@ -59,14 +59,14 @@ pub(super) struct Carried {
 impl Carried {
     /// The bound that the change carries, for a test.
     #[cfg(test)]
-    pub(super) fn octets(&self) -> u64 {
+    pub(in crate::command) fn octets(&self) -> u64 {
         self.octets
     }
 }
 
 /// Why a change leaves no room for a checkpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum NoRoom {
+pub(in crate::command) enum NoRoom {
     /// The zone after passes one master file. Only an edit of the zone makes room.
     File(String),
     /// The set after passes the whole configuration. A checkpoint of a zone in `due` makes room.
@@ -153,15 +153,15 @@ fn counted(zone: &zone::Zone) -> u64 {
 
 /// The running revision of a generation, and whether the generation leaves a zone as that revision
 /// holds it.
-pub(super) type Running<'a> = (
+pub(in crate::command) type Running<'a> = (
     Option<&'a ConfigGeneration>,
     &'a dyn Fn(&zone::ZoneId) -> bool,
 );
 
 /// Who asks for the count of the room of a generation: the write path with the payload of the
 /// command, the recovery of a staged revision, whose payload no row keeps, or a dry run.
-pub(super) enum Check<'a> {
-    Write(&'a super::Payload),
+pub(in crate::command) enum Check<'a> {
+    Write(&'a crate::command::Payload),
     Recovery,
     /// A dry run of a hand edit: refused as `Write` is, and
     /// it notes no zone due for room and keeps no bound of a text, so the next save finds the
@@ -232,7 +232,7 @@ fn past_file(text: u64, file: u64) -> u64 {
 
 impl ConfigManager {
     /// The caps of the room.
-    pub(super) fn room_caps(&self) -> Caps {
+    pub(in crate::command) fn room_caps(&self) -> Caps {
         self.checkpoints
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -241,7 +241,7 @@ impl ConfigManager {
 
     /// Make the caps of the room `file` and `set`, for a test whose zones hold a few records.
     #[cfg(test)]
-    pub(super) fn set_room_for_tests(&self, file: u64, set: u64) {
+    pub(in crate::command) fn set_room_for_tests(&self, file: u64, set: u64) {
         self.checkpoints
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -280,7 +280,7 @@ impl ConfigManager {
 
     /// The bound of the text of zone `id` that this process keeps, for a test.
     #[cfg(test)]
-    pub(super) fn kept_text_bound(&self, id: &zone::ZoneId) -> Option<u64> {
+    pub(in crate::command) fn kept_text_bound(&self, id: &zone::ZoneId) -> Option<u64> {
         self.checkpoints
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -292,7 +292,7 @@ impl ConfigManager {
     /// The digest of the journal in the key of the bound of `id` that this process keeps, for a
     /// test.
     #[cfg(test)]
-    pub(super) fn kept_history(&self, id: &zone::ZoneId) -> Option<[u8; 32]> {
+    pub(in crate::command) fn kept_history(&self, id: &zone::ZoneId) -> Option<[u8; 32]> {
         self.checkpoints
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -305,7 +305,7 @@ impl ConfigManager {
     /// Keep `octets` as the bound of `id` at its head and its files, for a test that makes the
     /// kept bound drift.
     #[cfg(test)]
-    pub(super) fn set_text_bound_for_tests(&self, id: &zone::ZoneId, octets: u64) {
+    pub(in crate::command) fn set_text_bound_for_tests(&self, id: &zone::ZoneId, octets: u64) {
         if let Some(kept) = self
             .checkpoints
             .lock()
@@ -319,7 +319,7 @@ impl ConfigManager {
 
     /// Move the key of the cached text bound of zone `id` at `place` from the history `old` to
     /// `new`, as the prune of its journal moves its head. A bound under another key stays as it is.
-    pub(super) fn move_text_bound(
+    pub(in crate::command) fn move_text_bound(
         &self,
         id: &zone::ZoneId,
         place: state::JournalPlace,
@@ -348,7 +348,7 @@ impl ConfigManager {
 
     /// Keep the bound that `carried` holds for the zone `id` after its append at `place`, where the
     /// journal up to it has the digest `history`.
-    pub(super) fn note_carried(
+    pub(in crate::command) fn note_carried(
         &self,
         id: &zone::ZoneId,
         carried: Carried,
@@ -363,7 +363,7 @@ impl ConfigManager {
 
     /// Keep the bound `octets` of the zone `id` that a checkpoint at `place` writes as `records`,
     /// with its `zone.toml` as `meta`, so the next revision does not count it again.
-    pub(super) fn note_checkpointed_bound(
+    pub(in crate::command) fn note_checkpointed_bound(
         &self,
         id: &zone::ZoneId,
         place: (state::JournalPlace, [u8; 32]),
@@ -502,7 +502,7 @@ impl ConfigManager {
     /// change whose zone after writes a shorter export passes, so a zone past a cap can shrink.
     /// A bound that does not hold the change is a drift, which refuses the change and drops the
     /// bound, so the next update counts it again.
-    pub(super) fn room_after(
+    pub(in crate::command) fn room_after(
         &self,
         id: &zone::ZoneId,
         (before, after): (&zone::Zone, &zone::Zone),
@@ -588,7 +588,7 @@ impl ConfigManager {
     /// The most octets that the checkpoint of `id` keeps as its text: one master file, and what
     /// the whole configuration leaves once every other zone with updates is checkpointed. Zero
     /// where the others leave nothing, so the checkpoint writes the export.
-    pub(super) fn checkpoint_room(
+    pub(in crate::command) fn checkpoint_room(
         &self,
         id: &zone::ZoneId,
         published: &crate::live::Snapshot,
@@ -623,7 +623,10 @@ impl ConfigManager {
         &self,
         keep: bool,
         (files, marks): (&FileSet, &crate::generation::Marks),
-        (snapshot, replay): (&crate::live::Snapshot, &super::updates::GenerationReplay),
+        (snapshot, replay): (
+            &crate::live::Snapshot,
+            &crate::command::updates::GenerationReplay,
+        ),
         (parent, unchanged): Running<'_>,
     ) -> GenerationCount {
         use sha2::Digest as _;
@@ -849,7 +852,11 @@ impl ConfigManager {
 
     /// The room of the whole set of the running revision `parent`, as the writers count it, where
     /// the live snapshot serves that revision. A bound counted here is kept only with `keep`.
-    pub(super) fn running_set(&self, parent: &ConfigGeneration, keep: bool) -> Option<u64> {
+    pub(in crate::command) fn running_set(
+        &self,
+        parent: &ConfigGeneration,
+        keep: bool,
+    ) -> Option<u64> {
         let live = self.live.as_ref()?.snapshot();
         if live.revision != parent.revision {
             return None;
@@ -874,16 +881,21 @@ impl ConfigManager {
     /// counted at all. It never leaves the count past the whole configuration: it keeps a text
     /// only where it fits what the others leave, and otherwise writes the export, which its bound
     /// holds.
-    pub(super) fn check_generation_room(
+    pub(in crate::command) fn check_generation_room(
         &self,
         check: Check<'_>,
         set: (&FileSet, &crate::generation::Marks),
-        served: (&crate::live::Snapshot, &super::updates::GenerationReplay),
+        served: (
+            &crate::live::Snapshot,
+            &crate::command::updates::GenerationReplay,
+        ),
         running: Running<'_>,
-    ) -> Result<(), super::CommandError> {
+    ) -> Result<(), crate::command::CommandError> {
         let warn_only = match check {
-            Check::Write(super::Payload::Checkpoint { .. }) => return Ok(()),
-            Check::Write(super::Payload::Rollback { .. } | super::Payload::Adopt)
+            Check::Write(crate::command::Payload::Checkpoint { .. }) => return Ok(()),
+            Check::Write(
+                crate::command::Payload::Rollback { .. } | crate::command::Payload::Adopt,
+            )
             | Check::Recovery => true,
             Check::Write(_) | Check::Dry => false,
         };
@@ -922,18 +934,20 @@ impl ConfigManager {
             ROOM_WARNINGS.with(|warnings| warnings.set(warnings.get() + 1));
             return Ok(());
         }
-        Err(super::CommandError::Invalid(crate::ConfigError::invalid(
-            &self.roots.config.path,
-            "configuration",
-            room_problem(&count, caps, "Make the configuration smaller."),
-        )))
+        Err(crate::command::CommandError::Invalid(
+            crate::ConfigError::invalid(
+                &self.roots.config.path,
+                "configuration",
+                room_problem(&count, caps, "Make the configuration smaller."),
+            ),
+        ))
     }
 }
 
 #[cfg(test)]
 thread_local! {
     /// How many times this thread counted the bound of a zone record by record.
-    pub(super) static TEXT_COUNTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(in crate::command) static TEXT_COUNTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times this thread warned that a rollback or a restore passes the room of the set.
-    pub(super) static ROOM_WARNINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(in crate::command) static ROOM_WARNINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

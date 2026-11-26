@@ -11,8 +11,8 @@ use tadoru_core::{ChangeOrigin, CommandState};
 use zone::journal::Frozen;
 
 use super::checkpoint::Asked;
-use super::updates::{Append, Bound, Head};
-use super::{CommandError, CommandId, ConfigManager, UpdateFailed};
+use crate::command::updates::{Append, Bound, Head};
+use crate::command::{CommandError, CommandId, ConfigManager, UpdateFailed};
 use crate::error::ConfigError;
 
 /// What a freeze did ([`ConfigManager::freeze`]).
@@ -27,7 +27,7 @@ pub enum Freeze {
 #[cfg(test)]
 thread_local! {
     /// What a test runs once in a freeze, between its two locks of the applier.
-    pub(super) static BETWEEN_LOCKS: std::cell::RefCell<Option<BetweenLocks>> =
+    pub(in crate::command) static BETWEEN_LOCKS: std::cell::RefCell<Option<BetweenLocks>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -127,7 +127,7 @@ impl ConfigManager {
     /// the lock of the applier that the caller holds. An id that the ledger holds already, as a
     /// command that came this far, keeps its row. Where the row cannot be written, the error of
     /// the ledger is the answer, so no retry meets a key that holds nothing.
-    pub(super) fn kept_refusal(
+    pub(in crate::command) fn kept_refusal(
         &self,
         keyed: bool,
         id: &CommandId,
@@ -146,7 +146,7 @@ impl ConfigManager {
     }
 
     /// Record command `id` as failed with `problem`, where the ledger holds no row of it yet.
-    pub(super) fn keep_refused(
+    pub(in crate::command) fn keep_refused(
         &self,
         id: &CommandId,
         origin: &ChangeOrigin,
@@ -162,7 +162,7 @@ impl ConfigManager {
         Ok(())
     }
 
-    /// Close the queue of updates of zone `zone` until the guard drops ([`super::UpdatesWaiting`]).
+    /// Close the queue of updates of zone `zone` until the guard drops ([`crate::command::UpdatesWaiting`]).
     /// Without the hook there is no queue to close.
     fn close_updates<'m>(&'m self, zone: &zone::ZoneId) -> Option<ClosedQueue<'m>> {
         let updates = self.updates_waiting.as_deref()?;
@@ -174,7 +174,7 @@ impl ConfigManager {
     }
 
     /// Wait, outside the lock of the applier, until no update of zone `zone` waits in the queue of
-    /// the query path, at most for the deadline of an update ([`super::UpdatesWaiting`]). The
+    /// the query path, at most for the deadline of an update ([`crate::command::UpdatesWaiting`]). The
     /// updates take the lock in the meantime and apply. The queue is closed while this waits, so
     /// the count only falls. Where it is still not empty at the deadline, the freeze goes on, and
     /// an update that comes to the applier after it is refused with the code 18 of a frozen zone.
@@ -259,7 +259,7 @@ impl ConfigManager {
     /// The rest of [`ConfigManager::freeze`], under the lock of the applier, on `revision`.
     fn freeze_locked(
         &self,
-        tried: &mut super::updates::AfterTry<'_>,
+        tried: &mut crate::command::updates::AfterTry<'_>,
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,
@@ -281,9 +281,9 @@ impl ConfigManager {
             .replay_one(
                 &zones_dir,
                 &served,
-                super::updates::ZoneRecord::in_generation(&record, zone),
+                crate::command::updates::ZoneRecord::in_generation(&record, zone),
                 revision,
-                super::updates::ReadFor::Generation,
+                crate::command::updates::ReadFor::Generation,
             )
             .map_err(|stop| {
                 self.stop_where_it_differs(zone, &stop);
@@ -379,7 +379,7 @@ impl ConfigManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(zone.clone(), frozen);
         // A freeze changes no record, and its point moves.
-        self.times_queue(super::record_times::Pending::Kept(zone.clone()));
+        self.times_queue(crate::command::record_times::Pending::Kept(zone.clone()));
         // The zone is unsettled until the publish returns, as after the append of an update: a
         // zones hook that panics leaves the freeze on the disk and the query path thawed, and the
         // next update meets the unsettled zone rather than the thawed one.
@@ -429,7 +429,7 @@ impl ConfigManager {
     /// Whether the files of zone `zone` wait for its thaw, as a writer of them reads it. After a
     /// replay, the start's or a generation's, the frozen state that it published says, and nothing
     /// is read. Before one, as in the pass of the start, the journal says, read as the replay
-    /// reads it ([`super::updates::freeze_in`]). Only a journal that is not there says that the
+    /// reads it ([`crate::command::updates::freeze_in`]). Only a journal that is not there says that the
     /// zone is not frozen: a journal that does not read, that holds another zone, that is damaged,
     /// or whose marks are out of order holds the files, and the replay says what the zone is.
     ///
@@ -468,7 +468,7 @@ impl ConfigManager {
             Ok(bytes) => bytes,
             Err(error) => return Held::Unread(format!("the journal cannot be read: {error}")),
         };
-        match super::updates::freeze_in(zone, &bytes) {
+        match crate::command::updates::freeze_in(zone, &bytes) {
             Ok(Some(frozen)) => Held::Frozen(frozen),
             // Its doubt is the replay's to read, with the chain, the marks and the base that the
             // replay checks: the files wait for it.
@@ -531,7 +531,7 @@ impl ConfigManager {
     /// command of a revision, or one without a revision that names `zone` or no zone, which waits
     /// for every zone. The command `except`, which asks, is none of them. `None` where
     /// none does.
-    pub(super) fn waiting_command(
+    pub(in crate::command) fn waiting_command(
         &self,
         zone: &zone::ZoneId,
         except: Option<&CommandId>,
@@ -546,7 +546,7 @@ impl ConfigManager {
     }
 
     /// The row of the unfinished command that [`ConfigManager::waiting_command`] names.
-    pub(super) fn waiting_row(
+    pub(in crate::command) fn waiting_row(
         &self,
         zone: &zone::ZoneId,
         except: Option<&CommandId>,
@@ -597,7 +597,7 @@ impl ConfigManager {
     /// Whether the journal of `zone` holds a change transaction past the point that its files
     /// hold under revision `revision`: the floor of its chain, the base of its marks, or else the
     /// base of its header. A zone with no journal holds none.
-    pub(super) fn changes_past_base(
+    pub(in crate::command) fn changes_past_base(
         &self,
         zone: &zone::ZoneId,
         revision: u64,
@@ -615,7 +615,7 @@ impl ConfigManager {
     /// Whether `reading`, the journal of `zone`, holds a change transaction past the point that
     /// its files hold under the generation `record`: the floor of its chain, the base of its
     /// marks, or else the base of its header.
-    pub(super) fn changes_in(
+    pub(in crate::command) fn changes_in(
         &self,
         zone: &zone::ZoneId,
         record: &crate::generation::ConfigGeneration,
@@ -676,9 +676,9 @@ impl ConfigManager {
         // The kind from the `zone.toml` alone, as the check of the stubs of a restore reads it, so
         // a stub whose other files do not read is no zone that a thaw takes.
         let stub = |zone: &zone::ZoneId| {
-            record
-                .as_ref()
-                .is_some_and(|record| self.kind_in(record, zone) == super::hand_edit::Running::Stub)
+            record.as_ref().is_some_and(|record| {
+                self.kind_in(record, zone) == crate::command::hand_edit::Running::Stub
+            })
         };
         journals
             .into_iter()
@@ -706,7 +706,7 @@ impl ConfigManager {
 
 /// The queue of updates of a zone, closed for a freeze until this drops.
 struct ClosedQueue<'m> {
-    updates: &'m dyn super::UpdatesWaiting,
+    updates: &'m dyn crate::command::UpdatesWaiting,
     zone: zone::ZoneId,
 }
 
@@ -735,10 +735,10 @@ const UPDATES_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 /// lands. A journal that is missing holds no freeze.
 fn at_files_refusal(
     zone: &zone::ZoneId,
-    reason: super::updates::AtFilesReason,
+    reason: crate::command::updates::AtFilesReason,
     frozen: Option<Frozen>,
 ) -> String {
-    use super::updates::AtFilesReason;
+    use crate::command::updates::AtFilesReason;
     let way = match (reason, frozen) {
         (_, Some(frozen)) => format!(
             "Its journal ends in the freeze at serial {}, which stands, so thaw the zone first: \
@@ -1172,8 +1172,8 @@ fn apex_of(bytes: &[u8]) -> Option<dns_proto::Name<'static>> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::super::updates::AtFilesReason;
     use super::*;
+    use crate::command::updates::AtFilesReason;
 
     /// Each reason that a zone serves its files names its own way out, after the reason itself. The
     /// update for a journal that the next update makes again, the remake where no update does, the

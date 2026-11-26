@@ -94,7 +94,7 @@ pub(super) struct Sweep<'a> {
     pub(super) bound: Bound,
     pub(super) revision: u64,
     pub(super) zones: zone::Zones,
-    pub(super) carried: super::super::room::Carried,
+    pub(super) carried: super::super::zone_files::room::Carried,
     pub(super) emptied: super::super::lists::EmptiedLists,
     pub(super) now: i64,
 }

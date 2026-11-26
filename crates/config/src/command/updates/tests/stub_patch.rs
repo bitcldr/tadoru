@@ -805,7 +805,7 @@ fn a_stub_held_frozen_by_the_process_alone_takes_no_change() {
         .unwrap();
     assert!(matches!(
         manager.files_held(&example_test()),
-        crate::command::freeze::Held::Frozen(_)
+        crate::command::zone_files::freeze::Held::Frozen(_)
     ));
     assert!(
         !manager

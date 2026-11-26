@@ -183,8 +183,8 @@ impl ConfigManager {
             Ok((carried, None)) => carried,
             Ok((_, Some(no_room))) => {
                 let reason = match no_room {
-                    super::super::super::room::NoRoom::File(reason)
-                    | super::super::super::room::NoRoom::Set { reason, .. } => reason,
+                    super::super::super::zone_files::room::NoRoom::File(reason)
+                    | super::super::super::zone_files::room::NoRoom::Set { reason, .. } => reason,
                 };
                 settle(&reason);
                 return self.refused(id, &reason);

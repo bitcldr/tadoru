@@ -9,10 +9,10 @@
 
 use std::path::{Path, PathBuf};
 
-use super::freeze::Held;
 use super::stopped::remake::Work;
 use super::stub_trace::{made_again, stub_with_journal};
 use super::updates::ReadFor;
+use super::zone_files::freeze::Held;
 use super::{CommandError, ConfigManager, Payload};
 use crate::error::ConfigError;
 use crate::generation::{ConfigGeneration, FileSet};
@@ -398,7 +398,7 @@ impl ConfigManager {
                 )),
                 Held::Unread(_) | Held::Free => continue,
             };
-            let there = super::freeze::directory_there(root, &id).map_err(|error| {
+            let there = super::zone_files::freeze::directory_there(root, &id).map_err(|error| {
                 refusal(
                     self,
                     &id,
@@ -440,7 +440,7 @@ impl ConfigManager {
                 &format!("the directory of zone {id} cannot be looked at ({error})"),
             )
         };
-        if !super::freeze::directory_there(root, id).map_err(unread)? {
+        if !super::zone_files::freeze::directory_there(root, id).map_err(unread)? {
             return Ok(true);
         }
         let Some(record) = crate::projected::Record::read(&self.roots.state.path).usable() else {

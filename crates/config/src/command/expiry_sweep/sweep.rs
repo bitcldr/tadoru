@@ -240,7 +240,7 @@ impl ConfigManager {
             };
         match no_room {
             None => {}
-            Some(super::super::room::NoRoom::File(reason)) => {
+            Some(super::super::zone_files::room::NoRoom::File(reason)) => {
                 return ExpiryOutcome::Refused {
                     check: SweepCheck::Room,
                     reason,
@@ -248,7 +248,7 @@ impl ConfigManager {
                 };
             }
             // A full set waits for the checkpoints of the zones with updates, as an update does.
-            Some(super::super::room::NoRoom::Set { reason, due }) => {
+            Some(super::super::zone_files::room::NoRoom::Set { reason, due }) => {
                 let instant = std::time::Instant::now();
                 for (zone, place) in due {
                     self.note_room(&zone, place, instant);

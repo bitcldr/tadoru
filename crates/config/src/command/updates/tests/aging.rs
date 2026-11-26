@@ -275,7 +275,7 @@ fn served(live: &Live) -> zone::Zone {
 /// new time is refused); drop the check of the export for it (the last row passes).
 #[test]
 fn a_change_of_times_alone_that_grows_no_text_passes_a_zone_at_its_cap() {
-    use crate::command::room::NoRoom;
+    use crate::command::zone_files::room::NoRoom;
     let (_dir, manager, live) = serving_marked(None);
     let before = served(&live);
     let bound = before.text_bound();

@@ -553,7 +553,7 @@ pub(super) struct Landing<'a> {
     pub(super) serials: (Serial, Serial),
     pub(super) change: &'a zone::Change,
     pub(super) zones: zone::Zones,
-    pub(super) carried: super::super::room::Carried,
+    pub(super) carried: super::super::zone_files::room::Carried,
     pub(super) live: &'a crate::live::Live,
     /// What the serial witness writes for the change: the row, written after step 13 and before
     /// step 14.
@@ -2507,10 +2507,16 @@ mod landing {
                 .map(|due| (due.place, due.why));
             match policy {
                 true => assert!(
-                    !matches!(due, Some((_, crate::command::checkpoint::Why::Quiet))),
+                    !matches!(
+                        due,
+                        Some((_, crate::command::zone_files::checkpoint::Why::Quiet))
+                    ),
                     "{due:?}"
                 ),
-                false => assert_eq!(due, Some((place, crate::command::checkpoint::Why::Quiet))),
+                false => assert_eq!(
+                    due,
+                    Some((place, crate::command::zone_files::checkpoint::Why::Quiet))
+                ),
             }
         }
     }

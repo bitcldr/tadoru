@@ -69,17 +69,17 @@ const PUB_USES: &[(&str, &str, &str)] = &[
         "a type of the public manifest of a generation, which `config` builds and shows",
     ),
     (
-        "crates/config/src/command/checkpoint.rs",
+        "crates/config/src/command/zone_files/checkpoint.rs",
         "zone_store::journal::prune::CHECKPOINT_BYTES",
         "a bound of the checkpoint command, shown next to its retry bounds, which stay in `config`",
     ),
     (
-        "crates/config/src/command/checkpoint.rs",
+        "crates/config/src/command/zone_files/checkpoint.rs",
         "zone_store::journal::prune::CHECKPOINT_TRANSACTIONS",
         "a bound of the checkpoint command, shown next to its retry bounds, which stay in `config`",
     ),
     (
-        "crates/config/src/command/checkpoint.rs",
+        "crates/config/src/command/zone_files/checkpoint.rs",
         "zone_store::journal::prune::CHECKPOINT_WAIT_SECONDS",
         "a bound of the checkpoint command, shown next to its retry bounds, which stay in `config`",
     ),
@@ -1115,7 +1115,7 @@ fn a_place_of_the_list_lets_only_its_own_write() {
     );
     assert!(
         faults(
-            "crates/config/src/command/thaw.rs",
+            "crates/config/src/command/zone_files/thaw.rs",
             "use zone_store::journal::Journal;",
             &mut BTreeSet::new()
         )
@@ -1222,7 +1222,7 @@ fn a_renamed_entry_of_the_workspace_fails() {
 fn a_public_path_to_the_zone_files_and_a_write_of_config_fail() {
     let lib = "crates/config/src/lib.rs";
     let generation = "crates/config/src/generation.rs";
-    let thaw = "crates/config/src/command/thaw.rs";
+    let thaw = "crates/config/src/command/zone_files/thaw.rs";
     let refused = [
         (
             lib,

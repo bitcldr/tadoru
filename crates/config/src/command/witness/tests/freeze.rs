@@ -182,8 +182,8 @@ fn a_thaw_that_the_start_could_not_append_is_no_doubt() {
         for start in 0..starts {
             if pending {
                 // The recovery tries the thaw twice, and neither appends it.
-                crate::command::thaw::FAIL_RUNNING_THAWS.with(|fail| fail.set(true));
-                crate::command::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
+                crate::command::zone_files::thaw::FAIL_RUNNING_THAWS.with(|fail| fail.set(true));
+                crate::command::zone_files::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
             }
             let (_manager, live, _witness, replayed) =
                 started(&dir, NOW + 100 + start * 10, |_| {});

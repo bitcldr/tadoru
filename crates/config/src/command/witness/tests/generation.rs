@@ -759,9 +759,10 @@ fn a_text_moved_to_a_serial_reads_as_the_text_written_at_it() {
     pairs.extend((0..2_000).map(|_| (next(), next())));
     for (c, to) in pairs {
         let (zone, document) = read(c);
-        let text = crate::command::thaw::serial_moved(&zone, &document, Serial::new(to))
-            .unwrap()
-            .unwrap();
+        let text =
+            crate::command::zone_files::thaw::serial_moved(&zone, &document, Serial::new(to))
+                .unwrap()
+                .unwrap();
         let parts = crate::zones::Parts {
             meta: Some(meta.into()),
             records: Some(text.as_str().into()),

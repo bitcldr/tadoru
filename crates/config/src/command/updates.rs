@@ -13,6 +13,7 @@ use tadoru_core::CommandState;
 use zone::Origin;
 use zone::journal::{Header, Summary, Transaction};
 
+use super::zone_files::{checkpoint, room};
 use super::{Command, CommandError, ConfigManager, Payload};
 pub(in crate::command) use zone_store::journal::AppendStage;
 use zone_store::journal::chain::{Chain, Standing, chain, named_by, recorded};
@@ -1757,14 +1758,14 @@ impl ConfigManager {
             self.room_after(id, (before, &applied.zone), &applied.change, &published)?;
         match no_room {
             None => {}
-            Some(super::room::NoRoom::File(reason)) => {
+            Some(room::NoRoom::File(reason)) => {
                 return Err(UpdateFailed::refused(Rcode::REFUSED, reason));
             }
             // A full set waits for the checkpoints of the zones with updates, which each free the
             // room past its file, so they are noted due for room, which the tick checkpoints
             // whatever their limits say. An update is refused, and the record of a challenge is
             // tried again.
-            Some(super::room::NoRoom::Set { reason, due }) => {
+            Some(room::NoRoom::Set { reason, due }) => {
                 let now = std::time::Instant::now();
                 for (zone, place) in due {
                     self.note_room(&zone, place, now);
@@ -4173,13 +4174,13 @@ impl ConfigManager {
         }
         // What the triggers of a checkpoint count: the transactions past the point that the
         // replay of the zone starts from.
-        let base = super::checkpoint::base_of(chain.as_ref(), marks, reading.header.base);
+        let base = checkpoint::base_of(chain.as_ref(), marks, reading.header.base);
         Ok(Bound::Journal(OpenJournal {
             journal,
             id: journal_id,
             history,
             header_base: reading.header.base,
-            after: super::checkpoint::AfterBase::of(&reading, base, self.served_size(id)),
+            after: checkpoint::AfterBase::of(&reading, base, self.served_size(id)),
             appended: Vec::new(),
         }))
     }
@@ -4233,7 +4234,7 @@ impl ConfigManager {
             id: header.id.octets(),
             history: history_start(&header),
             header_base: header.base,
-            after: super::checkpoint::AfterBase::starting(self.served_size(id)),
+            after: checkpoint::AfterBase::starting(self.served_size(id)),
             appended: Vec::new(),
         })
     }
@@ -4260,7 +4261,7 @@ impl ConfigManager {
         zones: zone::Zones,
         (journal, revision): (&OpenJournal, u64),
         (place, history): (JournalPlace, [u8; 32]),
-        carried: super::room::Carried,
+        carried: room::Carried,
         from: Option<&zone::Zone>,
     ) -> Served {
         let snapshot = live.snapshot();
@@ -5331,7 +5332,7 @@ pub(super) struct OpenJournal {
     /// The base in the header of the journal ([`Head::At`]).
     header_base: u64,
     /// The transactions after the base of the zone, which the triggers of a checkpoint count.
-    after: super::checkpoint::AfterBase,
+    after: checkpoint::AfterBase,
     /// The transactions of the last append, which [`ConfigManager::serve_append`] gives the times
     /// of the records from.
     appended: Vec<Transaction>,

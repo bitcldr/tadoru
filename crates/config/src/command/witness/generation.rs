@@ -679,7 +679,7 @@ impl ConfigManager {
             Class::Edit | Class::JournalBound | Class::Bystander => {
                 let (read, document) = crate::zones::document_quietly(root, id, &parts)
                     .map_err(CommandError::Invalid)?;
-                match super::super::thaw::serial_moved(&read, &document, to) {
+                match super::super::zone_files::thaw::serial_moved(&read, &document, to) {
                     Ok(Some(text)) => (text, false),
                     Ok(None) | Err(zone::Rewrite::Canonical) => {
                         return Ok(Text::Unmoved(in_place()));

@@ -484,13 +484,11 @@ pub mod acme;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod attempts;
 mod blocks;
-mod checkpoint;
 mod escapes;
 mod expiry_sweep;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod file_limit;
-mod freeze;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod grants_tests;
@@ -521,7 +519,6 @@ mod record_recovery;
 pub mod record_submit;
 pub mod record_times;
 mod rollback;
-mod room;
 mod row_changes;
 mod seams;
 mod set_names;
@@ -535,23 +532,13 @@ mod stub_trace;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod telemetry_place;
-mod thaw;
 mod updates;
 pub mod view;
 mod witness;
-pub use checkpoint::JournalCount;
-pub use checkpoint::{
-    CHECKPOINT_BYTES, CHECKPOINT_RETRY_SECONDS, CHECKPOINT_RETRY_TRANSACTIONS,
-    CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS, Checkpointed, HandCheckpoint,
-    StoppedCheckpoint,
-};
+mod zone_files;
 pub use expiry_sweep::{
     ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepFinished, SweepRecorded,
 };
-pub use freeze::Freeze;
-#[cfg(test)]
-pub(crate) use freeze::JOURNAL_READS;
-pub(crate) use freeze::{Held, Waiting};
 pub use lists::DifferenceLists;
 pub use prune::audit_prune::AUDIT_BATCH;
 pub use prune::journal_prune::Pruned;
@@ -571,9 +558,6 @@ pub use stopped::statement::{
     stated_from_flags, statement_finished_line,
 };
 pub use stub_restore::StubAtRestore;
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub use thaw::fail_next_thaw_append_for_tests;
-pub use thaw::{Thaw, ThawSerial};
 pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState, update_command};
 pub use witness::{
     FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, RunningKind,
@@ -588,6 +572,19 @@ pub use witness::{
 };
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use witness::{WitnessCommandStop, stop_next_witness_command_for_tests};
+pub use zone_files::checkpoint::JournalCount;
+pub use zone_files::checkpoint::{
+    CHECKPOINT_BYTES, CHECKPOINT_RETRY_SECONDS, CHECKPOINT_RETRY_TRANSACTIONS,
+    CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS, Checkpointed, HandCheckpoint,
+    StoppedCheckpoint,
+};
+pub use zone_files::freeze::Freeze;
+#[cfg(test)]
+pub(crate) use zone_files::freeze::JOURNAL_READS;
+pub(crate) use zone_files::freeze::{Held, Waiting};
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use zone_files::thaw::fail_next_thaw_append_for_tests;
+pub use zone_files::thaw::{Thaw, ThawSerial};
 
 /// The one writer of every config file.
 pub struct ConfigManager {
@@ -695,22 +692,22 @@ pub struct ConfigManager {
     times: view::Counted<record_times::TimesState>,
     /// Whether a replay filled [`ConfigManager::frozen`]: the replay of the start, or the check of
     /// a generation. From then on the map is what a writer of the files of a zone reads, rather
-    /// than the journal (`command/freeze.rs`).
+    /// than the journal (`command/zone_files/freeze.rs`).
     frozen_read: std::sync::atomic::AtomicBool,
     /// Each wait of the files of a zone that a pass of the watcher logged, by the zone and what
     /// they wait for: the sequence of a freeze, a journal that did not say, or a doubt of the
     /// freeze state. Shared by every reconciler of the process, so one wait is logged once
     /// (`watcher.rs`).
-    logged_waiting: Mutex<std::collections::BTreeSet<(zone::ZoneId, freeze::WaitKey)>>,
+    logged_waiting: Mutex<std::collections::BTreeSet<(zone::ZoneId, zone_files::freeze::WaitKey)>>,
     /// Each new zone that a pass of the watcher logged as waiting for a vanished frozen directory,
     /// with that zone.
     logged_moves: Mutex<std::collections::BTreeSet<(zone::ZoneId, zone::ZoneId)>>,
     /// Why the last append of a thaw failed, by its zone, for the answer of the thaw that made it
-    /// (`command/thaw.rs`). The hold of the thaw comes from the journal, not from this.
+    /// (`command/zone_files/thaw.rs`). The hold of the thaw comes from the journal, not from this.
     thaw_problem: Mutex<Option<(zone::ZoneId, String)>>,
     /// The zones due for a checkpoint, the checkpoints that failed, and the limits of the triggers
-    /// (`command/checkpoint.rs`).
-    checkpoints: Mutex<checkpoint::Checkpoints>,
+    /// (`command/zone_files/checkpoint.rs`).
+    checkpoints: Mutex<zone_files::checkpoint::Checkpoints>,
     /// The zones due for the prune of their journal, with the moment each became due
     /// (`command/prune/journal_prune.rs`).
     prunes: Mutex<prune::journal_prune::Prunes>,
@@ -2130,7 +2127,7 @@ impl ConfigManager {
         }
         // A thaw that the running generation commits and its journal does not hold holds every
         // generation back until a start appends it, from the record of that generation, whatever
-        // process made the thaw (`command/thaw.rs`). The revision of a restore passes one whose
+        // process made the thaw (`command/zone_files/thaw.rs`). The revision of a restore passes one whose
         // zone has no journal here.
         self.no_waiting_thaw_for(&command.payload)?;
         #[cfg(test)]
@@ -3004,8 +3001,8 @@ impl ConfigManager {
         // The room of the set once each zone with updates is checkpointed, on the files and the
         // zones that this generation serves.
         let room = match run {
-            Run::Save => room::Check::Write(&command.payload),
-            Run::Dry => room::Check::Dry,
+            Run::Save => zone_files::room::Check::Write(&command.payload),
+            Run::Dry => zone_files::room::Check::Dry,
         };
         self.check_generation_room(
             room,
@@ -7539,7 +7536,7 @@ impl ConfigManager {
         // revision. The recovery only warns, so a start never fails on it.
         let unchanged = |zone: &zone::ZoneId| !changed(zone);
         self.check_generation_room(
-            room::Check::Recovery,
+            zone_files::room::Check::Recovery,
             (&files, &marks),
             (&snapshot, &replay),
             (parent.as_ref(), &unchanged),
