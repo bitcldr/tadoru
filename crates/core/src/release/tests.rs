@@ -314,6 +314,17 @@ fn the_newest_says_whether_it_is_a_pre_release_by_tag_or_by_flag() {
 }
 
 #[test]
+fn a_newer_pre_release_that_is_skipped_leaves_the_stable_one_to_say_false() {
+    let set = [release("v2.0.0-rc.1", NEITHER), release("v1.9.0", NEITHER)];
+    let prerelease = |prereleases| {
+        Newest::of(&set, &running("1.0.0"), prereleases).map(|newest| newest.prerelease())
+    };
+    assert_eq!(prerelease(Prereleases::Skip), Some(false));
+    // The control: counted, the pre-release is the newest.
+    assert_eq!(prerelease(Prereleases::Count), Some(true));
+}
+
+#[test]
 fn a_running_pre_release_counts_pre_releases_with_the_setting_off() {
     let set = [release("v1.0.0-rc.2", NEITHER), release("v0.9.0", NEITHER)];
     assert_eq!(

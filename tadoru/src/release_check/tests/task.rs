@@ -281,14 +281,18 @@ async fn a_new_choice_picks_again_from_the_kept_set_with_no_request() {
     rig.probe.wait(1).await;
     rig.run_to(0).await;
     assert_eq!(rig.report()["latest"], "0.2.0");
+    assert_eq!(rig.report()["prerelease"], false);
     rig.check.apply(Some(Prereleases::Count));
     assert_eq!(rig.report()["latest"], "0.4.0");
+    // A stable tag that the feed flags is a pre-release.
+    assert_eq!(rig.report()["prerelease"], true);
     assert_eq!(
         rig.report()["url"],
         "https://github.com/bitcldr/tadoru/releases/tag/v0.4.0"
     );
     rig.check.apply(Some(Prereleases::Skip));
     assert_eq!(rig.report()["latest"], "0.2.0");
+    assert_eq!(rig.report()["prerelease"], false);
     settle().await;
     assert_eq!(script.checks(), 1);
     assert_eq!(rig.probe.deadlines().len(), 2);

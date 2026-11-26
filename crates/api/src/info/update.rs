@@ -40,8 +40,8 @@ pub enum UpdateReason {
     Version,
 }
 
-/// The newest counted release of a good check: its version, its link, and whether it is newer
-/// than the running version.
+/// The newest counted release of a good check: its version, its link, whether it is newer than
+/// the running version, and whether it is a pre-release by its tag or by the flag of the feed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Latest {
     version: Version,
@@ -167,6 +167,7 @@ pub struct Update {
     /// Whether `latest` is a pre-release, by its tag or by the pre-release flag of GitHub. Present
     /// with `latest`.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     prerelease: Option<bool>,
     /// The end of the last good check, in seconds since 1970, after a failure. Absent otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -187,8 +187,10 @@ fn a_new_choice_picks_again_and_keeps_the_epoch() {
     slot.publish(epoch, good(1, &["v0.2.0", "v0.3.0-rc.1"]))
         .unwrap();
     assert_eq!(shown(&slot)["latest"], "0.2.0");
+    assert_eq!(shown(&slot)["prerelease"], false);
     slot.prefer(Prereleases::Count);
     assert_eq!(shown(&slot)["latest"], "0.3.0-rc.1");
+    assert_eq!(shown(&slot)["prerelease"], true);
 
     slot.publish(epoch, failed(2, UpdateReason::Connect))
         .unwrap();
@@ -196,6 +198,7 @@ fn a_new_choice_picks_again_and_keeps_the_epoch() {
     slot.prefer(Prereleases::Skip);
     assert_eq!(shown(&slot)["state"], "failed");
     assert_eq!(shown(&slot)["latest"], "0.2.0");
+    assert_eq!(shown(&slot)["prerelease"], false);
 }
 
 /// A restart moves the epoch and keeps what the check found, with the new choice.

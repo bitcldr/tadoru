@@ -205,6 +205,16 @@ fn the_examples_are_the_states() {
         assert_eq!(shown, expected(name), "{name}");
     }
     let schemas = &document["components"]["schemas"];
+    // The server never sends null, so the field is a plain boolean and is not required.
+    let field = &schemas["Update"]["properties"]["prerelease"];
+    assert_eq!(field["type"], "boolean", "{field}");
+    assert!(field.get("nullable").is_none_or(|n| n == false), "{field}");
+    assert!(
+        !schemas["Update"]["required"]
+            .as_array()
+            .is_some_and(|r| r.iter().any(|name| name == "prerelease")),
+        "{schemas}"
+    );
     assert_eq!(
         schemas["UpdateState"]["enum"],
         json!(["waiting", "ok", "failed"]),
