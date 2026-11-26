@@ -41,7 +41,7 @@ A pure crate does no input or output. It takes values in and gives values back.
 
 `crates/tasks` holds the tasks that run for as long as the server does: the ANAME flattening and the refresh of
 learned names, NOTIFY, the zone clock and the expiry sweep, the negative trust anchors and the trust anchors of the
-root, the cache snapshots, the end of the RFC 2136 updates, the record prune and the auth log. The binary starts each
+root, the cache snapshots, the applier of the RFC 2136 updates with the zone checkpoints, the record prune and the cut of the write-ahead log of the account store. The binary starts each
 one, gives it what it reads and stops it. No other crate depends on `tasks`, and it holds no listener and no route of
 the API.
 
