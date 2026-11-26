@@ -1517,7 +1517,7 @@ fn load_blocklists(
     manager: &Arc<config::ConfigManager>,
     held: &config::Unserved,
     compiled: &Arc<arc_swap::ArcSwap<blocklist::Sources>>,
-) -> Result<std::collections::BTreeMap<blocklist::SourceId, i64>, String> {
+) -> Result<blocklist_sources::ArrivedAt, String> {
     // And when the body behind each of them arrived, which a report needs and the record of the
     // last pass cannot say after a restart.
     // A signal cuts it, since it writes nothing.
@@ -1647,7 +1647,7 @@ fn serve_and_stop(
     path: QueryPath,
     reloading: Reloading,
     manager: Arc<config::ConfigManager>,
-    loaded: std::collections::BTreeMap<blocklist::SourceId, i64>,
+    loaded: blocklist_sources::ArrivedAt,
     prune_warnings: record_prune::Warnings,
     roots: &Roots,
     pipe: &logging::Pipe,
@@ -3626,7 +3626,7 @@ struct Parts<'a> {
     ///
     /// From the artifacts themselves rather than from the record of the last pass, which after a
     /// restart can be about a body that never reached the disk.
-    loaded: std::collections::BTreeMap<blocklist::SourceId, i64>,
+    loaded: blocklist_sources::ArrivedAt,
     /// The API's end of the channel the cache routes travel over.
     cache: api::cache::CacheControl,
     /// The API's end of the channel the blocking search travels over.

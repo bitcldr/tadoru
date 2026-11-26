@@ -24,6 +24,7 @@ use config::{Live, Roots};
 use sha2::Digest as _;
 use tadoru_core::{Revision, UnixSeconds};
 
+use crate::arrived::ArrivedAt;
 use crate::fetch::{Asking, Fetched, Fetcher, Password, Problem, Way};
 use crate::store;
 
@@ -391,7 +392,7 @@ pub async fn load(
     revision: Revision,
     blocking: &config::blocking::Blocking,
     held: &Arc<ArcSwap<Sources>>,
-) -> std::collections::BTreeMap<blocklist::SourceId, i64> {
+) -> ArrivedAt {
     let roots = manager.roots();
     // When the body behind each set that loaded arrived. It is what a report says about the age of
     // the content, and it has to come from the artifact that loaded rather than from the record of
@@ -434,7 +435,7 @@ pub async fn load(
         }
 
         let counts = found.artifact.counts;
-        let arrived = found.artifact.record.fetched;
+        let arrived = UnixSeconds::new(found.artifact.record.fetched);
         let declared = found.artifact.record.declared;
         let body = found.artifact.record.body;
         let compiled = found.artifact.compiled(source.scope());
@@ -1462,10 +1463,7 @@ impl NextReads {
     }
 }
 
-pub async fn keep_current(
-    refresher: Arc<Refresher>,
-    loaded: std::collections::BTreeMap<blocklist::SourceId, i64>,
-) {
+pub async fn keep_current(refresher: Arc<Refresher>, loaded: ArrivedAt) {
     // The same state a refresh somebody asks for uses, because it is the same pass.
     let Refresher {
         live,
@@ -1600,7 +1598,7 @@ pub async fn keep_current(
         // the first sweep: after that, every record in here was written by this run.
         if first_sweep {
             for (id, attempt) in &mut records {
-                attempt.content_at = loaded.get(id).copied();
+                attempt.content_at = loaded.get(id).map(|at| at.value());
             }
             first_sweep = false;
         }

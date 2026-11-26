@@ -33,6 +33,7 @@
 //! }
 //! ```
 
+mod arrived;
 #[cfg(test)]
 mod catalog_check;
 mod fetch;
@@ -42,6 +43,7 @@ mod store;
 // What the binary needs and nothing else. A fetch is one client, a refresh is one task, and the
 // shapes inside them are this crate's business. Found by review of a module list that was
 // public for no caller.
+pub use arrived::ArrivedAt;
 pub use fetch::{Fetcher, Password, Way};
 pub use refresh::{
     AcceptPass, Accepting, NextReads, NotTheFile, Passing, Refreshed, RefreshedAll, Refresher,
