@@ -35,13 +35,18 @@ metrics.workspace = true
 arc-swap.workspace = true
 # The random wait before a round of NOTIFY.
 ring.workspace = true
+# The names of the cache metrics that the snapshot task sets.
+cache.workspace = true
+# The trust anchor file: its rows and its dates, and the atomic write of it. `toml` is also what
+# `tests/boundary.rs` reads the manifests with, and the tests of NOTIFY write settings with.
+serde.workspace = true
+toml.workspace = true
+file-io.workspace = true
 # A fixture behind `test-support` can name normal dependencies alone, because the binary builds
 # this crate as a library, without its dev-dependencies. The feature turns this one on.
 tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
-# The manifests that `tests/boundary.rs` reads, and the settings that the tests of NOTIFY write.
-toml.workspace = true
 # A paused clock, the fake primaries and secondaries on loopback, and the tests on two threads.
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "test-util"] }
 # The log lines that the tests read.
@@ -50,11 +55,11 @@ tracing-subscriber.workspace = true
 metrics-exporter-prometheus.workspace = true
 # The state root of the tests of the stubs that learn, of the zone clock and of the expiry sweep.
 tempfile.workspace = true
-# The TOML date of an expiry mark in the tests of the expiry sweep.
-file-io.workspace = true
 # The hooks of `zone-store`: the next new journal fails, for the tests of the expiry sweep, and the
 # next write of the zone clock fails, for the tests of the zone clock.
 zone-store = { workspace = true, features = ["test-support"] }
+# The signed root of `resolver::testing`, for the tests of the anchor task.
+resolver = { workspace = true, features = ["test-signing"] }
 # The rows and the health that the API shows, which the tests of the expiry sweep hold its report
 # to, and their JSON.
 api.workspace = true

@@ -50,14 +50,14 @@ enum Job {
 
 /// What a flush uses to have the file deleted, and to learn that it is.
 #[derive(Debug, Clone)]
-pub(crate) struct Deleter {
+pub struct Deleter {
     jobs: mpsc::UnboundedSender<Job>,
 }
 
 impl Deleter {
     /// Delete the file, after any write in progress, and answer whether it is gone. `false` where
     /// the task ended or the deletion failed, so nothing confirms the file is gone.
-    pub(crate) async fn delete(&self) -> bool {
+    pub async fn delete(&self) -> bool {
         let (done, deleted) = oneshot::channel();
         if self.jobs.send(Job::Delete { done }).is_err() {
             return false;
@@ -67,14 +67,14 @@ impl Deleter {
 }
 
 /// The handle the binary keeps, to stop the task with a final write.
-pub(crate) struct Snapshots {
+pub struct Snapshots {
     jobs: mpsc::UnboundedSender<Job>,
 }
 
 impl Snapshots {
     /// Start the task: the load once the clock gate trusts the clock, a write on each tick of
     /// `cache_snapshot_minutes` after it, and a look at each new revision.
-    pub(crate) fn start(
+    pub fn start(
         runtime: &tokio::runtime::Handle,
         service: pipeline::DnsService,
         cache: Arc<cache::Cache>,
@@ -97,7 +97,7 @@ impl Snapshots {
     }
 
     /// The handle a flush deletes the file through.
-    pub(crate) fn deleter(&self) -> Deleter {
+    pub fn deleter(&self) -> Deleter {
         Deleter {
             jobs: self.jobs.clone(),
         }
@@ -105,7 +105,7 @@ impl Snapshots {
 
     /// Write once more, and wait at most `SNAPSHOT_STOPPING` for it. A write that is not ready to
     /// rename by its deadline is abandoned, so the previous file stays.
-    pub(crate) fn stop(self, runtime: &tokio::runtime::Runtime) {
+    pub fn stop(self, runtime: &tokio::runtime::Runtime) {
         let (done, finished) = oneshot::channel();
         let deadline = Instant::now() + SNAPSHOT_STOPPING;
         if self.jobs.send(Job::Stop { deadline, done }).is_err() {
@@ -382,13 +382,13 @@ fn sync_directory(directory: &Path) -> std::io::Result<()> {
 
 /// Delete the file under `state_root` and answer whether it is gone, for `tadoru cache flush
 /// --all` with the server stopped. The caller holds the state root's lock, so no task writes it.
-pub(crate) fn delete_under(state_root: &Path) -> bool {
+pub fn delete_under(state_root: &Path) -> bool {
     delete(&state_root.join(DIRECTORY))
 }
 
 /// After the runtime stopped, and with it every writer of the configuration: delete the file where
 /// the revision in force turned the snapshot off after the task ended.
-pub(crate) fn settle(live: &config::Live, state_root: &Path) {
+pub fn settle(live: &config::Live, state_root: &Path) {
     if interval(live).is_none() {
         let _ = delete(&state_root.join(DIRECTORY));
     }

@@ -5,7 +5,7 @@
 
 mod accounts;
 use tasks::aname;
-mod anchors;
+use tasks::anchors;
 mod auth_log;
 mod cache_routes;
 mod certificates;
@@ -23,7 +23,7 @@ use tasks::learned;
 mod listeners;
 mod logging;
 mod metric_descriptions;
-mod negative;
+use tasks::negative;
 use tasks::notify;
 mod outbound_ways;
 mod record_prune;
@@ -32,7 +32,7 @@ mod renewal;
 mod search_route;
 mod secrets;
 mod self_signed;
-mod snapshots;
+use tasks::snapshots;
 mod socket;
 mod telemetry_place;
 mod tlsa;

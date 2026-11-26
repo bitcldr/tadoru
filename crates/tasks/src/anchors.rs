@@ -20,7 +20,7 @@ use toml::value::Datetime;
 const TARGET: &str = "tadoru::anchors";
 
 /// The file under the state root.
-pub(crate) const FILE: &str = "trust-anchors.toml";
+pub const FILE: &str = "trust-anchors.toml";
 /// Where a start puts a file that does not read, so an operator can see what it held.
 const DAMAGED: &str = "trust-anchors.toml.damaged";
 /// The most the file can be. One key is under 600 bytes of text, and the bounds of the tracker
@@ -48,8 +48,8 @@ pub(crate) struct Attempts {
 
 /// What a start read: the tracker, the times of the file, and whether the file was damaged.
 #[derive(Debug)]
-pub(crate) struct Opened {
-    pub(crate) tracker: Tracker,
+pub struct Opened {
+    pub tracker: Tracker,
     attempts: Attempts,
     /// The floored wall clock of the start, for a report with no success yet.
     started: SystemTime,
@@ -116,7 +116,7 @@ enum State {
 /// from the build, and [`Opened`] says so. The start writes the file where there was none, where
 /// it was damaged, or where the merge changed a key. `now` is the floored wall clock. The times of
 /// the file go to the anchor task.
-pub(crate) fn open(state_root: &Path, now: SystemTime) -> Opened {
+pub fn open(state_root: &Path, now: SystemTime) -> Opened {
     let path = state_root.join(FILE);
     let (mut tracker, attempts, fresh, damaged) = match read(&path) {
         Ok(Some((tracker, attempts))) => (tracker, attempts, false, false),
@@ -169,7 +169,7 @@ pub(crate) fn open(state_root: &Path, now: SystemTime) -> Opened {
 
 /// The first report of a start, before any refresh: no problem yet, and a stale time counted from
 /// the start where the file names no success.
-pub(crate) fn first_report(opened: &Opened) -> AnchorReport {
+pub fn first_report(opened: &Opened) -> AnchorReport {
     report(&opened.tracker, opened.started, None, opened.damaged)
 }
 
@@ -253,7 +253,7 @@ fn sample(published: Arc<ArcSwap<AnchorReport>>, every: Duration) {
 }
 
 /// What the configuration treats as a supported algorithm, for the validator and for the tracker.
-pub(crate) fn support(server: &config::Server) -> Support {
+pub fn support(server: &config::Server) -> Support {
     Support::new(match server.dnssec_sha1() {
         config::Sha1::Insecure => resolver::Sha1::Insecure,
         config::Sha1::Validate => resolver::Sha1::Validate,
@@ -275,7 +275,7 @@ pub(crate) fn support(server: &config::Server) -> Support {
 ///
 /// `report` holds the [`first_report`] of `opened`, and the task publishes a new one after each
 /// refresh.
-pub(crate) fn watch(
+pub fn watch(
     state_root: &Path,
     opened: Opened,
     report: Arc<ArcSwap<AnchorReport>>,

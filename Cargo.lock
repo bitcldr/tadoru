@@ -2925,6 +2925,7 @@ version = "0.1.0"
 dependencies = [
  "api",
  "arc-swap",
+ "cache",
  "config",
  "dns-proto",
  "file-io",
@@ -2933,6 +2934,7 @@ dependencies = [
  "pipeline",
  "resolver",
  "ring",
+ "serde",
  "serde_json",
  "tadoru-core",
  "tempfile",
