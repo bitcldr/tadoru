@@ -9,7 +9,7 @@ use api::cache::{CacheAsk, FlushAsk, FlushOutcome, OnDisk, SurveyAsk};
 use tadoru_core::cached::Flush;
 use tokio::sync::mpsc;
 
-use crate::snapshots::Deleter;
+use tasks::snapshots::Deleter;
 
 /// Answer each request until the API's end of the channel is gone.
 pub(crate) async fn answer(

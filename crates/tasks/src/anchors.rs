@@ -36,7 +36,7 @@ const HEADER: &str = "# Written by Tadoru. It says which root keys this server t
 
 /// How often the task reads the gate while the clock is not trusted, as the NTA task does.
 const UNTRUSTED: Duration = Duration::from_secs(1);
-/// How often the binary writes the published report into [`telemetry::TRUST_ANCHOR_KEYS`].
+/// How often the anchor task writes the published report into [`telemetry::TRUST_ANCHOR_KEYS`].
 const SAMPLED: Duration = Duration::from_secs(10);
 
 /// The times of the anchor task, which the file carries and the tracker does not.
@@ -237,7 +237,7 @@ fn report(
 /// tick of `every`, which is [`SAMPLED`] outside the tests. The tracker holds 28 keys at the most,
 /// so the cast loses nothing.
 ///
-/// On a clock rather than at each refresh, as the other gauges of the binary are. The exporter can
+/// On a clock rather than at each refresh, as the other gauges of the server are. The exporter can
 /// start at a later revision, and a refresh runs about once a day.
 #[allow(clippy::cast_precision_loss)]
 fn sample(published: Arc<ArcSwap<AnchorReport>>, every: Duration) {

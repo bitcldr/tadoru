@@ -5170,7 +5170,7 @@ fn cache_offline(roots: &Roots, command: &CacheCommand) -> Result<(), String> {
                 "Nothing answers on the socket, so another command holds it. Wait for that \
                  command to end, then run this again",
             )?;
-            match crate::snapshots::delete_under(&roots.state.path) {
+            match tasks::snapshots::delete_under(&roots.state.path) {
                 true => {
                     println!(
                         "no server is running, so the snapshot on disk is deleted. The next start \

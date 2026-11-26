@@ -129,7 +129,7 @@ pub fn watch(
 /// `every`, which is [`SAMPLED`] outside the tests. The file holds a few entries, so the cast
 /// loses nothing.
 ///
-/// On a clock rather than at each publication, as the other gauges of the binary are. The exporter
+/// On a clock rather than at each publication, as the other gauges of the server are. The exporter
 /// can start at a later revision, and a value written before it starts is lost.
 #[allow(clippy::cast_precision_loss)]
 fn report(published: Arc<ArcSwap<NegativeAnchors>>, every: Duration) {
