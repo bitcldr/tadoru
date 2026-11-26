@@ -1,7 +1,7 @@
 //! The prune of the journal of a zone by the command applier.
 //!
-//! `config::journal::prune` chooses the base and the zone, and `config::journal::rewrite` writes
-//! the file. This holds the order: the lock of the prune, a short hold of the lock of the applier
+//! `zone_store::journal::prune` chooses the base and the zone, and `zone_store::journal::rewrite`
+//! writes the file. This holds the order: the lock of the prune, a short hold of the lock of the applier
 //! for the plans, the count of the octets and the copy outside it, and one hold of it for the
 //! plan of the chosen zone again, the last append, the rename, the ledger and the move of the
 //! head.

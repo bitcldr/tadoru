@@ -21,6 +21,9 @@
 //! - it is in `config` and names `journal`, `zone_clock` or `learned_stubs` through `crate::`,
 //!   `super::`, `self::` or at the start of a path, which would be an alias of the crate.
 //!
+//! A private `use` of a write stays visible to the child modules of its file, so a place of `WRITES` is a
+//! file or a directory of files that may all name it.
+//!
 //! The manifests are read too: only `config`, `api`, `tasks` and the binary take the crate, and none
 //! takes it under another name. Each entry of `WRITES` must be named by a file that it lets, so the
 //! list does not outlive a caller, and so must each entry of `PUB_USES`. The scan reads names. A write
@@ -374,6 +377,31 @@ fn tokens(code: &str) -> Vec<Token> {
             continue;
         }
         flush(&mut word, &mut found);
+        if c == '\''
+            && chars
+                .get(at)
+                .is_some_and(|next| next.is_alphabetic() || *next == '_')
+        {
+            // A lifetime, `'a`, is one mark and no name.
+            while chars
+                .get(at)
+                .is_some_and(|next| next.is_alphanumeric() || *next == '_')
+            {
+                at += 1;
+            }
+            found.push(Token::Mark('~'));
+            continue;
+        }
+        // A `:` after a gap that follows a `:` starts a new path (`name: ::std::path::Path`), so a
+        // separator keeps the two from reading as one `::`.
+        if c == ':'
+            && found.last() == Some(&Token::Mark(':'))
+            && chars
+                .get(at.wrapping_sub(2))
+                .is_some_and(|before| before.is_whitespace())
+        {
+            found.push(Token::Mark('~'));
+        }
         match c {
             ':' | '{' | '}' | ',' | '*' | '=' | ';' => found.push(Token::Mark(c)),
             c if c.is_whitespace() => {}
@@ -500,7 +528,32 @@ fn publics(code: &str) -> Vec<(&'static str, Vec<String>)> {
         if !word(at, "pub") {
             continue;
         }
-        if word(at + 1, "use") {
+        // `pub(crate) use`, `pub(super) use` and `pub(in path) use`: a path that other files of the
+        // crate name. The bracket is a `~` mark on each side.
+        let restricted = tokens.get(at + 1) == Some(&Token::Mark('~'))
+            && tokens[at + 2..]
+                .iter()
+                .position(|token| *token == Token::Mark('~'))
+                .filter(|close| *close < 12)
+                .is_some_and(|close| word(at + 3 + close, "use"));
+        if restricted {
+            let close = tokens[at + 2..]
+                .iter()
+                .position(|token| *token == Token::Mark('~'))
+                .unwrap_or(0);
+            let mut start = at + 4 + close;
+            if tokens.get(start) == Some(&Token::Mark(':'))
+                && tokens.get(start + 1) == Some(&Token::Mark(':'))
+            {
+                start += 2;
+            }
+            found.extend(
+                tree(&tokens, start, &[])
+                    .0
+                    .into_iter()
+                    .map(|path| ("restricted", path)),
+            );
+        } else if word(at + 1, "use") {
             let mut start = at + 2;
             if tokens.get(start) == Some(&Token::Mark(':'))
                 && tokens.get(start + 1) == Some(&Token::Mark(':'))
@@ -537,6 +590,34 @@ fn publics(code: &str) -> Vec<(&'static str, Vec<String>)> {
 /// may start with now.
 const MODULES: [&str; 3] = ["journal", "zone_clock", "learned_stubs"];
 
+/// Whether the group that holds the token at `at` has `crate`, `super` or `self` as its root, or has
+/// no root, as a block or `use {..}` does. A group of another root, as `zone::{journal::Header}`,
+/// names a module of that root.
+fn group_root_is_own(tokens: &[Token], at: usize) -> bool {
+    let mut depth = 0_usize;
+    let mut index = at;
+    while index > 0 {
+        index -= 1;
+        match &tokens[index] {
+            Token::Mark('}') => depth += 1,
+            Token::Mark('{') if depth == 0 => {
+                let rooted = index >= 3
+                    && tokens[index - 1] == Token::Mark(':')
+                    && tokens[index - 2] == Token::Mark(':');
+                return match (rooted, &tokens[index.saturating_sub(3)]) {
+                    (true, Token::Word(root)) => {
+                        ["crate", "super", "self"].contains(&root.as_str())
+                    }
+                    _ => true,
+                };
+            }
+            Token::Mark('{') => depth -= 1,
+            _ => {}
+        }
+    }
+    true
+}
+
 /// The places in `code` where a module of `zone-store` is named without `zone_store`: through
 /// `crate::`, `super::` or `self::`, or at the start of a path. Only `config` is read this way.
 fn aliases(code: &str) -> Vec<String> {
@@ -552,9 +633,17 @@ fn aliases(code: &str) -> Vec<String> {
         let before = |back: usize| at.checked_sub(back).map(|index| &tokens[index]);
         let after_colons =
             before(1) == Some(&Token::Mark(':')) && before(2) == Some(&Token::Mark(':'));
-        let own = !after_colons
-            || matches!(before(3), Some(Token::Word(root))
-                if ["crate", "super", "self"].contains(&root.as_str()));
+        let in_group = matches!(before(1), Some(Token::Mark('{' | ',')));
+        let own = if after_colons {
+            matches!(before(3), Some(Token::Word(root))
+                if ["crate", "super", "self"].contains(&root.as_str()))
+        } else if in_group {
+            // The name opens a path inside a group: the root of the group says whose it is, and a
+            // group that opens a path of its own (`use {..}`, a block) has no root.
+            group_root_is_own(&tokens, at)
+        } else {
+            true
+        };
         if own {
             found.push(name.clone());
         }
@@ -600,6 +689,24 @@ fn faults(shown: &str, source: &str, used: &mut BTreeSet<(usize, usize)>) -> Vec
                 format!("zone_store::{}", rest.join("::"))
             }
             ("type", _) => format!("zone_store::{}", path.join("::")),
+            ("restricted", Some((first, rest))) if first == "zone_store" => {
+                // A write at a path of the crate that its other files name unseen. A read, a
+                // value or a module of `config` at such a path is not a re-export of a write.
+                let write = !writes_named(rest).is_empty()
+                    || (!in_config
+                        && rest.first().is_some_and(|module| module == "journal")
+                        && rest
+                            .get(1)
+                            .is_some_and(|item| !JOURNAL_READS.contains(&item.as_str())));
+                if write {
+                    bad.push(format!(
+                        "{shown}: `pub(..) use` of `zone_store::{}` puts a write at a path that \
+                         the other files of the crate name, which the scan cannot see",
+                        rest.join("::")
+                    ));
+                }
+                continue;
+            }
             _ => continue,
         };
         match PUB_USES
@@ -626,13 +733,13 @@ fn faults(shown: &str, source: &str, used: &mut BTreeSet<(usize, usize)>) -> Vec
             }
             [first] if FREE.contains(&first.as_str()) => {}
             [first, ..] if FREE.contains(&first.as_str()) => {}
+            [.., last] if last == "*" => {
+                bad.push(format!("{shown}: names a glob, `zone_store::{text}`"));
+            }
             [module] => bad.push(format!(
                 "{shown}: names the module `{module}` alone, so a later line can name a write the \
                  scan cannot see. Name the item in full"
             )),
-            [_, .., last] if last == "*" => {
-                bad.push(format!("{shown}: names a glob, `zone_store::{text}`"));
-            }
             [module, ..] if module == "journal" && in_config => {}
             [module, item, ..] if module == "journal" && JOURNAL_READS.contains(&item.as_str()) => {
             }
@@ -1167,7 +1274,27 @@ fn a_public_path_to_the_zone_files_and_a_write_of_config_fail() {
             "macro_rules! m { ($m:ident) => { zone_store::$m::write(); }; }",
             "names the crate alone",
         ),
-        (lib, "use zone_store::*;", "alone"),
+        (lib, "use zone_store::*;", "glob"),
+        (
+            "crates/state/src/x.rs",
+            "fn f(x: &'a ::zone_store::zone_clock::ZoneClock) {}",
+            "names the write `ZoneClock`",
+        ),
+        (
+            "tadoru/src/cli.rs",
+            "pub(crate) use zone_store::zone_clock::resume_stopped;",
+            "pub(..) use",
+        ),
+        (
+            "tadoru/src/cli.rs",
+            "pub(in crate::cli) use ::zone_store::zone_clock::resume_stopped;",
+            "pub(..) use",
+        ),
+        (
+            "crates/api/src/x.rs",
+            "pub(super) use zone_store::journal::Journal;",
+            "pub(..) use",
+        ),
         (lib, "use zone_store::learned_stubs;", "alone"),
         (lib, "use zone_store::{journal, zone_clock};", "alone"),
         (
@@ -1239,6 +1366,14 @@ fn a_public_path_to_the_zone_files_and_a_write_of_config_fail() {
             thaw,
             "fn f() { command::journal_prune::run(); a::journal::b(); }",
         ),
+        (
+            thaw,
+            "use zone_store::{journal::Journal, zone_clock::Reading};",
+        ),
+        (thaw, "use zone::{Origin, journal::Header};"),
+        (thaw, "fn f(journal: ::std::path::PathBuf) {}"),
+        (thaw, "fn f(a: &'a ::std::path::Path) {}"),
+        (lib, "pub(crate) use zone_store::zones::DIR;"),
         (
             "crates/tasks/src/learned.rs",
             "use zone_store::learned_stubs::write;",
