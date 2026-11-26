@@ -1,6 +1,6 @@
 //! The file of a stub zone that learns its servers: `STATE_ROOT/zones/<zone-id>/stub.zone`.
 //!
-//! The refresh task of the binary is its one writer, through [`write`], [`remove`] and
+//! The refresh task of the binary is its one writer, through [`write()`], [`remove`] and
 //! [`remove_all_but`]. The text is the one of [`zone::LearnedStub`]: the line of the refresh,
 //! with the primaries that the servers came from, then the servers as the `records.zone` of a
 //! static stub holds them. A start reads it with [`read`], so a restart does not wait for a

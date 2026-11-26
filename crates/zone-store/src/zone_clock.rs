@@ -3,7 +3,7 @@
 //! A restart or a jump of the wall clock must not make records go early. So the clock follows the
 //! boot-time clock of the host from a trusted wall reading, and its state is on the disk in
 //! `STATE_ROOT/aging.clock`. This module holds the two host clocks ([`Reading`], [`Sample`]), the
-//! file ([`read`], [`write`]) and the rules of one server run ([`ZoneClock`]).
+//! file ([`read`], [`write()`]) and the rules of one server run ([`ZoneClock`]).
 //!
 //! The rules read no clock: each call takes a [`Sample`] and the verdict of the clock gate. A step
 //! of the wall clock holds the clock, and so do a clock more than 5 minutes away from the wall

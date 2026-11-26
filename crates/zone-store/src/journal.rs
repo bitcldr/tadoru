@@ -71,7 +71,7 @@ pub enum FrozenAtRestore {
     Held(zone::journal::Frozen),
     /// The running revision holds the zone as a stub, which no thaw takes, over a journal that
     /// reads frozen. A restore that changes the stub is refused for its trace of a journal
-    /// ([`crate::command::StubAtRestore`]), and one that drops it or leaves it goes on, because the
+    /// (`config::StubAtRestore`), and one that drops it or leaves it goes on, because the
     /// adoption of the restored revision holds no file of a stub for a freeze.
     HeldStub(zone::journal::Frozen),
     /// The running revision holds no such zone, so no thaw takes it.
