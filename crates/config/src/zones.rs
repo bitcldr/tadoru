@@ -35,7 +35,7 @@ use zone::{
 use crate::error::{ConfigError, Rule};
 use crate::raw;
 
-pub use zone_store::zones::DIR;
+pub(crate) use zone_store::zones::DIR;
 
 /// What one zone is, inside its own directory.
 pub const META: &str = "zone.toml";

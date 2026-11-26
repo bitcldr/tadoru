@@ -14,7 +14,6 @@ pub const SERIAL_MOVES: &str = "dns_zone_serial_moves_total";
 /// the reason of the stop: `witness-bound`, `witness-fenced`, `witness-history-lost`,
 /// `freeze-uncertain` or `witness`. Each publish of a new view of the zones sets all five.
 pub const WITNESS_STOPS: &str = "dns_zone_witness_stops";
-pub use zone_store::telemetry::ZONE_CLOCK_HELD;
 /// The records that the expiry sweep removed, by zone id. The scheduler of the binary counts each
 /// removal.
 pub const RECORDS_EXPIRED: &str = "dns_records_expired_total";
@@ -28,6 +27,7 @@ pub const REASON: &str = "reason";
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zone_store::telemetry::ZONE_CLOCK_HELD;
 
     /// A dashboard breaks when a metric is renamed, so the names follow the rule of
     /// `pipeline::telemetry`: the prefix, lowercase, and `_total` for a counter alone.
