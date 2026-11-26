@@ -13,6 +13,50 @@ use super::{NOTHING_TO_AGGREGATE, now_seconds};
 use crate::problem::Problem;
 use crate::{ApiState, auth};
 
+/// What the rows behind a figure were kept as, under `keep_one_row_in` of `server.toml`.
+///
+/// A log that keeps one question in N as a row counts every other question, so the counts stay
+/// exact. A list, a count of devices and the percentiles of an hour rest on the rows, and a row
+/// kept one in N stands for N questions, so those figures are estimates.
+///
+/// - `all`: every question is a row, so nothing is estimated.
+/// - `one_in`: each row was kept as one question in `one_in`, and weighs that many.
+/// - `mixed`: the rows were kept under more than one N, or beside questions skipped under an N that
+///   no row shows, or in an hour that an older build counted while it kept one question in N.
+/// - `counts_alone`: no row holds an N, so the questions are counted and no list names them. They
+///   are in `other` alone. Such an hour has no devices, and its percentiles come from the counts.
+///
+/// A change between two N above 1 does not start the count of the questions again. So at each such
+/// change, at most (old N - 1) + (new N - 1) questions, on both sides of the change, can be counted
+/// in an hour whose rows show the other N. Such an hour reads `one_in` with the N of its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Kept {
+    /// Every question is a row: nothing is estimated.
+    All,
+    /// Each row was kept as one question in `one_in`, and weighs that many: the figures are
+    /// estimates.
+    OneIn,
+    /// The rows were kept under more than one N, or beside questions skipped under an N that no
+    /// row shows, or in an hour that an older build counted while it kept one question in N.
+    Mixed,
+    /// No row holds an N, so the questions are counted and no list names them: they are in
+    /// `other` alone. An hour of such questions has no devices, and its percentiles come from the
+    /// counts.
+    CountsAlone,
+}
+
+/// `kept` and `one_in` of an answer, from the state of the query log, so `one_in` is there only
+/// beside `kept: one_in`.
+fn kept_of(kept: query_log::Kept) -> (Kept, Option<u32>) {
+    match kept {
+        query_log::Kept::All => (Kept::All, None),
+        query_log::Kept::OneIn(n) => (Kept::OneIn, Some(n.get())),
+        query_log::Kept::Mixed => (Kept::Mixed, None),
+        query_log::Kept::CountsAlone => (Kept::CountsAlone, None),
+    }
+}
+
 /// One hour of the aggregates.
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Hour {
@@ -103,6 +147,14 @@ pub struct Hour {
     /// first fold reaches the rows that the server wrote since, the read cannot tell which rows of
     /// an hour of more than 30 000 rows wait, so such an hour can read `true` though it is folded.
     pub behind: bool,
+    /// What the rows that `devices`, `p50_us`, `p95_us` and `p99_us` of the hour rest on were
+    /// kept as. The counts of the hour count every question, and this says nothing of them.
+    #[schema(example = "all")]
+    pub kept: Kept,
+    /// The N of `kept: one_in`, from 2 to 1000. Absent for every other `kept`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(minimum = 2, maximum = 1000, example = 10)]
+    pub one_in: Option<u32>,
 }
 
 /// The key of the counts of `qtypes` and `rcodes` that the hour leaves out.
@@ -191,6 +243,8 @@ impl From<query_log::Hourly> for Hour {
             rcodes: hour.rcodes.as_deref().map(|list| named(list, code_name)),
             counting: hour.counting,
             behind: hour.behind,
+            kept: kept_of(hour.kept).0,
+            one_in: kept_of(hour.kept).1,
         }
     }
 }
@@ -289,6 +343,18 @@ pub struct TopList {
     /// absent: then no hour names a key.
     #[schema(example = false)]
     pub names_missing: bool,
+    /// What the rows that the list rests on were kept as, over the range: `all` where every
+    /// question is a row, `one_in` where each row was kept as one question in `one_in` and weighs
+    /// that many, so the list is an estimate, `mixed` where the rows of the range were kept under
+    /// more than one N, and `counts_alone` where no row of the range holds an N, so its questions
+    /// are in `other` alone. The totals of the list stay exact. A change between two N above 1 can
+    /// leave a few questions counted in an hour whose rows show the other N, as `Kept` says.
+    #[schema(example = "all")]
+    pub kept: Kept,
+    /// The N of `kept: one_in`, from 2 to 1000. Absent for every other `kept`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(minimum = 2, maximum = 1000, example = 10)]
+    pub one_in: Option<u32>,
 }
 
 /// The most a top list answers with.
@@ -315,7 +381,7 @@ pub const MAX_RANKED: usize = 1000;
     tag = "statistics",
     params(Hours),
     responses(
-        (status = 200, body = Vec<Hour>, description = "The hours, oldest first", example = json!([{"hour": 1789134000000_i64, "queries": 1842, "blocked": 0, "cached": 1201, "failed": 3, "p50_us": 180, "p95_us": 14200, "p99_us": 31000, "devices": 7, "authoritative": 40, "forwarded": 590, "recursed": 0, "local": 44, "stale": 2, "synthesized": 5, "failures": 6, "transports": {"udp": 1610, "tcp": 12, "tls": 160, "https": 48, "quic": 0, "h3": 12}, "qtypes": {"A": 1020, "AAAA": 690, "HTTPS": 110, "PTR": 21, "other": 1}, "rcodes": {"NOERROR": 1700, "NXDOMAIN": 136, "SERVFAIL": 3, "REFUSED": 3}, "counting": false, "behind": false}])),
+        (status = 200, body = Vec<Hour>, description = "The hours, oldest first", example = json!([{"hour": 1789134000000_i64, "queries": 1842, "blocked": 0, "cached": 1201, "failed": 3, "p50_us": 180, "p95_us": 14200, "p99_us": 31000, "devices": 7, "authoritative": 40, "forwarded": 590, "recursed": 0, "local": 44, "stale": 2, "synthesized": 5, "failures": 6, "transports": {"udp": 1610, "tcp": 12, "tls": 160, "https": 48, "quic": 0, "h3": 12}, "qtypes": {"A": 1020, "AAAA": 690, "HTTPS": 110, "PTR": 21, "other": 1}, "rcodes": {"NOERROR": 1700, "NXDOMAIN": 136, "SERVFAIL": 3, "REFUSED": 3}, "counting": false, "behind": false, "kept": "all"}])),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range this cannot read, or one that holds more than 744 hours (`range-too-long`)"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
@@ -384,7 +450,7 @@ pub(super) async fn hourly(
     tag = "statistics",
     params(TopOf),
     responses(
-        (status = 200, body = TopList, description = "The busiest first, and how far back the list names them", example = json!({"ranks": [{"key": "example.com.", "queries": 412, "blocked": 0}, {"key": "other", "queries": 118, "blocked": 0}], "names_since": 1789134000000_i64, "names_missing": false})),
+        (status = 200, body = TopList, description = "The busiest first, and how far back the list names them", example = json!({"ranks": [{"key": "example.com.", "queries": 412, "blocked": 0}, {"key": "other", "queries": 118, "blocked": 0}], "names_since": 1789134000000_i64, "names_missing": false, "kept": "one_in", "one_in": 10})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A kind or a range this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
@@ -442,6 +508,8 @@ pub(super) async fn top(
                 .collect(),
             names_since: found.names_since,
             names_missing: found.names_missing,
+            kept: kept_of(found.kept).0,
+            one_in: kept_of(found.kept).1,
         })
         .into_response(),
         Ok(Err(error)) => Problem::query_log(
@@ -518,6 +586,18 @@ pub struct TopBlocked {
     /// from the query log.
     #[schema(example = false)]
     pub names_missing: bool,
+    /// What the rows that the list rests on were kept as, over the range: `all` where every
+    /// question is a row, `one_in` where each row was kept as one question in `one_in` and weighs
+    /// that many, so the list is an estimate, `mixed` where the rows of the range were kept under
+    /// more than one N, and `counts_alone` where no row of the range holds an N, so its questions
+    /// are in `other` alone. The totals of the list stay exact. A change between two N above 1 can
+    /// leave a few questions counted in an hour whose rows show the other N, as `Kept` says.
+    #[schema(example = "all")]
+    pub kept: Kept,
+    /// The N of `kept: one_in`, from 2 to 1000. Absent for every other `kept`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(minimum = 2, maximum = 1000, example = 10)]
+    pub one_in: Option<u32>,
 }
 
 /// The names with the most blocked questions across a range.
@@ -536,7 +616,7 @@ pub struct TopBlocked {
     tag = "statistics",
     params(TopBlockedOf),
     responses(
-        (status = 200, body = TopBlocked, description = "The most blocked first, and whether the list is exact", example = json!({"names": [{"key": "ads.example.", "blocked": 412}, {"key": "other", "blocked": 18}], "exact": true, "names_since": 1789134000000_i64, "names_missing": false})),
+        (status = 200, body = TopBlocked, description = "The most blocked first, and whether the list is exact", example = json!({"names": [{"key": "ads.example.", "blocked": 412}, {"key": "other", "blocked": 18}], "exact": false, "names_since": 1789134000000_i64, "names_missing": false, "kept": "one_in", "one_in": 10})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A range or a limit this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running (`unavailable`), or it is still opening its database (`query-log-starting`)"),
@@ -586,6 +666,8 @@ pub(super) async fn top_blocked(
             exact: found.exact,
             names_since: found.names_since,
             names_missing: found.names_missing,
+            kept: kept_of(found.kept).0,
+            one_in: kept_of(found.kept).1,
         })
         .into_response(),
         Ok(Err(error)) => Problem::query_log(

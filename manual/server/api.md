@@ -3282,6 +3282,7 @@ curl -s --unix-socket $S -H "$A" \
     "failures": 6,
     "forwarded": 590,
     "hour": 1789134000000,
+    "kept": "all",
     "local": 44,
     "p50_us": 180,
     "p95_us": 14200,
@@ -3410,8 +3411,10 @@ curl -s --unix-socket $S -H "$A" \
 
 ```json
 {
+  "kept": "one_in",
   "names_missing": false,
   "names_since": 1789134000000,
+  "one_in": 10,
   "ranks": [
     {
       "blocked": 0,
@@ -3462,7 +3465,8 @@ curl -s --unix-socket $S -H "$A" \
 
 ```json
 {
-  "exact": true,
+  "exact": false,
+  "kept": "one_in",
   "names": [
     {
       "blocked": 412,
@@ -3474,7 +3478,8 @@ curl -s --unix-socket $S -H "$A" \
     }
   ],
   "names_missing": false,
-  "names_since": 1789134000000
+  "names_since": 1789134000000,
+  "one_in": 10
 }
 ```
 
@@ -5654,7 +5659,9 @@ One hour of the aggregates.
 | `failures` | integer | no | How many failed: not blocked, with a code other than NOERROR and NXDOMAIN. These are the rows that `failure=true` of `GET /api/queries` finds. `failed` counts SERVFAIL alone. Absent for an hour that an older build counted. |
 | `forwarded` | integer | no | How many were asked upstream. Absent for an hour that an older build counted. |
 | `hour` | integer | yes | The start of the hour, in milliseconds since the Unix epoch. |
+| `kept` | [`Kept`](#schema-kept) | yes | What the rows that `devices`, `p50_us`, `p95_us` and `p99_us` of the hour rest on were kept as. The counts of the hour count every question, and this says nothing of them. |
 | `local` | integer | no | How many answers this server wrote itself: those from a zone, and also a REFUSED or a SERVFAIL of its own. `local` less `authoritative` is the rest of them. Absent for an hour that an older build counted. |
+| `one_in` | integer | no | The N of `kept: one_in`, from 2 to 1000. Absent for every other `kept`. |
 | `p50_us` | integer | yes | How long an answer took, in microseconds, at the middle and the tail. Not an average: a small number of very slow answers is what a person notices, and it barely moves a mean. |
 | `p95_us` | integer | yes | The slowest answer in the fastest 95 out of 100, in microseconds. |
 | `p99_us` | integer | yes | The same for 99 out of 100, which is where a person notices. |
@@ -5722,6 +5729,29 @@ What runs: the version of the binary and of the API, the build, and since when.
 | `uptime_seconds` | integer | yes | The seconds since the start, by the monotonic clock. A move of the wall clock leaves it alone. |
 | `version` | string | yes | The version of the binary. A release names its version, such as `0.1.0`, and a build of main names the version and the number of its run, such as `0.1.0-dev.42`. |
 | `waits_for_restart` | array of string | no | The settings of the running revision whose change waits for a restart, in the order of the rules of `node.toml`. Absent while none waits. |
+
+<a id="schema-kept"></a>
+
+### Kept
+
+What the rows behind a figure were kept as, under `keep_one_row_in` of `server.toml`.
+
+A log that keeps one question in N as a row counts every other question, so the counts stay
+exact. A list, a count of devices and the percentiles of an hour rest on the rows, and a row
+kept one in N stands for N questions, so those figures are estimates.
+
+- `all`: every question is a row, so nothing is estimated.
+- `one_in`: each row was kept as one question in `one_in`, and weighs that many.
+- `mixed`: the rows were kept under more than one N, or beside questions skipped under an N that
+  no row shows, or in an hour that an older build counted while it kept one question in N.
+- `counts_alone`: no row holds an N, so the questions are counted and no list names them. They
+  are in `other` alone. Such an hour has no devices, and its percentiles come from the counts.
+
+A change between two N above 1 does not start the count of the questions again. So at each such
+change, at most (old N - 1) + (new N - 1) questions, on both sides of the change, can be counted
+in an hour whose rows show the other N. Such an hour reads `one_in` with the N of its rows.
+
+One of `all`, `one_in`, `mixed`, `counts_alone`.
 
 <a id="schema-lastattempt"></a>
 
@@ -7541,9 +7571,11 @@ The names with the most blocked questions across a range.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `exact` | boolean | yes | Whether the list is the whole truth. Each hour keeps its 1000 most blocked names, so a name that was 1001st in each of many hours can have the most blocks in the range and still be missing. It is `false` where any hour of the range holds a partial list or none: more than 1000 blocked names in an hour, an hour that an older build counted, an hour counted with `store_names` off, or an hour whose names a purge of `name` dropped. It is `false` too for a current hour that the answer took from what was folded of it while rows of it wait: an hour of more than 30 000 rows, or a read that waited a second for another count. And it is `false` for an hour of a log that keeps one question in N (`keep_one_row_in` above 1): its list stands for questions that no row holds. |
+| `kept` | [`Kept`](#schema-kept) | yes | What the rows that the list rests on were kept as, over the range: `all` where every question is a row, `one_in` where each row was kept as one question in `one_in` and weighs that many, so the list is an estimate, `mixed` where the rows of the range were kept under more than one N, and `counts_alone` where no row of the range holds an N, so its questions are in `other` alone. The totals of the list stay exact. A change between two N above 1 can leave a few questions counted in an hour whose rows show the other N, as `Kept` says. |
 | `names` | array of [`BlockedRank`](#schema-blockedrank) | yes | The most blocked first, then one `other` row for what the answer left out. |
 | `names_missing` | boolean | yes | Whether an hour of the range after `names_since` had blocked questions and its list names no blocked name: it holds no list, because `store_names` was off then, a purge cleared it or an older build counted it, or `other` alone, because its questions named nothing, or because the log keeps one question in N (`keep_one_row_in` above 1) and kept no blocked row of the hour. Its blocked questions are in `other` alone. The hour that holds now counts as for `names_since`. False where `names_since` is absent: then no hour names a blocked name. It is narrower than `exact`, which is also false for a list cut at 1000 names, an hour before `names_since` that had blocked questions, and a current hour that the answer did not count from the query log. |
 | `names_since` | integer | no | The start of the oldest hour of the range whose list names a blocked name, in milliseconds since the Unix epoch, as on `GET /api/stats/top`. Absent where no hour of the range names one. |
+| `one_in` | integer | no | The N of `kept: one_in`, from 2 to 1000. Absent for every other `kept`. |
 
 <a id="schema-topkind"></a>
 
@@ -7565,8 +7597,10 @@ The busiest names or clients across a range, and how far back the list names the
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `kept` | [`Kept`](#schema-kept) | yes | What the rows that the list rests on were kept as, over the range: `all` where every question is a row, `one_in` where each row was kept as one question in `one_in` and weighs that many, so the list is an estimate, `mixed` where the rows of the range were kept under more than one N, and `counts_alone` where no row of the range holds an N, so its questions are in `other` alone. The totals of the list stay exact. A change between two N above 1 can leave a few questions counted in an hour whose rows show the other N, as `Kept` says. |
 | `names_missing` | boolean | yes | Whether an hour of the range after `names_since` had questions and its list names no key: it holds no list, because `store_names` or `store_clients` was off then or a purge cleared it, or `other` alone, because its questions named nothing, or because the log keeps one question in N (`keep_one_row_in` above 1) and kept no row of the hour. Its questions are in `other` alone. The hour that holds now counts as for `names_since`. False where `names_since` is absent: then no hour names a key. |
 | `names_since` | integer | no | The start of the oldest hour of the range whose list names a key, in milliseconds since the Unix epoch: a name, or an address for `kind=clients`. An hour before it holds no list, so its questions are in `other` alone. An hour after it can hold none either. A list goes for its share of `retention_mib`, oldest hour first, and an hour counted with `store_names` or `store_clients` off, or a purge, leaves one out. Absent where no hour of the range names a key. The hour that holds now counts where the answer counted it from the query log. A quiet hour has no list either, so names were lost only where `GET /api/stats/hourly` shows an hour with questions before it, or where `names_missing` is true. |
+| `one_in` | integer | no | The N of `kept: one_in`, from 2 to 1000. Absent for every other `kept`. |
 | `ranks` | array of [`Rank`](#schema-rank) | yes | The busiest first, then one `other` row for what the answer left out. |
 
 <a id="schema-transferallow"></a>

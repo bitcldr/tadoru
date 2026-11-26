@@ -943,6 +943,24 @@ miss a type that came late in a flood. The list of the most blocked names of a
 sampled hour is never `exact`. An hour that holds counts and no kept row has a list of `other`
 alone. So `names_missing` is true for it, as for an hour whose names a switch or a purge took.
 
+`GET /api/stats/top` and `GET /api/stats/top-blocked` say how the rows of their range were kept, in
+`kept`, and each hour of `GET /api/stats/hourly` says it for its devices and its percentiles:
+
+- `all`: every question is a row, so nothing is estimated.
+- `one_in`: each row was kept as one question in N, and `one_in` gives N.
+- `mixed`: the rows were kept under more than one N, or beside questions skipped under an N that no
+  row shows. A range across a change of the setting reads `mixed`.
+- `counts_alone`: no row holds an N, so the questions are in `other` alone.
+
+The hourly counts and `GET /api/stats/latency` carry no such field, as they count every question.
+An hour counted before the upgrade to this version keeps no N. It reads `all` if the log kept every
+question of it, and `mixed` if it kept one question in N above 1 there, until a new row in that hour
+makes the server fold it again.
+
+A change from one N above 1 to another does not start the count of the questions again. So at each
+such change, up to (old N - 1) + (new N - 1) questions can be counted in an hour whose rows show the
+other N, and that hour reads `one_in` with the N of its rows.
+
 `GET /api/queries` and the log page show the kept rows: one question in N, and every update and
 transfer. A search by name or by client finds kept rows alone.
 

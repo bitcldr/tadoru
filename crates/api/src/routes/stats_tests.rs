@@ -1,10 +1,15 @@
 //! The tests of the stats routes: the hourly counts, the top lists and the bands of the time
-//! taken, through the router, on a query log that the fixture fills.
+//! taken, through the router, on a query log that the fixture fills. The last two hold `kept` and
+//! `one_in`, which say how the rows behind the figures were kept, on a log that keeps one question
+//! in N.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
+use dns_proto::{Name, Rcode, RecordType};
+use query_log::{OneIn, Privacy, QueryCount, QueryFacts, QueryRow, Source};
 use tadoru_core::Role;
 use tower::ServiceExt as _;
 
@@ -94,20 +99,22 @@ async fn the_stats_answer_from_the_buckets() {
             "names": [{"key": "one.example.", "blocked": 1}],
             "exact": true,
             "names_since": 0,
-            "names_missing": false
+            "names_missing": false,
+            "kept": "all"
         }),
         "{body}"
     );
     // A range that holds no hour names nothing, and `names_since` is left out, not `null`.
-    // Break: drop `skip_serializing_if` from either answer.
+    // Nothing of it is estimated, so it reads `kept: all`, with no `one_in`. Break: drop
+    // `skip_serializing_if` from either answer.
     for (path, empty) in [
         (
             "/api/stats/top?kind=clients&from=1&to=2",
-            serde_json::json!({"ranks": [], "names_missing": false}),
+            serde_json::json!({"ranks": [], "names_missing": false, "kept": "all"}),
         ),
         (
             "/api/stats/top-blocked?from=1&to=2",
-            serde_json::json!({"names": [], "exact": true, "names_missing": false}),
+            serde_json::json!({"names": [], "exact": true, "names_missing": false, "kept": "all"}),
         ),
     ] {
         let (status, body) = call(&router, get(path)).await;
@@ -586,8 +593,8 @@ fn an_hour_of_an_older_build_leaves_out_what_it_did_not_count() {
     assert_eq!(
         fields,
         [
-            "behind", "blocked", "cached", "counting", "failed", "hour", "p50_us", "p95_us",
-            "p99_us", "queries"
+            "behind", "blocked", "cached", "counting", "failed", "hour", "kept", "p50_us",
+            "p95_us", "p99_us", "queries"
         ],
         "{answered}"
     );
@@ -1014,4 +1021,146 @@ async fn the_stats_need_credentials_and_a_log() {
         call(&router, get("/api/stats/latency")).await.0,
         StatusCode::SERVICE_UNAVAILABLE
     );
+}
+
+/// Hours of the first day of 1970, past the hour of the two rows of the fixture.
+const H10: i64 = 10 * HOUR_MS;
+const H11: i64 = 11 * HOUR_MS;
+const H12: i64 = 12 * HOUR_MS;
+
+async fn read(router: &axum::Router, path: &str) -> serde_json::Value {
+    let request = Request::builder()
+        .uri(path)
+        .header("authorization", format!("Bearer {}", crate::testing::TOKEN))
+        .body(Body::empty())
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+fn facts(at: i64) -> QueryFacts<'static> {
+    QueryFacts {
+        name: Some(Name::from_text("host.example.").unwrap()),
+        elapsed: Duration::from_micros(100),
+        ..QueryFacts::new(at, Some(RecordType::A), Rcode::NOERROR, Source::Forwarded)
+    }
+}
+
+/// `kept` and `one_in` of a top list, `one_in` as `None` where the answer leaves it out.
+fn state_of(answer: &serde_json::Value) -> (String, Option<u64>) {
+    let kept = answer["kept"]
+        .as_str()
+        .expect("kept is a string")
+        .to_owned();
+    let one_in = answer
+        .as_object()
+        .expect("an object")
+        .get("one_in")
+        .map(|n| n.as_u64().expect("a number"));
+    (kept, one_in)
+}
+
+/// A log that kept one in 10 in H10, every row in H11, and no row in H12, which holds counts
+/// alone: each top list and each hour says so, and `one_in` is there only beside `kept: one_in`.
+/// The bands of the time taken carry no field. Break: answer `one_in` for every state, and the
+/// state `all` holds one.
+#[tokio::test]
+async fn the_stats_answers_say_how_their_rows_were_kept() {
+    let (_dir, state, _manager, _, _writer) = crate::testing::served_with_writer(Role::Admin);
+    let store = state.queries.clone().expect("a query log");
+    let log = state.query_log.clone().expect("a writer");
+    for at in [H10 + 1, H10 + 11] {
+        log.record(QueryRow::new(facts(at), Privacy::STORE_ALL).kept_one_in(OneIn::of(10)));
+        for step in 1..10 {
+            log.count(QueryCount::new(&facts(at + step), Privacy::STORE_ALL));
+        }
+    }
+    log.record(QueryRow::new(facts(H11 + 1), Privacy::STORE_ALL).kept_one_in(OneIn::EVERY));
+    for step in 1..4 {
+        log.count(QueryCount::new(&facts(H12 + step), Privacy::STORE_ALL));
+    }
+    let folding = log.clone();
+    tokio::task::spawn_blocking(move || while store.fold_now(&folding).unwrap().more {})
+        .await
+        .unwrap();
+    let router = crate::testing::router(state, crate::Door::Socket);
+
+    for (from, to, expected) in [
+        (H10, H10, (String::from("one_in"), Some(10))),
+        (H11, H11, (String::from("all"), None)),
+        (H12, H12, (String::from("counts_alone"), None)),
+        (H10, H11, (String::from("mixed"), None)),
+        (H10, H12, (String::from("mixed"), None)),
+    ] {
+        for route in ["top?kind=domains&", "top-blocked?"] {
+            let answer = read(&router, &format!("/api/stats/{route}from={from}&to={to}")).await;
+            assert_eq!(state_of(&answer), expected, "{route} {from} {to}: {answer}");
+        }
+    }
+
+    let hours = read(&router, &format!("/api/stats/hourly?from={H10}&to={H12}")).await;
+    let hours: Vec<(i64, (String, Option<u64>))> = hours
+        .as_array()
+        .expect("hours")
+        .iter()
+        .map(|hour| (hour["hour"].as_i64().unwrap(), state_of(hour)))
+        .collect();
+    assert_eq!(
+        hours,
+        [
+            (H10, (String::from("one_in"), Some(10))),
+            (H11, (String::from("all"), None)),
+            (H12, (String::from("counts_alone"), None)),
+        ]
+    );
+
+    let latency = read(&router, &format!("/api/stats/latency?from={H10}&to={H12}")).await;
+    let latency = latency.as_object().expect("an object");
+    assert!(
+        !latency.contains_key("kept") && !latency.contains_key("one_in"),
+        "{latency:?}"
+    );
+}
+
+/// The schema says `kept` as a plain enumeration of four strings, always there, and `one_in` as a
+/// whole number from 2 to 1000 that can be absent, on the three answers. Break: make `kept` an
+/// `Option`, and it leaves the list of the required fields.
+#[test]
+fn the_schema_says_kept_as_four_strings_and_one_in_as_optional() {
+    use utoipa::OpenApi as _;
+    let document = serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap();
+    let schemas = &document["components"]["schemas"];
+    assert_eq!(
+        schemas["Kept"]["enum"],
+        serde_json::json!(["all", "one_in", "mixed", "counts_alone"]),
+        "{}",
+        schemas["Kept"]
+    );
+    assert_eq!(schemas["Kept"]["type"], "string");
+    for answer in ["TopList", "TopBlocked", "Hour"] {
+        let schema = &schemas[answer];
+        let required = schema["required"].as_array().expect("required fields");
+        assert!(
+            required.contains(&serde_json::json!("kept")),
+            "{answer}: {schema}"
+        );
+        assert!(
+            !required.contains(&serde_json::json!("one_in")),
+            "{answer}: {schema}"
+        );
+        let one_in = &schema["properties"]["one_in"];
+        assert_eq!(one_in["minimum"], 2, "{answer}: {one_in}");
+        assert_eq!(one_in["maximum"], 1000, "{answer}: {one_in}");
+    }
+    assert!(schemas["Latency"]["properties"].get("kept").is_none());
 }
