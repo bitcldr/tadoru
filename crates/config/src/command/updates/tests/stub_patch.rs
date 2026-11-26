@@ -192,7 +192,7 @@ fn header_file(dir: &tempfile::TempDir, directory: &str, zone: &str, journal: [u
         .path()
         .join("state/zones")
         .join(directory)
-        .join(crate::journal::FILE);
+        .join(zone_store::journal::FILE);
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(file, bytes).unwrap();
 }
@@ -664,7 +664,7 @@ fn a_restore_over_a_frozen_stub_reads_it_as_a_stub() {
     let (_dir, manager, _live) = frozen_stub();
     let held = manager.frozen_at_restore().unwrap();
     assert!(
-        matches!(held.as_slice(), [(id, crate::journal::FrozenAtRestore::HeldStub(_))] if *id == example_test()),
+        matches!(held.as_slice(), [(id, zone_store::journal::FrozenAtRestore::HeldStub(_))] if *id == example_test()),
         "{held:?}"
     );
     submitted(&manager, "drop", delete("zone.toml"), 210).unwrap();
@@ -672,7 +672,7 @@ fn a_restore_over_a_frozen_stub_reads_it_as_a_stub() {
     assert!(
         matches!(
             orphan.as_slice(),
-            [(_, crate::journal::FrozenAtRestore::Orphan(_))]
+            [(_, zone_store::journal::FrozenAtRestore::Orphan(_))]
         ),
         "{orphan:?}"
     );

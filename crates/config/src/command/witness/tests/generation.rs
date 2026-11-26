@@ -1454,7 +1454,7 @@ pub(super) fn kept_frozen_journal(dir: &tempfile::TempDir, id: &str, serial: u32
     zone::journal::Transaction::freeze(1, Serial::new(serial), 900, [2; 16])
         .write(&mut bytes)
         .unwrap();
-    std::fs::write(zones.join(crate::journal::FILE), bytes).unwrap();
+    std::fs::write(zones.join(zone_store::journal::FILE), bytes).unwrap();
     // The ledger records the journal in place, as the writer of a first journal leaves it: a
     // journal that the ledger does not hold is a doubt of the freeze state of its zone.
     let control = ControlStore::open(&state_root(dir)).unwrap();

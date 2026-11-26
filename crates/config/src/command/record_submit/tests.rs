@@ -845,7 +845,7 @@ fn the_bases_follow_two_cuts_and_a_journal_of_a_header() {
             from: zone::journal::JournalId::new(third),
         }),
     };
-    drop(crate::journal::Journal::create(&zones, &header).unwrap());
+    drop(zone_store::journal::Journal::create(&zones, &header).unwrap());
     let kept = [
         kept_n(&manager, 1, (first, 2)),
         kept_n(&manager, 2, (second, 3)),
@@ -964,10 +964,10 @@ fn header_only(
         base_checksum: [0; 32],
         replacement,
     };
-    drop(crate::journal::Journal::create(&zones, &header).unwrap());
+    drop(zone_store::journal::Journal::create(&zones, &header).unwrap());
     if zone != "example-test" {
         std::fs::rename(
-            zones.join(zone).join(crate::journal::FILE),
+            zones.join(zone).join(zone_store::journal::FILE),
             crate::command::updates::tests::journal(dir),
         )
         .unwrap();
@@ -1555,13 +1555,16 @@ fn a_listed_zone_and_a_lost_journal_are_stored() {
     let (dir, manager, _live) = serving();
     let header = zone::journal::Header {
         zone: zone::ZoneId::new("example-test").unwrap(),
-        id: crate::journal::new_id(),
+        id: zone_store::journal::new_id(),
         base: 0,
         base_checksum: [0; 32],
         replacement: None,
     };
-    crate::journal::Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header)
-        .unwrap();
+    zone_store::journal::Journal::create(
+        &dir.path().join("state").join(crate::zones::DIR),
+        &header,
+    )
+    .unwrap();
     generation(
         &manager,
         "note",
@@ -1736,7 +1739,7 @@ fn a_change_of_records_lets_a_zone_whose_journal_is_missing_freeze() {
     assert!(landed(&answered), "{answered:?}");
     let zones = dir.path().join("state").join(crate::zones::DIR);
     let example = zone::ZoneId::new("example-test").unwrap();
-    let (_, reading) = crate::journal::Journal::open(&zones, &example).unwrap();
+    let (_, reading) = zone_store::journal::Journal::open(&zones, &example).unwrap();
     assert_eq!(
         reading.header.replacement,
         Some(zone::journal::Replacement::Remake { from: Some(gone) }),
@@ -1757,7 +1760,7 @@ fn a_kept_command_of_the_key_stops_no_remake() {
     let (dir, manager, _live) = serving();
     let header = zone::journal::Header {
         zone: zone::ZoneId::new("example-test").unwrap(),
-        id: crate::journal::new_id(),
+        id: zone_store::journal::new_id(),
         base: 0,
         base_checksum: [0; 32],
         replacement: None,
@@ -1768,7 +1771,7 @@ fn a_kept_command_of_the_key_stops_no_remake() {
         .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
         .unwrap();
     let zones = dir.path().join("state").join(crate::zones::DIR);
-    drop(crate::journal::Journal::create(&zones, &header).unwrap());
+    drop(zone_store::journal::Journal::create(&zones, &header).unwrap());
     manager.control.record_in_place(header.id.octets()).unwrap();
     drop(manager);
     std::fs::remove_file(journal(&dir)).unwrap();
@@ -2859,7 +2862,7 @@ fn a_start_that_cannot_read_the_rows_decides_no_change() {
         panic!("a new row");
     };
     // A client update that the last run left at `received` too.
-    crate::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true));
+    zone_store::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true));
     manager
         .submit_update(update("u1", add("a", 1)), 110)
         .expect_err("the write fails");
@@ -3379,7 +3382,7 @@ fn a_pending_row_with_a_whole_frame_is_served_and_settled() {
     )
     .unwrap();
     let zones = dir.path().join("state").join(crate::zones::DIR);
-    let (mut file, _) = crate::journal::Journal::open(&zones, &id).unwrap();
+    let (mut file, _) = zone_store::journal::Journal::open(&zones, &id).unwrap();
     file.append(&frame).unwrap();
     drop(file);
     drop(manager);
@@ -3982,7 +3985,7 @@ fn a_journal_at_the_highest_sequence_takes_no_change() {
         base_checksum: [0; 32],
         replacement: Some(cut),
     };
-    drop(crate::journal::Journal::create(&zones, &header).unwrap());
+    drop(zone_store::journal::Journal::create(&zones, &header).unwrap());
     drop(manager);
     let (manager, _live, _replayed) = restarted(&dir);
     let frames = std::fs::read(journal(&dir)).unwrap();

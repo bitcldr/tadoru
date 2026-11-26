@@ -458,7 +458,7 @@ impl ConfigManager {
                 .path
                 .join(crate::zones::DIR)
                 .join(id.as_str())
-                .join(crate::journal::FILE);
+                .join(zone_store::journal::FILE);
             // Only a file proven missing is no journal. Any other error of the disk can
             // hide a journal that the running zone reads, so it holds the change back.
             let header = match std::fs::symlink_metadata(&path) {
@@ -507,7 +507,7 @@ impl ConfigManager {
                     }
                 }
                 None if listed => {
-                    let named = crate::journal::chain::named_by(header.as_ref());
+                    let named = zone_store::journal::chain::named_by(header.as_ref());
                     let journals =
                         self.control
                             .journals_of(id.as_str(), &named)

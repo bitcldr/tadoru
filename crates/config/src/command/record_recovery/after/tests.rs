@@ -5,7 +5,7 @@ use super::super::reading::End;
 use super::unproved;
 use crate::command::updates::{Head, command_digest};
 use crate::generation::JournalMark;
-use crate::journal::chain::Standing;
+use zone_store::journal::chain::Standing;
 
 fn head(journal: u8, sequence: u64) -> Option<Head> {
     Some(Head::At {
@@ -35,7 +35,7 @@ fn the_replay_serves_a_candidate_through_cuts_alone() {
     };
     let rows = [row(1, None, false)];
     let marked =
-        crate::journal::chain::chain(ZONE, 1, &Standing::Marked(mark), &rows, None).unwrap();
+        zone_store::journal::chain::chain(ZONE, 1, &Standing::Marked(mark), &rows, None).unwrap();
     let with = |journal: u8, last: Option<(u64, super::super::reading::Frame)>| {
         file(journal, 0, &frames_with(last), End::Whole)
     };

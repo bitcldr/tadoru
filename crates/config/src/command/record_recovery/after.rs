@@ -10,7 +10,7 @@ use super::super::{ConfigManager, Owed, Until};
 use super::decide::{TORN_CUT, not_in_journal};
 use super::reading::{FileOf, Reading};
 use super::settle::StartSettled;
-use crate::journal::chain::{Behind, Chain};
+use zone_store::journal::chain::{Behind, Chain};
 
 /// A pending row that the recovery of this start decided as far as it can before the replay: its
 /// key, its command, its zone, the revision of its request, its own place, and what the journal

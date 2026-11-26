@@ -12,7 +12,7 @@ use super::super::updates::{Bound, Head, Writing};
 use super::super::{Command, ConfigManager, Payload};
 use super::write;
 use super::{ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepRecorded};
-use crate::zone_clock::{Blocked, Limit, SharedClock};
+use zone_store::zone_clock::{Blocked, Limit, SharedClock};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

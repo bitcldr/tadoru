@@ -55,7 +55,7 @@ fn lab_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
     state_root(dir)
         .join(crate::zones::DIR)
         .join("lab-test")
-        .join(crate::journal::FILE)
+        .join(zone_store::journal::FILE)
 }
 
 /// Freeze `lab.test` at a start of `dir`, and stop the server.

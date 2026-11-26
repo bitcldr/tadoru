@@ -2377,7 +2377,7 @@ mod tests {
             .path
             .join(crate::zones::DIR)
             .join("home-arpa")
-            .join(crate::journal::FILE);
+            .join(zone_store::journal::FILE);
         assert!(journal.is_file(), "the old journal stays");
         // The projection removes the files of a zone that the generation does not hold, an edit
         // of them kept as a copy, frozen or not.
@@ -3608,7 +3608,7 @@ mod tests {
             .state
             .path
             .join("zones/home-arpa")
-            .join(crate::journal::FILE);
+            .join(zone_store::journal::FILE);
         std::fs::rename(&journal, dir.path().join("aside.jnl")).unwrap();
         std::fs::write(home.join("records.zone"), zone_records("home.arpa", 2)).unwrap();
         let done = reconciler.reconcile(300).unwrap();
@@ -3669,7 +3669,7 @@ mod tests {
                     .parent()
                     .unwrap()
                     .join("lab-arpa")
-                    .join(crate::journal::FILE);
+                    .join(zone_store::journal::FILE);
                 std::fs::copy(lab, journal).unwrap();
             }),
             ("out of order", &|journal, _| {
@@ -3692,7 +3692,7 @@ mod tests {
                 .state
                 .path
                 .join("zones/home-arpa")
-                .join(crate::journal::FILE);
+                .join(zone_store::journal::FILE);
             damage(&journal, &manager);
             let roots = manager.roots().clone();
             drop(manager);

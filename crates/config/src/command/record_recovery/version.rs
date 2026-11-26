@@ -98,12 +98,12 @@ impl ConfigManager {
 /// The digest of the journal with `header` up to `sequence` (`history_of`), over the whole frames
 /// of `file` after the base, each with its checksum, which a cut copies as it is.
 fn history_through(header: &Header, file: &FileOf, sequence: u64) -> Result<[u8; 32], String> {
-    let mut history = crate::journal::history_start(header);
+    let mut history = zone_store::journal::history_start(header);
     for at in header.base.saturating_add(1)..=sequence {
         let frame = file
             .frame(at)
             .ok_or_else(|| format!("the journal holds no whole frame at {at}"))?;
-        history = crate::journal::history_step(history, at, &frame.checksum);
+        history = zone_store::journal::history_step(history, at, &frame.checksum);
     }
     Ok(history)
 }

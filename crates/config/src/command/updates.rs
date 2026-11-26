@@ -14,10 +14,10 @@ use zone::Origin;
 use zone::journal::{Header, Summary, Transaction};
 
 use super::{Command, CommandError, ConfigManager, Payload};
-pub(in crate::command) use crate::journal::AppendStage;
-use crate::journal::chain::{Chain, Standing, chain, named_by, recorded};
-use crate::journal::lost::{FileReading, Known, Lost, lost, lost_without_ledger};
-use crate::journal::{FILE, Journal, Tail, new_id};
+pub(in crate::command) use zone_store::journal::AppendStage;
+use zone_store::journal::chain::{Chain, Standing, chain, named_by, recorded};
+use zone_store::journal::lost::{FileReading, Known, Lost, lost, lost_without_ledger};
+use zone_store::journal::{BasePair, FILE, Journal, Tail, base_pair, new_id};
 
 /// What an update did, when it did not fail. Each answers NOERROR.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -224,7 +224,7 @@ impl ConfigManager {
             else {
                 continue;
             };
-            if let Err(error) = crate::journal::rewrite::remove_stray(&zones_dir, &id) {
+            if let Err(error) = zone_store::journal::rewrite::remove_stray(&zones_dir, &id) {
                 tracing::warn!(zone = %id, %error, "the copy of a prune cannot be deleted");
             }
         }
@@ -305,7 +305,7 @@ pub(super) fn history_of(reading: &zone::journal::Outline) -> [u8; 32] {
 }
 
 /// The steps of the digest, which the copy of a prune takes too.
-pub(super) use crate::journal::{history_start, history_step};
+pub(super) use zone_store::journal::{history_start, history_step};
 
 /// The digest of a journal up to `sequence`, where it holds that sequence.
 pub(super) fn history_at(reading: &zone::journal::Outline, sequence: u64) -> Option<[u8; 32]> {
@@ -789,15 +789,13 @@ pub(super) fn unheld_by_file(
 /// `None` where it holds, or where the ledger has no row of the journal.
 fn broken_base(row: Option<(u64, [u8; 32])>, header: &Header) -> Option<String> {
     let row = row?;
-    (crate::journal::base_pair(row, (header.base, header.base_checksum))
-        == crate::journal::BasePair::Broken)
-        .then(|| {
-            format!(
-                "the header base {} of the journal is below the base {} that the ledger records, \
+    (base_pair(row, (header.base, header.base_checksum)) == BasePair::Broken).then(|| {
+        format!(
+            "the header base {} of the journal is below the base {} that the ledger records, \
                  or the same with another checksum",
-                header.base, row.0
-            )
-        })
+            header.base, row.0
+        )
+    })
 }
 
 /// The checksum of the whole frame at a sequence of `frames`, as [`Chain::holds`] reads it.
@@ -3457,7 +3455,7 @@ impl ConfigManager {
             // A header cut short where nothing names the journal is taken as a create that the
             // last run did not finish: the header is synced before any append. Another cause can
             // leave the same file, so its octets are kept.
-            Err(crate::journal::JournalFileError::Header {
+            Err(zone_store::journal::JournalFileError::Header {
                 source: zone::journal::HeaderError::Short,
                 ..
             }) if marks.is_none() => {
@@ -3478,7 +3476,7 @@ impl ConfigManager {
             }
             // A file that cannot be opened for its appends, or a directory that cannot be synced,
             // says nothing of the journal.
-            Err(error @ crate::journal::JournalFileError::Io { .. }) => {
+            Err(error @ zone_store::journal::JournalFileError::Io { .. }) => {
                 return Err(Stop::Failed(error.to_string()));
             }
             Err(error) => return Err(journal_stop(error.to_string())),
@@ -3634,8 +3632,8 @@ impl ConfigManager {
         // twice.
         let raised = (reader == ReadFor::Start
             && current_row.is_some_and(|row| {
-                crate::journal::base_pair(row, (reading.header.base, reading.header.base_checksum))
-                    == crate::journal::BasePair::Higher
+                base_pair(row, (reading.header.base, reading.header.base_checksum))
+                    == BasePair::Higher
             }))
         .then(|| reading.header.clone());
         let replayed = (count > 0).then(|| {
@@ -3997,7 +3995,7 @@ impl ConfigManager {
                 in_place,
                 waiting: false,
             };
-            if crate::journal::lost::lost(chain, file, pairs, known).is_some() {
+            if zone_store::journal::lost::lost(chain, file, pairs, known).is_some() {
                 return Err(lost());
             }
             // A missing current journal of a zone with an anchor is made again as a remake before
@@ -4934,11 +4932,11 @@ type Opened = ((u64, Tail), zone::journal::Decoded, Option<Journal>);
 fn read_without_writes(
     zones_dir: &std::path::Path,
     id: &zone::ZoneId,
-) -> Result<Opened, crate::journal::JournalFileError> {
+) -> Result<Opened, zone_store::journal::JournalFileError> {
     let directory = zones_dir.join(id.as_str());
     let path = &directory.join(FILE);
-    use crate::journal::JournalFileError;
     use std::io::Read as _;
+    use zone_store::journal::JournalFileError;
     // Opened for writing, as the start opens it, so a file that the start cannot append to fails
     // here too. Nothing is written, and no directory is synced.
     let io = |doing: &'static str| {
@@ -5447,13 +5445,13 @@ pub(super) enum Append {
 
 /// The append of a journal as it failed: a write or a sync that failed names its stage, and
 /// any other error of the disk counts as a write.
-fn append_error(error: crate::journal::JournalFileError) -> Append {
+fn append_error(error: zone_store::journal::JournalFileError) -> Append {
     match &error {
-        crate::journal::JournalFileError::Append { stage, .. } => Append::Io {
+        zone_store::journal::JournalFileError::Append { stage, .. } => Append::Io {
             stage: *stage,
             reason: error.to_string(),
         },
-        crate::journal::JournalFileError::Io { .. } => Append::Io {
+        zone_store::journal::JournalFileError::Io { .. } => Append::Io {
             stage: AppendStage::Write,
             reason: error.to_string(),
         },
@@ -5542,7 +5540,7 @@ impl OpenJournal {
         digest: [u8; 16],
         steps: &[zone::MoveStep],
         now: i64,
-    ) -> Result<(Vec<Transaction>, crate::journal::Encoded), Append> {
+    ) -> Result<(Vec<Transaction>, zone_store::journal::Encoded), Append> {
         let mut sequence = self.journal.sequence();
         let mut transactions = Vec::with_capacity(steps.len());
         for step in steps {
@@ -5573,7 +5571,7 @@ impl OpenJournal {
     pub(super) fn append_steps(
         &mut self,
         transactions: &[Transaction],
-        encoded: crate::journal::Encoded,
+        encoded: zone_store::journal::Encoded,
     ) -> Result<(Vec<JournalPlace>, [u8; 32]), Append> {
         let checksums = self.journal.append_encoded(encoded).map_err(append_error)?;
         self.appended = transactions.to_vec();

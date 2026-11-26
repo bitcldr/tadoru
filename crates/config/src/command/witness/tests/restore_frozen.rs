@@ -31,7 +31,7 @@ fn lab_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
     state_root(dir)
         .join(crate::zones::DIR)
         .join("lab-test")
-        .join(crate::journal::FILE)
+        .join(zone_store::journal::FILE)
 }
 
 /// The running revision of `dir`, as the revision that a restore puts back.

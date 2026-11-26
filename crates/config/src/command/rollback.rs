@@ -351,7 +351,7 @@ impl ConfigManager {
             .path
             .join(crate::zones::DIR)
             .join(id.as_str())
-            .join(crate::journal::FILE);
+            .join(zone_store::journal::FILE);
         let reading = zone::journal::outline(&std::fs::read(path).ok()?).ok()?;
         if reading.header.zone != *id || reading.header.id.octets() != marks.head.journal {
             return None;

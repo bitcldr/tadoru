@@ -16,7 +16,7 @@
 use dns_proto::Serial;
 use tadoru_core::Clock;
 
-use crate::zone_clock::{ClockGone, HoldEnd};
+use zone_store::zone_clock::{ClockGone, HoldEnd};
 
 mod states;
 mod sweep;

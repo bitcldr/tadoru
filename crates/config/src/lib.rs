@@ -47,10 +47,9 @@ use std::path::Path;
 
 use tadoru_core::Routes;
 
-// The files of the zones in the state root, which `zone-store` holds. `config` names them by these
-// short paths inside the crate, and no caller outside it does.
+// The two modes of a file, which `zone-store` holds. Every other item of it is named as
+// `zone_store::` where it is used.
 use zone_store::{CONFIG_FILE_MODE, DIRECTORY_MODE};
-use zone_store::{journal, zone_clock};
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use blocking::without_list_path_refusals;

@@ -243,7 +243,7 @@ pub fn frozen_past_restore(
             apex: apex.clone(),
             why,
         };
-        let path = zones_dir.join(id.as_str()).join(crate::journal::FILE);
+        let path = zones_dir.join(id.as_str()).join(zone_store::journal::FILE);
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,

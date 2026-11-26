@@ -110,7 +110,7 @@ impl ConfigManager {
             .path
             .join(crate::zones::DIR)
             .join(id.as_str())
-            .join(crate::journal::FILE);
+            .join(zone_store::journal::FILE);
         let bytes = read_synced(&path);
         let reading = match &bytes {
             Ok(Some(bytes)) => Some(zone::journal::outline(bytes)),
@@ -194,17 +194,17 @@ impl ConfigManager {
             }
         };
         let last = reading.sequence();
-        let file = crate::journal::lost::FileReading::Holds {
+        let file = zone_store::journal::lost::FileReading::Holds {
             header: &reading.header,
             end: last,
         };
-        let known = crate::journal::lost::Known {
+        let known = zone_store::journal::lost::Known {
             in_place: journals
                 .iter()
                 .any(|journal| journal.journal == chain.current() && journal.row.in_place),
             waiting: self.waiting_names(id),
         };
-        if let Some(lost) = crate::journal::lost::lost(&chain, file, pairs, known) {
+        if let Some(lost) = zone_store::journal::lost::lost(&chain, file, pairs, known) {
             return unread(format!("the journal is lost: {lost}"), base);
         }
         Reading::Read {

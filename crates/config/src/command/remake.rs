@@ -8,7 +8,7 @@ use zone::Origin;
 use zone::journal::Header;
 
 use super::{CommandError, ConfigManager};
-use crate::journal::FILE;
+use zone_store::journal::FILE;
 
 /// A remake of the journal of a zone, decided before any of its steps.
 #[derive(Debug, PartialEq, Eq)]
@@ -164,7 +164,7 @@ pub(super) struct Read {
     /// The octets of `updates.jnl`, where it reads.
     pub(super) bytes: Option<Vec<u8>>,
     /// The chain of the zone and the rows that it read, where the zone has an anchor.
-    pub(super) anchored: Option<(crate::journal::chain::Chain, Vec<state::ZoneJournal>)>,
+    pub(super) anchored: Option<(zone_store::journal::chain::Chain, Vec<state::ZoneJournal>)>,
     /// The commands that the ledger holds unfinished, none with a revision.
     pub(super) unfinished: Vec<state::Recorded>,
     /// The running revision with its zones at their files and unchecked, which
@@ -824,7 +824,7 @@ impl ConfigManager {
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         let header = Header {
             zone: zone.clone(),
-            id: crate::journal::new_id(),
+            id: zone_store::journal::new_id(),
             base: 0,
             base_checksum: [0; 32],
             replacement: Some(zone::journal::Replacement::Remake {
@@ -832,7 +832,7 @@ impl ConfigManager {
             }),
         };
         let journal = header.id.octets();
-        crate::journal::Journal::write_new(&zones_dir, &header)
+        zone_store::journal::Journal::write_new(&zones_dir, &header)
             .map_err(|error| Work::Remake.unmade(zone, &error))?;
         if last < 2 {
             return Ok(journal);
@@ -883,7 +883,7 @@ impl ConfigManager {
         if last < 4 {
             return Ok(());
         }
-        crate::journal::Journal::place(&zones_dir, zone)
+        zone_store::journal::Journal::place(&zones_dir, zone)
             .map_err(|error| work.unfinished(zone, "put its new journal in place", &error))?;
         if last < 5 {
             return Ok(());

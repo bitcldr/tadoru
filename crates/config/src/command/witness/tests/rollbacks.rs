@@ -269,7 +269,7 @@ fn a_rollback_of_a_zone_with_a_kept_journal_counts_from_its_row_alone() {
         assert_eq!(
             state_root(&dir)
                 .join("zones/example-test")
-                .join(crate::journal::FILE)
+                .join(zone_store::journal::FILE)
                 .exists(),
             updated
         );

@@ -230,7 +230,7 @@ fn a_zone_that_another_stop_holds_is_not_judged() {
             let path = state_root(&dir)
                 .join(crate::zones::DIR)
                 .join("lab-test")
-                .join(crate::journal::FILE);
+                .join(zone_store::journal::FILE);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(&path, b"not a journal").unwrap();
         }

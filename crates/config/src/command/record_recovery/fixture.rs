@@ -7,7 +7,7 @@ use tadoru_core::CommandId;
 use zone::journal::Kind;
 
 use super::reading::{End, FileOf, Frame};
-use crate::journal::chain::{Chain, Recorded, Standing};
+use zone_store::journal::chain::{Chain, Recorded, Standing};
 
 pub(super) const ZONE: &str = "a-test";
 
@@ -35,7 +35,7 @@ pub(super) fn row(id: u8, replaces: Option<(u8, u64)>, remake: bool) -> Recorded
 
 /// The chain of `ZONE` of the journals `rows`, anchored at the first.
 pub(super) fn chain(rows: &[Recorded<'_>]) -> Chain {
-    crate::journal::chain::chain(ZONE, 1, &Standing::Neither, rows, None).unwrap()
+    zone_store::journal::chain::chain(ZONE, 1, &Standing::Neither, rows, None).unwrap()
 }
 
 /// A whole frame of the command with `digest`, of `kind`, with the checksum of its sequence.

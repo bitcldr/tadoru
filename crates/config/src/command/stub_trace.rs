@@ -129,7 +129,8 @@ impl ConfigManager {
             let Ok(directory) = zones.open(&name) else {
                 continue;
             };
-            let Ok(file) = directory.open_file(std::ffi::OsStr::new(crate::journal::FILE)) else {
+            let Ok(file) = directory.open_file(std::ffi::OsStr::new(zone_store::journal::FILE))
+            else {
                 continue;
             };
             let mut bounded = std::io::Read::take(file, zone::journal::Header::OCTETS as u64);

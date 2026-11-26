@@ -20,8 +20,8 @@ use sha2::{Digest, Sha256};
 
 use crate::atomic;
 use crate::error::ConfigError;
-use crate::journal::exactly;
-pub use crate::journal::{JournalMark, ZoneMarks};
+use zone_store::journal::exactly;
+pub use zone_store::journal::{JournalMark, ZoneMarks};
 
 /// The directory under the state root that holds every generation.
 pub const DIRECTORY: &str = "generations";

@@ -4,7 +4,7 @@ use super::super::fixture::{at, chain, command, file, frame, frames_with, row};
 use super::super::reading::{End, Frame, Reading};
 use super::{Check, Settled, check};
 use crate::command::updates::command_digest;
-use crate::journal::chain::Recorded;
+use zone_store::journal::chain::Recorded;
 
 /// Each settled row against the frames of its command in the file: an `applied` row agrees with its
 /// frame at its place alone, where the chain reads the place past the base, and with no frame of it

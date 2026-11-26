@@ -19,8 +19,8 @@ use crate::command::updates::tests::{
     add, add_room_zone, command as update, generation, journal, note, other_command,
     restarted_recovered, restarted_with, serving,
 };
-use crate::journal::{Journal, new_id};
 use crate::live::Live;
+use zone_store::journal::{Journal, new_id};
 
 mod pending;
 mod replay;
@@ -877,7 +877,7 @@ fn the_start_checks_a_full_window() {
                 .join("state")
                 .join(crate::zones::DIR)
                 .join(zone.as_str())
-                .join(crate::journal::FILE);
+                .join(zone_store::journal::FILE);
             zone::journal::read(&std::fs::read(path).unwrap())
                 .unwrap()
                 .header
@@ -1018,7 +1018,7 @@ fn the_start_checks_a_full_window() {
             .join("state")
             .join(crate::zones::DIR)
             .join(zone.as_str())
-            .join(crate::journal::FILE);
+            .join(zone_store::journal::FILE);
         let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
         std::io::Write::write_all(&mut file, frames).unwrap();
         octets += frames.len();

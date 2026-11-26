@@ -6,7 +6,7 @@ use super::super::fixture::{at, chain, command, file, frame, frames_with, other,
 use super::super::reading::{End, FileOf, Reading};
 use super::{DROPPED, Decision, NO_FRAME, OTHER_FRAME, decide};
 use crate::command::updates::command_digest;
-use crate::journal::chain::{Chain, Recorded};
+use zone_store::journal::chain::{Chain, Recorded};
 
 fn no_holder(_: JournalPlace) -> Result<Option<CommandId>, String> {
     Ok(None)

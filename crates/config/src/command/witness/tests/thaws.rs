@@ -12,7 +12,7 @@ pub(super) fn frames_of(dir: &tempfile::TempDir, id: &str) -> Vec<(zone::journal
     let path = state_root(dir)
         .join(crate::zones::DIR)
         .join(id)
-        .join(crate::journal::FILE);
+        .join(zone_store::journal::FILE);
     zone::journal::outline(&std::fs::read(path).unwrap())
         .unwrap()
         .frames

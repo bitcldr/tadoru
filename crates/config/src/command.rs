@@ -2885,7 +2885,7 @@ impl ConfigManager {
             Ok(Some(crate::generation::marks::ChainReading {
                 chain,
                 pairs,
-                known: crate::journal::lost::Known {
+                known: zone_store::journal::lost::Known {
                     in_place,
                     waiting: self.waiting_names(zone),
                 },
@@ -6694,7 +6694,7 @@ impl ConfigManager {
                     .path
                     .join(crate::zones::DIR)
                     .join(id.as_str())
-                    .join(crate::journal::FILE);
+                    .join(zone_store::journal::FILE);
                 journal_prune::read_header(&path).is_some_and(|header| {
                     header.zone == *id && header.id == zone::journal::JournalId::new(journal)
                 })
@@ -9979,8 +9979,8 @@ mod tests {
     fn a_generation_records_the_marks_of_each_journal() {
         // The marks of the journal across a hand edit of a dynamic zone.
         crate::command::hand_edit::uncheck_hand_edits();
-        use crate::journal::{Journal, new_id};
         use zone::journal::{Header, Kind, Transaction};
+        use zone_store::journal::{Journal, new_id};
         let zone_files = || {
             Payload::Batch(vec![
                 Payload::CreateFile {

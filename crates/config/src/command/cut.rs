@@ -7,9 +7,9 @@ use super::remake::{JournalCommandError, Prepared, Read, Work, hex};
 use super::updates::ReadFor;
 use super::{CommandError, ConfigManager};
 use crate::generation::ZoneMarks;
-use crate::journal::chain::Chain;
-use crate::journal::{FILE, Journal};
 use zone::journal::{Header, JournalId, Replacement};
+use zone_store::journal::chain::Chain;
+use zone_store::journal::{FILE, Journal};
 
 /// A cut of the current journal of a zone, decided before any of its steps.
 ///
@@ -292,10 +292,10 @@ impl ConfigManager {
         // the journal to the base of the cut. A base below, or the same base with another checksum,
         // is refused.
         if let Some(row) = journals.iter().find(|journal| journal.journal == current)
-            && crate::journal::base_pair(
+            && zone_store::journal::base_pair(
                 (row.row.base, row.row.base_checksum),
                 (header.base, header.base_checksum),
-            ) == crate::journal::BasePair::Broken
+            ) == zone_store::journal::BasePair::Broken
         {
             let held = if row.row.base == header.base {
                 format!("{} with another checksum", header.base)
@@ -536,7 +536,7 @@ impl ConfigManager {
         }
         let header = Header {
             zone: zone.clone(),
-            id: crate::journal::new_id(),
+            id: zone_store::journal::new_id(),
             base: cut.base,
             base_checksum: cut.base_checksum,
             replacement: Some(Replacement::Cut {

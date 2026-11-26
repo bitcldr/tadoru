@@ -9,7 +9,7 @@ use super::super::record_answer;
 use super::super::remake::hex;
 use super::super::updates::command_digest;
 use super::reading::{End, Reading, stop_reason};
-use crate::journal::chain::Behind;
+use zone_store::journal::chain::Behind;
 
 /// The problem of a command that a start settles `failed`, where the journal holds no whole frame
 /// at its place, and nothing past it.

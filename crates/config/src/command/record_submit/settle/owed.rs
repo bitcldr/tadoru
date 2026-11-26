@@ -1000,7 +1000,7 @@ mod tests {
                 .join("state")
                 .join(crate::zones::DIR)
                 .join("example-test")
-                .join(crate::journal::FILE);
+                .join(zone_store::journal::FILE);
             assert!(journal.exists(), "{case}: the generation keeps the journal");
             if case == "another journal" {
                 std::fs::remove_file(&journal).unwrap();

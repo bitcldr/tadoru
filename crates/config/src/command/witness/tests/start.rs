@@ -51,7 +51,7 @@ type Kept = (
 fn kept(dir: &tempfile::TempDir, manager: &ConfigManager, live: &Live) -> Kept {
     let mut journals = Vec::new();
     for entry in std::fs::read_dir(state_root(dir).join(crate::zones::DIR)).unwrap() {
-        let path = entry.unwrap().path().join(crate::journal::FILE);
+        let path = entry.unwrap().path().join(zone_store::journal::FILE);
         if let Ok(bytes) = std::fs::read(&path) {
             journals.push((path.display().to_string(), bytes));
         }

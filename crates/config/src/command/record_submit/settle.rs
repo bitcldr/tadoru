@@ -1860,8 +1860,8 @@ mod landing {
     #[test]
     fn an_append_that_fails_owes_its_result() {
         for (hook, stage) in [
-            (&crate::journal::FAIL_NEXT_APPEND, AppendStage::Write),
-            (&crate::journal::FAIL_NEXT_SYNC, AppendStage::Sync),
+            (&zone_store::journal::FAIL_NEXT_APPEND, AppendStage::Write),
+            (&zone_store::journal::FAIL_NEXT_SYNC, AppendStage::Sync),
         ] {
             let (_dir, manager, _live) = serving();
             manager

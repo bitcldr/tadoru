@@ -960,8 +960,8 @@ impl ConfigManager {
             ));
         };
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
-        let (mut journal, reading) =
-            crate::journal::Journal::open(&zones_dir, zone).map_err(|error| error.to_string())?;
+        let (mut journal, reading) = zone_store::journal::Journal::open(&zones_dir, zone)
+            .map_err(|error| error.to_string())?;
         if holds_thaw(&reading, marks, thaw) {
             return Ok(Waits::Holds);
         }
@@ -978,7 +978,7 @@ impl ConfigManager {
                 "the ledger knows a transaction past the freeze".to_string(),
             ));
         }
-        if journal.tail() == crate::journal::Tail::Short {
+        if journal.tail() == zone_store::journal::Tail::Short {
             journal.cut().map_err(|error| error.to_string())?;
         }
         let checksum = journal

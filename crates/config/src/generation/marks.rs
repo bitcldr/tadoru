@@ -9,7 +9,7 @@ use zone::ZoneId;
 use zone::journal::{End, Header, HeaderError, Outline};
 
 use super::{ConfigGeneration, JournalMark, Marks, ZoneMarks};
-use crate::journal::{FILE, chain, lost};
+use zone_store::journal::{FILE, chain, lost};
 
 /// Where the files of a new generation come from, which decides what its marks can follow.
 pub enum Lineage<'a> {
@@ -639,12 +639,12 @@ mod tests {
     use super::*;
     // The journal that a test writes by hand needs a hook of a build with debug assertions.
     #[cfg(debug_assertions)]
-    use crate::journal::{Journal, new_id};
-    #[cfg(debug_assertions)]
     use dns_proto::{Class, Name, RData, Record, Ttl};
     use std::path::PathBuf;
     #[cfg(debug_assertions)]
     use zone::journal::{Added, Addition, Kind, Transaction};
+    #[cfg(debug_assertions)]
+    use zone_store::journal::{Journal, new_id};
 
     fn zone() -> ZoneId {
         ZoneId::new("home-arpa").unwrap()

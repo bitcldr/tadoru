@@ -6,10 +6,10 @@
 //! serves at the head of the journal, where the head of the zone proves it, or else the journal
 //! replayed onto the files.
 
-pub use crate::journal::prune::{
+use std::time::{Duration, Instant};
+pub use zone_store::journal::prune::{
     CHECKPOINT_BYTES, CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS,
 };
-use std::time::{Duration, Instant};
 
 use tadoru_core::ChangeOrigin;
 
@@ -18,7 +18,7 @@ use super::updates::{Head, ReadFor};
 use super::{Applied, Command, CommandError, CommandId, ConfigManager, Payload};
 use crate::error::ConfigError;
 use crate::generation::{ConfigGeneration, FileSet, JournalMark};
-use crate::journal::FILE;
+use zone_store::journal::FILE;
 
 /// What a checkpoint did ([`ConfigManager::checkpoint`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1172,7 +1172,7 @@ fn last_change(reading: &zone::journal::Outline, base: u64) -> Option<&zone::jou
 /// The point that the replay of a zone starts from, which the triggers count from: the floor of
 /// its chain where it has an anchor, the base of its marks, or else the header base.
 pub(super) fn base_of(
-    chain: Option<&crate::journal::chain::Chain>,
+    chain: Option<&zone_store::journal::chain::Chain>,
     marks: Option<&crate::generation::ZoneMarks>,
     header_base: u64,
 ) -> u64 {

@@ -608,7 +608,7 @@ fn a_row_that_turns_unreadable_under_the_lock_holds_every_zone() {
             .join("state")
             .join(crate::zones::DIR)
             .join("example-test")
-            .join(crate::journal::FILE);
+            .join(zone_store::journal::FILE);
         let journal = super::tests::made_journal(&path);
         let sent = match case {
             "settled" => submission("example-test", "k1", Some("\"not-the-version\""), "op"),
@@ -683,7 +683,7 @@ fn the_zone_that_a_pending_row_holds_is_the_one_of_its_journal() {
                 .join("state")
                 .join(crate::zones::DIR)
                 .join(name)
-                .join(crate::journal::FILE);
+                .join(zone_store::journal::FILE);
             super::tests::made_journal(&path)
         };
         let journal = match case {

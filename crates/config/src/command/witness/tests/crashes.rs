@@ -74,7 +74,7 @@ fn lab_journal(dir: &std::path::Path) -> std::path::PathBuf {
     dir.join("state")
         .join(crate::zones::DIR)
         .join("lab-test")
-        .join(crate::journal::FILE)
+        .join(zone_store::journal::FILE)
 }
 
 /// The wall clock of the moves of three steps, K.
@@ -305,7 +305,7 @@ fn a_cut_and_a_remake_before_the_start_each_stop_the_zone_freeze_uncertain() {
         let path = state_root(&dir)
             .join(crate::zones::DIR)
             .join("lab-test")
-            .join(crate::journal::FILE);
+            .join(zone_store::journal::FILE);
         let mut bytes = std::fs::read(&path).unwrap();
         bytes.extend_from_slice(&[0xff; 64]);
         std::fs::write(&path, &bytes).unwrap();
@@ -377,7 +377,7 @@ fn a_cut_and_a_remake_each_followed_by_a_statement_lead_to_one_move() {
         let path = state_root(&dir)
             .join(crate::zones::DIR)
             .join("lab-test")
-            .join(crate::journal::FILE);
+            .join(zone_store::journal::FILE);
         let mut bytes = std::fs::read(&path).unwrap();
         bytes.extend_from_slice(&[0xff; 64]);
         std::fs::write(&path, &bytes).unwrap();
@@ -647,7 +647,7 @@ fn a_stop_for_the_journal_outlives_the_owed_wake() {
     let path = state_root(&dir)
         .join(crate::zones::DIR)
         .join("example-test")
-        .join(crate::journal::FILE);
+        .join(zone_store::journal::FILE);
     let mut bytes = std::fs::read(&path).unwrap();
     bytes.extend_from_slice(&[0xff; 64]);
     std::fs::write(&path, bytes).unwrap();
@@ -726,7 +726,7 @@ fn example_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
     state_root(dir)
         .join(crate::zones::DIR)
         .join("example-test")
-        .join(crate::journal::FILE)
+        .join(zone_store::journal::FILE)
 }
 
 /// After the wake of an owed move, the repair of a missing journal reads the published stop of the

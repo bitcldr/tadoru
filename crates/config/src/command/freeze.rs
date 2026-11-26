@@ -643,15 +643,15 @@ impl ConfigManager {
 }
 
 impl ConfigManager {
-    /// How a restore takes each frozen journal of the state root ([`crate::journal::frozen_zones`]):
+    /// How a restore takes each frozen journal of the state root ([`zone_store::journal::frozen_zones`]):
     /// held, where the running revision holds the zone, its journal reads whole and no thaw of the
     /// running generation waits for it, and else an orphan, a damaged journal or a waiting thaw. An
     /// error where the running revision has no record to read.
     pub fn frozen_at_restore(
         &self,
-    ) -> Result<Vec<(zone::ZoneId, crate::journal::FrozenAtRestore)>, CommandError> {
-        use crate::journal::{FrozenAtRestore, FrozenJournal};
-        let journals = crate::journal::frozen_zones(&self.roots.state.path);
+    ) -> Result<Vec<(zone::ZoneId, zone_store::journal::FrozenAtRestore)>, CommandError> {
+        use zone_store::journal::{FrozenAtRestore, FrozenJournal};
+        let journals = zone_store::journal::frozen_zones(&self.roots.state.path);
         if journals.is_empty() {
             return Ok(Vec::new());
         }

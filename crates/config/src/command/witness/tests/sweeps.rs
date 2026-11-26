@@ -14,7 +14,7 @@ use crate::command::expiry_sweep::{
     CRASH, ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepCrash, SweepFinished,
     SweepRecorded,
 };
-use crate::zone_clock::{Reading, Reliance, Sample, SharedClock, ZoneClock};
+use zone_store::zone_clock::{Reading, Reliance, Sample, SharedClock, ZoneClock};
 
 /// 2027-03-01T00:00:00Z, the time of the zone clock in these tests.
 const CLOCK: u64 = 1_803_859_200;
@@ -364,7 +364,7 @@ fn the_clock_blocks_a_sweep_with_no_row() {
     stopped.stop().unwrap().unwrap();
     assert_eq!(
         manager.submit_record_expiry(&example_test(), &stopped, NOW + 10),
-        ExpiryOutcome::Blocked(ClockBlock::Gone(crate::zone_clock::ClockGone::Stopped))
+        ExpiryOutcome::Blocked(ClockBlock::Gone(zone_store::zone_clock::ClockGone::Stopped))
     );
     assert_eq!(changes(&dir), []);
     assert!(sweeps(&manager).is_empty());
@@ -591,7 +591,7 @@ fn a_row_that_does_not_write_writes_nothing() {
 fn a_first_journal_that_fails_fails_the_row() {
     for settle_fails in [false, true] {
         let (dir, manager, live) = timed();
-        crate::journal::fail_next_new_journal_for_tests();
+        zone_store::journal::fail_next_new_journal_for_tests();
         if settle_fails {
             crate::command::expiry_sweep::SETTLE_FAILS.with(|fails| fails.set(true));
         }
@@ -711,15 +711,15 @@ fn an_append_that_fails_waits_for_the_next_start() {
         ));
         let length = std::fs::metadata(journal(&dir)).unwrap().len();
         match fault {
-            Fault::Write => crate::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true)),
-            Fault::Sync => crate::journal::FAIL_NEXT_SYNC.with(|fail| fail.set(true)),
+            Fault::Write => zone_store::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true)),
+            Fault::Sync => zone_store::journal::FAIL_NEXT_SYNC.with(|fail| fail.set(true)),
             Fault::Torn => {
-                crate::journal::TEAR_NEXT_APPEND.with(|tear| tear.set(true));
-                crate::journal::KEEP_NEXT_TAIL.with(|keep| keep.set(true));
+                zone_store::journal::TEAR_NEXT_APPEND.with(|tear| tear.set(true));
+                zone_store::journal::KEEP_NEXT_TAIL.with(|keep| keep.set(true));
             }
             Fault::Kept => {
-                crate::journal::FAIL_NEXT_SYNC.with(|fail| fail.set(true));
-                crate::journal::KEEP_NEXT_TAIL.with(|keep| keep.set(true));
+                zone_store::journal::FAIL_NEXT_SYNC.with(|fail| fail.set(true));
+                zone_store::journal::KEEP_NEXT_TAIL.with(|keep| keep.set(true));
             }
         }
         let outcome = sweep(&manager, NOW + 10);

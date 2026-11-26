@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use tadoru_core::CommandId;
 use zone::journal::Kind;
 
-use crate::journal::chain::Chain;
+use zone_store::journal::chain::Chain;
 
 /// A whole frame of the current journal: the digest of its command, its kind and its checksum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

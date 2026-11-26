@@ -19,13 +19,13 @@ use zone::journal::Header;
 
 use super::ConfigManager;
 use super::updates::{Head, ZoneState, history_start};
-use crate::journal::FILE;
-use crate::journal::chain::{Standing, named_by, recorded};
-use crate::journal::prune::{
+use zone_store::journal::FILE;
+use zone_store::journal::chain::{Standing, named_by, recorded};
+use zone_store::journal::prune::{
     DUE_FRAMES, DUE_OCTETS, Due, Kept, Left, Now, Plan, Unread, Zone, next, plan,
 };
-use crate::journal::rewrite::{Copy, Renamed, Served};
-use crate::journal::{JournalFileError, Lasting};
+use zone_store::journal::rewrite::{Copy, Renamed, Served};
+use zone_store::journal::{JournalFileError, Lasting};
 
 /// How many rounds a prune copies, outside the lock of the applier and back under it, before it
 /// gives up its tick. A starting value, which the build can move.
@@ -161,7 +161,7 @@ impl<'a> Held<'a> {
         #[cfg(test)]
         LOCKED.with(|locked| locked.set(true));
         #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-        crate::journal::rewrite::LOCKED.with(|locked| locked.set(true));
+        zone_store::journal::rewrite::LOCKED.with(|locked| locked.set(true));
         Some(Self {
             _applying: applying,
         })
@@ -173,7 +173,7 @@ impl Drop for Held<'_> {
         #[cfg(test)]
         LOCKED.with(|locked| locked.set(false));
         #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-        crate::journal::rewrite::LOCKED.with(|locked| locked.set(false));
+        zone_store::journal::rewrite::LOCKED.with(|locked| locked.set(false));
     }
 }
 
@@ -631,10 +631,10 @@ impl ConfigManager {
             .iter()
             .find(|journal| journal.journal == header.id.octets());
         if let Some(row) = row
-            && crate::journal::base_pair(
+            && zone_store::journal::base_pair(
                 (row.row.base, row.row.base_checksum),
                 (header.base, header.base_checksum),
-            ) == crate::journal::BasePair::Broken
+            ) == zone_store::journal::BasePair::Broken
         {
             return Ok((Plan::Left(Left::Broken), header.base));
         }
@@ -792,7 +792,7 @@ impl ConfigManager {
             }
             // A tail past the bound of the last step is not read under the lock: the round after
             // reads it outside.
-            let Some(delta) = copy.delta_within(crate::journal::rewrite::DELTA_OCTETS)? else {
+            let Some(delta) = copy.delta_within(zone_store::journal::rewrite::DELTA_OCTETS)? else {
                 drop(held);
                 if rounds == ROUNDS {
                     return Ok(Pruned::GaveUp);
@@ -838,7 +838,7 @@ impl ConfigManager {
             // process under this hold, with its head unsettled at its place. A head left unsettled
             // alone would let the next generation replay the file and serve it. Review found the
             // octets of another file served so after the check found it.
-            match crate::journal::rewrite::check_renamed(&zones, id, &new_header, checked) {
+            match zone_store::journal::rewrite::check_renamed(&zones, id, &new_header, checked) {
                 Ok(()) => self.move_head(id, old, &new_header, (end, history)),
                 Err(error) => self.stop_for_difference(
                     id,
@@ -949,7 +949,7 @@ fn ledger_fails() -> bool {
 
 /// Whether the last step can append `delta` under the lock. A test can make no delta fit, as a
 /// stream of updates that outruns the copy does.
-fn takes(delta: &crate::journal::rewrite::Delta) -> bool {
+fn takes(delta: &zone_store::journal::rewrite::Delta) -> bool {
     #[cfg(test)]
     if OUTRUN.with(std::cell::Cell::get) {
         return false;

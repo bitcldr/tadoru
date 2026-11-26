@@ -16,7 +16,7 @@ use tadoru_core::{CommandId, CommandState};
 use super::ConfigManager;
 use super::remake::{JournalCommandError, Prepared, Work, hex};
 use super::updates::{Append, Bound, ReadFor, Stop, command_digest};
-use crate::journal::FILE;
+use zone_store::journal::FILE;
 
 pub use state::Stated;
 

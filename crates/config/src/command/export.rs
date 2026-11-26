@@ -89,7 +89,7 @@ pub fn zone_at_head(
     let path = state_root
         .join(crate::zones::DIR)
         .join(id.as_str())
-        .join(crate::journal::FILE);
+        .join(zone_store::journal::FILE);
     if let Some((_, reason)) = replayed.stopped.iter().find(|(stopped, _)| stopped == id) {
         return Err(CommandError::Invalid(ConfigError::invalid(
             &path,
@@ -176,7 +176,7 @@ mod tests {
         drop(manager);
         let journal = state_of(&dir)
             .join("zones/example-test")
-            .join(crate::journal::FILE);
+            .join(zone_store::journal::FILE);
         (dir, journal)
     }
 
@@ -452,12 +452,13 @@ mod tests {
         let (dir, manager, _live) = serving();
         let header = zone::journal::Header {
             zone: ours(),
-            id: crate::journal::new_id(),
+            id: zone_store::journal::new_id(),
             base: 0,
             base_checksum: [0; 32],
             replacement: None,
         };
-        crate::journal::Journal::create(&state_of(&dir).join(crate::zones::DIR), &header).unwrap();
+        zone_store::journal::Journal::create(&state_of(&dir).join(crate::zones::DIR), &header)
+            .unwrap();
         let rename = |from: &str, to: &str| {
             manager
                 .control

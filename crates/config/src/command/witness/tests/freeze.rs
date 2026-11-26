@@ -11,7 +11,7 @@ pub(super) fn example_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
     state_root(dir)
         .join(crate::zones::DIR)
         .join("example-test")
-        .join(crate::journal::FILE)
+        .join(zone_store::journal::FILE)
 }
 
 /// A start over `dir` at `now` that holds no serial witness, as the binary starts before it opens
@@ -170,7 +170,7 @@ fn a_thaw_that_the_start_could_not_append_is_no_doubt() {
             let path = state_root(&dir)
                 .join(crate::zones::DIR)
                 .join("lab-test")
-                .join(crate::journal::FILE);
+                .join(zone_store::journal::FILE);
             let mut bytes = std::fs::read(&path).unwrap();
             bytes.extend_from_slice(&[0xff; 64]);
             std::fs::write(&path, &bytes).unwrap();

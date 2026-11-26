@@ -1601,7 +1601,7 @@ fn a_zone_whose_append_did_not_settle_takes_no_update() {
     manager
         .submit_update(command("u0", add("z", 9)), 150)
         .unwrap();
-    crate::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true));
+    zone_store::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true));
     let error = manager
         .submit_update(command("u1", add("a", 1)), 200)
         .expect_err("the write fails");
@@ -8946,7 +8946,7 @@ fn a_path_out_of_a_zone_reads_no_journal() {
 /// zone that the running revision does not hold are not.
 #[test]
 fn a_restore_holds_only_a_frozen_zone_that_a_thaw_takes() {
-    use crate::journal::FrozenAtRestore;
+    use zone_store::journal::FrozenAtRestore;
     let (dir, manager, _live, frozen) = frozen_serving();
     assert_eq!(
         manager.frozen_at_restore().unwrap(),
@@ -11513,7 +11513,7 @@ fn an_append_that_failed_is_no_witness() {
     // The marks of the journal across a hand edit of a dynamic zone.
     crate::command::hand_edit::uncheck_hand_edits();
     let (dir, manager, _live) = serving();
-    crate::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true));
+    zone_store::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true));
     let error = manager
         .submit_update(command("u1", add("a", 1)), 200)
         .expect_err("the write fails");
@@ -11552,7 +11552,7 @@ fn a_failed_append_keeps_the_witness_before_it() {
         .lock_for_tests()
         .execute("DELETE FROM journal_highest", [])
         .unwrap();
-    crate::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true));
+    zone_store::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true));
     let error = manager
         .submit_update(command("u2", add("b", 2)), 210)
         .expect_err("the write fails");
@@ -21531,11 +21531,11 @@ fn origin() -> tadoru_core::ChangeOrigin {
 fn an_append_names_its_write_or_its_sync() {
     for (hook, words) in [
         (
-            &crate::journal::FAIL_NEXT_APPEND,
+            &zone_store::journal::FAIL_NEXT_APPEND,
             "could not write a transaction",
         ),
         (
-            &crate::journal::FAIL_NEXT_SYNC,
+            &zone_store::journal::FAIL_NEXT_SYNC,
             "could not sync a transaction",
         ),
     ] {
@@ -21600,8 +21600,8 @@ fn an_append_names_its_place_and_its_stage() {
         assert_eq!(std::fs::read(journal(&dir)).unwrap(), bytes);
     }
     for (hook, stage) in [
-        (&crate::journal::FAIL_NEXT_APPEND, AppendStage::Write),
-        (&crate::journal::FAIL_NEXT_SYNC, AppendStage::Sync),
+        (&zone_store::journal::FAIL_NEXT_APPEND, AppendStage::Write),
+        (&zone_store::journal::FAIL_NEXT_SYNC, AppendStage::Sync),
     ] {
         let mut journal_of = open();
         hook.with(|fail| fail.set(true));
@@ -23650,7 +23650,7 @@ fn each_rule_of_the_reading_of_a_file_refuses_alone() {
         sequence,
         checksum: [checksum; 32],
     };
-    let ledger = [crate::journal::chain::Recorded {
+    let ledger = [zone_store::journal::chain::Recorded {
         id: journal,
         zone: Some("example-test"),
         base: 0,
@@ -24011,7 +24011,7 @@ fn prune_now(manager: &ConfigManager) -> Option<super::super::Pruned> {
 }
 
 fn copy_of(dir: &tempfile::TempDir) -> std::path::PathBuf {
-    journal(dir).with_file_name(crate::journal::rewrite::PRUNED)
+    journal(dir).with_file_name(zone_store::journal::rewrite::PRUNED)
 }
 
 fn records_version(manager: &ConfigManager) -> Option<String> {
@@ -24164,7 +24164,7 @@ fn a_rollback_to_the_oldest_kept_revision_works_after_a_prune() {
 fn an_update_during_the_copy_comes_with_the_last_step() {
     let (dir, manager, live, _journal) = due_for_a_prune();
     super::super::journal_prune::WHOLE_UNDER_LOCK.with(|count| count.set(0));
-    crate::journal::rewrite::READ_UNDER_LOCK.with(|read| read.set(0));
+    zone_store::journal::rewrite::READ_UNDER_LOCK.with(|read| read.set(0));
     super::super::journal_prune::AFTER_COPY.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(|manager: &ConfigManager| {
             manager
@@ -24197,7 +24197,7 @@ fn an_update_during_the_copy_comes_with_the_last_step() {
         u64::try_from(written.len()).unwrap()
     };
     assert_eq!(
-        crate::journal::rewrite::READ_UNDER_LOCK.with(std::cell::Cell::get),
+        zone_store::journal::rewrite::READ_UNDER_LOCK.with(std::cell::Cell::get),
         3 * frame
     );
     assert_eq!(journal_frames(&dir), (5, vec![6, 7]));
@@ -24220,7 +24220,7 @@ fn an_update_goes_through_while_the_copy_runs() {
     let pruned = std::thread::scope(|scope| {
         let pruning = scope.spawn(|| {
             let (copying, resume) = (copying.clone(), resume.clone());
-            crate::journal::rewrite::DURING_COPY.with(|hook| {
+            zone_store::journal::rewrite::DURING_COPY.with(|hook| {
                 *hook.borrow_mut() = Some(Box::new(move || {
                     copying.wait();
                     resume.wait();
@@ -24327,7 +24327,7 @@ fn a_head_on_another_journal_leaves_the_zone_unsettled() {
         },
     );
     assert!(manager.prune_leaves_for_tests(&example_test()));
-    let made = || crate::journal::rewrite::MADE.with(std::cell::Cell::get);
+    let made = || zone_store::journal::rewrite::MADE.with(std::cell::Cell::get);
     let before = made();
     assert_eq!(prune_now(&manager), None);
     assert_eq!(made(), before);
@@ -24362,7 +24362,7 @@ fn another_history_at_the_served_end_lasts_as_damage() {
         prune_now(&manager),
         Some(super::super::Pruned::Damaged {
             offset: end,
-            why: crate::journal::Lasting::OtherHistory,
+            why: zone_store::journal::Lasting::OtherHistory,
         })
     );
     assert!(manager.prune_damaged_at(&example_test()).is_some());
@@ -24398,9 +24398,9 @@ fn a_damaged_journal_waits_behind_and_is_read_once_an_hour() {
     };
     let damaged = Some(super::super::Pruned::Damaged {
         offset: u64::try_from(second).unwrap(),
-        why: crate::journal::Lasting::Frame(zone::journal::Damage::Checksum),
+        why: zone_store::journal::Lasting::Frame(zone::journal::Damage::Checksum),
     });
-    let made = || crate::journal::rewrite::MADE.with(std::cell::Cell::get);
+    let made = || zone_store::journal::rewrite::MADE.with(std::cell::Cell::get);
     let text = "meets damage that lasts";
     let hour = std::time::Duration::from_secs(3600);
     for (later, copies, warned, found) in [
@@ -24686,8 +24686,8 @@ fn a_failed_sync_after_the_rename_holds_the_zone_until_the_start() {
     let Some(Head::At { place, .. }) = manager.head(&example_test()) else {
         panic!("a head");
     };
-    crate::journal::rewrite::FAIL_AT
-        .with(|fail| fail.set(Some(crate::journal::rewrite::Fail::SyncAfterRename)));
+    zone_store::journal::rewrite::FAIL_AT
+        .with(|fail| fail.set(Some(zone_store::journal::rewrite::Fail::SyncAfterRename)));
     assert_eq!(
         prune_now(&manager),
         Some(super::super::Pruned::Unsynced { base: 5 })
@@ -24796,7 +24796,10 @@ fn a_renamed_journal_that_is_not_the_copy_stops_the_zone() {
         std::fs::write(path, bytes).unwrap();
     };
     for change in [rewritten, other_file, cut, header] {
-        renamed_and_changed(Box::new(change), &crate::journal::rewrite::AFTER_RENAME);
+        renamed_and_changed(
+            Box::new(change),
+            &zone_store::journal::rewrite::AFTER_RENAME,
+        );
     }
 }
 
@@ -24823,7 +24826,7 @@ fn a_name_that_changes_after_the_open_of_the_check_stops_the_zone() {
     for change in [rewritten, swapped, linked] {
         renamed_and_changed(
             Box::new(change),
-            &crate::journal::rewrite::AFTER_RENAMED_OPEN,
+            &zone_store::journal::rewrite::AFTER_RENAMED_OPEN,
         );
     }
 }
@@ -24834,7 +24837,7 @@ fn a_name_that_changes_after_the_open_of_the_check_stops_the_zone() {
 fn renamed_and_changed(
     change: Box<dyn FnOnce(&std::path::Path)>,
     hook: &'static std::thread::LocalKey<
-        std::cell::RefCell<Option<crate::journal::rewrite::OnFile>>,
+        std::cell::RefCell<Option<zone_store::journal::rewrite::OnFile>>,
     >,
 ) {
     let (dir, manager, live, journal) = due_for_a_prune();
@@ -25148,7 +25151,7 @@ fn a_copy_that_does_not_read_back_gives_the_prune_up() {
         bytes.extend_from_slice(&[0, 0, 0]);
         std::fs::write(path, bytes).unwrap();
     };
-    let changes: [(usize, crate::journal::rewrite::OnFile, bool); 4] = [
+    let changes: [(usize, zone_store::journal::rewrite::OnFile, bool); 4] = [
         (0, Box::new(flip), false),
         (0, Box::new(short), false),
         (0, Box::new(after), false),
@@ -25165,7 +25168,8 @@ fn a_copy_that_does_not_read_back_gives_the_prune_up() {
                 }));
             });
         }
-        crate::journal::rewrite::BEFORE_CHECK.with(|hook| *hook.borrow_mut() = Some((at, change)));
+        zone_store::journal::rewrite::BEFORE_CHECK
+            .with(|hook| *hook.borrow_mut() = Some((at, change)));
         super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
         let ran = manager.run_one_due_prune(std::time::Instant::now(), false);
         super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
@@ -25197,7 +25201,7 @@ fn a_copy_that_does_not_read_back_gives_the_prune_up() {
 fn a_tail_past_the_bound_is_not_read_under_the_lock() {
     let (dir, manager, _live, _journal) = due_for_a_prune();
     let path = journal(&dir);
-    crate::journal::rewrite::BEFORE_CHECK.with(|hook| {
+    zone_store::journal::rewrite::BEFORE_CHECK.with(|hook| {
         *hook.borrow_mut() = Some((
             0,
             Box::new(move |_: &std::path::Path| {
@@ -25232,9 +25236,9 @@ fn a_tail_past_the_bound_is_not_read_under_the_lock() {
             }),
         ));
     });
-    crate::journal::rewrite::READ_UNDER_LOCK.with(|read| read.set(0));
+    zone_store::journal::rewrite::READ_UNDER_LOCK.with(|read| read.set(0));
     let pruned = prune_now(&manager);
-    let read = crate::journal::rewrite::READ_UNDER_LOCK.with(std::cell::Cell::get);
+    let read = zone_store::journal::rewrite::READ_UNDER_LOCK.with(std::cell::Cell::get);
     assert!(
         matches!(pruned, Some(super::super::Pruned::Done { base: 5, .. })),
         "{pruned:?}"
@@ -25257,7 +25261,7 @@ fn an_update_goes_through_while_the_copy_is_checked() {
     let pruned = std::thread::scope(|scope| {
         let pruning = scope.spawn(|| {
             let (checking, resume) = (checking.clone(), resume.clone());
-            crate::journal::rewrite::BEFORE_CHECK.with(|hook| {
+            zone_store::journal::rewrite::BEFORE_CHECK.with(|hook| {
                 *hook.borrow_mut() = Some((
                     0,
                     Box::new(move |_: &std::path::Path| {
@@ -25311,8 +25315,8 @@ fn an_update_goes_through_while_the_copy_is_checked() {
 fn a_failure_at_the_rename_or_the_ledger_keeps_each_part_whole() {
     let (dir, manager, _live, journal) = due_for_a_prune();
     let head = manager.head(&example_test());
-    crate::journal::rewrite::FAIL_AT
-        .with(|fail| fail.set(Some(crate::journal::rewrite::Fail::Rename)));
+    zone_store::journal::rewrite::FAIL_AT
+        .with(|fail| fail.set(Some(zone_store::journal::rewrite::Fail::Rename)));
     super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
     let ran = manager.run_one_due_prune(std::time::Instant::now(), false);
     super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
@@ -25324,7 +25328,7 @@ fn a_failure_at_the_rename_or_the_ledger_keeps_each_part_whole() {
         "{error}"
     );
     assert_eq!(
-        crate::journal::rewrite::FAIL_AT.with(std::cell::Cell::get),
+        zone_store::journal::rewrite::FAIL_AT.with(std::cell::Cell::get),
         None,
         "the rename took the failure"
     );
