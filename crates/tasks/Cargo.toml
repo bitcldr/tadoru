@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "The long-running tasks that keep the zones, the resolver and the cache current. The binary starts each one, gives it what it reads, and stops it."
+description = "The long-running tasks of the server: the ANAME and learned-name refresh, NOTIFY, the zone clock, the expiry sweep, the negative trust anchors, the trust anchors of the root, the cache snapshots, the RFC 2136 updates, the record prune and the auth log. The binary starts each one, gives it what it reads, and stops it."
 
 # Rule: only the binary names this crate, so no crate under it can reach it. It names none of
 # `server`, `acme`, `blocklist-sources`, `outbound`, `http3-quic` and `console-files`, and `api` in

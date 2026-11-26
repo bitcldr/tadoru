@@ -1,18 +1,14 @@
 //! Each log event of a background task names its target. A task keeps the target of the path that
 //! its module had in the binary, `tadoru::aname` for one, so the filters of `TADORU_LOG` and the
 //! log ring still match the event after the module moves to another crate, whose default target
-//! would be its own name. The scan reads each file of a list, and each file of `crates/tasks/src/`
-//! where that folder exists. It refuses an event that names no target, an event whose target is
-//! not a constant of the file, and a constant outside `tadoru::`.
+//! would be its own name. The scan reads each file of `crates/tasks/src/`. It refuses an event that
+//! names no target, an event whose target is not a constant of the file, and a constant outside
+//! `tadoru::`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
-
-/// The files of the tasks, each as a path below `tadoru/src/`. A file that is not there any more
-/// has moved to the crate `tasks`, and the scan of that folder reads it.
-const FILES: [&str; 0] = [];
 
 /// The macros that make an event or a span.
 const MACROS: [&str; 12] = [
@@ -163,14 +159,6 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
 fn each_event_of_a_task_names_a_target_in_tadoru() {
     let mut found = Vec::new();
     let mut read = 0;
-    for file in FILES {
-        let path = crate_dir().join("src").join(file);
-        let Ok(text) = fs::read_to_string(&path) else {
-            continue;
-        };
-        read += 1;
-        found.extend(refusals(file, &text, Some(&module_path(file))));
-    }
     let moved_root = crate_dir().join("../crates/tasks/src");
     let mut moved = Vec::new();
     sources(&moved_root, &mut moved);
@@ -192,10 +180,7 @@ fn each_event_of_a_task_names_a_target_in_tadoru() {
         let expected = (relative != "lib.rs").then(|| module_path(&relative));
         found.extend(refusals(&label, &text, expected.as_deref()));
     }
-    assert!(
-        read > 0,
-        "no file of the list is there, and no crate `tasks` either"
-    );
+    assert!(read > 0, "no file of the crate `tasks` is there");
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 

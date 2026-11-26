@@ -156,7 +156,7 @@ pub(crate) fn with_store(command: AccountCommand, roots: &Roots, now: i64) -> Re
     let store = AuthStore::open(&roots.state.path).map_err(|error| error.to_string())?;
     let outcome = job(&store);
     // A cut of the log after this change that did not end, with its reason.
-    if let Some(line) = crate::auth_log::pending_line(&store) {
+    if let Some(line) = tasks::auth_log::pending_line(&store) {
         eprintln!("tadoru accounts: {line}");
     }
     held_for_tests();

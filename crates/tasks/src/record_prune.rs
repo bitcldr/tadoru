@@ -1,4 +1,4 @@
-//! What the binary makes of the prunes of a tick, of the record changes and of the ledger: the
+//! What this crate makes of the prunes of a tick, of the record changes and of the ledger: the
 //! counters of their batches, the gauge of the start hold of the ledger, and one warning at most an
 //! hour for each kind that fails.
 //!

@@ -1,4 +1,4 @@
-//! The binary's end of the channel of RFC 2136 updates.
+//! The end of the channel of RFC 2136 updates that this crate holds.
 //!
 //! The query path sends each update that the policy of its zone lets in. This end hands each one
 //! to the command applier as a command of origin `DynamicUpdate`, one at a time and in the order

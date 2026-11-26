@@ -3822,7 +3822,7 @@ fn restore_checking(
             println!("{ended} sessions from the archive ended, because a session is one node's");
         }
         // A cut of the log after the end of the sessions that did not end, with its reason.
-        if let Some(line) = crate::auth_log::pending_line(&store) {
+        if let Some(line) = tasks::auth_log::pending_line(&store) {
             writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))?;
         }
     }
