@@ -90,6 +90,8 @@ pub use command::{
 pub use command::{
     ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepFinished, SweepRecorded,
 };
+// The change of the kind of a zone, which the routes of the API send.
+pub use command::convert::{ConvertLists, ConvertZone, Target, convert_lists};
 pub use command::{
     FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, RunningKind,
     WitnessHereKind, WitnessPreflight, WitnessRestore, WitnessRestoreError, WitnessRestoreRefused,
