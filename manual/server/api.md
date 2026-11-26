@@ -2037,7 +2037,7 @@ Role: any role, or the server's own uid or root on the socket.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Carries `cache-control`, `etag`. |
+| 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Carries `cache-control`, `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id |
@@ -2057,9 +2057,11 @@ curl -s --unix-socket $S -H "$A" \
   "name": "corp.example.",
   "state": "static",
   "stub": {
+    "dnssec": "validate",
     "primaries": [
       "10.0.0.53:53"
     ],
+    "rebind_protection": true,
     "refreshed": 1789137404,
     "servers": [
       {
@@ -7380,6 +7382,14 @@ A value the log still holds after the setting that writes it was turned off.
 | `column` | [`QueryColumn`](#schema-querycolumn) | yes | `name` or `client`. `name` covers the name asked for, the rule and the name that matched, the alias chain, the upstream that answered, and the path of the answer. `client` covers the address, the client's name, the relay and the group. |
 | `rows` | integer | no | How many rows still carry it. Absent where the count is not known: the query log is still opening, it is off, or the count failed. Absent is not zero. A column nobody can count is still a column with something in it. |
 
+<a id="schema-stubdnssec"></a>
+
+### StubDnssec
+
+Whether the answers under a stub zone are validated.
+
+One of `validate`, `insecure`.
+
 <a id="schema-stubkind"></a>
 
 ### StubKind
@@ -7396,8 +7406,10 @@ The servers of a stub zone, and where its last refresh stands.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `dnssec` | [`StubDnssec`](#schema-stubdnssec) | yes | Whether the answers under the stub are validated, as `dnssec` in `zone.toml` sets it: `validate` where the file has no such key. |
 | `learned_from` | array of string | no | The primaries that the servers below were learned from. They differ from `primaries` for a moment after a revision changes them, until the refresh task forgets the old servers. Empty where `refreshed` is absent. |
 | `primaries` | array of string | no | The primaries that a learned stub asks, as `zone.toml` names them. Empty for a static stub. |
+| `rebind_protection` | boolean | yes | Whether an answer under the stub that points at a private address is refused, as `rebind_protection` in `zone.toml` sets it: `true` where the file has no such key. |
 | `refreshed` | integer | no | When the last refresh that worked was, in seconds since 1970. Absent before the first, and for a static stub. |
 | `servers` | array of [`StubServerRow`](#schema-stubserverrow) | yes | The servers that the walk starts at: the NS set and the addresses. Empty for a learned stub before its first refresh, for a stub whose route is not in force, and for a stub that is off. |
 | `source` | [`StubKind`](#schema-stubkind) | yes | Where the servers come from. |

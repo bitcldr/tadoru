@@ -241,6 +241,12 @@ pub enum ZoneKind {
 pub struct StubRow {
     /// Where the servers come from.
     pub source: StubKind,
+    /// Whether the answers under the stub are validated, as `dnssec` in `zone.toml` sets it:
+    /// `validate` where the file has no such key.
+    pub dnssec: StubDnssec,
+    /// Whether an answer under the stub that points at a private address is refused, as
+    /// `rebind_protection` in `zone.toml` sets it: `true` where the file has no such key.
+    pub rebind_protection: bool,
     /// The primaries that a learned stub asks, as `zone.toml` names them. Empty for a static
     /// stub.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -281,6 +287,17 @@ pub enum StubKind {
     Static,
     /// Learned from the primaries of `zone.toml`, and refreshed on the timers of their SOA.
     Learned,
+}
+
+/// Whether the answers under a stub zone are validated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StubDnssec {
+    /// The answers are validated as every other name is.
+    Validate,
+    /// The answers are not validated, because the operator says that the chain to the root is
+    /// absent or broken.
+    Insecure,
 }
 
 /// Where the last refresh of a learned stub stands at one time.
@@ -383,12 +400,12 @@ pub async fn list(
         (
             status = 200,
             body = ZoneRow,
-            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history",
+            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history",
             headers(
                 ("etag" = String, description = "The revision this answer is from, with its record, which `If-Match` of `PATCH` and `DELETE` takes. The stub state and the ANAME states move with no new revision"),
                 ("cache-control" = String, description = "`no-store`, because the states move with no new revision"),
             ),
-            example = json!({"id": "corp-example", "name": "corp.example.", "kind": "stub", "enabled": true, "state": "static", "stub": {"source": "learned", "primaries": ["10.0.0.53:53"], "state": "fresh", "refreshed": 1789137404, "timers": {"refresh": 3600, "retry": 600, "expire": 604800}, "servers": [{"name": "dc1.corp.example.", "addresses": ["10.0.0.53"]}]}}),
+            example = json!({"id": "corp-example", "name": "corp.example.", "kind": "stub", "enabled": true, "state": "static", "stub": {"source": "learned", "dnssec": "validate", "rebind_protection": true, "primaries": ["10.0.0.53:53"], "state": "fresh", "refreshed": 1789137404, "timers": {"refresh": 3600, "retry": 600, "expire": 604800}, "servers": [{"name": "dc1.corp.example.", "addresses": ["10.0.0.53"]}]}}),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
@@ -426,11 +443,16 @@ pub async fn one(
                     .iter()
                     .find(|stub| stub.id() == &id)
                     .map(|stub| {
+                        let rule = view
+                            .snapshot
+                            .stub_rules
+                            .iter()
+                            .find(|rule| rule.apex() == stub.apex());
                         let in_force = state.stubs_in_force.load();
                         let route = (in_force.revision == revision)
                             .then(|| in_force.stubs.get(&id))
                             .flatten();
-                        stub_row(stub, route, std::time::SystemTime::now())
+                        stub_row(stub, rule, route, std::time::SystemTime::now())
                     });
                 let zone = view
                     .snapshot
@@ -612,7 +634,8 @@ fn aname_rows(
         .collect()
 }
 
-/// Where the servers of `stub` come from, with `route`, its route in force where the routes
+/// Where the servers of `stub` come from, with its settings from `rule`, which the defaults stand
+/// for where no rule is held, and with `route`, its route in force where the routes
 /// come from the revision of the view, read at `now`. The route says what a learned stub starts
 /// at, so these are the servers that the walk starts at. A stub that is on with no such route, or
 /// one at another apex, static or learned, is `pending`, with no server: the routes in force are
@@ -620,9 +643,15 @@ fn aname_rows(
 /// found a static stub shown with its servers before its route was in force.
 fn stub_row(
     stub: &zone::StubZone,
+    rule: Option<&tadoru_core::StubRule>,
     route: Option<&zone::StubInForce>,
     now: std::time::SystemTime,
 ) -> StubRow {
+    let dnssec = match rule.map(tadoru_core::StubRule::dnssec) {
+        Some(tadoru_core::Dnssec::Insecure { .. }) => StubDnssec::Insecure,
+        Some(tadoru_core::Dnssec::Validate) | None => StubDnssec::Validate,
+    };
+    let rebind_protection = rule.is_none_or(tadoru_core::StubRule::rebind_protection);
     let servers = |servers: &zone::StubServers| {
         servers
             .servers()
@@ -642,6 +671,8 @@ fn stub_row(
     };
     let row = |state: Option<StubState>| StubRow {
         source,
+        dnssec,
+        rebind_protection,
         primaries,
         learned_from: Vec::new(),
         state,
@@ -1174,3 +1205,6 @@ fn lines_of(zone: &zone::Zone) -> Vec<Line<'_>> {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod stub_settings_tests;

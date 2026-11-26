@@ -422,14 +422,14 @@ fn a_stub_shows_its_servers_only_where_its_route_is_in_force() {
         learned: None,
     };
     let now = std::time::SystemTime::now();
-    let routed = super::stub_row(&stub(true), Some(&at("corp.example")), now);
+    let routed = super::stub_row(&stub(true), None, Some(&at("corp.example")), now);
     assert_eq!((routed.state, routed.servers.len()), (None, 1));
     for route in [None, Some(at("other.example"))] {
-        let row = super::stub_row(&stub(true), route.as_ref(), now);
+        let row = super::stub_row(&stub(true), None, route.as_ref(), now);
         assert_eq!(row.state, Some(super::StubState::Pending), "{route:?}");
         assert!(row.servers.is_empty(), "{route:?}");
     }
-    let off = super::stub_row(&stub(false), Some(&at("corp.example")), now);
+    let off = super::stub_row(&stub(false), None, Some(&at("corp.example")), now);
     assert_eq!((off.state, off.servers.len()), (None, 0));
     let learned = zone::StubZone::new(
         zone::ZoneId::new("lab-stub").unwrap(),
@@ -444,7 +444,7 @@ fn a_stub_shows_its_servers_only_where_its_route_is_in_force() {
         learned: Some(Arc::new(lab_learned(now))),
         ..at("other.example")
     };
-    let row = super::stub_row(&learned, Some(&elsewhere), now);
+    let row = super::stub_row(&learned, None, Some(&elsewhere), now);
     assert_eq!(row.state, Some(super::StubState::Pending));
     assert!(row.servers.is_empty() && row.refreshed.is_none());
 }
@@ -470,7 +470,7 @@ fn the_state_of_a_learned_stub_follows_the_clock() {
             Ok(later) => at + std::time::Duration::from_secs(later),
             Err(_) => at - std::time::Duration::from_secs(seconds.unsigned_abs()),
         };
-        super::stub_row(&stub, Some(&route), now).state
+        super::stub_row(&stub, None, Some(&route), now).state
     };
     assert_eq!(state(0), Some(super::StubState::Fresh));
     assert_eq!(state(3599), Some(super::StubState::Fresh));
@@ -478,7 +478,7 @@ fn the_state_of_a_learned_stub_follows_the_clock() {
     assert_eq!(state(86_399), Some(super::StubState::Due));
     assert_eq!(state(86_400), Some(super::StubState::Expired));
     assert_eq!(state(-60), Some(super::StubState::Due));
-    let none = super::stub_row(&stub, Some(&lab_route(None)), at);
+    let none = super::stub_row(&stub, None, Some(&lab_route(None)), at);
     assert_eq!(none.state, Some(super::StubState::Unlearned));
     assert!(none.servers.is_empty() && none.timers.is_none());
 }

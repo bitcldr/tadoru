@@ -1510,8 +1510,9 @@ This build serves a static stub. A client that may recurse and sets RD gets its 
 that starts at the servers in the file. The walk never starts at the root. Every other client gets
 REFUSED, or the referral of the cut where a zone of yours delegates the name. `dnssec` and
 `rebind_protection` in `zone.toml` decide whether the answers are validated and whether they may
-hold a private address. `tadoru config validate zones/corp` reports a mistake in `records.zone` with
-its line.
+hold a private address. `GET /api/zones/{id}` of a stub gives both in `stub`, as the file sets them,
+and `validate` and `true` where it sets none. `tadoru config validate zones/corp` reports a mistake
+in `records.zone` with its line.
 
 A stub and a `[[forward]]` for one name are refused. So is a stub at the name of a zone of yours, or
 inside one at a name that is no cut. A stub at a cut of your zone, or below it, is served. A dynamic
