@@ -1083,6 +1083,18 @@ mod tests {
         ("Revision", "at", SIGNED),
         ("LogLine", "at_ms", UNSIGNED),
         ("LogPage", "oldest_at_ms", UNSIGNED),
+        ("Hour", "hour", SIGNED),
+        ("TopList", "names_since", SIGNED),
+        ("TopBlocked", "names_since", SIGNED),
+        ("Latency", "since", MAYBE_SIGNED),
+    ];
+
+    /// The routes whose `from` and `to` take milliseconds, as a typed time.
+    const MILLIS_RANGES: &[&str] = &[
+        "/api/stats/hourly",
+        "/api/stats/top",
+        "/api/stats/top-blocked",
+        "/api/stats/latency",
     ];
 
     /// A typed revision and a typed time write the plain number, as the fields did before.
@@ -1121,6 +1133,27 @@ mod tests {
             held.as_object_mut().unwrap().remove("example");
             let want: serde_json::Value = serde_json::from_str(want).unwrap();
             assert_eq!(held, want, "the schema of {schema}.{field}");
+        }
+    }
+
+    /// A `from` and a `to` of milliseconds state the schema of the plain number they were.
+    #[test]
+    fn a_typed_range_keeps_the_schema_of_its_plain_number() {
+        use utoipa::OpenApi as _;
+
+        let document = serde_json::to_value(crate::routes::ApiDoc::openapi()).unwrap();
+        let want: serde_json::Value = serde_json::from_str(SIGNED).unwrap();
+        for path in MILLIS_RANGES {
+            let parameters = document["paths"][path]["get"]["parameters"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{path} has no parameters"));
+            for name in ["from", "to"] {
+                let parameter = parameters
+                    .iter()
+                    .find(|parameter| parameter["name"] == name)
+                    .unwrap_or_else(|| panic!("{path} has no parameter {name}"));
+                assert_eq!(parameter["schema"], want, "{path} {name}");
+            }
         }
     }
 }

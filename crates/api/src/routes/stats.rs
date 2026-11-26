@@ -8,6 +8,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use serde::Serialize;
+use tadoru_core::UnixMillis;
 
 use super::{NOTHING_TO_AGGREGATE, now_seconds};
 use crate::problem::Problem;
@@ -63,7 +64,8 @@ fn kept_of(kept: query_log::Kept) -> (Kept, Option<u32>) {
 #[derive(Debug, Serialize, utoipa::ToSchema)]
 pub struct Hour {
     /// The start of the hour, in milliseconds since the Unix epoch.
-    pub hour: i64,
+    #[schema(value_type = i64)]
+    pub hour: UnixMillis,
     /// How many queries arrived in that hour.
     pub queries: u64,
     /// How many of them a blocklist answered.
@@ -217,7 +219,7 @@ impl From<query_log::Hourly> for Hour {
     fn from(hour: query_log::Hourly) -> Self {
         let parts = hour.breakdown;
         Self {
-            hour: hour.hour,
+            hour: UnixMillis::new(hour.hour),
             queries: hour.queries,
             blocked: hour.blocked,
             cached: hour.cached,
@@ -254,19 +256,38 @@ impl From<query_log::Hourly> for Hour {
 /// What a range of hours asks for.
 ///
 /// Of the query: the handler takes it as a `Result`, which hides from the document where it is.
+///
+/// Each end is a [`UnixMillis`], so a bare number and a time in seconds do not stand in for it:
+///
+/// ```compile_fail,E0308
+/// let _ = api::routes::Hours { from: Some(1_i64), to: None };
+/// ```
+///
+/// ```compile_fail,E0308
+/// let _ = api::routes::Hours {
+///     from: Some(tadoru_core::UnixSeconds::new(1)),
+///     to: None,
+/// };
+/// ```
+///
+/// The same lines with milliseconds build:
+///
+/// ```
+/// let _ = api::routes::Hours { from: Some(tadoru_core::UnixMillis::new(1)), to: None };
+/// ```
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct Hours {
     /// From this moment, in milliseconds since the Unix epoch. Left out, it means the 744 hours
     /// (31 days) that end with the hour of `to`. A range that holds more than 744 hours is
     /// refused.
-    #[param(example = 1789134000000_i64)]
-    pub from: Option<i64>,
+    #[param(value_type = Option<i64>, example = 1789134000000_i64)]
+    pub from: Option<UnixMillis>,
     /// To this moment, in milliseconds since the Unix epoch. The default is now. Both ends are
     /// inside, so the hour that starts at `to`, or holds it, is in the answer. The next part of a
     /// long range starts at the start of the hour after the hour of the last `to`.
-    #[param(example = 1789137600000_i64)]
-    pub to: Option<i64>,
+    #[param(value_type = Option<i64>, example = 1789137600000_i64)]
+    pub to: Option<UnixMillis>,
 }
 
 /// Which list `GET /api/stats/top` answers with.
@@ -298,11 +319,11 @@ pub struct TopOf {
     pub kind: Option<String>,
     /// From this moment, in milliseconds since the Unix epoch. Left out, it means every
     /// hour the buckets still hold.
-    #[param(example = 1789134000000_i64)]
-    pub from: Option<i64>,
+    #[param(value_type = Option<i64>, example = 1789134000000_i64)]
+    pub from: Option<UnixMillis>,
     /// To this moment, in milliseconds since the Unix epoch. The default is now.
-    #[param(example = 1789137600000_i64)]
-    pub to: Option<i64>,
+    #[param(value_type = Option<i64>, example = 1789137600000_i64)]
+    pub to: Option<UnixMillis>,
     /// How many at most, and a thousand at the very most. A hundred by default, and
     /// everything the list leaves out is summed into one `other` row.
     #[param(example = 20)]
@@ -335,8 +356,8 @@ pub struct TopList {
     /// quiet hour has no list either, so names were lost only where `GET /api/stats/hourly` shows
     /// an hour with questions before it, or where `names_missing` is true.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false, example = 1789134000000_i64)]
-    pub names_since: Option<i64>,
+    #[schema(value_type = Option<i64>, nullable = false, example = 1789134000000_i64)]
+    pub names_since: Option<UnixMillis>,
     /// Whether an hour of the range after `names_since` had questions and its list names no key:
     /// it holds no list, because `store_names` or `store_clients` was off then or a purge cleared
     /// it, or `other` alone, because its questions named nothing, or because the log keeps one
@@ -509,7 +530,7 @@ pub(super) async fn top(
                     blocked: ranked.blocked,
                 })
                 .collect(),
-            names_since: found.names_since,
+            names_since: found.names_since.map(UnixMillis::new),
             names_missing: found.names_missing,
             kept: kept_of(found.kept).0,
             one_in: kept_of(found.kept).1,
@@ -537,11 +558,11 @@ pub(super) async fn top(
 pub struct TopBlockedOf {
     /// From this moment, in milliseconds since the Unix epoch. Left out, it means every
     /// hour the buckets still hold.
-    #[param(example = 1789134000000_i64)]
-    pub from: Option<i64>,
+    #[param(value_type = Option<i64>, example = 1789134000000_i64)]
+    pub from: Option<UnixMillis>,
     /// To this moment, in milliseconds since the Unix epoch. The default is now.
-    #[param(example = 1789137600000_i64)]
-    pub to: Option<i64>,
+    #[param(value_type = Option<i64>, example = 1789137600000_i64)]
+    pub to: Option<UnixMillis>,
     /// How many names at most, and a thousand at the very most. A hundred by default, and the
     /// blocked questions the list leaves out are summed into one `other` row.
     #[param(example = 20)]
@@ -576,8 +597,8 @@ pub struct TopBlocked {
     /// since the Unix epoch, as on `GET /api/stats/top`. Absent where no hour of the range names
     /// one.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(nullable = false, example = 1789134000000_i64)]
-    pub names_since: Option<i64>,
+    #[schema(value_type = Option<i64>, nullable = false, example = 1789134000000_i64)]
+    pub names_since: Option<UnixMillis>,
     /// Whether an hour of the range after `names_since` had blocked questions and its list names
     /// no blocked name: it holds no list, because `store_names` was off then, a purge cleared it
     /// or an older build counted it, or `other` alone, because its questions named nothing, or
@@ -668,7 +689,7 @@ pub(super) async fn top_blocked(
                 })
                 .collect(),
             exact: found.exact,
-            names_since: found.names_since,
+            names_since: found.names_since.map(UnixMillis::new),
             names_missing: found.names_missing,
             kept: kept_of(found.kept).0,
             one_in: kept_of(found.kept).1,
@@ -695,12 +716,12 @@ pub(super) async fn top_blocked(
 pub struct LatencyOf {
     /// From this moment, in milliseconds since the Unix epoch. Left out, it means every hour that
     /// the buckets still hold. There is no bound of hours.
-    #[param(example = 1789134000000_i64)]
-    pub from: Option<i64>,
+    #[param(value_type = Option<i64>, example = 1789134000000_i64)]
+    pub from: Option<UnixMillis>,
     /// To this moment, in milliseconds since the Unix epoch. The default is now. Both ends are
     /// inside, so the hour that starts at `to`, or holds it, is in the answer.
-    #[param(example = 1789137600000_i64)]
-    pub to: Option<i64>,
+    #[param(value_type = Option<i64>, example = 1789137600000_i64)]
+    pub to: Option<UnixMillis>,
 }
 
 /// One band of time: the answers that took at least `from_us` and less than `to_us`.
@@ -739,8 +760,8 @@ pub struct Latency {
     /// The start of the oldest hour of the range that keeps bands, in milliseconds since the Unix
     /// epoch. Absent where no hour of the range keeps them.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(example = 1789134000000_i64)]
-    pub since: Option<i64>,
+    #[schema(value_type = Option<i64>, example = 1789134000000_i64)]
+    pub since: Option<UnixMillis>,
     /// Whether an hour of the range is still being counted, as `counting` of
     /// `GET /api/stats/hourly`: the hour that holds now, or the hour before it while the folding
     /// has not reached all of its rows. Such an hour is counted from the query log, up to 10
@@ -770,7 +791,7 @@ impl From<query_log::Latency> for Latency {
         Self {
             answers: read.answers,
             queries: read.queries,
-            since: read.since,
+            since: read.since.map(UnixMillis::new),
             counting: read.counting,
             behind: read.behind,
             p50: read.p50.map(LatencyBand::from),
@@ -847,9 +868,11 @@ pub(super) async fn latency(
 }
 
 /// The range a stats question asks about, checked.
-fn window(from: Option<i64>, to: Option<i64>) -> Result<(i64, i64), Problem> {
-    let to = to.unwrap_or_else(|| now_seconds().saturating_mul(1000));
-    let from = from.unwrap_or(0);
+///
+/// The ends come typed. The query log reads plain milliseconds, so they go out as numbers.
+fn window(from: Option<UnixMillis>, to: Option<UnixMillis>) -> Result<(i64, i64), Problem> {
+    let to = to.map_or_else(|| now_seconds().saturating_mul(1000), UnixMillis::value);
+    let from = from.map_or(0, UnixMillis::value);
     if from > to {
         return Err(Problem::bad_request(format!(
             "{from} is after {to}, so that range holds nothing"
@@ -889,14 +912,17 @@ fn hours_in(from: i64, to: i64) -> i64 {
 /// The range of `GET /api/stats/hourly`, checked: [`window`], with `from` at the start of the
 /// hour 743 hours before the hour of `to` where it is left out, so the default holds 744 hours,
 /// and a range that holds more than [`MAX_HOURLY_HOURS`] refused.
-fn hourly_window(from: Option<i64>, to: Option<i64>) -> Result<(i64, i64), Problem> {
-    let to = to.unwrap_or_else(|| now_seconds().saturating_mul(1000));
-    let from = from.unwrap_or_else(|| {
-        to.div_euclid(HOUR_MS)
-            .saturating_sub(MAX_HOURLY_HOURS - 1)
-            .saturating_mul(HOUR_MS)
-    });
-    let (from, to) = window(Some(from), Some(to))?;
+fn hourly_window(from: Option<UnixMillis>, to: Option<UnixMillis>) -> Result<(i64, i64), Problem> {
+    let to = to.map_or_else(|| now_seconds().saturating_mul(1000), UnixMillis::value);
+    let from = from.map_or_else(
+        || {
+            to.div_euclid(HOUR_MS)
+                .saturating_sub(MAX_HOURLY_HOURS - 1)
+                .saturating_mul(HOUR_MS)
+        },
+        UnixMillis::value,
+    );
+    let (from, to) = window(Some(UnixMillis::new(from)), Some(UnixMillis::new(to)))?;
     let hours = hours_in(from, to);
     if hours > MAX_HOURLY_HOURS {
         // The first part ends at the start of its last hour. The next part starts at the start of
