@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tadoru_core::{ClientName, Transport};
 
 use super::counted::{CountedHour, Facet, How, Tally as Counted};
+use super::kept::{HourKept, Kept};
 use super::{
     Breakdown, LARGEST_CODE, LARGEST_TYPE, OTHER, Privacy, REMAINDER, Ranked, Source, StoreError,
     TOP_CODES_PER_HOUR, TOP_PER_HOUR, TOP_TYPES_PER_HOUR, TRANSPORTS as ALL_TRANSPORTS, TRANSPORTS,
@@ -33,6 +34,9 @@ pub(crate) struct Bucket {
     /// The questions in each band of time. `None` for an hour with no question, and for one of
     /// [`bands::LIMIT`] questions or more.
     pub bands: Option<bands::Bands>,
+    /// What the rows that the lists, the devices and the percentiles rest on were kept as.
+    /// `Neutral` for an hour with no question.
+    pub kept: HourKept,
 }
 
 /// Count one hour from its rows and its counts. Read-only, so a read of the current hour and the folding
@@ -55,7 +59,7 @@ pub(crate) fn bucket_of(
     // bit, so an alias of a zone that an upstream finished counts in `forwarded` or `recursed`
     // alone. `failures` is the predicate of `failure=true` in the filters of a page.
     let [udp, tcp, tls, https, quic, h3] = TRANSPORTS.map(Transport::label);
-    let (queries, blocked, cached, failed, breakdown) = connection
+    let ((queries, blocked, cached, failed, breakdown), span) = connection
         .query_row(
             "SELECT COUNT(*),
                     SUM(source = 'blocked'),
@@ -73,7 +77,9 @@ pub(crate) fn bucket_of(
                     SUM(transport = ?5),
                     SUM(transport = ?6),
                     SUM(transport = ?7),
-                    SUM(transport = ?8)
+                    SUM(transport = ?8),
+                    MIN(CASE WHEN qtype NOT IN (251, 252) THEN id END),
+                    MAX(CASE WHEN qtype NOT IN (251, 252) THEN id END)
              FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'",
             params![hour, ends, udp, tcp, tls, https, quic, h3],
             |row| {
@@ -81,7 +87,16 @@ pub(crate) fn bucket_of(
                     Ok(row.get::<_, Option<i64>>(at)?.unwrap_or(0))
                 };
                 let part = |at: usize| -> rusqlite::Result<u64> { Ok(sum(at)?.unsigned_abs()) };
-                Ok((
+                // The ids of the first and the last question row that can hold an N: a transfer
+                // weighs 1 whatever the N, so it says nothing of it.
+                let span = match (
+                    row.get::<_, Option<i64>>(17)?,
+                    row.get::<_, Option<i64>>(18)?,
+                ) {
+                    (Some(first), Some(last)) => Some((first, last)),
+                    _ => None,
+                };
+                let counts = (
                     row.get::<_, i64>(0)?,
                     sum(1)?,
                     sum(2)?,
@@ -103,7 +118,8 @@ pub(crate) fn bucket_of(
                             h3: part(16)?,
                         },
                     },
-                ))
+                );
+                Ok((counts, span))
             },
         )
         .map_err(|error| StoreError::failed("counting an hour", &error))?;
@@ -115,6 +131,10 @@ pub(crate) fn bucket_of(
     if queries == 0 {
         return Ok(Bucket::default());
     }
+    let rows = span
+        .map(|(first, last)| super::runs::n_of_span(connection, first, last))
+        .transpose()?;
+    let rows_kept = HourKept::of_hour(rows, counts.questions() > 0);
     let row_bands = match in_rows {
         0 => Some(bands::Bands::EMPTY),
         _ => bands_of(connection, hour, in_rows)?,
@@ -242,6 +262,7 @@ pub(crate) fn bucket_of(
         devices,
         breakdown,
         bands,
+        kept: rows_kept,
     })
 }
 
@@ -691,6 +712,9 @@ pub struct RankedTop {
     /// Whether an hour of the range after [`Self::names_since`] had questions and its list names
     /// no key, as [`Reader::top`] says. False where `names_since` is `None`.
     pub names_missing: bool,
+    /// What the rows that the list rests on were kept as, over the range, as
+    /// [`crate::Reader::top`] says.
+    pub kept: Kept,
 }
 
 /// The most blocked names of a range, whether the list is the whole truth, and how far back it
@@ -706,6 +730,9 @@ pub struct BlockedTop {
     /// Whether an hour of the range after [`Self::names_since`] had blocked questions and its list
     /// names no name, as [`Reader::top_blocked`] says. False where `names_since` is `None`.
     pub names_missing: bool,
+    /// What the rows that the list rests on were kept as, over the range, as
+    /// [`crate::Reader::top`] says.
+    pub kept: Kept,
 }
 
 /// One blocked name of an hour, and how many of its questions were blocked. The key is [`OTHER`]

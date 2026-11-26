@@ -7,6 +7,7 @@
 use super::live_tests::{HOUR, asked, log};
 use super::*;
 use crate::QueryFacts;
+use crate::kept::HourKept;
 use crate::testing as t;
 
 /// Four questions of one hour, from 192.0.2.1 to .4, which `asked` gives 100 to 400 µs.
@@ -130,6 +131,7 @@ fn a_write_of_a_fold_puts_down_what_was_read() {
             devices: Some(devices),
             breakdown: Breakdown::default(),
             bands: None,
+            kept: HourKept::Kept(Kept::All),
         },
         names: names.then(|| Names {
             domains: vec![ranked("a.example.", 2, 1), ranked(OTHER, 1, 0)],

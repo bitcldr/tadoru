@@ -573,6 +573,7 @@ fn an_hour_of_an_older_build_leaves_out_what_it_did_not_count() {
         rcodes: None,
         counting: false,
         behind: false,
+        kept: query_log::Kept::All,
     };
     let answered = serde_json::to_value(Hour::from(old.clone())).unwrap();
     let mut fields: Vec<&str> = answered
@@ -625,6 +626,7 @@ fn behind_tells_an_hour_that_answers_its_bucket() {
         rcodes: None,
         counting,
         behind,
+        kept: query_log::Kept::All,
     };
     let latency = |counting: bool, behind: bool| query_log::Latency {
         answers: 0,

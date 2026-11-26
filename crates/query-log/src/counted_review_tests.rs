@@ -398,7 +398,9 @@ fn a_crash_in_the_step_of_version_21_leaves_a_store_that_opens() {
     let telemetry = opened(dir.path());
     telemetry.log.count(count(HOUR));
     telemetry.store.fold_now(&telemetry.log).unwrap();
-    assert_eq!(gate::version(dir.path()).unwrap(), 21);
+    // The open runs every step after 20, so the file is at the newest version.
+    let newest = MIGRATIONS[MIGRATIONS.len() - 1].version;
+    assert_eq!(gate::version(dir.path()).unwrap(), newest);
     assert_eq!(counted_questions(&telemetry.store), 1);
 }
 

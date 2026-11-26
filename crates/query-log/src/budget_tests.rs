@@ -23,6 +23,7 @@
 
 use super::live_tests::{HOUR, log};
 use super::*;
+use crate::kept::HourKept;
 
 /// How many hours the measure writes.
 const HOURS: i64 = 2000;
@@ -116,6 +117,8 @@ fn worst(hour: i64, pass: i64) -> HourFold {
         p99_us: grown(i64::MAX, pass),
         devices: Some(wide),
         bands: Some(widest_bands(pass)),
+        // The widest value of the column: an N of 1000 takes two octets, the sentinels one.
+        kept: HourKept::Kept(Kept::OneIn(OneIn::of(1000))),
         breakdown: Breakdown {
             authoritative: part,
             forwarded: part,

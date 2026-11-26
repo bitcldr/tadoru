@@ -50,12 +50,16 @@ mod counted_tests;
 #[cfg(test)]
 mod counted_upkeep_tests;
 mod hour;
+mod kept;
+#[cfg(test)]
+mod kept_tests;
 mod runs;
 pub use counted::{OneIn, QueryCount};
 pub use hour::{BlockedRanked, BlockedTop, RankedTop, Tallied};
 pub(crate) use hour::{Bucket, Tally, blocked_of, bucket_of, tally_of, top_of};
 #[cfg(test)]
 use hour::{IN_BAND, band_reads, holding, in_band};
+pub use kept::Kept;
 pub mod bands;
 #[cfg(test)]
 mod bands_fold_tests;
@@ -1538,6 +1542,21 @@ const MIGRATIONS: &[Migration] = &[
         CREATE TABLE stats_sampled (
             hour INTEGER PRIMARY KEY
         ) STRICT;
+    ",
+    },
+    Migration {
+        version: 22,
+        statements: "
+        -- What the rows that the lists, the devices and the percentiles of an hour rest on were
+        -- kept as, written by the fold (`kept.rs`): 1 every question a row, 2 to 1000 the N of every
+        -- row, 0 counts alone, -1 more than one N, -2 no row that holds an N and no count. The fold
+        -- reads it from `sample_runs` while the rows are there, as the buckets outlive the rows and
+        -- their runs. NULL for a bucket folded before this step: it reads as every question a row
+        -- where `stats_sampled` does not hold its hour, else as mixed. Nothing is written here.
+        --
+        -- `stats_hourly` is `STRICT`, so the step reads each bucket once, at most five years of
+        -- hours, and never the rows of `queries`. It writes only the schema.
+        ALTER TABLE stats_hourly ADD COLUMN one_in INTEGER CHECK (one_in >= -2);
     ",
     },
 ];
@@ -8208,6 +8227,8 @@ mod tests {
                     counts[22] = 1;
                     counts
                 }),
+                // Rows before every run of N, and no count.
+                kept: kept::HourKept::Kept(Kept::All),
             }
         );
         assert_eq!(
@@ -8821,6 +8842,9 @@ pub struct Hourly {
     /// passes the first row that this process wrote, `Live` does not know which rows wait, so a
     /// clock hour past [`LIVE_ROWS`] can read `true` though the folding has reached all of it.
     pub behind: bool,
+    /// What the rows that `devices` and the percentiles rest on were kept as. The counts of the
+    /// hour count every question, so this says nothing of them.
+    pub kept: Kept,
 }
 
 /// How the questions of one hour were answered, and the transports they came over.
@@ -9044,6 +9068,7 @@ impl Reader {
                     rcodes: Some(count.codes.clone()),
                     counting: true,
                     behind: false,
+                    kept: bucket.kept.alone(),
                 };
                 match held.is_some() {
                     true => hours[at] = counted,
@@ -9103,10 +9128,11 @@ impl Reader {
         let mut statement = self
             .connection
             .prepare(
-                "SELECT hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us, devices,
+                "SELECT h.hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us, devices,
                         authoritative, forwarded, recursed, local, stale, synthesized, failures,
-                        udp, tcp, tls, https, quic, h3
-                 FROM stats_hourly WHERE hour >= ?1 AND hour <= ?2 ORDER BY hour",
+                        udp, tcp, tls, https, quic, h3, one_in, s.hour IS NOT NULL
+                 FROM stats_hourly AS h LEFT JOIN stats_sampled AS s USING (hour)
+                 WHERE h.hour >= ?1 AND h.hour <= ?2 ORDER BY h.hour",
             )
             .map_err(|error| StoreError::failed("reading the hourly buckets", &error))?;
         let found = statement
@@ -9171,6 +9197,7 @@ impl Reader {
                     rcodes: None,
                     counting: false,
                     behind: false,
+                    kept: kept::HourKept::of_bucket(row.get(22)?, row.get(23)?).alone(),
                 })
             })
             .map_err(|error| StoreError::failed("reading the hourly buckets", &error))?;
@@ -9207,6 +9234,14 @@ impl Reader {
     /// it, or `other` alone, because its rows named nothing. It is false where `names_since` is
     /// `None`. With the buckets of [`Reader::hourly`] beside them, a reader can tell a loss of
     /// names from a quiet hour.
+    ///
+    /// `kept` says what the rows that the list rests on were kept as, over the range: every
+    /// question a row, one in N, more than one N, or counts alone ([`Kept`]). Each hour holds its
+    /// state in its bucket, written by the fold, as a bucket outlives the rows and their runs of N.
+    /// The hours combine as the rows of one hour do: two N, or a mixed hour, are mixed, and so is
+    /// an N of 1 beside an hour of counts alone. One N above 1 is that N, and no N with counts is
+    /// counts alone. A clock hour counted from the rows gives its own state. The state comes from
+    /// the walk of the buckets that sums the totals, so it costs no read of its own.
     pub fn top(
         &self,
         which: Top,
@@ -9324,7 +9359,8 @@ impl Reader {
                 .filter(|entry| entry.key != OTHER)
                 .map(|entry| entry.blocked)
                 .sum();
-            let (total, blocked_total) = self.totals(seen, from, to)?;
+            let totals = self.totals(seen, from, to)?;
+            let (total, blocked_total) = (totals.queries, totals.blocked);
             let rest = total.saturating_sub(listed);
             let blocked_rest = blocked_total.saturating_sub(blocked_listed);
             if rest > 0 {
@@ -9349,6 +9385,7 @@ impl Reader {
                 ranked,
                 names_since,
                 names_missing,
+                kept: totals.kept,
             })
         })
     }
@@ -9479,7 +9516,8 @@ impl Reader {
             #[cfg(test)]
             between_reads::run();
 
-            let (_, blocked_total) = self.totals(seen, from, to)?;
+            let totals = self.totals(seen, from, to)?;
+            let blocked_total = totals.blocked;
             let listed: u64 = names.iter().map(|ranked| ranked.blocked).sum();
             let rest = blocked_total.saturating_sub(listed);
             if rest > 0 {
@@ -9528,6 +9566,7 @@ impl Reader {
                 exact: whole && !partial && !sampled,
                 names_since,
                 names_missing,
+                kept: totals.kept,
             })
         })
     }
@@ -9637,33 +9676,76 @@ impl Reader {
     }
 
     /// The totals of the hourly buckets in a range, for the remainder above, with each clock hour
-    /// that the read counted from the rows in place of its bucket.
-    fn totals(&self, seen: &live::Seen<'_>, from: i64, to: i64) -> Result<(u64, u64), StoreError> {
+    /// that the read counted from the rows in place of its bucket, and what the rows of the range
+    /// were kept as ([`kept::RangeKept`]).
+    ///
+    /// The state of the folded hours comes from the same walk of the buckets as their sums: the
+    /// smallest and the largest N of the hours whose rows hold one, whether any hour is mixed or
+    /// holds a value past the bounds of the mark, and whether any holds counts alone. A bucket that
+    /// a build before the mark folded reads 1 where `stats_sampled` does not hold its hour, else
+    /// mixed. An hour of transfers alone, -2, adds nothing.
+    fn totals(&self, seen: &live::Seen<'_>, from: i64, to: i64) -> Result<Totals, StoreError> {
         let counted: Vec<i64> = seen.counted(from, to).map(|(hour, _)| hour).collect();
-        let folded = self
+        let (queries, blocked, low, high, mixed, counts) = self
             .connection
             .query_row(
-                "SELECT COALESCE(SUM(queries), 0), COALESCE(SUM(blocked), 0)
-                 FROM stats_hourly WHERE hour >= ?1 AND hour <= ?2
-                   AND hour NOT IN (SELECT value FROM json_each(?3))",
+                "SELECT COALESCE(SUM(queries), 0), COALESCE(SUM(blocked), 0),
+                        MIN(n) FILTER (WHERE n BETWEEN 1 AND 1000),
+                        MAX(n) FILTER (WHERE n BETWEEN 1 AND 1000),
+                        COALESCE(MAX(n = -1 OR n NOT BETWEEN -2 AND 1000), 0),
+                        COALESCE(MAX(n = 0), 0)
+                 FROM (SELECT queries, blocked,
+                              COALESCE(one_in, CASE WHEN s.hour IS NULL THEN 1 ELSE -1 END) AS n
+                         FROM stats_hourly AS h LEFT JOIN stats_sampled AS s USING (hour)
+                        WHERE h.hour >= ?1 AND h.hour <= ?2
+                          AND h.hour NOT IN (SELECT value FROM json_each(?3)))",
                 params![from, to, as_json(&counted)?],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0)?.unsigned_abs(),
                         row.get::<_, i64>(1)?.unsigned_abs(),
+                        row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
+                        row.get::<_, bool>(4)?,
+                        row.get::<_, bool>(5)?,
                     ))
                 },
             )
             .map_err(|error| StoreError::failed("reading the bucket totals", &error))?;
-        Ok(seen
-            .counted(from, to)
-            .fold(folded, |(queries, blocked), (_, count)| {
-                (
-                    queries.saturating_add(count.bucket.queries.unsigned_abs()),
-                    blocked.saturating_add(count.bucket.blocked.unsigned_abs()),
-                )
-            }))
+        let mut kept = kept::RangeKept::default();
+        for n in [low, high].into_iter().flatten() {
+            kept.add(kept::HourKept::of_stored(n));
+        }
+        if mixed {
+            kept.add(kept::HourKept::Kept(Kept::Mixed));
+        }
+        if counts {
+            kept.add(kept::HourKept::Kept(Kept::CountsAlone));
+        }
+        let mut totals = Totals {
+            queries,
+            blocked,
+            kept: Kept::All,
+        };
+        for (_, count) in seen.counted(from, to) {
+            totals.queries = totals
+                .queries
+                .saturating_add(count.bucket.queries.unsigned_abs());
+            totals.blocked = totals
+                .blocked
+                .saturating_add(count.bucket.blocked.unsigned_abs());
+            kept.add(count.bucket.kept);
+        }
+        totals.kept = kept.kept();
+        Ok(totals)
     }
+}
+
+/// The sums of the buckets of a range, and what the rows of the range were kept as.
+struct Totals {
+    queries: u64,
+    blocked: u64,
+    kept: Kept,
 }
 
 /// The statement of [`Reader::names_since`] for the list in `table`, keyed by `column`: the hours
@@ -10216,9 +10298,9 @@ fn write_hour(
             "INSERT INTO stats_hourly
                  (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us, devices,
                   authoritative, forwarded, recursed, local, stale, synthesized, failures,
-                  udp, tcp, tls, https, quic, bands, h3)
+                  udp, tcp, tls, https, quic, bands, h3, one_in)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?20, ?21, ?23, ?24)
+                     ?17, ?18, ?19, ?20, ?21, ?23, ?24, ?25)
              ON CONFLICT (hour) DO UPDATE SET
                  queries = excluded.queries,
                  blocked = excluded.blocked,
@@ -10241,7 +10323,8 @@ fn write_hour(
                  https = excluded.https,
                  quic = excluded.quic,
                  bands = excluded.bands,
-                 h3 = excluded.h3",
+                 h3 = excluded.h3,
+                 one_in = excluded.one_in",
             params![
                 hour,
                 bucket.queries,
@@ -10267,6 +10350,7 @@ fn write_hour(
                 counted.clients.is_some(),
                 bucket.bands.map(|bands| bands.encode()),
                 parts.transports.h3,
+                bucket.kept.stored(),
             ],
         )
         .map_err(|error| StoreError::failed("writing an hourly bucket", &error))?;

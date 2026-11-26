@@ -149,3 +149,39 @@ pub(crate) fn prune(connection: &Connection) -> Result<usize, StoreError> {
         .map_err(failed)?;
     Ok(before + of_one)
 }
+
+/// The smallest and the largest N of the rows with ids from `first` to `last`: the N of the run at
+/// or below `first`, 1 where no run is that low, and the N of each run that starts after it, up to
+/// `last`. Two seeks of the key of `sample_runs`.
+///
+/// For the question rows of an hour that can hold an N, which [`super::hour::bucket_of`] finds in
+/// its walk of the hour. The span is by id, so after the clock steps back a run that rows of
+/// another hour started can lie in it, and the hour reads two N: mixed, which says less than the
+/// truth, never more. Read as `i64`, so an N past the bounds of the setting, which only an edited
+/// file holds, reaches the rule of the hour, which reads it as mixed.
+pub(crate) fn n_of_span(
+    connection: &Connection,
+    first: i64,
+    last: i64,
+) -> Result<(i64, i64), StoreError> {
+    let failed = |error: rusqlite::Error| StoreError::failed("reading the N of an hour", &error);
+    let below: i64 = connection
+        .prepare_cached(
+            "SELECT one_in FROM sample_runs WHERE first_id <= ?1 ORDER BY first_id DESC LIMIT 1",
+        )
+        .and_then(|mut statement| statement.query_row([first], |row| row.get(0)).optional())
+        .map_err(failed)?
+        .unwrap_or(1);
+    let (low, high): (Option<i64>, Option<i64>) = connection
+        .prepare_cached(
+            "SELECT MIN(one_in), MAX(one_in) FROM sample_runs WHERE first_id > ?1 AND first_id <= ?2",
+        )
+        .and_then(|mut statement| {
+            statement.query_row(params![first, last], |row| Ok((row.get(0)?, row.get(1)?)))
+        })
+        .map_err(failed)?;
+    Ok((
+        low.map_or(below, |low| low.min(below)),
+        high.map_or(below, |high| high.max(below)),
+    ))
+}

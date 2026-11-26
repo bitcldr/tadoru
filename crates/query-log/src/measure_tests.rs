@@ -767,3 +767,155 @@ fn the_fold_of_the_busiest_hour() {
         );
     }
 }
+
+/// `hours` buckets back from [`HOUR`], each with `names` names in its list, and the state `one_in`
+/// stored in each, NULL for a bucket of a build before the mark. Written by hand, as a fold of so
+/// many hours would take the probe its whole time.
+fn buckets_with_lists(hours: i64, names: i64, one_in: Option<i64>) -> super::live_tests::Log {
+    let log = log();
+    log.writer.execute_batch("BEGIN").unwrap();
+    for back in 0..hours {
+        let hour = HOUR - back * HOUR_MS;
+        log.writer
+            .execute(
+                "INSERT INTO stats_hourly
+                     (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us, one_in)
+                 VALUES (?1, ?2, 0, 0, 0, 10, 20, 30, ?3)",
+                params![hour, names * 10, one_in],
+            )
+            .unwrap();
+        for name in 0..names {
+            log.writer
+                .execute(
+                    "INSERT INTO stats_domains (hour, name, queries, blocked) VALUES (?1, ?2, 10, 0)",
+                    params![hour, format!("host{name}.example.")],
+                )
+                .unwrap();
+        }
+    }
+    log.writer.execute_batch("COMMIT").unwrap();
+    log
+}
+
+/// The time of a top read and of an hourly read with the state of the range, over 744 hours and
+/// over five years of hours, on stored states and on buckets of a build before the mark, all NULL.
+/// Beside them, the totals statement before the mark and with it, alone, which is all that the
+/// state changes in the read. The best of five runs of each. `TADORU_LIST_NAMES` names an hour,
+/// 20 by default.
+#[test]
+#[ignore = "a measure, run by hand in release mode"]
+fn the_reads_with_the_state_of_the_range() {
+    let names = i64::try_from(number("TADORU_LIST_NAMES", 20)).unwrap();
+    let best = |run: &mut dyn FnMut()| -> Duration {
+        (0..5)
+            .map(|_| {
+                let began = Instant::now();
+                run();
+                began.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let before = "SELECT COALESCE(SUM(queries), 0), COALESCE(SUM(blocked), 0)
+                  FROM stats_hourly WHERE hour >= ?1 AND hour <= ?2
+                    AND hour NOT IN (SELECT value FROM json_each('[]'))";
+    let with = "SELECT COALESCE(SUM(queries), 0), COALESCE(SUM(blocked), 0),
+                       MIN(n) FILTER (WHERE n BETWEEN 1 AND 1000),
+                       MAX(n) FILTER (WHERE n BETWEEN 1 AND 1000),
+                       COALESCE(MAX(n = -1 OR n NOT BETWEEN -2 AND 1000), 0),
+                       COALESCE(MAX(n = 0), 0)
+                FROM (SELECT queries, blocked,
+                             COALESCE(one_in, CASE WHEN s.hour IS NULL THEN 1 ELSE -1 END) AS n
+                        FROM stats_hourly AS h LEFT JOIN stats_sampled AS s USING (hour)
+                       WHERE h.hour >= ?1 AND h.hour <= ?2
+                         AND h.hour NOT IN (SELECT value FROM json_each('[]')))";
+    let later = HOUR + 4 * HOUR_MS;
+    for hours in [744, 43_800] {
+        for (label, one_in) in [("stored 10", Some(10)), ("NULL", None)] {
+            let log = buckets_with_lists(hours, names, one_in);
+            let from = HOUR - (hours - 1) * HOUR_MS;
+            let reader = &log.reader;
+            let top = best(&mut || {
+                reader.top_at(Top::Domains, from, HOUR, 100, later).unwrap();
+            });
+            let hourly = best(&mut || {
+                let to = (from + 743 * HOUR_MS).min(HOUR);
+                reader.hourly_at(from, to, later).unwrap();
+            });
+            let statement = |sql: &str| {
+                best(&mut || {
+                    reader
+                        .connection
+                        .query_row(sql, params![from, HOUR], |_| Ok(()))
+                        .unwrap();
+                })
+            };
+            let (old, new) = (statement(before), statement(with));
+            println!(
+                "{hours} hours of {names} names, {label}: top {top:?}, hourly of 744 {hourly:?}, \
+                 totals {old:?} before the mark and {new:?} with it"
+            );
+        }
+    }
+}
+
+/// The step of version 22 on five years of buckets, 43,800, each with its bands of time, on a file
+/// whose pages the cache of the system dropped (on Linux) and then warm. The step reads each bucket
+/// to check the column, and writes only the schema.
+#[test]
+#[ignore = "a measure, run by hand in release mode"]
+fn the_step_of_version_22_on_five_years_of_buckets() {
+    let mut counts = [1_000_u64; bands::BANDS];
+    counts[0] = 1 << 28;
+    let blob = bands::Bands::new(counts).unwrap().encode();
+    let step = MIGRATIONS
+        .iter()
+        .find(|migration| migration.version == 22)
+        .unwrap();
+    for pass in ["cold", "warm"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let connection = open(&path, Durability::Relaxed, &MIGRATIONS[..21]).unwrap();
+        connection.execute_batch("BEGIN").unwrap();
+        for back in 0..43_800_i64 {
+            connection
+                .execute(
+                    "INSERT INTO stats_hourly
+                         (hour, queries, blocked, cached, failed, p50_us, p95_us, p99_us, devices,
+                          authoritative, forwarded, recursed, local, stale, synthesized, failures,
+                          udp, tcp, tls, https, quic, h3, bands)
+                     VALUES (?1, 1000000, 1000, 1000, 1000, 100, 1000, 10000, 100,
+                             1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, ?2)",
+                    params![HOUR - back * HOUR_MS, blob],
+                )
+                .unwrap();
+        }
+        connection.execute_batch("COMMIT").unwrap();
+        drop(connection);
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        if pass == "cold" {
+            let file = std::fs::File::open(&path).unwrap();
+            file.sync_all().unwrap();
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            rustix::fs::fadvise(&file, 0, None, rustix::fs::Advice::DontNeed).unwrap();
+        } else {
+            connection
+                .query_row("SELECT COUNT(bands) FROM stats_hourly", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .unwrap();
+        }
+        let began = Instant::now();
+        connection.execute_batch("BEGIN").unwrap();
+        connection.execute_batch(step.statements).unwrap();
+        connection.execute_batch("COMMIT").unwrap();
+        println!(
+            "{pass}: the step of version 22 took {:?} on 43,800 buckets, {} bytes",
+            began.elapsed(),
+            std::fs::metadata(&path).unwrap().len()
+        );
+    }
+}
