@@ -1,7 +1,8 @@
 //! The files of the zones in the state root: the journal of each zone with its side files, the
 //! file of what the stub zones learned, and the file of the zone clock. `config` calls the writes
-//! of a journal, under its gate or with the server stopped, and it names these modules at their old
-//! paths. This crate never names `config`.
+//! of a journal, under its gate or with the server stopped. A caller outside `config` names the
+//! reads of the journal, and the writes of the other two files that its crate may name. This crate
+//! never names `config`.
 
 pub mod journal;
 pub mod learned_stubs;
