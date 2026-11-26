@@ -222,7 +222,7 @@ fn a_restore_onto_a_root_with_no_clock_file_holds_the_clock_until_the_resume() {
     // journal, so the restored root needs the statement of its freeze state, as a new machine does.
     let reliance_of = |roots: &Roots| {
         let (_manager, live) = started(roots);
-        crate::zone_clock::reliance(&live.load().zones)
+        tasks::zone_clock::reliance(&live.load().zones)
     };
     {
         let (manager, _live) = started(&roots);
