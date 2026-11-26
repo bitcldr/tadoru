@@ -49,8 +49,8 @@ pub use query_cursor::{QueryOrder, QuerySort};
 pub use query_filter::{QueryPolicy, QuerySource};
 pub use query_path::{QueryPath, QueryStep, QueryStepProtocol, QueryStepPurpose};
 pub use stats::{
-    BlockedRank, Hour, HourTransports, Hours, Latency, LatencyBand, LatencyOf, MAX_HOURLY_HOURS,
-    MAX_RANKED, Rank, TopBlocked, TopBlockedOf, TopKind, TopList, TopOf,
+    BlockedRank, Hour, HourTransports, Hours, Kept, Latency, LatencyBand, LatencyOf,
+    MAX_HOURLY_HOURS, MAX_RANKED, Rank, TopBlocked, TopBlockedOf, TopKind, TopList, TopOf,
 };
 use stats::{hourly, latency, top, top_blocked};
 pub use vocabulary::{

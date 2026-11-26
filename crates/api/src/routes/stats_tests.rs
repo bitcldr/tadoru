@@ -1159,6 +1159,7 @@ fn the_schema_says_kept_as_four_strings_and_one_in_as_optional() {
             "{answer}: {schema}"
         );
         let one_in = &schema["properties"]["one_in"];
+        assert_eq!(one_in["type"], "integer", "{answer}: {one_in}");
         assert_eq!(one_in["minimum"], 2, "{answer}: {one_in}");
         assert_eq!(one_in["maximum"], 1000, "{answer}: {one_in}");
     }

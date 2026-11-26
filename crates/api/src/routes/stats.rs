@@ -28,7 +28,9 @@ use crate::{ApiState, auth};
 ///
 /// A change between two N above 1 does not start the count of the questions again. So at each such
 /// change, at most (old N - 1) + (new N - 1) questions, on both sides of the change, can be counted
-/// in an hour whose rows show the other N. Such an hour reads `one_in` with the N of its rows.
+/// in an hour whose rows show the other N, or in an hour of counts alone. The first hour reads
+/// `one_in` with the N of its rows. A range that holds the hour of counts alone and hours of the
+/// other N reads `one_in` with that N.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Kept {
@@ -153,7 +155,7 @@ pub struct Hour {
     pub kept: Kept,
     /// The N of `kept: one_in`, from 2 to 1000. Absent for every other `kept`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(minimum = 2, maximum = 1000, example = 10)]
+    #[schema(nullable = false, minimum = 2, maximum = 1000, example = 10)]
     pub one_in: Option<u32>,
 }
 
@@ -348,12 +350,13 @@ pub struct TopList {
     /// that many, so the list is an estimate, `mixed` where the rows of the range were kept under
     /// more than one N, and `counts_alone` where no row of the range holds an N, so its questions
     /// are in `other` alone. The totals of the list stay exact. A change between two N above 1 can
-    /// leave a few questions counted in an hour whose rows show the other N, as `Kept` says.
+    /// leave a few questions counted in an hour whose rows show the other N, or in an hour of
+    /// counts alone, so a range can read `one_in` with one N, as `Kept` says.
     #[schema(example = "all")]
     pub kept: Kept,
     /// The N of `kept: one_in`, from 2 to 1000. Absent for every other `kept`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(minimum = 2, maximum = 1000, example = 10)]
+    #[schema(nullable = false, minimum = 2, maximum = 1000, example = 10)]
     pub one_in: Option<u32>,
 }
 
@@ -591,12 +594,13 @@ pub struct TopBlocked {
     /// that many, so the list is an estimate, `mixed` where the rows of the range were kept under
     /// more than one N, and `counts_alone` where no row of the range holds an N, so its questions
     /// are in `other` alone. The totals of the list stay exact. A change between two N above 1 can
-    /// leave a few questions counted in an hour whose rows show the other N, as `Kept` says.
+    /// leave a few questions counted in an hour whose rows show the other N, or in an hour of
+    /// counts alone, so a range can read `one_in` with one N, as `Kept` says.
     #[schema(example = "all")]
     pub kept: Kept,
     /// The N of `kept: one_in`, from 2 to 1000. Absent for every other `kept`.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schema(minimum = 2, maximum = 1000, example = 10)]
+    #[schema(nullable = false, minimum = 2, maximum = 1000, example = 10)]
     pub one_in: Option<u32>,
 }
 

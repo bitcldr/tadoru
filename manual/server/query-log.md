@@ -949,17 +949,19 @@ alone. So `names_missing` is true for it, as for an hour whose names a switch or
 - `all`: every question is a row, so nothing is estimated.
 - `one_in`: each row was kept as one question in N, and `one_in` gives N.
 - `mixed`: the rows were kept under more than one N, or beside questions skipped under an N that no
-  row shows. A range across a change of the setting reads `mixed`.
+  row shows. A range whose rows were kept under more than one N reads `mixed`.
 - `counts_alone`: no row holds an N, so the questions are in `other` alone.
 
-The hourly counts and `GET /api/stats/latency` carry no such field, as they count every question.
+The counts of each hour (queries, blocked, the parts, the types and the codes) and
+`GET /api/stats/latency` carry no such mark, as they count every question.
 An hour counted before the upgrade to this version keeps no N. It reads `all` if the log kept every
 question of it, and `mixed` if it kept one question in N above 1 there, until a new row in that hour
 makes the server fold it again.
 
 A change from one N above 1 to another does not start the count of the questions again. So at each
 such change, up to (old N - 1) + (new N - 1) questions can be counted in an hour whose rows show the
-other N, and that hour reads `one_in` with the N of its rows.
+other N, or in an hour of counts alone. The first hour reads `one_in` with the N of its rows. A range
+that holds the hour of counts alone and hours of the other N reads `one_in` with that N.
 
 `GET /api/queries` and the log page show the kept rows: one question in N, and every update and
 transfer. A search by name or by client finds kept rows alone.
