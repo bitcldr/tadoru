@@ -4,6 +4,7 @@ import { useEffect } from "react"
 
 import { Loading } from "@/components/feedback/states"
 import { ContractLine } from "@/components/shell/contract-line"
+import { ReleaseToast } from "@/components/shell/release-toast"
 import { SessionUnreachable } from "@/components/shell/session-unreachable"
 import { ShellSidebar } from "@/components/shell/sidebar"
 import { TopBar } from "@/components/shell/top-bar"
@@ -71,6 +72,9 @@ export function DashboardFrame({ children }: Readonly<{ children: React.ReactNod
           <BlockingProvider>
             <CrumbProvider>
               <TopBar />
+              {/* The toast of a newer release reads GET /api/info, which is not open, so it
+                  mounts only here, with a session. */}
+              <ReleaseToast />
               <div className="flex-1">{children}</div>
             </CrumbProvider>
           </BlockingProvider>

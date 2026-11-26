@@ -201,7 +201,7 @@ Escape closes the list with no change, and the focus goes back to the button.
 
 ## The user menu
 
-The user menu is at the bottom of the sidebar, above the version line. Its button shows your
+The user menu is at the bottom of the sidebar, above the version lines. Its button shows your
 user name and your role: "Administrator", "Operator" or "Viewer". When the sidebar is folded, the
 button shows the first letter of your user name. Click it to open the menu. Its top shows your name and
 your role again, and when your session ends, such as "Logged in until 16:32". Then:
@@ -214,12 +214,30 @@ your role again, and when your session ends, such as "Logged in until 16:32". Th
 
 ## The version
 
-The last line of the sidebar, under the user menu, gives the version of the Tadoru server, for
-example "Version 0.1.0 (build c1847881)". Its gray type is smaller than the rest of the
-sidebar. The build is the first 8 characters of the commit that the server was built from. Give
-both when you report a problem. An older server does not give its version, and the line is
-empty. When you fold the sidebar, the line hides. On a phone, it is the last line of the
-sidebar when you open it.
+The sidebar ends with two lines under the user menu, in gray type that is smaller than the rest
+of the sidebar. The first line gives the version of the Tadoru server, for example "Version 0.1.0
+(build c1847881)". The build is the first 8 characters of the commit that the server was built
+from. Give both to report a problem. An older server does not give its version, and the line is
+empty.
+
+"Check for updates" is a switch of the This node page. While it is on, the second line names a
+newer release that the check finds, for example "Version 1.2.0 is out". Click it to open the page
+of the release on GitHub in a new tab. Otherwise the line is empty, and it keeps its room, so the
+user menu does not move. When you fold the sidebar, both lines hide. On a phone, open the
+sidebar, and they are its last lines.
+
+## A newer release
+
+While "Check for updates" is on, a message at the edge of the screen names a newer release. It
+comes after you log in, for example "Tadoru 1.2.0 is out". Its link "Release notes of 1.2.0" opens
+the page of the release in a new tab. The message goes after 10 seconds. It stays while the
+pointer rests on it, or after you press Alt+T, which moves the focus to it.
+
+The message comes once for each release in a browser tab, also after a reload or a new login in
+that tab. A new tab shows it once more. A failed check that keeps a newer release from an earlier
+check shows it too. After the message goes, the line under the version still names the release.
+So does the panel of the status icon on the Overview
+([What the update check found](overview.md#what-the-update-check-found)).
 
 ## Pages that are not ready
 

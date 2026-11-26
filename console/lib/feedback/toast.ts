@@ -1,5 +1,6 @@
 // The three toasts of the console, over Sonner. Every page uses these, so
 // success and failure look the same everywhere.
+import type { ReactNode } from "react"
 import { toast } from "sonner"
 
 import type { Problem } from "../api/problem.ts"
@@ -51,9 +52,12 @@ export function failedPhrase(message: string): void {
 }
 
 // A fact that needs no action. The description is a second line, such as
-// the words of the server.
-export function info(message: string, description?: string): void {
-  toast.info(message, description ? { description } : undefined)
+// the words of the server, or a node such as a link. The toast gets a
+// duration only where the caller gives one, and else keeps the 4 seconds of
+// Sonner.
+export function info(message: string, description?: ReactNode, duration?: number): void {
+  const options = { ...(description ? { description } : {}), ...(duration === undefined ? {} : { duration }) }
+  toast.info(message, Object.keys(options).length > 0 ? options : undefined)
 }
 
 // One toast that a rule of lib/ asks for, as keys and not words, so a test

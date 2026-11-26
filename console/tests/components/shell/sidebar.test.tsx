@@ -36,8 +36,8 @@ function Frame() {
 // The answer of GET /api/info, which the version line and the name of the node read.
 const INFO = { version: "0.1.0", contract: "3", started_at: 0, uptime_seconds: 60, node: "dns1" }
 
-async function renderFrame(place = { route: "queries", at: "/queries/" }, info = true) {
-  net = serve((_request, path) => (path === "/api/info" && info ? json(INFO) : undefined))
+async function renderFrame(place = { route: "queries", at: "/queries/" }, info = true, answer: object = INFO) {
+  net = serve((_request, path) => (path === "/api/info" && info ? json(answer) : undefined))
   const view = renderPage(Frame, place)
   await screen.findByText("The page")
   return view
@@ -154,7 +154,7 @@ test("the sidebar that is open mounts the tooltip of a page hidden", async () =>
 
 // The version is fine print: small gray type at the weight of body text, with tabular figures,
 // smaller than the text-sm of the items of the sidebar. The folded rail hides it.
-test("the version is the last line of the footer, under the user menu, in fine print that the rail hides", async () => {
+test("the version and the line of a release end the footer, under the user menu, in fine print that the rail hides", async () => {
   await renderFrame()
   const footer = document.querySelector('[data-slot="sidebar-footer"]')
   await waitFor(() => assert.equal(footer?.lastElementChild?.textContent, "Version 0.1.0"))
@@ -219,3 +219,48 @@ test("the fold goes to the cookie of the primitive, and a new frame reads it bac
   await renderFrame()
   assert.equal(stateOf(), "collapsed icon")
 })
+
+// While the update check names a newer release, a second line under the version links to its
+// release notes. The line keeps its height on every node, so the user menu never moves.
+const URL_120 = "https://github.com/bitcldr/tadoru/releases/tag/v1.2.0"
+const CHECKED = 1_790_000_000
+const NEWER = { state: "ok", checked_at: CHECKED, latest: "1.2.0", newer: true, url: URL_120 }
+const releaseLine = () => document.querySelector('[data-slot="newer-release"]')
+
+for (const [name, update] of [
+  ["a good check", NEWER],
+  ["a failed check that keeps it", { ...NEWER, state: "failed", good_at: CHECKED - 86_400, reason: "timeout" }],
+] as const) {
+  test(`the line under the version names a newer release of ${name}, with its link in a new tab`, async () => {
+    await renderFrame(undefined, true, { ...INFO, update })
+    const link = await waitFor(() => {
+      const found = releaseLine()?.querySelector("a")
+      assert.ok(found, "no link under the version")
+      return found
+    })
+    assert.equal(link.textContent, "Version 1.2.0 is out (opens in a new tab)")
+    assert.equal(link.getAttribute("href"), URL_120)
+    assert.equal(link.getAttribute("target"), "_blank")
+    assert.equal(link.getAttribute("rel"), "noopener noreferrer")
+    assert.equal(releaseLine()?.classList.contains("min-h-4"), true)
+  })
+}
+
+for (const [name, update] of [
+  ["waiting", { state: "waiting" }],
+  ["no newer release", { state: "ok", checked_at: CHECKED, newer: false }],
+  ["a newer release with no latest", { ...NEWER, latest: undefined }],
+  ["the check off", undefined],
+] as const) {
+  test(`the line under the version keeps its room and shows nothing for ${name}`, async () => {
+    await renderFrame(undefined, true, { ...INFO, ...(update ? { update } : {}) })
+    await waitFor(() =>
+      assert.equal(
+        document.querySelector('[data-slot="sidebar-footer"]')?.textContent?.includes("Version 0.1.0"),
+        true,
+      ),
+    )
+    assert.equal(releaseLine()?.textContent, "")
+    assert.equal(releaseLine()?.classList.contains("min-h-4"), true)
+  })
+}

@@ -24,6 +24,8 @@ const UPDATE_WORDS: readonly (readonly [string, string])[] = [
   ["update.failedPlain", "The update check failed."],
   ["update.failedLast", "The last check failed at {{time}}."],
   ["update.foundThen", "The check of {{good}} found it. The last check failed at {{time}}."],
+  ["update.toast", "Tadoru {{latest}} is out"],
+  ["update.toastPre", "Tadoru {{latest}} is out, as a pre-release"],
   [
     "update.reason.connect",
     "The server cannot reach GitHub. Check the resolver of this machine and its route to the internet, or send the update check through a proxy on This node.",

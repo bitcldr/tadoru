@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { afterEach, mock, test } from "node:test"
 
+import type { ReactNode } from "react"
 import { toast } from "sonner"
 
 import type { Problem } from "../../../lib/api/problem.ts"
@@ -161,4 +162,25 @@ test("notify shows a done notice as a success with no action, and a warning with
     "settings.secret.saved.failed",
     { description: "settings.secret.reason.does_not_open" },
   ])
+})
+
+// The toast of a newer release has a link as its second line, and a longer time.
+test("info passes a description that is a node through to Sonner as it is", () => {
+  const shown = mock.method(toast, "info", () => 1)
+  const link = { type: "a", props: { href: "https://github.com/" } } as unknown as ReactNode
+  info("Tadoru 1.2.0 is out", link)
+  assert.equal((shown.mock.calls[0]?.arguments[1] as { description: unknown }).description, link)
+})
+
+test("info passes a duration only where the caller gives one", () => {
+  const shown = mock.method(toast, "info", () => 1)
+  info("Tadoru 1.2.0 is out", "Release notes of 1.2.0", 10_000)
+  info("Tadoru 1.2.0 is out", undefined, 10_000)
+  info("Tadoru 1.2.0 is out", "Release notes of 1.2.0")
+  assert.deepEqual(shown.mock.calls[0]?.arguments, [
+    "Tadoru 1.2.0 is out",
+    { description: "Release notes of 1.2.0", duration: 10_000 },
+  ])
+  assert.deepEqual(shown.mock.calls[1]?.arguments, ["Tadoru 1.2.0 is out", { duration: 10_000 }])
+  assert.deepEqual(shown.mock.calls[2]?.arguments, ["Tadoru 1.2.0 is out", { description: "Release notes of 1.2.0" }])
 })
