@@ -143,6 +143,8 @@ resolver = { workspace = true, features = ["test-signing", "test-routes", "test-
 # The hooks of `config` that make a zone due for a checkpoint in the tests of the update loop, and
 # that make a step of a cut or a remake of a journal fail in the tests of the command line.
 config = { workspace = true, features = ["test-support"] }
+# The hook of `zone-store` that makes the next new journal fail, in a test of the command line.
+zone-store = { workspace = true, features = ["test-support"] }
 # The stops of `state` inside the files of a restore, and a ledger of an older build, for the tests
 # of the era of record changes at a restore.
 state = { workspace = true, features = ["test-support"] }

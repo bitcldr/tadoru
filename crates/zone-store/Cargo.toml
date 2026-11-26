@@ -50,8 +50,7 @@ metrics-exporter-prometheus.workspace = true
 # The hooks that let a test of another crate make a write of a journal or of the zone clock fail.
 # Every one of them needs debug assertions too, so that no release build holds one, and a twin of
 # each name in a build without debug assertions fails that build where a hook lost the gate. On in
-# the tests of `config` and of `tasks`, and through the feature of `config` in the tests of
-# `tadoru` and `api`.
+# the tests of `config`, `tasks`, `api` and `tadoru`.
 test-support = []
 
 [lints]

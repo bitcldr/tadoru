@@ -14,10 +14,10 @@ description = "The long-running tasks that keep the zones, the resolver and the 
 tadoru-core.workspace = true
 # The names, the records and the serials that the tasks read and send.
 dns-proto.workspace = true
-# The revision in force and its signals, which each task follows, and the files of what the stubs
-# learned.
+# The revision in force and its signals, which each task follows.
 config.workspace = true
-# The files of what the stubs learned, and the zone clock that its task keeps.
+# The file of what the stubs learned, which the refresh task writes, and the zone clock that the
+# zone clock task keeps.
 zone-store.workspace = true
 # The query path: the lookups of the flattening task, the routes of the stubs that learn, the places
 # that transfers hold, and the names of the metrics.
@@ -52,11 +52,8 @@ metrics-exporter-prometheus.workspace = true
 tempfile.workspace = true
 # The TOML date of an expiry mark in the tests of the expiry sweep.
 file-io.workspace = true
-# The hooks of `config` that make the next new journal fail, for the tests of the expiry sweep, and
-# the next write of the zone clock fail, for the tests of the zone clock.
-config = { workspace = true, features = ["test-support"] }
-# The hooks of `zone-store` that make the next write of the zone clock fail, and the next new
-# journal fail, for the same tests.
+# The hooks of `zone-store`: the next new journal fails, for the tests of the expiry sweep, and the
+# next write of the zone clock fails, for the tests of the zone clock.
 zone-store = { workspace = true, features = ["test-support"] }
 # The rows and the health that the API shows, which the tests of the expiry sweep hold its report
 # to, and their JSON.

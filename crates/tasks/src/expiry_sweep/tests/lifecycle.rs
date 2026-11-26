@@ -267,7 +267,9 @@ async fn a_sweep_that_keeps_failing_warns_once_a_day() {
     let host = Host::at(T);
     let clock = clock_on(clock_dir.path(), &host, Reliance::Nothing);
     let (mut sweeper, counts) = sweeper(&manager, &live, &clock, Arc::new(|| false));
-    sweeper.before_sweep = Some(Arc::new(|_| config::fail_next_new_journal_for_tests()));
+    sweeper.before_sweep = Some(Arc::new(|_| {
+        zone_store::journal::fail_next_new_journal_for_tests()
+    }));
     let report = report_of(&sweeper);
     let running = super::super::start(sweeper);
     until("the first try", || sweeps(&counts) == 1).await;

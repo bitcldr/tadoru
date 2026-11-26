@@ -28,7 +28,9 @@ tadoru-core.workspace = true
 # crate, so this adds no IO.
 dns-proto.workspace = true
 config.workspace = true
-# The folder of the zones, the file of the journal of a zone, and the clock that the expiry routes read.
+# The folder of the zones and the name of the file of a journal, which the routes of the zones name,
+# and the zone clock: the expiry routes read its snapshot, and `POST /api/zone-clock/resume`
+# resumes it, which writes `aging.clock`.
 zone-store.workspace = true
 # The atomic write of the setup token file, the line where `clients.toml` of a revision stopped
 # reading, and a TOML date and time in a test of a route.
@@ -90,6 +92,9 @@ tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["io-util", "rt-multi-thread", "test-util"] }
 # The hooks of `config` that put a view of the zones in place, for the tests of the zone routes.
 config = { workspace = true, features = ["test-support"] }
+# The hooks of `zone-store` that make a write of the zone clock fail, for the tests of the route that
+# resumes it.
+zone-store = { workspace = true, features = ["test-support"] }
 # To read a count of a door that a test makes.
 metrics-exporter-prometheus.workspace = true
 # A broken table under a running store, for the tests of the 500s of setup.

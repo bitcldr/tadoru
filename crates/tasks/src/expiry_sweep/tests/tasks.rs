@@ -183,7 +183,7 @@ async fn a_failed_sweep_tries_again_once_after_a_minute() {
     let arming = Arc::clone(&armed);
     sweeper.before_sweep = Some(Arc::new(move |_| {
         if arming.swap(false, Ordering::SeqCst) {
-            config::fail_next_new_journal_for_tests();
+            zone_store::journal::fail_next_new_journal_for_tests();
         }
     }));
     let running = super::super::start(sweeper);

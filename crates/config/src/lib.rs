@@ -89,8 +89,6 @@ pub use cross_file::KeptOnion;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use cross_file::take_onion_as_an_older_build_for_tests;
 #[cfg(all(debug_assertions, feature = "test-support"))]
-pub use journal::fail_next_new_journal_for_tests;
-#[cfg(all(debug_assertions, feature = "test-support"))]
 pub use node::without_whole_family_refusal;
 // Re-exported so a caller that builds a command does not need `tadoru-core`
 // for one enum. There stays one definition of it.

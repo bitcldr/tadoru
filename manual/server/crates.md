@@ -54,8 +54,10 @@ One crate, `crates/config`, writes the configuration files. The API never writes
 A secret never lives in a configuration file.
 
 The files of the zones in the state root belong to `crates/zone-store`. `crates/config` calls the writes of a journal. The
-refresh task of `crates/tasks` writes what a stub zone learned, and the zone clock writes its own file. The API and the
-binary name `zone_store` to read those files, and the command line resumes a stopped zone clock with the server stopped.
+refresh task of `crates/tasks` writes what a stub zone learned, and the zone clock task of `crates/tasks` keeps the zone
+clock file. The route `POST /api/zone-clock/resume` of `crates/api` resumes a held zone clock, which writes that file,
+and the command line resumes a stopped one with the server stopped. The API and the binary also name `zone_store` to
+read those files.
 
 [Install and run](install.md) says where each file lands. [Backup and restore](backup.md) says which files an
 archive holds.

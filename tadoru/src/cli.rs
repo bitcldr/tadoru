@@ -16850,7 +16850,7 @@ mod tests {
     fn a_journal_command_whose_new_journal_fails_records_nothing() {
         for case in ["cut", "remake"] {
             let (_dir, roots) = journal_command_root(case);
-            config::fail_next_new_journal_for_tests();
+            zone_store::journal::fail_next_new_journal_for_tests();
             let error = run_journal_command(&roots, case).expect_err("the new journal fails");
             let words = format!("the {case} of zone home-arpa could not write its new journal: ");
             assert!(error.starts_with(&words), "{case}: {error}");
