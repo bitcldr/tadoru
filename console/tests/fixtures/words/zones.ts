@@ -142,14 +142,16 @@ export const ZONES_WORDS: readonly (readonly [string, string])[] = [
   ["zones.stub.dnssecOf.other", "{{value}}"],
   [
     "zones.stub.dnssecHelp",
-    "The setting of the zone file. The default is Validate, where the file sets none. It is a setting, not the whole effect: an insecure forwarder or stub above this stub turns validation off for the names below it, whatever this says.",
+
+    'The setting in zone.toml of the zone. The default is Validate where the file sets none. It is a setting, not the whole effect. It has effect only while "Check DNSSEC signatures" is on in the DNS settings, and an entry of "Forwarding by name" with DNSSEC set to insecure, or an insecure stub, above this stub turns validation off for the names below it.',
   ],
   ["zones.stub.rebind", "Rebinding protection setting"],
   ["zones.stub.rebindOf.on", "On"],
   ["zones.stub.rebindOf.off", "Off"],
   [
     "zones.stub.rebindHelp",
-    'The setting of the zone file. The default is On, where the file sets none. It has effect only while "Refuse private addresses from outside" is on in the DNS settings.',
+
+    'The setting in zone.toml of the zone. The default is On where the file sets none. It has effect only while "Refuse private addresses from outside" is on in the DNS settings.',
   ],
   ["zones.stub.stateOf.fresh", "Fresh"],
   ["zones.stub.stateOf.due", "Due for refresh"],

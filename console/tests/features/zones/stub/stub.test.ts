@@ -49,8 +49,9 @@ test("a stub gives its two settings, plain for the defaults and ochre where a ch
 
 test("the words of the two settings say that they are settings, not effects", () => {
   assert.match(String(english("zones.stub.dnssecHelp")), /not the whole effect/)
-  assert.match(String(english("zones.stub.dnssecHelp")), /insecure forwarder or stub above/)
-  assert.match(String(english("zones.stub.dnssecHelp")), /default is Validate/)
+  assert.match(String(english("zones.stub.dnssecHelp")), /"Check DNSSEC signatures"/)
+  assert.match(String(english("zones.stub.dnssecHelp")), /"Forwarding by name"/)
+  assert.match(String(english("zones.stub.dnssecHelp")), /default is Validate where/)
   assert.match(String(english("zones.stub.rebindHelp")), /only while/)
   assert.match(String(english("zones.stub.rebindHelp")), /default is On/)
 })

@@ -263,13 +263,15 @@ those servers. The panel shows:
 - "Timers": how long the stub waits to "Refresh" and to "Retry" after a refresh that failed, and how
   long the servers stay good ("Expire") without a refresh that works. Each shows in minutes, hours
   or days.
-- "DNSSEC setting": "Validate" or "Insecure". It is the setting of the zone file, and `Validate` is
-  the default where the file sets none. It is a setting, not the whole effect: an insecure
-  forwarder or stub above this stub turns validation off for the names below it, whatever this
-  says. "Insecure" shows in yellow-brown.
-- "Rebinding protection setting": "On" or "Off". It is the setting of the zone file, and "On" is the
-  default where the file sets none. It has effect only while "Refuse private addresses from
-  outside" is on in the DNS settings. "Off" shows in yellow-brown.
+- "DNSSEC setting": "Validate" or "Insecure". It is the setting in `zone.toml` of the zone, and
+  "Validate" is the default where the file sets none. It is a setting, not the whole effect. It has
+  effect only while "Check DNSSEC signatures" is on in the DNS settings, and an entry of
+  "Forwarding by name" with DNSSEC set to insecure, or an insecure stub, above this stub turns
+  validation off for the names below it. "Insecure" shows in yellow-brown. A value that this
+  console does not know shows as it comes, in yellow-brown.
+- "Rebinding protection setting": "On" or "Off". It is the setting in `zone.toml` of the zone, and
+  "On" is the default where the file sets none. It has effect only while "Refuse private addresses
+  from outside" is on in the DNS settings. "Off" shows in yellow-brown.
 
 The console only reads the two settings. To change them, edit `dnssec` and `rebind_protection` in
 the `zone.toml` of the zone on the server.
