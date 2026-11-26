@@ -13,7 +13,11 @@ use super::OneIn;
 
 /// The most that `keep_one_row_in` takes. An N past it, in a bucket or a run, comes only from an
 /// edited or a foreign file, and reads as mixed.
-const LARGEST_N: i64 = 1000;
+pub(crate) const LARGEST_N: i64 = 1000;
+
+/// The smallest value that a bucket stores: -2, the neutral hour. Below it a value comes only from
+/// an edited or a foreign file, past the check of the column, and reads as mixed.
+pub(crate) const LOWEST_STORED: i64 = -2;
 
 /// What the rows behind a figure were kept as: the figures of the lists, the devices and the
 /// percentiles of an hour, or of a range of hours.
@@ -47,23 +51,34 @@ impl HourKept {
     /// The state of an hour from the N of its question rows that can hold one, `low` and `high`
     /// the smallest and the largest, or `None` where it has none, and whether it holds counts.
     ///
-    /// Rows at 1 beside counts are mixed: a count is a question skipped under an N above 1, and no
-    /// row of the hour shows that N. That is an hour in which the log went from 1 to N and whose
-    /// first row at N came after its end.
+    /// The rows of one hour combine as the hours of a range do ([`RangeKept`]): the smallest and
+    /// the largest N are two hours of those N, and the counts an hour of counts alone. So rows at 1
+    /// beside counts are mixed: a count is a question skipped under an N above 1, and no row of the
+    /// hour shows that N. That is an hour in which the log went from 1 to N and whose first row at N
+    /// came after its end. An N past the bounds of the setting is mixed. No N and no count is
+    /// neutral.
     pub(crate) fn of_hour(rows: Option<(i64, i64)>, counts: bool) -> Self {
-        let Some((low, high)) = rows else {
-            return match counts {
-                true => Self::Kept(Kept::CountsAlone),
-                false => Self::Neutral,
-            };
-        };
-        if low != high || !(1..=LARGEST_N).contains(&low) {
-            return Self::Kept(Kept::Mixed);
+        let mut range = RangeKept::default();
+        if let Some((low, high)) = rows {
+            range.add(Self::of_n(low));
+            range.add(Self::of_n(high));
         }
-        match (low, counts) {
-            (1, true) => Self::Kept(Kept::Mixed),
-            (1, false) => Self::Kept(Kept::All),
-            (n, _) => Self::Kept(one_in(n)),
+        if counts {
+            range.add(Self::Kept(Kept::CountsAlone));
+        }
+        match (rows, counts) {
+            (None, false) => Self::Neutral,
+            _ => Self::Kept(range.kept()),
+        }
+    }
+
+    /// The state of rows that all hold `n`: every question a row at 1, one in `n` from 2 to 1000,
+    /// and mixed for every other value, as 0 or 5000 of an edited file.
+    fn of_n(n: i64) -> Self {
+        match n {
+            1 => Self::Kept(Kept::All),
+            2..=LARGEST_N => Self::Kept(one_in(n)),
+            _ => Self::Kept(Kept::Mixed),
         }
     }
 
@@ -71,7 +86,7 @@ impl HourKept {
     /// mixed, -2 neutral.
     pub(crate) fn stored(self) -> i64 {
         match self {
-            Self::Neutral => -2,
+            Self::Neutral => LOWEST_STORED,
             Self::Kept(Kept::All) => 1,
             Self::Kept(Kept::OneIn(n)) => i64::from(n.get()),
             Self::Kept(Kept::Mixed) => -1,
@@ -83,11 +98,9 @@ impl HourKept {
     /// 5000 or -3 of an edited file, is mixed, never a state that says more.
     pub(crate) fn of_stored(value: i64) -> Self {
         match value {
-            -2 => Self::Neutral,
+            LOWEST_STORED => Self::Neutral,
             0 => Self::Kept(Kept::CountsAlone),
-            1 => Self::Kept(Kept::All),
-            2..=LARGEST_N => Self::Kept(one_in(value)),
-            _ => Self::Kept(Kept::Mixed),
+            _ => Self::of_n(value),
         }
     }
 
@@ -163,4 +176,25 @@ impl RangeKept {
             (None, false) => Kept::All,
         }
     }
+}
+
+/// The statement of the totals of a range and of the state of its folded hours: the sums of the
+/// buckets from `?1` to `?2`, outside the hours of the JSON list `?3`, the smallest and the largest
+/// N of the hours whose rows hold one, whether any hour is mixed or holds a value past the bounds,
+/// and whether any holds counts alone. A bucket of a build before the mark, NULL, is 1 where
+/// `stats_sampled` does not hold its hour, else mixed, through a join of `stats_sampled`. The
+/// bounds are those of [`HourKept::of_stored`], so a value that it reads as mixed is mixed here.
+pub(crate) fn range_statement() -> String {
+    format!(
+        "SELECT COALESCE(SUM(queries), 0), COALESCE(SUM(blocked), 0),
+                MIN(n) FILTER (WHERE n BETWEEN 1 AND {LARGEST_N}),
+                MAX(n) FILTER (WHERE n BETWEEN 1 AND {LARGEST_N}),
+                COALESCE(MAX(n = -1 OR n NOT BETWEEN {LOWEST_STORED} AND {LARGEST_N}), 0),
+                COALESCE(MAX(n = 0), 0)
+         FROM (SELECT queries, blocked,
+                      COALESCE(one_in, CASE WHEN s.hour IS NULL THEN 1 ELSE -1 END) AS n
+                 FROM stats_hourly AS h LEFT JOIN stats_sampled AS s USING (hour)
+                WHERE h.hour >= ?1 AND h.hour <= ?2
+                  AND h.hour NOT IN (SELECT value FROM json_each(?3)))"
+    )
 }

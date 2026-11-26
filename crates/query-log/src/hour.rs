@@ -78,8 +78,8 @@ pub(crate) fn bucket_of(
                     SUM(transport = ?6),
                     SUM(transport = ?7),
                     SUM(transport = ?8),
-                    MIN(CASE WHEN qtype NOT IN (251, 252) THEN id END),
-                    MAX(CASE WHEN qtype NOT IN (251, 252) THEN id END)
+                    MIN(CASE WHEN qtype IN (251, 252) THEN NULL ELSE id END),
+                    MAX(CASE WHEN qtype IN (251, 252) THEN NULL ELSE id END)
              FROM queries WHERE at >= ?1 AND at < ?2 AND kind = 'query'",
             params![hour, ends, udp, tcp, tls, https, quic, h3],
             |row| {
@@ -88,7 +88,8 @@ pub(crate) fn bucket_of(
                 };
                 let part = |at: usize| -> rusqlite::Result<u64> { Ok(sum(at)?.unsigned_abs()) };
                 // The ids of the first and the last question row that can hold an N: a transfer
-                // weighs 1 whatever the N, so it says nothing of it.
+                // weighs 1 whatever the N, so it says nothing of it. The test of the type is the
+                // one of the weight of the lists, so the two take the same rows.
                 let span = match (
                     row.get::<_, Option<i64>>(17)?,
                     row.get::<_, Option<i64>>(18)?,

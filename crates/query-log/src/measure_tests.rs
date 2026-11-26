@@ -818,17 +818,8 @@ fn the_reads_with_the_state_of_the_range() {
     };
     let before = "SELECT COALESCE(SUM(queries), 0), COALESCE(SUM(blocked), 0)
                   FROM stats_hourly WHERE hour >= ?1 AND hour <= ?2
-                    AND hour NOT IN (SELECT value FROM json_each('[]'))";
-    let with = "SELECT COALESCE(SUM(queries), 0), COALESCE(SUM(blocked), 0),
-                       MIN(n) FILTER (WHERE n BETWEEN 1 AND 1000),
-                       MAX(n) FILTER (WHERE n BETWEEN 1 AND 1000),
-                       COALESCE(MAX(n = -1 OR n NOT BETWEEN -2 AND 1000), 0),
-                       COALESCE(MAX(n = 0), 0)
-                FROM (SELECT queries, blocked,
-                             COALESCE(one_in, CASE WHEN s.hour IS NULL THEN 1 ELSE -1 END) AS n
-                        FROM stats_hourly AS h LEFT JOIN stats_sampled AS s USING (hour)
-                       WHERE h.hour >= ?1 AND h.hour <= ?2
-                         AND h.hour NOT IN (SELECT value FROM json_each('[]')))";
+                    AND hour NOT IN (SELECT value FROM json_each(?3))";
+    let with = kept::range_statement();
     let later = HOUR + 4 * HOUR_MS;
     for hours in [744, 43_800] {
         for (label, one_in) in [("stored 10", Some(10)), ("NULL", None)] {
@@ -846,11 +837,11 @@ fn the_reads_with_the_state_of_the_range() {
                 best(&mut || {
                     reader
                         .connection
-                        .query_row(sql, params![from, HOUR], |_| Ok(()))
+                        .query_row(sql, params![from, HOUR, "[]"], |_| Ok(()))
                         .unwrap();
                 })
             };
-            let (old, new) = (statement(before), statement(with));
+            let (old, new) = (statement(before), statement(&with));
             println!(
                 "{hours} hours of {names} names, {label}: top {top:?}, hourly of 744 {hourly:?}, \
                  totals {old:?} before the mark and {new:?} with it"

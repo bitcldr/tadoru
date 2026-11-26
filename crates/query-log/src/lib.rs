@@ -9689,16 +9689,7 @@ impl Reader {
         let (queries, blocked, low, high, mixed, counts) = self
             .connection
             .query_row(
-                "SELECT COALESCE(SUM(queries), 0), COALESCE(SUM(blocked), 0),
-                        MIN(n) FILTER (WHERE n BETWEEN 1 AND 1000),
-                        MAX(n) FILTER (WHERE n BETWEEN 1 AND 1000),
-                        COALESCE(MAX(n = -1 OR n NOT BETWEEN -2 AND 1000), 0),
-                        COALESCE(MAX(n = 0), 0)
-                 FROM (SELECT queries, blocked,
-                              COALESCE(one_in, CASE WHEN s.hour IS NULL THEN 1 ELSE -1 END) AS n
-                         FROM stats_hourly AS h LEFT JOIN stats_sampled AS s USING (hour)
-                        WHERE h.hour >= ?1 AND h.hour <= ?2
-                          AND h.hour NOT IN (SELECT value FROM json_each(?3)))",
+                &kept::range_statement(),
                 params![from, to, as_json(&counted)?],
                 |row| {
                     Ok((

@@ -118,9 +118,53 @@ fn an_hour_at_one_n_reads_that_n_live_and_folded() {
     assert_eq!(range(&log, HOUR, HOUR, LATER), one_in(10));
 }
 
+/// What a test reads: the state of a range, or of each hour of it, each of at most two hours.
+#[derive(Debug, Clone, Copy)]
+enum Ask {
+    Range(i64, i64),
+    Hours(i64, i64),
+}
+
+/// What a read gives.
+#[derive(Debug, PartialEq, Eq)]
+enum Read {
+    Range(Kept),
+    Hours(Vec<(i64, Kept)>),
+}
+
+/// The reads of `asked`. Before the fold (`live`), each reads at a moment in the hour of its end,
+/// so its hours are the clock hours, counted from their rows. After it, each reads the buckets.
+fn reads(log: &Log, asked: &[Ask], live: bool) -> Vec<Read> {
+    let at = |to: i64| match live {
+        true => to + HOUR_MS / 2,
+        false => LATER,
+    };
+    asked
+        .iter()
+        .map(|ask| match *ask {
+            Ask::Range(from, to) => Read::Range(range(log, from, to, at(to))),
+            Ask::Hours(from, to) => Read::Hours(hours(log, from, to, at(to))),
+        })
+        .collect()
+}
+
+/// The reads of `asked` before every fold and after it: the clock hours counted from their rows
+/// give what their buckets give, which is `expected`.
+fn before_and_after(log: &Log, asked: &[Ask], expected: &[Read]) {
+    let before = reads(log, asked, true);
+    fold_all(log);
+    let after = reads(log, asked, false);
+    assert_eq!(
+        before, after,
+        "counted from the rows, then from the buckets"
+    );
+    assert_eq!(after, expected);
+}
+
 /// Rows at 1 and then at 10 in one hour are mixed, and so is a range of it. Rows at 10 and then at
-/// 20 are mixed too. Two hours each of one N read their own N, and the range of both is mixed.
-/// Break: answer the N of the newest hour of the range, and the range of the two reads 10.
+/// 20 are mixed too. Two hours each of one N read their own N, and the range of both is mixed. Each
+/// read gives the same from the rows of the clock hours as from the buckets. Break: answer the N of
+/// the newest hour of the range, and the range of the two reads 10.
 #[test]
 fn a_change_of_n_is_mixed() {
     let log = log();
@@ -131,23 +175,32 @@ fn a_change_of_n_is_mixed() {
     log.write(&[kept(H3 + 1, 1)]);
     log.write(&[kept(H4 + 1, 10)]);
     counts(&log, H4 + 2, 9);
-    fold_all(&log);
+    before_and_after(
+        &log,
+        &[
+            Ask::Range(H1, H1),
+            Ask::Range(H2, H2),
+            Ask::Hours(H3, H4),
+            Ask::Range(H3, H4),
+            Ask::Range(H4, H4),
+        ],
+        &[
+            Read::Range(Kept::Mixed),
+            Read::Range(Kept::Mixed),
+            Read::Hours(vec![(H3, Kept::All), (H4, one_in(10))]),
+            Read::Range(Kept::Mixed),
+            Read::Range(one_in(10)),
+        ],
+    );
     assert_eq!(stored(&log, H1), Some(-1));
     assert_eq!(stored(&log, H2), Some(-1));
-    assert_eq!(range(&log, H1, H1, LATER), Kept::Mixed);
-    assert_eq!(
-        hours(&log, H3, H4, LATER),
-        [(H3, Kept::All), (H4, one_in(10))]
-    );
-    assert_eq!(range(&log, H3, H4, LATER), Kept::Mixed);
-    assert_eq!(range(&log, H4, H4, LATER), one_in(10));
 }
 
 /// An hour of counts alone reads `CountsAlone`, alone and as a range. Beside an hour at 10 the
 /// range is 10, as no row of it weighs another N. Beside an hour at 1 the range is mixed: its
-/// questions were skipped under an N above 1 that no row shows. Break: leave the hours of counts
-/// alone out of the rule of a range, and the last range reads `All`. A second: store -2 for an hour
-/// of counts alone, and the first reads `All`.
+/// questions were skipped under an N above 1 that no row shows. The clock hours read the same from
+/// their rows. Break: leave the hours of counts alone out of the rule of a range, and the last
+/// range reads `All`. A second: store -2 for an hour of counts alone, and the first reads `All`.
 #[test]
 fn an_hour_of_counts_alone_joins_the_range() {
     let log = log();
@@ -156,29 +209,43 @@ fn an_hour_of_counts_alone_joins_the_range() {
     counts(&log, H2 + 2, 9);
     log.write(&[kept(H3 + 1, 1)]);
     counts(&log, H4 + 1, 5);
-    fold_all(&log);
+    before_and_after(
+        &log,
+        &[
+            Ask::Hours(H1, H1),
+            Ask::Range(H1, H1),
+            Ask::Range(H1, H2),
+            Ask::Range(H3, H4),
+        ],
+        &[
+            Read::Hours(vec![(H1, Kept::CountsAlone)]),
+            Read::Range(Kept::CountsAlone),
+            Read::Range(one_in(10)),
+            Read::Range(Kept::Mixed),
+        ],
+    );
     assert_eq!(stored(&log, H1), Some(0));
-    assert_eq!(hours(&log, H1, H1, LATER), [(H1, Kept::CountsAlone)]);
-    assert_eq!(range(&log, H1, H1, LATER), Kept::CountsAlone);
-    assert_eq!(range(&log, H1, H2, LATER), one_in(10));
-    assert_eq!(range(&log, H3, H4, LATER), Kept::Mixed);
 }
 
-/// Rows at 1 beside counts in one hour are mixed. Break: drop that arm of the rule of an hour, and
-/// the hour reads `All`.
+/// Rows at 1 beside counts in one hour are mixed, from the rows and from the bucket. Break: drop
+/// that arm of the rule, and the hour reads `All`.
 #[test]
 fn rows_at_one_beside_counts_are_mixed() {
     let log = log();
     log.write(&[kept(HOUR + 1, 1), kept(HOUR + 2, 1)]);
     counts(&log, HOUR + 3, 4);
-    log.fold();
+    before_and_after(
+        &log,
+        &[Ask::Hours(HOUR, HOUR)],
+        &[Read::Hours(vec![(HOUR, Kept::Mixed)])],
+    );
     assert_eq!(stored(&log, HOUR), Some(-1));
-    assert_eq!(hours(&log, HOUR, HOUR, LATER), [(HOUR, Kept::Mixed)]);
 }
 
 /// The transfers and the updates of an hour say nothing of its N: an hour at 10 whose first rows
-/// are an update and a transfer, after an hour at 1, reads 10. Break: take the span of every row of
-/// the hour, as its weight does, and the hour reads two N, mixed.
+/// are an update and a transfer, after an hour at 1, reads 10, from the rows and from the bucket.
+/// Break: take the span of every row of the hour, as its weight does, and the hour reads two N,
+/// mixed.
 #[test]
 fn transfers_and_updates_do_not_mix_an_hour() {
     let log = log();
@@ -192,14 +259,51 @@ fn transfers_and_updates_do_not_mix_an_hour() {
         kept(HOUR + 6, 10),
     ]);
     counts(&log, HOUR + 7, 9);
-    fold_all(&log);
+    before_and_after(
+        &log,
+        &[Ask::Range(HOUR, HOUR), Ask::Hours(H3, HOUR)],
+        &[
+            Read::Range(one_in(10)),
+            Read::Hours(vec![(H3, Kept::All), (HOUR, one_in(10))]),
+        ],
+    );
     assert_eq!(stored(&log, HOUR), Some(10));
-    assert_eq!(range(&log, HOUR, HOUR, LATER), one_in(10));
+}
+
+/// A question with no type, which a message of no question gives and the row holds as type 0, is a
+/// row that holds an N, as the weight of the lists reads it: an hour of counts and one such row at
+/// one in 10 reads 10, not counts alone. Break: leave the rows of type 0 out of the span, and the
+/// hour reads counts alone.
+#[test]
+fn a_question_with_no_type_holds_its_n() {
+    let log = log();
+    log.write(&[t::row(asked(HOUR + 1, 1, 0, 1, Source::Local)).kept_one_in(OneIn::of(10))]);
+    counts(&log, HOUR + 2, 9);
+    before_and_after(
+        &log,
+        &[Ask::Hours(HOUR, HOUR)],
+        &[Read::Hours(vec![(HOUR, one_in(10))])],
+    );
+    assert_eq!(stored(&log, HOUR), Some(10));
+}
+
+/// The type of a question row is never NULL: the table refuses it, and a question with no type is
+/// type 0. So a test of the type in SQL never meets NULL, in the span of an hour or in the weight
+/// of its lists. Break: none in this crate; it holds the schema that the span relies on.
+#[test]
+fn the_type_of_a_row_is_never_null() {
+    let log = log();
+    let refused = log.writer.execute(
+        "INSERT INTO queries (at, name, qtype, rcode, answers, elapsed_us, source)
+         VALUES (?1, 'host.example.', NULL, 0, 1, 10, 'forwarded')",
+        [HOUR],
+    );
+    assert!(refused.is_err(), "{refused:?}");
 }
 
 /// An hour of transfers alone, with no count, stores -2: on its own it reads `All`, and in a range
-/// it adds nothing, so beside an hour at 10 the range is 10. With counts it is counts alone.
-/// Break: store 1 for it, and the range reads mixed.
+/// it adds nothing, so beside an hour at 10 the range is 10. With counts it is counts alone. The
+/// clock hours read the same from their rows. Break: store 1 for it, and the range reads mixed.
 #[test]
 fn an_hour_of_transfers_alone_is_neutral() {
     let log = log();
@@ -208,13 +312,23 @@ fn an_hour_of_transfers_alone_is_neutral() {
     counts(&log, H2 + 2, 9);
     log.write(&[transfer(H3 + 1)]);
     counts(&log, H3 + 2, 3);
-    fold_all(&log);
+    before_and_after(
+        &log,
+        &[
+            Ask::Hours(H1, H1),
+            Ask::Range(H1, H2),
+            Ask::Range(H1, H1),
+            Ask::Hours(H3, H3),
+        ],
+        &[
+            Read::Hours(vec![(H1, Kept::All)]),
+            Read::Range(one_in(10)),
+            Read::Range(Kept::All),
+            Read::Hours(vec![(H3, Kept::CountsAlone)]),
+        ],
+    );
     assert_eq!(stored(&log, H1), Some(-2));
-    assert_eq!(hours(&log, H1, H1, LATER), [(H1, Kept::All)]);
-    assert_eq!(range(&log, H1, H2, LATER), one_in(10));
-    assert_eq!(range(&log, H1, H1, LATER), Kept::All);
     assert_eq!(stored(&log, H3), Some(0));
-    assert_eq!(hours(&log, H3, H3, LATER), [(H3, Kept::CountsAlone)]);
 }
 
 /// A clock hour of updates alone, counted from its rows, has no bucket and adds nothing: folded

@@ -148,7 +148,9 @@ fn worst(hour: i64, pass: i64) -> HourFold {
 }
 
 /// The worst hour, written as the fold writes the current hour, with the mark of a sampled hour,
-/// takes no more than its share of `COUNTS_PER_DAY`: 1,495 bytes, of which the mark takes 17.
+/// takes no more than its share of `COUNTS_PER_DAY`: 1,495 bytes, of which the mark takes 17, with
+/// `one_in` of version 22 at its widest. A bucket takes 306 bytes of its leaf, within the 532 that
+/// the room of a publication counts for a row of the counts with its cell.
 /// Break: keep the types and the codes in rowid tables, as before migration 18, and the holes of
 /// the keys that leave, the larger rowids of the keys that join and the index beside each table
 /// took the hour to 2,842 bytes before the mark, past the budget. Without a rowid, a delete and an
@@ -185,6 +187,23 @@ fn the_counts_of_the_worst_hour_fit_the_budget() {
             .unwrap();
     }
     let per_hour = (allocated(connection) - before) / HOURS;
+    // Each cell of the leaves of `stats_hourly`, a bucket with `one_in` at its widest, fits the
+    // bound of a row of the counts that the room of a publication counts.
+    let (used, cells): (i64, i64) = connection
+        .query_row(
+            "SELECT SUM(pgsize - unused), SUM(ncell) FROM dbstat
+              WHERE name = 'stats_hourly' AND pagetype = 'leaf'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let per_cell = used / cells.max(1);
+    let bound = i64::try_from(admit::COUNT_ROW + admit::CELL_HEAD).unwrap();
+    println!("the worst hour takes {per_hour} bytes, and a bucket {per_cell} of a leaf");
+    assert!(
+        per_cell <= bound,
+        "a bucket takes {per_cell} bytes, past the {bound} that the room counts"
+    );
     let budget = i64::try_from(Retention::COUNTS_PER_DAY / 24).unwrap();
     assert!(
         per_hour <= budget,

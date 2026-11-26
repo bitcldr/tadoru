@@ -138,10 +138,10 @@ const LIST_RECORD: u64 = 40;
 const LIST_KEY: u64 = 24;
 
 /// The most that a row of the counts of an hour takes: a row of `stats_hourly`, with its header.
-const COUNT_ROW: u64 = 512;
+pub(crate) const COUNT_ROW: u64 = 512;
 
 /// The varints of the sizes and the rowid of a cell, and the pointer to it.
-const CELL_HEAD: u64 = 20;
+pub(crate) const CELL_HEAD: u64 = 20;
 
 /// How a payload of `payload` octets lies in a cell whose page holds at most `most` of it in place,
 /// as SQLite lays it out: the octets that the cell takes in its page, and its pages of overflow.
