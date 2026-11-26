@@ -222,9 +222,9 @@ fn a_checkpoint_and_a_prune_keep_the_notes_of_the_head() {
     let (manager, live, _) = restarted(&dir);
     assert_eq!(notes_in(&live), after(5), "restarted after the checkpoint");
     state::prune_lock::PruneLock::make(&dir.path().join("state")).unwrap();
-    super::super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
+    super::super::super::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
     let ran = manager.run_one_due_prune(std::time::Instant::now(), false);
-    super::super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
+    super::super::super::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
     assert!(
         matches!(
             ran,
@@ -319,9 +319,9 @@ fn a_checkpoint_that_would_lose_an_expiry_time_is_refused() {
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
     assert_eq!(String::from_utf8_lossy(text), NOTED);
     state::prune_lock::PruneLock::make(&dir.path().join("state")).unwrap();
-    super::super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
+    super::super::super::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
     let ran = manager.run_one_due_prune(std::time::Instant::now(), false);
-    super::super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
+    super::super::super::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
     assert!(
         !matches!(ran, Some((_, Ok(super::super::super::Pruned::Done { .. })))),
         "{ran:?}"

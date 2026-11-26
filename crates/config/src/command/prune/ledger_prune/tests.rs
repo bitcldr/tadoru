@@ -99,7 +99,7 @@ fn held(stamped: usize) -> PruneEvent {
 #[test]
 fn the_first_batch_sets_the_frame_and_the_hold_keeps_every_row() {
     let start = Instant::now();
-    let (_dir, manager) = super::super::tests::manager();
+    let (_dir, manager) = crate::command::tests::manager();
     updates(&manager, 3, 100);
     assert_eq!(batch(&manager, NOW, start), (held(3), false));
     assert_eq!(stamps(&manager), [Some(NOW); 3]);
@@ -125,7 +125,7 @@ fn the_first_batch_sets_the_frame_and_the_hold_keeps_every_row() {
 fn the_ledger_prunes_whatever_the_gate_says() {
     let start = Instant::now();
     for gate in [None, Some(false), Some(true)] {
-        let (_dir, manager) = super::super::tests::manager();
+        let (_dir, manager) = crate::command::tests::manager();
         let manager = match gate {
             None => manager,
             Some(witnessed) => {
@@ -160,7 +160,7 @@ fn the_ledger_prunes_whatever_the_gate_says() {
 #[test]
 fn a_failure_of_the_store_is_an_event_with_no_marks_and_its_phase() {
     let start = Instant::now();
-    let (_dir, manager) = super::super::tests::manager();
+    let (_dir, manager) = crate::command::tests::manager();
     updates(&manager, 2, 100);
     manager
         .control
@@ -199,7 +199,7 @@ fn the_lock_is_held_at_each_point_of_a_batch() {
             POINTS.with(|points| points.borrow_mut().push((point, held)));
         }));
     });
-    let (_dir, manager) = super::super::tests::manager();
+    let (_dir, manager) = crate::command::tests::manager();
     updates(&manager, 1, 100);
     batch(&manager, NOW, start);
     LEDGER_HOOK.with(|hook| hook.set(None));
@@ -219,7 +219,7 @@ fn the_lock_is_held_at_each_point_of_a_batch() {
 #[test]
 fn a_panic_after_the_commit_keeps_the_count_of_the_ledger() {
     let start = Instant::now();
-    let (_dir, manager) = super::super::tests::manager();
+    let (_dir, manager) = crate::command::tests::manager();
     updates(&manager, 4, 100);
     assert_eq!(batch(&manager, NOW, start).0, held(4));
     fn ledger_alone(kind: PruneKind) -> Option<BatchFn> {
@@ -262,7 +262,7 @@ fn a_batch_that_panics_before_its_store_has_the_phase_at_its_end() {
         },
     };
     let start = Instant::now();
-    let (_dir, manager) = super::super::tests::manager();
+    let (_dir, manager) = crate::command::tests::manager();
     updates(&manager, 2, 100);
     assert_eq!(batch(&manager, NOW, start).0, held(2));
     FAKE_ARMS.with(|fake| fake.set(Some(ledger_alone)));
@@ -277,7 +277,7 @@ fn a_batch_that_panics_before_its_store_has_the_phase_at_its_end() {
     LEDGER_HOOK.with(|hook| hook.set(None));
     assert_eq!(rounds.events, [panicked(HoldPhase::Open)]);
 
-    let (_dir, manager) = super::super::tests::manager();
+    let (_dir, manager) = crate::command::tests::manager();
     let rounds = manager.prune_rounds(
         &|| panic!("before the store"),
         &|| false,

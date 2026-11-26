@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 use tadoru_core::acme::{AcmeOutcome, acme_id};
 use tadoru_core::{ChangeOrigin, CommandId};
 
-use super::super::acme::AcmeRecord;
-use super::super::tests::{id, manager};
-use super::super::updates::tests::{add, command, journal, restarted, serving_with};
-use super::super::{Command, ConfigManager, Payload};
 use super::tests::past_hold;
 use super::*;
+use crate::command::acme::AcmeRecord;
+use crate::command::tests::{id, manager};
+use crate::command::updates::tests::{add, command, journal, restarted, serving_with};
+use crate::command::{Command, ConfigManager, Payload};
 
 const DAY: i64 = 24 * 60 * 60;
 
@@ -125,7 +125,7 @@ pub(super) fn acme_serving() -> (
             ),
             file(
                 "zones/example-test/records.zone",
-                super::super::tests::ZONE_RECORDS,
+                crate::command::tests::ZONE_RECORDS,
             ),
         ]),
     );

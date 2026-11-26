@@ -17,8 +17,8 @@ use std::time::Instant;
 
 use zone::journal::Header;
 
-use super::ConfigManager;
-use super::updates::{Head, ZoneState, history_start};
+use crate::command::ConfigManager;
+use crate::command::updates::{Head, ZoneState, history_start};
 use zone_store::journal::FILE;
 use zone_store::journal::chain::{Standing, named_by, recorded};
 use zone_store::journal::prune::{
@@ -40,7 +40,7 @@ const WARN_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// Where a due zone stands for the order of the ticks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Waiting {
+pub(in crate::command) struct Waiting {
     /// When it became due, by the clock of the process.
     since: Instant,
     /// Its prune gave up a tick.
@@ -72,7 +72,7 @@ fn file_of(path: &std::path::Path) -> Option<(u64, u64)> {
 }
 
 /// The zones due for a prune, by zone.
-pub(super) type Prunes = BTreeMap<zone::ZoneId, Waiting>;
+pub(in crate::command) type Prunes = BTreeMap<zone::ZoneId, Waiting>;
 
 /// What one prune did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,7 +152,7 @@ thread_local! {
 
 /// The lock of the applier for a prune, which a test sees.
 struct Held<'a> {
-    _applying: super::updates::Applying<'a>,
+    _applying: crate::command::updates::Applying<'a>,
 }
 
 impl<'a> Held<'a> {
@@ -188,7 +188,7 @@ fn open_to_scan(path: &std::path::Path) -> std::io::Result<std::fs::File> {
 }
 
 /// The header of the journal at `path`, from its first octets alone.
-pub(super) fn read_header(path: &std::path::Path) -> Option<Header> {
+pub(in crate::command) fn read_header(path: &std::path::Path) -> Option<Header> {
     use std::io::Read as _;
     let mut head = Vec::new();
     std::fs::File::open(path)
@@ -447,7 +447,7 @@ impl ConfigManager {
 
     /// Whether the prune leaves zone `id` alone now, as its plan says, for a test.
     #[cfg(test)]
-    pub(super) fn prune_leaves_for_tests(&self, id: &zone::ZoneId) -> bool {
+    pub(in crate::command) fn prune_leaves_for_tests(&self, id: &zone::ZoneId) -> bool {
         let _held = Held::take(self);
         self.plans(Some(id)).is_ok_and(|reads| {
             reads
@@ -459,7 +459,7 @@ impl ConfigManager {
 
     /// Where zone `id` stands in the order of the prunes, for a test.
     #[cfg(test)]
-    pub(super) fn prune_waiting(&self, id: &zone::ZoneId) -> Option<(Instant, bool)> {
+    pub(in crate::command) fn prune_waiting(&self, id: &zone::ZoneId) -> Option<(Instant, bool)> {
         self.prunes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -469,7 +469,7 @@ impl ConfigManager {
 
     /// When the copy of the prune of zone `id` last found damage, for a test.
     #[cfg(test)]
-    pub(super) fn prune_damaged_at(&self, id: &zone::ZoneId) -> Option<Instant> {
+    pub(in crate::command) fn prune_damaged_at(&self, id: &zone::ZoneId) -> Option<Instant> {
         self.prunes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -773,7 +773,9 @@ impl ConfigManager {
             };
             // A result that the zone came to owe during the copy is tried first, before any read,
             // and one that stays owed leaves the zone as it is.
-            if self.tried_barrier(id, &|| self.wall_now()) != super::record_submit::Barrier::Open {
+            if self.tried_barrier(id, &|| self.wall_now())
+                != crate::command::record_submit::Barrier::Open
+            {
                 return Ok(Pruned::Changed);
             }
             // The chosen zone again, under the lock, from its header: the same journal, the
@@ -901,7 +903,7 @@ impl ConfigManager {
             _ => None,
         };
         // A prune keeps every record, and the point of the times moves to the new journal.
-        self.times_queue(super::record_times::Pending::Kept(id.clone()));
+        self.times_queue(crate::command::record_times::Pending::Kept(id.clone()));
         match moved {
             Some(moved) => {
                 self.set_head(

@@ -13,7 +13,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::ConfigManager;
+use crate::command::ConfigManager;
 
 /// The batches of one tick, for every arm together.
 pub const ROUND_BATCHES: u32 = 10;
@@ -79,7 +79,7 @@ pub enum HoldPhase {
 
 impl HoldPhase {
     /// The phase of a frame at an instant, from [`state::LedgerFrame::holds_at`].
-    pub(super) fn of(held: bool) -> Self {
+    pub(in crate::command) fn of(held: bool) -> Self {
         if held { Self::Held } else { Self::Open }
     }
 }
@@ -131,10 +131,10 @@ pub struct Rounds {
 
 /// What a batch of an arm gives: its outcome, its marks, and whether more rows may wait, so a batch
 /// with no more to do is the last of its arm in the tick.
-pub(super) struct Batch {
-    pub(super) outcome: Result<usize, PruneFailure>,
-    pub(super) marked: Marked,
-    pub(super) more: bool,
+pub(in crate::command) struct Batch {
+    pub(in crate::command) outcome: Result<usize, PruneFailure>,
+    pub(in crate::command) marked: Marked,
+    pub(in crate::command) more: bool,
 }
 
 /// One batch of an arm. It takes the lock of the applier, reads the clock right after it, and puts
@@ -143,7 +143,7 @@ pub(super) struct Batch {
 /// is closed. The second clock is the instant of the rounds, which also times the budget. The
 /// ledger reads both once for the frame of its process, and its store reads the instant again
 /// after the writer lock.
-pub(super) type BatchFn =
+pub(in crate::command) type BatchFn =
     fn(&ConfigManager, &dyn Fn() -> i64, &dyn Fn() -> Instant, &mut Option<Batch>);
 
 /// The budget of one tick: a count of batches, and a time after which no batch starts.
@@ -314,13 +314,17 @@ impl ConfigManager {
 
     /// One batch of `batch` alone, outside the rounds, for a test.
     #[cfg(test)]
-    pub(super) fn one_batch(&self, batch: BatchFn, clock: &dyn Fn() -> i64) -> Option<Batch> {
+    pub(in crate::command) fn one_batch(
+        &self,
+        batch: BatchFn,
+        clock: &dyn Fn() -> i64,
+    ) -> Option<Batch> {
         self.one_batch_at(batch, clock, &Instant::now)
     }
 
     /// [`ConfigManager::one_batch`] at the instants that `timer` gives.
     #[cfg(test)]
-    pub(super) fn one_batch_at(
+    pub(in crate::command) fn one_batch_at(
         &self,
         batch: BatchFn,
         clock: &dyn Fn() -> i64,
@@ -347,12 +351,12 @@ impl ConfigManager {
 
 /// The arms of a test: for each kind, the batch that it runs, or none for an arm that is off.
 #[cfg(test)]
-pub(super) type FakeArms = fn(PruneKind) -> Option<BatchFn>;
+pub(in crate::command) type FakeArms = fn(PruneKind) -> Option<BatchFn>;
 
 #[cfg(test)]
 thread_local! {
     /// Set by a test to run the rounds with arms of its own.
-    pub(super) static FAKE_ARMS: std::cell::Cell<Option<FakeArms>> = const { std::cell::Cell::new(None) };
+    pub(in crate::command) static FAKE_ARMS: std::cell::Cell<Option<FakeArms>> = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
@@ -459,7 +463,7 @@ mod tests {
         busy: &dyn Fn() -> bool,
         turn: usize,
     ) -> (Vec<PruneKind>, Rounds) {
-        let (_dir, manager) = super::super::tests::manager();
+        let (_dir, manager) = crate::command::tests::manager();
         FAKE_ARMS.with(|fake| fake.set(Some(arms)));
         ROWS.with(|left| left.set(rows));
         RAN.with(|ran| ran.borrow_mut().clear());
@@ -645,7 +649,7 @@ mod tests {
     /// no other in its tick.
     #[test]
     fn a_batch_past_the_time_of_the_budget_starts_no_other() {
-        let (_dir, manager) = super::super::tests::manager();
+        let (_dir, manager) = crate::command::tests::manager();
         FAKE_ARMS.with(|fake| fake.set(Some(all_on)));
         ROWS.with(|left| left.set([10_000; 3]));
         let start = Instant::now();
@@ -673,7 +677,7 @@ mod tests {
     /// order turns. Break: an order that never turns, which runs the window alone.
     #[test]
     fn slow_batches_still_run_every_arm_within_three_ticks() {
-        let (_dir, manager) = super::super::tests::manager();
+        let (_dir, manager) = crate::command::tests::manager();
         FAKE_ARMS.with(|fake| fake.set(Some(all_on)));
         ROWS.with(|left| left.set([10_000; 3]));
         RAN.with(|ran| ran.borrow_mut().clear());
@@ -693,7 +697,7 @@ mod tests {
     /// at every tick until its backlog is gone. Break: an arm that takes the whole budget.
     #[test]
     fn every_kind_makes_progress_at_every_tick() {
-        let (_dir, manager) = super::super::tests::manager();
+        let (_dir, manager) = crate::command::tests::manager();
         FAKE_ARMS.with(|fake| fake.set(Some(all_on)));
         ROWS.with(|left| left.set([3_000, 1_000, 2_000]));
         let start = Instant::now();
@@ -721,7 +725,7 @@ mod tests {
     /// batch.
     #[test]
     fn every_arm_takes_part() {
-        let (_dir, manager) = super::super::tests::manager();
+        let (_dir, manager) = crate::command::tests::manager();
         for kind in PruneKind::ROUND {
             assert!(manager.batch_of(kind).is_some(), "{kind:?}");
         }
@@ -737,7 +741,7 @@ mod tests {
     /// The start runs one batch of each arm that is built, with no budget and no wait.
     #[test]
     fn the_start_runs_one_batch_of_each_arm() {
-        let (_dir, manager) = super::super::tests::manager();
+        let (_dir, manager) = crate::command::tests::manager();
         FAKE_ARMS.with(|fake| fake.set(Some(all_on)));
         ROWS.with(|left| left.set([10_000; 3]));
         let rounds = manager.prune_at_start(&|| 0);

@@ -372,9 +372,9 @@ fn a_checkpoint_of_a_zone_with_the_key_writes_the_expiry_time_of_the_journal() {
         .submit_update(command("u2", add("f", 6)), 400)
         .unwrap();
     state::prune_lock::PruneLock::make(&dir.path().join("state")).unwrap();
-    super::super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
+    super::super::super::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
     let ran = manager.run_one_due_prune(std::time::Instant::now(), false);
-    super::super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
+    super::super::super::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
     assert!(
         matches!(ran, Some((_, Ok(super::super::super::Pruned::Done { .. })))),
         "{ran:?}"

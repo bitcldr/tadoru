@@ -469,7 +469,7 @@ impl ConfigManager {
                         format!("the journal of zone {id} cannot be looked at: {error}"),
                     ));
                 }
-                Ok(_) => match super::journal_prune::read_header(&path) {
+                Ok(_) => match super::prune::journal_prune::read_header(&path) {
                     Some(header) if header.zone == *id => Some(header),
                     Some(header) => {
                         return Err(blocked(

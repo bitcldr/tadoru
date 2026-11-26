@@ -483,7 +483,6 @@ pub mod acme;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod attempts;
-mod audit_prune;
 mod blocks;
 mod checkpoint;
 mod cut;
@@ -510,19 +509,16 @@ mod held_rescue;
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod held_walk;
-mod journal_prune;
-mod ledger_prune;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod list_digests;
 mod lists;
 mod owed_lists;
 pub(crate) use owed_lists::{OwedLists, lists_of};
-mod prune_rounds;
+mod prune;
 pub mod record_answer;
 pub mod record_change;
 mod record_expiry;
-mod record_prune;
 mod record_recovery;
 pub mod record_submit;
 pub mod record_times;
@@ -545,7 +541,6 @@ mod thaw;
 mod updates;
 pub mod view;
 mod witness;
-pub use audit_prune::AUDIT_BATCH;
 pub use checkpoint::JournalCount;
 pub use checkpoint::{
     CHECKPOINT_BYTES, CHECKPOINT_RETRY_SECONDS, CHECKPOINT_RETRY_TRANSACTIONS,
@@ -560,13 +555,14 @@ pub use freeze::Freeze;
 #[cfg(test)]
 pub(crate) use freeze::JOURNAL_READS;
 pub(crate) use freeze::{Held, Waiting};
-pub use journal_prune::Pruned;
 pub use lists::DifferenceLists;
-pub use prune_rounds::{
+pub use prune::audit_prune::AUDIT_BATCH;
+pub use prune::journal_prune::Pruned;
+pub use prune::prune_rounds::{
     HoldPhase, Marked, PruneEvent, PruneFailure, PruneKind, ROUND_BATCHES, ROUND_TIME, Rounds,
     RoundsEnd,
 };
-pub use record_prune::WINDOW_BATCH;
+pub use prune::record_prune::WINDOW_BATCH;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use remake::fail_journal_step_for_tests;
 pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
@@ -718,14 +714,14 @@ pub struct ConfigManager {
     /// (`command/checkpoint.rs`).
     checkpoints: Mutex<checkpoint::Checkpoints>,
     /// The zones due for the prune of their journal, with the moment each became due
-    /// (`command/journal_prune.rs`).
-    prunes: Mutex<journal_prune::Prunes>,
+    /// (`command/prune/journal_prune.rs`).
+    prunes: Mutex<prune::journal_prune::Prunes>,
     /// The clock gate of the process, for the write-path refusal of a negative trust anchor.
     ///
     /// `None` where nobody handed one in, and then the refusal reads the bounds of `until` alone.
     /// The binary hands in the gate the query path reads, so both agree on the clock.
     clock: Option<Arc<tadoru_core::ClockGate>>,
-    /// The frame of the ledger arm of the prunes for this process (`command/ledger_prune.rs`), set
+    /// The frame of the ledger arm of the prunes for this process (`command/prune/ledger_prune.rs`), set
     /// at its first batch, under the lock of the applier.
     ledger_frame: Mutex<Option<state::LedgerFrame>>,
     /// The serial witness and its rows, from [`ConfigManager::open_witness`] at the start of the
@@ -6695,7 +6691,7 @@ impl ConfigManager {
                     .join(crate::zones::DIR)
                     .join(id.as_str())
                     .join(zone_store::journal::FILE);
-                journal_prune::read_header(&path).is_some_and(|header| {
+                prune::journal_prune::read_header(&path).is_some_and(|header| {
                     header.zone == *id && header.id == zone::journal::JournalId::new(journal)
                 })
             }

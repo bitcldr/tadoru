@@ -6,8 +6,8 @@
 //! request after it. A repeat that answers before the lock reads its row in one read of
 //! the store, which comes wholly before or wholly after the transaction of a batch.
 
-use super::ConfigManager;
 use super::prune_rounds::{Batch, PruneFailure};
+use crate::command::ConfigManager;
 
 /// The rows of `record_changes` that one batch of the window deletes at most.
 pub const WINDOW_BATCH: usize = 100;
@@ -17,7 +17,7 @@ impl ConfigManager {
     /// `clock` gives right after the lock is held. The batch goes into `done` before the lock
     /// goes, so a panic as the view is published loses no count. `done` stays empty where the
     /// applier is closed.
-    pub(super) fn window_batch(
+    pub(in crate::command) fn window_batch(
         &self,
         clock: &dyn Fn() -> i64,
         _timer: &dyn Fn() -> std::time::Instant,
@@ -44,7 +44,7 @@ impl ConfigManager {
 #[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-pub(super) mod tests {
+pub(in crate::command) mod tests {
     use std::num::NonZeroU64;
     use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
     use std::time::Instant;
@@ -52,7 +52,7 @@ pub(super) mod tests {
     use dns_proto::Serial;
 
     use super::*;
-    use crate::command::prune_rounds::{PruneEvent, PruneKind};
+    use crate::command::prune::prune_rounds::{PruneEvent, PruneKind};
     use crate::command::record_change::{CallerId, IdempotencyKey, QuotaScope, RecordSubmission};
     use crate::command::record_submit::{RecordChangeAnswer, RecordChangeOutcome};
 
@@ -163,7 +163,7 @@ pub(super) mod tests {
     /// is read without it passes. Break: the clock read before the lock.
     #[test]
     fn the_clock_of_a_batch_is_read_under_the_lock() {
-        let (_dir, manager) = super::super::tests::manager();
+        let (_dir, manager) = crate::command::tests::manager();
         let clock = || {
             assert!(
                 manager.applying.try_lock().is_err(),
@@ -181,7 +181,7 @@ pub(super) mod tests {
     /// pending row stay, and a batch takes 100 rows at most, so a backlog of 250 takes three.
     #[test]
     fn the_window_takes_what_answers_no_more_in_batches_of_100() {
-        let (_dir, manager) = super::super::tests::manager();
+        let (_dir, manager) = crate::command::tests::manager();
         let now = 10 * DAY;
         settled(&manager, 1, now - DAY - 1);
         settled(&manager, 2, now - 10);
@@ -199,7 +199,7 @@ pub(super) mod tests {
         assert!(stored(&manager, 2, now));
         assert!(!stored(&manager, 1, now - DAY));
 
-        let (_dir, manager) = super::super::tests::manager();
+        let (_dir, manager) = crate::command::tests::manager();
         for octet in 0..250u16 {
             let key = u8::try_from(octet % 250).unwrap();
             settled(&manager, key, now - 2 * DAY - i64::from(octet));
@@ -218,7 +218,7 @@ pub(super) mod tests {
     /// prune that read the clock after it deletes the row.
     #[test]
     fn a_prune_reads_the_clock_after_the_writer_that_held_the_lock() {
-        let (_dir, manager) = super::super::tests::manager();
+        let (_dir, manager) = crate::command::tests::manager();
         let settled_at = 5 * DAY;
         settled(&manager, 1, settled_at);
         let edge = settled_at + DAY;
@@ -310,7 +310,7 @@ pub(super) mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn a_failed_batch_rolls_back_and_the_next_goes_on() {
-        let (_dir, manager) = super::super::tests::manager();
+        let (_dir, manager) = crate::command::tests::manager();
         let now = 10 * DAY;
         settled(&manager, 1, now - 2 * DAY);
         manager
@@ -347,7 +347,7 @@ pub(super) mod tests {
     /// A closed applier ends the rounds with no event.
     #[test]
     fn a_closed_applier_ends_the_rounds() {
-        let (_dir, manager) = super::super::tests::manager();
+        let (_dir, manager) = crate::command::tests::manager();
         settled(&manager, 1, 0);
         manager.close();
         assert!(
@@ -358,7 +358,10 @@ pub(super) mod tests {
         let start = Instant::now();
         let rounds = manager.prune_rounds(&|| 10 * DAY, &|| false, &|| start, 0);
         assert!(rounds.events.is_empty());
-        assert_eq!(rounds.end, crate::command::prune_rounds::RoundsEnd::Closed);
+        assert_eq!(
+            rounds.end,
+            crate::command::prune::prune_rounds::RoundsEnd::Closed
+        );
     }
 
     #[cfg(debug_assertions)]
@@ -376,7 +379,7 @@ pub(super) mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn thirty_days_of_changes_keep_one_day_of_rows() {
-        let (_dir, manager) = super::super::tests::manager();
+        let (_dir, manager) = crate::command::tests::manager();
         let start = Instant::now();
         let hour = 60 * 60;
         for at in 0..30 * 24 {

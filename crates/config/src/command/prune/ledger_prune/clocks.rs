@@ -8,8 +8,8 @@
 
 use std::time::{Duration, Instant};
 
-use super::super::tests::{manager, roots_of};
 use super::*;
+use crate::command::tests::{manager, roots_of};
 
 /// The real time at the instant `start` of a test.
 const REAL: i64 = 1_800_000_000;

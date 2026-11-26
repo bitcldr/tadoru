@@ -68,7 +68,7 @@ fn kept_from(manager: &ConfigManager, id: &str) -> Option<i64> {
 #[test]
 fn the_store_reads_the_timer_once_after_the_arm() {
     let start = Instant::now();
-    let (dir, manager) = super::super::tests::manager();
+    let (dir, manager) = crate::command::tests::manager();
     LEDGER_HOOK.with(|hook| {
         hook.set(Some(|_: &ConfigManager, point| {
             let reads = READS.with(Cell::get);
@@ -127,7 +127,7 @@ fn a_panic_in_a_clock_leaves_one_frame() {
     let start = Instant::now();
     let wall_panics = Cell::new(true);
     for (read, wall) in [(0, true), (1, false)] {
-        let (_dir, manager) = super::super::tests::manager();
+        let (_dir, manager) = crate::command::tests::manager();
         update(&manager, "update:a");
         READS.with(|reads| reads.set(0));
         PANIC_AT.with(|at| at.set(read));
@@ -156,7 +156,7 @@ fn a_panic_in_a_clock_leaves_one_frame() {
         );
     }
 
-    let (_dir, manager) = super::super::tests::manager();
+    let (_dir, manager) = crate::command::tests::manager();
     READS.with(|reads| reads.set(0));
     let timer = counted(start);
     manager.one_batch_at(ConfigManager::ledger_batch, &|| NOW, &timer);

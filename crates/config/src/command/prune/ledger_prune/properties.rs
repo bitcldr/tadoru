@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 
 use tadoru_core::{CommandId, CommandState};
 
-use super::super::tests::{manager, roots_of};
 use super::*;
+use crate::command::tests::{manager, roots_of};
 
 /// The real time at the start of a run.
 const REAL: i64 = 1_800_000_000;

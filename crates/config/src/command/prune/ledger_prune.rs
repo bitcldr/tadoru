@@ -13,13 +13,13 @@
 
 use std::time::Instant;
 
-use super::ConfigManager;
 use super::prune_rounds::{Batch, HoldPhase, Marked, PruneFailure};
+use crate::command::ConfigManager;
 
 /// A point of the batch where a test looks at the lock, or panics.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum LedgerPoint {
+pub(in crate::command) enum LedgerPoint {
     /// Right after the frame is read, before the store is called.
     BeforeStore,
     /// Right after the batch is in its slot, with the lock still held.
@@ -28,12 +28,12 @@ pub(super) enum LedgerPoint {
 
 /// What a test runs at a point of a batch.
 #[cfg(test)]
-pub(super) type LedgerHook = fn(&ConfigManager, LedgerPoint);
+pub(in crate::command) type LedgerHook = fn(&ConfigManager, LedgerPoint);
 
 #[cfg(test)]
 thread_local! {
     /// Run by a test at each point of a batch, on the thread of the batch.
-    pub(super) static LEDGER_HOOK: std::cell::Cell<Option<LedgerHook>> =
+    pub(in crate::command) static LEDGER_HOOK: std::cell::Cell<Option<LedgerHook>> =
         const { std::cell::Cell::new(None) };
 }
 
@@ -52,7 +52,7 @@ impl ConfigManager {
     /// goes, so a panic after the commit loses no count. Then the batch reads the phase of the start
     /// hold at its end ([`ConfigManager::ledger_phase`]), committed or failed. `done` stays empty
     /// where the applier is closed.
-    pub(super) fn ledger_batch(
+    pub(in crate::command) fn ledger_batch(
         &self,
         clock: &dyn Fn() -> i64,
         timer: &dyn Fn() -> Instant,
@@ -99,7 +99,7 @@ impl ConfigManager {
     /// the ledger, committed, failed or panicked: from the frame of the process at the instant that
     /// `timer` gives, and [`HoldPhase::Held`] where no batch set a frame yet, because the hold
     /// starts with the first frame.
-    pub(super) fn ledger_phase(&self, timer: &dyn Fn() -> Instant) -> HoldPhase {
+    pub(in crate::command) fn ledger_phase(&self, timer: &dyn Fn() -> Instant) -> HoldPhase {
         let frame = *self
             .ledger_frame
             .lock()

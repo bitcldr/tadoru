@@ -5,9 +5,9 @@
 //! bases and the commit: each needs that lock. Where the bases do not read, its batch deletes
 //! nothing, because bases that read too little would let a pinned command go.
 
-use super::ConfigManager;
 use super::prune_rounds::{Batch, PruneFailure};
-use super::record_submit::{RECORD_LIMITS, RecordChangeAnswer};
+use crate::command::ConfigManager;
+use crate::command::record_submit::{RECORD_LIMITS, RecordChangeAnswer};
 
 /// The commands of the audit that one batch deletes at most. The audit takes one batch a tick, so
 /// the bases of every zone are built once a tick.
@@ -31,7 +31,7 @@ impl ConfigManager {
     /// running revision to the commit, at the time that `clock` gives right after the lock is
     /// held. The batch goes into `done` before the lock goes, so a panic after the commit loses no
     /// count. `done` stays empty where the applier is closed.
-    pub(super) fn audit_batch(
+    pub(in crate::command) fn audit_batch(
         &self,
         clock: &dyn Fn() -> i64,
         _timer: &dyn Fn() -> std::time::Instant,
@@ -96,8 +96,8 @@ mod tests {
     use tadoru_core::CommandId;
 
     use super::*;
-    use crate::command::prune_rounds::{PruneEvent, PruneKind};
-    use crate::command::record_prune::tests::{DAY, of_kind, settled};
+    use crate::command::prune::prune_rounds::{PruneEvent, PruneKind};
+    use crate::command::prune::record_prune::tests::{DAY, of_kind, settled};
 
     /// The age past which the audit takes a command, from its arrival at 50.
     const OLD: i64 = 50 + 90 * DAY + 10;
@@ -330,7 +330,7 @@ mod tests {
         assert!(held(&manager, &loose));
         assert_eq!(of_kind(&rounds.events, PruneKind::Window)[0].outcome, Ok(1));
 
-        let (_dir, manager) = super::super::tests::manager();
+        let (_dir, manager) = crate::command::tests::manager();
         assert_eq!(
             manager
                 .one_batch(ConfigManager::audit_batch, &|| OLD)
@@ -484,7 +484,7 @@ mod tests {
         );
         assert_eq!(
             rounds.end,
-            crate::command::prune_rounds::RoundsEnd::Panicked
+            crate::command::prune::prune_rounds::RoundsEnd::Panicked
         );
         assert!(!held(&manager, &loose), "the delete committed");
         assert!(manager.hold_applying().is_ok(), "the lock went");
@@ -504,7 +504,7 @@ mod tests {
         let bases = manager.journal_bases(revision).unwrap();
         let limits = state::RecordLimits {
             server_pinned: std::num::NonZeroU64::MIN,
-            ..crate::command::record_prune::tests::WIDE
+            ..crate::command::prune::record_prune::tests::WIDE
         };
         let request = state::RecordRequest {
             key: state::RecordKey::new([0x61; 16]),

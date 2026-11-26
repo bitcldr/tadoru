@@ -9,9 +9,9 @@ use std::time::Instant;
 
 use super::super::prune_rounds::{PruneEvent, PruneKind, Rounds, RoundsEnd};
 use super::super::record_prune::tests::settled_key;
-use super::super::updates::tests::serving_with;
 use super::tests::past_hold;
 use super::*;
+use crate::command::updates::tests::serving_with;
 
 /// A time past the 90 days of the audit for a command that came at 50.
 const NOW: i64 = 50 + 90 * 86_400 + 10;
@@ -215,7 +215,7 @@ fn a_tick_takes_the_rows_past_the_cutoff_alone() {
         .map(|event| event.outcome.clone())
         .collect();
     assert_eq!(ledger, [Ok(1)]);
-    let id = super::super::tests::id;
+    let id = crate::command::tests::id;
     assert!(manager.control.get(&id("update:past")).unwrap().is_none());
     assert!(manager.control.get(&id("update:at")).unwrap().is_some());
 }
@@ -254,7 +254,7 @@ fn the_ledger_stays_in_a_tick_while_it_stamps_or_caps() {
         )
         .unwrap();
     drop(manager);
-    let manager = ConfigManager::open(&super::super::tests::roots_of(&dir)).unwrap();
+    let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
     // The audit of a manager that serves nothing has no configuration to read; the ledger runs.
     let ledger: Vec<PruneEvent> = tick(&manager, start)
         .events

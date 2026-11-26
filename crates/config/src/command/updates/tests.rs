@@ -23997,9 +23997,9 @@ fn journal_frames(dir: &tempfile::TempDir) -> (u64, Vec<u64>) {
 }
 
 fn prune_with(manager: &ConfigManager, busy: bool) -> Option<super::super::Pruned> {
-    super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
+    super::super::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
     let ran = manager.run_one_due_prune(std::time::Instant::now(), busy);
-    super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
+    super::super::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
     ran.map(|(zone, outcome)| {
         assert_eq!(zone, example_test());
         outcome.unwrap()
@@ -24163,9 +24163,9 @@ fn a_rollback_to_the_oldest_kept_revision_works_after_a_prune() {
 #[test]
 fn an_update_during_the_copy_comes_with_the_last_step() {
     let (dir, manager, live, _journal) = due_for_a_prune();
-    super::super::journal_prune::WHOLE_UNDER_LOCK.with(|count| count.set(0));
+    super::super::prune::journal_prune::WHOLE_UNDER_LOCK.with(|count| count.set(0));
     zone_store::journal::rewrite::READ_UNDER_LOCK.with(|read| read.set(0));
-    super::super::journal_prune::AFTER_COPY.with(|hook| {
+    super::super::prune::journal_prune::AFTER_COPY.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(|manager: &ConfigManager| {
             manager
                 .submit_update(command("u7", add("g", 7)), 450)
@@ -24177,7 +24177,7 @@ fn an_update_during_the_copy_comes_with_the_last_step() {
         Some(super::super::Pruned::Done { base: 5, .. })
     ));
     assert_eq!(
-        super::super::journal_prune::WHOLE_UNDER_LOCK.with(std::cell::Cell::get),
+        super::super::prune::journal_prune::WHOLE_UNDER_LOCK.with(std::cell::Cell::get),
         0,
         "a hold of the lock read a journal whole"
     );
@@ -24253,7 +24253,7 @@ fn an_update_goes_through_while_the_copy_runs() {
 fn a_change_under_the_copy_gives_it_up() {
     let (dir, manager, _live, _journal) = due_for_a_prune();
     let path = journal(&dir);
-    super::super::journal_prune::AFTER_COPY.with(|hook| {
+    super::super::prune::journal_prune::AFTER_COPY.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move |_: &ConfigManager| {
             let bytes = std::fs::read(&path).unwrap();
             std::fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
@@ -24391,9 +24391,9 @@ fn a_damaged_journal_waits_behind_and_is_read_once_an_hour() {
     std::fs::write(&path, &bytes).unwrap();
     let at = std::time::Instant::now();
     let prune_at = |at: std::time::Instant| {
-        super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
+        super::super::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
         let ran = manager.run_one_due_prune(at, false);
-        super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
+        super::super::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
         ran.map(|(_, outcome)| outcome.unwrap())
     };
     let damaged = Some(super::super::Pruned::Damaged {
@@ -24506,11 +24506,11 @@ fn two_zones_due_one_damaged() -> (tempfile::TempDir, ConfigManager) {
 fn a_tick_takes_a_zone_that_gave_up_before_a_damaged_one() {
     let (_dir, manager) = two_zones_due_one_damaged();
     let tick = |at: std::time::Instant, outrun: bool| {
-        super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
-        super::super::journal_prune::OUTRUN.with(|outruns| outruns.set(outrun));
+        super::super::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
+        super::super::prune::journal_prune::OUTRUN.with(|outruns| outruns.set(outrun));
         let ran = manager.run_one_due_prune(at, false);
-        super::super::journal_prune::OUTRUN.with(|outruns| outruns.set(false));
-        super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
+        super::super::prune::journal_prune::OUTRUN.with(|outruns| outruns.set(false));
+        super::super::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
         ran.map(|(zone, outcome)| (zone, outcome.unwrap()))
     };
     let at = std::time::Instant::now();
@@ -24556,7 +24556,7 @@ fn a_zone_that_owes_a_result_takes_no_prune() {
     assert_eq!(prune_now(&manager), None);
     assert_eq!(journal_frames(&dir), (0, vec![1, 2, 3, 4, 5, 6]));
     manager.owed.lock().unwrap().clear();
-    super::super::journal_prune::AFTER_COPY.with(|hook| {
+    super::super::prune::journal_prune::AFTER_COPY.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(owe));
     });
     assert_eq!(prune_now(&manager), Some(super::super::Pruned::Changed));
@@ -24608,7 +24608,7 @@ fn the_prune_tries_again_at_its_final_lock() {
         manager.set_wall_clock_for_tests(|| 4242);
         let key = std::rc::Rc::new(std::cell::RefCell::new(None));
         let owed_key = std::rc::Rc::clone(&key);
-        super::super::journal_prune::AFTER_COPY.with(|hook| {
+        super::super::prune::journal_prune::AFTER_COPY.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(move |manager: &ConfigManager| match audited {
                 true => {
                     let head = manager.head(&example_test()).unwrap();
@@ -24657,10 +24657,10 @@ fn the_prune_leaves_a_zone_that_its_try_stops() {
         })
         .unwrap();
     let frames = journal_frames(&dir);
-    super::super::journal_prune::PLANNED.with(|planned| planned.borrow_mut().clear());
+    super::super::prune::journal_prune::PLANNED.with(|planned| planned.borrow_mut().clear());
     assert_eq!(prune_now(&manager), None);
     assert!(
-        super::super::journal_prune::PLANNED
+        super::super::prune::journal_prune::PLANNED
             .with(|planned| !planned.borrow().contains(&example_test())),
         "the journal of the stopped zone is not read"
     );
@@ -25160,7 +25160,7 @@ fn a_copy_that_does_not_read_back_gives_the_prune_up() {
     for (at, change, during) in changes {
         let (dir, manager, _live, journal) = due_for_a_prune();
         if during {
-            super::super::journal_prune::AFTER_COPY.with(|hook| {
+            super::super::prune::journal_prune::AFTER_COPY.with(|hook| {
                 *hook.borrow_mut() = Some(Box::new(|manager: &ConfigManager| {
                     manager
                         .submit_update(command("u7", add("g", 7)), 450)
@@ -25170,9 +25170,9 @@ fn a_copy_that_does_not_read_back_gives_the_prune_up() {
         }
         zone_store::journal::rewrite::BEFORE_CHECK
             .with(|hook| *hook.borrow_mut() = Some((at, change)));
-        super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
+        super::super::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
         let ran = manager.run_one_due_prune(std::time::Instant::now(), false);
-        super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
+        super::super::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
         let Some((zone, Err(error))) = ran else {
             panic!("{at} {during}: a prune that fails: {ran:?}");
         };
@@ -25270,9 +25270,10 @@ fn an_update_goes_through_while_the_copy_is_checked() {
                     }),
                 ));
             });
-            super::super::journal_prune::WHOLE_UNDER_LOCK.with(|count| count.set(0));
+            super::super::prune::journal_prune::WHOLE_UNDER_LOCK.with(|count| count.set(0));
             let pruned = prune_now(&manager);
-            let whole = super::super::journal_prune::WHOLE_UNDER_LOCK.with(std::cell::Cell::get);
+            let whole =
+                super::super::prune::journal_prune::WHOLE_UNDER_LOCK.with(std::cell::Cell::get);
             (pruned, whole)
         });
         checking.wait();
@@ -25317,9 +25318,9 @@ fn a_failure_at_the_rename_or_the_ledger_keeps_each_part_whole() {
     let head = manager.head(&example_test());
     zone_store::journal::rewrite::FAIL_AT
         .with(|fail| fail.set(Some(zone_store::journal::rewrite::Fail::Rename)));
-    super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
+    super::super::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
     let ran = manager.run_one_due_prune(std::time::Instant::now(), false);
-    super::super::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
+    super::super::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
     let Some((_, Err(error))) = ran else {
         panic!("a rename that fails: {ran:?}");
     };
@@ -25337,7 +25338,7 @@ fn a_failure_at_the_rename_or_the_ledger_keeps_each_part_whole() {
     assert_eq!(manager.control.journal(journal).unwrap().unwrap().base, 0);
     assert!(!copy_of(&dir).exists());
 
-    super::super::journal_prune::RECORD_FAILS.with(|fails| fails.set(true));
+    super::super::prune::journal_prune::RECORD_FAILS.with(|fails| fails.set(true));
     assert!(matches!(
         prune_now(&manager),
         Some(super::super::Pruned::Done { base: 5, .. })
@@ -25374,9 +25375,9 @@ fn a_held_lock_an_unread_ledger_or_a_broken_base_prunes_nothing() {
     assert_eq!(prune_now(&manager), None);
     drop(backup);
     unchanged(&manager);
-    super::super::journal_prune::LEDGER_FAILS.with(|fails| fails.set(true));
+    super::super::prune::journal_prune::LEDGER_FAILS.with(|fails| fails.set(true));
     let ran = prune_now(&manager);
-    super::super::journal_prune::LEDGER_FAILS.with(|fails| fails.set(false));
+    super::super::prune::journal_prune::LEDGER_FAILS.with(|fails| fails.set(false));
     assert_eq!(ran, None);
     unchanged(&manager);
     // The same base as the ledger, with another checksum.

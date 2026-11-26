@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use dns_proto::Name;
 use tadoru_core::acme::{AcmeOutcome, acme_id};
 
-use super::super::acme::AcmeRecord;
 use super::journals::{OWNER, VALUE, acme_serving, try_add};
+use crate::command::acme::AcmeRecord;
 
 const DAY: i64 = 24 * 60 * 60;
 const WALL: i64 = 1_800_000_000;
