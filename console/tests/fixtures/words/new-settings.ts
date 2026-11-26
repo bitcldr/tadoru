@@ -319,6 +319,11 @@ export const NEW_SETTINGS_WORDS: readonly (readonly [string, string, string])[] 
   ],
   ["node.update_check", "Check for updates", "The server asks GitHub about once a day whether a newer release exists."],
   ["node.update_prereleases", "Count pre-releases", "A pre-release also counts as a newer release."],
+  [
+    "server.keep_one_row_in",
+    "Keep one query in",
+    "The query log keeps one row for each this many queries, and 1 keeps every query.",
+  ],
   ["blocklists", "Downloads of blocklists", "Downloads of blocklists"],
   ["acme", "Certificate requests (ACME)", "Certificate requests (ACME)"],
   ["updates", "The update check", "The update check"],

@@ -100,7 +100,7 @@ test("no key of the tables is both a text and the parent of other keys", () => {
   }
 })
 
-const COUNTS: Record<SettingsFile, number> = { server: 70, node: 66, blocking: 18 }
+const COUNTS: Record<SettingsFile, number> = { server: 71, node: 66, blocking: 18 }
 
 for (const file of ["server", "node", "blocking"] as const) {
   test(`each section of ${file}.toml has a name`, () => {
@@ -292,6 +292,7 @@ const LANDED_FIELDS = [
   "node.console_http3",
   "node.update_check",
   "node.update_prereleases",
+  "server.keep_one_row_in",
 ]
 
 // The limits and the input of a field with a unit put the words of
@@ -537,6 +538,26 @@ test("the help of each log setting holds the facts of its row", () => {
 // the 1826 days by default need 571 MiB, so the help of the room and of "Keep
 // the hourly counts for" each give both numbers and quote the label of the
 // other. The DNS page refuses no change of the days for the memory of a node.
+// A row in N keeps a sample of the log. The help says what N does, what stays
+// exact, what comes from the kept rows, that updates and transfers are always
+// kept, and that a change needs no restart.
+test("the help of keep_one_row_in says what stays exact, what is a sample and what is always kept", () => {
+  const help = String(english("settingsFields.server.keep_one_row_in.help"))
+  for (const part of [
+    "1, the default, keeps every query as a row",
+    "The hourly counts stay exact for every query",
+    "the busiest names, the busiest clients, the most blocked names, the count of devices and the 50th, 95th and 99th percentiles",
+    "estimate",
+    "can be lower than the truth",
+    "Updates and zone transfers are always kept as rows",
+    "with no restart",
+    "For example, with 10",
+  ]) {
+    assert.ok(help.includes(part), part)
+  }
+  assert.ok(!help.includes("restart of the server"))
+})
+
 test("the help of the query log store and of the days of counts say how the two fit", () => {
   const node = (key: string) => String(english(`settingsFields.node.${key}.help`))
   const days = String(english("settingsFields.server.stats_retention_days.help"))

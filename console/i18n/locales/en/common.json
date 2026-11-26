@@ -876,6 +876,11 @@
         "short": "How long the server keeps the counts of each hour, which the overview shows.",
         "help": "How long the server keeps the counts of each hour, which the overview shows. They take about 60 KiB a day. They must fit a quarter of \"Room for the query log\", or the server refuses the change. A node that keeps its query log in memory, with \"memory\" in \"Where the query log lives\" on the This node page, has less room: there the counts must also fit in its \"Memory for the query log\", beside the rows of the query log. So 64 MiB of memory holds 204 days, and the 1826 days by default need 571 MiB. The server refuses no change of the days for the memory of a node. Where the days outgrow it, the query log and the statistics of that node turn off at their next write, until a restart of the server with days that fit, and its health says why. For example, before you raise the days, raise the memory of each node that keeps its query log in memory, and restart it."
       },
+      "keep_one_row_in": {
+        "label": "Keep one query in",
+        "short": "The query log keeps one row for each this many queries, and 1 keeps every query.",
+        "help": "The query log keeps one row for each this many queries that the server answers, and counts the others in the hourly counts only. 1, the default, keeps every query as a row. A busy server with a larger number writes fewer rows, and the log keeps up with more queries. The hourly counts stay exact for every query: how many came, how many were blocked, cached or failed, how they were answered, the transports, the record types, the response codes and the bands of time. These come from the kept rows alone: the busiest names, the busiest clients, the most blocked names, the count of devices and the 50th, 95th and 99th percentiles. Each kept row stands for this many queries, so the figure of a name is an estimate, and the count of devices can be lower than the truth. Updates and zone transfers are always kept as rows. A change applies to the next query, with no restart, and the old rows stay. For example, with 10, a server that answers 1,000 queries keeps about 100 of them as rows, and the hourly counts still say 1,000."
+      },
       "zones": {
         "default_ttl": {
           "label": "Default time to live",

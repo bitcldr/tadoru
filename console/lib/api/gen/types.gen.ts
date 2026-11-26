@@ -5744,6 +5744,14 @@ export type Server = {
      */
     ipv6?: 'enabled' | 'disabled' | 'preferred' | null;
     /**
+     * Keep one question in this many as a row of the query log. A question that is not kept as a
+     * row still counts in the hourly counts, which stay exact; the busiest lists, the devices and
+     * the percentiles come from the kept rows. 1 to 1000, and 1 by default, which keeps every
+     * question. Updates and zone transfers are always kept. A change applies to the next
+     * question, with no restart.
+     */
+    keep_one_row_in?: number | null;
+    /**
      * How long the recursive mode leaves a name server alone after it answered for a zone as
      * though it did not hold it, in minutes. 30 to 1440, and 30 by default, which is the least
      * RFC 4697 section 2.2.1 recommends. The server is left alone for that zone only. Where every
@@ -6159,6 +6167,14 @@ export type ServerPatch = {
      * `"preferred"` tries IPv6 first for a server it has not measured.
      */
     ipv6?: 'enabled' | 'disabled' | 'preferred' | null;
+    /**
+     * Keep one question in this many as a row of the query log. A question that is not kept as a
+     * row still counts in the hourly counts, which stay exact; the busiest lists, the devices and
+     * the percentiles come from the kept rows. 1 to 1000, and 1 by default, which keeps every
+     * question. Updates and zone transfers are always kept. A change applies to the next
+     * question, with no restart.
+     */
+    keep_one_row_in?: number | null;
     /**
      * How long the recursive mode leaves a name server alone after it answered for a zone as
      * though it did not hold it, in minutes. 30 to 1440, and 30 by default, which is the least
@@ -7085,6 +7101,8 @@ export type TopBlocked = {
      * with `store_names` off, or an hour whose names a purge of `name` dropped. It is `false`
      * too for a current hour that the answer took from what was folded of it while rows of it
      * wait: an hour of more than 30 000 rows, or a read that waited a second for another count.
+     * And it is `false` for an hour of a log that keeps one question in N (`keep_one_row_in`
+     * above 1): its list stands for questions that no row holds.
      */
     exact: boolean;
     /**
@@ -7094,8 +7112,9 @@ export type TopBlocked = {
     /**
      * Whether an hour of the range after `names_since` had blocked questions and its list names
      * no blocked name: it holds no list, because `store_names` was off then, a purge cleared it
-     * or an older build counted it, or `other` alone, because its questions named nothing. Its
-     * blocked questions are in `other` alone. The hour that holds now counts as for
+     * or an older build counted it, or `other` alone, because its questions named nothing, or
+     * because the log keeps one question in N (`keep_one_row_in` above 1) and kept no blocked row
+     * of the hour. Its blocked questions are in `other` alone. The hour that holds now counts as for
      * `names_since`. False where `names_since` is absent: then no hour names a blocked name. It
      * is narrower than `exact`, which is also false for a list cut at 1000 names, an hour before
      * `names_since` that had blocked questions, and a current hour that the answer did not count
@@ -7126,8 +7145,9 @@ export type TopList = {
     /**
      * Whether an hour of the range after `names_since` had questions and its list names no key:
      * it holds no list, because `store_names` or `store_clients` was off then or a purge cleared
-     * it, or `other` alone, because its questions named nothing. Its questions are in `other`
-     * alone. The hour that holds now counts as for `names_since`. False where `names_since` is
+     * it, or `other` alone, because its questions named nothing, or because the log keeps one
+     * question in N (`keep_one_row_in` above 1) and kept no row of the hour. Its questions are in
+     * `other` alone. The hour that holds now counts as for `names_since`. False where `names_since` is
      * absent: then no hour names a key.
      */
     names_missing: boolean;

@@ -239,6 +239,8 @@ export const FIELDS: readonly Field[] = [
     whole("retention_days", "days"),
     whole("retention_mib", "MiB"),
     whole("stats_retention_days", "days"),
+    // Live, with no restart. The range of 1 to 1000 comes from the schema.
+    whole("keep_one_row_in"),
   ]),
   ...section("server", "zones", [
     whole("zones.default_ttl", "seconds"),

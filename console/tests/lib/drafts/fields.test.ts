@@ -131,7 +131,14 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
       "rate_window_minutes",
       "rate_prefix",
     ],
-    privacy: ["store_names", "store_clients", "retention_days", "retention_mib", "stats_retention_days"],
+    privacy: [
+      "store_names",
+      "store_clients",
+      "retention_days",
+      "retention_mib",
+      "stats_retention_days",
+      "keep_one_row_in",
+    ],
     zones: [
       "zones.default_ttl",
       "zones.expire",
@@ -746,6 +753,21 @@ test("the section store follows diskAndApi, with the place and the room of the q
   assert.deepEqual(limitsPhrase(fieldOf("telemetry_memory_mib")), [
     { key: "settings.limits.rangeUnit", values: { least: 16, most: 4096, unit: "MiB" } },
     { key: "settings.limits.fallback", values: { value: 64 } },
+  ])
+})
+
+// keep_one_row_in is live, so it has no restart mark. The range of 1 to 1000
+// and the default of 1 come from the schema, and the console checks the shape
+// alone: a 0 or a 1001 goes to the check of the server.
+test("keep_one_row_in is a whole number of the privacy section, with no restart and the range of the schema", () => {
+  const field = fieldOf("keep_one_row_in")
+  assert.deepEqual(
+    [field.section, field.kind, field.unit, field.restart, field.initial],
+    ["privacy", "whole", undefined, false, 1],
+  )
+  assert.deepEqual(limitsPhrase(field), [
+    { key: "settings.limits.range", values: { least: 1, most: 1000 } },
+    { key: "settings.limits.fallback", values: { value: 1 } },
   ])
 })
 
