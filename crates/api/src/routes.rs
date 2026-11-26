@@ -5922,8 +5922,9 @@ pub struct TopList {
     pub names_since: Option<i64>,
     /// Whether an hour of the range after `names_since` had questions and its list names no key:
     /// it holds no list, because `store_names` or `store_clients` was off then or a purge cleared
-    /// it, or `other` alone, because its questions named nothing. Its questions are in `other`
-    /// alone. The hour that holds now counts as for `names_since`. False where `names_since` is
+    /// it, or `other` alone, because its questions named nothing, or because the log keeps one
+    /// question in N (`keep_one_row_in` above 1) and kept no row of the hour. Its questions are in
+    /// `other` alone. The hour that holds now counts as for `names_since`. False where `names_since` is
     /// absent: then no hour names a key.
     #[schema(example = false)]
     pub names_missing: bool,
@@ -6136,6 +6137,8 @@ pub struct TopBlocked {
     /// with `store_names` off, or an hour whose names a purge of `name` dropped. It is `false`
     /// too for a current hour that the answer took from what was folded of it while rows of it
     /// wait: an hour of more than 30 000 rows, or a read that waited a second for another count.
+    /// And it is `false` for an hour of a log that keeps one question in N (`keep_one_row_in`
+    /// above 1): its list stands for questions that no row holds.
     pub exact: bool,
     /// The start of the oldest hour of the range whose list names a blocked name, in milliseconds
     /// since the Unix epoch, as on `GET /api/stats/top`. Absent where no hour of the range names
@@ -6145,8 +6148,9 @@ pub struct TopBlocked {
     pub names_since: Option<i64>,
     /// Whether an hour of the range after `names_since` had blocked questions and its list names
     /// no blocked name: it holds no list, because `store_names` was off then, a purge cleared it
-    /// or an older build counted it, or `other` alone, because its questions named nothing. Its
-    /// blocked questions are in `other` alone. The hour that holds now counts as for
+    /// or an older build counted it, or `other` alone, because its questions named nothing, or
+    /// because the log keeps one question in N (`keep_one_row_in` above 1) and kept no blocked row
+    /// of the hour. Its blocked questions are in `other` alone. The hour that holds now counts as for
     /// `names_since`. False where `names_since` is absent: then no hour names a blocked name. It
     /// is narrower than `exact`, which is also false for a list cut at 1000 names, an hour before
     /// `names_since` that had blocked questions, and a current hour that the answer did not count
