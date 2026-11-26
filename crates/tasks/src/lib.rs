@@ -4,11 +4,14 @@
 
 pub mod aname;
 pub mod anchors;
+pub mod auth_log;
 pub mod expiry_sweep;
 pub mod learned;
 pub mod negative;
 pub mod notify;
+pub mod record_prune;
 pub mod snapshots;
+pub mod updates;
 pub mod zone_clock;
 
 /// Seconds since the Unix epoch, for the rows the command log stamps.

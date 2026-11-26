@@ -6,7 +6,7 @@
 mod accounts;
 use tasks::aname;
 use tasks::anchors;
-mod auth_log;
+use tasks::auth_log;
 mod cache_routes;
 mod certificates;
 mod challenges;
@@ -26,7 +26,7 @@ mod metric_descriptions;
 use tasks::negative;
 use tasks::notify;
 mod outbound_ways;
-mod record_prune;
+use tasks::record_prune;
 mod release_check;
 mod renewal;
 mod search_route;
@@ -39,7 +39,7 @@ mod tlsa;
 #[cfg(test)]
 mod transfer_rules;
 mod trust_store;
-mod updates;
+use tasks::updates;
 use tasks::zone_clock;
 mod zone_reach;
 

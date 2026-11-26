@@ -9,12 +9,12 @@ use std::sync::Weak;
 use std::time::Duration;
 
 /// How often the server tries the cut again.
-pub(crate) const EVERY: Duration = Duration::from_secs(60);
+pub const EVERY: Duration = Duration::from_secs(60);
 
 /// The line of a command whose own cut of the log of `store` did not end, with the reason of that
 /// cut, or `None` where it ended. The log can hold the change of the command, or
 /// only earlier writes, so the line says what did not happen, and no more.
-pub(crate) fn pending_line(store: &state::AuthStore) -> Option<String> {
+pub fn pending_line(store: &state::AuthStore) -> Option<String> {
     let reason = store.log_cut_pending()?;
     Some(format!(
         "the write-ahead log of {} was not cut after this change ({reason}), so it can keep \
@@ -27,7 +27,7 @@ pub(crate) fn pending_line(store: &state::AuthStore) -> Option<String> {
 /// Cut the log of `auth` at once, then every `every`, until the store goes. The cut runs on a
 /// blocking thread, because it takes the lock of the store that a request takes too. A weak
 /// handle, so the task does not keep the store alive.
-pub(crate) async fn watch(auth: Weak<state::AuthStore>, every: Duration) {
+pub async fn watch(auth: Weak<state::AuthStore>, every: Duration) {
     let mut tick = tokio::time::interval(every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {

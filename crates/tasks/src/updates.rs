@@ -33,7 +33,7 @@ const TARGET: &str = "tadoru::updates";
 /// passes meanwhile, because the change happens, so a late SERVFAIL can still come for an update
 /// that applies. A panic of the applier drops its request, which the query path answers
 /// SERVFAIL, and the next request goes on.
-pub(crate) async fn answer(
+pub async fn answer(
     manager: Arc<ConfigManager>,
     mut requests: mpsc::UnboundedReceiver<UpdateRequest>,
 ) {
@@ -66,7 +66,7 @@ const CHECKPOINT_TICK: std::time::Duration = std::time::Duration::from_secs(60);
 /// waits for the lock of the applier, and its deadline can pass: the query path then answers it
 /// SERVFAIL, and the client can send it again safely. A checkpoint runs on a blocking thread of
 /// its own, and a panic of it is logged.
-pub(crate) async fn checkpoints(
+pub async fn checkpoints(
     manager: Arc<ConfigManager>,
     queue: UpdateQueue,
     stop: tokio::sync::watch::Receiver<bool>,

@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 /// The files of the tasks, each as a path below `tadoru/src/`. A file that is not there any more
 /// has moved to the crate `tasks`, and the scan of that folder reads it.
-const FILES: [&str; 3] = ["updates.rs", "record_prune.rs", "auth_log.rs"];
+const FILES: [&str; 0] = [];
 
 /// The macros that make an event or a span.
 const MACROS: [&str; 12] = [

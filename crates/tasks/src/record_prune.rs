@@ -27,7 +27,7 @@ pub(crate) const WARNING_EVERY: Duration = Duration::from_secs(60 * 60);
 /// The time of the last warning of each kind. A committed batch of a kind clears its time, so the
 /// next failure warns at once.
 #[derive(Debug, Default)]
-pub(crate) struct Warnings {
+pub struct Warnings {
     window: Option<Instant>,
     audit: Option<Instant>,
     ledger: Option<Instant>,
@@ -172,7 +172,7 @@ fn count(event: &PruneEvent) {
 /// The gauge of the start hold reads 1 before the first batch, because the hold is in force from
 /// the start of the process, so a start batch that panics or finds the applier closed still shows
 /// it.
-pub(crate) fn at_start(manager: &ConfigManager) -> Warnings {
+pub fn at_start(manager: &ConfigManager) -> Warnings {
     at_start_with(manager, &crate::unix_time)
 }
 
