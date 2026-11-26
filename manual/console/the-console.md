@@ -235,7 +235,8 @@ rests on it, or after you press Alt+T, which moves the focus to it.
 
 The toast comes once for each release in a browser tab, also after a reload or a new login in that
 tab. A new tab shows it once more. A failed check that keeps a newer release from an earlier check
-shows it too. After the toast goes, the line under the version still names the release.
+shows it too. For a pre-release, the toast says so. The server decides that, by the tag or by the
+pre-release mark of GitHub. After the toast goes, the line under the version still names the release.
 So does the panel of the status icon on the Overview
 ([What the update check found](overview.md#what-the-update-check-found)).
 

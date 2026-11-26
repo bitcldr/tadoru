@@ -220,6 +220,34 @@ test("a state of a newer server gives no part", () => {
   assert.equal(updatePart(info({ state: laterWord("later") })), null)
 })
 
+test("the field of the server decides: a plain tag that the server flags gives the pre-release words", () => {
+  const flagged = { ...NEWER, prerelease: true }
+  assert.equal(updatePart(info(flagged))?.main.key, "update.newerPre")
+  assert.deepEqual(updatePart(info(flagged))?.notes[0], p("update.preNote"))
+  assert.equal(newerRelease(info(flagged))?.prerelease, true)
+})
+
+test("the field of the server decides: a tag with a - that the server does not flag gives no pre-release words", () => {
+  const plain = { ...NEWER, latest: "1.3.0-rc.1", url: URL_RC, prerelease: false }
+  assert.equal(updatePart(info(plain))?.main.key, "update.newer")
+  assert.deepEqual(updatePart(info(plain))?.notes, [p("update.checked", { time: "2026-11-25 10:14" })])
+  assert.equal(newerRelease(info(plain))?.prerelease, false)
+})
+
+test("a kept release of a failed check takes the field too", () => {
+  assert.equal(updatePart(info({ ...KEPT, prerelease: true }))?.main.key, "update.newerPre")
+  assert.equal(
+    updatePart(info({ ...KEPT, latest: "1.3.0-rc.1", url: URL_RC, prerelease: false }))?.main.key,
+    "update.newer",
+  )
+})
+
+test("an absent field falls back to the - rule of an older server", () => {
+  assert.equal(updatePart(info({ ...NEWER, latest: "1.3.0-rc.1", url: URL_RC }))?.main.key, "update.newerPre")
+  assert.equal(updatePart(info(NEWER))?.main.key, "update.newer")
+  assert.equal(newerRelease(info({ ...NEWER, latest: "1.3.0-rc.1", url: URL_RC }))?.prerelease, true)
+})
+
 test("isPrerelease reads the - of the version", () => {
   assert.equal(isPrerelease("1.3.0-rc.1"), true)
   assert.equal(isPrerelease("0.1.0-dev.42"), true)

@@ -28,10 +28,17 @@ const REASONS = {
   version: "version",
 } satisfies Record<UpdateReason, string>
 
-// A pre-release has a "-" after the core of its version, as item 9 of Semantic Versioning 2.0.0
-// says, such as 1.3.0-rc.1. The server refuses a tag with build metadata, so latest never holds a
-// "+". The server also counts a release that GitHub flags as a pre-release, which the answer does
-// not name, so such a release shows as a plain release.
+// Whether the release that the check names is a pre-release. The server decides: `update.prerelease`
+// is true by the tag or by the pre-release flag of GitHub, and the console takes it where it is
+// present. An older server leaves the field out, and then the console falls back to the rule of
+// the version. The fallback is for a server of an older build.
+export function isPrereleaseOf(update: Update, latest: string): boolean {
+  return typeof update.prerelease === "boolean" ? update.prerelease : isPrerelease(latest)
+}
+
+// The fallback rule: a pre-release has a "-" after the core of its version, as item 9 of Semantic
+// Versioning 2.0.0 says, such as 1.3.0-rc.1. It misses a release with a plain tag that GitHub flags
+// as a pre-release, which only the field of the server knows.
 export function isPrerelease(version: string): boolean {
   return version.includes("-")
 }
@@ -55,7 +62,7 @@ export function newerRelease(info: Info): { latest: string; url: string; prerele
   const update = info.update
   if (!update || update.newer !== true || !update.latest) return null
   const url = releaseUrl(update)
-  return url ? { latest: update.latest, url, prerelease: isPrerelease(update.latest) } : null
+  return url ? { latest: update.latest, url, prerelease: isPrereleaseOf(update, update.latest) } : null
 }
 
 // The part of the popup for each state of the check, or null while the check is off. A time that
@@ -104,7 +111,7 @@ export function updatePart(info: Info): UpdateView | null {
 function newerPart(info: Info, update: Update, notes: Phrase[]): UpdateView | null {
   const latest = update.latest
   if (!latest) return null
-  const pre = isPrerelease(latest)
+  const pre = isPrereleaseOf(update, latest)
   const url = releaseUrl(update)
   return {
     main: phrase(pre ? "update.newerPre" : "update.newer", { latest, version: info.version }),

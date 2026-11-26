@@ -7303,6 +7303,11 @@ export type Update = {
      * release. Absent where no check was good yet.
      */
     newer?: boolean | null;
+    /**
+     * Whether `latest` is a pre-release, by its tag or by the pre-release flag of GitHub. Present
+     * with `latest`.
+     */
+    prerelease?: boolean;
     reason?: UpdateReason | null;
     /**
      * `waiting` before the first check, `ok` after a good check, `failed` after a failure.
@@ -9739,7 +9744,7 @@ export type ReadError = ReadErrors[keyof ReadErrors];
 
 export type ReadResponses = {
     /**
-     * What runs. `version` of a build of main names the number of its run, such as `0.1.0-dev.42`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits. `update` is what the update check found, present only while `update_check` is on: `waiting` before the first check, `ok` after a good one, and `failed` with its `reason` after a failure, which keeps `latest`, `url`, `newer` and `good_at` of the last good check. `checked_at` and `good_at` are seconds since 1970
+     * What runs. `version` of a build of main names the number of its run, such as `0.1.0-dev.42`. `build` is absent where the build did not know its commit. `node` is `name` of `node.toml`, or the host name of the machine, and absent with neither. `waits_for_restart` names the settings of `node.toml` whose change waits for a restart, and is absent while none waits. `update` is what the update check found, present only while `update_check` is on: `waiting` before the first check, `ok` after a good one, and `failed` with its `reason` after a failure, which keeps `latest`, `url`, `prerelease`, `newer` and `good_at` of the last good check. `checked_at` and `good_at` are seconds since 1970
      */
     200: Info;
 };

@@ -146,9 +146,11 @@ The last check failed at 2026-11-25 10:14.", and the reason of the failure. A la
 out since. For now each check fails with the reason that GitHub does not give the list of releases
 of Tadoru to a request with no login.
 
-A version with a `-`, such as `1.3.0-rc.1`, shows as a pre-release. GitHub can also mark a release
-with a plain version as a pre-release. The panel then shows it as a plain release. The server
-never downloads or installs a release.
+The server decides whether a release is a pre-release. It counts a release as one by its tag, such as
+`1.3.0-rc.1`, or by the pre-release mark of GitHub, also for a plain version such as `1.3.0`. The
+panel shows the words of a pre-release for each release that the server counts so. A server of an
+older build does not say it. The panel then reads the version, and a version with a `-` shows as a
+pre-release. The server never downloads or installs a release.
 
 ## The cards
 
