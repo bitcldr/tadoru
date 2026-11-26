@@ -14,7 +14,7 @@ use tadoru_core::Role;
 use tower::ServiceExt as _;
 
 use super::super::ApiDoc;
-use super::super::tests::{LOG_OUTER, call, get, served, signed, wait_for_rows};
+use super::super::tests::{call, get, served, wait_for_rows};
 use super::*;
 
 /// The stats endpoints answer from the buckets, and a range that holds nothing
@@ -253,6 +253,8 @@ async fn the_hour_that_holds_now_is_counting() {
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn a_purge_reaches_the_shared_count_of_the_statistics() {
+    // Only this test, of a debug build alone, names these two.
+    use super::super::tests::{LOG_OUTER, signed};
     let (_dir, state, _manager, _, writer) = crate::testing::served_with_writer(Role::Admin);
     let log = state.query_log.clone().expect("a writer");
     let store = state.queries.clone().expect("a query log");
