@@ -152,7 +152,7 @@ fn a_new_set_holds_the_count_and_no_more() {
 /// nonce of the bound at its shortest, and the bound falls below a record.
 #[test]
 fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
-    let (dir, manager, _live) = super::updates::tests::serving();
+    let (dir, manager, _live) = crate::command::journal::updates::tests::serving();
     older_set_of(&manager, 2_500, "k");
 
     manager
@@ -166,7 +166,10 @@ fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
         .expect("an edit keeps the count");
     manager
         .submit_update(
-            super::updates::tests::command("u1", super::updates::tests::add("h1", 1)),
+            crate::command::journal::updates::tests::command(
+                "u1",
+                crate::command::journal::updates::tests::add("h1", 1),
+            ),
             210,
         )
         .unwrap();

@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use super::super::Payload;
-use super::super::updates::tests::{generation, serving};
 use super::ConfigManager;
+use crate::command::journal::updates::tests::{generation, serving};
 use crate::live::Live;
 
 /// `example.test` and a second zone, `other.test`, with the store open and judged, and a row of

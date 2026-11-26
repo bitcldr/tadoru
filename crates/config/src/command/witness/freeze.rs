@@ -269,7 +269,7 @@ impl ConfigManager {
         id: &zone::ZoneId,
         gone: bool,
         journal: Option<[u8; 16]>,
-        reader: super::super::updates::ReadFor,
+        reader: crate::command::journal::updates::ReadFor,
     ) -> Option<FreezeDoubt> {
         let (doubt, statement) = match (gone, journal) {
             (true, _) => match self.statement_binding(id, self.gone_journal(id), true) {
@@ -283,7 +283,7 @@ impl ConfigManager {
             (false, None) => (None, None),
         };
         if let Some(statement) = statement
-            && reader == super::super::updates::ReadFor::Start
+            && reader == crate::command::journal::updates::ReadFor::Start
         {
             let journal = statement
                 .journal
@@ -452,8 +452,13 @@ impl ConfigManager {
             Err(_) => true,
         };
         let gone = placed || self.had_journal(id);
-        self.doubt_of_reading(id, gone, None, super::super::updates::ReadFor::Generation)
-            .map(|doubt| doubt.reason(id))
+        self.doubt_of_reading(
+            id,
+            gone,
+            None,
+            crate::command::journal::updates::ReadFor::Generation,
+        )
+        .map(|doubt| doubt.reason(id))
     }
 
     /// The stop of each zone of `zones` that the witness covers and whose freeze state is in

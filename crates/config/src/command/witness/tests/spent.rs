@@ -259,7 +259,7 @@ fn a_spent_history_holds_its_apex_and_not_the_zone_id() {
     generation(
         &manager,
         "note",
-        crate::command::updates::tests::note(),
+        crate::command::journal::updates::tests::note(),
         NOW + 110,
     );
     assert!(bound(&live), "an unchanged apex stays stopped");
@@ -308,7 +308,7 @@ fn a_spent_zone_keeps_one_reason_when_its_rows_do_not_read_back() {
         generation(
             &manager,
             "note",
-            crate::command::updates::tests::note(),
+            crate::command::journal::updates::tests::note(),
             NOW + 30,
         );
         assert_eq!(
@@ -344,7 +344,7 @@ fn a_spent_zone_whose_rows_do_not_read_back_holds_its_apex() {
     generation(
         &manager,
         "note",
-        crate::command::updates::tests::note(),
+        crate::command::journal::updates::tests::note(),
         NOW + 30,
     );
     assert_eq!(

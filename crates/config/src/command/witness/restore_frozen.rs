@@ -296,7 +296,7 @@ pub fn frozen_past_restore(
                             id,
                             false,
                             Some(journal),
-                            super::super::updates::ReadFor::Generation,
+                            crate::command::journal::updates::ReadFor::Generation,
                         )
                         .map(|_| {
                             format!(

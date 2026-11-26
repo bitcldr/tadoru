@@ -96,7 +96,10 @@ fn a_statement_that_it_is_frozen_appends_one_freeze_frame() {
     let id = crate::command::tests::id("frozen");
     assert_eq!(frame.kind, zone::journal::Kind::Freeze);
     assert_eq!((frame.sequence, frame.serial_after), (1, Serial::new(2)));
-    assert_eq!(frame.command, crate::command::updates::command_digest(&id));
+    assert_eq!(
+        frame.command,
+        crate::command::journal::updates::command_digest(&id)
+    );
     let control = ControlStore::open(&state_root(&dir)).unwrap();
     assert_eq!(
         control.places_of(&id).unwrap(),
@@ -261,13 +264,15 @@ fn a_statement_reports_a_stop_of_the_replay_first() {
             crate::command::tests::replace("zones/example-test/records.zone", &delegated),
             NOW + 61,
         );
-        let delete =
-            crate::command::updates::tests::update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
+        let delete = crate::command::journal::updates::tests::update(
+            &[0, 2, 0, 255, 0, 0, 0, 0, 0, 0],
+            b"\x03iot",
+        );
         manager
             .submit_update(command("u9", delete), NOW + 62)
             .unwrap();
         if forward {
-            crate::command::updates::tests::generation_of_files(
+            crate::command::journal::updates::tests::generation_of_files(
                 &manager,
                 "forward",
                 crate::command::tests::replace(

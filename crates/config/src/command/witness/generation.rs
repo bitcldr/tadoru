@@ -15,13 +15,13 @@ use zone::{Judgment, MoveReason, WitnessStop, Witnessed};
 
 use crate::generation::{FileSet, MoveRecord};
 
-use super::super::updates::GenerationReplay;
 use super::super::{CommandError, ConfigManager, Payload};
 use super::gate::{
     BoundLine, Wait, WaitKind, count_move, move_reason, reason_word, served_row, system_time,
     witnessed_of,
 };
 use super::{FreezeDoubt, Stop, apex_of, witnessed};
+use crate::command::journal::updates::GenerationReplay;
 
 /// What a generation does where the serial of a zone cannot serve or move, by its payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

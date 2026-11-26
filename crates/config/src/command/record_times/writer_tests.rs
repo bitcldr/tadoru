@@ -7,9 +7,11 @@ use std::sync::Arc;
 
 use super::super::Payload;
 use super::super::tests::{by_hand, id};
-use super::super::updates::tests::{add, command, generation, journal, restarted, update};
 use super::start_tests::{example, known, ready, stored};
 use super::*;
+use crate::command::journal::updates::tests::{
+    add, command, generation, journal, restarted, update,
+};
 use crate::live::Live;
 
 /// The served record of `example.test` at `label` of type A, by the digest of its identity.

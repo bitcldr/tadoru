@@ -29,7 +29,9 @@ use state::JournalPlace;
 use zone::Origin;
 
 use super::ConfigManager;
-use super::updates::{AtFiles, Head, MarkedAtHead, ZoneState, marked_at_head};
+#[cfg(test)]
+use crate::command::journal::updates::tests as updates_tests;
+use crate::command::journal::updates::{AtFiles, Head, MarkedAtHead, ZoneState, marked_at_head};
 
 /// The zones of one moment: the live snapshot, and the state of each zone of an operator in it.
 #[derive(Debug)]
@@ -822,8 +824,8 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     use super::*;
+    use crate::command::journal::updates::tests::{add, command, restarted, sent_by, stranger};
     use crate::command::tests::{ZONE_META, ZONE_RECORDS, id, manager};
-    use crate::command::updates::tests::{add, command, restarted, sent_by, stranger};
     use crate::live::Live;
     use crate::{ChangeOrigin, Command, Payload};
 
@@ -941,7 +943,7 @@ mod tests {
     #[test]
     fn the_version_moves_with_a_change_of_its_zone_alone() {
         let (_dir, manager) = serving();
-        crate::command::updates::tests::add_room_zone(&manager);
+        updates_tests::add_room_zone(&manager);
         let mut seen: Vec<(String, String)> = Vec::new();
         let mut note = |manager: &ConfigManager| {
             let version = version_now(manager);
@@ -952,7 +954,7 @@ mod tests {
         manager.submit(set_retries("r1", "4"), 200).unwrap();
         assert_eq!(note(&manager), start, "another file");
         manager
-            .submit_update(crate::command::updates::tests::other_command("o1", 1), 210)
+            .submit_update(updates_tests::other_command("o1", 1), 210)
             .unwrap();
         assert_eq!(note(&manager), start, "an update of another zone");
         manager
@@ -1034,7 +1036,7 @@ mod tests {
                 .unwrap();
         }
         drop(manager);
-        let path = crate::command::updates::tests::journal(&dir);
+        let path = updates_tests::journal(&dir);
         let mut bytes = std::fs::read(&path).unwrap();
         let middle = bytes.len() - 20;
         bytes[middle] ^= 1;
@@ -1095,7 +1097,7 @@ mod tests {
         assert_eq!(again.as_deref(), Some(version.as_str()), "a start");
         drop(manager);
 
-        let path = crate::command::updates::tests::journal(&dir);
+        let path = updates_tests::journal(&dir);
         let mut bytes = std::fs::read(&path).unwrap();
         let middle = bytes.len() - 20;
         bytes[middle] ^= 1;
@@ -1197,16 +1199,16 @@ mod tests {
     #[test]
     fn a_journal_that_does_not_read_moves_no_version() {
         let (dir, manager) = serving();
-        crate::command::updates::tests::add_room_zone(&manager);
+        updates_tests::add_room_zone(&manager);
         manager
             .submit_update(command("u1", add("h1", 1)), 200)
             .unwrap();
         let before = version_now(&manager);
-        let path = crate::command::updates::tests::journal(&dir);
+        let path = updates_tests::journal(&dir);
         let aside = path.with_extension("aside");
         std::fs::rename(&path, &aside).unwrap();
         manager
-            .submit_update(crate::command::updates::tests::other_command("o1", 1), 210)
+            .submit_update(updates_tests::other_command("o1", 1), 210)
             .unwrap();
         assert_eq!(version_now(&manager), before);
         std::fs::rename(&aside, &path).unwrap();
@@ -1310,7 +1312,7 @@ mod tests {
         manager.submit(set_retries("r1", "4"), 210).unwrap();
         let before = read_now(&manager).expect("a version");
         assert!(before.1.contains("h1"), "{}", before.1);
-        std::fs::remove_file(crate::command::updates::tests::journal(&dir)).unwrap();
+        std::fs::remove_file(updates_tests::journal(&dir)).unwrap();
         assert!(
             manager
                 .submit_update(command("u2", add("h2", 2)), 220)
@@ -1390,7 +1392,7 @@ mod tests {
         for seed in 1..=16u64 {
             let mut draws = Draws(0x9e37_79b9_7f4a_7c15 ^ seed);
             let (dir, first) = serving();
-            crate::command::updates::tests::add_room_zone(&first);
+            updates_tests::add_room_zone(&first);
             let mut seen: Vec<(String, String, String)> = Vec::new();
             seen.extend(
                 read_now(&first)
@@ -1410,7 +1412,7 @@ mod tests {
                         .submit_update(command(&name("u"), add(&name("h"), last)), now)
                         .is_ok(),
                     1 => {
-                        let other = crate::command::updates::tests::other_command(&name("o"), last);
+                        let other = updates_tests::other_command(&name("o"), last);
                         running.submit_update(other, now).is_ok()
                     }
                     2 => running
@@ -1476,7 +1478,7 @@ mod tests {
                     _ => {
                         // A start, alone or after a cut or a remake with the server stopped.
                         drop(manager.take());
-                        let path = crate::command::updates::tests::journal(&dir);
+                        let path = updates_tests::journal(&dir);
                         let stopped =
                             ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
                         let origin = crate::command::tests::by_hand();

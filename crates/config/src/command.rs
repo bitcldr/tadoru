@@ -234,11 +234,11 @@ pub enum Payload {
     /// Add or remove the record of an ACME DNS-01 challenge: a command of its own kind, which no
     /// update policy reads, and which [`ConfigManager::submit_acme_record`] alone takes.
     /// It writes the journal of its zone, as an update does, and makes no revision.
-    AcmeRecord(acme::AcmeRecord),
+    AcmeRecord(crate::command::journal::acme::AcmeRecord),
     /// Change the records of one zone through the API: the desired-state edit. It writes the
     /// journal of its zone, as an update does, makes no revision, and goes through
     /// `submit_record_change` alone.
-    RecordChange(record_change::RecordChange),
+    RecordChange(crate::command::journal::record_change::RecordChange),
     /// Move the serial of zone `zone` past the serial that its apex served, as the serve gate
     /// asks: the eighth writer of a journal. The target, the plan and the candidate are
     /// decided under the lock of the applier, so a queued move never writes a stale plan. It goes
@@ -479,13 +479,11 @@ impl From<Closed> for CommandError {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod absent_files;
-pub mod acme;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod attempts;
 mod blocks;
 mod escapes;
-mod expiry_sweep;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod file_limit;
@@ -508,15 +506,9 @@ mod held_walk;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod list_digests;
-mod lists;
-mod owed_lists;
-pub(crate) use owed_lists::{OwedLists, lists_of};
+pub(crate) use witness::owed_lists::{OwedLists, lists_of};
 mod prune;
-pub mod record_answer;
-pub mod record_change;
 mod record_expiry;
-mod record_recovery;
-pub mod record_submit;
 pub mod record_times;
 mod rollback;
 mod row_changes;
@@ -527,19 +519,22 @@ mod set_names;
 mod skipped_names;
 mod stopped;
 pub use stopped::export;
+mod journal;
 mod stub_restore;
 mod stub_trace;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod telemetry_place;
-mod updates;
 pub mod view;
 mod witness;
 mod zone_files;
-pub use expiry_sweep::{
+pub use crate::command::journal::expiry_sweep::{
     ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepFinished, SweepRecorded,
 };
-pub use lists::DifferenceLists;
+pub use crate::command::journal::updates::{
+    Replayed, UpdateDone, UpdateFailed, ZoneState, update_command,
+};
+pub use crate::command::journal::{acme, record_answer, record_change, record_submit};
 pub use prune::audit_prune::AUDIT_BATCH;
 pub use prune::journal_prune::Pruned;
 pub use prune::prune_rounds::{
@@ -558,7 +553,7 @@ pub use stopped::statement::{
     stated_from_flags, statement_finished_line,
 };
 pub use stub_restore::StubAtRestore;
-pub use updates::{Replayed, UpdateDone, UpdateFailed, ZoneState, update_command};
+pub use witness::lists::DifferenceLists;
 pub use witness::{
     FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, RunningKind,
     WitnessHereKind, WitnessPreflight, WitnessRestore, WitnessRestoreError, WitnessRestoreRefused,
@@ -656,10 +651,12 @@ pub struct ConfigManager {
     updates_waiting: Option<Box<dyn UpdatesWaiting>>,
     /// Where the journal of each zone stood after the last transaction this process appended,
     /// or that an append did not settle. Under the lock of the applier
-    /// (`command/updates.rs`).
-    heads: view::Counted<std::collections::HashMap<zone::ZoneId, updates::Head>>,
+    /// (`command/journal/updates.rs`).
+    heads: view::Counted<
+        std::collections::HashMap<zone::ZoneId, crate::command::journal::updates::Head>,
+    >,
     /// The zones that the replay of the start stopped, with the reason, which every generation of
-    /// this process keeps stopped (`command/updates.rs`).
+    /// this process keeps stopped (`command/journal/updates.rs`).
     stopped: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
     /// The zones of [`ConfigManager::stopped`] that this process stopped because their journal
     /// differs from what it wrote, with the reason. Each generation that changes and
@@ -671,11 +668,11 @@ pub struct ConfigManager {
     owed: Mutex<std::collections::BTreeMap<Option<zone::ZoneId>, Owed>>,
     /// The zones that the recovery of the start stopped, and whether it stopped every zone, which
     /// the replay of the start and every generation keep ([`record_recovery::StartStops`]).
-    start_stops: Mutex<record_recovery::StartStops>,
+    start_stops: Mutex<crate::command::journal::record_recovery::StartStops>,
     /// The zones that the replay of the start left serving their files, or whose missing journal an
     /// update could not make again, with the reason: one source of the zones the health report
     /// names at their files. A zone leaves it when the check of a remake passes, when `bound`
-    /// accepts it for an update, or when a generation deletes it (`command/updates.rs`).
+    /// accepts it for an update, or when a generation deletes it (`command/journal/updates.rs`).
     at_files: view::Counted<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
     /// The freeze that stands of each zone, read from its journal at the start and kept for each
     /// generation.
@@ -728,14 +725,14 @@ pub struct ConfigManager {
     witness_serials: std::sync::Arc<arc_swap::ArcSwapOption<witness::Serials>>,
     /// Each quarantine row, with its `until`, its arc of old serials and its command, by apex in
     /// lowercased wire form, which [`ConfigManager::open_witness`] reads at the start. A leaf lock
-    /// of its own, so a publish takes no lock of the witness (`command/lists.rs`).
+    /// of its own, so a publish takes no lock of the witness (`command/witness/lists.rs`).
     whole_zone_times: Mutex<std::collections::BTreeMap<Vec<u8>, state::QuarantineRow>>,
-    /// The apexes whose new history this process said, so each says it once (`command/lists.rs`).
-    histories_said: lists::Said,
+    /// The apexes whose new history this process said, so each says it once (`command/witness/lists.rs`).
+    histories_said: witness::lists::Said,
     /// What the start and the generations of this process found of the freeze state of each zone
     /// that they read (`command/witness/freeze.rs`).
     freeze_doubts: Mutex<witness::FreezeDoubts>,
-    /// Whether each publish keeps the differences of its zones (`command/lists.rs`).
+    /// Whether each publish keeps the differences of its zones (`command/witness/lists.rs`).
     difference_lists: DifferenceLists,
     /// The commands that this process refused where the ledger did not take the write of `failed`,
     /// so their rows still say `staged` or `received`. Their revisions never ran, so a rollback
@@ -850,7 +847,7 @@ impl ConfigManager {
             witness: Mutex::default(),
             witness_serials: std::sync::Arc::default(),
             whole_zone_times: Mutex::default(),
-            histories_said: lists::Said::default(),
+            histories_said: witness::lists::Said::default(),
             freeze_doubts: Mutex::default(),
             difference_lists: DifferenceLists::Off,
             unwritten_failures: Mutex::default(),
@@ -1498,7 +1495,7 @@ impl ConfigManager {
             };
             let lists = owed.as_ref().map(|_| {
                 let mut lists = Vec::new();
-                owed_lists::lists_of(&command.payload, &mut lists);
+                witness::owed_lists::lists_of(&command.payload, &mut lists);
                 lists
             });
             let id = command.id.clone();
@@ -2081,7 +2078,7 @@ impl ConfigManager {
     /// manager, which it takes up, so the next generation tries again.
     fn apply_locked(
         &self,
-        tried: updates::Tried<'_>,
+        tried: crate::command::journal::updates::Tried<'_>,
         command: Command,
         again: Again,
         now: i64,
@@ -2096,7 +2093,7 @@ impl ConfigManager {
     /// ([`ConfigManager::apply_all_with`]). It is [`Carried::NONE`] for any other command.
     fn apply_named(
         &self,
-        tried: updates::Tried<'_>,
+        tried: crate::command::journal::updates::Tried<'_>,
         mut command: Command,
         again: Again,
         carried: Carried<'_>,
@@ -2246,10 +2243,10 @@ impl ConfigManager {
                 // it takes away.
                 let before = self.live.as_ref().map(|live| live.snapshot());
                 // The list of each zone, decided against the zones that serve now, after the
-                // stops of the process took the zones that they hold (`command/lists.rs`).
-                let mut emptied = lists::EmptiedLists::default();
+                // stops of the process took the zones that they hold (`command/witness/lists.rs`).
+                let mut emptied = witness::lists::EmptiedLists::default();
                 if let Some(listed) =
-                    self.with_lists(&snapshot.zones, lists::PublishedAs::Generation)
+                    self.with_lists(&snapshot.zones, witness::lists::PublishedAs::Generation)
                 {
                     snapshot.zones = Arc::new(listed.zones);
                     emptied = listed.emptied;
@@ -2269,7 +2266,7 @@ impl ConfigManager {
                 emptied.log();
 
                 // The head of the journal of a zone that this generation no longer holds goes
-                // with the zone, so a zone made again is another zone (`command/updates.rs`).
+                // with the zone, so a zone made again is another zone (`command/journal/updates.rs`).
                 // After the publish: a commit hook that panics leaves the snapshot before served,
                 // and the heads of its zones must stay. Review found the heads dropped before the
                 // publish, and a missing journal of a zone still served made again at zero. The
@@ -4159,7 +4156,7 @@ struct Flipped {
     /// Built while validating, so publishing it cannot fail.
     snapshot: Snapshot,
     /// What the check replayed, settled once the snapshot is published.
-    replay: updates::GenerationReplay,
+    replay: crate::command::journal::updates::GenerationReplay,
     /// The waits and the stops of the serve gate, held once the generation flipped.
     gate: witness::GenerationGate,
 }
@@ -4224,7 +4221,7 @@ struct Judged {
     /// Built while validating, so publishing it cannot fail.
     snapshot: Snapshot,
     /// What the check replayed, settled once the snapshot is published.
-    replay: updates::GenerationReplay,
+    replay: crate::command::journal::updates::GenerationReplay,
     /// Where the journal of each zone stands under the generation.
     marks: crate::generation::Marks,
     /// Each zone of a hand edit whose records changed and whose serial is not ahead, with the
@@ -6308,7 +6305,7 @@ fn summarize(payload: &Payload) -> String {
         ),
         // With one digest of the update and the transport, so the row of a command says which
         // change it was, and a repeated identifier with other content or another transport is
-        // told apart (`command/updates.rs`). The sender stays out, even of the digest: the row is
+        // told apart (`command/journal/updates.rs`). The sender stays out, even of the digest: the row is
         // kept, backed up and listed by the audit, and an IPv4 address in a digest is found by
         // trying each of the 2^32, which would reach a backup where `store_clients` is off
         // (`manual/server/query-log.md`). An update id is random and made by the server, so no sender
@@ -6419,11 +6416,11 @@ pub(in crate::command) enum Owed {
     Undecided { command: CommandId },
     /// A result of a change of records of this process, which only the steps of the change make
     /// ([`record_submit::OwedResult`]).
-    Result(Box<record_submit::OwedResult>),
+    Result(Box<crate::command::journal::record_submit::OwedResult>),
     /// A pending row that the recovery of this start left for its replay: a whole frame of the
     /// change at its place, or a torn frame there ([`record_recovery::Recovering`]). The replay of
     /// the start settles it, or makes it [`Owed::Started`].
-    Recovering(Box<record_recovery::Recovering>),
+    Recovering(Box<crate::command::journal::record_recovery::Recovering>),
     /// A row of `record_changes`, named `row` as the store names it, that a lookup under the lock
     /// found and could not read, such as a row whose command has no zone or two: nothing says which
     /// journal it can change, so it holds every zone until a start reads the ledger.
@@ -6577,8 +6574,11 @@ impl ConfigManager {
     /// zone, which comes before it reads the zone, and is kept under its key as that answer is.
     pub(crate) fn tried_refusal(&self, id: &zone::ZoneId) -> Result<(), CommandError> {
         match self.tried_barrier(id, &|| self.wall_now()) {
-            record_submit::Barrier::Open | record_submit::Barrier::Stopped { .. } => Ok(()),
-            record_submit::Barrier::Owed { reason, .. } => Err(self.refusal_in_the_way(id, reason)),
+            crate::command::journal::record_submit::Barrier::Open
+            | crate::command::journal::record_submit::Barrier::Stopped { .. } => Ok(()),
+            crate::command::journal::record_submit::Barrier::Owed { reason, .. } => {
+                Err(self.refusal_in_the_way(id, reason))
+            }
         }
     }
 
@@ -6622,8 +6622,11 @@ impl ConfigManager {
             false => owed.into_iter().flatten().collect(),
         };
         for id in ids {
-            if let Some(updates::Head::At { place, .. }) = self.head(&id) {
-                self.set_head(&id, updates::Head::Unsettled { known: place });
+            if let Some(crate::command::journal::updates::Head::At { place, .. }) = self.head(&id) {
+                self.set_head(
+                    &id,
+                    crate::command::journal::updates::Head::Unsettled { known: place },
+                );
             }
         }
     }
@@ -6775,12 +6778,12 @@ impl ConfigManager {
             .iter()
             .filter(|command| command.revision.is_none() && command.state == CommandState::Received)
             .filter(|command| !records.contains(&command.id) && !undecided.contains(&command.id))
-            .map(|command| updates::row_digest(&self.control, command))
+            .map(|command| crate::command::journal::updates::row_digest(&self.control, command))
             .collect::<Result<_, _>>()?;
         // Built when the first command without a revision comes up. `unfinished` gives every
         // command with a revision first, so a staged one is settled before the marks of the
         // running generation are read. Review found the scan reading the marks before that.
-        let mut scan: Option<updates::Scan> = None;
+        let mut scan: Option<crate::command::journal::updates::Scan> = None;
         // The steps between the commands with a revision and the rest, which run once, before the
         // first command without a revision or after the last command: the running generation is
         // read again, the thaws that it commits go into the journals, a new journal of each zone of
@@ -6788,7 +6791,10 @@ impl ConfigManager {
         // checked or held. So the scan and the rows read the journals as the start serves them. A
         // settled row is repaired only where the ledger said which commands rows name.
         let decides = undecided.is_empty();
-        let mut between: Option<(Vec<zone::ZoneId>, record_recovery::RecordsRecovered)> = None;
+        let mut between: Option<(
+            Vec<zone::ZoneId>,
+            crate::command::journal::record_recovery::RecordsRecovered,
+        )> = None;
         for command in unfinished {
             if command.revision.is_none() && between.is_none() {
                 between = Some(self.between_passes(now, decides));
@@ -6904,7 +6910,8 @@ impl ConfigManager {
                     // or the scan would read the journal as lost and the command would wait for
                     // one more start.
                     let scan = scan.get_or_insert_with(|| self.scan_journals(&wanted));
-                    let digest = updates::row_digest(&self.control, &command)?;
+                    let digest =
+                        crate::command::journal::updates::row_digest(&self.control, &command)?;
                     // Where the ledger cannot give the zones of the command, it waits, as a
                     // decision waits on any other failure of the ledger here.
                     let zones = match self.control.zones_of(&command.id) {
@@ -6946,7 +6953,7 @@ impl ConfigManager {
                     let found = scan.zones_in(&digest, &[]);
                     if records && !found.is_empty() {
                         for zone in found.iter().filter_map(|zone| zone::ZoneId::new(zone).ok()) {
-                            let reason = record_recovery::stop_reason(
+                            let reason = crate::command::journal::record_recovery::stop_reason(
                                 &command.id,
                                 "it has no row, and the journal holds its frame",
                             );

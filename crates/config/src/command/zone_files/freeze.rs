@@ -11,7 +11,7 @@ use tadoru_core::{ChangeOrigin, CommandState};
 use zone::journal::Frozen;
 
 use super::checkpoint::Asked;
-use crate::command::updates::{Append, Bound, Head};
+use crate::command::journal::updates::{Append, Bound, Head};
 use crate::command::{CommandError, CommandId, ConfigManager, UpdateFailed};
 use crate::error::ConfigError;
 
@@ -259,7 +259,7 @@ impl ConfigManager {
     /// The rest of [`ConfigManager::freeze`], under the lock of the applier, on `revision`.
     fn freeze_locked(
         &self,
-        tried: &mut crate::command::updates::AfterTry<'_>,
+        tried: &mut crate::command::journal::updates::AfterTry<'_>,
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,
@@ -281,9 +281,9 @@ impl ConfigManager {
             .replay_one(
                 &zones_dir,
                 &served,
-                crate::command::updates::ZoneRecord::in_generation(&record, zone),
+                crate::command::journal::updates::ZoneRecord::in_generation(&record, zone),
                 revision,
-                crate::command::updates::ReadFor::Generation,
+                crate::command::journal::updates::ReadFor::Generation,
             )
             .map_err(|stop| {
                 self.stop_where_it_differs(zone, &stop);
@@ -429,7 +429,7 @@ impl ConfigManager {
     /// Whether the files of zone `zone` wait for its thaw, as a writer of them reads it. After a
     /// replay, the start's or a generation's, the frozen state that it published says, and nothing
     /// is read. Before one, as in the pass of the start, the journal says, read as the replay
-    /// reads it ([`crate::command::updates::freeze_in`]). Only a journal that is not there says that the
+    /// reads it ([`crate::command::journal::updates::freeze_in`]). Only a journal that is not there says that the
     /// zone is not frozen: a journal that does not read, that holds another zone, that is damaged,
     /// or whose marks are out of order holds the files, and the replay says what the zone is.
     ///
@@ -468,7 +468,7 @@ impl ConfigManager {
             Ok(bytes) => bytes,
             Err(error) => return Held::Unread(format!("the journal cannot be read: {error}")),
         };
-        match crate::command::updates::freeze_in(zone, &bytes) {
+        match crate::command::journal::updates::freeze_in(zone, &bytes) {
             Ok(Some(frozen)) => Held::Frozen(frozen),
             // Its doubt is the replay's to read, with the chain, the marks and the base that the
             // replay checks: the files wait for it.
@@ -735,10 +735,10 @@ const UPDATES_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 /// lands. A journal that is missing holds no freeze.
 fn at_files_refusal(
     zone: &zone::ZoneId,
-    reason: crate::command::updates::AtFilesReason,
+    reason: crate::command::journal::updates::AtFilesReason,
     frozen: Option<Frozen>,
 ) -> String {
-    use crate::command::updates::AtFilesReason;
+    use crate::command::journal::updates::AtFilesReason;
     let way = match (reason, frozen) {
         (_, Some(frozen)) => format!(
             "Its journal ends in the freeze at serial {}, which stands, so thaw the zone first: \
@@ -1173,7 +1173,7 @@ fn apex_of(bytes: &[u8]) -> Option<dns_proto::Name<'static>> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::command::updates::AtFilesReason;
+    use crate::command::journal::updates::AtFilesReason;
 
     /// Each reason that a zone serves its files names its own way out, after the reason itself. The
     /// update for a journal that the next update makes again, the remake where no update does, the

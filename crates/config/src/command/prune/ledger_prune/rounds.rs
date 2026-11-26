@@ -11,7 +11,7 @@ use super::super::prune_rounds::{PruneEvent, PruneKind, Rounds, RoundsEnd};
 use super::super::record_prune::tests::settled_key;
 use super::tests::past_hold;
 use super::*;
-use crate::command::updates::tests::serving_with;
+use crate::command::journal::updates::tests::serving_with;
 
 /// A time past the 90 days of the audit for a command that came at 50.
 const NOW: i64 = 50 + 90 * 86_400 + 10;

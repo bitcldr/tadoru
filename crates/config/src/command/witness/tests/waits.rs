@@ -116,9 +116,9 @@ pub(super) fn example_waiting_with(
     let (dir, manager, _live) = serving();
     manager
         .submit_update(
-            crate::command::updates::tests::command(
+            crate::command::journal::updates::tests::command(
                 "u1",
-                crate::command::updates::tests::add("a", 1),
+                crate::command::journal::updates::tests::add("a", 1),
             ),
             200,
         )

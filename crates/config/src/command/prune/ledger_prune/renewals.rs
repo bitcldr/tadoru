@@ -10,7 +10,7 @@ use dns_proto::Name;
 use tadoru_core::acme::{AcmeOutcome, acme_id};
 
 use super::journals::{OWNER, VALUE, acme_serving, try_add};
-use crate::command::acme::AcmeRecord;
+use crate::command::journal::acme::AcmeRecord;
 
 const DAY: i64 = 24 * 60 * 60;
 const WALL: i64 = 1_800_000_000;

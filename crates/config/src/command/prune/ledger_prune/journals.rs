@@ -10,9 +10,9 @@ use tadoru_core::{ChangeOrigin, CommandId};
 
 use super::tests::past_hold;
 use super::*;
-use crate::command::acme::AcmeRecord;
+use crate::command::journal::acme::AcmeRecord;
+use crate::command::journal::updates::tests::{add, command, journal, restarted, serving_with};
 use crate::command::tests::{id, manager};
-use crate::command::updates::tests::{add, command, journal, restarted, serving_with};
 use crate::command::{Command, ConfigManager, Payload};
 
 const DAY: i64 = 24 * 60 * 60;

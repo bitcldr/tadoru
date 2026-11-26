@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use super::super::tests::replace;
-use super::super::updates::tests::{add, command, generation, note};
 use super::*;
+use crate::command::journal::updates::tests::{add, command, generation, note};
 use crate::live::Live;
 
 fn example() -> zone::ZoneId {

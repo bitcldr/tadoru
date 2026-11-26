@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use dns_proto::Serial;
 use tadoru_core::ChangeOrigin;
 
-use crate::command::updates::{Head, ZoneRecord};
+use crate::command::journal::updates::{Head, ZoneRecord};
 use crate::command::witness::{ThawCause, ThawJudged};
 use crate::command::{
     Applied, Command, CommandError, CommandId, ConfigManager, Payload, UpdateFailed,
@@ -118,7 +118,7 @@ impl ConfigManager {
     /// The rest of [`ConfigManager::thaw`], under the lock of the applier.
     fn thaw_locked(
         &self,
-        tried: crate::command::updates::Tried<'_>,
+        tried: crate::command::journal::updates::Tried<'_>,
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,
@@ -206,7 +206,7 @@ impl ConfigManager {
                 &at_freeze,
                 ZoneRecord::in_generation(&record, zone),
                 revision,
-                crate::command::updates::ReadFor::Generation,
+                crate::command::journal::updates::ReadFor::Generation,
             )
             .map_err(|stop| {
                 self.stop_where_it_differs(zone, &stop);
@@ -335,7 +335,7 @@ impl ConfigManager {
             serial_before: frozen.serial,
             serial_after: serial,
             time: u64::try_from(now).unwrap_or(0),
-            command: crate::command::updates::command_digest(&id),
+            command: crate::command::journal::updates::command_digest(&id),
             bumped_from,
         };
         let applied = self.apply_locked(
@@ -936,7 +936,7 @@ impl ConfigManager {
     /// for it: the journal is the one that the marks of the zone name, its last whole transaction
     /// is the freeze that the thaw follows, from the serial of the thaw, and the ledger knows
     /// nothing past the freeze. The same predicate reads the journal of a generation that waits
-    /// ([`crate::command::updates::thaw_pending`]). A torn frame after the freeze is the torn append of the
+    /// ([`crate::command::journal::updates::thaw_pending`]). A torn frame after the freeze is the torn append of the
     /// thaw, and is cut first.
     fn append_waiting_thaw(
         &self,
@@ -968,7 +968,7 @@ impl ConfigManager {
             return Ok(Waits::Holds);
         }
         let id = reading.header.id.octets();
-        if !crate::command::updates::thaw_pending(&reading, marks, thaw) {
+        if !crate::command::journal::updates::thaw_pending(&reading, marks, thaw) {
             return Ok(Waits::Not(
                 "the journal is not the one that the generation marks, or does not end in the \
                  freeze of the thaw"
@@ -997,8 +997,8 @@ impl ConfigManager {
                 "a thaw is appended, and the ledger did not take its place"
             );
         }
-        let history = crate::command::updates::history_step(
-            crate::command::updates::history_of(&reading),
+        let history = crate::command::journal::updates::history_step(
+            crate::command::journal::updates::history_of(&reading),
             thaw.sequence,
             &checksum,
         );
@@ -1117,7 +1117,7 @@ impl ConfigManager {
                 .iter()
                 .any(|ours| ours.zone == zone.as_str() && ours == marks);
         same && !matches!(reading.end, zone::journal::End::Damaged { .. })
-            && crate::command::updates::thaw_pending(reading, marks, thaw)
+            && crate::command::journal::updates::thaw_pending(reading, marks, thaw)
             && !self.knows_past(reading.header.id.octets(), thaw.sequence.saturating_sub(1))
     }
 

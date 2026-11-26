@@ -4,7 +4,7 @@
 use tadoru_core::CommandId;
 
 use super::remake::{JournalCommandError, Prepared, Read, Work, hex};
-use crate::command::updates::ReadFor;
+use crate::command::journal::updates::ReadFor;
 use crate::command::{CommandError, ConfigManager};
 use crate::generation::ZoneMarks;
 use zone::journal::{Header, JournalId, Replacement};
@@ -209,7 +209,7 @@ impl ConfigManager {
         // Only a zone that the start does not stop for its journal can be read whole.
         let journal_read = reading.is_ok();
         match reading {
-            Err(crate::command::updates::Stop::Failed(reason)) => {
+            Err(crate::command::journal::updates::Stop::Failed(reason)) => {
                 return Err(JournalCommandError::Unreadable(reason));
             }
             // The recovery of the start stops the zone for a change of records, and a cut below its
@@ -224,10 +224,10 @@ impl ConfigManager {
                      journal{reason}"
                 )));
             }
-            Err(crate::command::updates::Stop::Journal(_)) => {}
+            Err(crate::command::journal::updates::Stop::Journal(_)) => {}
             // Only a reading of a running server, which holds heads, gives it. The start has no
             // head, and reads such a journal by its own rules, so the cut does not take it.
-            Err(crate::command::updates::Stop::Differs(reason)) => {
+            Err(crate::command::journal::updates::Stop::Differs(reason)) => {
                 return Err(JournalCommandError::Refused(format!(
                     "zone {id} has an anchor, and the start does not stop it for its journal. \
                      This process stops it: {reason}"

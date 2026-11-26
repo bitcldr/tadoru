@@ -8,7 +8,7 @@ use super::super::serial_move::{CRASH, MoveCrash};
 use super::waits::lab_transactions;
 use super::waits::{add_lab, edit_lab, waiting};
 use super::*;
-use crate::command::updates::tests::{add, command};
+use crate::command::journal::updates::tests::{add, command};
 use dns_proto::Serial;
 
 /// The serial that `lab.test` serves, the transactions of its journal and the states of the moves
@@ -465,9 +465,9 @@ fn an_owed_result_holds_the_move_until_it_settles() {
         assert!(stopped(&live));
         if owes {
             manager.owe_refused_change_for_tests(&id, "k-owed");
-            crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
+            crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
             let held = manager.run_serial_moves(NOW + 150);
-            crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
+            crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
             assert!(
                 matches!(&held[0].1, MoveOutcome::Waits(reason) if reason.contains("change of records")),
                 "{held:?}"
@@ -482,9 +482,9 @@ fn an_owed_result_holds_the_move_until_it_settles() {
             if between {
                 // The try of the generation finds the ledger failing too, so the result stays
                 // owed through it.
-                crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
+                crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
                 add_zone(&manager, "other", 4, NOW + 155);
-                crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
+                crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
                 assert!(stopped(&live), "the generation keeps the zone stopped");
             }
             {
@@ -563,9 +563,9 @@ fn owing_example_cut(cut: bool) -> (tempfile::TempDir, ConfigManager, Arc<Live>,
 fn the_wake_of_an_owed_move_publishes_its_reason() {
     let (_dir, manager, live, _) = owing_example();
     let id = super::waits::example();
-    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
+    crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
     manager.run_serial_moves(NOW + 150);
-    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
+    crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
     let before = stop_in(&live, "example-test").flatten().unwrap();
     assert!(before.contains("change of records"), "{before}");
     {
@@ -586,9 +586,9 @@ fn the_wake_of_an_owed_move_publishes_its_reason() {
 #[test]
 fn a_generation_before_the_first_move_keeps_the_evidence_of_its_replay() {
     let (_dir, manager, live, moved_to) = owing_example();
-    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
+    crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
     add_zone(&manager, "other", 4, NOW + 155);
-    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
+    crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
     assert!(stop_in(&live, "example-test").unwrap().is_some());
     let moved = manager.run_serial_moves(NOW + 170);
     assert!(
@@ -604,9 +604,9 @@ fn a_generation_before_the_first_move_keeps_the_evidence_of_its_replay() {
 #[test]
 fn a_head_comes_back_only_where_the_history_agrees() {
     let (_dir, manager, live, _) = owing_example();
-    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
+    crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
     add_zone(&manager, "other", 4, NOW + 155);
-    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
+    crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
     {
         let mut held = manager.witness_lock();
         let wait = held
@@ -615,7 +615,9 @@ fn a_head_comes_back_only_where_the_history_agrees() {
             .waits
             .get_mut(&super::waits::example())
             .unwrap();
-        if let Some(crate::command::updates::Head::At { history, .. }) = wait.replayed.as_mut() {
+        if let Some(crate::command::journal::updates::Head::At { history, .. }) =
+            wait.replayed.as_mut()
+        {
             *history = [0xee; 32];
         } else {
             panic!(
@@ -639,9 +641,9 @@ fn a_head_comes_back_only_where_the_history_agrees() {
 #[test]
 fn a_stop_for_the_journal_outlives_the_owed_wake() {
     let (dir, manager, live, _) = owing_example();
-    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
+    crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
     manager.run_serial_moves(NOW + 150);
-    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
+    crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
     let waiting = stop_in(&live, "example-test").flatten().unwrap();
     assert!(waiting.contains("change of records"), "{waiting}");
     let path = state_root(&dir)
@@ -651,9 +653,9 @@ fn a_stop_for_the_journal_outlives_the_owed_wake() {
     let mut bytes = std::fs::read(&path).unwrap();
     bytes.extend_from_slice(&[0xff; 64]);
     std::fs::write(&path, bytes).unwrap();
-    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
+    crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
     add_zone(&manager, "other", 4, NOW + 155);
-    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
+    crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
     let read = stop_in(&live, "example-test").flatten().unwrap();
     assert!(!read.starts_with("witness"), "{read}");
     {
@@ -671,14 +673,14 @@ fn a_stop_for_the_journal_outlives_the_owed_wake() {
 #[test]
 fn the_replays_of_a_woken_move_read_its_stop_as_their_own() {
     let (_dir, manager, live, moved_to) = owing_example();
-    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
+    crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
     manager.run_serial_moves(NOW + 150);
-    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
+    crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
     // The generation tries the owed result too, so the ledger fails for it, and the result stays
     // owed until the try below.
-    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
+    crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
     add_zone(&manager, "lab", 1, NOW + 152);
-    crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
+    crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
     let lab = super::waits::lab();
     manager
         .freeze(
@@ -695,7 +697,7 @@ fn the_replays_of_a_woken_move_read_its_stop_as_their_own() {
         manager
             .held_replays(
                 &applying,
-                crate::command::updates::Writing::SerialMove,
+                crate::command::journal::updates::Writing::SerialMove,
                 &example,
             )
             .unwrap()
@@ -739,9 +741,9 @@ fn example_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
 fn a_woken_move_makes_its_missing_journal_again() {
     for other in [false, true] {
         let (dir, manager, live, moved_to) = owing_example_cut(true);
-        crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
+        crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
         manager.run_serial_moves(NOW + 150);
-        crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
+        crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
         {
             let _held = manager.hold_applying().unwrap();
             manager.try_every_owed();

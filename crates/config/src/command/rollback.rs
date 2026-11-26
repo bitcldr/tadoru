@@ -1193,7 +1193,7 @@ mod tests {
     /// with no server, as after a stop. Gives the first revision, and the serials of the zone at
     /// its files, 1, and at the head of its journal, 4.
     fn three_updates() -> (tempfile::TempDir, super::ConfigManager, u64, u32, u32) {
-        use super::super::updates::tests::{add, command, serving};
+        use crate::command::journal::updates::tests::{add, command, serving};
         let (dir, manager, _live) = serving();
         let made = manager.generations.current().unwrap().unwrap();
         for n in 0..3 {
@@ -1256,7 +1256,7 @@ mod tests {
     /// Review found a journal that does not end whole read as no serial.
     #[test]
     fn a_torn_journal_still_gives_its_last_whole_transaction() {
-        use super::super::updates::tests::journal;
+        use crate::command::journal::updates::tests::journal;
         let (dir, manager, made, _, head) = three_updates();
         let mut bytes = std::fs::read(journal(&dir)).unwrap();
         bytes.extend_from_slice(&[0, 0, 1]);

@@ -108,7 +108,7 @@ fn a_record_reads_at_its_bound_and_not_past_it() {
 /// Each form that does not read is `Unusable`, with a reason that quotes no line of it: text that
 /// is not TOML, another version, a digest that is not 64 lowercase hex digits, an unknown key,
 /// more lists than the bound, no revision, and bytes that are not text. Whether a record is of this
-/// history is the ledger's to say (`command/owed_lists.rs`).
+/// history is the ledger's to say (`command/witness/owed_lists.rs`).
 #[test]
 fn each_form_that_does_not_read_is_unusable() {
     let dir = state();

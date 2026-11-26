@@ -52,9 +52,11 @@ pub(in crate::command) mod tests {
     use dns_proto::Serial;
 
     use super::*;
+    use crate::command::journal::record_change::{
+        CallerId, IdempotencyKey, QuotaScope, RecordSubmission,
+    };
+    use crate::command::journal::record_submit::{RecordChangeAnswer, RecordChangeOutcome};
     use crate::command::prune::prune_rounds::{PruneEvent, PruneKind};
-    use crate::command::record_change::{CallerId, IdempotencyKey, QuotaScope, RecordSubmission};
-    use crate::command::record_submit::{RecordChangeAnswer, RecordChangeOutcome};
 
     pub(in crate::command) const WIDE: state::RecordLimits = state::RecordLimits {
         caller_journal: NonZeroU64::MAX,
@@ -290,7 +292,7 @@ pub(in crate::command) mod tests {
     /// good. Break: a lookup that the clock alone decides.
     #[test]
     fn a_pruned_change_is_new_again_even_where_the_clock_steps_back() {
-        let (_dir, manager, _live) = crate::command::updates::tests::serving();
+        let (_dir, manager, _live) = crate::command::journal::updates::tests::serving();
         let sent = refused("k1");
         let at = 1_000;
         let first = command_of(&manager, &sent, at);

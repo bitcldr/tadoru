@@ -4,8 +4,8 @@
 use super::generation::manager_rows;
 use super::thaws::frames_of;
 use super::*;
-use crate::command::updates::UpdateFailed;
-use crate::command::updates::tests::update;
+use crate::command::journal::updates::UpdateFailed;
+use crate::command::journal::updates::tests::update;
 use dns_proto::Serial;
 
 /// `example-test` at `example.test`, at serial 1, with its row at 1, after a start.
@@ -468,12 +468,14 @@ fn the_serial_of_a_writer_passes_its_row_in_one_frame() {
 /// The answer of `manager` to the change of records `sent` at `now`.
 fn answer(
     manager: &ConfigManager,
-    sent: &crate::command::record_change::RecordSubmission,
+    sent: &crate::command::journal::record_change::RecordSubmission,
     now: i64,
-) -> crate::command::record_submit::RecordChangeAnswer {
+) -> crate::command::journal::record_submit::RecordChangeAnswer {
     match manager.submit_record_change(sent, &|| now, &|| true, &|| now) {
-        crate::command::record_submit::RecordChangeOutcome::Answered(answer) => answer,
-        crate::command::record_submit::RecordChangeOutcome::Abandoned => panic!("abandoned"),
+        crate::command::journal::record_submit::RecordChangeOutcome::Answered(answer) => answer,
+        crate::command::journal::record_submit::RecordChangeOutcome::Abandoned => {
+            panic!("abandoned")
+        }
     }
 }
 
@@ -486,8 +488,8 @@ fn answer(
 #[cfg(debug_assertions)]
 #[test]
 fn a_change_of_records_counts_past_a_row_ahead_of_its_head() {
-    use crate::command::record_submit::RecordChangeAnswer;
-    use crate::command::record_submit::tests::{adds, landed, submission, submission_of};
+    use crate::command::journal::record_submit::RecordChangeAnswer;
+    use crate::command::journal::record_submit::tests::{adds, landed, submission, submission_of};
     let serial_of = |answer: &RecordChangeAnswer| match answer {
         RecordChangeAnswer::Stored(stored) => {
             serde_json::from_slice::<serde_json::Value>(&stored.body).unwrap()["serial"].clone()
@@ -581,7 +583,7 @@ fn serves_challenge(live: &Live) -> bool {
 #[cfg(debug_assertions)]
 #[test]
 fn an_acme_record_counts_past_a_row_ahead_of_its_head() {
-    use crate::command::acme::AcmeRecord;
+    use crate::command::journal::acme::AcmeRecord;
     use tadoru_core::acme::{AcmeOutcome, acme_id};
     for committed in [true, false] {
         let (_dir, manager, live) = acme_example();
@@ -611,7 +613,7 @@ fn an_acme_record_counts_past_a_row_ahead_of_its_head() {
 #[cfg(debug_assertions)]
 #[test]
 fn a_failed_row_refuses_an_acme_record_for_a_retry() {
-    use crate::command::acme::AcmeRecord;
+    use crate::command::journal::acme::AcmeRecord;
     use tadoru_core::acme::{AcmeOutcome, acme_id};
     let (_dir, manager, live) = acme_example();
     fail_next(&manager, false);
@@ -685,7 +687,7 @@ fn a_writer_at_the_end_of_its_history_stops_its_zone() {
                     "{reason}"
                 );
                 assert_eq!(stop_in(&live, "example-test"), Some(Some(reason)));
-                assert!(!crate::command::updates::tests::journal(&dir).exists());
+                assert!(!crate::command::journal::updates::tests::journal(&dir).exists());
                 assert_eq!(row_serial(&manager), Some(LAST));
             }
             false => {
@@ -819,8 +821,8 @@ fn a_crash_between_the_row_and_the_append_costs_one_serial() {
 /// recovery of the next start applies the change at 2, with no move.
 #[test]
 fn a_crash_of_a_change_between_its_row_and_its_append_costs_one_serial() {
-    use crate::command::record_submit::tests::{landed, submission};
-    use crate::command::record_submit::{CRASH_AFTER, LandStep};
+    use crate::command::journal::record_submit::tests::{landed, submission};
+    use crate::command::journal::record_submit::{CRASH_AFTER, LandStep};
     for step in [LandStep::SerialWitness, LandStep::Append] {
         let (dir, manager, _live) = example();
         let sent = submission("example-test", "k1", None, "op");

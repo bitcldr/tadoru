@@ -739,7 +739,10 @@ impl ConfigManager {
         self.verified_base(revision).map_err(refused)?;
         let unserved = self.snapshot_of(revision).map_err(refused)?;
         let (snapshot, replayed) = self
-            .replay_journals_as(unserved, super::super::updates::ReadFor::Generation)
+            .replay_journals_as(
+                unserved,
+                crate::command::journal::updates::ReadFor::Generation,
+            )
             .map_err(refused)?;
         Ok(snapshot
             .zones

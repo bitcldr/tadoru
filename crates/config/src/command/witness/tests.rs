@@ -7,8 +7,8 @@ use state::{
 };
 
 use super::*;
+use crate::command::journal::updates::tests::{add, command, generation, journal, serving};
 use crate::command::tests::{ZONE_RECORDS, roots_of};
-use crate::command::updates::tests::{add, command, generation, journal, serving};
 use crate::command::{Payload, Replayed};
 use crate::live::Live;
 

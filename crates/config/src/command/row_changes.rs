@@ -465,12 +465,12 @@ mod tests {
     /// A checkpoint names the `records.zone` that it writes, with no settings.
     #[test]
     fn a_checkpoint_names_its_records() {
-        let (_dir, manager, _live) = super::super::updates::tests::serving();
+        let (_dir, manager, _live) = crate::command::journal::updates::tests::serving();
         manager
             .submit_update(
-                super::super::updates::tests::command(
+                crate::command::journal::updates::tests::command(
                     "u1",
-                    super::super::updates::tests::add("a", 1),
+                    crate::command::journal::updates::tests::add("a", 1),
                 ),
                 200,
             )

@@ -18,7 +18,7 @@ use std::time::Instant;
 use zone::journal::Header;
 
 use crate::command::ConfigManager;
-use crate::command::updates::{Head, ZoneState, history_start};
+use crate::command::journal::updates::{Head, ZoneState, history_start};
 use zone_store::journal::FILE;
 use zone_store::journal::chain::{Standing, named_by, recorded};
 use zone_store::journal::prune::{
@@ -152,7 +152,7 @@ thread_local! {
 
 /// The lock of the applier for a prune, which a test sees.
 struct Held<'a> {
-    _applying: crate::command::updates::Applying<'a>,
+    _applying: crate::command::journal::updates::Applying<'a>,
 }
 
 impl<'a> Held<'a> {
@@ -774,7 +774,7 @@ impl ConfigManager {
             // A result that the zone came to owe during the copy is tried first, before any read,
             // and one that stays owed leaves the zone as it is.
             if self.tried_barrier(id, &|| self.wall_now())
-                != crate::command::record_submit::Barrier::Open
+                != crate::command::journal::record_submit::Barrier::Open
             {
                 return Ok(Pruned::Changed);
             }

@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 
 use super::stopped::remake::Work;
 use super::stub_trace::{made_again, stub_with_journal};
-use super::updates::ReadFor;
 use super::zone_files::freeze::Held;
 use super::{CommandError, ConfigManager, Payload};
+use crate::command::journal::updates::ReadFor;
 use crate::error::ConfigError;
 use crate::generation::{ConfigGeneration, FileSet};
 

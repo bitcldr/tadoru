@@ -61,7 +61,7 @@ const PARSED: [(&str, &str); 5] = [
         "settings that the API stores and reads back; no server serves them",
     ),
     (
-        "crates/config/src/command/lists/tests.rs",
+        "crates/config/src/command/witness/lists/tests.rs",
         "the node file of a command of the lists, read as text",
     ),
     (

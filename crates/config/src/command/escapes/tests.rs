@@ -480,9 +480,9 @@ fn a_freeze_writes_a_backslash_before_a_crlf_line_end_only_where_it_checkpoints(
         check_escapes_again();
         made.expect("the zone, as an older build made it");
         if updated {
-            let update = crate::command::updates::tests::command(
+            let update = crate::command::journal::updates::tests::command(
                 "u1",
-                crate::command::updates::tests::add_host(),
+                crate::command::journal::updates::tests::add_host(),
             );
             manager.submit_update(update, 200).expect("an update");
         }
@@ -536,7 +536,7 @@ fn check_file_refuses_such_a_text_of_a_zone_file() {
 /// thaw of a text with a line end at its end passes.
 #[test]
 fn a_thaw_that_writes_such_a_file_is_refused() {
-    let (dir, manager, _live) = crate::command::updates::tests::serving();
+    let (dir, manager, _live) = crate::command::journal::updates::tests::serving();
     let zone = zone::ZoneId::new("example-test").unwrap();
     let origin = || tadoru_core::ChangeOrigin::Api {
         user: "operator".into(),
@@ -582,7 +582,7 @@ fn a_thaw_that_writes_such_a_file_is_refused() {
 /// not an `$INCLUDE` line. The same thaw of a text with a line end at its end moves the serial.
 #[test]
 fn a_thaw_that_moves_a_serial_names_such_a_backslash() {
-    let (dir, manager, _live) = crate::command::updates::tests::serving();
+    let (dir, manager, _live) = crate::command::journal::updates::tests::serving();
     let zone = zone::ZoneId::new("example-test").unwrap();
     let origin = || tadoru_core::ChangeOrigin::Api {
         user: "operator".into(),
@@ -854,7 +854,7 @@ fn check_file_and_the_import_refuse_a_backslash_before_a_crlf_line_end() {
 /// its comment and its CR.
 #[test]
 fn a_thaw_refuses_a_backslash_before_a_crlf_line_end_with_the_bump_or_without() {
-    let (dir, manager, _live) = crate::command::updates::tests::serving();
+    let (dir, manager, _live) = crate::command::journal::updates::tests::serving();
     let zone = zone::ZoneId::new("example-test").unwrap();
     let origin = || tadoru_core::ChangeOrigin::Api {
         user: "operator".into(),

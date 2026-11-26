@@ -7,7 +7,7 @@
 
 use super::prune_rounds::{Batch, PruneFailure};
 use crate::command::ConfigManager;
-use crate::command::record_submit::{RECORD_LIMITS, RecordChangeAnswer};
+use crate::command::journal::record_submit::{RECORD_LIMITS, RecordChangeAnswer};
 
 /// The commands of the audit that one batch deletes at most. The audit takes one batch a tick, so
 /// the bases of every zone are built once a tick.
@@ -142,14 +142,14 @@ mod tests {
 
     /// The zone `example-test` served, with one update in its journal, and the id of that journal.
     fn serving_a_journal() -> (tempfile::TempDir, ConfigManager, [u8; 16]) {
-        use crate::command::updates::tests::{add, command as update, serving};
+        use crate::command::journal::updates::tests::{add, command as update, serving};
         let (dir, manager, _live) = serving();
         manager
             .submit_update(update("u1", add("a", 1)), 100)
             .unwrap();
         let id = zone::ZoneId::new("example-test").unwrap();
         let journal = match manager.head(&id) {
-            Some(crate::command::updates::Head::At { place, .. }) => place.journal,
+            Some(crate::command::journal::updates::Head::At { place, .. }) => place.journal,
             other => panic!("{other:?}"),
         };
         (dir, manager, journal)
@@ -251,7 +251,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn a_listed_zone_keeps_its_old_commands_from_zero() {
-        use crate::command::updates::tests::{generation, note};
+        use crate::command::journal::updates::tests::{generation, note};
         let (_dir, manager, journal) = serving_a_journal();
         generation(&manager, "note", note(), 250);
         generation(&manager, "back", crate::Payload::Rollback { to: 1 }, 300);
@@ -279,7 +279,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn a_zone_listed_by_an_adoption_keeps_the_commands_of_its_lost_journal() {
-        use crate::command::updates::tests::journal as journal_file;
+        use crate::command::journal::updates::tests::journal as journal_file;
         let (dir, manager, journal) = serving_a_journal();
         std::fs::remove_file(journal_file(&dir)).unwrap();
         manager
@@ -311,7 +311,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn bases_that_do_not_read_keep_every_audit_command() {
-        use crate::command::updates::tests::journal;
+        use crate::command::journal::updates::tests::journal;
         let (dir, manager, _journal) = serving_a_journal();
         let loose = kept(&manager, 2, ([7; 16], 2));
         settled(&manager, 1, OLD - 2 * DAY);
@@ -392,7 +392,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn the_start_prunes_after_the_recovery_and_the_replay() {
-        use crate::command::updates::tests::restarted_with;
+        use crate::command::journal::updates::tests::restarted_with;
         let (dir, manager, journal) = serving_a_journal();
         let pinned = kept(&manager, 1, (journal, 1));
         let loose = kept(&manager, 2, ([7; 16], 2));
@@ -495,7 +495,7 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn a_listed_zone_counts_against_the_pinned_bound_of_the_server() {
-        use crate::command::updates::tests::{generation, note};
+        use crate::command::journal::updates::tests::{generation, note};
         let (_dir, manager, journal) = serving_a_journal();
         generation(&manager, "note", note(), 250);
         generation(&manager, "back", crate::Payload::Rollback { to: 1 }, 300);

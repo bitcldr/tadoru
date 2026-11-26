@@ -11,10 +11,10 @@ use dns_proto::Serial;
 use tadoru_core::{ChangeOrigin, CommandId, CommandState};
 use zone::{MovePlan, MoveReason};
 
-use super::super::super::updates::{Append, Applying, Bound, Head, Writing};
 use super::super::super::{Command, ConfigManager, Payload};
 use super::super::gate::{count_move, reason_word, served_row};
 use super::MoveOutcome;
+use crate::command::journal::updates::{Append, Applying, Bound, Head, Writing};
 
 /// The step of a move after which a test makes the process crash.
 #[cfg(test)]
@@ -135,7 +135,7 @@ impl ConfigManager {
             },
         };
         let steps = candidate.serial_steps(&plan);
-        let digest = super::super::super::updates::command_digest(&command.id);
+        let digest = crate::command::journal::updates::command_digest(&command.id);
         // Every frame of the group is checked and encoded before anything of it is written.
         let (transactions, encoded) = match journal.encode_steps(digest, &steps, at) {
             Ok(group) => group,
@@ -164,7 +164,7 @@ impl ConfigManager {
         };
         // The list of the zone starts empty at N, so no difference starts at, ends at or crosses
         // a middle serial. Every other zone keeps its list.
-        let fresh = super::super::super::lists::PublishedAs::Fresh {
+        let fresh = super::super::lists::PublishedAs::Fresh {
             id,
             fresh: zone::Fresh::Move,
         };

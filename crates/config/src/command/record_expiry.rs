@@ -17,8 +17,8 @@
 
 use std::path::{Path, PathBuf};
 
-use super::updates::{ReadFor, ZoneRecord};
 use super::{CommandError, ConfigManager, Payload};
+use crate::command::journal::updates::{ReadFor, ZoneRecord};
 use crate::error::{ConfigError, Rule};
 use crate::generation::{ConfigGeneration, FileSet};
 

@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::command::updates::Head;
+use crate::command::journal::updates::Head;
 use crate::command::{ConfigManager, UpdateFailed};
 use crate::generation::{ConfigGeneration, FileEntry, FileSet};
 
@@ -625,7 +625,7 @@ impl ConfigManager {
         (files, marks): (&FileSet, &crate::generation::Marks),
         (snapshot, replay): (
             &crate::live::Snapshot,
-            &crate::command::updates::GenerationReplay,
+            &crate::command::journal::updates::GenerationReplay,
         ),
         (parent, unchanged): Running<'_>,
     ) -> GenerationCount {
@@ -887,7 +887,7 @@ impl ConfigManager {
         set: (&FileSet, &crate::generation::Marks),
         served: (
             &crate::live::Snapshot,
-            &crate::command::updates::GenerationReplay,
+            &crate::command::journal::updates::GenerationReplay,
         ),
         running: Running<'_>,
     ) -> Result<(), crate::command::CommandError> {

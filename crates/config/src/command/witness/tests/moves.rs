@@ -348,9 +348,9 @@ fn the_checks_of_a_move_replay_each_held_zone() {
     let (_dir, manager, _live) = waiting();
     manager
         .submit_update(
-            crate::command::updates::tests::command(
+            crate::command::journal::updates::tests::command(
                 "u2",
-                crate::command::updates::tests::add("b", 2),
+                crate::command::journal::updates::tests::add("b", 2),
             ),
             NOW + 110,
         )
@@ -360,7 +360,7 @@ fn the_checks_of_a_move_replay_each_held_zone() {
     let move_held = manager
         .held_replays(
             &applying,
-            crate::command::updates::Writing::SerialMove,
+            crate::command::journal::updates::Writing::SerialMove,
             &lab(),
         )
         .unwrap();
@@ -368,7 +368,7 @@ fn the_checks_of_a_move_replay_each_held_zone() {
     let other = manager
         .held_replays(
             &applying,
-            crate::command::updates::Writing::RecordChange,
+            crate::command::journal::updates::Writing::RecordChange,
             &lab(),
         )
         .unwrap();

@@ -10,8 +10,8 @@ use super::super::Payload;
 use super::super::tests::{
     ZONE_META, ZONE_RECORDS, by_hand, command as generation_of, id, replace,
 };
-use super::super::updates::tests::{add, command, generation, note, restarted, serving};
 use super::*;
+use crate::command::journal::updates::tests::{add, command, generation, note, restarted, serving};
 use crate::live::Live;
 
 fn example() -> zone::ZoneId {

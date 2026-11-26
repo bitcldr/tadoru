@@ -14,7 +14,7 @@ pub use zone_store::journal::prune::{
 use tadoru_core::ChangeOrigin;
 
 use crate::command::UpdateFailed;
-use crate::command::updates::{Head, ReadFor};
+use crate::command::journal::updates::{Head, ReadFor};
 use crate::command::{Applied, Command, CommandError, CommandId, ConfigManager, Payload};
 use crate::error::ConfigError;
 use crate::generation::{ConfigGeneration, FileSet, JournalMark};
@@ -76,7 +76,7 @@ pub(in crate::command) struct CheckpointFiles {
     pub(in crate::command) files: FileSet,
     pub(in crate::command) zone: zone::ZoneId,
     pub(in crate::command) head: JournalMark,
-    /// The digest of the journal at `head` ([`crate::command::updates::history_of`]), read with it.
+    /// The digest of the journal at `head` ([`crate::command::journal::updates::history_of`]), read with it.
     history: [u8; 32],
     /// The base in the header of the journal at `head`, read with it.
     header_base: u64,
@@ -399,7 +399,7 @@ impl ConfigManager {
     /// Its command has the origin of the zone.
     pub(in crate::command) fn checkpoint_locked(
         &self,
-        tried: crate::command::updates::Tried<'_>,
+        tried: crate::command::journal::updates::Tried<'_>,
         zone: &zone::ZoneId,
         now: i64,
         current: Option<u64>,
@@ -417,7 +417,7 @@ impl ConfigManager {
     #[allow(clippy::too_many_arguments)]
     fn checkpoint_kept(
         &self,
-        tried: crate::command::updates::Tried<'_>,
+        tried: crate::command::journal::updates::Tried<'_>,
         zone: &zone::ZoneId,
         now: i64,
         current: Option<u64>,
@@ -800,7 +800,7 @@ impl ConfigManager {
                 &format!("revision {revision} holds no such zone"),
             ));
         }
-        let history = crate::command::updates::history_of(reading);
+        let history = crate::command::journal::updates::history_of(reading);
         // The zone that this process serves at the head, where its head proves it. Otherwise the
         // zone at its files with the journal replayed.
         let snapshot = self.served_at_head(zone, head, history, revision, &record, reading);
@@ -935,7 +935,7 @@ impl ConfigManager {
         CHECKPOINT_REPLAYS.with(|replays| replays.set(replays.get() + 1));
         let root = &self.roots.config.path;
         let served = crate::zones::one(root, zone, parts)?;
-        let recorded = crate::command::updates::ZoneRecord::in_generation(record, zone);
+        let recorded = crate::command::journal::updates::ZoneRecord::in_generation(record, zone);
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         let one = self
             .replay_one(&zones_dir, &served, recorded, revision, ReadFor::Generation)
@@ -2746,10 +2746,10 @@ mod tests {
     fn the_size_of_a_zone_counts_its_records_turned_off() {
         // A hand edit of a zone that takes updates, which the check refuses outside a test.
         crate::command::hand_edit::uncheck_hand_edits();
-        let (_dir, manager, _live) = crate::command::updates::tests::serving();
+        let (_dir, manager, _live) = crate::command::journal::updates::tests::serving();
         let id = zone::ZoneId::new("example-test").unwrap();
         let served = manager.served_size(&id);
-        crate::command::updates::tests::generation(
+        crate::command::journal::updates::tests::generation(
             &manager,
             "off",
             crate::command::tests::replace(

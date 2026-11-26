@@ -15,11 +15,11 @@ use state::{WitnessRow, WitnessWrite};
 use tadoru_core::CommandId;
 use zone::{Judgment, Witnessed};
 
-use super::super::record_submit::Barrier;
-use super::super::updates::{Head, Writing};
 use super::super::{ConfigManager, Owed};
 use super::gate::{BoundLine, served_row, system_time, witnessed_of};
 use super::{STOP_WAITS, WaitKind, apex_of};
+use crate::command::journal::record_submit::Barrier;
+use crate::command::journal::updates::{Head, Writing};
 
 mod write;
 
@@ -494,7 +494,7 @@ impl ConfigManager {
             Ok(zones) => {
                 // The zone before was stopped, so its list starts empty. Every other zone keeps
                 // its list.
-                let fresh = super::super::lists::PublishedAs::Fresh {
+                let fresh = super::lists::PublishedAs::Fresh {
                     id,
                     fresh: zone::Fresh::ServedNothing,
                 };

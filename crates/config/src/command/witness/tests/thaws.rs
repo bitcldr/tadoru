@@ -404,7 +404,7 @@ fn a_thaw_sent_around_the_command_is_refused_by_the_gate() {
             serial_before: Serial::new(head),
             serial_after: Serial::new(head),
             time: u64::try_from(NOW + 120).unwrap(),
-            command: crate::command::updates::command_digest(&command_id),
+            command: crate::command::journal::updates::command_digest(&command_id),
             bumped_from: None,
         };
         let submitted = manager.submit(

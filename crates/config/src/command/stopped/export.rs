@@ -1,6 +1,6 @@
 //! The zone of the active revision at its head, for `tadoru zone export` with the server stopped.
 
-use crate::command::updates::ReadFor;
+use crate::command::journal::updates::ReadFor;
 use crate::command::{CommandError, ConfigManager};
 use crate::error::ConfigError;
 use crate::generation::Generations;
@@ -148,11 +148,11 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
-    use crate::command::tests::{ZONE_RECORDS, roots_of};
-    use crate::command::updates::tests::{
+    use crate::command::journal::updates::tests::{
         add_host, generation, generation_of_files, journal, note, serving, thaw_not_appended,
         update,
     };
+    use crate::command::tests::{ZONE_RECORDS, roots_of};
 
     fn state_of(dir: &tempfile::TempDir) -> PathBuf {
         dir.path().join("state")
@@ -171,7 +171,7 @@ mod tests {
     /// the manager closed, as a server that stopped leaves it. Gives the path of the journal.
     fn updated() -> (tempfile::TempDir, PathBuf) {
         let (dir, manager, _live) = serving();
-        let update = crate::command::updates::tests::command("u1", add_host());
+        let update = crate::command::journal::updates::tests::command("u1", add_host());
         manager.submit_update(update, 200).unwrap();
         drop(manager);
         let journal = state_of(&dir)
@@ -255,7 +255,7 @@ mod tests {
     #[test]
     fn a_frozen_zone_exports_the_zone_at_its_freeze() {
         let (dir, manager, _live) = serving();
-        let update = crate::command::updates::tests::command("u1", add_host());
+        let update = crate::command::journal::updates::tests::command("u1", add_host());
         manager.submit_update(update, 200).unwrap();
         let origin = tadoru_core::ChangeOrigin::Api {
             user: "operator".into(),
@@ -430,7 +430,10 @@ mod tests {
         );
         let delete = update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
         manager
-            .submit_update(crate::command::updates::tests::command("u1", delete), 200)
+            .submit_update(
+                crate::command::journal::updates::tests::command("u1", delete),
+                200,
+            )
             .unwrap();
         let forward = crate::command::tests::replace(
             "server.toml",

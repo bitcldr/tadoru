@@ -18,8 +18,8 @@ use dns_proto::Serial;
 
 use super::writers::example;
 use super::*;
-use crate::command::updates::UpdateDone;
-use crate::command::updates::tests::add;
+use crate::command::journal::updates::UpdateDone;
+use crate::command::journal::updates::tests::add;
 use state::WitnessWrite;
 
 /// The updates of one run of the update path.

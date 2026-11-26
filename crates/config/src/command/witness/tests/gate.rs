@@ -309,7 +309,8 @@ fn a_generation_keeps_a_zone_that_waits_stopped() {
 #[test]
 fn the_prune_of_a_journal_leaves_a_waiting_zone_held() {
     for waits in [true, false] {
-        let (dir, manager, _live, _journal) = crate::command::updates::tests::due_for_a_prune();
+        let (dir, manager, _live, _journal) =
+            crate::command::journal::updates::tests::due_for_a_prune();
         drop(manager);
         let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
         replayed.unwrap();

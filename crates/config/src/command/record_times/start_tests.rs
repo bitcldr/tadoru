@@ -8,8 +8,10 @@ use std::sync::Arc;
 use dns_proto::Serial;
 
 use super::super::tests::{ZONE_RECORDS, command as generation_of, replace, roots_of};
-use super::super::updates::tests::{add, command, generation, journal, note, restarted, serving};
 use super::*;
+use crate::command::journal::updates::tests::{
+    add, command, generation, journal, note, restarted, serving,
+};
 use crate::live::Live;
 
 pub(super) fn example() -> zone::ZoneId {
@@ -335,7 +337,10 @@ fn a_change_that_changes_nothing_builds_no_view() {
         .submit_update(command("u2", add("a", 9)), 210)
         .unwrap();
     assert!(
-        matches!(again, super::super::updates::UpdateDone::Unchanged),
+        matches!(
+            again,
+            crate::command::journal::updates::UpdateDone::Unchanged
+        ),
         "{again:?}"
     );
     assert!(Arc::ptr_eq(&before, &manager.view.load_full().unwrap()));

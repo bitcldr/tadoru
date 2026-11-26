@@ -480,7 +480,7 @@ impl ConfigManager {
     /// Refuse a remake or a cut whose result the next start would not serve whole. `after` is the
     /// zone of `read` as the next start reads it after the command: at its files after a remake,
     /// or replayed to the point of a cut. Each other zone of an operator is read as the start reads
-    /// it, without a write ([`crate::command::updates::ReadFor::Generation`]), and one stopped for its
+    /// it, without a write ([`crate::command::journal::updates::ReadFor::Generation`]), and one stopped for its
     /// journal counts by its name. The rules of a set run on that set, and then the checks across
     /// the files.
     ///
@@ -515,19 +515,19 @@ impl ConfigManager {
             let reading = self.replay_one(
                 &read.zones_dir,
                 other,
-                crate::command::updates::ZoneRecord::in_generation(&record, other.id()),
+                crate::command::journal::updates::ZoneRecord::in_generation(&record, other.id()),
                 read.revision,
-                crate::command::updates::ReadFor::Generation,
+                crate::command::journal::updates::ReadFor::Generation,
             );
             match reading {
                 Ok(one) => replays.extend(one.replayed_zone()),
                 Err(
-                    crate::command::updates::Stop::Journal(reason)
-                    | crate::command::updates::Stop::Differs(reason),
+                    crate::command::journal::updates::Stop::Journal(reason)
+                    | crate::command::journal::updates::Stop::Differs(reason),
                 ) => {
                     stops.push((other.id().clone(), std::sync::Arc::from(reason.as_str())));
                 }
-                Err(crate::command::updates::Stop::Failed(reason)) => {
+                Err(crate::command::journal::updates::Stop::Failed(reason)) => {
                     return Err(JournalCommandError::Unreadable(format!(
                         "the journal of zone {name} cannot be read: {reason}"
                     )));
@@ -564,36 +564,38 @@ impl ConfigManager {
     pub(in crate::command) fn read_of_start(
         &self,
         read: &Read,
-    ) -> Result<crate::command::updates::OneReplay, crate::command::updates::Stop> {
+    ) -> Result<crate::command::journal::updates::OneReplay, crate::command::journal::updates::Stop>
+    {
         self.replay_one(
             &read.zones_dir,
             &read.served,
-            crate::command::updates::ZoneRecord {
+            crate::command::journal::updates::ZoneRecord {
                 marks: read.marks.as_ref(),
                 listed: read.listed,
                 thaw: read.thaw.as_ref(),
             },
             read.revision,
-            crate::command::updates::ReadFor::Start,
+            crate::command::journal::updates::ReadFor::Start,
         )
     }
 
     /// The reading of zone `read` as the check of a generation reads it, which writes nothing
-    /// ([`crate::command::updates::ReadFor::Generation`]).
+    /// ([`crate::command::journal::updates::ReadFor::Generation`]).
     pub(in crate::command) fn read_of_generation(
         &self,
         read: &Read,
-    ) -> Result<crate::command::updates::OneReplay, crate::command::updates::Stop> {
+    ) -> Result<crate::command::journal::updates::OneReplay, crate::command::journal::updates::Stop>
+    {
         self.replay_one(
             &read.zones_dir,
             &read.served,
-            crate::command::updates::ZoneRecord {
+            crate::command::journal::updates::ZoneRecord {
                 marks: read.marks.as_ref(),
                 listed: read.listed,
                 thaw: read.thaw.as_ref(),
             },
             read.revision,
-            crate::command::updates::ReadFor::Generation,
+            crate::command::journal::updates::ReadFor::Generation,
         )
     }
 
@@ -708,7 +710,7 @@ impl ConfigManager {
             }));
         };
         let reading = self.read_of_start(&read);
-        if let Err(crate::command::updates::Stop::Failed(reason)) = reading {
+        if let Err(crate::command::journal::updates::Stop::Failed(reason)) = reading {
             return Err(JournalCommandError::Unreadable(reason));
         }
         // Only a zone that the start does not stop for its journal can be read whole.
@@ -879,7 +881,7 @@ impl ConfigManager {
             ));
         }
         if std::fs::symlink_metadata(&path).is_ok() {
-            crate::command::updates::move_aside(&directory, &path, "replaced")
+            crate::command::journal::updates::move_aside(&directory, &path, "replaced")
                 .map_err(|error| work.unfinished(zone, "move its old journal aside", &error))?;
         }
         if last < 4 {

@@ -15,9 +15,9 @@ use state::{WitnessRow, WitnessState, WitnessWrite};
 use tadoru_core::CommandId;
 use zone::{ContentDigest, Judgment, MoveReason, RowState, WitnessStop, Witnessed};
 
-use super::super::updates::Head;
 use super::super::{CommandError, ConfigManager};
 use super::{Held, STOP_BOUND, STOP_FENCED, STOP_HISTORY_LOST, STOP_WAITS, apex_of, witnessed};
+use crate::command::journal::updates::Head;
 
 /// Why a zone waits for the witness before it serves.
 #[derive(Debug, Clone, PartialEq, Eq)]

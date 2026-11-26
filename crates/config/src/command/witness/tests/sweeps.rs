@@ -10,7 +10,7 @@ use tadoru_core::CommandState;
 use super::generation::manager_rows;
 use super::thaws::frames_of;
 use super::*;
-use crate::command::expiry_sweep::{
+use crate::command::journal::expiry_sweep::{
     CRASH, ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepCrash, SweepFinished,
     SweepRecorded,
 };
@@ -41,7 +41,7 @@ fn records() -> String {
 /// debug assertions alone.
 #[cfg(debug_assertions)]
 fn padded() -> String {
-    let hosts = crate::command::lists::tests::padded("example.test", 1);
+    let hosts = crate::command::witness::lists::tests::padded("example.test", 1);
     let timed = records();
     let extra = timed.strip_prefix(ZONE_RECORDS).unwrap();
     format!("{hosts}{extra}")
@@ -243,7 +243,7 @@ fn the_list_of_differences_takes_the_sweep() {
         ]),
         150,
     );
-    let serials = || crate::command::lists::tests::serials(&live, "example-test");
+    let serials = || crate::command::witness::lists::tests::serials(&live, "example-test");
     assert_eq!(serials(), Some(vec![]));
     assert!(matches!(
         sweep(&manager, NOW + 10),
@@ -386,9 +386,12 @@ fn the_sweep_holds_the_lock_of_the_clock_through_its_writes() {
     let clock = Arc::new(clock);
     let seen = Arc::new(Mutex::new(Vec::new()));
     for (hook, at) in [
-        (&crate::command::expiry_sweep::BEFORE_ROW, "before the row"),
         (
-            &crate::command::expiry_sweep::AFTER_PUBLISH,
+            &crate::command::journal::expiry_sweep::BEFORE_ROW,
+            "before the row",
+        ),
+        (
+            &crate::command::journal::expiry_sweep::AFTER_PUBLISH,
             "after the publish",
         ),
     ] {
@@ -568,7 +571,7 @@ fn a_crash_at_each_step_of_a_sweep_is_settled_by_the_next_start() {
 #[test]
 fn a_row_that_does_not_write_writes_nothing() {
     let (dir, manager, live) = timed();
-    crate::command::expiry_sweep::RECORD_FAILS.with(|fails| fails.set(true));
+    crate::command::journal::expiry_sweep::RECORD_FAILS.with(|fails| fails.set(true));
     assert!(matches!(
         sweep(&manager, NOW + 10),
         ExpiryOutcome::Failed {
@@ -593,7 +596,7 @@ fn a_first_journal_that_fails_fails_the_row() {
         let (dir, manager, live) = timed();
         zone_store::journal::fail_next_new_journal_for_tests();
         if settle_fails {
-            crate::command::expiry_sweep::SETTLE_FAILS.with(|fails| fails.set(true));
+            crate::command::journal::expiry_sweep::SETTLE_FAILS.with(|fails| fails.set(true));
         }
         let outcome = sweep(&manager, NOW + 10);
         let recorded = match settle_fails {
@@ -787,7 +790,8 @@ fn an_append_that_fails_waits_for_the_next_start() {
 fn a_finish_that_fails_holds_the_zone_until_the_next_start() {
     for place_fails in [false, true] {
         let (dir, manager, live) = timed();
-        crate::command::expiry_sweep::FINISH_FAILS.with(|fails| fails.set(Some(place_fails)));
+        crate::command::journal::expiry_sweep::FINISH_FAILS
+            .with(|fails| fails.set(Some(place_fails)));
         let finished = match place_fails {
             false => SweepFinished::Received,
             true => SweepFinished::Unwitnessed,
@@ -822,7 +826,7 @@ fn a_finish_that_fails_holds_the_zone_until_the_next_start() {
 #[test]
 fn an_append_that_the_journal_refuses_fails_the_row() {
     let (dir, manager, live) = timed();
-    crate::command::expiry_sweep::APPEND_REFUSES.with(|refuses| refuses.set(true));
+    crate::command::journal::expiry_sweep::APPEND_REFUSES.with(|refuses| refuses.set(true));
     let outcome = sweep(&manager, NOW + 10);
     assert!(
         matches!(&outcome, ExpiryOutcome::Failed { recorded: SweepRecorded::Failed, reason } if reason.contains("refuses the frame")),
@@ -871,7 +875,7 @@ fn a_sweep_whose_id_is_taken_writes_nothing() {
         .control
         .set_state(&taken, CommandState::Activated, None, NOW + 1)
         .unwrap();
-    crate::command::expiry_sweep::NEXT_ID.with(|next| next.replace(Some(taken.clone())));
+    crate::command::journal::expiry_sweep::NEXT_ID.with(|next| next.replace(Some(taken.clone())));
     let outcome = sweep(&manager, NOW + 10);
     assert!(
         matches!(&outcome, ExpiryOutcome::Failed { recorded: SweepRecorded::Nothing, reason } if reason.contains("recorded already")),
@@ -1020,7 +1024,7 @@ fn a_zone_at_its_files_unsettled_or_off_is_passed_over() {
 
     // A head that did not settle, as another writer of this process can leave it.
     let (dir, manager, live) = timed();
-    let unsettled = crate::command::updates::Head::Unsettled {
+    let unsettled = crate::command::journal::updates::Head::Unsettled {
         known: state::JournalPlace {
             journal: [9; 16],
             sequence: 0,

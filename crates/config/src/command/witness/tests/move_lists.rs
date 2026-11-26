@@ -6,12 +6,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use dns_proto::Serial;
 
 use super::*;
-use crate::command::lists::DifferenceLists;
-use crate::command::lists::tests::{
+use crate::command::journal::updates::tests::generation;
+use crate::command::witness::lists::DifferenceLists;
+use crate::command::witness::lists::tests::{
     applies, emptied, kept, list_at, logged_debug, padded, policy, sent, serials, update_of,
     zone_files, zone_of,
 };
-use crate::command::updates::tests::generation;
 
 /// `example.test`, padded, with its update policy, served at serial 3 after one update, beside
 /// `lab.test`, padded, with its update policy, at serial 5. One start seeded the row of each.
@@ -200,9 +200,9 @@ fn the_lift_after_a_settled_result_starts_the_list_empty() {
         let (manager, live) = kept_start(&dir, NOW + 100);
         let id = super::waits::example();
         manager.owe_refused_change_for_tests(&id, "k-owed");
-        crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
+        crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
         let held = manager.run_serial_moves(NOW + 150);
-        crate::command::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
+        crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
         assert!(matches!(held[0].1, MoveOutcome::Waits(_)), "{held:?}");
         if at_row {
             let mut witness = manager.witness_lock();
