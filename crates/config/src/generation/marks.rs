@@ -778,7 +778,7 @@ mod tests {
         let first = std::cell::Cell::new(Some(1));
         let known = |_: [u8; 16]| first.get();
         // The highest sequence the ledger knows of the journal, `None` for none. It ignores the id:
-        // the tests in `command::updates` hold that `marks` asks about the journal's own id.
+        // the tests in `command::journal::updates` hold that `marks` asks about the journal's own id.
         let highest = std::cell::Cell::new(None::<u64>);
         let ledger = |_: [u8; 16], last: u64| highest.get().is_some_and(|highest| highest > last);
         let of = |generation: &ConfigGeneration, unchanged: &dyn Fn(&ZoneId) -> bool| {

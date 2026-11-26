@@ -9,7 +9,7 @@
 //! How each case is measured, with its control, is in `crates/zone/tests/support/peak.rs`, which
 //! this file includes.
 //! Linux only, because `/proc` is. The case of the update of a zone is in the tests of
-//! `command::updates`, which can make a zone that the update path holds.
+//! `command::journal::updates`, which can make a zone that the update path holds.
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 

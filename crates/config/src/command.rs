@@ -503,10 +503,10 @@ mod held_rescue;
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod held_walk;
+mod journal;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod list_digests;
-pub(crate) use witness::owed_lists::{OwedLists, lists_of};
 mod prune;
 mod record_expiry;
 pub mod record_times;
@@ -518,8 +518,6 @@ mod set_names;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod skipped_names;
 mod stopped;
-pub use stopped::export;
-mod journal;
 mod stub_restore;
 mod stub_trace;
 #[cfg(test)]
@@ -545,6 +543,7 @@ pub use prune::record_prune::WINDOW_BATCH;
 pub use seams::{Check, Committed, MachineRefusal, Preflight, UpdatesWaiting, ZonesCommitted};
 pub use set_names::check_set_names;
 pub use stopped::cut::{Cut, CutDecision};
+pub use stopped::export;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use stopped::remake::fail_journal_step_for_tests;
 pub use stopped::remake::{Gone, JournalCommandError, Remake, RemakeDecision};
@@ -554,6 +553,7 @@ pub use stopped::statement::{
 };
 pub use stub_restore::StubAtRestore;
 pub use witness::lists::DifferenceLists;
+pub(crate) use witness::owed_lists::{OwedLists, lists_of};
 pub use witness::{
     FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, RunningKind,
     WitnessHereKind, WitnessPreflight, WitnessRestore, WitnessRestoreError, WitnessRestoreRefused,
@@ -667,7 +667,7 @@ pub struct ConfigManager {
     /// command whose zone the ledger does not give.
     owed: Mutex<std::collections::BTreeMap<Option<zone::ZoneId>, Owed>>,
     /// The zones that the recovery of the start stopped, and whether it stopped every zone, which
-    /// the replay of the start and every generation keep ([`record_recovery::StartStops`]).
+    /// the replay of the start and every generation keep ([`crate::command::journal::record_recovery::StartStops`]).
     start_stops: Mutex<crate::command::journal::record_recovery::StartStops>,
     /// The zones that the replay of the start left serving their files, or whose missing journal an
     /// update could not make again, with the reason: one source of the zones the health report
@@ -6418,7 +6418,7 @@ pub(in crate::command) enum Owed {
     /// ([`record_submit::OwedResult`]).
     Result(Box<crate::command::journal::record_submit::OwedResult>),
     /// A pending row that the recovery of this start left for its replay: a whole frame of the
-    /// change at its place, or a torn frame there ([`record_recovery::Recovering`]). The replay of
+    /// change at its place, or a torn frame there ([`crate::command::journal::record_recovery::Recovering`]). The replay of
     /// the start settles it, or makes it [`Owed::Started`].
     Recovering(Box<crate::command::journal::record_recovery::Recovering>),
     /// A row of `record_changes`, named `row` as the store names it, that a lookup under the lock
