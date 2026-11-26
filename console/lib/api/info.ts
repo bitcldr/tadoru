@@ -9,6 +9,10 @@ import { keys } from "./keys.ts"
 
 export type Info = Gen.Info
 
+// What the update check found, the field update of Info, and why its last check failed.
+export type Update = Gen.Update
+export type UpdateReason = Gen.UpdateReason
+
 export function readInfo(signal?: AbortSignal, send?: typeof fetch): Promise<Result<Info>> {
   return call(read({ signal, fetch: send }))
 }

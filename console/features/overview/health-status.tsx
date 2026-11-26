@@ -25,6 +25,7 @@ import {
   problemHelp,
 } from "@/features/overview/health"
 import { runningPhrase } from "@/features/overview/info"
+import { UpdatePart } from "@/features/overview/update-part"
 import type { Switch } from "@/lib/blocking/switch"
 import type { Translate } from "@/lib/feedback/problem-message"
 import type { Panel } from "@/lib/polling/panel"
@@ -45,7 +46,8 @@ type HealthStatusProps = {
 
 // One icon beside the title of the overview says the health of the server.
 // Its popup says "All systems normal", or names each problem with
-// a link to the page that fixes it, and says since when the server runs. The
+// a link to the page that fixes it, and says since when the server runs.
+// While the update check is on, it also says what the check found. The
 // problem of blocking comes from the switch in the top bar, so a change shows
 // at once. While a timed off runs, the icon renders again each
 // second, so the problem goes away at its end. Before the first read of the
@@ -93,7 +95,8 @@ function LiveLine({ text }: { text: string }) {
   )
 }
 
-// The popup of a health answer: the level, the problems and the start.
+// The popup of a health answer: the level, the problems, what the update check found while it is
+// on, and the start.
 function knownPopup(read: HealthRead, clock: number, current: Switch | null, t: Translate): StatusPopupProps {
   const problems = lineProblems(read, clock, current)
   const look = LOOK[healthLevel(problems)]
@@ -133,6 +136,7 @@ function knownPopup(read: HealthRead, clock: number, current: Switch | null, t: 
             ))}
           </ul>
         ) : null}
+        {read.info ? <UpdatePart info={read.info} /> : null}
         {running ? <p className="text-muted-foreground tabular-nums">{t(running.key, running.values)}</p> : null}
       </>
     ),

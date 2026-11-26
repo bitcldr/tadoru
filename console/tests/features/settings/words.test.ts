@@ -426,8 +426,10 @@ test("the help of the update check names the proxy settings and what the server 
   assert.ok(check.includes("never downloads or installs"))
   assert.ok(check.includes("api.github.com"))
   assert.ok(check.includes("unavailable"))
-  // The console does not show the result yet, so the help names the warning of the log.
-  assert.ok(check.includes("does not show what the check finds"))
+  // The popup of the status icon shows what the check finds, and the help names the warning of
+  // the log too.
+  assert.ok(check.includes("The popup of the status icon on the Overview shows what the check finds"))
+  assert.ok(!check.includes("does not show what the check finds"))
   assert.ok(check.includes('"the update check failed"'))
   // The set of the proxy names the update check.
   assert.ok(!String(english("settingsFields.node.outbound_proxy_for.help")).includes("later version"))

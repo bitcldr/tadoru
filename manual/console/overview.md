@@ -121,6 +121,35 @@ in the server manual lists each reason.
 
 A problem with a link opens the page where you fix it. Click the words of the problem.
 
+### What the update check found
+
+"Check for updates" is a switch on the tab "Disk and API" of the This node page. While it is on,
+the panel of the status icon has a part about releases. The part comes after the problems and
+before "Running since", with a line above it. A newer release is not a problem, so the icon keeps
+its color. A failed check does not change the icon either. Every role sees the part. While the
+check is off, the part is not there.
+
+The part says one of these things, for a server that runs 0.1.0:
+
+| The part says                                                         | What it means                                                                                                                                                                              |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| "The first update check is still to come."                            | The first check comes 1 to 10 minutes after the check turns on or after the server starts.                                                                                                 |
+| "Tadoru 1.2.0 is out. This server runs 0.1.0."                        | The last check found a newer release. "Release notes of 1.2.0" opens its page on GitHub in a new tab. The gray line gives the time of the check.                                           |
+| "Tadoru 1.3.0-rc.1 is out, as a pre-release. This server runs 0.1.0." | The newer release is a pre-release, a test build before a release. It counts where "Count pre-releases" is on, or where this server runs a pre-release itself.                             |
+| "No release of Tadoru is newer than 0.1.0."                           | The last check found no newer release.                                                                                                                                                     |
+| "No release of Tadoru was newer than 0.1.0 at 2026-11-24 10:14."      | The check at that time found no newer release, and the last check failed. The gray lines give the time of the failure and its reason, such as "The last check failed at 2026-11-25 10:14." |
+| "The update check failed at 2026-11-25 10:14."                        | No check worked yet. The gray line says why, and what to check. The check tries again later.                                                                                               |
+
+After a check that worked, a failed check keeps what that check found. The part then names the
+release and the time of the check that found it, such as "The check of 2026-11-24 10:14 found it.
+The last check failed at 2026-11-25 10:14.", and the reason of the failure. A later release can be
+out since. For now each check fails with the reason that GitHub does not give the list of releases
+of Tadoru to a request with no login.
+
+A version with a `-`, such as `1.3.0-rc.1`, shows as a pre-release. GitHub can also mark a release
+with a plain version as a pre-release. The panel then shows it as a plain release. The server
+never downloads or installs a release.
+
 ## The cards
 
 Three cards group the information by meaning. Each card has its title at the top, then small

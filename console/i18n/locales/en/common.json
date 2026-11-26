@@ -1285,7 +1285,7 @@
       "update_check": {
         "label": "Check for updates",
         "short": "The server asks GitHub about once a day whether a newer release exists.",
-        "help": "The server asks the list of releases of Tadoru on GitHub, about once a day, whether a release newer than the one that runs is out. It never downloads or installs a release. The first check comes 1 to 10 minutes after you turn it on, and a failed check tries again after 1 hour, then after longer waits. GitHub learns the address of this node, or of its proxy, and the version of the server, and nothing else. Where \"Proxy address\" is set and \"Requests through the proxy\" holds \"The update check\", the check goes through the proxy. An entry of \"Hosts that go direct\" that holds api.github.com, such as github.com, sends it direct. Off by default. A change applies at once, with no restart. For now, the list of releases does not answer a request with no login, so each check fails with the reason unavailable. This console does not show what the check finds yet. The log of the server names each failure, in the warning \"the update check failed\" with its reason."
+        "help": "The server asks the list of releases of Tadoru on GitHub, about once a day, whether a release newer than the one that runs is out. It never downloads or installs a release. The first check comes 1 to 10 minutes after you turn it on, and a failed check tries again after 1 hour, then after longer waits. GitHub learns the address of this node, or of its proxy, and the version of the server, and nothing else. Where \"Proxy address\" is set and \"Requests through the proxy\" holds \"The update check\", the check goes through the proxy. An entry of \"Hosts that go direct\" that holds api.github.com, such as github.com, sends it direct. Off by default. A change applies at once, with no restart. For now, the list of releases does not answer a request with no login, so each check fails with the reason unavailable. The popup of the status icon on the Overview shows what the check finds. The log of the server names each failure, in the warning \"the update check failed\" with its reason."
       },
       "update_prereleases": {
         "label": "Count pre-releases",
@@ -1946,6 +1946,33 @@
     "rcodes": "Response codes",
     "transports": "Transports",
     "noQueries": "No queries in this range"
+  },
+  "update": {
+    "waiting": "The first update check is still to come.",
+    "waitingNote": "It comes 1 to 10 minutes after the check turns on or after the server starts.",
+    "newer": "Tadoru {{latest}} is out. This server runs {{version}}.",
+    "newerPre": "Tadoru {{latest}} is out, as a pre-release. This server runs {{version}}.",
+    "preNote": "A pre-release is a test build before a release.",
+    "notes": "Release notes of {{latest}}",
+    "none": "No release of Tadoru is newer than {{version}}.",
+    "noneThen": "No release of Tadoru was newer than {{version}} at {{time}}.",
+    "checked": "The last check ended at {{time}}.",
+    "failed": "The update check failed at {{time}}.",
+    "failedPlain": "The update check failed.",
+    "failedLast": "The last check failed at {{time}}.",
+    "foundThen": "The check of {{good}} found it. The last check failed at {{time}}.",
+    "reason": {
+      "connect": "The server cannot reach GitHub. Check the resolver of this machine and its route to the internet, or send the update check through a proxy on This node.",
+      "proxy": "The proxy refused the check or did not answer. Check the proxy settings on This node.",
+      "tls": "The secure connection (TLS) to GitHub failed. A proxy or a firewall that reads inside TLS needs its own certificate authority on the machine, or the clock of this machine is wrong.",
+      "timeout": "GitHub did not answer in time. Check the speed of the route to the internet, or of the proxy.",
+      "unavailable": "GitHub does not give the list of releases of Tadoru to a request with no login. No setting of this server changes that.",
+      "limit": "GitHub limits the requests from this address for now. The check waits as long as GitHub asks.",
+      "status": "GitHub gave an answer that the server does not expect. If it stays, a proxy or a firewall can answer in place of GitHub.",
+      "body": "The answer of GitHub did not read as a list of releases. If it stays, a proxy or a firewall can answer in place of GitHub.",
+      "version": "The version of this server does not read as a version, so the check cannot compare a release with it. Use a build of a release or of main.",
+      "other": "The reason of the server: {{reason}}."
+    }
   },
   "queries": {
     "range": {

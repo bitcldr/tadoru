@@ -1194,9 +1194,11 @@ else goes. Where "Proxy address" is set and "Requests through the proxy" holds "
 the check goes through the proxy and never goes direct. An entry of "Hosts that go direct" that
 holds `api.github.com`, such as `github.com`, sends the check direct.
 
-This version of the console does not show what the check finds. The log of the server names each
-failure, in the warning `the update check failed` with its reason. For now, the list of releases of
-Tadoru does not answer a request with no login, so each check fails with the reason `unavailable`.
+The panel of the status icon on the Overview shows what the check finds
+([What the update check found](overview.md#what-the-update-check-found)). The log of the server
+names each failure, in the warning `the update check failed` with its reason. For now, the list
+of releases of Tadoru does not answer a request with no login, so each check fails with the reason
+`unavailable`.
 The server manual lists each reason in
 [The update check fails](../server/troubleshooting.md#the-update-check-fails).
 

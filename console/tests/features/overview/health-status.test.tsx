@@ -224,3 +224,73 @@ test("after a Try again that works, the focus goes to the title of the open popu
   await waitFor(() => assert.equal(document.activeElement?.textContent, normal))
   assert.equal(document.activeElement?.getAttribute("data-slot"), "popover-title")
 })
+
+// While the update check is on, the popup has a part about releases, after the problems and
+// before "Running since". The rules of each state are in tests/lib/update.test.ts.
+const NEWER_INFO = {
+  version: "0.1.0",
+  contract: "3",
+  started_at: 0,
+  uptime_seconds: 3600,
+  update: {
+    state: "ok",
+    checked_at: NOW / 1000,
+    latest: "1.2.0",
+    newer: true,
+    url: "https://github.com/bitcldr/tadoru/releases/tag/v1.2.0",
+  },
+} satisfies HealthRead["info"]
+
+test("a newer release shows in its own part, with a link to its notes in a new tab", async () => {
+  const user = userEvent.setup()
+  status(read({ ...BASE, dnssec: { ok: false } }, { info: NEWER_INFO }))
+  await user.click(button())
+  const dialog = await screen.findByRole("dialog")
+  const running = dialog.lastElementChild
+  assert.equal(running?.textContent, words("overview.running", { since: formatHourOfDate(NOW - 3_600_000) }))
+  const part = running?.previousElementSibling
+  assert.ok(part, "the popup has no part before Running since")
+  assert.equal(part.previousElementSibling?.tagName, "UL", "the part does not come after the problems")
+  // One line sets the part apart from the problems, and none sits above "Running since".
+  assert.equal(part.classList.contains("border-t"), true)
+  assert.equal(running?.classList.contains("border-t"), false)
+  const [main, link, note] = [...part.children]
+  assert.equal(main?.textContent, words("update.newer", { latest: "1.2.0", version: "0.1.0" }))
+  assert.equal(link?.textContent, `${words("update.notes", { latest: "1.2.0" })} ${words("shell.newTab")}`)
+  assert.equal(link?.getAttribute("href"), NEWER_INFO.update.url)
+  assert.equal(link?.getAttribute("target"), "_blank")
+  assert.equal(link?.getAttribute("rel"), "noopener noreferrer")
+  assert.equal(link?.querySelector(".sr-only")?.textContent, ` ${words("shell.newTab")}`)
+  assert.equal(note?.textContent, words("update.checked", { time: formatHourOfDate(NOW) }))
+  assert.equal(note?.classList.contains("text-muted-foreground"), true)
+})
+
+test("with the check off, the popup has no part about releases", async () => {
+  const user = userEvent.setup()
+  status(read(BASE, { info: { ...NEWER_INFO, update: undefined } }))
+  await user.click(button())
+  const dialog = await screen.findByRole("dialog")
+  assert.equal(dialog.querySelector(".border-t"), null)
+  assert.equal(within(dialog).queryByRole("link"), null)
+})
+
+// A release is not a problem of the health, and neither is a failed check.
+test("a newer release and a failed check keep the level and the name of the icon", () => {
+  const normal = words("overview.health.label", { summary: words("overview.health.normal") })
+  const failed = { ...NEWER_INFO, update: { state: "failed", checked_at: NOW / 1000, reason: "unavailable" } }
+  for (const info of [NEWER_INFO, failed] as HealthRead["info"][]) {
+    const { unmount } = status(read(BASE, { info }))
+    assert.equal(button().getAttribute("aria-label"), normal)
+    assert.equal(iconOf()?.classList.contains("text-pine"), true)
+    unmount()
+  }
+})
+
+test("the popup of a failed first read has no part about releases", async () => {
+  const user = userEvent.setup()
+  status({ data: null, problem: FAILURE })
+  await user.click(button())
+  const dialog = await screen.findByRole("dialog")
+  assert.equal(dialog.textContent?.includes(words("update.newer", { latest: "1.2.0", version: "0.1.0" })), false)
+  assert.equal(dialog.querySelector(".border-t"), null)
+})

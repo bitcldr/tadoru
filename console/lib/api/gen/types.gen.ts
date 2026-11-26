@@ -1997,6 +1997,13 @@ export type EmptySource = {
      * now, which is a source somebody just added and one whose settings just changed.
      */
     state?: AttemptState;
+    /**
+     * Why the last pass reached no body, by kind, for every role, as `LastAttempt.unreached` of
+     * `GET /api/blocking/sources` gives it: the same 11 words. Absent where the list has no failed
+     * attempt with a kind, which is a list the last pass read, one a gate refused, a list nobody has
+     * read yet, and a record of a build before the kinds.
+     */
+    unreached?: UnreachedKind;
 };
 
 /**
@@ -4417,6 +4424,8 @@ export type NsTtlRow = {
 /**
  * Why telemetry is off. The set is closed.
  * A client that meets a word that it does not know, from a later build, shows it as other.
+ * `store_file` also names a store in memory whose writer could not put the guard of its
+ * memory back after the measure of a redaction.
  */
 export type OffReason = 'not_linux' | 'no_store_id' | 'place_unread' | 'place_unwritten' | 'place_unrecorded' | 'unfit' | 'unreachable' | 'not_memory' | 'ramfs' | 'unbounded' | 'one_directory' | 'open_path' | 'directory' | 'store_file' | 'no_room' | 'moved' | 'unopenable' | 'unmeasured' | 'no_thread' | 'panicked';
 
@@ -10395,7 +10404,7 @@ export type QueriesErrors = {
      */
     401: Problem;
     /**
-     * This read got no place within 1 second (`busy`), with `Retry-After: 1`. Two reads at once hold a place: a read with no cursor that has a filter other than `name` alone or `client` alone, or `sort=duration`; every read with `before`; and a read with `after` that has any filter, a `from` above 0, or a `to` below 9223372036854775807. A read with `after`, no filter, no `from` above 0 and no lower `to` takes no place in either `sort`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * This read got no place within 1 second (`busy`), with `Retry-After: 1`. Two reads at once hold a place: a read with no cursor that has any filter, or `sort=duration`; every read with `before`; and a read with `after` that has any filter, a `from` above 0, or a `to` below 9223372036854775807. A read with `after`, no filter, no `from` above 0 and no lower `to` takes no place in either `sort`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
     /**
