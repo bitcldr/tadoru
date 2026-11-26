@@ -1160,12 +1160,12 @@ pub(super) const ZONE_JOURNAL_WAY_OUT: &str =
 /// What `zone freeze` says where nothing answers on the socket and another command holds the state
 /// root. A running server is asked over its socket instead (`freeze_online`).
 pub(super) const ZONE_FREEZE_WAY_OUT: &str = "Nothing answers on the socket, so another command holds it. \
-                                   Wait for that command to finish, then run this again";
+                                              Wait for that command to finish, then run this again";
 
 /// What `zone thaw` says where nothing answers on the socket and another command holds the state
 /// root. A running server is asked over its socket instead (`thaw_online`).
 pub(super) const ZONE_THAW_WAY_OUT: &str = "Nothing answers on the socket, so another command holds it. \
-                                 Wait for that command to finish, then run this again";
+                                            Wait for that command to finish, then run this again";
 
 /// The id of a command of the command line that `verb` names, for zone `id`: unique to the
 /// nanosecond, so each run is a command of its own.
@@ -1221,7 +1221,7 @@ pub(super) fn thaw_said(id: &zone::ZoneId, thawed: config::Thaw) -> Result<(), S
 /// What `zone checkpoint` says where nothing answers on the socket and another command holds the
 /// state root.
 pub(super) const ZONE_CHECKPOINT_WAY_OUT: &str = "Nothing answers on the socket, so another command holds \
-                                       it. Wait for that command to finish, then run this again";
+                                                  it. Wait for that command to finish, then run this again";
 
 /// `zone checkpoint`, by whether a server answers on the socket: the server makes the checkpoint
 /// where one runs, and the command takes the state root itself where none does.
