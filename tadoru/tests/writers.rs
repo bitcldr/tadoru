@@ -3,7 +3,7 @@
 //! `zone-store` holds the journal of each zone, `stub.zone` and `aging.clock`, and the rule of the
 //! state root says who calls its writes. `config` calls every write of a journal, under its gate or
 //! with the server stopped. Outside `config` and `zone-store` a file can name only the listed reads
-//! of the journal. The refresh task of `tasks` writes `stub.zone`, and the zone clock writes
+//! of the journal, and the one hook that fails the next new journal, in the listed tests. The refresh task of `tasks` writes `stub.zone`, and the zone clock writes
 //! `aging.clock`, which the binary also resumes with the server stopped.
 //!
 //! The test reads every Rust file of `crates/`, `tadoru/` and `xtask/`, with its comments and the
@@ -15,13 +15,18 @@
 //! - it names a write of `stub.zone` or of `aging.clock` in a file that no entry of `WRITES` lets;
 //! - it names a module of the crate alone, a glob, the crate alone, or the crate under another name
 //!   (`zone_store as`), because each lets a later line name a write that the scan cannot see;
-//! - it names a module of the crate that no rule covers.
+//! - it names a module of the crate that no rule covers;
+//! - it is a `pub use` or a `pub type` of an item of the crate, which puts the item at a public path
+//!   that no `zone_store` token marks, unless `PUB_USES` lists it with a reason;
+//! - it is in `config` and names `journal`, `zone_clock` or `learned_stubs` through `crate::`,
+//!   `super::`, `self::` or at the start of a path, which would be an alias of the crate.
 //!
 //! The manifests are read too: only `config`, `api`, `tasks` and the binary take the crate, and none
 //! takes it under another name. Each entry of `WRITES` must be named by a file that it lets, so the
-//! list does not outlive a caller. The scan reads names. A write that goes through a method of a
-//! value that a function returned has no name to find, so the clock that a route resumes is held by
-//! the capability that the binary hands over, and the names that build a clock are in `WRITES`.
+//! list does not outlive a caller, and so must each entry of `PUB_USES`. The scan reads names. A write
+//! that goes through a method of a value that a function returned has no name to find, so the
+//! clock that a route resumes is held by the capability that the binary hands over, and the names
+//! that build a clock are in `WRITES`.
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -39,19 +44,15 @@ const OWNER: &str = "crates/zone-store/";
 /// writes of the other two files and each `pub use` of it are held like those of any other crate.
 const CONFIG: &str = "crates/config/";
 
-/// The one file of `config` that holds the private alias of a module, `use zone_store::{journal,
-/// zone_clock}`, which names a module alone. Any other file of it names the item in full.
-const ALIASES: [&str; 1] = ["crates/config/src/lib.rs"];
-
 /// The crates that take `zone-store` in a manifest, as the directory of each.
 const TAKERS: [&str; 4] = ["crates/config", "crates/api", "crates/tasks", "tadoru"];
 
-/// The items of `zone_store::journal` that a file outside the owners can name: the name of the
+/// The items of `zone_store::journal` that a file outside `config` and `zone-store` can name: the name of the
 /// file, and the reads of the zones that a restore froze. Each is a read.
 const JOURNAL_READS: [&str; 4] = ["FILE", "frozen_zones", "FrozenJournal", "FrozenAtRestore"];
 
-/// A `pub use` of an item of the crate, outside the crate: the file, the path as the scan reads it
-/// (with `crate::journal` for `zone_store::journal` in `config`), and why a public path stays. A
+/// A `pub use` or a `pub type` of an item of the crate, outside the crate: the file, the path as
+/// the scan reads it, and why a public path stays. A
 /// public re-export puts the item at a path that a caller names and that the scan cannot see.
 const PUB_USES: &[(&str, &str, &str)] = &[
     (
@@ -342,8 +343,9 @@ enum Token {
     Mark(char),
 }
 
-/// The tokens of `code`: identifiers, and the marks `:` `{` `}` `,` `*`, and `;`. Other characters
-/// split words and show as a `;`, which no path crosses.
+/// The tokens of `code`: identifiers, and the marks `:` `{` `}` `,` `*` `=` and `;`. Other
+/// characters split words and show as a `~`, which no path crosses. A raw identifier, `r#name`,
+/// reads as `name`.
 fn tokens(code: &str) -> Vec<Token> {
     let mut found = Vec::new();
     let mut word = String::new();
@@ -352,33 +354,54 @@ fn tokens(code: &str) -> Vec<Token> {
             found.push(Token::Word(std::mem::take(word)));
         }
     };
-    for c in code.chars() {
+    let chars: Vec<char> = code.chars().collect();
+    let mut at = 0;
+    while at < chars.len() {
+        let c = chars[at];
+        at += 1;
         if c.is_alphanumeric() || c == '_' {
-            word.push(c);
+            let raw = word.is_empty()
+                && c == 'r'
+                && chars.get(at) == Some(&'#')
+                && chars
+                    .get(at + 1)
+                    .is_some_and(|next| next.is_alphabetic() || *next == '_');
+            if raw {
+                at += 1;
+            } else {
+                word.push(c);
+            }
             continue;
         }
         flush(&mut word, &mut found);
         match c {
-            ':' | '{' | '}' | ',' | '*' => found.push(Token::Mark(c)),
+            ':' | '{' | '}' | ',' | '*' | '=' | ';' => found.push(Token::Mark(c)),
             c if c.is_whitespace() => {}
-            _ => found.push(Token::Mark(';')),
+            _ => found.push(Token::Mark('~')),
         }
     }
     flush(&mut word, &mut found);
     found
 }
 
-/// The words that can come before a `::` that starts a path: such a `::` names a crate, not a
-/// module of the name before it.
-const KEYWORDS: [&str; 14] = [
-    "use", "pub", "in", "as", "return", "let", "mut", "ref", "if", "else", "match", "move", "impl",
-    "for",
+/// The keywords of Rust that no path segment can be, so a `::` after one starts a path at the crate
+/// root of the edition. `crate`, `self` and `super` are segments and are not here.
+const KEYWORDS: &[&str] = &[
+    "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "do", "dyn",
+    "else", "enum", "extern", "false", "final", "fn", "for", "gen", "if", "impl", "in", "let",
+    "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref", "return",
+    "static", "struct", "trait", "true", "try", "type", "typeof", "unsafe", "unsized", "use",
+    "virtual", "where", "while", "yield",
 ];
 
 /// What a use of the crate names, as paths below `zone_store`: a path of no segment is the crate
 /// alone, a last segment `*` is a glob, and `as` after the crate is its rename (`"as"`).
 fn named(code: &str) -> Vec<Vec<String>> {
-    let tokens = tokens(code);
+    named_in(&tokens(code))
+}
+
+/// What the tokens name below `zone_store`, as [`named`] reads them.
+fn named_in(tokens: &[Token]) -> Vec<Vec<String>> {
     let mut found = Vec::new();
     for (at, token) in tokens.iter().enumerate() {
         if *token != Token::Word("zone_store".to_owned()) {
@@ -396,7 +419,12 @@ fn named(code: &str) -> Vec<Vec<String>> {
         match tokens.get(at + 1) {
             Some(Token::Word(word)) if word == "as" => found.push(vec!["as".to_owned()]),
             Some(Token::Mark(':')) if tokens.get(at + 2) == Some(&Token::Mark(':')) => {
-                let (paths, _) = tree(&tokens, at + 3, &[]);
+                // A path cut right after `zone_store::`, as `zone_store::$module::write` in a macro,
+                // names the crate and no more.
+                let (paths, _) = tree(tokens, at + 3, &[]);
+                if paths.is_empty() {
+                    found.push(Vec::new());
+                }
                 found.extend(paths);
             }
             _ => found.push(Vec::new()),
@@ -460,33 +488,75 @@ fn owned(shown: &str) -> bool {
     shown.starts_with(OWNER)
 }
 
-/// The code of `source` as the scan reads it. In `config` the private aliases `crate::journal` and
-/// `crate::zone_clock` stand for the paths of the crate, so they read as `zone_store::` paths.
-fn read_as(shown: &str, source: &str) -> String {
-    let code = code(source);
-    if !shown.starts_with(CONFIG) {
-        return code;
-    }
-    let mut code = code;
-    for module in ["journal", "zone_clock", "learned_stubs"] {
-        code = code.replace(
-            &format!("crate::{module}"),
-            &format!("zone_store::{module}"),
-        );
-    }
-    code
-}
-
-/// The paths of each `pub use` of `code`, below no prefix: a public re-export. A `pub(crate) use`
-/// has a bracket after `pub` and is not one.
-fn pub_uses(code: &str) -> Vec<Vec<String>> {
+/// What each `pub use` and each `pub type` of `code` makes public, as paths from its start: a
+/// `pub use` gives the paths of its tree (a leading `::` is skipped), and a `pub type` gives the
+/// paths below `zone_store` in what it aliases. A `pub(crate) use` has a bracket after `pub` and
+/// is neither. The first element says which of the two it is.
+fn publics(code: &str) -> Vec<(&'static str, Vec<String>)> {
     let tokens = tokens(code);
     let mut found = Vec::new();
-    for at in 0..tokens.len().saturating_sub(1) {
-        if tokens[at] == Token::Word("pub".to_owned())
-            && tokens[at + 1] == Token::Word("use".to_owned())
-        {
-            found.extend(tree(&tokens, at + 2, &[]).0);
+    let word = |at: usize, text: &str| tokens.get(at) == Some(&Token::Word(text.to_owned()));
+    for at in 0..tokens.len() {
+        if !word(at, "pub") {
+            continue;
+        }
+        if word(at + 1, "use") {
+            let mut start = at + 2;
+            if tokens.get(start) == Some(&Token::Mark(':'))
+                && tokens.get(start + 1) == Some(&Token::Mark(':'))
+            {
+                start += 2;
+            }
+            found.extend(
+                tree(&tokens, start, &[])
+                    .0
+                    .into_iter()
+                    .map(|path| ("use", path)),
+            );
+        } else if word(at + 1, "type") {
+            let rest = &tokens[(at + 2).min(tokens.len())..];
+            let Some(equals) = rest.iter().position(|token| *token == Token::Mark('=')) else {
+                continue;
+            };
+            let after = &rest[equals + 1..];
+            let end = after
+                .iter()
+                .position(|token| *token == Token::Mark(';'))
+                .unwrap_or(after.len());
+            found.extend(
+                named_in(&after[..end])
+                    .into_iter()
+                    .map(|path| ("type", path)),
+            );
+        }
+    }
+    found
+}
+
+/// The module names of `zone-store` that `config` once held as aliases, and that no path of it
+/// may start with now.
+const MODULES: [&str; 3] = ["journal", "zone_clock", "learned_stubs"];
+
+/// The places in `code` where a module of `zone-store` is named without `zone_store`: through
+/// `crate::`, `super::` or `self::`, or at the start of a path. Only `config` is read this way.
+fn aliases(code: &str) -> Vec<String> {
+    let tokens = tokens(code);
+    let mut found = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        let Token::Word(name) = token else { continue };
+        let followed = tokens.get(at + 1) == Some(&Token::Mark(':'))
+            && tokens.get(at + 2) == Some(&Token::Mark(':'));
+        if !MODULES.contains(&name.as_str()) || !followed {
+            continue;
+        }
+        let before = |back: usize| at.checked_sub(back).map(|index| &tokens[index]);
+        let after_colons =
+            before(1) == Some(&Token::Mark(':')) && before(2) == Some(&Token::Mark(':'));
+        let own = !after_colons
+            || matches!(before(3), Some(Token::Word(root))
+                if ["crate", "super", "self"].contains(&root.as_str()));
+        if own {
+            found.push(name.clone());
         }
     }
     found
@@ -513,24 +583,36 @@ fn faults(shown: &str, source: &str, used: &mut BTreeSet<(usize, usize)>) -> Vec
         return Vec::new();
     }
     let mut bad = Vec::new();
-    let code = read_as(shown, source);
+    let code = code(source);
     let in_config = shown.starts_with(CONFIG);
-    for path in pub_uses(&code) {
-        let text = path.join("::");
-        let of_the_crate = path.first().is_some_and(|first| {
-            first == "zone_store"
-                || (in_config
-                    && ["journal", "zone_clock", "learned_stubs"].contains(&first.as_str()))
-        });
-        if of_the_crate
-            && !PUB_USES
-                .iter()
-                .any(|(file, held, _)| *file == shown && *held == text)
-        {
+    if in_config {
+        for name in aliases(&code) {
             bad.push(format!(
-                "{shown}: `pub use {text}` puts an item of zone-store at a public path of this \
-                 crate. Name `zone_store` where it is used, or list it in PUB_USES with a reason"
+                "{shown}: names the module `{name}` of zone-store without `zone_store`, an alias \
+                 that the scan cannot follow. Name `zone_store::{name}` in full"
             ));
+        }
+    }
+    for (kind, path) in publics(&code) {
+        // A `pub use` shows its whole path, and a `pub type` the path below `zone_store`.
+        let text = match (kind, path.split_first()) {
+            ("use", Some((first, rest))) if first == "zone_store" => {
+                format!("zone_store::{}", rest.join("::"))
+            }
+            ("type", _) => format!("zone_store::{}", path.join("::")),
+            _ => continue,
+        };
+        match PUB_USES
+            .iter()
+            .position(|(file, held, _)| *file == shown && *held == text)
+        {
+            Some(index) => {
+                used.insert((usize::MAX, index));
+            }
+            None => bad.push(format!(
+                "{shown}: `pub {kind}` of `{text}` puts an item of zone-store at a public path of \
+                 this crate. Name `zone_store` where it is used, or list it in PUB_USES with a reason"
+            )),
         }
     }
     for path in named(&code) {
@@ -544,7 +626,6 @@ fn faults(shown: &str, source: &str, used: &mut BTreeSet<(usize, usize)>) -> Vec
             }
             [first] if FREE.contains(&first.as_str()) => {}
             [first, ..] if FREE.contains(&first.as_str()) => {}
-            [_] if ALIASES.contains(&shown) => {}
             [module] => bad.push(format!(
                 "{shown}: names the module `{module}` alone, so a later line can name a write the \
                  scan cannot see. Name the item in full"
@@ -694,9 +775,14 @@ fn only_the_listed_crates_name_the_writes_of_the_zone_files() {
             }
         }
     }
+    for (index, (file, path, reason)) in PUB_USES.iter().enumerate() {
+        if !used.contains(&(usize::MAX, index)) {
+            idle.push(format!("`{file}` has no `pub` of `{path}` ({reason})"));
+        }
+    }
     assert!(
         idle.is_empty(),
-        "WRITES lets a place name a write, and no file there does:\n{}",
+        "WRITES or PUB_USES lets a place name an item, and no file there does:\n{}",
         idle.join("\n")
     );
 }
@@ -747,7 +833,7 @@ fn only_the_listed_crates_take_zone_store() {
 #[test]
 fn a_source_that_breaks_the_rule_fails() {
     let place = "crates/state/src/thing.rs";
-    let fixtures: [(&str, &str, &str); 21] = [
+    let fixtures: [(&str, &str, &str); 24] = [
         (
             "a write of the journal",
             "fn f() { zone_store::journal::Journal::create(); }",
@@ -759,7 +845,7 @@ fn a_source_that_breaks_the_rule_fails() {
             "not a read",
         ),
         (
-            "a write of the journal in nested groups",
+            "the module alone in nested groups",
             "use zone_store::{journal::{self, frozen_zones}, zones};",
             "alone",
         ),
@@ -837,6 +923,21 @@ fn a_source_that_breaks_the_rule_fails() {
         (
             "a write through a leading path",
             "use ::zone_store::journal::Journal;",
+            "not a read",
+        ),
+        (
+            "a write after while",
+            "fn f() { while ::zone_store::journal::Journal::create() {} }",
+            "not a read",
+        ),
+        (
+            "a write after dyn",
+            "fn f(x: Box<dyn ::zone_store::journal::Journal>) {}",
+            "not a read",
+        ),
+        (
+            "a write after where",
+            "fn f<T>() where T: ::zone_store::journal::Journal {}",
             "not a read",
         ),
         (
@@ -1004,25 +1105,23 @@ fn a_renamed_entry_of_the_workspace_fails() {
     assert!(workspace_faults(plain).is_empty(), "{plain}");
 }
 
-/// A `pub use` of an item of the crate fails wherever it is, a private use passes, and `config` is
-/// held to the writes of the two other files like any crate while it may name its journal. Breaks:
-/// `pub use` read as `use`; the three aliases of `config` read as no path; `config` exempt as a
-/// whole.
+/// A public path to an item of the crate fails wherever it is, a private use of an item passes, and
+/// `config` is held to the writes of the two other files like any crate while it may name its
+/// journal. No file of `config` names a module of the crate through `crate::`, `super::` or at the
+/// start of a path. Breaks: `pub use` or `pub type` not read; a leading `::` after `pub use` not
+/// skipped; a path cut after `zone_store::` read as no path; the alias scan of `config` left out;
+/// `config` exempt as a whole; a raw identifier read as three tokens.
 #[test]
 fn a_public_path_to_the_zone_files_and_a_write_of_config_fail() {
     let lib = "crates/config/src/lib.rs";
+    let generation = "crates/config/src/generation.rs";
+    let thaw = "crates/config/src/command/thaw.rs";
     let refused = [
         (
             lib,
             "pub use zone_store::{journal, learned_stubs, zone_clock};",
             "pub use",
         ),
-        (
-            lib,
-            "pub use journal::fail_next_new_journal_for_tests;",
-            "pub use",
-        ),
-        (lib, "pub use crate::zone_clock::ZoneClock;", "pub use"),
         (
             "crates/tasks/src/learned.rs",
             "pub use zone_store::learned_stubs::write;",
@@ -1034,19 +1133,88 @@ fn a_public_path_to_the_zone_files_and_a_write_of_config_fail() {
             "pub use",
         ),
         (
-            "crates/config/src/command/thaw.rs",
+            generation,
+            "pub use ::zone_store::journal::Journal;",
+            "pub use",
+        ),
+        (
+            "crates/tasks/src/lib.rs",
+            "pub type J = zone_store::journal::Journal;",
+            "pub type",
+        ),
+        (
+            "crates/tasks/src/lib.rs",
+            "pub type W = fn() -> Option<zone_store::learned_stubs::write>;",
+            "pub type",
+        ),
+        (
+            thaw,
             "fn f() { zone_store::learned_stubs::remove_all_but(a, b); }",
             "names the write `remove_all_but`",
         ),
         (
-            "crates/config/src/command/thaw.rs",
-            "fn f() { crate::zone_clock::resume_stopped(a, b, c); }",
+            thaw,
+            "fn f() { zone_store::zone_clock::resume_stopped(a, b, c); }",
             "names the write `resume_stopped`",
         ),
         (
-            "crates/config/src/command/thaw.rs",
+            "crates/state/src/x.rs",
+            "fn f() { zone_store::learned_stubs::r#write(a, b, c); }",
+            "names the write `write`",
+        ),
+        (
+            "crates/api/src/x.rs",
+            "macro_rules! m { ($m:ident) => { zone_store::$m::write(); }; }",
+            "names the crate alone",
+        ),
+        (lib, "use zone_store::*;", "alone"),
+        (lib, "use zone_store::learned_stubs;", "alone"),
+        (lib, "use zone_store::{journal, zone_clock};", "alone"),
+        (
+            thaw,
             "use zone_store::zone_clock;\nfn f() { zone_clock::write(a, b); }",
             "alone",
+        ),
+        // The aliases of `config` that the scan must refuse, in each form.
+        (
+            generation,
+            "use crate::{zone_clock::resume_stopped};",
+            "without `zone_store`",
+        ),
+        (
+            generation,
+            "use super::zone_clock::write;",
+            "without `zone_store`",
+        ),
+        (
+            generation,
+            "use self::learned_stubs::remove;",
+            "without `zone_store`",
+        ),
+        (
+            lib,
+            "fn f() { zone_clock::resume_stopped(a, b, c); }",
+            "without `zone_store`",
+        ),
+        (
+            generation,
+            "pub use crate::{journal::Journal};",
+            "without `zone_store`",
+        ),
+        (
+            generation,
+            "pub use super::journal::Journal;",
+            "without `zone_store`",
+        ),
+        (
+            lib,
+            "pub use journal::fail_next_new_journal_for_tests;",
+            "without `zone_store`",
+        ),
+        (
+            thaw,
+            "fn f() { crate::journal::Journal::create(); }",
+            "without `zone_store`",
         ),
     ];
     for (place, source, why) in refused {
@@ -1057,15 +1225,19 @@ fn a_public_path_to_the_zone_files_and_a_write_of_config_fail() {
         );
     }
     let kept = [
-        (lib, "use zone_store::{journal, zone_clock};"),
         (lib, "pub(crate) use zone_store::zones::DIR;"),
+        (lib, "use zone_store::{CONFIG_FILE_MODE, DIRECTORY_MODE};"),
         (
-            "crates/config/src/generation.rs",
-            "pub use crate::journal::{JournalMark, ZoneMarks};",
+            generation,
+            "pub use zone_store::journal::{JournalMark, ZoneMarks};",
         ),
         (
-            "crates/config/src/command/thaw.rs",
-            "fn f() { zone_store::journal::Journal::create(); crate::journal::Journal::place(); }",
+            thaw,
+            "fn f() { zone_store::journal::Journal::create(); zone_store::journal::Journal::place(); }",
+        ),
+        (
+            thaw,
+            "fn f() { command::journal_prune::run(); a::journal::b(); }",
         ),
         (
             "crates/tasks/src/learned.rs",
@@ -1073,7 +1245,8 @@ fn a_public_path_to_the_zone_files_and_a_write_of_config_fail() {
         ),
     ];
     for (place, source) in kept {
-        let found = faults(place, source, &mut BTreeSet::new());
+        let mut used = BTreeSet::new();
+        let found = faults(place, source, &mut used);
         assert!(found.is_empty(), "{place}: {source}: {found:?}");
     }
 }
