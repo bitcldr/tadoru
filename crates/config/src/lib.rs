@@ -29,6 +29,7 @@ pub mod command;
 pub mod cross_file;
 pub mod defaults;
 pub mod error;
+pub mod gate;
 pub mod generation;
 pub mod grants;
 pub mod list_import;
