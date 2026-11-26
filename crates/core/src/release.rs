@@ -366,6 +366,7 @@ impl Prereleases {
 pub struct Newest {
     version: Version,
     newer: bool,
+    prerelease: bool,
 }
 
 impl Newest {
@@ -376,14 +377,14 @@ impl Newest {
     #[must_use]
     pub fn of(releases: &[Release], running: &Version, prereleases: Prereleases) -> Option<Self> {
         let counts_prereleases = prereleases == Prereleases::Count || running.prerelease();
-        let version = releases
+        let release = releases
             .iter()
             .filter(|release| !release.draft && (counts_prereleases || !release.prerelease))
-            .map(|release| &release.version)
-            .max()?;
+            .max_by(|a, b| a.version.cmp(&b.version))?;
         Some(Self {
-            newer: version > running,
-            version: version.clone(),
+            newer: release.version > *running,
+            version: release.version.clone(),
+            prerelease: release.prerelease,
         })
     }
 
@@ -397,6 +398,12 @@ impl Newest {
     #[must_use]
     pub fn newer(&self) -> bool {
         self.newer
+    }
+
+    /// Whether it is a pre-release, by its tag or by the flag of the feed.
+    #[must_use]
+    pub fn prerelease(&self) -> bool {
+        self.prerelease
     }
 }
 

@@ -289,6 +289,30 @@ fn a_pre_release_by_tag_or_by_flag_counts_only_where_pre_releases_count() {
     assert_eq!(newest(&set[1..2], "1.0.0", Prereleases::Skip), None);
 }
 
+/// What `Newest::prerelease` says of the newest of `releases`, counting pre-releases.
+fn newest_prerelease(releases: &[Release]) -> Option<bool> {
+    Newest::of(releases, &running("1.0.0"), Prereleases::Count).map(|newest| newest.prerelease())
+}
+
+#[test]
+fn the_newest_says_whether_it_is_a_pre_release_by_tag_or_by_flag() {
+    // A plain tag with the flag, and a tag with a part, are pre-releases.
+    assert_eq!(newest_prerelease(&[release("v2.0.0", FLAGGED)]), Some(true));
+    assert_eq!(
+        newest_prerelease(&[release("v2.0.0-rc.1", NEITHER)]),
+        Some(true)
+    );
+    // The control: a plain tag with no flag is not.
+    assert_eq!(
+        newest_prerelease(&[release("v2.0.0", NEITHER)]),
+        Some(false)
+    );
+    // It reads the flag of the newest, not of another release of the set.
+    let set = [release("v2.0.0", NEITHER), release("v1.9.0", FLAGGED)];
+    assert_eq!(newest_prerelease(&set), Some(false));
+    assert_eq!(newest_prerelease(&[]), None);
+}
+
 #[test]
 fn a_running_pre_release_counts_pre_releases_with_the_setting_off() {
     let set = [release("v1.0.0-rc.2", NEITHER), release("v0.9.0", NEITHER)];
