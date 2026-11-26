@@ -304,7 +304,10 @@ fn a_redaction_with_no_answer_still_voids() {
     };
     // A writer that takes the redaction and ends without answering.
     let writer = std::thread::spawn(move || drop(waiting.recv().unwrap()));
-    assert!(log.redact(Column::Name, false, "alice", NOW).is_err());
+    assert!(
+        log.redact(Column::Name, false, "alice", UnixMillis::new(NOW))
+            .is_err()
+    );
     writer.join().unwrap();
     assert_eq!(log.live.epoch(), 1);
 }

@@ -102,11 +102,11 @@ fn the_bands_follow_the_bucket_and_no_redaction() {
 
     telemetry
         .log
-        .redact(Column::Client, false, "test", 10)
+        .redact(Column::Client, false, "test", UnixMillis::new(10))
         .unwrap();
     telemetry
         .log
-        .redact(Column::Name, true, "test", 11)
+        .redact(Column::Name, true, "test", UnixMillis::new(11))
         .unwrap();
     assert_eq!(stored(&raw, HOUR).as_ref(), Some(&first));
 

@@ -3765,10 +3765,10 @@ mod tests {
         drop(reader);
 
         let scrubbed = Gate::hold(&what.state_root, Point::Scrubbed).unwrap();
-        let log = telemetry.log.clone();
+        let (log, at) = (telemetry.log.clone(), tadoru_core::UnixMillis::new(2));
         AFTER_DATABASES.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(move || {
-                assert_eq!(log.redact(Column::Name, true, "alice", 2).unwrap(), 10);
+                assert_eq!(log.redact(Column::Name, true, "alice", at).unwrap(), 10);
             }));
         });
         let first = dir.path().join("first.tar.gz");

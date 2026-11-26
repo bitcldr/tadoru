@@ -123,7 +123,7 @@ fn a_redaction_while_the_log_opens_sends_nothing() {
     telemetry.log.record(named(2_000));
 
     let log = telemetry.log.clone();
-    let answer = aside(move || log.redact(Column::Name, false, "tester", 5_000));
+    let answer = aside(move || log.redact(Column::Name, false, "tester", UnixMillis::new(5_000)));
     assert!(matches!(
         answer.recv_timeout(OUTER).unwrap(),
         Err(StoreError::Starting)
@@ -175,7 +175,7 @@ fn a_log_that_does_not_open_is_off() {
     assert!(matches!(store.carrying(Column::Name), Err(StoreError::Off)));
     assert!(matches!(log.fold(), Err(StoreError::Off)));
     assert!(matches!(
-        log.redact(Column::Name, false, "tester", 1),
+        log.redact(Column::Name, false, "tester", UnixMillis::new(1)),
         Err(StoreError::Off)
     ));
     log.record(named(1_000));
@@ -191,7 +191,12 @@ fn a_log_that_does_not_open_is_off() {
     assert!(opened.store.reader().is_ok());
     assert!(opened.store.carrying(Column::Name).is_ok());
     assert!(opened.log.fold().is_ok());
-    assert!(opened.log.redact(Column::Name, false, "tester", 1).is_ok());
+    assert!(
+        opened
+            .log
+            .redact(Column::Name, false, "tester", UnixMillis::new(1))
+            .is_ok()
+    );
 }
 
 /// Every row sent to a log whose database does not open is counted, while senders still send as the

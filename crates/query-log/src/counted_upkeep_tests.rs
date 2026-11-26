@@ -195,7 +195,12 @@ fn a_redaction_of_client_keeps_the_transports_of_the_counts() {
 
     telemetry
         .log
-        .redact(Column::Client, false, "a test", HOUR + 2 * HOUR_MS)
+        .redact(
+            Column::Client,
+            false,
+            "a test",
+            UnixMillis::new(HOUR + 2 * HOUR_MS),
+        )
         .unwrap();
     // A new row in each hour makes the fold rebuild both from what is left.
     telemetry

@@ -184,7 +184,7 @@ fn a_cancel_of_the_fold_ends_the_wait_while_its_thread_is_open() {
     // fold the rows that wait first, and grow the data.
     let cleared = telemetry
         .log
-        .redact(Column::Name, false, "alice", now_millis())
+        .redact(Column::Name, false, "alice", UnixMillis::new(now_millis()))
         .unwrap();
     assert_eq!(cleared, 0, "control: the redaction cleared nothing");
     wait_for_a_prune(&telemetry, "no turn pruned after the cancel");

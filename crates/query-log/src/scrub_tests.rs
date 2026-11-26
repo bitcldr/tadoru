@@ -295,7 +295,7 @@ fn redact_aside(
     let (done, answer) = std::sync::mpsc::channel();
     let log = log.clone();
     std::thread::spawn(move || {
-        let _ = done.send(log.redact(column, true, "alice", now_millis()));
+        let _ = done.send(log.redact(column, true, "alice", UnixMillis::new(now_millis())));
     });
     answer
 }
@@ -817,7 +817,7 @@ fn child_redacts_the_log() {
             .reload(Retention::default(), crate::Privacy::STORE_ALL);
         let _ = telemetry
             .log
-            .redact(Column::Name, true, "alice", now_millis());
+            .redact(Column::Name, true, "alice", UnixMillis::new(now_millis()));
     }
 }
 
@@ -1491,7 +1491,7 @@ fn a_backup_that_a_redaction_overtakes_ends_with_the_cleared_log() {
         assert_eq!(
             telemetry
                 .log
-                .redact(Column::Name, true, "alice", now_millis())
+                .redact(Column::Name, true, "alice", UnixMillis::new(now_millis()))
                 .unwrap(),
             40
         );

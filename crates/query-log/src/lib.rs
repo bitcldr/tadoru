@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use dns_proto::{InfoCode, RecordType};
 use rusqlite::{Connection, OptionalExtension, params};
 use sqlite_base::error;
-use tadoru_core::{ClientName, GroupName, Transport, Validation};
+use tadoru_core::{ClientName, GroupName, Transport, UnixMillis, Validation};
 
 use crate::checks::Checks;
 use crate::row::NameFacts;
@@ -2290,12 +2290,20 @@ impl QueryLog {
     ///
     /// A redaction of `client` before the first [`TelemetryStore::reload`] answers
     /// [`StoreError::PrivacyNotRead`], and clears and records nothing.
+    ///
+    /// `at` is the time of the redaction. A bare number is not one:
+    ///
+    /// ```compile_fail
+    /// fn f(log: &query_log::QueryLog, column: query_log::Column) {
+    ///     let _ = log.redact(column, false, "a", 1_i64);
+    /// }
+    /// ```
     pub fn redact(
         &self,
         column: Column,
         purge: bool,
         who: &str,
-        at: i64,
+        at: UnixMillis,
     ) -> Result<usize, StoreError> {
         // The same check as `fold`, so a redaction never waits behind a migration and never
         // runs later behind the caller's back.
@@ -2305,7 +2313,7 @@ impl QueryLog {
             column,
             purge,
             who: who.to_string(),
-            at,
+            at: at.value(),
             live: Arc::clone(&self.live),
             done,
         });
@@ -6417,7 +6425,7 @@ mod tests {
         assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 1);
         telemetry
             .log
-            .redact(Column::Client, false, "alice", 3000)
+            .redact(Column::Client, false, "alice", UnixMillis::new(3000))
             .unwrap();
         assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 0);
 
@@ -7236,7 +7244,7 @@ mod tests {
         // for a column nothing clears.
         telemetry
             .log
-            .redact(Column::Name, false, "alice", 3000)
+            .redact(Column::Name, false, "alice", UnixMillis::new(3000))
             .unwrap();
         assert_eq!(telemetry.store.carrying(Column::Name).unwrap(), 0);
     }
@@ -7264,7 +7272,7 @@ mod tests {
 
         telemetry
             .log
-            .redact(Column::Client, false, "alice", 3000)
+            .redact(Column::Client, false, "alice", UnixMillis::new(3000))
             .unwrap();
         assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 0);
 
@@ -7313,7 +7321,7 @@ mod tests {
         wait_for_rows(&reader, 3);
         telemetry
             .log
-            .redact(Column::Client, false, "alice", 3000)
+            .redact(Column::Client, false, "alice", UnixMillis::new(3000))
             .unwrap();
         telemetry.log.record(t::row(QueryFacts {
             via: Some(balancer),
@@ -7328,7 +7336,7 @@ mod tests {
         );
         telemetry
             .log
-            .redact(Column::Client, false, "alice", 4000)
+            .redact(Column::Client, false, "alice", UnixMillis::new(4000))
             .unwrap();
         assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 0);
 
@@ -7371,7 +7379,7 @@ mod tests {
         assert_eq!(
             telemetry
                 .log
-                .redact(Column::Name, false, "alice", 3000)
+                .redact(Column::Name, false, "alice", UnixMillis::new(3000))
                 .unwrap(),
             2
         );
@@ -7394,7 +7402,7 @@ mod tests {
         assert_eq!(
             telemetry
                 .log
-                .redact(Column::Name, false, "alice", 4000)
+                .redact(Column::Name, false, "alice", UnixMillis::new(4000))
                 .unwrap(),
             0
         );
@@ -7414,7 +7422,7 @@ mod tests {
         assert_eq!(
             telemetry
                 .log
-                .redact(Column::Name, false, "alice", 2000)
+                .redact(Column::Name, false, "alice", UnixMillis::new(2000))
                 .unwrap(),
             1
         );
@@ -7580,7 +7588,7 @@ mod tests {
 
         telemetry
             .log
-            .redact(Column::Client, false, "alice", 3000)
+            .redact(Column::Client, false, "alice", UnixMillis::new(3000))
             .unwrap();
         assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 0);
         let rows = telemetry
@@ -7729,7 +7737,7 @@ mod tests {
         // The name goes, and the group stays.
         telemetry
             .log
-            .redact(Column::Name, false, "alice", 2000)
+            .redact(Column::Name, false, "alice", UnixMillis::new(2000))
             .unwrap();
         assert_eq!(stored(&telemetry)[0].client_group.as_deref(), Some("kids"));
         assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 1);
@@ -7737,7 +7745,7 @@ mod tests {
         // The client goes, and the group with it, from the row that held the group alone.
         telemetry
             .log
-            .redact(Column::Client, false, "alice", 3000)
+            .redact(Column::Client, false, "alice", UnixMillis::new(3000))
             .unwrap();
         assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 0);
         let rows = stored(&telemetry);
@@ -7822,7 +7830,7 @@ mod tests {
         // The client goes, and the upstream stays.
         telemetry
             .log
-            .redact(Column::Client, false, "alice", 2000)
+            .redact(Column::Client, false, "alice", UnixMillis::new(2000))
             .unwrap();
         assert_eq!(
             stored(&telemetry)[0].upstream.as_deref(),
@@ -7832,7 +7840,7 @@ mod tests {
         // The name goes, and the upstream with it, from the row that held the upstream alone.
         telemetry
             .log
-            .redact(Column::Name, false, "alice", 3000)
+            .redact(Column::Name, false, "alice", UnixMillis::new(3000))
             .unwrap();
         assert_eq!(telemetry.store.carrying(Column::Name).unwrap(), 0);
         let rows = stored(&telemetry);
@@ -7912,14 +7920,14 @@ mod tests {
         // The client goes, and the path stays.
         telemetry
             .log
-            .redact(Column::Client, false, "alice", 2000)
+            .redact(Column::Client, false, "alice", UnixMillis::new(2000))
             .unwrap();
         assert_eq!(stored(&telemetry)[0].path.as_deref(), Some(PATH));
 
         // The name goes, and the path with it, from the row that held the path alone.
         let cleared = telemetry
             .log
-            .redact(Column::Name, false, "alice", 3000)
+            .redact(Column::Name, false, "alice", UnixMillis::new(3000))
             .unwrap();
         assert_eq!(cleared, 1, "the redaction counts the row of the path");
         assert_eq!(telemetry.store.carrying(Column::Name).unwrap(), 0);
@@ -7975,7 +7983,7 @@ mod tests {
         }));
         telemetry
             .log
-            .redact(Column::Client, false, "alice", 5000)
+            .redact(Column::Client, false, "alice", UnixMillis::new(5000))
             .unwrap();
         drop(telemetry.writer);
 
@@ -8740,7 +8748,7 @@ mod tests {
 
         telemetry
             .log
-            .redact(Column::Name, true, "alice", 9000)
+            .redact(Column::Name, true, "alice", UnixMillis::new(9000))
             .unwrap();
 
         let reader = telemetry.store.reader().unwrap();
@@ -8776,7 +8784,7 @@ mod tests {
         // The row goes, the way a redaction takes a name.
         telemetry
             .log
-            .redact(Column::Name, false, "alice", 3000)
+            .redact(Column::Name, false, "alice", UnixMillis::new(3000))
             .unwrap();
         // And a new row makes the hour dirty again, so it is rebuilt.
         telemetry.log.record(t::row(QueryFacts {

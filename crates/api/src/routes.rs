@@ -5552,7 +5552,7 @@ async fn redact(
 
     let who = caller.name.clone();
     let purge = asked.purge;
-    let at = now_seconds().saturating_mul(1000);
+    let at = UnixMillis::new(now_seconds().saturating_mul(1000));
     // On a blocking thread: this waits for the writer thread to reach the request,
     // and the writer is finishing whatever batch it holds.
     let clearing = tokio::task::spawn_blocking(move || {

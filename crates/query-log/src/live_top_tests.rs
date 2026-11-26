@@ -414,14 +414,14 @@ fn a_purge_reaches_the_live_read_at_once() {
         if purge {
             telemetry
                 .log
-                .redact(Column::Name, true, "alice", now)
+                .redact(Column::Name, true, "alice", UnixMillis::new(now))
                 .unwrap();
         }
         assert_eq!(read(now_millis()), (!purge, true), "purge {purge}, name");
         if purge {
             telemetry
                 .log
-                .redact(Column::Client, true, "alice", now)
+                .redact(Column::Client, true, "alice", UnixMillis::new(now))
                 .unwrap();
         }
         assert_eq!(

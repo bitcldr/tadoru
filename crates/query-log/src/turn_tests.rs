@@ -43,7 +43,7 @@ fn redact_aside(log: &QueryLog) -> std::sync::mpsc::Receiver<Result<usize, Store
     let (done, answer) = std::sync::mpsc::channel();
     let log = log.clone();
     std::thread::spawn(move || {
-        let _ = done.send(log.redact(Column::Name, false, "alice", now_millis()));
+        let _ = done.send(log.redact(Column::Name, false, "alice", UnixMillis::new(now_millis())));
     });
     answer
 }

@@ -3029,7 +3029,7 @@ fn a_redaction_over_an_hour_of_version_18_keeps_no_count_of_http3() {
     );
     telemetry
         .log
-        .redact(Column::Client, false, "alice", 5000)
+        .redact(Column::Client, false, "alice", UnixMillis::new(5000))
         .unwrap();
     drop(telemetry);
     let kept: (i64, i64, i64) = raw(dir.path())

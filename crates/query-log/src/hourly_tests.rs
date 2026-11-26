@@ -352,13 +352,17 @@ fn a_redaction_of_clients_before_the_first_reload_is_refused() {
     };
     {
         let _room = super::gate::Room::report(dir.path(), super::gate::Reported::Free(1)).unwrap();
-        let refused = telemetry.log.redact(Column::Client, false, "alice", 5000);
+        let refused = telemetry
+            .log
+            .redact(Column::Client, false, "alice", UnixMillis::new(5000));
         assert!(
             matches!(refused, Err(StoreError::PrivacyNotRead)),
             "{refused:?}"
         );
     }
-    let refused = telemetry.log.redact(Column::Client, true, "alice", 5000);
+    let refused = telemetry
+        .log
+        .redact(Column::Client, true, "alice", UnixMillis::new(5000));
     assert!(
         matches!(refused, Err(StoreError::PrivacyNotRead)),
         "{refused:?}"
@@ -369,7 +373,7 @@ fn a_redaction_of_clients_before_the_first_reload_is_refused() {
     assert_eq!(
         telemetry
             .log
-            .redact(Column::Name, false, "alice", 5000)
+            .redact(Column::Name, false, "alice", UnixMillis::new(5000))
             .unwrap(),
         2
     );
@@ -382,7 +386,7 @@ fn a_redaction_of_clients_before_the_first_reload_is_refused() {
     assert_eq!(
         telemetry
             .log
-            .redact(Column::Client, false, "alice", 6000)
+            .redact(Column::Client, false, "alice", UnixMillis::new(6000))
             .unwrap(),
         2
     );
@@ -441,7 +445,7 @@ fn a_redaction_of_clients_keeps_the_counts_of_an_hour() {
     );
     telemetry
         .log
-        .redact(Column::Client, false, "alice", 5000)
+        .redact(Column::Client, false, "alice", UnixMillis::new(5000))
         .unwrap();
     assert_eq!(telemetry.store.carrying(Column::Client).unwrap(), 0);
     telemetry
@@ -522,7 +526,7 @@ fn a_redaction_of_clients_keeps_the_count_of_http3() {
     );
     telemetry
         .log
-        .redact(Column::Client, false, "alice", 5000)
+        .redact(Column::Client, false, "alice", UnixMillis::new(5000))
         .unwrap();
     assert_eq!(transports(&telemetry), Some((1, 2)), "after the redaction");
 
@@ -542,7 +546,7 @@ fn a_redaction_of_clients_keeps_the_count_of_http3() {
     );
     telemetry
         .log
-        .redact(Column::Client, false, "alice", 5000)
+        .redact(Column::Client, false, "alice", UnixMillis::new(5000))
         .unwrap();
     telemetry
         .log

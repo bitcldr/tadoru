@@ -686,16 +686,16 @@ fn a_purge_of_name_drops_the_blocked_names() {
     };
     telemetry
         .log
-        .redact(Column::Client, true, "test", 10)
+        .redact(Column::Client, true, "test", UnixMillis::new(10))
         .unwrap();
     telemetry
         .log
-        .redact(Column::Name, false, "test", 11)
+        .redact(Column::Name, false, "test", UnixMillis::new(11))
         .unwrap();
     assert_eq!(count("stats_blocked"), 2);
     telemetry
         .log
-        .redact(Column::Name, true, "test", 12)
+        .redact(Column::Name, true, "test", UnixMillis::new(12))
         .unwrap();
     assert_eq!((count("stats_blocked"), count("stats_domains")), (0, 0));
     assert_eq!((count("stats_qtypes"), count("stats_rcodes")), (3, 3));
@@ -722,14 +722,14 @@ fn a_purge_that_fails_changes_nothing() {
         .unwrap();
     telemetry
         .log
-        .redact(Column::Name, true, "test", 10)
+        .redact(Column::Name, true, "test", UnixMillis::new(10))
         .unwrap_err();
     assert_eq!(snapshot(&connection), before);
 
     connection.execute_batch("DROP TRIGGER fail").unwrap();
     telemetry
         .log
-        .redact(Column::Name, true, "test", 11)
+        .redact(Column::Name, true, "test", UnixMillis::new(11))
         .unwrap();
     let count = |sql: &str| -> i64 { connection.query_row(sql, [], |row| row.get(0)).unwrap() };
     assert_eq!(
@@ -850,7 +850,7 @@ fn an_hour_is_exact_only_where_its_list_sums_to_its_blocks() {
     // Every hour after a purge of `name`.
     telemetry
         .log
-        .redact(Column::Name, true, "test", 10)
+        .redact(Column::Name, true, "test", UnixMillis::new(10))
         .unwrap();
     assert_eq!(exact(HOUR), (false, true));
 }
@@ -1136,7 +1136,7 @@ fn exact_says_whether_every_hour_of_the_range_holds_its_whole_list() {
     assert!(reader().top_blocked(hours(0), hours(0), 5).unwrap().exact);
     telemetry
         .log
-        .redact(Column::Name, true, "test", 10)
+        .redact(Column::Name, true, "test", UnixMillis::new(10))
         .unwrap();
     assert!(!reader().top_blocked(hours(0), hours(0), 5).unwrap().exact);
 }
