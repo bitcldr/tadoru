@@ -8016,6 +8016,7 @@
                     "failures": 6,
                     "forwarded": 590,
                     "hour": 1789134000000,
+                    "kept": "all",
                     "local": 44,
                     "p50_us": 180,
                     "p95_us": 14200,
@@ -8275,8 +8276,10 @@
                   "$ref": "#/components/schemas/TopList"
                 },
                 "example": {
+                  "kept": "one_in",
                   "names_missing": false,
                   "names_since": 1789134000000,
+                  "one_in": 10,
                   "ranks": [
                     {
                       "blocked": 0,
@@ -8396,7 +8399,8 @@
                   "$ref": "#/components/schemas/TopBlocked"
                 },
                 "example": {
-                  "exact": true,
+                  "exact": false,
+                  "kept": "one_in",
                   "names": [
                     {
                       "blocked": 412,
@@ -8408,7 +8412,8 @@
                     }
                   ],
                   "names_missing": false,
-                  "names_since": 1789134000000
+                  "names_since": 1789134000000,
+                  "one_in": 10
                 }
               }
             }
@@ -14035,7 +14040,8 @@
           "p95_us",
           "p99_us",
           "counting",
-          "behind"
+          "behind",
+          "kept"
         ],
         "properties": {
           "authoritative": {
@@ -14093,11 +14099,23 @@
             "format": "int64",
             "description": "The start of the hour, in milliseconds since the Unix epoch."
           },
+          "kept": {
+            "$ref": "#/components/schemas/Kept",
+            "description": "What the rows that `devices`, `p50_us`, `p95_us` and `p99_us` of the hour rest on were\nkept as. The counts of the hour count every question, and this says nothing of them."
+          },
           "local": {
             "type": ["integer", "null"],
             "format": "int64",
             "description": "How many answers this server wrote itself: those from a zone, and also a REFUSED or a\nSERVFAIL of its own. `local` less `authoritative` is the rest of them. Absent for an hour\nthat an older build counted.",
             "minimum": 0
+          },
+          "one_in": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The N of `kept: one_in`, from 2 to 1000. Absent for every other `kept`.",
+            "example": 10,
+            "maximum": 1000,
+            "minimum": 2
           },
           "p50_us": {
             "type": "integer",
@@ -14305,6 +14323,11 @@
             "description": "The settings of the running revision whose change waits for a restart, in the order of the\nrules of `node.toml`. Absent while none waits."
           }
         }
+      },
+      "Kept": {
+        "type": "string",
+        "description": "What the rows behind a figure were kept as, under `keep_one_row_in` of `server.toml`.\n\nA log that keeps one question in N as a row counts every other question, so the counts stay\nexact. A list, a count of devices and the percentiles of an hour rest on the rows, and a row\nkept one in N stands for N questions, so those figures are estimates.\n\n- `all`: every question is a row, so nothing is estimated.\n- `one_in`: each row was kept as one question in `one_in`, and weighs that many.\n- `mixed`: the rows were kept under more than one N, or beside questions skipped under an N that\n  no row shows, or in an hour that an older build counted while it kept one question in N.\n- `counts_alone`: no row holds an N, so the questions are counted and no list names them. They\n  are in `other` alone. Such an hour has no devices, and its percentiles come from the counts.\n\nA change between two N above 1 does not start the count of the questions again. So at each such\nchange, at most (old N - 1) + (new N - 1) questions, on both sides of the change, can be counted\nin an hour whose rows show the other N, or in an hour of counts alone. The first hour reads\n`one_in` with the N of its rows. A range that holds the hour of counts alone and hours of the\nother N reads `one_in` with that N.",
+        "enum": ["all", "one_in", "mixed", "counts_alone"]
       },
       "LastAttempt": {
         "type": "object",
@@ -19032,11 +19055,15 @@
       "TopBlocked": {
         "type": "object",
         "description": "The names with the most blocked questions across a range.",
-        "required": ["names", "exact", "names_missing"],
+        "required": ["names", "exact", "names_missing", "kept"],
         "properties": {
           "exact": {
             "type": "boolean",
             "description": "Whether the list is the whole truth. Each hour keeps its 1000 most blocked names, so a\nname that was 1001st in each of many hours can have the most blocks in the range and still\nbe missing. It is `false` where any hour of the range holds a partial list or none: more\nthan 1000 blocked names in an hour, an hour that an older build counted, an hour counted\nwith `store_names` off, or an hour whose names a purge of `name` dropped. It is `false`\ntoo for a current hour that the answer took from what was folded of it while rows of it\nwait: an hour of more than 30 000 rows, or a read that waited a second for another count.\nAnd it is `false` for an hour of a log that keeps one question in N (`keep_one_row_in`\nabove 1): its list stands for questions that no row holds."
+          },
+          "kept": {
+            "$ref": "#/components/schemas/Kept",
+            "description": "What the rows that the list rests on were kept as, over the range: `all` where every\nquestion is a row, `one_in` where each row was kept as one question in `one_in` and weighs\nthat many, so the list is an estimate, `mixed` where the rows of the range were kept under\nmore than one N, and `counts_alone` where no row of the range holds an N, so its questions\nare in `other` alone. The totals of the list stay exact. A change between two N above 1 can\nleave a few questions counted in an hour whose rows show the other N, or in an hour of\ncounts alone, so a range can read `one_in` with one N, as `Kept` says."
           },
           "names": {
             "type": "array",
@@ -19055,6 +19082,14 @@
             "format": "int64",
             "description": "The start of the oldest hour of the range whose list names a blocked name, in milliseconds\nsince the Unix epoch, as on `GET /api/stats/top`. Absent where no hour of the range names\none.",
             "example": 1789134000000
+          },
+          "one_in": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The N of `kept: one_in`, from 2 to 1000. Absent for every other `kept`.",
+            "example": 10,
+            "maximum": 1000,
+            "minimum": 2
           }
         }
       },
@@ -19066,8 +19101,12 @@
       "TopList": {
         "type": "object",
         "description": "The busiest names or clients across a range, and how far back the list names them.",
-        "required": ["ranks", "names_missing"],
+        "required": ["ranks", "names_missing", "kept"],
         "properties": {
+          "kept": {
+            "$ref": "#/components/schemas/Kept",
+            "description": "What the rows that the list rests on were kept as, over the range: `all` where every\nquestion is a row, `one_in` where each row was kept as one question in `one_in` and weighs\nthat many, so the list is an estimate, `mixed` where the rows of the range were kept under\nmore than one N, and `counts_alone` where no row of the range holds an N, so its questions\nare in `other` alone. The totals of the list stay exact. A change between two N above 1 can\nleave a few questions counted in an hour whose rows show the other N, or in an hour of\ncounts alone, so a range can read `one_in` with one N, as `Kept` says."
+          },
           "names_missing": {
             "type": "boolean",
             "description": "Whether an hour of the range after `names_since` had questions and its list names no key:\nit holds no list, because `store_names` or `store_clients` was off then or a purge cleared\nit, or `other` alone, because its questions named nothing, or because the log keeps one\nquestion in N (`keep_one_row_in` above 1) and kept no row of the hour. Its questions are in\n`other` alone. The hour that holds now counts as for `names_since`. False where `names_since` is\nabsent: then no hour names a key.",
@@ -19078,6 +19117,14 @@
             "format": "int64",
             "description": "The start of the oldest hour of the range whose list names a key, in milliseconds since\nthe Unix epoch: a name, or an address for `kind=clients`. An hour before it holds no list,\nso its questions are in `other` alone. An hour after it can hold none either. A list goes\nfor its share of `retention_mib`, oldest hour first, and an hour counted with `store_names`\nor `store_clients` off, or a purge, leaves one out. Absent where no hour of the range names\na key. The hour that holds now counts where the answer counted it from the query log. A\nquiet hour has no list either, so names were lost only where `GET /api/stats/hourly` shows\nan hour with questions before it, or where `names_missing` is true.",
             "example": 1789134000000
+          },
+          "one_in": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The N of `kept: one_in`, from 2 to 1000. Absent for every other `kept`.",
+            "example": 10,
+            "maximum": 1000,
+            "minimum": 2
           },
           "ranks": {
             "type": "array",

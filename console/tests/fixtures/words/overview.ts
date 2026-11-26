@@ -95,11 +95,11 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ["overview.top.noBlocked", "No blocked queries in this range"],
   [
     "overview.top.blockedSince",
-    "The list counts from {{time}} on. An older Tadoru release kept no list for the hours before it. The size of the query log, the privacy settings or a clear can also take a list.",
+    'The list counts from {{time}} on. An older Tadoru release kept no list for the hours before it. The size of the query log, the privacy settings or a clear can also take a list, and so can "Keep one query in", which can keep no row of them.',
   ],
   [
     "overview.top.blockedNone",
-    "This range has no list. An older Tadoru release kept none for its hours. The size of the query log, the privacy settings or a clear can also take a list.",
+    'This range has no list. An older Tadoru release kept none for its hours. The size of the query log, the privacy settings or a clear can also take a list, and so can "Keep one query in", which can keep no row of them.',
   ],
   [
     "overview.top.blockedMissing",
@@ -108,11 +108,11 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ["overview.top.blockedInexact", "Some hours of this range hold only part of their blocked names, or none."],
   [
     "overview.top.reachSince",
-    "The list counts from {{time}} on. Older hours lost their lists to the size of the query log, to the privacy settings or to a clear in the query log.",
+    'The list counts from {{time}} on. Older hours lost their lists to the size of the query log, to the privacy settings, to a clear in the query log, or to "Keep one query in", which can keep no row of them.',
   ],
   [
     "overview.top.reachNone",
-    "This range has no list. Its hours lost their lists to the size of the query log, to the privacy settings or to a clear in the query log.",
+    'This range has no list. Its hours lost their lists to the size of the query log, to the privacy settings, to a clear in the query log, or to "Keep one query in", which can keep no row of them.',
   ],
   [
     "overview.top.reachMissing",
@@ -222,8 +222,26 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ["overview.devicesUncounted", "{{count, number}} hours were not counted."],
   [
     "overview.devicesNote",
-    "Some hours with queries have no count of devices. An older Tadoru release did not record it, or the privacy settings left it out.",
+    'Some hours with queries have no count of devices. An older Tadoru release did not record it, the privacy settings left it out, no query of the hour names a device, or "Keep one query in" kept no row in the hour.',
   ],
+  [
+    "overview.sample.one",
+    "These figures are estimates. The query log keeps one query in {{n, number}} as a row, and each kept query stands for {{n, number}} queries. The counts of the page stay exact.",
+  ],
+  [
+    "overview.sample.mixed",
+    'These figures are estimates. "Keep one query in" was not the same for the whole range, some hours kept no row, or an older Tadoru release did not record how its rows were kept. The counts of the page stay exact.',
+  ],
+  ["overview.sample.unknown", "These figures are estimates. The counts of the page stay exact."],
+  [
+    "overview.sample.alone",
+    'No list names the queries of this range. The query log kept no row of them, because "Keep one query in" was above 1. The counts of the page stay exact.',
+  ],
+  [
+    "overview.sample.devices",
+    "In some hours, the query log kept only some of its queries as rows. Those hours count only the devices of the kept rows, so the real number can be higher.",
+  ],
+  ["overview.sample.devicesTip", "Kept rows only"],
   ["overview.qtypes", "Record types"],
   ["overview.transports", "Transports"],
   ["overview.noQueries", "No queries in this range"],

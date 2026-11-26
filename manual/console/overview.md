@@ -184,6 +184,8 @@ up over a range." means that the hours before 14:00 have no times. The ranges "7
 include the date. "Some hours of this range have no times." means that some later hours have no
 times.
 
+The times count every query, also where "Keep one query in" is above 1.
+
 The newest hour of the range is still being counted, so the times can change at the next refresh.
 In a very busy hour, or a short time after a restart of the server, the times can be a few minutes
 behind the query log. A gray line under the three times then says "The times of the newest hours
@@ -254,8 +256,9 @@ counts once for each address. So a phone that changes its IPv6 address can count
 Some hours have queries, but no count of devices. Such an hour has no bar. A light gray band fills
 its height, and the legend names the band "Not counted". Its box says "Not counted" too. An hour
 with no queries has no bar and no band. A gray line under the chart then says "Some hours with
-queries have no count of devices. An older Tadoru release did not record it, or the privacy settings
-left it out.". An older release of Tadoru did not record the count of devices. The server also
+queries have no count of devices. An older Tadoru release did not record it, the privacy settings
+left it out, no query of the hour names a device, or "Keep one query in" kept no row in the
+hour.". An older release of Tadoru did not record the count of devices. The server also
 counts no devices while "Store the clients" is off in the DNS settings. If no hour of the range has
 a count, this line takes the place of the chart. If the range has no queries, the panel says "No
 queries in this range".
@@ -320,11 +323,12 @@ those hours.
 When a list misses the queries of some hours, a gray line under the list says so:
 
 - "The list counts from 10:00 on. Older hours lost their lists to the size of the query log, to
-  the privacy settings or to a clear in the query log." Some hours with queries before 10:00 have no list. The cards still count
+  the privacy settings, to a clear in the query log, or to "Keep one query in", which can keep no row of them." Some hours with queries before 10:00 have no list. The cards still count
   their queries. In the ranges "7 days" and "30 days", the line gives the date
   too, for example "2026-10-30 10:00".
 - "This range has no list. Its hours lost their lists to the size of the query log, to the
-  privacy settings or to a clear in the query log." No hour of the range has a list. This line takes the place of the rows.
+  privacy settings, to a clear in the query log, or to "Keep one query in", which can keep no row
+  of them." No hour of the range has a list. This line takes the place of the rows.
 - "Some hours after 10:00 lost their lists to the privacy settings, to a clear in the query log,
   or to "Keep one query in", which can keep no row of them." The list starts at 10:00, but some
   later hours with queries have no list. For example, "Store the names" or "Store the clients"
@@ -340,12 +344,14 @@ blocked nothing in its first hours gives no line. The list has its own lines. Th
 on" and the line "Some hours after 10:00 have no list" can show together, as on the other lists:
 
 - "The list counts from 10:00 on. An older Tadoru release kept no list for the hours before it. The
-  size of the query log, the privacy settings or a clear can also take a list." Some hours with
+  size of the query log, the privacy settings or a clear can also take a list, and so can "Keep one
+  query in", which can keep no row of them." Some hours with
   blocked queries before 10:00 have no list of blocked names. Right after an upgrade, the older
   hours have no such list, because the older release kept none. "A clear" is "Clear names" in the
   query log.
 - "This range has no list. An older Tadoru release kept none for its hours. The size of the query
-  log, the privacy settings or a clear can also take a list." No hour of the range has a list of
+  log, the privacy settings or a clear can also take a list, and so can "Keep one query in", which
+  can keep no row of them." No hour of the range has a list of
   blocked names. This line takes the place of the rows.
 - "Some hours after 10:00 have no list. An older Tadoru release kept none for them. The privacy
   settings or a clear can also take a list, and so can "Keep one query in", which can keep no row
@@ -360,6 +366,43 @@ on" and the line "Some hours after 10:00 have no list" can show together, as on 
   line can also stand for the first or the second line: an hour before 10:00, or a range with no
   list. An older Tadoru server that does not check the later hours gives this line in
   place of the third line.
+
+## Lists and devices from a sample
+
+With "Keep one query in" above 1 in the DNS settings, the query log keeps one query in N as a row
+and only counts the others. Every count of the page stays exact: the cards, the chart of queries,
+the donuts and the times of "Response time" count every query, so they have no note. These parts
+come from the kept rows alone, so they can be estimates:
+
+- The three top lists. Under the rows, a gray line says so. With "Keep one query in" at 10, it
+  says "These figures are estimates. The query log keeps one query in 10 as a row, and each kept
+  query stands for 10 queries. The counts of the page stay exact." If the range held rows kept
+  under more than one number, the line says "These figures are estimates. "Keep one query in" was
+  not the same for the whole range, some hours kept no row, or an older Tadoru release did not
+  record how its rows were kept. The counts of the page stay exact." Where the query log keeps
+  every query, the lists have no such line. A list with no row never shows this line: it says "No
+  queries in this range".
+- The chart "Active devices per hour". An hour in which the log kept only some of its queries as
+  rows counts the devices of the kept rows alone, so the real number can be higher. A gray line
+  under the chart says "In some hours, the query log kept only some of its queries as rows. Those
+  hours count only the devices of the kept rows, so the real number can be higher." The box of such
+  an hour adds the gray line "Kept rows only". The bars keep their color.
+- If the log kept no row of a range, no list names its queries. The list then says "No list names
+  the queries of this range. The query log kept no row of them, because "Keep one query in" was
+  above 1. The counts of the page stay exact." It shows only where none of the lines about the
+  hours above shows, because those lines name "Keep one query in" as a cause too. The list can
+  still hold the rows of updates and zone transfers, which the log always keeps, and then the line
+  shows under them. An hour of this kind has no count of devices, so the chart marks it "Not
+  counted".
+
+The page does not say how much a figure can be off. The server states a limit: when you change
+"Keep one query in" from one number above 1 to another, the count does not start again. So at each
+such change, up to (old number - 1) + (new number - 1) queries can count in an hour whose rows
+were kept under the other number, or in an hour with counts and no rows. A range that holds such an
+hour and hours of one other number still reads as that number. The number in the line is the number
+of the rows, not a promise that every query of the range was kept under it. A search by name or by
+client in the query log finds the kept rows only. See
+[Keeping one row in N](../server/query-log.md#keeping-one-row-in-n) for the rule of the server.
 
 ## How answered
 

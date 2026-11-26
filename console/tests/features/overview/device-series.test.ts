@@ -7,6 +7,7 @@ import {
   deviceSeries,
   devicesEmpty,
   devicesNote,
+  devicesSampleNote,
   devicesSummary,
   pointAt,
   uncountedSpans,
@@ -30,6 +31,7 @@ function hour(time: number, counts: Partial<Hour>): Hour {
     p50_us: 0,
     p95_us: 0,
     p99_us: 0,
+    kept: "all",
     ...counts,
   }
 }
@@ -37,9 +39,9 @@ function hour(time: number, counts: Partial<Hour>): Hour {
 test("the devices have one point per hour from `from` to `to`", () => {
   const hours = [hour(at(1), { queries: 30, devices: 4 })]
   assert.deepEqual(deviceSeries(hours, START, at(2) + 1234), [
-    { hour: at(0), devices: 0 },
-    { hour: at(1), devices: 4 },
-    { hour: at(2), devices: 0 },
+    { hour: at(0), devices: 0, sampled: false },
+    { hour: at(1), devices: 4, sampled: false },
+    { hour: at(2), devices: 0, sampled: false },
   ])
 })
 
@@ -48,8 +50,8 @@ test("the devices have one point per hour from `from` to `to`", () => {
 test("an hour with questions and no count of devices is not known, and an hour with none is 0", () => {
   const hours = [hour(at(0), { queries: 12 }), hour(at(1), { queries: 0 })]
   assert.deepEqual(deviceSeries(hours, START, at(1)), [
-    { hour: at(0), devices: null },
-    { hour: at(1), devices: 0 },
+    { hour: at(0), devices: null, sampled: false },
+    { hour: at(1), devices: 0, sampled: false },
   ])
 })
 
@@ -91,8 +93,8 @@ test("uncountedSpans gives each run of hours that were not counted, oldest first
 // label, so an hour that was not counted still has its tip, with "Not counted".
 test("pointAt gives the point of the active hour, also for an hour that was not counted", () => {
   const points = deviceSeries([hour(at(1), { queries: 5 }), hour(at(2), { queries: 5, devices: 3 })], START, at(2))
-  assert.deepEqual(pointAt(points, at(1)), { hour: at(1), devices: null })
-  assert.deepEqual(pointAt(points, String(at(2))), { hour: at(2), devices: 3 })
+  assert.deepEqual(pointAt(points, at(1)), { hour: at(1), devices: null, sampled: false })
+  assert.deepEqual(pointAt(points, String(at(2))), { hour: at(2), devices: 3, sampled: false })
   assert.equal(pointAt(points, undefined), undefined)
   assert.equal(pointAt(points, at(9)), undefined)
 })
@@ -162,4 +164,32 @@ test("each word of the devices panel has a text", () => {
   ]) {
     assert.equal(typeof english(key), "string", key)
   }
+})
+
+// The count of an hour rests on its kept rows, so it can be lower than the truth.
+test("an hour is sampled where it has a count and kept is not all", () => {
+  const points = deviceSeries(
+    [
+      hour(at(0), { queries: 10, devices: 2, kept: "all" }),
+      hour(at(1), { queries: 10, devices: 2, kept: "one_in", one_in: 10 }),
+      hour(at(2), { queries: 10, devices: 2, kept: "mixed" }),
+      hour(at(3), { queries: 10, devices: 2, kept: "counts_alone" }),
+      hour(at(4), { queries: 10, kept: "counts_alone" }),
+      hour(at(5), { queries: 0, kept: "one_in", one_in: 10 }),
+    ],
+    at(0),
+    at(6),
+  )
+  assert.deepEqual(
+    points.map((point) => point.sampled),
+    [false, true, true, true, false, false, false],
+  )
+  assert.deepEqual(devicesSampleNote(points), { key: "overview.sample.devices", values: {} })
+  assert.equal(devicesSampleNote(points.filter((point) => !point.sampled)), null)
+})
+
+test("the note of hours that were not counted names the sample as a cause", () => {
+  const note = String(english("overview.devicesNote"))
+  assert.match(note, /no query of the hour names a device/)
+  assert.match(note, /"Keep one query in" kept no row in the hour/)
 })

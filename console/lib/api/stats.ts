@@ -27,6 +27,9 @@ export type TopRanks = Gen.TopList
 // names.
 export type TopBlocked = Gen.TopBlocked
 export type BlockedRank = Gen.BlockedRank
+// How the rows behind a list, a count of devices or a percentile were kept, under `keep_one_row_in`:
+// `all`, `one_in` with `one_in` as N, `mixed`, or `counts_alone`, where no row holds the questions.
+export type Kept = Gen.Kept
 
 // A time range in milliseconds since the Unix epoch. Both ends are inside.
 export type Range = { from: number; to: number }

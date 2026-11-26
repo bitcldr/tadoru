@@ -33,6 +33,9 @@ type ListPanelProps<T> = {
   // The hours that the list does not name, older hours first. A list with no row has at most
   // one, and shows it in place of the line of an empty list.
   notes: readonly Phrase[]
+  // The note that the rows are an estimate. It shows under the rows only, never in the place of an
+  // empty list.
+  sample: Phrase | null
   // The line of a list with no row and no note.
   empty: string
   columns: readonly Column<T>[]
@@ -54,6 +57,8 @@ type TopTableProps = {
   panel: Panel<TopRow[]>
   // The hours that the list does not name, older hours first (`listNotes`).
   notes: readonly Phrase[]
+  // The note of a list that rests on a sample (`listSample`), or null.
+  sample?: Phrase | null
   range: OverviewRange
   retry: Retry
 }
@@ -61,7 +66,16 @@ type TopTableProps = {
 // One top list of the overview: the key, its queries, and the share that a
 // blocklist answered. Names and addresses use the mono face. A device that
 // clients.toml names shows its name, with its address under it in gray.
-export function TopTable({ title, list, deviceNames = null, panel, notes, range, retry }: TopTableProps) {
+export function TopTable({
+  title,
+  list,
+  deviceNames = null,
+  panel,
+  notes,
+  sample = null,
+  range,
+  retry,
+}: TopTableProps) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
   const columns = useMemo<Column<TopRow>[]>(() => {
@@ -96,6 +110,7 @@ export function TopTable({ title, list, deviceNames = null, panel, notes, range,
       title={title}
       panel={panel}
       notes={notes}
+      sample={sample}
       empty={t("overview.noQueries")}
       columns={columns}
       tall={list === "devices"}
@@ -120,11 +135,13 @@ type BlockedTableProps = {
   panel: Panel<BlockedRow[]>
   // The hours that the list does not name, and whether it can miss names (`blockedListNotes`).
   notes: readonly Phrase[]
+  // The note of a list that rests on a sample (`listSample`), or null.
+  sample?: Phrase | null
   retry: Retry
 }
 
 // The top blocked names: the name, and how many of its questions a blocklist answered.
-export function BlockedTable({ panel, notes, retry }: BlockedTableProps) {
+export function BlockedTable({ panel, notes, sample = null, retry }: BlockedTableProps) {
   const { t, i18n } = useTranslation()
   const lang = i18n.language
   const columns = useMemo<Column<BlockedRow>[]>(
@@ -145,6 +162,7 @@ export function BlockedTable({ panel, notes, retry }: BlockedTableProps) {
       title={t("overview.top.blocked")}
       panel={panel}
       notes={notes}
+      sample={sample}
       empty={t("overview.top.noBlocked")}
       columns={columns}
       retry={retry}
@@ -153,11 +171,12 @@ export function BlockedTable({ panel, notes, retry }: BlockedTableProps) {
 }
 
 // The frame of a top list: its title, its states, its rows, and a gray line under the rows for
-// each note.
+// each note, and for the sample.
 function ListPanel<T extends { key: string }>({
   title,
   panel,
   notes,
+  sample,
   empty,
   columns,
   tall = false,
@@ -165,6 +184,7 @@ function ListPanel<T extends { key: string }>({
 }: ListPanelProps<T>) {
   const { t } = useTranslation()
   const noteTexts = notes.map((note) => t(note.key, note.values))
+  const sampleText = sample ? t(sample.key, sample.values) : null
   return (
     <PanelSection title={title} className="gap-2">
       <PanelState
@@ -177,7 +197,7 @@ function ListPanel<T extends { key: string }>({
         {(rows) => (
           <>
             <Rows title={title} columns={columns} rows={rows} tall={tall} />
-            {noteTexts.map((text) => (
+            {[...noteTexts, ...(sampleText ? [sampleText] : [])].map((text) => (
               <p key={text} className="text-muted-foreground text-sm">
                 {text}
               </p>

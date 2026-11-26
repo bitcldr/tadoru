@@ -50,6 +50,7 @@ const BUILT = [
   "overview.series.",
   "overview.meaning.",
   "overview.top.",
+  "overview.sample.",
   "overview.donut.",
   "overview.typeParts.",
   "overview.codeParts.",

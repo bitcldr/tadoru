@@ -50,6 +50,7 @@ function hour(index: number, counts: Partial<Hour>): Hour {
     p50_us: 0,
     p95_us: 0,
     p99_us: 0,
+    kept: "all",
     ...counts,
   }
 }
@@ -208,4 +209,49 @@ test("the chart of queries has no note where its counts are not behind, or befor
   const sections = [...document.querySelectorAll("section")]
   assert.equal(sections.length, 2)
   assert.equal(sections[1]?.textContent?.includes(words("overview.chart.behindNewest")), false)
+})
+
+// An hour that rests on kept rows alone gives a third gray line in its tip, and the chart gives a
+// gray line under it, after the note of the hours that were not counted. The bars keep their color.
+const SAMPLED = [
+  hour(0, { queries: 12, kept: "counts_alone" }),
+  hour(1, { queries: 30, devices: 2, kept: "one_in", one_in: 10 }),
+  hour(2, { queries: 40, devices: 3 }),
+]
+const lines = () =>
+  [...panel(DEVICES).querySelectorAll("section > p.text-muted-foreground")].map((note) => note.textContent)
+
+test("the chart of devices gives the note of the sample after the note of the hours not counted", () => {
+  devicesChart(SAMPLED)
+  assert.deepEqual(lines(), [words("overview.devicesNote"), words("overview.sample.devices")])
+})
+
+test("the chart of devices has no note of a sample where every hour keeps every query", () => {
+  devicesChart()
+  assert.deepEqual(lines(), [words("overview.devicesNote")])
+})
+
+test("the tip of a sampled hour says Kept rows only, and the tip of another hour does not", async () => {
+  const user = userEvent.setup()
+  devicesChart(SAMPLED)
+  const section = panel(DEVICES)
+  const chart = surface(section)
+  if (!(chart instanceof SVGElement)) throw new Error("the chart draws no svg")
+  chart.focus()
+  await user.keyboard("{ArrowRight}")
+  assert.equal(
+    tip(section),
+    `${formatHourOfDate(at(1))}${words("overview.devicesCount")}2${words("overview.sample.devicesTip")}`,
+  )
+  await user.keyboard("{ArrowRight}")
+  assert.equal(tip(section), `${formatHourOfDate(at(2))}${words("overview.devicesCount")}3`)
+})
+
+test("the bars of sampled hours keep the color of the bars of the devices", () => {
+  devicesChart(SAMPLED)
+  const fills = [...panel(DEVICES).querySelectorAll(".recharts-bar-rectangle path")].map((bar) =>
+    bar.getAttribute("fill"),
+  )
+  assert.ok(fills.length > 0)
+  assert.deepEqual(new Set(fills), new Set(["var(--series-devices)"]))
 })

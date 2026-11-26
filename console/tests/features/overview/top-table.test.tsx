@@ -168,3 +168,74 @@ test("the top blocked names with no row say that the range blocked nothing", () 
     [text("overview.top.noBlocked")],
   )
 })
+
+// The note of a sample says that the rows are an estimate, so it shows under rows only. An empty
+// list never takes it in place of its line. The note of counts alone is a note of loss, so it comes
+// as a note, and shows in place of an empty list, or under the rows that a transfer leaves.
+const ONE = { key: "overview.sample.one", values: { n: 10 } }
+const MIXED = { key: "overview.sample.mixed", values: {} }
+const ALONE = { key: "overview.sample.alone", values: {} }
+
+test("the note of a sample shows under the rows, after the notes of the hours", () => {
+  render(
+    <TopTable
+      title="Top names"
+      list="names"
+      panel={{ data: TOP, problem: null }}
+      notes={[SINCE]}
+      sample={ONE}
+      range="24h"
+      retry={RETRY}
+    />,
+  )
+  assert.deepEqual(linesOf("Top names"), [
+    [text(SINCE.key), true],
+    [String(english(ONE.key)).replaceAll("{{n, number}}", "10"), true],
+  ])
+})
+
+test("an empty list never shows the note of a sample in place of its line", () => {
+  for (const sample of [ONE, MIXED]) {
+    const view = render(
+      <TopTable
+        title="Top names"
+        list="names"
+        panel={{ data: [], problem: null }}
+        notes={[]}
+        sample={sample}
+        range="24h"
+        retry={RETRY}
+      />,
+    )
+    assert.deepEqual(
+      linesOf("Top names").map(([line]) => line),
+      [text("overview.noQueries")],
+    )
+    view.unmount()
+  }
+  render(<BlockedTable panel={{ data: [], problem: null }} notes={[]} sample={ONE} retry={RETRY} />)
+  assert.deepEqual(
+    linesOf(text("overview.top.blocked")).map(([line]) => line),
+    [text("overview.top.noBlocked")],
+  )
+})
+
+test("the note of counts alone takes the place of an empty list, and shows under the rows that stay", () => {
+  const view = render(<BlockedTable panel={{ data: [], problem: null }} notes={[ALONE]} sample={null} retry={RETRY} />)
+  assert.deepEqual(
+    linesOf(text("overview.top.blocked")).map(([line]) => line),
+    [text(ALONE.key)],
+  )
+  view.unmount()
+  render(
+    <TopTable
+      title="Top names"
+      list="names"
+      panel={{ data: TOP, problem: null }}
+      notes={[ALONE]}
+      range="24h"
+      retry={RETRY}
+    />,
+  )
+  assert.deepEqual(linesOf("Top names"), [[text(ALONE.key), true]])
+})

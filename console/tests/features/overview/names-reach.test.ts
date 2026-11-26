@@ -8,6 +8,7 @@ import {
   blockedNotes,
   type ListReach,
   listNotes,
+  listSample,
   namesNotes,
 } from "../../../features/overview/names-reach.ts"
 import { english, withZone } from "../../helpers.ts"
@@ -30,6 +31,7 @@ function hour(index: number, queries: number): Hour {
     p50_us: 0,
     p95_us: 0,
     p99_us: 0,
+    kept: "all",
   }
 }
 
@@ -296,4 +298,51 @@ test("an older server without names_missing of the blocked names gives the note 
   const reach = { from: FROM, to: TO, names_since: at(0), exact: false } as BlockedReach
   assert.deepEqual(blockedNotes(blockedFrom(0), reach, "24h"), [{ key: "overview.top.blockedInexact", values: {} }])
   assert.deepEqual(blockedListNotes(reach, undefined, "24h"), [{ key: "overview.top.blockedInexact", values: {} }])
+})
+
+// A range with a sampled hour is never exact, so the note of exact would show on every server that
+// keeps one query in N. The sample says why the list is an estimate, and `counts_alone` has its own
+// note of loss.
+const sampled = (kept: "one_in" | "mixed" | "counts_alone" | "all", names_since: number | undefined) => ({
+  ...blockedReach(names_since, false),
+  kept,
+  ...(kept === "one_in" ? { one_in: 10 } : {}),
+})
+
+test("a sampled range with no lost hour gives no note of exact, and its sample note shows", () => {
+  for (const kept of ["one_in", "mixed"] as const) {
+    assert.deepEqual(blockedNotes(blockedFrom(0), sampled(kept, at(0)), "24h"), [], kept)
+    assert.deepEqual(blockedNotes(undefined, sampled(kept, at(0)), "24h"), [], kept)
+  }
+  assert.deepEqual(listSample(sampled("one_in", at(0))), { key: "overview.sample.one", values: { n: 10 } })
+  assert.deepEqual(listSample(sampled("mixed", at(0))), { key: "overview.sample.mixed", values: {} })
+  assert.equal(listSample(undefined), null)
+})
+
+test("one_in with no blocked hour gives no note at all, so the list says nothing was blocked", () => {
+  assert.deepEqual(blockedNotes(busyFrom(0), sampled("one_in", undefined), "24h"), [])
+})
+
+test("counts_alone gives its note on the blocked list, also without the hours", () => {
+  const alone = [{ key: "overview.sample.alone", values: {} }]
+  assert.deepEqual(blockedNotes(undefined, sampled("counts_alone", undefined), "24h"), alone)
+  assert.deepEqual(blockedListNotes(sampled("counts_alone", undefined), undefined, "24h"), alone)
+})
+
+test("counts_alone gives its note on the other lists, only where no note of the hours shows", () => {
+  const alone = [{ key: "overview.sample.alone", values: {} }]
+  const reach = { from: FROM, to: TO, names_missing: false, kept: "counts_alone" as const }
+  assert.deepEqual(namesNotes(undefined, reach, "24h"), alone)
+  assert.deepEqual(listNotes(reach, [hour(2, 0)], "24h"), alone)
+  // An hour with questions and no names_since gives reachNone, which names the cause itself.
+  assert.deepEqual(namesNotes(busyFrom(0), reach, "24h"), [{ key: "overview.top.reachNone", values: {} }])
+  assert.deepEqual(blockedNotes(blockedFrom(0), sampled("counts_alone", undefined), "24h"), [
+    { key: "overview.top.blockedNone", values: {} },
+  ])
+})
+
+test("a range that keeps every query and is not exact still gives the note of exact", () => {
+  assert.deepEqual(blockedNotes(blockedFrom(0), sampled("all", at(0)), "24h"), [
+    { key: "overview.top.blockedInexact", values: {} },
+  ])
 })

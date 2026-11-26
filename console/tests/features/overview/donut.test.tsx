@@ -30,6 +30,7 @@ const HOUR: Hour = {
   p50_us: 0,
   p95_us: 0,
   p99_us: 0,
+  kept: "all",
   stale: 2,
   synthesized: 3,
   authoritative: 10,

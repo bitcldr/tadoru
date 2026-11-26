@@ -33,7 +33,7 @@ import {
   typesDonut,
 } from "@/features/overview/donuts"
 import type { HealthRead } from "@/features/overview/health"
-import { blockedListNotes, listNotes } from "@/features/overview/names-reach"
+import { blockedListNotes, listNotes, listSample } from "@/features/overview/names-reach"
 import {
   hourlyQuery,
   latencyQuery,
@@ -187,12 +187,14 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
           list="names"
           panel={topNames}
           notes={listNotes(names.data?.read, hoursData?.hours, range)}
+          sample={listSample(names.data?.read)}
           range={range}
           retry={retry}
         />
         <BlockedTable
           panel={topBlocked}
           notes={blockedListNotes(blocked.data?.read, hoursData?.hours, range)}
+          sample={listSample(blocked.data?.read)}
           retry={retry}
         />
         <TopTable
@@ -201,6 +203,7 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
           deviceNames={named}
           panel={topDevices}
           notes={listNotes(devices.data?.read, hoursData?.hours, range)}
+          sample={listSample(devices.data?.read)}
           range={range}
           retry={retry}
         />

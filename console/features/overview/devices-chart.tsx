@@ -6,6 +6,7 @@ import {
   type DevicePoint,
   devicesEmpty,
   devicesNote,
+  devicesSampleNote,
   devicesSummary,
   pointAt,
   uncountedSpans,
@@ -41,7 +42,7 @@ export function DevicesChart({ panel, range, retry }: DevicesChartProps) {
         empty={{ when: () => line !== null, text: line ? t(line.key, line.values) : "" }}
       >
         {(points) => {
-          const note = devicesNote(points)
+          const notes = [devicesNote(points), devicesSampleNote(points)].filter((note) => note !== null)
           return (
             <>
               <p className="sr-only">
@@ -50,7 +51,11 @@ export function DevicesChart({ panel, range, retry }: DevicesChartProps) {
                   .join(" ")}
               </p>
               <Bars points={points} range={range} title={title} />
-              {note ? <p className="text-muted-foreground text-sm">{t(note.key, note.values)}</p> : null}
+              {notes.map((note) => (
+                <p key={note.key} className="text-muted-foreground text-sm">
+                  {t(note.key, note.values)}
+                </p>
+              ))}
             </>
           )
         }}
@@ -127,6 +132,7 @@ function Tip({ active, point }: { active: boolean; point: DevicePoint | undefine
           {point.devices === null ? t("overview.devicesUnknown") : formatCount(point.devices, i18n.language)}
         </span>
       </p>
+      {point.sampled ? <p className="text-muted-foreground">{t("overview.sample.devicesTip")}</p> : null}
     </div>
   )
 }

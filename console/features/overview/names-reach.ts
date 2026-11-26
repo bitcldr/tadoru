@@ -3,12 +3,14 @@ import type { Hour, Range, TopBlocked, TopRanks } from "../../lib/api/stats.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import type { OverviewRange } from "../../lib/polling/overview-range.ts"
 import { hourTime } from "./card-data.ts"
+import { aloneNote, type Sampled, sampleNote } from "./sample-notes.ts"
 
 // What a top list says about its own reach, with the range that its read asked for.
 // `names_since` is the start of the oldest hour of the range whose list names a key, and is
 // absent where no hour names one. `names_missing` is true where a later hour with questions
 // names no key. A server before it leaves it out, and then it gives no note.
-export type ListReach = Range & Pick<TopRanks, "names_since" | "names_missing">
+// `kept` and `one_in` say how its rows were kept (`sample-notes.ts`).
+export type ListReach = Range & Pick<TopRanks, "names_since" | "names_missing"> & Sampled
 
 // The notes of a list, older hours first, or none where the list lost no name. A later
 // `names_since` alone is no loss, because a quiet hour has no list either. A name was lost only
@@ -22,10 +24,17 @@ export type ListReach = Range & Pick<TopRanks, "names_since" | "names_missing">
 // Only the hours of the read of the list count. A poll that crosses the start of an hour can read
 // the hours one hour earlier than the list, and that hour is not part of the list.
 export function namesNotes(hours: readonly Hour[] | undefined, reach: ListReach, range: OverviewRange): Phrase[] {
-  return [
-    ...beforeNotes(hours, reach, range, (hour) => hour.queries, LIST_KEYS),
-    ...missingNotes(reach, range, LIST_KEYS),
-  ]
+  return withAlone(
+    [...beforeNotes(hours, reach, range, (hour) => hour.queries, LIST_KEYS), ...missingNotes(reach, range, LIST_KEYS)],
+    reach,
+  )
+}
+
+// The notes of the hours, and the note of a range of counts alone where no other note says that
+// the list lost its names: the four notes of the hours already name "Keep one query in".
+function withAlone(notes: Phrase[], reach: Sampled): Phrase[] {
+  const alone = aloneNote(reach)
+  return notes.length === 0 && alone ? [alone] : notes
 }
 
 // The keys of the notes of a list: `since` and `none` for the hours before `names_since`, and
@@ -77,7 +86,7 @@ function beforeNotes(
 // of each hour. `exact` is false where any hour of the range holds a part of its list of blocked
 // names, or none. So it is false too where an hour before `names_since` had blocked questions, and
 // where `names_missing` is true.
-export type BlockedReach = Range & Pick<TopBlocked, "names_since" | "names_missing" | "exact">
+export type BlockedReach = Range & Pick<TopBlocked, "names_since" | "names_missing" | "exact"> & Sampled
 
 // The keys of the notes of the top blocked names. An older release counted no list of blocked
 // names, so their words name it too.
@@ -97,14 +106,18 @@ const BLOCKED_KEYS: NoteKeys = {
 // - `exact` false, and neither of these: `blockedInexact`. A note above already says that the
 //   list is not exact, so this one shows only where no other note shows. With the hours, it then
 //   means an hour that holds a part of its list, such as an hour of more than 1000 blocked names.
-//   Without the hours, it can also mean an hour before `names_since`, so it names no cause.
+//   Without the hours, it can also mean an hour before `names_since`, so it names no cause. The
+//   server sets `exact` false for every range with a sampled hour, so this note shows only where
+//   `kept` is `all`. Else the note of the sample says the list is an estimate (`sampleNote`), and
+//   `counts_alone` has its own note (`aloneNote`).
 export function blockedNotes(hours: readonly Hour[] | undefined, reach: BlockedReach, range: OverviewRange): Phrase[] {
   const notes = [
     ...beforeNotes(hours, reach, range, (hour) => hour.blocked, BLOCKED_KEYS),
     ...missingNotes(reach, range, BLOCKED_KEYS),
   ]
-  if (notes.length === 0 && !reach.exact) notes.push({ key: "overview.top.blockedInexact", values: {} })
-  return notes
+  const sampled = reach.kept !== undefined && reach.kept !== "all"
+  if (notes.length === 0 && !reach.exact && !sampled) notes.push({ key: "overview.top.blockedInexact", values: {} })
+  return withAlone(notes, reach)
 }
 
 // The notes of a list as the page shows them. A list with no read yet has no note. A list whose
@@ -124,4 +137,10 @@ export function blockedListNotes(
   range: OverviewRange,
 ): Phrase[] {
   return read ? blockedNotes(hours, read, range) : []
+}
+
+// The note of a list that its rows are an estimate, which shows under the rows only. A list with no
+// read yet has none.
+export function listSample(read: Sampled | undefined): Phrase | null {
+  return read ? sampleNote(read) : null
 }

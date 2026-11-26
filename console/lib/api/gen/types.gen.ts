@@ -2510,11 +2510,20 @@ export type Hour = {
      */
     hour: number;
     /**
+     * What the rows that `devices`, `p50_us`, `p95_us` and `p99_us` of the hour rest on were
+     * kept as. The counts of the hour count every question, and this says nothing of them.
+     */
+    kept: Kept;
+    /**
      * How many answers this server wrote itself: those from a zone, and also a REFUSED or a
      * SERVFAIL of its own. `local` less `authoritative` is the rest of them. Absent for an hour
      * that an older build counted.
      */
     local?: number | null;
+    /**
+     * The N of `kept: one_in`, from 2 to 1000. Absent for every other `kept`.
+     */
+    one_in?: number;
     /**
      * How long an answer took, in microseconds, at the middle and the tail. Not an
      * average: a small number of very slow answers is what a person notices, and it
@@ -2676,6 +2685,28 @@ export type Info = {
      */
     waits_for_restart?: Array<string>;
 };
+
+/**
+ * What the rows behind a figure were kept as, under `keep_one_row_in` of `server.toml`.
+ *
+ * A log that keeps one question in N as a row counts every other question, so the counts stay
+ * exact. A list, a count of devices and the percentiles of an hour rest on the rows, and a row
+ * kept one in N stands for N questions, so those figures are estimates.
+ *
+ * - `all`: every question is a row, so nothing is estimated.
+ * - `one_in`: each row was kept as one question in `one_in`, and weighs that many.
+ * - `mixed`: the rows were kept under more than one N, or beside questions skipped under an N that
+ * no row shows, or in an hour that an older build counted while it kept one question in N.
+ * - `counts_alone`: no row holds an N, so the questions are counted and no list names them. They
+ * are in `other` alone. Such an hour has no devices, and its percentiles come from the counts.
+ *
+ * A change between two N above 1 does not start the count of the questions again. So at each such
+ * change, at most (old N - 1) + (new N - 1) questions, on both sides of the change, can be counted
+ * in an hour whose rows show the other N, or in an hour of counts alone. The first hour reads
+ * `one_in` with the N of its rows. A range that holds the hour of counts alone and hours of the
+ * other N reads `one_in` with that N.
+ */
+export type Kept = 'all' | 'one_in' | 'mixed' | 'counts_alone';
 
 /**
  * What the last pass over one source did.
@@ -7106,6 +7137,16 @@ export type TopBlocked = {
      */
     exact: boolean;
     /**
+     * What the rows that the list rests on were kept as, over the range: `all` where every
+     * question is a row, `one_in` where each row was kept as one question in `one_in` and weighs
+     * that many, so the list is an estimate, `mixed` where the rows of the range were kept under
+     * more than one N, and `counts_alone` where no row of the range holds an N, so its questions
+     * are in `other` alone. The totals of the list stay exact. A change between two N above 1 can
+     * leave a few questions counted in an hour whose rows show the other N, or in an hour of
+     * counts alone, so a range can read `one_in` with one N, as `Kept` says.
+     */
+    kept: Kept;
+    /**
      * The most blocked first, then one `other` row for what the answer left out.
      */
     names: Array<BlockedRank>;
@@ -7127,6 +7168,10 @@ export type TopBlocked = {
      * one.
      */
     names_since?: number;
+    /**
+     * The N of `kept: one_in`, from 2 to 1000. Absent for every other `kept`.
+     */
+    one_in?: number;
 };
 
 /**
@@ -7142,6 +7187,16 @@ export type TopKind = 'domains' | 'clients';
  * The busiest names or clients across a range, and how far back the list names them.
  */
 export type TopList = {
+    /**
+     * What the rows that the list rests on were kept as, over the range: `all` where every
+     * question is a row, `one_in` where each row was kept as one question in `one_in` and weighs
+     * that many, so the list is an estimate, `mixed` where the rows of the range were kept under
+     * more than one N, and `counts_alone` where no row of the range holds an N, so its questions
+     * are in `other` alone. The totals of the list stay exact. A change between two N above 1 can
+     * leave a few questions counted in an hour whose rows show the other N, or in an hour of
+     * counts alone, so a range can read `one_in` with one N, as `Kept` says.
+     */
+    kept: Kept;
     /**
      * Whether an hour of the range after `names_since` had questions and its list names no key:
      * it holds no list, because `store_names` or `store_clients` was off then or a purge cleared
@@ -7162,6 +7217,10 @@ export type TopList = {
      * an hour with questions before it, or where `names_missing` is true.
      */
     names_since?: number;
+    /**
+     * The N of `kept: one_in`, from 2 to 1000. Absent for every other `kept`.
+     */
+    one_in?: number;
     /**
      * The busiest first, then one `other` row for what the answer left out.
      */

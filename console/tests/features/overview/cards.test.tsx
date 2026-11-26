@@ -35,6 +35,7 @@ const HOUR: Hour = {
   p50_us: 0,
   p95_us: 0,
   p99_us: 0,
+  kept: "all",
 }
 
 const BANDS = {

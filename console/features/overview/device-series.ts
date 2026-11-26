@@ -5,11 +5,13 @@ import { HOUR_MS } from "../../lib/hours.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import type { OverviewRange } from "../../lib/polling/overview-range.ts"
 import { hourTime } from "./card-data.ts"
+import { isSampledHour } from "./sample-notes.ts"
 
 // One bar of the chart. `devices` is the count of distinct devices of the hour, or null where the
 // hour had questions and the server gave no count. Such an hour has no bar, a band of its own and
 // the tip "Not counted", so it looks different from an hour with no device.
-export type DevicePoint = { hour: number; devices: number | null }
+// `sampled` is true where the count rests on kept rows alone, so it can be lower than the truth.
+export type DevicePoint = { hour: number; devices: number | null; sampled: boolean }
 
 // A run of hours that were not counted, from the start of its first hour to the start of its last.
 export type HourSpan = { from: number; to: number }
@@ -24,7 +26,8 @@ export function deviceSeries(hours: readonly Hour[], from: number, to: number): 
   for (let at = from; at <= to; at += HOUR_MS) {
     const hour = byHour.get(at)
     const queries = hour?.queries ?? 0
-    points.push({ hour: at, devices: queries === 0 ? 0 : (hour?.devices ?? null) })
+    const devices = queries === 0 ? 0 : (hour?.devices ?? null)
+    points.push({ hour: at, devices, sampled: queries > 0 && isSampledHour(hour?.kept, devices) })
   }
   return points
 }
@@ -32,6 +35,11 @@ export function deviceSeries(hours: readonly Hour[], from: number, to: number): 
 // The gray line under the chart, where an hour with questions has no count of devices.
 export function devicesNote(points: readonly DevicePoint[]): Phrase | null {
   return points.some((point) => point.devices === null) ? { key: "overview.devicesNote", values: {} } : null
+}
+
+// The gray line under the chart, where the count of an hour rests on kept rows alone.
+export function devicesSampleNote(points: readonly DevicePoint[]): Phrase | null {
+  return points.some((point) => point.sampled) ? { key: "overview.sample.devices", values: {} } : null
 }
 
 // The line in place of the chart, where no hour has a count above 0 to draw: "No queries in this
