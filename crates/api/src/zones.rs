@@ -241,11 +241,12 @@ pub enum ZoneKind {
 pub struct StubRow {
     /// Where the servers come from.
     pub source: StubKind,
-    /// Whether the answers under the stub are validated, as `dnssec` in `zone.toml` sets it:
-    /// `validate` where the file has no such key.
+    /// The `dnssec` setting of this stub in `zone.toml`: `validate` where the file has no such
+    /// key. It is a setting, not the whole effect: an insecure `[[forward]]` or stub above this
+    /// one turns validation off for the names below it, whatever this says.
     pub dnssec: StubDnssec,
-    /// Whether an answer under the stub that points at a private address is refused, as
-    /// `rebind_protection` in `zone.toml` sets it: `true` where the file has no such key.
+    /// The `rebind_protection` setting of this stub in `zone.toml`: `true` where the file has no
+    /// such key. It has effect only while the rebinding check of `server.toml` is on.
     pub rebind_protection: bool,
     /// The primaries that a learned stub asks, as `zone.toml` names them. Empty for a static
     /// stub.
@@ -289,14 +290,15 @@ pub enum StubKind {
     Learned,
 }
 
-/// Whether the answers under a stub zone are validated.
+/// The `dnssec` setting of a stub zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StubDnssec {
-    /// The answers are validated as every other name is.
+    /// The stub asks for validation, as for every other name. An insecure `[[forward]]` or stub
+    /// above it still turns validation off.
     Validate,
-    /// The answers are not validated, because the operator says that the chain to the root is
-    /// absent or broken.
+    /// The operator says that the chain to the root is absent or broken under this stub, so its
+    /// answers are not validated.
     Insecure,
 }
 

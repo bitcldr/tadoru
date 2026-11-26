@@ -7386,7 +7386,7 @@ A value the log still holds after the setting that writes it was turned off.
 
 ### StubDnssec
 
-Whether the answers under a stub zone are validated.
+The `dnssec` setting of a stub zone.
 
 One of `validate`, `insecure`.
 
@@ -7406,10 +7406,10 @@ The servers of a stub zone, and where its last refresh stands.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `dnssec` | [`StubDnssec`](#schema-stubdnssec) | yes | Whether the answers under the stub are validated, as `dnssec` in `zone.toml` sets it: `validate` where the file has no such key. |
+| `dnssec` | [`StubDnssec`](#schema-stubdnssec) | yes | The `dnssec` setting of this stub in `zone.toml`: `validate` where the file has no such key. It is a setting, not the whole effect: an insecure `[[forward]]` or stub above this one turns validation off for the names below it, whatever this says. |
 | `learned_from` | array of string | no | The primaries that the servers below were learned from. They differ from `primaries` for a moment after a revision changes them, until the refresh task forgets the old servers. Empty where `refreshed` is absent. |
 | `primaries` | array of string | no | The primaries that a learned stub asks, as `zone.toml` names them. Empty for a static stub. |
-| `rebind_protection` | boolean | yes | Whether an answer under the stub that points at a private address is refused, as `rebind_protection` in `zone.toml` sets it: `true` where the file has no such key. |
+| `rebind_protection` | boolean | yes | The `rebind_protection` setting of this stub in `zone.toml`: `true` where the file has no such key. It has effect only while the rebinding check of `server.toml` is on. |
 | `refreshed` | integer | no | When the last refresh that worked was, in seconds since 1970. Absent before the first, and for a static stub. |
 | `servers` | array of [`StubServerRow`](#schema-stubserverrow) | yes | The servers that the walk starts at: the NS set and the addresses. Empty for a learned stub before its first refresh, for a stub whose route is not in force, and for a stub that is off. |
 | `source` | [`StubKind`](#schema-stubkind) | yes | Where the servers come from. |
