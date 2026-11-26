@@ -399,7 +399,7 @@ impl ConfigManager {
     /// Its command has the origin of the zone.
     pub(in crate::command) fn checkpoint_locked(
         &self,
-        tried: crate::command::journal::updates::Tried<'_>,
+        tried: crate::command::applying::Tried<'_>,
         zone: &zone::ZoneId,
         now: i64,
         current: Option<u64>,
@@ -417,7 +417,7 @@ impl ConfigManager {
     #[allow(clippy::too_many_arguments)]
     fn checkpoint_kept(
         &self,
-        tried: crate::command::journal::updates::Tried<'_>,
+        tried: crate::command::applying::Tried<'_>,
         zone: &zone::ZoneId,
         now: i64,
         current: Option<u64>,

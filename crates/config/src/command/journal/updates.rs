@@ -14,7 +14,7 @@ use tadoru_core::CommandState;
 use zone::journal::{Header, Summary, Transaction};
 use zone::{Origin, ZoneId};
 
-pub(in crate::command) use crate::command::applying::{AfterTry, Applying, Tried};
+use crate::command::applying::Applying;
 use crate::command::zone_files::{checkpoint, room};
 use crate::command::{Command, CommandError, ConfigManager, Payload, Run, summarize, witness};
 use crate::live::Snapshot;

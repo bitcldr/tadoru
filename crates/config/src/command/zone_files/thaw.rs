@@ -118,7 +118,7 @@ impl ConfigManager {
     /// The rest of [`ConfigManager::thaw`], under the lock of the applier.
     fn thaw_locked(
         &self,
-        tried: crate::command::journal::updates::Tried<'_>,
+        tried: crate::command::applying::Tried<'_>,
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,

@@ -14,7 +14,8 @@ use zone::{MovePlan, MoveReason};
 use super::super::super::{Command, ConfigManager, Payload};
 use super::super::gate::{count_move, reason_word, served_row};
 use super::MoveOutcome;
-use crate::command::journal::updates::{Append, Applying, Bound, Head, Writing};
+use crate::command::applying::Applying;
+use crate::command::journal::updates::{Append, Bound, Head, Writing};
 
 /// The step of a move after which a test makes the process crash.
 #[cfg(test)]

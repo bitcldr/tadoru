@@ -259,7 +259,7 @@ impl ConfigManager {
     /// The rest of [`ConfigManager::freeze`], under the lock of the applier, on `revision`.
     fn freeze_locked(
         &self,
-        tried: &mut crate::command::journal::updates::AfterTry<'_>,
+        tried: &mut crate::command::applying::AfterTry<'_>,
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,

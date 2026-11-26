@@ -152,7 +152,7 @@ thread_local! {
 
 /// The lock of the applier for a prune, which a test sees.
 struct Held<'a> {
-    _applying: crate::command::journal::updates::Applying<'a>,
+    _applying: crate::command::applying::Applying<'a>,
 }
 
 impl<'a> Held<'a> {

@@ -1961,7 +1961,7 @@ impl ConfigManager {
     /// manager, which it takes up, so the next generation tries again.
     fn apply_locked(
         &self,
-        tried: crate::command::journal::updates::Tried<'_>,
+        tried: crate::command::applying::Tried<'_>,
         command: Command,
         again: Again,
         now: i64,
@@ -1976,7 +1976,7 @@ impl ConfigManager {
     /// ([`ConfigManager::apply_all_with`]). It is [`Carried::NONE`] for any other command.
     fn apply_named(
         &self,
-        tried: crate::command::journal::updates::Tried<'_>,
+        tried: crate::command::applying::Tried<'_>,
         mut command: Command,
         again: Again,
         carried: Carried<'_>,
