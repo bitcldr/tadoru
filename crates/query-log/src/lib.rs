@@ -2293,9 +2293,17 @@ impl QueryLog {
     ///
     /// `at` is the time of the redaction. A bare number is not one:
     ///
-    /// ```compile_fail
+    /// ```compile_fail,E0308
     /// fn f(log: &query_log::QueryLog, column: query_log::Column) {
     ///     let _ = log.redact(column, false, "a", 1_i64);
+    /// }
+    /// ```
+    ///
+    /// The same call with `UnixMillis` builds:
+    ///
+    /// ```
+    /// fn f(log: &query_log::QueryLog, column: query_log::Column) {
+    ///     let _ = log.redact(column, false, "a", tadoru_core::UnixMillis::new(1));
     /// }
     /// ```
     pub fn redact(
