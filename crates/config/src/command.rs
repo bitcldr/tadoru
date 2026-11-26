@@ -358,6 +358,7 @@ impl From<Closed> for CommandError {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod absent_files;
+mod applying;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod attempts;
@@ -449,10 +450,9 @@ pub use witness::{
 };
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use witness::{WitnessCommandStop, stop_next_witness_command_for_tests};
-pub use zone_files::checkpoint::JournalCount;
 pub use zone_files::checkpoint::{
     CHECKPOINT_BYTES, CHECKPOINT_RETRY_SECONDS, CHECKPOINT_RETRY_TRANSACTIONS,
-    CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS, Checkpointed, HandCheckpoint,
+    CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS, Checkpointed, HandCheckpoint, JournalCount,
     StoppedCheckpoint,
 };
 pub use zone_files::freeze::Freeze;
