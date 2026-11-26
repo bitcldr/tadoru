@@ -75,7 +75,7 @@ impl FreezeDoubt {
     /// The journal of the doubt, in hex, where it names one.
     fn journal(&self) -> Option<String> {
         match self {
-            Self::Replaced { journal, .. } => Some(super::super::remake::hex(journal)),
+            Self::Replaced { journal, .. } => Some(super::super::stopped::remake::hex(journal)),
             Self::Unread | Self::Gone => None,
         }
     }
@@ -99,7 +99,7 @@ impl FreezeDoubt {
                  freeze. Stop the server, and state `{command} --not-frozen`, or restore a backup"
             ),
             Self::Replaced { journal, by } => {
-                let journal = super::super::remake::hex(journal);
+                let journal = super::super::stopped::remake::hex(journal);
                 let made = match by {
                     ReplacedBy::Cut => String::from(
                         "was made by a cut that did not read the journal that it replaced to its \
@@ -287,7 +287,7 @@ impl ConfigManager {
         {
             let journal = statement
                 .journal
-                .map(|journal| super::super::remake::hex(&journal))
+                .map(|journal| super::super::stopped::remake::hex(&journal))
                 .unwrap_or_default();
             let (stated, serial) = match statement.stated {
                 state::Stated::NotFrozen => ("not-frozen", None),

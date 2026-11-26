@@ -95,7 +95,7 @@ fn stopped_for(stop: Stop) -> (tempfile::TempDir, CommandId) {
                 .execute_batch(&format!(
                     "DROP TRIGGER record_change_pending_stays;
                      DELETE FROM record_changes WHERE key_id = x'{}';",
-                    crate::command::remake::hex(&key.octets())
+                    crate::command::stopped::remake::hex(&key.octets())
                 ))
                 .unwrap();
             command

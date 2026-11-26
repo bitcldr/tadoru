@@ -3,7 +3,7 @@
 
 use state::PlacedRecordChange;
 
-use super::super::remake::hex;
+use super::super::stopped::remake::hex;
 use super::super::{ConfigManager, Owed, Until};
 use super::after::{Recovering, Waits};
 use super::decide::{Decision, decide, not_in_journal, unknown};

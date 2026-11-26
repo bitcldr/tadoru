@@ -7,7 +7,7 @@ use super::freeze::example_journal;
 use super::statement_steps::{make, statements_of};
 use super::statements::{decide, in_doubt};
 use super::*;
-use crate::command::statement::{StatementStop, stop_next_statement};
+use crate::command::stopped::statement::{StatementStop, stop_next_statement};
 use crate::command::{JournalCommandError, Stated, StatementDecision};
 use dns_proto::Serial;
 use tadoru_core::CommandState;

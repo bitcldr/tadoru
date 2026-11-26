@@ -1,7 +1,7 @@
 //! The zone of the active revision at its head, for `tadoru zone export` with the server stopped.
 
-use super::updates::ReadFor;
-use super::{CommandError, ConfigManager};
+use crate::command::updates::ReadFor;
+use crate::command::{CommandError, ConfigManager};
 use crate::error::ConfigError;
 use crate::generation::Generations;
 
@@ -147,12 +147,12 @@ pub fn zone_at_head(
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::super::tests::{ZONE_RECORDS, roots_of};
-    use super::super::updates::tests::{
+    use super::*;
+    use crate::command::tests::{ZONE_RECORDS, roots_of};
+    use crate::command::updates::tests::{
         add_host, generation, generation_of_files, journal, note, serving, thaw_not_appended,
         update,
     };
-    use super::*;
 
     fn state_of(dir: &tempfile::TempDir) -> PathBuf {
         dir.path().join("state")
@@ -171,7 +171,7 @@ mod tests {
     /// the manager closed, as a server that stopped leaves it. Gives the path of the journal.
     fn updated() -> (tempfile::TempDir, PathBuf) {
         let (dir, manager, _live) = serving();
-        let update = super::super::updates::tests::command("u1", add_host());
+        let update = crate::command::updates::tests::command("u1", add_host());
         manager.submit_update(update, 200).unwrap();
         drop(manager);
         let journal = state_of(&dir)
@@ -255,13 +255,13 @@ mod tests {
     #[test]
     fn a_frozen_zone_exports_the_zone_at_its_freeze() {
         let (dir, manager, _live) = serving();
-        let update = super::super::updates::tests::command("u1", add_host());
+        let update = crate::command::updates::tests::command("u1", add_host());
         manager.submit_update(update, 200).unwrap();
         let origin = tadoru_core::ChangeOrigin::Api {
             user: "operator".into(),
         };
-        let super::super::Freeze::Made(frozen) = manager
-            .freeze(&ours(), super::super::tests::id("freeze-1"), origin, 300)
+        let crate::command::Freeze::Made(frozen) = manager
+            .freeze(&ours(), crate::command::tests::id("freeze-1"), origin, 300)
             .unwrap()
         else {
             panic!("a freeze is made");
@@ -393,7 +393,7 @@ mod tests {
         let (dir, _journal) = updated();
         {
             let store = state::ControlStore::open(&state_of(&dir)).unwrap();
-            let id = super::super::tests::id("left");
+            let id = crate::command::tests::id("left");
             let origin = tadoru_core::ChangeOrigin::Api {
                 user: "operator".into(),
             };
@@ -425,14 +425,14 @@ mod tests {
         generation(
             &manager,
             "cut",
-            super::super::tests::replace("zones/example-test/records.zone", &delegated),
+            crate::command::tests::replace("zones/example-test/records.zone", &delegated),
             150,
         );
         let delete = update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
         manager
-            .submit_update(super::super::updates::tests::command("u1", delete), 200)
+            .submit_update(crate::command::updates::tests::command("u1", delete), 200)
             .unwrap();
-        let forward = super::super::tests::replace(
+        let forward = crate::command::tests::replace(
             "server.toml",
             "[[forward]]\nsuffix = \"iot.example.test\"\nto = [\"192.0.2.53\"]\n",
         );

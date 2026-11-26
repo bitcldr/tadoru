@@ -7,7 +7,7 @@ use tadoru_core::{CommandId, CommandState};
 use zone::Origin;
 use zone::journal::Header;
 
-use super::{CommandError, ConfigManager};
+use crate::command::{CommandError, ConfigManager};
 use zone_store::journal::FILE;
 
 /// A remake of the journal of a zone, decided before any of its steps.
@@ -41,7 +41,7 @@ impl Remake {
 /// The line of a cut or a remake, `made`, of zone `id` that records `read`: `None` where it read
 /// the journal that it replaced whole and certain, and else the words of `freeze-uncertain` with
 /// the statement to make before the next start.
-pub(super) fn unread_line(
+pub(in crate::command) fn unread_line(
     id: &zone::ZoneId,
     made: &str,
     read: state::FreezeRead,
@@ -55,7 +55,7 @@ pub(super) fn unread_line(
                  start stops the zone with {}. Before that start, state it with `{command} \
                  --not-frozen`, or with `{command} --frozen-at <serial>` and the serial at the \
                  head of its journal where the zone was frozen",
-                super::witness::STOP_FREEZE_UNCERTAIN
+                crate::command::witness::STOP_FREEZE_UNCERTAIN
             ))
         }
     }
@@ -131,7 +131,7 @@ impl From<state::StoreError> for JournalCommandError {
 /// What a journal command makes, which says when the finish of an earlier writer left
 /// its work done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Work {
+pub(in crate::command) enum Work {
     Remake,
     Cut,
     /// A statement of a freeze state, which makes no journal.
@@ -139,7 +139,7 @@ pub(super) enum Work {
 }
 
 /// What [`ConfigManager::prepare_journal_command`] found.
-pub(super) enum Prepared {
+pub(in crate::command) enum Prepared {
     /// The finish put or recorded in place a journal of the work of the command, which the start
     /// does not stop: nothing is left to do.
     Finished([u8; 16]),
@@ -148,28 +148,29 @@ pub(super) enum Prepared {
 }
 
 /// A zone as a journal command reads it, once what an earlier writer left is finished.
-pub(super) struct Read {
+pub(in crate::command) struct Read {
     /// The running revision, checked against its record.
-    pub(super) revision: u64,
+    pub(in crate::command) revision: u64,
     /// The zone that the revision serves.
-    pub(super) served: zone::Zone,
+    pub(in crate::command) served: zone::Zone,
     /// The marks of the zone in the revision.
-    pub(super) marks: Option<crate::generation::ZoneMarks>,
+    pub(in crate::command) marks: Option<crate::generation::ZoneMarks>,
     /// Whether the revision lists the zone as unmarked.
-    pub(super) listed: bool,
+    pub(in crate::command) listed: bool,
     /// The thaw of the zone that the revision commits, where it commits one.
-    pub(super) thaw: Option<crate::generation::ThawRecord>,
+    pub(in crate::command) thaw: Option<crate::generation::ThawRecord>,
     /// `STATE_ROOT/zones`.
-    pub(super) zones_dir: std::path::PathBuf,
+    pub(in crate::command) zones_dir: std::path::PathBuf,
     /// The octets of `updates.jnl`, where it reads.
-    pub(super) bytes: Option<Vec<u8>>,
+    pub(in crate::command) bytes: Option<Vec<u8>>,
     /// The chain of the zone and the rows that it read, where the zone has an anchor.
-    pub(super) anchored: Option<(zone_store::journal::chain::Chain, Vec<state::ZoneJournal>)>,
+    pub(in crate::command) anchored:
+        Option<(zone_store::journal::chain::Chain, Vec<state::ZoneJournal>)>,
     /// The commands that the ledger holds unfinished, none with a revision.
-    pub(super) unfinished: Vec<state::Recorded>,
+    pub(in crate::command) unfinished: Vec<state::Recorded>,
     /// The running revision with its zones at their files and unchecked, which
     /// [`ConfigManager::check_after`] builds the set of the next start from.
-    pub(super) unserved: crate::Unserved,
+    pub(in crate::command) unserved: crate::Unserved,
 }
 
 /// The header that the reading of the start takes of `bytes`, the journal of zone `id`: a whole
@@ -187,7 +188,7 @@ impl ConfigManager {
     /// The freeze in which the whole frames of `bytes`, the journal of zone `id`, end, where it
     /// stands. The freeze that a thaw of the running generation follows, and that the journal does
     /// not hold yet, is no freeze that stands: that zone is thawed already.
-    pub(super) fn standing_freeze(
+    pub(in crate::command) fn standing_freeze(
         &self,
         id: &zone::ZoneId,
         bytes: Option<&[u8]>,
@@ -208,7 +209,7 @@ impl ConfigManager {
 
     /// Whether the running generation thaws zone `id` from the freeze at `sequence` and `serial`,
     /// and the journal does not hold the thaw yet.
-    pub(super) fn thawed_by_waiting(
+    pub(in crate::command) fn thawed_by_waiting(
         &self,
         id: &zone::ZoneId,
         sequence: u64,
@@ -236,7 +237,7 @@ impl ConfigManager {
     /// It refuses a zone that the running revision does not hold, a command with a revision that
     /// a start has not settled, a name that is not a directory in place of the zone or of `zones/`,
     /// and a `pending.jnl`.
-    pub(super) fn prepare_journal_command(
+    pub(in crate::command) fn prepare_journal_command(
         &self,
         id: &zone::ZoneId,
         work: Work,
@@ -272,7 +273,7 @@ impl ConfigManager {
         let finished = self
             .finish_journal(id, revision)
             .map_err(|failure| match failure {
-                super::UpdateFailed::Command(error) => JournalCommandError::Failed(error),
+                crate::command::UpdateFailed::Command(error) => JournalCommandError::Failed(error),
                 other => JournalCommandError::Unfinished(other.to_string()),
             })?;
         if let Some(journal) = finished
@@ -311,7 +312,7 @@ impl ConfigManager {
     /// with no write: it finishes nothing that an earlier writer left. So it can read a zone
     /// beside a running server, for a message that names a journal command only where the
     /// command can work ([`ConfigManager::cut_of`]).
-    pub(super) fn read_journal_command(
+    pub(in crate::command) fn read_journal_command(
         &self,
         id: &zone::ZoneId,
         work: Work,
@@ -479,7 +480,7 @@ impl ConfigManager {
     /// Refuse a remake or a cut whose result the next start would not serve whole. `after` is the
     /// zone of `read` as the next start reads it after the command: at its files after a remake,
     /// or replayed to the point of a cut. Each other zone of an operator is read as the start reads
-    /// it, without a write ([`super::updates::ReadFor::Generation`]), and one stopped for its
+    /// it, without a write ([`crate::command::updates::ReadFor::Generation`]), and one stopped for its
     /// journal counts by its name. The rules of a set run on that set, and then the checks across
     /// the files.
     ///
@@ -492,7 +493,7 @@ impl ConfigManager {
     /// lock of the applier, and with no zone held stopped and no `Unsettled` head. A command that
     /// runs beside a server must hold `applying` across its decision and its making, and read the
     /// zones held stopped as `replay_for_generation` does.
-    pub(super) fn check_after(
+    pub(in crate::command) fn check_after(
         &self,
         read: &Read,
         after: zone::Zone,
@@ -514,18 +515,19 @@ impl ConfigManager {
             let reading = self.replay_one(
                 &read.zones_dir,
                 other,
-                super::updates::ZoneRecord::in_generation(&record, other.id()),
+                crate::command::updates::ZoneRecord::in_generation(&record, other.id()),
                 read.revision,
-                super::updates::ReadFor::Generation,
+                crate::command::updates::ReadFor::Generation,
             );
             match reading {
                 Ok(one) => replays.extend(one.replayed_zone()),
                 Err(
-                    super::updates::Stop::Journal(reason) | super::updates::Stop::Differs(reason),
+                    crate::command::updates::Stop::Journal(reason)
+                    | crate::command::updates::Stop::Differs(reason),
                 ) => {
                     stops.push((other.id().clone(), std::sync::Arc::from(reason.as_str())));
                 }
-                Err(super::updates::Stop::Failed(reason)) => {
+                Err(crate::command::updates::Stop::Failed(reason)) => {
                     return Err(JournalCommandError::Unreadable(format!(
                         "the journal of zone {name} cannot be read: {reason}"
                     )));
@@ -559,46 +561,46 @@ impl ConfigManager {
     }
 
     /// The reading of the start of the zone of `read`, as `replay_one` gives it.
-    pub(super) fn read_of_start(
+    pub(in crate::command) fn read_of_start(
         &self,
         read: &Read,
-    ) -> Result<super::updates::OneReplay, super::updates::Stop> {
+    ) -> Result<crate::command::updates::OneReplay, crate::command::updates::Stop> {
         self.replay_one(
             &read.zones_dir,
             &read.served,
-            super::updates::ZoneRecord {
+            crate::command::updates::ZoneRecord {
                 marks: read.marks.as_ref(),
                 listed: read.listed,
                 thaw: read.thaw.as_ref(),
             },
             read.revision,
-            super::updates::ReadFor::Start,
+            crate::command::updates::ReadFor::Start,
         )
     }
 
     /// The reading of zone `read` as the check of a generation reads it, which writes nothing
-    /// ([`super::updates::ReadFor::Generation`]).
-    pub(super) fn read_of_generation(
+    /// ([`crate::command::updates::ReadFor::Generation`]).
+    pub(in crate::command) fn read_of_generation(
         &self,
         read: &Read,
-    ) -> Result<super::updates::OneReplay, super::updates::Stop> {
+    ) -> Result<crate::command::updates::OneReplay, crate::command::updates::Stop> {
         self.replay_one(
             &read.zones_dir,
             &read.served,
-            super::updates::ZoneRecord {
+            crate::command::updates::ZoneRecord {
                 marks: read.marks.as_ref(),
                 listed: read.listed,
                 thaw: read.thaw.as_ref(),
             },
             read.revision,
-            super::updates::ReadFor::Generation,
+            crate::command::updates::ReadFor::Generation,
         )
     }
 
     /// The commands of `read` that wait at `received` with no revision and name zone `id` or
     /// none, read after the reading of the start, so a ledger that fails there answers as
     /// unreadable first.
-    pub(super) fn waiting_for(
+    pub(in crate::command) fn waiting_for(
         &self,
         id: &zone::ZoneId,
         read: &Read,
@@ -706,7 +708,7 @@ impl ConfigManager {
             }));
         };
         let reading = self.read_of_start(&read);
-        if let Err(super::updates::Stop::Failed(reason)) = reading {
+        if let Err(crate::command::updates::Stop::Failed(reason)) = reading {
             return Err(JournalCommandError::Unreadable(reason));
         }
         // Only a zone that the start does not stop for its journal can be read whole.
@@ -789,7 +791,7 @@ impl ConfigManager {
             }
             None => false,
         };
-        super::witness::read_of(
+        crate::command::witness::read_of(
             whole.is_some(),
             self.replacement_doubt(id, from).is_none(),
             kept,
@@ -814,7 +816,7 @@ impl ConfigManager {
 
     /// The steps of [`ConfigManager::make_remake`] up to step `last`, so a test can leave what a
     /// crash after that step leaves.
-    pub(super) fn make_remake_through(
+    pub(in crate::command) fn make_remake_through(
         &self,
         remake: &Remake,
         command: &state::JournalCommand<'_>,
@@ -856,7 +858,7 @@ impl ConfigManager {
     /// Steps 3 to 5 of the order of a new journal for the new journal `journal` of zone `zone`,
     /// which `work` made, up to step `last`. The old file, where there is one, goes to
     /// `updates.jnl.replaced`. The new journal goes into place, and the ledger records it in place.
-    pub(super) fn put_in_place(
+    pub(in crate::command) fn put_in_place(
         &self,
         work: Work,
         zone: &zone::ZoneId,
@@ -877,7 +879,7 @@ impl ConfigManager {
             ));
         }
         if std::fs::symlink_metadata(&path).is_ok() {
-            super::updates::move_aside(&directory, &path, "replaced")
+            crate::command::updates::move_aside(&directory, &path, "replaced")
                 .map_err(|error| work.unfinished(zone, "move its old journal aside", &error))?;
         }
         if last < 4 {
@@ -910,7 +912,7 @@ impl ConfigManager {
 
 impl Work {
     /// Why a step of this work on the files of zone `zone` failed.
-    pub(super) fn unfinished(
+    pub(in crate::command) fn unfinished(
         self,
         zone: &zone::ZoneId,
         step: &str,
@@ -924,7 +926,7 @@ impl Work {
 
     /// Why the record of this work on zone `zone` in the ledger, step 2 of the order of a new
     /// journal, failed, where the ledger may hold it or not.
-    pub(super) fn uncertain(
+    pub(in crate::command) fn uncertain(
         self,
         zone: &zone::ZoneId,
         error: &dyn std::fmt::Display,
@@ -937,7 +939,7 @@ impl Work {
 
     /// Why the record in place of the new journal of this work on zone `zone`, step 5 of a cut or
     /// remake, failed, with the journal in place.
-    pub(super) fn placed(
+    pub(in crate::command) fn placed(
         self,
         zone: &zone::ZoneId,
         error: &dyn std::fmt::Display,
@@ -950,7 +952,7 @@ impl Work {
 
     /// Why the write of the new journal of this work on zone `zone`, step 1 of the order of a new
     /// journal, failed, with nothing recorded.
-    pub(super) fn unmade(
+    pub(in crate::command) fn unmade(
         self,
         zone: &zone::ZoneId,
         error: &dyn std::fmt::Display,
@@ -1017,13 +1019,13 @@ fn step_fails_for_a_test(step: u8) -> bool {
 
 /// The id of the new journal `journal` that step 2 records, or the id of zeros, which the ledger
 /// refuses inside the transaction of the record, where a test asked step 2 to fail.
-pub(super) fn recorded(journal: [u8; 16]) -> [u8; 16] {
+pub(in crate::command) fn recorded(journal: [u8; 16]) -> [u8; 16] {
     match step_fails_for_a_test(2) {
         true => [0; 16],
         false => journal,
     }
 }
 
-pub(super) fn hex(octets: &[u8]) -> String {
+pub(in crate::command) fn hex(octets: &[u8]) -> String {
     octets.iter().map(|octet| format!("{octet:02x}")).collect()
 }

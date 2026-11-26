@@ -366,7 +366,7 @@ fn a_remade_journal_whose_old_journal_did_not_read_stops_freeze_uncertain() {
             continue;
         };
         assert_eq!(moved, Vec::new());
-        let hex = crate::command::remake::hex(&journal);
+        let hex = crate::command::stopped::remake::hex(&journal);
         let stop = stop.unwrap();
         assert!(
             stop.starts_with(&format!(

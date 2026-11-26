@@ -4,7 +4,7 @@
 use state::JournalPlace;
 use zone::journal::{Header, JournalId, Replacement};
 
-use super::super::remake::hex;
+use super::super::stopped::remake::hex;
 use super::super::view::version_in_record;
 use super::super::{CommandError, ConfigManager};
 use super::reading::FileOf;

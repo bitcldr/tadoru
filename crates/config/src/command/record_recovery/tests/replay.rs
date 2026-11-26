@@ -569,7 +569,7 @@ fn the_version_of_a_settled_change_is_the_version_of_its_landing() {
             .unwrap();
         assert_eq!(
             given,
-            Some(crate::command::remake::hex(&version.octets())),
+            Some(crate::command::stopped::remake::hex(&version.octets())),
             "{cut}"
         );
     }

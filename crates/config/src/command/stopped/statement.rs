@@ -13,9 +13,9 @@
 use dns_proto::Serial;
 use tadoru_core::{CommandId, CommandState};
 
-use super::ConfigManager;
 use super::remake::{JournalCommandError, Prepared, Work, hex};
-use super::updates::{Append, Bound, ReadFor, Stop, command_digest};
+use crate::command::ConfigManager;
+use crate::command::updates::{Append, Bound, ReadFor, Stop, command_digest};
 use zone_store::journal::FILE;
 
 pub use state::Stated;
@@ -434,7 +434,7 @@ impl ConfigManager {
 
     /// The serial that the row of the apex of `served` holds, good or past the bound, where the
     /// serial witness reads now.
-    pub(super) fn served_serial(&self, served: &zone::Zone) -> Option<Serial> {
+    pub(in crate::command) fn served_serial(&self, served: &zone::Zone) -> Option<Serial> {
         let apex = served.apex().wire().to_ascii_lowercase();
         match state::SerialWitness::look(&self.roots.state.path) {
             Ok(state::WitnessLook::Store { rows, .. }) => rows
@@ -858,12 +858,14 @@ impl ConfigManager {
                 .rows
                 .iter()
                 .find(|row| row.apex == apex && row.spent_at.is_some())
-                .map(|row| super::witness::spent_reason(zone.apex(), row.first, row.serial)),
+                .map(|row| {
+                    crate::command::witness::spent_reason(zone.apex(), row.first, row.serial)
+                }),
             _ => None,
         };
         if let Some(reason) = at_head.stopped {
             return NextStart::Stopped(vec![match spent {
-                Some(spent) => super::witness::with_witness_stop(&reason, &spent),
+                Some(spent) => crate::command::witness::with_witness_stop(&reason, &spent),
                 None => reason,
             }]);
         }
@@ -880,7 +882,7 @@ impl ConfigManager {
             _ => return NextStart::Unknown,
         };
         if let Some(past) = rows.past_bound.iter().find(|row| row.apex == apex) {
-            return NextStart::Stopped(vec![super::witness::past_bound_reason(
+            return NextStart::Stopped(vec![crate::command::witness::past_bound_reason(
                 zone.apex(),
                 past.first,
                 past.serial,
@@ -888,7 +890,7 @@ impl ConfigManager {
         }
         let row = rows.rows.iter().find(|row| row.apex == apex);
         let witnessed = match row {
-            Some(row) => match super::witness::witnessed_of(row) {
+            Some(row) => match crate::command::witness::witnessed_of(row) {
                 Some(witnessed) => Some(witnessed),
                 None => return NextStart::Unknown,
             },
@@ -907,19 +909,19 @@ impl ConfigManager {
             file.history_lost.is_some(),
             (candidate, zone.digest()),
             scheme,
-            super::witness::system_time(now),
+            crate::command::witness::system_time(now),
         );
         match (judged, row) {
             (zone::Judgment::Same | zone::Judgment::Ahead, _) => serves,
             (zone::Judgment::MovePast { .. }, Some(row)) if frozen => NextStart::Stopped(vec![
-                super::witness::move_reason(&zone, row.serial, true).to_string(),
+                crate::command::witness::move_reason(&zone, row.serial, true).to_string(),
             ]),
             (zone::Judgment::MovePast { .. }, Some(row)) => {
                 NextStart::ServesPast { served: row.serial }
             }
             (zone::Judgment::MovePast { .. }, None) => NextStart::Unknown,
             (zone::Judgment::Stop(stop), row) => {
-                NextStart::Stopped(vec![super::witness::judged_stop_reason(
+                NextStart::Stopped(vec![crate::command::witness::judged_stop_reason(
                     &zone, row, stop, frozen, candidate,
                 )])
             }

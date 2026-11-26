@@ -5,7 +5,7 @@ use super::freeze::{ahead_by_five, example_journal};
 use super::statements::{decide, frozen_in_doubt, in_doubt};
 use super::*;
 #[cfg(debug_assertions)]
-use crate::command::statement::{StatementStop, stop_next_statement};
+use crate::command::stopped::statement::{StatementStop, stop_next_statement};
 use crate::command::{
     JournalCommandError, NextStart, STOP_BOUND, STOP_FENCED, STOP_HISTORY_LOST, Stated,
     StatementDecision, StatementMade,

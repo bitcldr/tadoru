@@ -6,7 +6,7 @@ use tadoru_core::CommandId;
 use zone::journal::Kind;
 
 use super::super::record_answer;
-use super::super::remake::hex;
+use super::super::stopped::remake::hex;
 use super::super::updates::command_digest;
 use super::reading::{End, Reading, stop_reason};
 use zone_store::journal::chain::Behind;

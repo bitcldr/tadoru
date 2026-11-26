@@ -485,10 +485,8 @@ pub mod acme;
 mod attempts;
 mod blocks;
 mod checkpoint;
-mod cut;
 mod escapes;
 mod expiry_sweep;
-pub mod export;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod file_limit;
@@ -522,7 +520,6 @@ mod record_expiry;
 mod record_recovery;
 pub mod record_submit;
 pub mod record_times;
-mod remake;
 mod rollback;
 mod room;
 mod row_changes;
@@ -531,7 +528,8 @@ mod set_names;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod skipped_names;
-mod statement;
+mod stopped;
+pub use stopped::export;
 mod stub_restore;
 mod stub_trace;
 #[cfg(test)]
@@ -547,7 +545,6 @@ pub use checkpoint::{
     CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS, Checkpointed, HandCheckpoint,
     StoppedCheckpoint,
 };
-pub use cut::{Cut, CutDecision};
 pub use expiry_sweep::{
     ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepFinished, SweepRecorded,
 };
@@ -563,12 +560,13 @@ pub use prune::prune_rounds::{
     RoundsEnd,
 };
 pub use prune::record_prune::WINDOW_BATCH;
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub use remake::fail_journal_step_for_tests;
-pub use remake::{Gone, JournalCommandError, Remake, RemakeDecision};
 pub use seams::{Check, Committed, MachineRefusal, Preflight, UpdatesWaiting, ZonesCommitted};
 pub use set_names::check_set_names;
-pub use statement::{
+pub use stopped::cut::{Cut, CutDecision};
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use stopped::remake::fail_journal_step_for_tests;
+pub use stopped::remake::{Gone, JournalCommandError, Remake, RemakeDecision};
+pub use stopped::statement::{
     NextStart, Stated, StatedFlagsError, Statement, StatementDecision, StatementMade,
     stated_from_flags, statement_finished_line,
 };

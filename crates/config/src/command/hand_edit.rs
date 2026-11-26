@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use super::freeze::Held;
-use super::remake::Work;
+use super::stopped::remake::Work;
 use super::stub_trace::{made_again, stub_with_journal};
 use super::updates::ReadFor;
 use super::{CommandError, ConfigManager, Payload};

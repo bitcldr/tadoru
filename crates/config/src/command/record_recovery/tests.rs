@@ -514,7 +514,7 @@ fn a_zone_that_the_start_stops_repairs_no_row() {
                         "DROP TRIGGER record_change_settles_once;
                          PRAGMA ignore_check_constraints = ON;
                          UPDATE record_changes SET outcomes = x'ff' WHERE key_id = x'{}';",
-                        crate::command::remake::hex(&other.key().octets())
+                        crate::command::stopped::remake::hex(&other.key().octets())
                     ))
                     .unwrap();
             }
@@ -564,7 +564,7 @@ fn a_row_with_no_journal_of_its_zone_stops_every_zone() {
                 "DROP TRIGGER record_change_settles_once;
                  DROP TRIGGER record_change_place_on_update;
                  UPDATE record_changes SET journal = x'{}' WHERE command = '{command}';",
-                crate::command::remake::hex(&other)
+                crate::command::stopped::remake::hex(&other)
             ),
         };
         manager
@@ -765,7 +765,7 @@ fn a_ledger_that_does_not_read_stops_every_zone() {
             reason.contains("cannot tell which journal"),
             "{case}: {reason}"
         );
-        let named = crate::command::remake::hex(&sent.key().octets());
+        let named = crate::command::stopped::remake::hex(&sent.key().octets());
         assert_eq!(
             reason.contains(&named),
             case != "the list does not read",
@@ -954,7 +954,7 @@ fn the_start_checks_a_full_window() {
             let key = (u128::from(at) + 1).to_be_bytes();
             let command = CommandId::new(format!(
                 "records:{}:{}",
-                crate::command::remake::hex(&key),
+                crate::command::stopped::remake::hex(&key),
                 "ab".repeat(16)
             ))
             .unwrap();

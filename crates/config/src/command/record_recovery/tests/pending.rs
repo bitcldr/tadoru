@@ -82,7 +82,9 @@ pub(super) fn journal_cut(
     at: u64,
 ) -> Result<(), crate::command::JournalCommandError> {
     let manager = ConfigManager::open(&crate::command::tests::roots_of(dir)).unwrap();
-    let crate::command::cut::CutDecision::Cut(cut) = manager.decide_cut(&id(), Some(at))? else {
+    let crate::command::stopped::cut::CutDecision::Cut(cut) =
+        manager.decide_cut(&id(), Some(at))?
+    else {
         panic!("a cut at {at}");
     };
     let origin = tadoru_core::ChangeOrigin::Api {
@@ -110,7 +112,8 @@ pub(super) fn journal_remake(
     dir: &tempfile::TempDir,
 ) -> Result<(), crate::command::JournalCommandError> {
     let manager = ConfigManager::open(&crate::command::tests::roots_of(dir)).unwrap();
-    let crate::command::remake::RemakeDecision::Remake(remake) = manager.decide_remake(&id())?
+    let crate::command::stopped::remake::RemakeDecision::Remake(remake) =
+        manager.decide_remake(&id())?
     else {
         panic!("a remake");
     };

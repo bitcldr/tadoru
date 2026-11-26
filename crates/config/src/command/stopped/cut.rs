@@ -4,8 +4,8 @@
 use tadoru_core::CommandId;
 
 use super::remake::{JournalCommandError, Prepared, Read, Work, hex};
-use super::updates::ReadFor;
-use super::{CommandError, ConfigManager};
+use crate::command::updates::ReadFor;
+use crate::command::{CommandError, ConfigManager};
 use crate::generation::ZoneMarks;
 use zone::journal::{Header, JournalId, Replacement};
 use zone_store::journal::chain::Chain;
@@ -182,7 +182,7 @@ impl ConfigManager {
     /// of a generation reads it, which writes nothing. The rest writes nothing. So a message beside
     /// a running server can name the cut only where the cut works, from
     /// [`ConfigManager::read_journal_command`] and [`ReadFor::Generation`].
-    pub(super) fn cut_of(
+    pub(in crate::command) fn cut_of(
         &self,
         id: &zone::ZoneId,
         read: &Read,
@@ -209,7 +209,7 @@ impl ConfigManager {
         // Only a zone that the start does not stop for its journal can be read whole.
         let journal_read = reading.is_ok();
         match reading {
-            Err(super::updates::Stop::Failed(reason)) => {
+            Err(crate::command::updates::Stop::Failed(reason)) => {
                 return Err(JournalCommandError::Unreadable(reason));
             }
             // The recovery of the start stops the zone for a change of records, and a cut below its
@@ -224,10 +224,10 @@ impl ConfigManager {
                      journal{reason}"
                 )));
             }
-            Err(super::updates::Stop::Journal(_)) => {}
+            Err(crate::command::updates::Stop::Journal(_)) => {}
             // Only a reading of a running server, which holds heads, gives it. The start has no
             // head, and reads such a journal by its own rules, so the cut does not take it.
-            Err(super::updates::Stop::Differs(reason)) => {
+            Err(crate::command::updates::Stop::Differs(reason)) => {
                 return Err(JournalCommandError::Refused(format!(
                     "zone {id} has an anchor, and the start does not stop it for its journal. \
                      This process stops it: {reason}"
@@ -469,7 +469,7 @@ impl ConfigManager {
             waiting: self.waiting_for(id, read)?,
             gone: known.saturating_sub(at),
             digest,
-            freeze_read: super::witness::read_of(whole, certain, kept),
+            freeze_read: crate::command::witness::read_of(whole, certain, kept),
         })
     }
 }
@@ -505,7 +505,7 @@ impl ConfigManager {
 
     /// The steps of [`ConfigManager::make_cut`] up to step `last`, so a test can leave what a
     /// crash after that step leaves.
-    pub(super) fn make_cut_through(
+    pub(in crate::command) fn make_cut_through(
         &self,
         cut: &Cut,
         command: &state::JournalCommand<'_>,
