@@ -55,10 +55,14 @@ const ALLOWED: [(&str, &str, &str); 4] = [
 
 /// The test files whose `listen` settings are text that a parser, a command or a client reads, and
 /// that no server of the test binds, each with why. The binds of these files are still scanned.
-const PARSED: [(&str, &str); 5] = [
+const PARSED: [(&str, &str); 6] = [
     (
         "crates/api/tests/regressions.rs",
         "settings that the API stores and reads back; no server serves them",
+    ),
+    (
+        "crates/api/src/zones/tests.rs",
+        "the node file of a check of the version of a zone, which the applier reads as text",
     ),
     (
         "crates/config/src/command/witness/lists/tests.rs",

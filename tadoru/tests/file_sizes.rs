@@ -75,7 +75,6 @@ const TESTS: &[(&str, usize)] = &[
     ("crates/api/src/tcp.rs", 1190),
     ("crates/api/src/zone_changes.rs", 2652),
     ("crates/api/src/zone_import.rs", 1052),
-    ("crates/api/src/zones.rs", 1748),
     ("crates/blocklist-sources/src/fetch.rs", 1167),
     ("crates/blocklist-sources/src/refresh.rs", 4109),
     ("crates/cache/src/lib.rs", 6971),
