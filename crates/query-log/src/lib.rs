@@ -5468,7 +5468,8 @@ pub fn alter_log(state_root: &Path, sql: &str) {
 }
 
 /// Holds a read of the older log under `state_root`, so the checkpoint of a later open cannot cut
-/// its write-ahead log. For the tests of a restore that finds frames left in the staged log.
+/// its write-ahead log. For the tests of a restore that finds frames left in the staged log. Also
+/// for a test that reads a table that no `Reader` shows, such as `sample_runs`.
 #[cfg(all(debug_assertions, feature = "test-support"))]
 #[allow(
     clippy::expect_used,

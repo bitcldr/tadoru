@@ -18,7 +18,8 @@ use std::path::{Path, PathBuf};
 /// The only items that hand out a connection: four hooks and fixtures of the tests, each behind
 /// the feature `test-support` and debug assertions, each in the crate that owns its store. By the
 /// file and the item: the lock of the command log and of the serial witness, an older ledger for
-/// the tests of a restore, and a held read of the query log.
+/// the tests of a restore, and a held read of the query log, for a restore and for a table that no
+/// reader of the log shows.
 const EXPOSED: [(&str, &str); 4] = [
     ("crates/state/src/control.rs", "lock_for_tests"),
     ("crates/state/src/control.rs", "open_through"),
