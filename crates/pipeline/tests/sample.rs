@@ -135,7 +135,9 @@ fn a_transfer_is_always_a_row() {
 
 /// A transfer between kept questions starts no run of N: at one in 10, ten A questions and an AXFR
 /// in turn, three times, leave one run in the file. Break: give a transfer a row of one in 1, and
-/// each transfer and the row after it start a run.
+/// each transfer and the row after it start a run. Only in a debug build, which has the held read
+/// of the log.
+#[cfg(debug_assertions)]
 #[test]
 fn a_transfer_starts_no_run() {
     let dir = tempfile::tempdir().unwrap();
