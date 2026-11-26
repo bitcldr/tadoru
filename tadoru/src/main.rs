@@ -7938,7 +7938,11 @@ mod tests {
         }
 
         let held_port = listeners::tests::free_address();
+        // The test keeps both sockets of the port to the end, so a bind of it by the dry run or
+        // by the save always refuses. No check frees the port and binds it again, so no other
+        // process can take it in between.
         let holder = std::net::TcpListener::bind(held_port).unwrap();
+        let udp_holder = std::net::UdpSocket::bind(held_port).unwrap();
         let listening = || node("held", format!("listen = [\"{first}\", \"{held_port}\"]\n"));
         // A bind of the held port would refuse, so a pass is a dry run that bound nothing.
         let checked = manager.check(&listening(), true, 300).outcome;
@@ -7951,8 +7955,7 @@ mod tests {
             .expect_err("the port is the test's")
             .to_string();
         assert!(saved.contains("cannot listen on"), "{saved}");
-        drop(holder);
-        assert!(!held(held_port), "the dry run or the save kept the port");
+        drop((holder, udp_holder));
     }
 
     /// A revision the last run staged and did not flip, whose `node.toml` names a certificate file
