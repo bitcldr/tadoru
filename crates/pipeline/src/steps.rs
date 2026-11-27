@@ -1,0 +1,693 @@
+//! The named steps of `DnsService::answer` and of `DnsService::decide`.
+//!
+//! The methods come first, in the order `answer` calls them, and then the free steps and their
+//! types. Each step is synchronous: the two awaits of a query, the ask of an update and the timed
+//! resolution, stay in `answer`. A tracing event here names the target `pipeline`, the target it had in `lib.rs`.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use dns_proto::{
+    Class, Edns, ExtendedError, InfoCode, Message, MessageKind, Opcode, Question, Rcode, RecordType,
+};
+use metrics::counter;
+use query_log::Source;
+
+use crate::answer::Answer;
+use crate::context::QueryContext;
+use crate::policy::{Blocked, Policy, without_blocked_additionals};
+use crate::reply::{Asked, codes_received, one_set_of_any, truncated_reply, write_answer, written};
+use crate::route::Route;
+use crate::{
+    Asker, DnsService, Outcome, Response, Settings, Streamed, Subnet, dnssec_ok, edns_refusal,
+    inbound_subnet, note_truncated, relayed, row, telemetry, transfer, update, with_held,
+};
+
+impl DnsService {
+    /// The first half of the branch of opcode 5, before the ask: the read of the update, its count,
+    /// its verdict, and what the ask of the command applier takes where the verdict lets it in. The
+    /// ask itself stays in `answer`.
+    pub(crate) fn update_judged<'q, 's, 'p>(
+        &'s self,
+        query: &'q [u8],
+        ctx: &QueryContext,
+        policy: &'p Policy,
+    ) -> (
+        Option<dns_proto::Update<'q>>,
+        update::Verdict,
+        Option<UpdateAsk<'s, 'p>>,
+    ) {
+        let zones = &policy.settings.zones;
+        let query_from = policy.settings.zone_query_from.as_slice();
+        let mut asking = None;
+        let (read, verdict) = match dns_proto::Update::parse(query) {
+            Ok(read) => {
+                self.inner
+                    .meters
+                    .now()
+                    .count_query(ctx.transport(), Opcode::UPDATE);
+                let verdict = relayed::judged(zones, query_from, &read, ctx);
+                // An OPT record of a version this server does not speak is BADVERS, which
+                // `update::write` answers. It never reaches the command applier. Review found
+                // it queued.
+                let unspoken = read
+                    .edns()
+                    .is_some_and(|edns| edns.version > Edns::SUPPORTED_VERSION);
+                if let (update::Verdict::Allowed, Some(updates), false) =
+                    (verdict, &self.inner.updates, unspoken)
+                    && let Some(zone) = zones.covering_in(&read.zone().name, zone::Origin::Operator)
+                {
+                    let request = read.clone().into_owned();
+                    // The row and the count for the case where this future drops while it
+                    // waits, and the update still applies (`update::Pending`).
+                    let pending = update::Pending::new(
+                        self.inner.queries.clone(),
+                        &read,
+                        ctx,
+                        &policy.settings,
+                    );
+                    asking = Some(UpdateAsk {
+                        updates,
+                        zone,
+                        request,
+                        pending,
+                    });
+                }
+                (Some(read), verdict)
+            }
+            Err(error) => {
+                self.inner.meters.now().count_malformed(ctx.transport());
+                (None, relayed::unread(zones, query_from, query, &error, ctx))
+            }
+        };
+        (read, verdict, asking)
+    }
+
+    /// The second half of the branch of opcode 5, after the ask: the answer, its row, the count of
+    /// the update by its result, and the counts of the answer.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn update_written(
+        &self,
+        query: &[u8],
+        read: &Option<dns_proto::Update<'_>>,
+        verdict: update::Verdict,
+        counted_later: bool,
+        ctx: &QueryContext,
+        policy: &Policy,
+        out: &mut Vec<u8>,
+    ) -> Streamed {
+        let rcode = update::write(
+            query,
+            read.as_ref(),
+            verdict,
+            ctx,
+            out,
+            &self.inner.meters.now(),
+        );
+        // A row for each update, an update that did not read included, as the query log
+        // keeps one for each question.
+        if let Some(log) = &self.inner.queries {
+            log.record(update::row(read.as_ref(), out, ctx, &policy.settings));
+        }
+        // Every update, one that did not read included, by what the server did with it.
+        if !counted_later {
+            counter!(
+                telemetry::UPDATES,
+                "result" => update::result_of(verdict, rcode).label(),
+            )
+            .increment(1);
+        }
+        {
+            let meters = self.inner.meters.now();
+            meters.count_response(ctx.transport(), rcode);
+            meters.record_duration(ctx.transport(), ctx.received_at().elapsed());
+        }
+        Streamed::Once(Response::Answered)
+    }
+
+    /// The decode of a query that is no update, and its count. `None` where the packet does not
+    /// read or is a response, which count as malformed and get no reply.
+    pub(crate) fn parsed<'q>(&self, query: &'q [u8], ctx: &QueryContext) -> Option<Message<'q>> {
+        // Decode. A packet we cannot read gets no reply at all.
+        let Ok(request) = Message::parse(query) else {
+            self.inner.meters.now().count_malformed(ctx.transport());
+            return None;
+        };
+
+        // A response is not a question. Answering one starts a loop between two
+        // servers, so drop it.
+        if request.flags.kind() == MessageKind::Response {
+            self.inner.meters.now().count_malformed(ctx.transport());
+            return None;
+        }
+
+        self.inner
+            .meters
+            .now()
+            .count_query(ctx.transport(), request.flags.opcode());
+        Some(request)
+    }
+
+    /// What the timed resolution of a question gives the client: SERVFAIL where the query's own
+    /// deadline cut it short, held off the client's prefix, then the answer the cache holds for a
+    /// client with CD set, then the second blocking test.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn resolved<'a>(
+        &self,
+        timed: Result<Answer<'a>, tokio::time::error::Elapsed>,
+        request: &Message<'a>,
+        ctx: &QueryContext,
+        policy: &Policy,
+        asker: Asker<'_>,
+        held: &blocklist::Sources,
+        applied: query_log::PolicyState,
+        recursion: bool,
+    ) -> Answer<'a> {
+        let answer = match timed {
+            Ok(answer) => answer,
+            // The query's own deadline cut the resolution short, before it could hold its
+            // failure. A walk that outlasted the query is costly, so it is held here.
+            // Found by review.
+            Err(_) => {
+                if !policy.settings.rates.bypasses(ctx.client_ip()) {
+                    self.inner.suppressed.hold(
+                        ctx.client_ip(),
+                        &request.questions[0],
+                        Instant::now(),
+                    );
+                }
+                Answer::code(Rcode::SERVFAIL)
+            }
+        };
+        // The second blocking test, on the names inside the answer rather than the name
+        // in the question. It runs here, in the arm that resolved an answer, so it only
+        // ever reads an answer the first test let through, and only where the policy ran
+        // at all: a bypassed client and a group that tests nothing are past both tests.
+        // `recursion` is the other half of the condition. A client this server does
+        // not resolve for is answered from a local zone without the question going
+        // through the lists, and the row still reads `applied` because no rule was
+        // skipped for them. Reading the value alone ran this test for such a client,
+        // and with the switch off as well. Found by review.
+        // The answer the cache holds for a client with CD set, in place of the SERVFAIL
+        // everybody else reads. Before the test below, so the names inside it are tested
+        // as the names of any other answer are.
+        let answer = with_held(answer, Asked::of(request));
+        match applied {
+            query_log::PolicyState::Applied if recursion => {
+                let option = request.edns.is_some();
+                let question = &request.questions[0];
+                let answer = without_blocked_additionals(answer, asker.group, policy, held);
+                self.cloaked(question, answer, asker.group, policy, held, option)
+            }
+            _ => answer,
+        }
+    }
+
+    /// The charge of a stranger's answer over UDP to its table. Past its bar: the line and the count
+    /// of the limit, and the empty answer with TC set and the code and AA of the answer it
+    /// replaces (`replaced`). `None` where the bar holds.
+    pub(crate) fn slip(
+        &self,
+        query: &[u8],
+        request: &Message<'_>,
+        replaced: (Rcode, bool),
+        ctx: &QueryContext,
+        policy: &Policy,
+        out: &mut Vec<u8>,
+    ) -> Option<Response> {
+        match self.charge_stranger(ctx.client_ip(), &policy.settings.rates, Instant::now()) {
+            Ok(()) => None,
+            Err(over) => {
+                note_truncated(over);
+                Some(truncated_reply(query, request, replaced, ctx, out))
+            }
+        }
+    }
+
+    /// The DNSSEC state of an answer, with its count and, where the answer failed, its counter and
+    /// its line. `None` for an answer this server wrote itself.
+    pub(crate) fn judged_state(
+        &self,
+        answer: &Answer<'_>,
+        request: &Message<'_>,
+        policy: &Policy,
+    ) -> Option<tadoru_core::Validation> {
+        // One line and one count per answer judged, before the writer takes what this client may
+        // not read.
+        // The state of an answer somebody else gave. `Unchecked` where no route validated it,
+        // which is a server with the switch off. An answer this server wrote itself was judged by
+        // nobody, so it has no state at all.
+        let validation = match answer.source {
+            Source::Local | Source::Blocked => None,
+            _ => Some(
+                answer
+                    .verdict
+                    .as_ref()
+                    .map_or(tadoru_core::Validation::Unchecked, |verdict| {
+                        verdict.validation
+                    }),
+            ),
+        };
+        if let Some(state) = validation {
+            self.inner.meters.now().count_validation(state);
+            if let tadoru_core::Validation::Bogus(fault) = state {
+                counter!(telemetry::DNSSEC_BOGUS, "fault" => fault.word()).increment(1);
+                match policy.settings.privacy.store_names {
+                    true => tracing::debug!(
+                        target: "pipeline",
+                        question = %request.questions[0].name,
+                        fault = fault.word(),
+                        "an answer failed DNSSEC validation"
+                    ),
+                    false => tracing::debug!(
+                        target: "pipeline",
+                        fault = fault.word(),
+                        "an answer failed DNSSEC validation"
+                    ),
+                }
+            }
+        }
+        validation
+    }
+
+    /// The write of the response within `budget`, with the counters of what went out. A response
+    /// that does not write is replaced by the failure this server builds.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn finalized<'a>(
+        &self,
+        response: &mut Message<'a>,
+        request: &Message<'a>,
+        ctx: &QueryContext,
+        policy: &Policy,
+        out: &mut Vec<u8>,
+        budget: usize,
+        soa_line: Option<Box<transfer::SoaLine>>,
+        extended: &[ExtendedError<'_>],
+    ) -> Finalized {
+        // Finalize. A message we cannot serialize is a bug on our side, so the
+        // client gets SERVFAIL rather than silence.
+        let mut replaced = false;
+        // The codes the client received, for the counter and for the row. The failure path
+        // below leaves it empty, because the failure carries no code.
+        let mut sent = Vec::new();
+        let outcome = match write_answer(response, request, ctx.transport(), out, budget) {
+            Ok(written) => {
+                if written.truncated {
+                    counter!(telemetry::TRUNCATED).increment(1);
+                }
+                // An SOA that did not fit the client went as TC with no record.
+                if let Some(line) = soa_line.filter(|_| !written.truncated) {
+                    line.log();
+                }
+                sent = codes_received(extended, response.edns.is_some(), written.extended_errors);
+                let meters = self.inner.meters.now();
+                for code in &sent {
+                    meters.count_extended(*code);
+                }
+                // From the answer rather than from what the client received, so a query with no OPT
+                // record counts too.
+                if extended
+                    .iter()
+                    .any(|error| error.code() == InfoCode::NEGATIVE_TRUST_ANCHOR)
+                {
+                    counter!(telemetry::NTA_ANSWERS).increment(1);
+                }
+                Response::Answered
+            }
+            Err(error) => {
+                tracing::warn!(target: "pipeline", %error, "could not serialize a response");
+                // The records are what failed to write, so the failure reply
+                // replaces the whole message rather than only its code. It is
+                // assigned back to `response` so the counter below records the
+                // code the client received.
+                *response = self.failure(request, ctx, policy);
+                replaced = true;
+                out.clear();
+                match write_answer(response, request, ctx.transport(), out, budget) {
+                    Ok(_) => Response::Answered,
+                    Err(_) => {
+                        out.clear();
+                        Response::Drop
+                    }
+                }
+            }
+        };
+        Finalized {
+            outcome,
+            replaced,
+            sent,
+        }
+    }
+
+    /// The counts of a written query: the response where it was answered, its wait, and its row.
+    /// What the transport does with the buffer.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn account(
+        &self,
+        request: &Message<'_>,
+        response: &Message<'_>,
+        ctx: &QueryContext,
+        policy: &Policy,
+        asker: Asker<'_>,
+        applied: query_log::PolicyState,
+        finalized: Finalized,
+        taken: Taken,
+    ) -> Response {
+        let Finalized {
+            outcome,
+            replaced,
+            sent,
+        } = finalized;
+        let Taken {
+            source,
+            upstream,
+            path,
+            blocked,
+            validation,
+        } = taken;
+        if outcome == Response::Answered {
+            self.inner
+                .meters
+                .now()
+                .count_response(ctx.transport(), response.rcode());
+        }
+
+        // Measured from the moment the transport received the datagram, so the
+        // number covers everything the client waited for, not only our own work.
+        let waited = ctx.received_at().elapsed();
+        self.inner
+            .meters
+            .now()
+            .record_duration(ctx.transport(), waited);
+
+        // The row, after the answer is written and before this returns. Every
+        // answered query becomes a row or a count, and a query this server would not
+        // answer at all does not: there is no client waiting to account for.
+        if outcome == Response::Answered
+            && let Some(log) = &self.inner.queries
+        {
+            // A failure this server built in place of the real answer is a local
+            // answer, whatever the answer it replaced came from. Recording the
+            // original source there said a cache hit produced a SERVFAIL. Found by
+            // review.
+            let outcome = match replaced {
+                // `source` and `blocked` describe the answer, and the answer was replaced. But
+                // `policy` describes the client, from before there was an answer to replace, so
+                // it survives the swap unlike the other two. Found by review.
+                true => Outcome {
+                    source: Source::Local,
+                    upstream: None,
+                    // The failure is this server's, and no resolution answered it.
+                    path: None,
+                    blocked: None,
+                    policy: applied,
+                    // The answer was replaced by a failure this server wrote, which nobody judged.
+                    validation: None,
+                    // The failure carries no code.
+                    extended_errors: Vec::new(),
+                },
+                false => Outcome {
+                    source,
+                    upstream,
+                    path,
+                    blocked,
+                    policy: applied,
+                    validation,
+                    extended_errors: sent,
+                },
+            };
+            row::record_question(
+                log,
+                request,
+                response,
+                ctx,
+                &policy.settings,
+                asker,
+                (outcome, waited),
+            );
+        }
+
+        outcome
+    }
+
+    /// The policy state of the row of a name under `resolver.arpa`: what the blocking test of the
+    /// TargetName met, as for any other question.
+    pub(crate) fn designation_standing(
+        &self,
+        ctx: &QueryContext,
+        policy: &Policy,
+        asker: Asker<'_>,
+    ) -> query_log::PolicyState {
+        // The row says what the blocking test of the TargetName met, as for any other
+        // question: the setting and the switch, the bypass subnets and the group come before
+        // the lists.
+        if self.blocking_off(&policy.settings.blocking) {
+            query_log::PolicyState::Disabled
+        } else if policy
+            .settings
+            .blocking
+            .bypass
+            .iter()
+            .any(|net| net.contains(ctx.client_ip()))
+        {
+            query_log::PolicyState::Bypassed
+        } else if !asker.group.blocking {
+            query_log::PolicyState::GroupOff
+        } else {
+            query_log::PolicyState::Applied
+        }
+    }
+}
+
+/// The answer to a message that this server refuses before it reads the name: an OPT record it
+/// cannot read, a count of questions other than one, an opcode other than QUERY, a class other than
+/// IN, or a transfer, which `answer` takes another way. `None` for a question about a name.
+pub(crate) fn message_refusal<'a>(request: &Message<'_>) -> Option<Answer<'a>> {
+    if let Some(refusal) = edns_refusal(request) {
+        return Some(refusal);
+    }
+
+    // Exactly one question. Every major server refuses anything else,
+    // because the response format cannot express two answers cleanly.
+    if request.questions.len() != 1 {
+        return Some(Answer::code(Rcode::FORMERR));
+    }
+    if request.flags.opcode() != Opcode::QUERY {
+        return Some(Answer::code(Rcode::NOTIMP));
+    }
+
+    let question = &request.questions[0];
+
+    // The one place query detail is logged, and it sits at trace level. At a
+    // hundred thousand queries a second, a line per query is a denial of
+    // service this server performs on itself. The span opened by the
+    // transport carries the client and the transport onto this event.
+    tracing::trace!(target: "pipeline", name = %question.name, qtype = %question.qtype, "routing");
+
+    if question.qclass != Class::IN {
+        return Some(Answer::code(Rcode::NOTIMP));
+    }
+
+    // A transfer never reaches here: `answer` sends every AXFR and IXFR question that passed
+    // the checks above to `DnsService::decide_transfer`, ahead of the recursion list, the
+    // blocking test and the zones, because a transfer is not a question about a name.
+    // The refusal stays, so a path that skips that branch
+    // fails closed.
+    if matches!(question.qtype, RecordType::AXFR | RecordType::IXFR) {
+        return Some(Answer::code(Rcode::REFUSED));
+    }
+    None
+}
+
+/// The decision of a question from a client this server does not resolve for: REFUSED where its
+/// route asks elsewhere, and else the route of a zone, which `answer` takes.
+pub(crate) fn stranger_decision<'a, 'p>(
+    question: &Question<'_>,
+    request: &Message<'_>,
+    ctx: &QueryContext,
+    policy: &'p Policy,
+) -> (
+    Option<Answer<'a>>,
+    query_log::PolicyState,
+    Option<Route<'p>>,
+) {
+    let route = policy.route(question, dnssec_ok(request));
+    if route.asks_elsewhere() {
+        counter!(
+            telemetry::REFUSED,
+            "reason" => telemetry::REFUSED_RECURSION,
+        )
+        .increment(1);
+        // Code 18 names the reason: this server recurses, and not for this client. The fix
+        // is `allow_recursion`, on the operator's side.
+        //
+        // Over UDP the refusal goes without it. A bare refusal to a stranger is not
+        // counted, and the source of a datagram can be forged, so a refusal larger than its
+        // query makes this server an amplifier (RFC 5358). A connection proved the address,
+        // so the code costs nothing there. Found by review.
+        let refused = Answer::code(Rcode::REFUSED);
+        let refused = match ctx.transport().is_datagram() {
+            true => refused,
+            false => refused.with_extended(InfoCode::PROHIBITED),
+        };
+        return (Some(refused), query_log::PolicyState::Applied, None);
+    }
+    // `Applied` because no rule of the blocking policy was skipped for this client:
+    // the policy does not apply to them at all, which `manual/server/query-log.md` says this
+    // value covers. What must not happen is the answer-side test running for them, and
+    // the caller holds that rather than this value: it runs the test only where this
+    // server resolves for the client, which is where the lists read the question.
+    // Found by review, twice over: the first fix returned `Disabled` here, which
+    // contradicted the manual and still ran the test while blocking was on.
+    (None, query_log::PolicyState::Applied, Some(route))
+}
+
+/// The ask of the command applier that an update makes, where its verdict lets it in.
+pub(crate) struct UpdateAsk<'s, 'p> {
+    pub(crate) updates: &'s update::Updates,
+    pub(crate) zone: &'p zone::Zone,
+    pub(crate) request: dns_proto::Update<'static>,
+    pub(crate) pending: update::Pending,
+}
+
+/// Who asked: the client subnet option of the query and what it means to this server, and the
+/// client and its group, read once for the whole query from `settings`.
+pub(crate) fn asker_of<'p>(
+    request: &Message<'_>,
+    ctx: &QueryContext,
+    settings: &'p Settings,
+) -> (Subnet, Asker<'p>) {
+    // Who asked, once for the whole query. Both the policy below and the row further down
+    // need it, and it used to be resolved inside the row: a group decides what a query is
+    // answered, so the lookup belongs ahead of the decision rather than inside the log.
+    // The id never leaves this query, because a later revision
+    // numbers the table again.
+    //
+    // A client subnet option from a trusted sender names the client behind that sender, so it
+    // picks the client here, before the group.
+    //
+    // The client a trusted proxy named is the sender of the option as well, because the proxy
+    // forwards that client's request.
+    let subnet = inbound_subnet(request, ctx.client_ip(), &settings.subnets);
+    let mut delegated = tadoru_core::Delegated::default();
+    if let Some(address) = ctx.client_address() {
+        delegated = delegated.with_client_address(address);
+    }
+    // The option cleared every bit past its source when it was read, so its network is
+    // always one `IpNet` takes.
+    if let Subnet::Honoured(option) = subnet
+        && let Some(net) = dns_proto::IpNet::new(option.address(), option.source())
+    {
+        delegated = delegated.with_client_subnet(net);
+    }
+    let identity = tadoru_core::Identity::from_observed(ctx.observed()).with_delegated(delegated);
+    let client = settings.clients.of_identity(&identity);
+    // And the policy that client runs under, read from the same snapshot.
+    let asker = Asker {
+        client,
+        group: settings.group_of(client),
+    };
+    (subnet, asker)
+}
+
+/// What the row of an answered query needs from its answer, taken before the answer is taken apart.
+pub(crate) struct Taken {
+    pub(crate) source: Source,
+    pub(crate) upstream: Option<tadoru_core::Destination>,
+    pub(crate) path: Option<Arc<resolver::Path>>,
+    pub(crate) blocked: Option<Blocked>,
+    pub(crate) validation: Option<tadoru_core::Validation>,
+}
+
+/// The response that carries an answer, with what the write and the row still read of the answer.
+pub(crate) struct Composed<'a> {
+    pub(crate) response: Message<'a>,
+    pub(crate) extended: Vec<ExtendedError<'static>>,
+    pub(crate) soa_line: Option<Box<transfer::SoaLine>>,
+}
+
+/// What the write of a response made: what the transport does with the buffer, whether a failure
+/// this server built replaced the response, and the codes the client received.
+pub(crate) struct Finalized {
+    pub(crate) outcome: Response,
+    replaced: bool,
+    sent: Vec<u16>,
+}
+
+/// The response to `request` that carries `answer`: what the state of the answer lets this client
+/// read, the ANY trim over plain UDP, the options and the flags. With the extended codes and the
+/// SOA line of the answer, which the write reads.
+pub(crate) fn response_of<'a>(
+    answer: Answer<'a>,
+    request: &Message<'a>,
+    ctx: &QueryContext,
+    policy: &Policy,
+    subnet: Subnet,
+    recursion: bool,
+    transferring: bool,
+) -> Composed<'a> {
+    // What the answer's state lets this client read, by its own DO, CD and AD bits.
+    let (mut answer, authentic) = written(
+        answer,
+        request.questions.first(),
+        Asked::of(request),
+        policy,
+    );
+    // ANY over plain UDP keeps one set of the name, from every source, and the transports that
+    // prove the address keep every set. After `written`, so the trim reads what this client may
+    // read, and the AD bit, judged on the whole, still holds for a part of it.
+    if ctx.transport().is_datagram()
+        && let Some(question) = request.questions.first()
+    {
+        one_set_of_any(&mut answer, question, dnssec_ok(request));
+    }
+    let soa_line = answer.soa_line.take();
+
+    let mut response = Message::response_to(request, ctx.max_udp_payload());
+    // The option mirrors the query: none in, none out, and one in, one out, with FAMILY,
+    // SOURCE and ADDRESS copied and SCOPE set to what this server used, which is nothing,
+    // so the answer covers every client (RFC 7871 section 7.2.2).
+    if let Some(option) = subnet.option() {
+        // An honoured option is answered with the SCOPE this server used. An ignored one is
+        // answered with 0, because this server used no part of it.
+        let scope = match subnet {
+            Subnet::Honoured(_) => answer.scope,
+            _ => 0,
+        };
+        response.edns = response
+            .edns
+            .take()
+            .map(|edns| edns.with_client_subnet(Some(&option.with_scope(scope))));
+    }
+    // The Extended DNS Errors go after the client subnet option. A query with no OPT record
+    // gets none, because the option lives in the OPT record (RFC 8914 section 2). An empty
+    // list leaves the record as it is, so an answer with no code rebuilds nothing.
+    if !answer.extended.is_empty() {
+        response.edns = response
+            .edns
+            .take()
+            .map(|edns| edns.with_extended_errors(&answer.extended));
+    }
+    response.set_rcode(answer.rcode);
+    response.answers = answer.records;
+    response.authorities = answer.authorities;
+    response.additionals = answer.additionals;
+    response.set_required_additionals(answer.required);
+    response.flags = response
+        .flags
+        .with_authoritative(answer.authoritative)
+        .with_truncated(answer.truncated)
+        .with_authentic_data(authentic)
+        // We offer recursion when a forwarder is configured and this client is one we
+        // resolve for. Saying so is what tells a client it can ask us for names we do not
+        // own, so a client outside the list reads a clear bit rather than an offer this
+        // server refuses a moment later.
+        // An answer to a transfer is never recursive, so RA is 0 there whoever asks
+        // (RFC 5936 section 2.2.1).
+        .with_recursion_available(policy.offers_recursion() && recursion && !transferring);
+    Composed {
+        response,
+        extended: answer.extended,
+        soa_line,
+    }
+}

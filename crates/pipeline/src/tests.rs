@@ -32,11 +32,14 @@ use crate::cached::{Trigger, from_cache, read_answer};
 use crate::chase::{ChaseState, alias_step, chain_failure, held_within, kept_before};
 use crate::forward::{Failure, ForwardJudged, Judging, aged_to, fallback, forwarder_of};
 use crate::policy::{Report, report_of, tests_nothing};
-use crate::reply::{in_wire_order, moment_text, refused_header};
+use crate::reply::{
+    codes_received, in_wire_order, moment_text, one_set_of_any, refused_header, write_answer,
+    written,
+};
 #[cfg(debug_assertions)]
 use crate::route::RouteKind;
 use crate::row::chain_json;
-use dns_proto::{Edns, ExtendedError, TxtData};
+use dns_proto::{Edns, ExtendedError, MessageKind, TxtData};
 use resolver::Resolution;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tadoru_core::ClientName;
