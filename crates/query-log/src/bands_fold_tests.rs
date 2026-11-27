@@ -7,6 +7,7 @@ use super::bands::*;
 use super::live_tests::{HOUR, asked, log};
 use super::*;
 use crate::QueryFacts;
+use crate::prune::buckets::prune_buckets_before;
 use crate::testing as t;
 
 /// The fold counts each time in its band, edges and the ends included. The bands are written out

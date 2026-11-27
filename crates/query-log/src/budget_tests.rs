@@ -23,6 +23,7 @@
 
 use super::live_tests::{HOUR, log};
 use super::*;
+use crate::fold::{Counted, HourFold, LARGEST_CODE, LARGEST_TYPE, Marks, write_folds};
 use crate::kept::HourKept;
 
 /// How many hours the measure writes.

@@ -6,9 +6,9 @@ use rusqlite::{Connection, OpenFlags};
 use super::{Filter, MAX_VALUES, NameFilter, NamePart, Values};
 use crate::QueryFacts;
 use crate::testing as t;
+use crate::writer::write_batch;
 use crate::{
     Cursor, Kind, Live, PolicyState, QueryRow, Reader, Retention, Source, Switches, TelemetryStore,
-    write_batch,
 };
 
 /// A query log that holds `rows`, written as the writer thread writes them, with ids from 1.

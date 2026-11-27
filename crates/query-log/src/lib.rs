@@ -256,14 +256,6 @@ pub use filter::{Filter, MAX_VALUES, NameFilter, NamePart, Values};
 pub use fold::{
     AGGREGATE_EVERY, Folded, OTHER, REMAINDER, TOP_CODES_PER_HOUR, TOP_PER_HOUR, TOP_TYPES_PER_HOUR,
 };
-#[cfg(test)]
-use fold::{
-    Counted, Names, aggregate, aggregate_within, fail_a_fold, fold_hours, fold_pending, write_tally,
-};
-use fold::{
-    HOURS_PER_PASS, HourFold, LARGEST_CODE, LARGEST_TYPE, Marks, fold_bound, list_cells_of_hour,
-    marks_of, pending, read_hour, watermark_of, write_folds,
-};
 pub use keep_out::{Hold, KeepBackupsOut};
 pub use latency::Latency;
 use live::Live;
@@ -273,36 +265,14 @@ pub use old_copy::{Left, LeftFile, OldCopy};
 pub use page::{Cursor, Direction, Logged, MAX_EXAMINED, MAX_PAGE, Order, Page, Position, Sort};
 pub use place::{BadStoreId, Effective, Place, Room, Root, Storage, StoreId, Unfit};
 #[cfg(test)]
-use prune::buckets::prune_buckets_before;
-use prune::buckets::{prune_buckets, step_back};
-#[cfg(test)]
 use prune::rows::prune_beside;
-use prune::rows::{PRUNE_ROWS, prune_within};
 pub use reader::{Answered, Breakdown, Hourly, LIVE_HOURS, Ranked, Reader, Top, Transports};
-#[cfg(test)]
-use reader::{between_reads, walk_of_names};
-use reader::{dropped_in, read_query_row};
 pub use reset::Emptied;
 pub use reset::MARKER as RESET_MARKER;
-#[cfg(test)]
-use writer::opening::in_memory;
-#[cfg(test)]
-use writer::opening::memory_settings;
 use writer::opening::{count_while_off, place_in_thread};
 pub use writer::redaction::Column;
-#[cfg(test)]
-use writer::redaction::redact_column;
-#[cfg(test)]
-use writer::redaction::redaction_steps;
-use writer::{Dropped, Ended, Loss, Sink, Work, largest, said_ready, smallest, write_rows};
-#[cfg(test)]
-use writer::{
-    FoldTurnIn, Pass, PassState, Window, close_pass, do_work_within, drain, off_unguarded,
-    write_and_clear, write_batch,
-};
+use writer::{Dropped, Ended, said_ready, write_rows};
 pub use writer::{QueryLog, Writer};
-#[cfg(test)]
-use writer::{before_answer, do_work, fold_by, gave_up, written_batches};
 
 /// The file name inside the state root.
 pub const FILE: &str = "telemetry.sqlite";
@@ -2771,8 +2741,9 @@ mod tests;
 /// One hour, in milliseconds.
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
-/// The hour of a row at `at`, as [`pending`] groups the rows: `at / HOUR_MS * HOUR_MS` in SQLite,
-/// whose division of integers truncates toward zero, as Rust's does. So a row at -1 is in hour 0.
+/// The hour of a row at `at`, as [`pending`](fold::pending) groups the rows:
+/// `at / HOUR_MS * HOUR_MS` in SQLite, whose division of integers truncates toward zero, as Rust's
+/// does. So a row at -1 is in hour 0.
 pub(crate) const fn hour_of(at: i64) -> i64 {
     at / HOUR_MS * HOUR_MS
 }

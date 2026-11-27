@@ -6,8 +6,9 @@ use rusqlite::OptionalExtension;
 use rusqlite::types::Value;
 
 use super::filter::{Filter, Sql, TIME_INDEX};
-use super::{Reader, StoredRow, read_query_row};
+use super::{Reader, StoredRow};
 use crate::error::StoreError;
+use crate::reader::read_query_row;
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
 /// `manual/server/observability.md` names.
@@ -380,7 +381,7 @@ impl Reader {
                 }
             }
         }
-        let dropped_in_range = super::dropped_in(&self.connection, from, to)?;
+        let dropped_in_range = crate::reader::dropped_in(&self.connection, from, to)?;
         drop(snapshot);
         Ok(Page {
             rows,

@@ -99,7 +99,7 @@ pub(crate) struct Counted {
     /// hours change with them alone, so a count read beside the buckets of other watermarks could
     /// give an hour fewer questions than its bucket holds. Both, so a pass that moves only the
     /// watermark of the counts lets no stored count answer.
-    watermark: super::Marks,
+    watermark: crate::fold::Marks,
     pub(crate) hours: Vec<LiveHour>,
 }
 
@@ -511,8 +511,8 @@ impl Reader {
     }
 
     /// The watermarks of the folding, inside the snapshot of the caller.
-    fn watermark(&self) -> Result<super::Marks, StoreError> {
-        super::marks_of(&self.connection)
+    fn watermark(&self) -> Result<crate::fold::Marks, StoreError> {
+        crate::fold::marks_of(&self.connection)
     }
 
     /// What each clock hour is, and its counts from the rows where it waits and `count` gives the
@@ -528,7 +528,7 @@ impl Reader {
     fn clock_hours(
         &self,
         hours: &[i64],
-        marks: super::Marks,
+        marks: crate::fold::Marks,
         count: Option<Privacy>,
     ) -> Result<Vec<LiveHour>, StoreError> {
         const FAILED: &str = "looking for the hours that the folding has not reached";

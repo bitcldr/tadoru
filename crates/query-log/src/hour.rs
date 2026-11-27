@@ -9,10 +9,11 @@ use tadoru_core::{ClientName, Transport};
 use super::counted::{CountedHour, Facet, How, Tally as Counted};
 use super::kept::{HourKept, Kept};
 use super::{
-    Breakdown, LARGEST_CODE, LARGEST_TYPE, OTHER, Privacy, REMAINDER, Ranked, Source, StoreError,
-    TOP_CODES_PER_HOUR, TOP_PER_HOUR, TOP_TYPES_PER_HOUR, TRANSPORTS as ALL_TRANSPORTS, TRANSPORTS,
-    Top, Transports, address, bands, hour_end,
+    Breakdown, OTHER, Privacy, REMAINDER, Ranked, Source, StoreError, TOP_CODES_PER_HOUR,
+    TOP_PER_HOUR, TOP_TYPES_PER_HOUR, TRANSPORTS as ALL_TRANSPORTS, TRANSPORTS, Top, Transports,
+    address, bands, hour_end,
 };
+use crate::fold::{LARGEST_CODE, LARGEST_TYPE};
 
 /// Every count of one hour, as its rows and its counts give it.
 ///

@@ -11,6 +11,7 @@ use super::guard::{Guard, READ_WAIT, READERS, limit_for_tests, resident_for_test
 use super::mount::{Figures, fake};
 use super::*;
 use crate::testing as t;
+use crate::writer::opening::memory_settings;
 
 const OUTER: Duration = Duration::from_secs(60);
 const MIB: u64 = 1024 * 1024;

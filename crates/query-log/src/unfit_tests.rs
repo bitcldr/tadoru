@@ -16,6 +16,7 @@ use super::mount::{Figures, fake};
 use super::*;
 use crate::QueryFacts;
 use crate::testing as t;
+use crate::writer::Work;
 
 const OUTER: Duration = Duration::from_secs(120);
 const MIB: u64 = 1024 * 1024;

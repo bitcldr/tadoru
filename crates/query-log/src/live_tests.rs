@@ -8,7 +8,10 @@
 use super::live::Known;
 use super::*;
 use crate::QueryFacts;
+use crate::fold::aggregate;
+use crate::reader::between_reads;
 use crate::testing as t;
+use crate::writer::write_batch;
 
 /// The start of the hour of the tests, in milliseconds since the Unix epoch.
 pub(super) const HOUR: i64 = 400 * 24 * HOUR_MS;

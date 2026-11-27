@@ -12,6 +12,7 @@ use super::live::Live;
 use super::live_tests::{HOUR, Log, NOW, asked, log, log_in, log_with};
 use super::*;
 use crate::QueryFacts;
+use crate::fold::aggregate;
 use crate::testing as t;
 
 /// Four hours, the last of them [`HOUR`].

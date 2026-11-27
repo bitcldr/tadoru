@@ -14,6 +14,7 @@ use super::folding_tests::held::{self, Stop};
 use super::folding_tests::prune_now;
 use super::prune::{Pruning, fold_margin};
 use super::*;
+use crate::prune::rows::PRUNE_ROWS;
 
 /// How long a test waits for the writer at most.
 const OUTER: Duration = Duration::from_secs(10);

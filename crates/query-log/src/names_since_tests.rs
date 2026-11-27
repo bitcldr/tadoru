@@ -10,7 +10,9 @@ use super::recount::Recount;
 use super::share::{Lists, hold_lists, lists_bytes};
 use super::*;
 use crate::QueryFacts;
+use crate::reader::walk_of_names;
 use crate::testing as t;
+use crate::writer::redaction::redact_column;
 
 /// A moment far past every hour of the tests, so no hour of a range is a clock hour.
 const LATER: i64 = HOUR + 100 * HOUR_MS;

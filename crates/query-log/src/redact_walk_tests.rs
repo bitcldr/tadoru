@@ -17,6 +17,7 @@ use super::room::redaction::tests::{
 use super::room::redaction::{Backlog, Figure, Waiting, needed};
 use super::*;
 use crate::QueryFacts;
+use crate::fold::{HOURS_PER_PASS, aggregate, fold_hours, fold_pending, pending};
 use crate::testing as t;
 
 /// Fold every row that waits, pass after pass.

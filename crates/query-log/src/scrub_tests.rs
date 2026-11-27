@@ -28,7 +28,10 @@ use super::scrub::{
 use super::test_pages::{pages_holding, pages_in_use};
 use super::*;
 use crate::QueryFacts;
+use crate::fold::aggregate;
 use crate::testing as t;
+use crate::writer::redaction::redact_column;
+use crate::writer::{Work, do_work, write_batch};
 
 /// How long a test waits for the writer. Only a hung test meets it.
 const OUTER: Duration = Duration::from_secs(60);

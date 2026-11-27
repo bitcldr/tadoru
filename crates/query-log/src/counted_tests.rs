@@ -13,6 +13,7 @@ use super::hour::hand_out;
 use super::live_tests::{HOUR, Log, log};
 use super::*;
 use crate::QueryFacts;
+use crate::fold::aggregate;
 use crate::testing as t;
 
 /// A moment two hours past [`HOUR`], so no hour of these tests is a clock hour.

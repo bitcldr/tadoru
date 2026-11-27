@@ -12,7 +12,13 @@ use super::admit::{self, hook};
 use super::mount::{Figures, fake};
 use super::*;
 use crate::QueryFacts;
+use crate::fold::{
+    HOURS_PER_PASS, HourFold, Marks, aggregate_within, fail_a_fold, fold_bound, pending, read_hour,
+    watermark_of, write_folds,
+};
 use crate::testing as t;
+use crate::writer::opening::in_memory;
+use crate::writer::{Sink, write_batch};
 
 const OUTER: Duration = Duration::from_secs(120);
 const MIB: u64 = 1024 * 1024;

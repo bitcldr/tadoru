@@ -251,7 +251,7 @@ pub(crate) struct Budget {
 impl Budget {
     /// The steps of the disk, as before a store could live in memory.
     pub(crate) const DISK: Self = Self {
-        rows: super::PRUNE_ROWS,
+        rows: crate::prune::rows::PRUNE_ROWS,
         pages: 1024,
     };
 

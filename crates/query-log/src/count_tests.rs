@@ -10,7 +10,9 @@ use std::sync::mpsc;
 use super::live::while_counting;
 use super::live_tests::{EVERY, HOUR, NOW, asked, log, log_with, questions, seen};
 use super::*;
+use crate::fold::aggregate;
 use crate::testing as t;
+use crate::writer::{Work, before_answer, do_work};
 
 /// A redaction of `name` on `connection`, as the writer thread runs it, with its answer.
 fn redact_names(connection: &mut Connection, log_live: &Arc<Live>, privacy: &Switches) {

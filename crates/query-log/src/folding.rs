@@ -38,10 +38,10 @@ use rusqlite::Connection;
 #[cfg(test)]
 use super::folding_tests::held::{self, Stop};
 use super::{
-    AGGREGATE_EVERY, HourFold, Limits, Marks, Privacy, StoreError, Switches,
-    checkpoint_without_waiting, marks_of, pending, prune, read_hour, wal_bytes, watermark_of,
-    write_folds,
+    AGGREGATE_EVERY, Limits, Privacy, StoreError, Switches, checkpoint_without_waiting, prune,
+    wal_bytes,
 };
+use crate::fold::{HourFold, Marks, marks_of, pending, read_hour, watermark_of, write_folds};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
 /// `manual/server/observability.md` names.
@@ -217,7 +217,7 @@ impl Folding {
             cancelled: None,
             told_cancelled: false,
             after_release: None,
-            hours: super::HOURS_PER_PASS,
+            hours: crate::fold::HOURS_PER_PASS,
             refused_for_room: false,
             #[cfg(test)]
             outcome: None,
@@ -574,7 +574,7 @@ impl Folding {
             None => self.write(connection, privacy, pass, read),
         };
         if matches!(written, Ok(Published::Written)) {
-            self.hours = (self.hours * 2).min(super::HOURS_PER_PASS);
+            self.hours = (self.hours * 2).min(crate::fold::HOURS_PER_PASS);
             super::admit::writer::clear_data_aim();
         }
         match written {
@@ -640,7 +640,7 @@ impl Folding {
         let held = self.file.held()?;
         let room = held.room();
         let measured = super::admit::measure(held, connection);
-        let bound = super::fold_bound(connection, &read.folds);
+        let bound = crate::fold::fold_bound(connection, &read.folds);
         let (measure, bound) = match (measured, bound) {
             (Ok(measure), Ok(bound)) => (measure, bound),
             _ => {

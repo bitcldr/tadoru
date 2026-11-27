@@ -5,7 +5,8 @@
 use rusqlite::Connection;
 
 use crate::error::StoreError;
-use crate::{FILE, HourFold, Stage, admit, fold_bound, live_bytes, mount};
+use crate::fold::{HourFold, fold_bound};
+use crate::{FILE, Stage, admit, live_bytes, mount};
 
 /// The parts of the sink of the writer that its checks of the room read, apart from its
 /// connection, so that a check can run while the connection is lent out mutably to a piece of work.

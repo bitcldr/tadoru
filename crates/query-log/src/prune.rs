@@ -21,9 +21,9 @@ use super::recount::Recount;
 use super::room::{self, Checkpointed};
 use super::share::{self, Lists};
 use super::upkeep::{self, Deadline, NoWait};
-use super::{
-    PRUNE_EVERY, Retention, checkpoint_without_waiting, prune_buckets, prune_within, wal_bytes,
-};
+use super::{PRUNE_EVERY, Retention, checkpoint_without_waiting, wal_bytes};
+use crate::prune::buckets::prune_buckets;
+use crate::prune::rows::prune_within;
 
 pub(super) mod buckets;
 pub(super) mod rows;

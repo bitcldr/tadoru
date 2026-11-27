@@ -13,6 +13,7 @@ use super::recount::Recount;
 use super::share::{hold_lists, lists_bytes, measures};
 use super::*;
 use crate::QueryFacts;
+use crate::fold::aggregate;
 use crate::testing as t;
 
 const MIB: u64 = 1024 * 1024;

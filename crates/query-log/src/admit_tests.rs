@@ -13,7 +13,14 @@ use super::mount::{Figures, fake};
 use super::tests::Tally as Counters;
 use super::*;
 use crate::QueryFacts;
+use crate::prune::buckets::step_back;
+use crate::prune::rows::PRUNE_ROWS;
 use crate::testing as t;
+use crate::writer::opening::in_memory;
+use crate::writer::{
+    FoldTurnIn, Pass, PassState, Sink, Window, Work, close_pass, do_work_within, drain, fold_by,
+    write_batch,
+};
 
 const OUTER: Duration = Duration::from_secs(120);
 const MIB: u64 = 1024 * 1024;

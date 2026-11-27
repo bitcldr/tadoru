@@ -12,7 +12,10 @@ use super::folding::Folding;
 use super::live_tests::{HOUR, Log, asked, log};
 use super::*;
 use crate::QueryFacts;
+use crate::prune::buckets::prune_buckets_before;
+use crate::prune::rows::prune_beside;
 use crate::testing as t;
+use crate::writer::{Work, do_work};
 use held::Stop;
 
 /// The second hour of the tests.

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::testing as t;
+use crate::writer::{Sink, Work, drain, write_and_clear};
 
 /// A query log that may write everything, the way a running server's first
 /// commit leaves it. The store opens knowing nothing, so a test that does not

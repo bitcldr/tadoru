@@ -11,7 +11,9 @@ use super::room::redaction::tests::{exact_figure, quick_figure};
 use super::room::redaction::{Figure, needed};
 use super::*;
 use crate::QueryFacts;
+use crate::fold::aggregate;
 use crate::testing as t;
+use crate::writer::redaction::redact_column;
 
 /// The pages of the three lists and their indexes, as SQLite counts them.
 fn list_pages(log: &Log) -> u64 {
@@ -264,14 +266,14 @@ fn lists_to_come_back() -> (Log, Figure) {
 fn a_switch_turned_on_after_the_measure_is_counted() {
     let (mut log, exact) = lists_to_come_back();
     let privacy = Arc::clone(&log.privacy);
-    super::redaction_steps::set(move |step| {
-        if step == super::redaction_steps::Step::Fold {
+    crate::writer::redaction::redaction_steps::set(move |step| {
+        if step == crate::writer::redaction::redaction_steps::Step::Fold {
             privacy.set(crate::Privacy::STORE_ALL);
         }
     });
     let _room = Room::report(&root(&log), Reported::Free(needed(&exact, true))).unwrap();
     let frames = frames_of_a_redaction(&mut log);
-    super::redaction_steps::clear();
+    crate::writer::redaction::redaction_steps::clear();
     assert!(frames <= exact.frames(), "{frames} {exact:?}");
 }
 
@@ -343,8 +345,8 @@ fn the_switches_not_known_still_count_the_fold() {
         );
     }
     let reloaded = Arc::clone(&unknown);
-    super::redaction_steps::set(move |step| {
-        if step == super::redaction_steps::Step::Fold {
+    crate::writer::redaction::redaction_steps::set(move |step| {
+        if step == crate::writer::redaction::redaction_steps::Step::Fold {
             reloaded.set(crate::Privacy::STORE_ALL);
         }
     });
@@ -354,7 +356,7 @@ fn the_switches_not_known_still_count_the_fold() {
         let mut redacting = scrub::Redacting::begin(&mut log.writer).unwrap();
         redact_unknown(redacting.connection(), &log.path).unwrap();
     }
-    super::redaction_steps::clear();
+    crate::writer::redaction::redaction_steps::clear();
     let frames = sizes(&log.path).1.saturating_sub(before);
     assert!(frames <= exact.frames(), "{frames} {exact:?}");
 }

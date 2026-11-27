@@ -4,6 +4,7 @@
 
 use super::live_tests::{HOUR, log};
 use super::*;
+use crate::fold::write_tally;
 
 /// The rows of a tally of `hour`, by key.
 fn tally(connection: &Connection, hour: i64) -> Vec<(i64, i64)> {

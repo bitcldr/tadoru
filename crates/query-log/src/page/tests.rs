@@ -13,9 +13,10 @@ use super::{
 use crate::QueryFacts;
 use crate::error::StoreError;
 use crate::testing as t;
+use crate::writer::write_batch;
 use crate::{
     Live, NameFilter, NamePart, QueryRow, Reader, Retention, Source, Switches, TelemetryStore,
-    Values, write_batch,
+    Values,
 };
 
 /// A query log at the schema of today, with a connection that writes and prunes as the writer

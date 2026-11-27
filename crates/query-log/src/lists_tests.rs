@@ -5,6 +5,8 @@
 
 use super::*;
 use crate::QueryFacts;
+use crate::prune::buckets::prune_buckets_before;
+use crate::reader::between_reads;
 use crate::testing as t;
 
 /// The start of an hour, in milliseconds since the Unix epoch.

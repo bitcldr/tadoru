@@ -7,6 +7,7 @@
 use super::live_tests::{HOUR, asked, log};
 use super::*;
 use crate::QueryFacts;
+use crate::fold::{Counted, HourFold, Marks, Names, read_hour, write_folds};
 use crate::kept::HourKept;
 use crate::testing as t;
 

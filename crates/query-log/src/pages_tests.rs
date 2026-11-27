@@ -16,7 +16,10 @@ use super::recount::Recount;
 use super::share::{Lists, hold_lists, measures};
 use super::*;
 use crate::QueryFacts;
+use crate::fold::aggregate;
+use crate::prune::buckets::prune_buckets_before;
 use crate::testing as t;
+use crate::writer::redaction::redact_column;
 
 /// The bytes of the pages of the three lists and their keys, read by the test itself.
 fn dbstat_bytes(connection: &Connection) -> u64 {

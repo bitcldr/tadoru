@@ -20,9 +20,8 @@ use rusqlite::{Connection, params};
 
 use super::{FRAME_HEADER, ROOM_MARGIN, free_bytes};
 use crate::error::StoreError;
-use crate::{
-    Column, HOUR_MS, HOURS_PER_PASS, MAX_NAME_TEXT, TOP_PER_HOUR, hour_end, hour_of, pages, scrub,
-};
+use crate::fold::HOURS_PER_PASS;
+use crate::{Column, HOUR_MS, MAX_NAME_TEXT, TOP_PER_HOUR, hour_end, hour_of, pages, scrub};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
 /// `manual/server/observability.md` names.
@@ -354,7 +353,7 @@ pub(crate) enum Waiting {
 
 /// Walk the waiting rows, at most `limit` of them, and follow the passes of the fold over them: a
 /// pass holds at most [`HOURS_PER_PASS`] hours, and the first row of one more hour starts the next,
-/// as [`crate::pending`] cuts them. Each hour of each pass is a rebuild. `stopped` is
+/// as [`crate::fold::pending`] cuts them. Each hour of each pass is a rebuild. `stopped` is
 /// asked after each read, the last one included, so a walk that ran past its time never answers
 /// [`Waiting::Walked`]; a read that blocks is not cut short.
 pub(crate) fn walk(
@@ -1133,7 +1132,9 @@ pub(crate) fn room_of(
     };
     let measured = measure(connection, column, purge, &fits)?;
     #[cfg(test)]
-    crate::redaction_steps::run(crate::redaction_steps::Step::Decision);
+    crate::writer::redaction::redaction_steps::run(
+        crate::writer::redaction::redaction_steps::Step::Decision,
+    );
     // Read again whatever the first reading gave, and judge each disk on its own.
     let free = free_space(connection, path, "before the decision")?.or(first);
     let temp = temp_disk(path);

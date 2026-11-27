@@ -10,12 +10,14 @@ use std::rc::Rc;
 use super::gate::{Reported, Room, TempApart};
 use super::live_tests::{HOUR, Log, NOW, log};
 use super::redact_figure_tests::{filled, questions};
-use super::redaction_steps::{self, Step};
 use super::room::redaction::tests::{BUDGET, exact_figure, quick_figure};
 use super::room::redaction::{Figure, Found, TempDisk, disk_of, needed};
 use super::*;
 use crate::QueryFacts;
 use crate::testing as t;
+use crate::writer::off_unguarded;
+use crate::writer::redaction::redact_column;
+use crate::writer::redaction::redaction_steps::{self, Step};
 
 /// The state root of `log`.
 pub(super) fn root(log: &Log) -> std::path::PathBuf {

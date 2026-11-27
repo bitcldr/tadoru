@@ -12,6 +12,7 @@ use super::place_start_tests::{ID, MIB, directory, memory, roots, settled, tmpfs
 use super::*;
 use crate::QueryFacts;
 use crate::testing as t;
+use crate::writer::{Work, written_batches};
 
 /// How long a test waits for the writer at most.
 const OUTER: Duration = Duration::from_secs(60);

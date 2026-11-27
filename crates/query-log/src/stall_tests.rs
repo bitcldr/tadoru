@@ -13,6 +13,7 @@ use super::folding_tests::prune_now;
 use super::prune::Pruning;
 use super::*;
 use crate::QueryFacts;
+use crate::prune::rows::{prune_beside, prune_within};
 use crate::testing as t;
 
 const MIB: u64 = 1024 * 1024;

@@ -454,7 +454,7 @@ fn a_reload_between_two_rows_of_one_batch_reaches_the_second() {
         "each row ran the hook after its insert"
     );
     assert_eq!(
-        crate::written_batches::of(&file),
+        crate::writer::written_batches::of(&file),
         vec![2],
         "the two rows went in one batch"
     );

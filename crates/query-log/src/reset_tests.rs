@@ -13,6 +13,7 @@ use super::mount::{Figures, fake};
 use super::reset::{self, MARKER};
 use super::*;
 use crate::testing as t;
+use crate::writer::write_batch;
 
 const OUTER: Duration = Duration::from_secs(120);
 const MIB: u64 = 1024 * 1024;

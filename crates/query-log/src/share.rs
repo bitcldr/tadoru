@@ -10,7 +10,8 @@ use rusqlite::{Connection, params};
 
 use super::pages::{self, ListPages};
 use super::recount::Recount;
-use super::{PRUNE_ROWS, Retention, StoreError, checkpoint_without_waiting, room};
+use super::{Retention, StoreError, checkpoint_without_waiting, room};
+use crate::prune::rows::PRUNE_ROWS;
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
 /// `manual/server/observability.md` names.
@@ -158,7 +159,7 @@ fn cut_oldest(
     let mut cells = super::admit::Cells::default();
     while let Some(hour) = oldest(connection)? {
         if super::admit::steps::in_memory() {
-            super::list_cells_of_hour(connection, hour, &mut cells)?;
+            crate::fold::list_cells_of_hour(connection, hour, &mut cells)?;
             let bound = super::admit::publication_bound(super::admit::Cells::default(), cells);
             if !super::admit::steps::may_run_with(connection, path, Some(bound)) {
                 if matches!(cut, Cutting::Nothing) {
@@ -243,7 +244,7 @@ fn cut_in_chunks(connection: &Connection, hour: i64, path: &Path) -> Result<bool
             return Err(error);
         }
         went = went.saturating_add(i64::try_from(rows.len()).unwrap_or(i64::MAX));
-        super::step_back(connection, path);
+        crate::prune::buckets::step_back(connection, path);
     }
     Ok(went > 0)
 }
