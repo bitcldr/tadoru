@@ -37,7 +37,7 @@ export type HistoryViewRow = { time: string; who: Phrase | string; what: ChangeW
 export type TokenViewRow = { id: string; label: string | null; account: string; made: string }
 
 // The server refuses a shorter password with 422 /problems/weak-password. It
-// counts characters, not bytes (PASSWORD_LENGTH in crates/api/src/routes.rs).
+// counts characters, not bytes (PASSWORD_LENGTH in crates/api/src/routes/first_admin.rs).
 const PASSWORD_LENGTH = 12
 
 const ROLE_NAMES = ["admin", "operator", "viewer"] as const
