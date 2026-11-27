@@ -103,7 +103,8 @@ pub use stub::{
 };
 pub use stub_learn::{LearnError, Learned, Learning};
 pub use stub_set::{
-    MAX_STUBS, StubInForce, StubSetError, StubSource, StubZone, Stubs, StubsInForce,
+    LastTry, MAX_STUBS, MAX_TRY_DETAIL, REFRESH_FLOOR, RefreshAsk, RefreshAsked, StubInForce,
+    StubSetError, StubSource, StubTries, StubTry, StubZone, Stubs, StubsInForce, TryOutcome,
 };
 pub use transfer::{Requester, TransferRule, TransferRules};
 pub use update::{

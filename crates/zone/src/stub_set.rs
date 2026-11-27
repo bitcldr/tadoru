@@ -14,6 +14,12 @@ use dns_proto::{LowercaseName, LowercaseSuffix, Name};
 use crate::stub::StubServers;
 use crate::{Origin, ZoneId, Zones, key_of, reserved_apex};
 
+mod refresh;
+pub use refresh::{
+    LastTry, MAX_TRY_DETAIL, REFRESH_FLOOR, RefreshAsk, RefreshAsked, StubTries, StubTry,
+    TryOutcome,
+};
+
 /// How many stub zones one revision holds. A stub is a private domain of a house, such as an
 /// Active Directory domain or a lab, and each one costs a store of delegations of its own.
 pub const MAX_STUBS: usize = 32;
