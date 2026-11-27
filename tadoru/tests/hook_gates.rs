@@ -83,7 +83,7 @@ fn every_hook_of_a_test_feature_is_behind_debug_assertions() {
             .display()
             .to_string();
         let text = fs::read_to_string(file).expect("a Rust file");
-        for (line, predicate) in predicates(&text) {
+        for (line, predicate) in predicates_of(&shown, &text) {
             if !names_a_feature(&predicate) || predicate.contains("debug_assertions") {
                 continue;
             }
@@ -188,17 +188,151 @@ fn collect(directory: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
+/// How the lexer sees a byte of the source.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// Code, where a `cfg(` is an attribute or a macro.
+    Code,
+    /// A string or a char literal, with its quotes, where a `cfg(` is only text.
+    Literal,
+}
+
+/// `source` without its comments, and the kind of each byte of the result. The lexer knows `//`
+/// and nested `/* */` comments, strings with `\"` escapes, raw strings (`r"..."`, `r#"..."#`, and
+/// the `b` and `c` forms), and char literals (`'"'`, `'\''`), and tells a char literal from a
+/// lifetime. A comment goes, and its newlines stay, so a line number is still the line of the
+/// source.
+fn lex(source: &str) -> (String, Vec<Kind>) {
+    let bytes = source.as_bytes();
+    let (mut flat, mut kinds) = (
+        Vec::with_capacity(bytes.len()),
+        Vec::with_capacity(bytes.len()),
+    );
+    let mut at = 0;
+    let identifier = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        let (end, kind) = match byte {
+            b'/' if bytes.get(at + 1) == Some(&b'/') => {
+                at += bytes[at..]
+                    .iter()
+                    .position(|b| *b == b'\n')
+                    .unwrap_or(bytes.len() - at);
+                continue;
+            }
+            b'/' if bytes.get(at + 1) == Some(&b'*') => {
+                let mut depth = 0_usize;
+                while at < bytes.len() {
+                    if bytes[at..].starts_with(b"/*") {
+                        depth += 1;
+                        at += 2;
+                    } else if bytes[at..].starts_with(b"*/") {
+                        depth -= 1;
+                        at += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        if bytes[at] == b'\n' {
+                            flat.push(b'\n');
+                            kinds.push(Kind::Code);
+                        }
+                        at += 1;
+                    }
+                }
+                continue;
+            }
+            b'"' => (string_end(bytes, at + 1), Kind::Literal),
+            b'r' | b'b' | b'c' if raw_string_end(bytes, at, identifier).is_some() => (
+                raw_string_end(bytes, at, identifier).unwrap_or(at + 1),
+                Kind::Literal,
+            ),
+            b'\'' => match char_end(source, at) {
+                Some(end) => (end, Kind::Literal),
+                None => (at + 1, Kind::Code),
+            },
+            _ => (at + 1, Kind::Code),
+        };
+        flat.extend_from_slice(&bytes[at..end]);
+        kinds.extend(std::iter::repeat_n(kind, end - at));
+        at = end;
+    }
+    (String::from_utf8(flat).expect("whole characters"), kinds)
+}
+
+/// The index after the closing quote of a string whose body starts at `from`.
+fn string_end(bytes: &[u8], from: usize) -> usize {
+    let mut at = from;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 2,
+            b'"' => return at + 1,
+            _ => at += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// The index after a raw string (`r"`, `r#"`, `br"`, `cr#"`) that starts at `at`, or `None` where
+/// no raw string starts there.
+fn raw_string_end(bytes: &[u8], at: usize, identifier: impl Fn(u8) -> bool) -> Option<usize> {
+    if at > 0 && identifier(bytes[at - 1]) {
+        return None;
+    }
+    let mut open = at;
+    if bytes[open] != b'r' {
+        open += 1;
+        if bytes.get(open) != Some(&b'r') {
+            return None;
+        }
+    }
+    open += 1;
+    let hashes = bytes[open..].iter().take_while(|b| **b == b'#').count();
+    open += hashes;
+    if bytes.get(open) != Some(&b'"') {
+        return None;
+    }
+    let mut close = vec![b'"'];
+    close.extend(std::iter::repeat_n(b'#', hashes));
+    let body = open + 1;
+    Some(
+        bytes[body..]
+            .windows(close.len())
+            .position(|window| window == close.as_slice())
+            .map_or(bytes.len(), |found| body + found + close.len()),
+    )
+}
+
+/// The index after the char literal that starts at `at`, or `None` where the quote opens a
+/// lifetime.
+fn char_end(source: &str, at: usize) -> Option<usize> {
+    let rest = &source[at + 1..];
+    let mut chars = rest.chars();
+    let first = chars.next()?;
+    if first == '\\' {
+        // The escaped char may be a quote (`'\''`), so the closing quote is the next one after it.
+        let from = 1 + chars.next()?.len_utf8();
+        return rest[from..]
+            .find('\'')
+            .map(|close| at + 1 + from + close + 1);
+    }
+    (chars.next() == Some('\'')).then(|| at + 1 + first.len_utf8() + 1)
+}
+
 /// The text between the parentheses of each `cfg(`, `cfg_attr(` and `cfg!(` in `source`, with the
-/// line it starts on. Comments are dropped first, and a predicate may span lines.
-fn predicates(source: &str) -> Vec<(usize, String)> {
-    let code: Vec<String> = source.lines().map(without_comment).collect();
-    let flat = code.join("\n");
+/// line it starts on. Comments are dropped first, a `cfg(` inside a string or a char literal is
+/// not one, and a predicate may span lines. The error is the line of a `cfg(` that no `)` closes.
+fn predicates(source: &str) -> Result<Vec<(usize, String)>, usize> {
+    let (flat, kinds) = lex(source);
     let bytes = flat.as_bytes();
     let mut found = Vec::new();
     let mut from = 0;
     while let Some(at) = flat[from..].find("cfg") {
         let start = from + at;
         from = start + 3;
+        if kinds[start] != Kind::Code {
+            continue;
+        }
         let before = flat[..start].chars().next_back();
         if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
             continue;
@@ -213,22 +347,25 @@ fn predicates(source: &str) -> Vec<(usize, String)> {
         if bytes.get(open) != Some(&b'(') {
             continue;
         }
-        let (mut depth, mut quoted, mut end) = (0_i32, false, open);
+        let line = flat[..start].matches('\n').count() + 1;
+        let (mut depth, mut end) = (0_i32, None);
         for (offset, byte) in bytes[open..].iter().enumerate() {
+            if kinds[open + offset] != Kind::Code {
+                continue;
+            }
             match byte {
-                b'"' => quoted = !quoted,
-                b'(' if !quoted => depth += 1,
-                b')' if !quoted => {
+                b'(' => depth += 1,
+                b')' => {
                     depth -= 1;
                     if depth == 0 {
-                        end = open + offset;
+                        end = Some(open + offset);
                         break;
                     }
                 }
                 _ => {}
             }
         }
-        let line = flat[..start].matches('\n').count() + 1;
+        let end = end.ok_or(line)?;
         found.push((
             line,
             flat[open + 1..end]
@@ -237,7 +374,13 @@ fn predicates(source: &str) -> Vec<(usize, String)> {
                 .join(" "),
         ));
     }
-    found
+    Ok(found)
+}
+
+/// [`predicates`] of the file shown as `shown`, which fails with the file and the line where a
+/// `cfg(` has no closing parenthesis.
+fn predicates_of(shown: &str, source: &str) -> Vec<(usize, String)> {
+    predicates(source).unwrap_or_else(|line| panic!("{shown}:{line}: a `cfg(` that no `)` closes"))
 }
 
 /// `line` up to a `//` that is not inside a string.
@@ -261,7 +404,7 @@ fn the_scan_reads_a_predicate_that_spans_lines_and_skips_comments_and_twins() {
                   #[cfg(any(\n    test,\n    feature = \"test-support\"\n))]\n\
                   #[cfg(all(not(test), not(debug_assertions), feature = \"test-routes\"))]\n\
                   #[cfg(all(debug_assertions, feature = \"test-flight\"))]\n";
-    let found = predicates(source);
+    let found = predicates(source).expect("closed");
     let lines: Vec<_> = found
         .iter()
         .filter(|(_, predicate)| {
@@ -318,17 +461,20 @@ fn attributes_above(source: &str, index: usize) -> String {
 
 /// Whether some `cfg(...)` among the attributes names `test` or `debug_assertions`.
 fn names_a_test_gate(attributes: &str) -> bool {
-    predicates(attributes).iter().any(|(_, predicate)| {
-        // The words outside the quotes, so `feature = "test-support"` does not name `test`.
-        let outside: String = predicate
-            .split('"')
-            .step_by(2)
-            .collect::<Vec<_>>()
-            .join(" ");
-        outside
-            .split(|c: char| !c.is_alphanumeric() && c != '_')
-            .any(|word| word == "test" || word == "debug_assertions")
-    })
+    predicates(attributes)
+        .unwrap_or_default()
+        .iter()
+        .any(|(_, predicate)| {
+            // The words outside the quotes, so `feature = "test-support"` does not name `test`.
+            let outside: String = predicate
+                .split('"')
+                .step_by(2)
+                .collect::<Vec<_>>()
+                .join(" ");
+            outside
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|word| word == "test" || word == "debug_assertions")
+        })
 }
 
 /// Whether line `index` lies in an inline `mod` that has `cfg(test)` among its attributes.
@@ -374,4 +520,43 @@ fn a_hook_with_no_cfg_is_found_and_a_gated_one_or_one_in_a_test_module_is_not() 
         ["lock_for_tests", "feature_only_for_tests"],
         "{found:?}"
     );
+}
+
+#[test]
+fn a_cfg_in_a_string_or_a_char_literal_is_not_a_predicate() {
+    let source = concat!(
+        "let a = \"say \\\" cfg(feature = \\\"test-support\\\" (\";\n",
+        "let b = r\"cfg(feature = \\\"test-flight\\\"\";\n",
+        "let c = r#\"a \" cfg(any(feature = \"test-routes\"\"#;\n",
+        "let d = '\"'; let e = '\\''; let f: &'static str = \"cfg(\";\n",
+        "/* cfg(feature = \"test-support\") /* nested */ cfg( */\n",
+        "#[cfg(all(test, feature = \"test-support\"))]\n",
+    );
+    let found = predicates(source).expect("closed");
+    assert_eq!(
+        found,
+        [(6, "all(test, feature = \"test-support\")".to_string())]
+    );
+}
+
+#[test]
+fn a_cfg_that_no_parenthesis_closes_fails_with_the_line_not_a_slice_panic() {
+    assert_eq!(
+        predicates("fn a() {}\n#[cfg(any(test, feature = \"x\"]\n"),
+        Err(2)
+    );
+    let outcome = std::panic::catch_unwind(|| predicates_of("crates/x/src/y.rs", "\n\ncfg!(a"));
+    let message = *outcome
+        .expect_err("a failure")
+        .downcast::<String>()
+        .expect("a message");
+    assert!(message.starts_with("crates/x/src/y.rs:3:"), "{message}");
+}
+
+#[test]
+fn a_real_gated_hook_is_still_found_beside_strings() {
+    let source =
+        "const NOTE: &str = \"cfg(\";\n#[cfg(feature = \"test-support\")]\npub fn hook() {}\n";
+    let found = predicates(source).expect("closed");
+    assert_eq!(found, [(2, "feature = \"test-support\"".to_string())]);
 }
