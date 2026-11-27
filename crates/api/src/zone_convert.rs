@@ -609,8 +609,11 @@ enum Before {
 }
 
 /// The payload of the convert that `asked` makes of zone `id`, against `snapshot`, the view of the
-/// revision that it is applied on, or why there is none. It refuses in the order of the applier: no
-/// zone, then a record of the revision that does not read, then the checks of [`planned`].
+/// revision that it is applied on, or why there is none. It refuses no zone first, then a record of
+/// the revision that does not read, then the checks of [`planned`]. That is the order of the
+/// applier wherever the view and its record agree. The applier reads the record first, so for a
+/// zone that the view does not hold and a record that does not read it answers 422 where this
+/// answers 404. The 404 comes first on purpose: the view decides it before any read.
 pub(crate) async fn built_on(
     state: &ApiState,
     asked: &ConvertZone,
