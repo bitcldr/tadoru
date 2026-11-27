@@ -1,0 +1,184 @@
+//! Each event of the routes that lived in `routes.rs` keeps the target `api::routes`, which an
+//! operator reads in `/api/logs` and names in a filter of the log. The routes moved into files of
+//! their own, where the default target would be the path of the new module, so each event names
+//! its target as a literal. A scan of the source holds every event of those files, and a run of
+//! the routes holds the lines that a served router writes.
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use axum::body::Body;
+use axum::http::Request;
+
+use super::tests::{call, signed};
+
+/// The target that the events of these files keep.
+const TARGET: &str = "api::routes";
+
+/// The files under `src/` whose events keep [`TARGET`]: the files that the routes of `routes.rs`
+/// moved into. Each one must be there and hold at least one event.
+const FILES: &[&str] = &[
+    "routes/blocking_sources.rs",
+    "routes/blocking_state.rs",
+    "routes/health.rs",
+];
+
+/// The levels of an event of `tracing`.
+const LEVELS: [&str; 5] = ["trace", "debug", "info", "warn", "error"];
+
+/// The text of `file` under `src/`, with each line that is a comment blanked.
+fn source(file: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join(file);
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{} does not read: {error}", path.display()))
+        .lines()
+        .map(|line| match line.trim_start().starts_with("//") {
+            true => "",
+            false => line,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Each event of `text` as its line number and the text after its opening bracket. An event is
+/// `info!(` and the like, with or without `tracing::` before it, and its arguments can span lines.
+fn events(text: &str) -> Vec<(usize, &str)> {
+    let mut found = Vec::new();
+    for level in LEVELS {
+        let call = format!("{level}!(");
+        for (at, _) in text.match_indices(&call) {
+            let before = text[..at].chars().next_back();
+            if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
+                continue;
+            }
+            let line = text[..at].matches('\n').count() + 1;
+            found.push((line, text[at + call.len()..].trim_start()));
+        }
+    }
+    found.sort_by_key(|(line, _)| *line);
+    found
+}
+
+/// Every event of the files of the routes names `target: "api::routes"` first. Break: drop the
+/// literal from any one event of these files.
+#[test]
+fn each_event_of_the_routes_names_the_target_of_routes() {
+    let literal = format!("target: \"{TARGET}\",");
+    let mut faults = Vec::new();
+    for file in FILES {
+        let text = source(file);
+        let found = events(&text);
+        assert!(
+            !found.is_empty(),
+            "{file} holds no event, so the scan reads nothing there"
+        );
+        for (line, rest) in found {
+            if !rest.starts_with(&literal) {
+                faults.push(format!("src/{file}:{line}"));
+            }
+        }
+    }
+    assert!(
+        faults.is_empty(),
+        "these events do not name {literal}: {faults:?}"
+    );
+}
+
+/// The scan finds an event that spans lines and one with no `tracing::`, and passes over a word
+/// that only ends like a level.
+#[test]
+fn the_scan_reads_each_form_of_an_event() {
+    let text = "tracing::info!(\n    target: \"api::routes\",\n    \"a\"\n);\nwarn!(%e, \"b\");\nnot_info!(x);\n";
+    let found = events(text);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(found[0].0, 1);
+    assert!(found[0].1.starts_with("target: \"api::routes\","));
+    assert_eq!(found[1].0, 5);
+    assert!(found[1].1.starts_with("%e"));
+}
+
+/// The target of each line of the captured JSON log whose message is `message`.
+fn targets_of(kept: &crate::testing::Kept, message: &str) -> Vec<String> {
+    kept.text()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|line| line["fields"]["message"] == message)
+        .map(|line| line["target"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// A signed request with a JSON body.
+fn json(method: &str, uri: &str, body: &str) -> Request<Body> {
+    signed()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap()
+}
+
+/// A signed request with no body.
+fn bare(method: &str, uri: &str) -> Request<Body> {
+    signed()
+        .method(method)
+        .uri(uri)
+        .body(Body::empty())
+        .unwrap()
+}
+
+/// The lines that a served router writes for the switch of the blocking carry the target
+/// `api::routes`, and no other. Break: drop the literal target of any one of these events from
+/// `routes/blocking_state.rs`.
+#[tokio::test]
+async fn the_lines_of_the_switch_carry_the_target_of_routes() {
+    let (kept, _guard) = crate::testing::capture_as(true);
+    let (_dir, router, _) = super::tests::served();
+    let steps = [
+        (
+            json(
+                "PUT",
+                "/api/blocking/state",
+                r#"{"disabled": true, "seconds": 600}"#,
+            ),
+            "the switch turned blocking off for a while",
+        ),
+        (
+            json("PUT", "/api/blocking/state", r#"{"disabled": true}"#),
+            "the switch turned blocking off until an enable",
+        ),
+        (
+            json("PUT", "/api/blocking/state", r#"{"disabled": false}"#),
+            "the switch is on again",
+        ),
+    ];
+    for (request, message) in steps {
+        let (status, body) = call(&router, request).await;
+        assert!(status.is_success(), "{message}: {status} {body}");
+        assert_eq!(targets_of(&kept, message), [TARGET], "{message}");
+    }
+}
+
+/// The line of a refresh that an operator asks for carries the target `api::routes`. Break: drop
+/// the literal target of that event from `routes/blocking_sources.rs`.
+#[tokio::test]
+async fn the_line_of_an_asked_refresh_carries_the_target_of_routes() {
+    let (kept, _guard) = crate::testing::capture_as(true);
+    let server = crate::list_upload::testing::server(
+        "[[source]]\nid = \"a\"\npath = \"blocklists/a.txt\"\n",
+        &[("blocklists/a.txt", "ads.example.com\n")],
+    );
+    let (status, body) = call(
+        &server.router,
+        bare("POST", "/api/blocking/sources/a/refresh"),
+    )
+    .await;
+    assert!(status.is_success(), "{status} {body}");
+    assert_eq!(
+        targets_of(
+            &kept,
+            "an operator asked for a blocklist source to be read now"
+        ),
+        [TARGET]
+    );
+}

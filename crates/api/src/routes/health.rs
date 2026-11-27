@@ -1,0 +1,1114 @@
+//! The route of `/api/health`: whether the server answers, and what it is running, in one
+//! report.
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::IntoResponse;
+use serde::Serialize;
+use tadoru_core::{Revision, UnixSeconds};
+
+use super::blocking_sources::problem_of;
+use super::blocking_state::blocking_disabled_of;
+use super::{
+    AttemptState, BlockingState, CertificateHealthState, ClockHealthState, DiscoveryUpgradeKind,
+    NegativeTrustAnchorState, Sees, UnreachedKind, now_seconds,
+};
+use crate::problem::Problem;
+use crate::{ApiState, Blocking, auth};
+
+/// Whether the server is answering, and what it is answering with.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct Health {
+    /// Always `true` in a response: a server that cannot answer this does not
+    /// answer at all, which is the only honest liveness check.
+    pub live: bool,
+    /// The generation the query path is using.
+    #[schema(value_type = u64)]
+    pub revision: Revision,
+    /// Each entry of `listen`, as `node.toml` writes it back: the address with its port, and `@`
+    /// with the device after them for an entry that names one, such as `"192.0.2.1:53@eth0"`.
+    pub listen: Vec<String>,
+    /// How many upstreams are configured.
+    pub upstreams: usize,
+    /// The newest change that was refused, when there is one.
+    ///
+    /// A monitoring system asks this: something tried to change the
+    /// configuration and the server would not have it. Without it, a refusal
+    /// lives only in a log line nobody is reading.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_failure: Option<Failure>,
+    /// What the lists are doing, where this build keeps them current.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocking: Option<BlockingHealth>,
+    /// The switch and the setting `enabled` of `blocking.toml`, while blocking is not in force,
+    /// and absent while it is. Blocking is not in force while the switch is off or the setting is
+    /// false, and `state` and `enabled` say which.
+    ///
+    /// The same reason as `last_failure`: a dashboard alerts on this appearing rather than on
+    /// reading its value, so the common case, blocking in force, says nothing about it at all.
+    /// It does not depend on `blocking`, which is absent where no task keeps the lists current.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocking_disabled: Option<BlockingState>,
+    /// What DNSSEC validation is doing, where it is on.
+    /// Absent where no route validates, and before
+    /// the first probe of a start finishes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dnssec: Option<DnssecHealth>,
+    /// How far the server trusts the wall clock for DNSSEC.
+    /// Present on every running server, in
+    /// every state, whether or not anything validates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock: Option<ClockHealth>,
+    /// Each certificate that the encrypted listeners serve, or wait for.
+    /// Absent where `node.toml` names no
+    /// certificate files and no ACME names.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub certificates: Vec<CertificateHealth>,
+    /// The encrypted endpoints this node names to a client that asks plain DNS for
+    /// `_dns.resolver.arpa`, and why it names none where it does not.
+    /// Absent where
+    /// `node.toml` names no `tls_server_name`, turns `advertise_encrypted` off, or names no
+    /// address in `tls_listen`, `https_listen`, `quic_listen` or `http3_listen`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub discovery: Option<DiscoveryHealth>,
+    /// Each zone that takes no dynamic update as its journal says, with the reason, and each zone
+    /// turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every
+    /// name in it, a zone at its files answers from its files, and the answers of an unsettled zone
+    /// can hold an update that did not finish. A frozen zone answers as before until its thaw, and
+    /// carries a note where it has been frozen for more than a day. None of them takes a dynamic
+    /// update. Absent where every zone takes updates.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub zones: Vec<ZoneHealth>,
+    /// What blocks the removal of records at their expiry times: the zone clock and the clock
+    /// gate once, and each zone whose last sweep a check refused or that failed. Absent where
+    /// nothing blocks, and on the answer that needs no credential.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub expiry: Option<crate::expiry::ExpiryHealth>,
+    /// Each secret of the node that is unreadable, not absent, with the word of why. No setting reads
+    /// a secret of the node yet. Fix the owner or the mode of the file, or remove it. Absent where
+    /// every secret is set or not set, and on the answer that needs no credential.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<SecretHealth>,
+    /// Each served listener with a device whose sockets do not all hold the index of the device
+    /// of the name of its entry, as the server last read them, every 10 seconds.
+    /// It lists the faults that a read saw, not
+    /// every listener. A socket on an index that no device has takes no query. A restart binds the
+    /// device of the name, once a device has it.
+    /// It gives the kernel index of the device of the sockets, the index of the device that has
+    /// the name now, and the new name of a renamed device. Absent where every socket holds the
+    /// device of its name, on a system that is not Linux, and on the answer that needs no
+    /// credential.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub listener_devices: Vec<crate::listener_device_health::ListenerDeviceHealth>,
+    /// The state of the query log: `opening` while the database opens, `ready` once it is open,
+    /// and `off` when it did not open or this build has no query log.
+    /// The server answers DNS in all three. A write that
+    /// fails after `ready` shows as lost rows in the server log, not in this field.
+    pub query_log: QueryLogHealth,
+    /// Where the query log is asked to run and where it runs, and why it is off, full,
+    /// unmeasured, started empty or beside an old copy.
+    /// Absent on the answer that needs no credential, and where this build has no query log.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub telemetry: Option<crate::telemetry_health::TelemetryHealth>,
+}
+
+/// A secret of the node that is unreadable. It holds a name and a word of closed sets, and nothing
+/// of the file: no value, path, mode or user.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct SecretHealth {
+    /// The name of the secret.
+    pub name: SecretName,
+    /// Why it is unreadable.
+    pub reason: SecretHealthReason,
+}
+
+/// A secret of the node, by its name. The set is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretName {
+    /// The password of the PKCS #12 file that `tls_pkcs12_file` names.
+    TlsPkcs12Password,
+    /// The password of the user of the outbound proxy.
+    OutboundProxyPassword,
+}
+
+impl From<tadoru_core::NodeSecret> for SecretName {
+    fn from(secret: tadoru_core::NodeSecret) -> Self {
+        match secret {
+            tadoru_core::NodeSecret::TlsPkcs12Password => Self::TlsPkcs12Password,
+            tadoru_core::NodeSecret::OutboundProxyPassword => Self::OutboundProxyPassword,
+        }
+    }
+}
+
+/// Why a secret of the node is unreadable. The words that start with `directory_` are about
+/// `secrets/` or `secrets/node/` under the state root, and then every secret has the same word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretHealthReason {
+    /// The file is a symbolic link.
+    Link,
+    /// The file is not a regular file.
+    NotAFile,
+    /// Another user than the one that runs the server owns the file.
+    WrongOwner,
+    /// The mode of the file is not 0600.
+    WrongMode,
+    /// The file is empty.
+    Empty,
+    /// The file is larger than 1024 bytes.
+    TooLarge,
+    /// The file is not UTF-8.
+    NotUtf8,
+    /// The file holds a NUL or a line break.
+    BadCharacter,
+    /// The file does not open or read.
+    Unread,
+    /// A directory of the secrets is a symbolic link.
+    DirectoryLink,
+    /// A directory of the secrets is not a directory.
+    DirectoryNotADirectory,
+    /// Another user than the one that runs the server owns a directory of the secrets.
+    DirectoryWrongOwner,
+    /// The mode of a directory of the secrets is not 0700.
+    DirectoryWrongMode,
+    /// A directory of the secrets does not open.
+    DirectoryUnread,
+    /// The last change of the secret did not end in a known state. The next change reads the disk
+    /// again.
+    Unsettled,
+}
+
+impl From<tadoru_core::SecretFault> for SecretHealthReason {
+    fn from(fault: tadoru_core::SecretFault) -> Self {
+        use tadoru_core::SecretFault;
+        match fault {
+            SecretFault::Link => Self::Link,
+            SecretFault::NotAFile => Self::NotAFile,
+            SecretFault::WrongOwner => Self::WrongOwner,
+            SecretFault::WrongMode => Self::WrongMode,
+            SecretFault::Empty => Self::Empty,
+            SecretFault::TooLarge => Self::TooLarge,
+            SecretFault::NotUtf8 => Self::NotUtf8,
+            SecretFault::BadCharacter => Self::BadCharacter,
+            SecretFault::Unread => Self::Unread,
+            SecretFault::DirectoryLink => Self::DirectoryLink,
+            SecretFault::DirectoryNotADirectory => Self::DirectoryNotADirectory,
+            SecretFault::DirectoryWrongOwner => Self::DirectoryWrongOwner,
+            SecretFault::DirectoryWrongMode => Self::DirectoryWrongMode,
+            SecretFault::DirectoryUnread => Self::DirectoryUnread,
+            SecretFault::Unsettled => Self::Unsettled,
+        }
+    }
+}
+
+/// Where the query log is, as the health report says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QueryLogHealth {
+    /// The writer opens the database or brings it up to date. Rows wait in memory, and the
+    /// routes of the log answer 503 `query-log-starting`.
+    Opening,
+    /// The database is open and the routes of the log answer. A later write that fails does not
+    /// change this.
+    Ready,
+    /// No row is written and the routes of the log answer 503 `unavailable`: the database did not
+    /// open, or this build has no query log.
+    Off,
+}
+
+impl QueryLogHealth {
+    /// The state of a store, where there is one. `Failed` and no store are both `off`.
+    fn of(lifecycle: Option<query_log::Lifecycle>) -> Self {
+        match lifecycle {
+            Some(query_log::Lifecycle::Opening) => Self::Opening,
+            Some(query_log::Lifecycle::Ready) => Self::Ready,
+            Some(query_log::Lifecycle::Failed) | None => Self::Off,
+        }
+    }
+}
+
+/// A zone that takes no dynamic update as its journal says, or a zone that `zone.toml` turns off.
+#[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct ZoneHealth {
+    /// The id of the zone, the name of its directory under `zones/`.
+    pub zone: String,
+    /// What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it
+    /// off, or a freeze.
+    pub state: ZoneHealthState,
+    /// Why, in plain words.
+    pub reason: String,
+    /// What to look at, for a zone frozen for more than a day: a freeze that was forgotten refuses
+    /// every dynamic update of the zone, such as those of a DHCP server, with no other sign. A zone
+    /// in another state that is frozen too carries it in that entry. The time of the freeze is on
+    /// `GET /api/zones`, which needs a credential, as `frozen_since`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// What a zone that takes no dynamic update as its journal says answers, and why, or a zone that
+/// `zone.toml` turns off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneState {
+    /// No name: `zone.toml` turns the zone off, and a name of it goes to the zone above it, a
+    /// forward, a zone that this server holds itself, or the upstream.
+    Off,
+    /// SERVFAIL for every name in the zone: its files are known to be behind its journal.
+    Stopped,
+    /// Its files, as they are: nothing says which updates of its journal they hold, or a change of
+    /// the configuration served the files after an update.
+    AtFiles,
+    /// An append to its journal, or the publish after it, did not finish. The answers can hold that
+    /// update or not, and come from the files once a later change of the configuration served the
+    /// files.
+    Unsettled,
+}
+
+/// What a zone of the health report answers, and why it takes no update: the states that
+/// `serving` of a zone row gives, and a freeze. It is a type of its own, because `serving` never
+/// says `frozen`: a zone row says that in its `state`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneHealthState {
+    /// No name: `zone.toml` turns the zone off, and a name of it goes to the zone above it, a
+    /// forward, a zone that this server holds itself, or the upstream.
+    Off,
+    /// SERVFAIL for every name in the zone: its files are known to be behind its journal.
+    Stopped,
+    /// Its files, as they are: nothing says which updates of its journal they hold, or a change of
+    /// the configuration served the files after an update.
+    AtFiles,
+    /// An append to its journal, or the publish after it, did not finish. The answers can hold that
+    /// update or not, and come from the files once a later change of the configuration served the
+    /// files.
+    Unsettled,
+    /// As before: a freeze stands, so the operator can edit its files, and it takes no update
+    /// until its thaw.
+    Frozen,
+}
+
+/// The `zones` list of the health answer, in the order given.
+fn zone_health<I: ToString>(
+    statuses: Vec<(I, config::ZoneState, std::sync::Arc<str>)>,
+) -> Vec<ZoneHealth> {
+    statuses
+        .into_iter()
+        .map(|(zone, status, reason)| ZoneHealth {
+            zone: zone.to_string(),
+            state: match status {
+                config::ZoneState::Off => ZoneHealthState::Off,
+                config::ZoneState::Stopped => ZoneHealthState::Stopped,
+                config::ZoneState::AtFiles => ZoneHealthState::AtFiles,
+                config::ZoneState::Unsettled => ZoneHealthState::Unsettled,
+            },
+            reason: reason.to_string(),
+            note: None,
+        })
+        .collect()
+}
+
+/// How long a zone can stay frozen before the health report notes it.
+const FROZEN_LONG: u64 = 24 * 60 * 60;
+
+/// `listed` with each zone of an operator in `zones` that a freeze holds: an entry `frozen` of its
+/// own, after those of `listed`, in the order of the zones, or the entry that `listed` gives it in
+/// another state. Either carries a note where the zone has been frozen for more than
+/// [`FROZEN_LONG`] at the time `now`, in seconds since the Unix epoch. A freeze whose time is
+/// before `floor`, the time that the build of this server cannot come before, was written under a
+/// clock that was wrong, so its age says nothing and it carries no note. The entry names no serial
+/// and no time, because this route needs no credential.
+fn with_frozen(
+    zones: &zone::Zones,
+    mut listed: Vec<ZoneHealth>,
+    now: u64,
+    floor: Option<u64>,
+) -> Vec<ZoneHealth> {
+    let note = |since: u64| {
+        (floor.is_none_or(|floor| since >= floor) && now.saturating_sub(since) > FROZEN_LONG).then(
+            || {
+                String::from(
+                    "frozen for more than a day: a freeze that was forgotten refuses every dynamic \
+                     update of the zone, such as those of a DHCP server. Thaw it",
+                )
+            },
+        )
+    };
+    let mut frozen = Vec::new();
+    for zone in zones.iter() {
+        if zone.origin() != zone::Origin::Operator {
+            continue;
+        }
+        let Some(freeze) = zone.frozen() else {
+            continue;
+        };
+        match listed
+            .iter_mut()
+            .find(|entry| entry.zone == zone.id().as_str())
+        {
+            Some(entry) => entry.note = note(freeze.since),
+            None => frozen.push(ZoneHealth {
+                zone: zone.id().to_string(),
+                state: ZoneHealthState::Frozen,
+                reason: String::from("frozen, so it takes no update until its thaw"),
+                note: note(freeze.since),
+            }),
+        }
+    }
+    listed.extend(frozen);
+    listed
+}
+
+/// What a client that asks for the encrypted endpoints of this node is told.
+///
+/// The answer names the encrypted listeners on one plain address: the one address that the local
+/// zones of the node give `tls_server_name`. A dashboard alerts on `ok` going false.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DiscoveryHealth {
+    /// Whether `problems` is empty and a certificate serves. The answer names no listener while
+    /// no certificate serves, such as before the first ACME order finishes.
+    pub ok: bool,
+    /// `tls_server_name`.
+    pub name: String,
+    /// The addresses that the local zones of this node give the name.
+    pub local_answer: Vec<String>,
+    /// The plain address whose encrypted listeners the answer names. Empty where the answer names
+    /// none.
+    pub sets: Vec<String>,
+    /// Why an address, a listener or the whole answer is not named, one sentence each. Absent
+    /// where every encrypted listener on a plain address is named.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<String>,
+    /// What the certificate that serves gives a client that moves. Absent while no certificate
+    /// serves. None of it changes `ok`: a certificate that holds the address and not the name is
+    /// correct for a client that found the server by its address.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<DiscoveryCertificate>,
+}
+
+/// The three parts of the certificate report of discovery.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DiscoveryCertificate {
+    /// Whether the certificate holds `name`, which a client set up with the name by hand checks.
+    pub valid_for_name: bool,
+    /// Each plain address with encrypted listeners beside it, and whether the local zones give
+    /// `name` that address.
+    pub answered: Vec<DiscoveryAnswered>,
+    /// Each plain address, and what a client that asks there can do: `verified` where the answer
+    /// names the encrypted listeners at the address and the certificate holds the address,
+    /// `opportunistic` where the answer names a DoT or DoQ listener there and the certificate does
+    /// not hold the address, and `none` otherwise. DoH has no opportunistic profile. A public certificate
+    /// on a private address reads `opportunistic`, which is the common case at home.
+    pub addresses: Vec<DiscoveryUpgrade>,
+}
+
+/// One plain address with encrypted listeners, and whether the local zones give the name it.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DiscoveryAnswered {
+    pub address: String,
+    pub answers: bool,
+}
+
+/// One plain address, and what a client that found the server by it can do.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DiscoveryUpgrade {
+    pub address: String,
+    /// `verified`, `opportunistic` or `none`.
+    pub upgrade: DiscoveryUpgradeKind,
+}
+
+/// One certificate that the encrypted listeners serve, or wait for.
+///
+/// The server looks at the metadata of the files every 30 seconds and reads them where it moved, so
+/// a certificate that certbot renews reaches the listeners within about a minute, without a
+/// revision. A certificate from ACME is ordered and renewed by the server, and so is one that the
+/// server makes with `tls_self_signed`, which carries its fingerprints. A dashboard alerts on `ok`
+/// going false.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct CertificateHealth {
+    /// Whether `state` is `ok`.
+    pub ok: bool,
+    /// `ok`; `expires_soon`, inside 14 days for files and for a certificate that the server made,
+    /// and inside a sixth of the lifetime for ACME;
+    /// `reload_failed` where the last read of the files was refused; `renewal_failing`
+    /// where the last ACME order failed, or where the server could not make, store or serve the
+    /// certificate of `tls_self_signed`, or cannot renew it before the clock is trusted, before or
+    /// after its first certificate; `waiting_for_acme` before the first ACME certificate;
+    /// `waiting_for_files` before the first read of a PKCS #12 file, where no read was refused
+    /// yet, a problem like `waiting_for_acme`, because every handshake fails until then; or
+    /// `expired`. Where two hold, the word is the first of `expired`, `reload_failed` or
+    /// `renewal_failing`, and `expires_soon`. Before the first certificate, a refusal reads
+    /// `reload_failed` and a failed order `renewal_failing`, with no `expires_at`.
+    pub state: CertificateHealthState,
+    /// The certificate file that `node.toml` names, `pki/acme/current` for ACME, or
+    /// `pki/self-signed/current` for the certificate that the server makes.
+    pub file: String,
+    /// When the certificate that serves now expires, in seconds since the Unix epoch. Absent
+    /// while the server waits for its first certificate, from ACME or from a PKCS #12 file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<u64>)]
+    pub expires_at: Option<UnixSeconds>,
+    /// Why the last read of the files was refused, or why the last ACME order failed. A
+    /// refusal of the authority names the step and a category: the problem type where RFC 8555
+    /// names it, the HTTP status where the answer held no problem document, or "a problem that
+    /// this server does not know". It never holds the detail text of the authority. A failure on
+    /// the way, such as an authority that does not answer, names that. The certificate before it
+    /// keeps serving, where one served. Absent where the last attempt worked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// The fingerprints of the certificate that the server makes with `tls_self_signed`, once one
+    /// serves. Absent for the other sources. Compare them with what a browser or a client shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fingerprints: Option<CertificateFingerprints>,
+}
+
+/// The two SHA-256 fingerprints of a certificate that the server made. A renewal keeps the key, so
+/// `public_key_sha256` stays and `certificate_sha256` changes.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct CertificateFingerprints {
+    /// SHA-256 over the DER of the leaf, as pairs of uppercase hexadecimal digits split by colons,
+    /// the form in which a browser shows it.
+    pub certificate_sha256: String,
+    /// SHA-256 over the `SubjectPublicKeyInfo` of the leaf, in padded standard base64, the form of
+    /// a pin of the key (RFC 7469 section 2.4).
+    pub public_key_sha256: String,
+}
+
+impl From<&tadoru_core::Fingerprints> for CertificateFingerprints {
+    fn from(fingerprints: &tadoru_core::Fingerprints) -> Self {
+        use base64::Engine as _;
+        Self {
+            certificate_sha256: fingerprints
+                .certificate
+                .iter()
+                .map(|octet| format!("{octet:02X}"))
+                .collect::<Vec<_>>()
+                .join(":"),
+            public_key_sha256: base64::engine::general_purpose::STANDARD
+                .encode(fingerprints.public_key),
+        }
+    }
+}
+
+/// How far the server trusts the wall clock.
+///
+/// A signature is judged against the time, and a board with no clock battery starts in 1970. So
+/// until a time client sets the clock, the names of the time servers answer without validation, and
+/// the other signed names can fail on their times. This object says which of those holds.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ClockHealth {
+    /// `wrong`, `unconfirmed`, `synchronized` or `assumed`. `wrong` is a clock earlier than this
+    /// build. `unconfirmed` is a start with no time client yet, inside the grace window.
+    /// `synchronized` is a time client that set the clock. `assumed` is a window that ended with
+    /// no time client, where the clock is used as it reads.
+    pub state: ClockHealthState,
+    /// Whether the grace names answer without validation, which is `wrong` and `unconfirmed`.
+    pub grace: bool,
+    /// Whether the file that says a time client set the clock was seen. `true` beside `wrong` says
+    /// that a time client and this build disagree about the time.
+    pub witnessed: bool,
+    /// The clock this server reads, in seconds since the Unix epoch.
+    #[schema(value_type = u64)]
+    pub now: UnixSeconds,
+    /// The time this build cannot come before, in seconds since the Unix epoch.
+    #[schema(value_type = u64)]
+    pub floor: UnixSeconds,
+    /// The seconds left in the grace window. Present only under `unconfirmed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grace_left: Option<u64>,
+    /// The answers a grace name got without validation, since the start.
+    pub graced: u64,
+    /// The SERVFAILs the clock caused, since the start. Under `assumed` this counts the answers
+    /// whose signatures failed on their times, so a count that grows says the clock is wrong.
+    pub refused: u64,
+}
+
+/// What DNSSEC validation is doing.
+///
+/// A dashboard alerts on `ok` going false. One route that strips the signatures breaks every signed
+/// name under it, and this server does not turn validation off by itself.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct DnssecHealth {
+    /// Whether every route that validates answered the probe with the signatures, and the root
+    /// keys are ok where `anchors` is present.
+    pub ok: bool,
+    /// The routes that answered the root's keys with no signature over them, by the suffix of a
+    /// `[[forward]]` or `upstreams` for the ordinary route. Absent where no route did.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub signatures_stripped: Vec<String>,
+    /// The routes that brought no key back, named the same way. Nothing is known about these, and a
+    /// route that drops the probe is not a route that passed it. Absent where every route answered.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub no_answer: Vec<String>,
+    /// Each `[[negative_trust_anchor]]` of the running configuration, in the order of the file, and
+    /// where it stands. Absent where the file holds none. An entry does not change `ok`, because an
+    /// operator wrote it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub negative_trust_anchors: Vec<NegativeTrustAnchorHealth>,
+    /// The root keys that validation starts from, and how their refresh goes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchors: Option<AnchorsHealth>,
+}
+
+/// The root keys this server trusts, and the refresh that keeps them current (RFC 5011).
+///
+/// The server asks the root for its keys about once a day, and takes a new key only after it has
+/// seen the key for 30 days.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct AnchorsHealth {
+    /// Whether validation has a root key to start from. A key is trusted, the time is not past
+    /// `stale_at`, and the clock is not `wrong`. The server does not refresh the keys under a wrong
+    /// clock, and that clock cannot tell that they are stale. `false` makes every signed name fail,
+    /// now or soon.
+    pub ok: bool,
+    /// The key tags of the root keys this server trusts. Empty where it trusts none.
+    pub trusted: Vec<u16>,
+    /// Each new root key that waits out its 30 days. Absent where none waits.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pending: Vec<PendingKeyHealth>,
+    /// Whether the last trusted root key revoked itself. Only a new build or a deleted
+    /// `trust-anchors.toml` then gives the server a key again. Absent where it did not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+    /// When the last refresh that worked ended, in seconds since the Unix epoch. Absent before
+    /// the first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<u64>)]
+    pub last_success: Option<UnixSeconds>,
+    /// When `ok` goes false if no refresh works before it, in seconds since the Unix epoch. It is
+    /// three refresh intervals after `last_success`, or after the start where there is no success
+    /// yet. A new install is then not red before its first refresh.
+    #[schema(value_type = u64)]
+    pub stale_at: UnixSeconds,
+    /// Why the last refresh failed. Absent where it worked, and before the first. The server
+    /// tries again later, and keeps the keys it trusts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// Whether the start found `trust-anchors.toml` damaged. It renamed the file to
+    /// `trust-anchors.toml.damaged` and started from the keys built into the server. Absent where
+    /// the file was sound. It stays until the next start.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub damaged: bool,
+}
+
+/// One new root key that waits out its 30 days.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct PendingKeyHealth {
+    /// The key tag.
+    pub tag: u16,
+    /// The earliest time the key becomes trusted, in seconds since the Unix epoch. The first
+    /// refresh that works after it makes the key trusted. A stop of the server longer than one
+    /// refresh interval moves it later, because the server counts one interval of a stop at the
+    /// most.
+    #[schema(value_type = u64)]
+    pub trusted_from: UnixSeconds,
+}
+
+/// One negative trust anchor: a suffix taken out of DNSSEC validation until a time.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct NegativeTrustAnchorHealth {
+    /// The suffix, as a name that ends in a dot.
+    pub suffix: String,
+    /// When the entry ends, in seconds since the Unix epoch.
+    #[schema(value_type = u64)]
+    pub until: UnixSeconds,
+    /// `waiting`, `active`, `lifted` or `expired`. `active` is an entry that takes its suffix out
+    /// of validation now. `waiting` is an entry before its `until` that no probe lifted, while the
+    /// clock is not trusted, so it does not act yet. `lifted` is an entry that a probe ended before
+    /// its `until`, because its names validate again. A lift stays while the clock is not trusted.
+    /// `expired` is an entry past its `until`, which does nothing.
+    pub state: NegativeTrustAnchorState,
+    /// The reason the file gives. Absent where it gives none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Whether every list this server was told to block from is blocking.
+///
+/// A dashboard showing green while nothing is blocked is a dashboard hiding a failure of blocking,
+/// so a source serving no rules makes this not ok.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct BlockingHealth {
+    /// Whether every configured source is serving rules.
+    pub ok: bool,
+    /// How many sources the running configuration names.
+    pub sources: usize,
+    /// How many of them are serving rules right now.
+    pub serving: usize,
+    /// The sources that are serving nothing, with what the last pass over each of them said.
+    ///
+    /// Empty where every source is serving. A start that has not finished its first pass has every
+    /// source in here, which is the honest answer for those few seconds.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub empty: Vec<EmptySource>,
+}
+
+/// One source that is serving nothing, and why.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct EmptySource {
+    /// The id the configuration gave it.
+    pub id: String,
+    /// What the last pass over it ended as: `read`, `unchanged`, `recompiled`, `refused`,
+    /// `unreachable` or `failed`. Absent where no pass has run under the settings this source names
+    /// now, which is a source somebody just added and one whose settings just changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub state: Option<AttemptState>,
+    /// Why: a gate's refusal with its numbers, or what could not be reached. What could not be
+    /// reached is the text, with addresses and ports, for an admin and for a caller on the socket
+    /// with no credential, and the words of its kind, with no address, for every other caller.
+    /// Absent where the last pass worked, which is a source that holds nothing to serve.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// Why the last pass reached no body, by kind, for every role, as `LastAttempt.unreached` of
+    /// `GET /api/blocking/sources` gives it: the same 11 words. Absent where the list has no failed
+    /// attempt with a kind, which is a list the last pass read, one a gate refused, a list nobody has
+    /// read yet, and a record of a build before the kinds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub unreached: Option<UnreachedKind>,
+}
+
+/// A change the server refused.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct Failure {
+    /// The revision the refused change asked for. The number is spent: a refusal is
+    /// in the history like anything else.
+    #[schema(value_type = u64)]
+    pub revision: Revision,
+    /// Why it was refused, in the words the caller was given.
+    pub problem: String,
+    /// When it was refused, in seconds since the Unix epoch.
+    #[schema(value_type = i64)]
+    pub at: UnixSeconds,
+}
+
+/// The open answer of `/api/health` on a TCP door, to a caller with no credential.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct Liveness {
+    /// Always `true`: a server that cannot answer this does not answer at all.
+    pub live: bool,
+}
+
+/// Liveness, and what is running.
+///
+/// Open: no credentials, because a monitoring system has to be able to ask whether the
+/// server is up. On a TCP door, a caller with no credential gets `Liveness` alone, and the
+/// whole report needs a credential of any role. A credential that proves nobody is 401 there,
+/// and a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The
+/// socket answers the whole report to every caller.
+#[utoipa::path(
+    get,
+    path = "/api/health",
+    tag = "health",
+    security(),
+    responses(
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "On a TCP door, a credential that proves no caller. A dead session cookie is cleared with `Max-Age=0`"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "On a TCP door, too many failed attempts with this credential, or too many attempts at once"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "On a TCP door, a credential whose read of the accounts did not end within 3 seconds (`accounts-busy`). The cookie is not cleared"),
+        (status = 200, body = Health, description = "The server is answering: the whole report, or `Liveness` alone on a TCP door with no credential", example = json!({"live": true, "revision": 4, "listen": ["127.0.0.1:5300"], "upstreams": 2, "last_failure": {"revision": 3, "problem": "server.toml, setting max_retries: 20 is outside 0 to 10", "at": 1789137416}, "blocking": {"ok": false, "sources": 2, "serving": 1, "empty": [{"id": "hagezi-pro", "state": "refused", "problem": "it holds 3 block rules, and the fewest this source is allowed is 100"}]}, "dnssec": {"ok": true, "negative_trust_anchors": [{"suffix": "broken.example.", "until": 1789223816, "state": "active", "note": "ticket 7"}], "anchors": {"ok": true, "trusted": [20326, 38696], "last_success": 1789130000, "stale_at": 1789389200}}, "clock": {"state": "unconfirmed", "grace": true, "witnessed": false, "now": 1789137416, "floor": 1788998400, "grace_left": 540, "graced": 3, "refused": 0}, "certificates": [{"ok": false, "state": "expires_soon", "file": "/etc/letsencrypt/live/dns.example.net/fullchain.pem", "expires_at": 1789900000}]}))),
+)]
+pub(super) async fn health(
+    State(state): State<ApiState>,
+    crate::FromDoor(door): crate::FromDoor,
+    crate::guard::Client(address): crate::guard::Client,
+    local: auth::FromSocket,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    // What the caller reads of a failure of a list: on the
+    // socket the whole report goes to every caller, and the text of a failure to a caller that sent
+    // no credential and whom the kernel names, or to an admin that a credential proves.
+    let mut sees = Sees::Coarse;
+    if door == crate::Door::Socket {
+        sees = match auth::presented(&headers) {
+            false if local.0.is_some() => Sees::Full,
+            false => Sees::Coarse,
+            true => auth::prove(&state, &headers, address, now_seconds, auth::Changes::No)
+                .await
+                .map_or(Sees::Coarse, |(caller, _)| Sees::of(&caller)),
+        };
+    }
+    if door != crate::Door::Socket {
+        if !auth::presented(&headers) {
+            return Json(Liveness { live: true }).into_response();
+        }
+        // The failures of a credential that health reads count under the client of the door too.
+        let read = auth::prove(&state, &headers, address, now_seconds, auth::Changes::No)
+            .await
+            .map(|(caller, _)| caller);
+        if let Ok(caller) = &read {
+            sees = Sees::of(caller);
+        }
+        if let Err(problem) = read {
+            let status = problem.status;
+            let mut answer = problem.into_response();
+            // The cookie goes only where it is what proved nobody: a 401, and no bearer token in
+            // front of it. A live session beside a wrong token, a 429 or an error of the store
+            // proves nothing about the session. Found by review.
+            if status == StatusCode::UNAUTHORIZED.as_u16()
+                && auth::judged_by_session(&headers)
+                && let Ok(cleared) =
+                    axum::http::HeaderValue::from_str(&auth::session_cookie(door, "", 0))
+            {
+                answer.headers_mut().insert(header::SET_COOKIE, cleared);
+            }
+            return answer;
+        }
+    }
+    let snapshot = state.live.snapshot();
+
+    // On a blocking thread, because SQLite is synchronous. One row, found by an
+    // index, so a monitoring system polling this costs almost nothing.
+    let config = std::sync::Arc::clone(&state.config);
+    let refused = tokio::task::spawn_blocking(move || config.last_failure()).await;
+    let last_failure = match refused {
+        Ok(Ok(Some(row))) => row
+            .problem
+            .zip(row.revision)
+            .map(|(problem, revision)| Failure {
+                revision,
+                problem,
+                at: row.finished_at.unwrap_or(row.received_at),
+            }),
+        Ok(Ok(None)) => None,
+        // A history that cannot be read is not a server that cannot answer. The
+        // liveness answer is the point of this endpoint, so it still answers,
+        // and the log carries the reason.
+        Ok(Err(error)) => {
+            tracing::warn!(target: "api::routes", %error, "could not read the last refusal for /health");
+            None
+        }
+        Err(error) => {
+            tracing::warn!(target: "api::routes", error = %crate::problem::ended(&error), "the read of the last refusal did not finish");
+            None
+        }
+    };
+
+    // On a blocking thread too: the zones read the record of the revision from the disk.
+    let config = std::sync::Arc::clone(&state.config);
+    let snap = std::sync::Arc::clone(&snapshot);
+    let zones = match tokio::task::spawn_blocking(move || config.zones().zone_states(&snap)).await {
+        Ok(states) => zone_health(states),
+        Err(error) => {
+            tracing::warn!(target: "api::routes", error = %crate::problem::ended(&error), "the read of the zones for /health did not finish");
+            Vec::new()
+        }
+    };
+
+    // One reading of each clock for the whole answer, so the state of an entry and the `clock`
+    // object never disagree about the time.
+    let (wall, instant) = (std::time::SystemTime::now(), std::time::Instant::now());
+    let seconds = |at: std::time::SystemTime| {
+        at.duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs())
+    };
+    let floor = state
+        .clock
+        .as_ref()
+        .map(|gate| seconds(gate.report(wall, instant).floor));
+    let zones = with_frozen(&snapshot.zones, zones, seconds(wall), floor);
+    // The state of the query log and its reports in one read, so `query_log` and `telemetry`
+    // never disagree.
+    let reports = state
+        .queries
+        .as_deref()
+        .map(query_log::TelemetryStore::reports);
+    Json(Health {
+        live: true,
+        revision: Revision::new(snapshot.revision),
+        listen: snapshot
+            .node
+            .listen()
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+        upstreams: snapshot.server.forwarders().len(),
+        query_log: QueryLogHealth::of(reports.as_ref().map(|reports| reports.lifecycle)),
+        telemetry: reports
+            .as_ref()
+            .map(|reports| crate::telemetry_health::TelemetryHealth::of(&snapshot.node, reports)),
+        last_failure,
+        blocking: state
+            .blocking
+            .as_ref()
+            .map(|blocking| blocking_health(blocking, snapshot.blocking.sources(), sees)),
+        dnssec: state
+            .signatures
+            .as_ref()
+            .and_then(|found| found.report())
+            .map(|report| {
+                let clock = state
+                    .clock
+                    .as_ref()
+                    .map_or(tadoru_core::Clock::Assumed, |gate| {
+                        gate.clock(wall, instant)
+                    });
+                let anchors = state
+                    .anchors
+                    .as_ref()
+                    .map(|published| anchors_health(&published.load(), wall, clock));
+                DnssecHealth {
+                    ok: report.ok() && anchors.as_ref().is_none_or(|anchors| anchors.ok),
+                    signatures_stripped: report.stripping,
+                    no_answer: report.no_answer,
+                    negative_trust_anchors: negative_health(
+                        snapshot.server.negative_anchors(),
+                        wall,
+                        clock,
+                        &state.lifted.load(),
+                    ),
+                    anchors,
+                }
+            }),
+        clock: state
+            .clock
+            .as_ref()
+            .map(|gate| clock_health(&gate.report(wall, instant))),
+        certificates: state
+            .certificates
+            .as_ref()
+            .map_or_else(Vec::new, |reports| {
+                reports
+                    .load()
+                    .iter()
+                    .map(|report| certificate_health(report, wall))
+                    .collect()
+            }),
+        discovery: state
+            .discovery
+            .as_ref()
+            .and_then(|report| discovery_health(&report.load())),
+        zones,
+        expiry: crate::expiry::health_of(
+            state
+                .expiry
+                .as_ref()
+                .map(crate::Published::load)
+                .as_deref()
+                .map(std::convert::AsRef::as_ref),
+            state
+                .zone_clock
+                .as_ref()
+                .map(|clock| clock.snapshot())
+                .as_deref(),
+            crate::expiry::timed_zones(snapshot.zones.iter()),
+        ),
+        secrets: state.secrets.as_ref().map_or_else(Vec::new, |published| {
+            published
+                .load()
+                .iter()
+                .map(|problem| SecretHealth {
+                    name: problem.name.into(),
+                    reason: problem.fault.into(),
+                })
+                .collect()
+        }),
+        listener_devices: state
+            .listener_devices
+            .as_ref()
+            .map_or_else(Vec::new, |published| {
+                crate::listener_device_health::ListenerDeviceHealth::of(&published.load())
+            }),
+        blocking_disabled: blocking_disabled_of(
+            **state.switch.load(),
+            snapshot.blocking.enabled(),
+            std::time::Instant::now(),
+        ),
+    })
+    .into_response()
+}
+
+/// The `discovery` object, or `None` where the report names no host.
+fn discovery_health(report: &tadoru_core::DiscoveryReport) -> Option<DiscoveryHealth> {
+    let strings = |addresses: &[std::net::IpAddr]| {
+        addresses
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    Some(DiscoveryHealth {
+        ok: report.problems.is_empty() && report.certificate.is_some(),
+        name: report.name.clone()?,
+        local_answer: strings(&report.local_answer),
+        sets: strings(&report.sets),
+        problems: report.problems.clone(),
+        certificate: report.certificate.as_ref().map(|fit| DiscoveryCertificate {
+            valid_for_name: fit.for_name,
+            answered: fit
+                .answered
+                .iter()
+                .map(|(address, answers)| DiscoveryAnswered {
+                    address: address.to_string(),
+                    answers: *answers,
+                })
+                .collect(),
+            addresses: fit
+                .upgrades
+                .iter()
+                .map(|(address, upgrade)| DiscoveryUpgrade {
+                    address: address.to_string(),
+                    upgrade: DiscoveryUpgradeKind::from(*upgrade),
+                })
+                .collect(),
+        }),
+    })
+}
+
+/// One entry of the `certificates` list, judged at `now`.
+fn certificate_health(
+    report: &tadoru_core::CertificateReport,
+    now: std::time::SystemTime,
+) -> CertificateHealth {
+    let state = report.state(now);
+    CertificateHealth {
+        ok: state == tadoru_core::CertificateState::Ok,
+        state: CertificateHealthState::from(state),
+        file: report.file.display().to_string(),
+        expires_at: report
+            .validity
+            .map(|validity| UnixSeconds::of(validity.expires)),
+        problem: report.problem.clone(),
+        fingerprints: report
+            .fingerprints
+            .as_ref()
+            .map(CertificateFingerprints::from),
+    }
+}
+
+/// The `anchors` object, from what the anchor task published, judged at `now` under `clock`. A
+/// server with no clock gate reads its clock as it is, as [`negative_health`] does.
+fn anchors_health(
+    report: &tadoru_core::AnchorReport,
+    now: std::time::SystemTime,
+    clock: tadoru_core::Clock,
+) -> AnchorsHealth {
+    AnchorsHealth {
+        ok: report.ok(now) && clock != tadoru_core::Clock::Wrong,
+        trusted: report.trusted.clone(),
+        pending: report
+            .pending
+            .iter()
+            .map(|key| PendingKeyHealth {
+                tag: key.tag,
+                trusted_from: UnixSeconds::of(key.trusted_from),
+            })
+            .collect(),
+        deleted: report.deleted,
+        last_success: report.last_success.map(UnixSeconds::of),
+        stale_at: UnixSeconds::of(report.stale_at),
+        problem: report.problem.map(|problem| String::from(problem.text())),
+        damaged: report.damaged,
+    }
+}
+
+/// The `negative_trust_anchors` list, from the file of the running revision. A server with no clock
+/// gate reads its clock as it is, which is the state the gate ends in with no time client.
+fn negative_health(
+    file: &tadoru_core::NegativeAnchors,
+    now: std::time::SystemTime,
+    clock: tadoru_core::Clock,
+    lifted: &std::collections::HashSet<tadoru_core::NegativeAnchor>,
+) -> Vec<NegativeTrustAnchorHealth> {
+    file.iter()
+        .map(|entry| NegativeTrustAnchorHealth {
+            suffix: entry.suffix().to_string(),
+            until: UnixSeconds::of(entry.until()),
+            state: NegativeTrustAnchorState::from(entry.state_at(now, clock, lifted)),
+            note: entry.note().map(String::from),
+        })
+        .collect()
+}
+
+/// The `clock` object, from one report of the gate.
+///
+/// A time before 1970 reads as zero here. The gate reads that clock as `wrong`, because it comes
+/// before the floor.
+fn clock_health(report: &tadoru_core::ClockReport) -> ClockHealth {
+    ClockHealth {
+        state: ClockHealthState::from(report.clock),
+        grace: report.clock.grace(),
+        witnessed: report.witnessed,
+        now: UnixSeconds::of(report.wall),
+        floor: UnixSeconds::of(report.floor),
+        grace_left: (report.clock == tadoru_core::Clock::Unconfirmed)
+            .then_some(report.grace_left.as_secs()),
+        graced: report.graced,
+        refused: report.refused,
+    }
+}
+
+/// Whether every source is serving, from what the refresh task published.
+///
+/// A source serves where its set holds a rule of its action: a block rule for a block source, and
+/// an allow rule for an allow source. A block source of `@@` lines alone blocks nothing, so it
+/// serves nothing, as before.
+///
+/// Two reads of a pointer and a walk of at most 64 sources, so an endpoint anybody can call costs
+/// nothing. The key carries the compile settings, so a set compiled under settings this revision
+/// moved away from counts as nothing serving, which is what a request finds as well.
+///
+/// The two pointers are read a moment apart, so a source that publishes in that moment can read as
+/// serving nothing beside a record that says its pass worked. The query path is what answers a
+/// query, and this is a report: one sweep later it agrees again. Making the pair atomic would mean
+/// one pointer for the sets and the records together, and the sets are read on every query by a path
+/// that must not wait for a report. Raised by review, and this is the answer.
+///
+/// A record is used only where it belongs to the settings this source names now. An operator who
+/// changes `subtree` leaves a set that no longer answers and a record about the pass before the
+/// change, and reporting that as "the last pass worked" beside "serving nothing" is two true
+/// sentences that read as a contradiction. Found by review.
+fn blocking_health(
+    blocking: &Blocking,
+    sources: &[config::blocking::Source],
+    sees: Sees,
+) -> BlockingHealth {
+    let held = blocking.held.load();
+    let records = blocking.records.load();
+    let mut empty = Vec::new();
+    for source in sources {
+        let key = blocklist::SourceKey::new(source.id().clone(), source.inputs());
+        let serving = held
+            .get(&key)
+            .is_some_and(|compiled| compiled.rules.rules_of(source.action()) > 0);
+        if serving {
+            continue;
+        }
+        let last = records
+            .get(source.id())
+            .filter(|attempt| attempt.inputs == Some(source.inputs()));
+        empty.push(EmptySource {
+            id: String::from(source.id().as_str()),
+            state: last.map(|attempt| AttemptState::from(attempt.state)),
+            problem: last.and_then(|attempt| problem_of(attempt, sees)),
+            unreached: last.and_then(|attempt| attempt.unreached.map(UnreachedKind::from)),
+        });
+    }
+    BlockingHealth {
+        ok: empty.is_empty(),
+        sources: sources.len(),
+        serving: sources.len() - empty.len(),
+        empty,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "secret_health_tests.rs"]
+mod secret_health_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "telemetry_health_tests.rs"]
+mod telemetry_health_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "certificate_health_tests.rs"]
+mod certificate_health_tests;
+
+#[cfg(test)]
+#[path = "health_tests.rs"]
+mod tests;
