@@ -52,12 +52,12 @@ const ALLOWED: [(&str, &str, &str); 8] = [
         "a time zone in the form of POSIX, 24 hours east of UTC",
     ),
     (
-        "crates/resolver/src/chase.rs",
+        "crates/resolver/src/chase/tests.rs",
         "(T1)",
         "the name of a moment that the comment of the test defines and uses",
     ),
     (
-        "crates/resolver/src/chase.rs",
+        "crates/resolver/src/chase/tests.rs",
         "(T2)",
         "the name of a moment that the comment of the test defines and uses",
     ),
