@@ -31,6 +31,14 @@ impl Trace {
 }
 
 impl ConfigManager {
+    /// Whether the id `id` holds a trace of a journal, for the read of one zone: the look of
+    /// [`ConfigManager::journal_trace`], which every writer meets, and a look that fails counts as
+    /// a trace. It takes no lock of the applier, so a change can land between it and a write, and
+    /// the writer looks again under its lock.
+    pub fn holds_journal_trace(&self, id: &zone::ZoneId) -> bool {
+        self.journal_trace(id).is_some()
+    }
+
     /// The first trace of a journal under the id `id`, or `None` where there is none:
     ///
     /// 1. a freeze state that is not free;

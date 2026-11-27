@@ -62,7 +62,7 @@ pub(super) fn with_stubs() -> (
 }
 
 /// The stubs `lab` and `corp`, in one revision.
-pub(super) fn add_stubs(manager: &config::ConfigManager) {
+pub(crate) fn add_stubs(manager: &config::ConfigManager) {
     let file = |path: &str, content: &str| config::Payload::CreateFile {
         path: std::path::PathBuf::from(path),
         content: content.to_owned(),

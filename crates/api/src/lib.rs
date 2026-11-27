@@ -99,6 +99,11 @@ pub struct ApiState {
     /// both until it ends. So the checks never hold more than half of the places, and the saves
     /// keep the rest.
     pub checking: Arc<tokio::sync::Semaphore>,
+    /// How many looks for the trace of a journal may run at once: [`LOOKING_AT_ONCE`]. Each one
+    /// reads the ledger and the state root on a blocking thread, and holds its place until it ends,
+    /// past the time of its read too, so many reads of zones cannot fill the threads of blocking
+    /// work.
+    pub looking: Arc<tokio::sync::Semaphore>,
     /// How many passwords may be hashed at once.
     ///
     /// argon2id asks for 19 MiB and about 100 milliseconds each time, on purpose.
@@ -506,6 +511,11 @@ pub const WRITING_AT_ONCE: usize = 8;
 /// a save does. Before, eight checks that waited for a held lock took every place, and a save
 /// answered `too-many-changes`. Review found it.
 pub const CHECKING_AT_ONCE: usize = WRITING_AT_ONCE / 2;
+
+/// How many looks for the trace of a journal under the id of a zone, for `journal` in the read of
+/// one zone, may run at once on the threads of blocking work. A read that finds no place free does
+/// not wait: its `journal` reads `true`.
+pub const LOOKING_AT_ONCE: usize = 4;
 
 /// How many reads of the query log that its indexes do not answer alone run at once. On the
 /// longest names, one page of such a read took 86 to 200 milliseconds, and eight at once about 1.1
@@ -1154,6 +1164,7 @@ pub(crate) mod testing {
             auth_reads: Arc::default(),
             writing: Arc::new(tokio::sync::Semaphore::new(WRITING_AT_ONCE)),
             checking: Arc::new(tokio::sync::Semaphore::new(CHECKING_AT_ONCE)),
+            looking: Arc::new(tokio::sync::Semaphore::new(LOOKING_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
             comparing: Arc::new(tokio::sync::Semaphore::new(difference::COMPARING_AT_ONCE)),
             scanning: Arc::new(tokio::sync::Semaphore::new(SCANNING_AT_ONCE)),
@@ -1441,6 +1452,7 @@ pub(crate) mod testing {
             auth_reads: Arc::default(),
             writing: Arc::new(tokio::sync::Semaphore::new(WRITING_AT_ONCE)),
             checking: Arc::new(tokio::sync::Semaphore::new(CHECKING_AT_ONCE)),
+            looking: Arc::new(tokio::sync::Semaphore::new(LOOKING_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
             comparing: Arc::new(tokio::sync::Semaphore::new(difference::COMPARING_AT_ONCE)),
             scanning: Arc::new(tokio::sync::Semaphore::new(SCANNING_AT_ONCE)),

@@ -128,6 +128,19 @@ pub struct ZoneRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub expiry: Option<crate::expiry::ZoneExpiryRow>,
+    /// Whether the id of the zone holds a trace of a journal: a journal file, a row of the ledger,
+    /// a statement of a freeze state, or history of a journal tied to it. A convert that keeps the
+    /// id, or that moves another zone to it, is refused while it holds one, so a client asks for a
+    /// new id first. `true` also where the look failed, did not end within 2 seconds, or found no
+    /// free place, so it errs on the side of a new id. A change can land after the read, and the
+    /// convert decides again. A primary that is frozen, or whose freeze state is in doubt or not read
+    /// yet, takes no convert at any id, whatever this says. History of a journal that no zone is
+    /// tied to counts under every id, so then every id reads `true`. Present on
+    /// `GET /api/zones/{id}` alone, for a primary zone and a stub zone: the list leaves it out,
+    /// because each look reads the ledger and the state root.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub journal: Option<bool>,
 }
 
 /// The lifetime of an NS set of a primary zone: the key of `zone.toml`, and the value that applies.
@@ -402,7 +415,7 @@ pub async fn list(
         (
             status = 200,
             body = ZoneRow,
-            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history",
+            description = "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses",
             headers(
                 ("etag" = String, description = "The revision this answer is from, with its record, which `If-Match` of `PATCH` and `DELETE` takes. The stub state and the ANAME states move with no new revision"),
                 ("cache-control" = String, description = "`no-store`, because the states move with no new revision"),
@@ -439,6 +452,9 @@ pub async fn one(
         Ok(rows) => match rows.into_iter().next() {
             Some(mut row) => {
                 let revision = view.snapshot.revision;
+                // The look of the journal first, so no guard of a published state is held while
+                // it waits on its blocking thread.
+                row.journal = Some(journal_of(&state, &id).await);
                 row.stub = view
                     .snapshot
                     .stubs
@@ -503,6 +519,32 @@ pub async fn one(
         },
         Err(problem) => problem.into_response(),
     }
+}
+
+/// How long the look for a trace of a journal under an id may take, for `journal` in the read of
+/// one zone. The read has no deadline of its own below the bound of every request, so the look has
+/// this one, and a look past it reads as a trace.
+const JOURNAL_LOOK: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Whether the id `id` holds a trace of a journal, for `journal` in the read of one zone: the look
+/// that every writer meets, on a blocking thread, with a place of [`crate::LOOKING_AT_ONCE`] and in
+/// [`JOURNAL_LOOK`]. It takes no lock of the applier. With no place free it does not wait. A look
+/// that fails, that runs out of time or whose task ends without an answer reads as a trace, as the
+/// convert counts a look that fails. The look keeps its place until it ends, past its time too.
+async fn journal_of(state: &ApiState, id: &zone::ZoneId) -> bool {
+    let Ok(place) = Arc::clone(&state.looking).try_acquire_owned() else {
+        return true;
+    };
+    let config = Arc::clone(&state.config);
+    let id = id.clone();
+    let look = tokio::task::spawn_blocking(move || {
+        let _place = place;
+        config.holds_journal_trace(&id)
+    });
+    !matches!(
+        tokio::time::timeout(JOURNAL_LOOK, look).await,
+        Ok(Ok(false))
+    )
 }
 
 /// The rows of the zones of an operator in the view that the applier last published, by id, or of
@@ -572,6 +614,7 @@ fn stub_row_of(stub: &zone::StubZone) -> ZoneRow {
         ns_ttl: None,
         record_expiry: None,
         expiry: None,
+        journal: None,
     }
 }
 
@@ -786,6 +829,7 @@ fn row_of(zone: &zone::Zone, serving: Option<(config::ZoneState, &str)>) -> Zone
         ns_ttl: None,
         record_expiry: None,
         expiry: None,
+        journal: None,
     }
 }
 
@@ -1210,3 +1254,6 @@ pub(crate) mod tests;
 
 #[cfg(test)]
 mod stub_settings_tests;
+
+#[cfg(test)]
+mod journal_tests;
