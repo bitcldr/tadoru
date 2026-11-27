@@ -3,6 +3,7 @@
 mod alias;
 mod alias_denial;
 mod alias_trust;
+mod ask_paths;
 mod bare;
 mod fallback;
 mod members;
