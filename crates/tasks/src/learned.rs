@@ -14,6 +14,10 @@
 //!
 //! Each commit of the start loads what the stubs of its revision kept in `stub.zone`, before the
 //! pipeline reloads ([`Start`]), and the task takes over from the last of them.
+//!
+//! An ask of the API starts a try now ([`Asks`]), at most once in [`zone::REFRESH_FLOOR`] from the
+//! start of the last try, whatever started it. The task publishes what it knows of the tries of
+//! each stub that it follows as [`zone::StubTries`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::SocketAddr;
@@ -45,6 +49,59 @@ const LONGEST_SLEEP: Duration = Duration::from_secs(300);
 /// How long the task waits before it tries again to delete a `stub.zone`.
 const REMOVAL_RETRY: Duration = Duration::from_secs(60);
 
+/// How many asks to refresh now wait for the task at most: the bound of the channel that the
+/// binary makes.
+pub const ASKS: usize = 16;
+
+/// The end of the refresh on demand that the task keeps: the asks of the API, and the report of the
+/// tries that the API reads.
+pub struct Asks {
+    asks: tokio::sync::mpsc::Receiver<zone::RefreshAsk>,
+    tries: Arc<arc_swap::ArcSwap<zone::StubTries>>,
+}
+
+impl Asks {
+    /// The task's end: it takes the asks from `asks`, and stores its report in `tries`.
+    pub fn new(
+        asks: tokio::sync::mpsc::Receiver<zone::RefreshAsk>,
+        tries: Arc<arc_swap::ArcSwap<zone::StubTries>>,
+    ) -> Self {
+        Self { asks, tries }
+    }
+}
+
+/// One reading of the two clocks: the wall clock for the timers and the report, and the monotonic
+/// one for the floor of an ask, which a wall clock that jumps does not move.
+#[derive(Debug, Clone, Copy)]
+struct Now {
+    wall: SystemTime,
+    instant: tokio::time::Instant,
+}
+
+impl Now {
+    fn read() -> Self {
+        Self {
+            wall: SystemTime::now(),
+            instant: tokio::time::Instant::now(),
+        }
+    }
+}
+
+/// The start of a try, on both clocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Started {
+    at: tokio::time::Instant,
+    wall: SystemTime,
+}
+
+/// What an ask does after its reply was taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Act {
+    Nothing,
+    Mark,
+    Start,
+}
+
 /// What makes the servers of a stub its own: its apex and its primaries, sorted, each once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Identity {
@@ -73,14 +130,14 @@ fn learning_in(stubs: &zone::Stubs) -> BTreeMap<zone::ZoneId, (Identity, bool)> 
         .collect()
 }
 
-/// What one refresh of the stub at `apex` learned, from the first of `primaries` that answers
-/// every question before `until`, or why each one failed.
+/// What one refresh of the stub at `apex` learned, and the primary that taught it, from the first
+/// of `primaries` that answers every question before `until`, or why each one failed.
 pub(crate) async fn refresh(
     client: &resolver::UpstreamClient,
     apex: &dns_proto::Name<'_>,
     primaries: &[SocketAddr],
     until: tokio::time::Instant,
-) -> Result<zone::LearnedStub, String> {
+) -> Result<(SocketAddr, zone::LearnedStub), String> {
     let mut failures = Vec::with_capacity(primaries.len());
     for primary in primaries {
         if tokio::time::Instant::now() >= until {
@@ -88,7 +145,7 @@ pub(crate) async fn refresh(
             break;
         }
         match ask(client, apex, primaries, *primary, until).await {
-            Ok(learned) => return Ok(learned),
+            Ok(learned) => return Ok((*primary, learned)),
             Err(failure) => failures.push(format!("{primary}: {failure}")),
         }
     }
@@ -332,11 +389,22 @@ struct Followed {
     /// due at once, so a start does not serve old servers for a whole refresh while a primary
     /// answers.
     asked: bool,
+    /// The start of the last try, whatever started it: the timers, a revision or an ask. The
+    /// floor of an ask counts from it.
+    started: Option<Started>,
+    /// An ask found every place taken, so the next free place starts this stub.
+    marked: bool,
+    /// The last try that ended.
+    last_try: Option<zone::LastTry>,
 }
 
 /// What one refresh gave: the stub, what made its servers its own when it started, and what it
-/// learned or why it failed.
-type Refreshed = (zone::ZoneId, Identity, Result<zone::LearnedStub, String>);
+/// learned and from which primary, or why it failed.
+type Refreshed = (
+    zone::ZoneId,
+    Identity,
+    Result<(SocketAddr, zone::LearnedStub), String>,
+);
 
 /// The state of the refresh task between two of its turns.
 #[derive(Debug, Default)]
@@ -351,10 +419,14 @@ struct Task {
     /// A delete that fails is tried again, and no refresh of the stub runs until it succeeds.
     removals: BTreeSet<zone::ZoneId>,
     running: tokio::task::JoinSet<Refreshed>,
-    /// The stub of each refresh that runs, by its task.
-    in_flight: HashMap<tokio::task::Id, zone::ZoneId>,
+    /// The stub of each refresh that runs, and what made its servers its own when it started, by
+    /// its task.
+    in_flight: HashMap<tokio::task::Id, (zone::ZoneId, Identity)>,
     /// The client of the revision it was built for.
     client: Option<(u64, resolver::UpstreamClient)>,
+    /// The revision that the task followed last. An ask judged against another revision, as for a
+    /// moment after a revision lands, is not followed yet.
+    revision: Option<u64>,
 }
 
 impl Task {
@@ -381,11 +453,15 @@ impl Task {
                         identity: identity.clone(),
                         failed_at: None,
                         asked: false,
+                        started: None,
+                        marked: false,
+                        last_try: None,
                     },
                 );
             }
         }
         self.known = configured;
+        self.revision = Some(snapshot.revision);
     }
 
     /// Delete the file of each stub to be forgotten, and forget its servers where that worked.
@@ -412,40 +488,155 @@ impl Task {
         forgot
     }
 
-    /// Start the refresh of each stub that is due and not under way, up to [`AT_ONCE`] at once.
-    fn start_due(&mut self, held: &pipeline::LearnedStubs, now: SystemTime) {
-        let Some((_, client)) = self.client.clone() else {
-            return;
-        };
-        for (id, followed) in &self.followed {
+    /// Start the refresh of each stub that is due and not under way, up to [`AT_ONCE`] at once. A
+    /// stub that an ask marked starts first, so a stub that is due does not take its place.
+    fn start_due(&mut self, held: &pipeline::LearnedStubs, now: Now) {
+        let mut due: Vec<zone::ZoneId> = self
+            .followed
+            .iter()
+            .filter(|(id, followed)| {
+                !self.runs(id)
+                    && !self.removals.contains(*id)
+                    && (followed.marked
+                        || !followed.asked
+                        || next_refresh(held.get(id).as_deref(), followed.failed_at, now.wall)
+                            <= now.wall)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        // A stable sort: the marked stubs first, each part in the order of the ids.
+        due.sort_by_key(|id| {
+            !self
+                .followed
+                .get(id)
+                .is_some_and(|followed| followed.marked)
+        });
+        for id in due {
             if self.in_flight.len() >= AT_ONCE {
                 return;
             }
-            if self.in_flight.values().any(|running| running == id)
-                || self.removals.contains(id)
-                || (followed.asked
-                    && next_refresh(held.get(id).as_deref(), followed.failed_at, now) > now)
-            {
-                continue;
-            }
-            let (id, identity, client) = (id.clone(), followed.identity.clone(), client.clone());
-            let stub = id.clone();
-            let handle = self.running.spawn(async move {
-                let until = tokio::time::Instant::now() + REFRESH_LIMIT;
-                let refreshed = tokio::time::timeout_at(
-                    until,
-                    refresh(&client, &identity.apex, &identity.primaries, until),
-                )
-                .await
-                .unwrap_or_else(|_| Err(String::from("the refresh ran out of its time")));
-                (id, identity, refreshed)
-            });
-            self.in_flight.insert(handle.id(), stub);
+            self.start(&id, now);
         }
     }
 
-    /// How long to sleep: until the next stub is due that [`Task::start_due`] can start, at most
-    /// [`LONGEST_SLEEP`], and at most [`REMOVAL_RETRY`] while a delete waits. With [`AT_ONCE`]
+    /// Start a try of the stub `id` now, whatever asked for it, and count the floor from it.
+    fn start(&mut self, id: &zone::ZoneId, now: Now) {
+        let Some((_, client)) = self.client.clone() else {
+            return;
+        };
+        let Some(followed) = self.followed.get_mut(id) else {
+            return;
+        };
+        followed.started = Some(Started {
+            at: now.instant,
+            wall: now.wall,
+        });
+        followed.marked = false;
+        let (id, identity) = (id.clone(), followed.identity.clone());
+        let (stub, identity_kept) = (id.clone(), identity.clone());
+        let handle = self.running.spawn(async move {
+            let until = tokio::time::Instant::now() + REFRESH_LIMIT;
+            let refreshed = tokio::time::timeout_at(
+                until,
+                refresh(&client, &identity.apex, &identity.primaries, until),
+            )
+            .await
+            .unwrap_or_else(|_| Err(String::from("the refresh ran out of its time")));
+            (id, identity, refreshed)
+        });
+        self.in_flight.insert(handle.id(), (stub, identity_kept));
+    }
+
+    /// Whether a try of the stub `id` runs.
+    fn runs(&self, id: &zone::ZoneId) -> bool {
+        self.in_flight.values().any(|(running, _)| running == id)
+    }
+
+    /// What an ask for `id` gets at `now`, where the revision in force is `revision`, and what the
+    /// task does once the reply is taken.
+    fn decide(&self, id: &zone::ZoneId, now: Now, revision: u64) -> (zone::RefreshAsked, Act) {
+        let followed = match self.followed.get(id) {
+            Some(followed)
+                if !self.removals.contains(id)
+                    && self.client.is_some()
+                    && self.revision == Some(revision) =>
+            {
+                followed
+            }
+            _ => return (zone::RefreshAsked::NotFollowed, Act::Nothing),
+        };
+        // What is left of the floor on the monotonic clock, added to the wall clock of now, so it
+        // is ahead of now inside the floor whatever the wall clock did.
+        let floor_end = followed
+            .started
+            .map(|started| started.at + zone::REFRESH_FLOOR);
+        let left = |end: Option<tokio::time::Instant>| {
+            now.wall
+                + end.map_or(Duration::ZERO, |end| {
+                    end.saturating_duration_since(now.instant)
+                })
+        };
+        if self.runs(id) {
+            // A try of a stub that a revision changed has no start of the new stub yet: its floor
+            // has not begun.
+            let next_refresh_at = left(floor_end);
+            return (
+                zone::RefreshAsked::Running { next_refresh_at },
+                Act::Nothing,
+            );
+        }
+        if floor_end.is_some_and(|end| now.instant < end) {
+            let next_refresh_at = left(floor_end);
+            return (
+                zone::RefreshAsked::InsideFloor { next_refresh_at },
+                Act::Nothing,
+            );
+        }
+        if self.in_flight.len() >= AT_ONCE {
+            return (zone::RefreshAsked::Waiting, Act::Mark);
+        }
+        let next_refresh_at = now.wall + zone::REFRESH_FLOOR;
+        (zone::RefreshAsked::Started { next_refresh_at }, Act::Start)
+    }
+
+    /// Answer `ask` at `now`, where the revision in force is `revision`: decide, give the answer
+    /// to the reply, and act only where the reply took it. An asker that gave up starts and marks
+    /// nothing.
+    fn ask(&mut self, ask: zone::RefreshAsk, now: Now, revision: u64) {
+        let (answer, act) = self.decide(&ask.zone, now, revision);
+        if !(ask.reply)(answer) {
+            return;
+        }
+        match act {
+            Act::Nothing => {}
+            Act::Mark => {
+                if let Some(followed) = self.followed.get_mut(&ask.zone) {
+                    followed.marked = true;
+                }
+            }
+            Act::Start => self.start(&ask.zone, now),
+        }
+    }
+
+    /// The report of the tries of each stub that the task follows.
+    fn report(&self) -> zone::StubTries {
+        let stubs = self
+            .followed
+            .iter()
+            .map(|(id, followed)| {
+                let tried = zone::StubTry {
+                    last_try: followed.last_try.clone(),
+                    running: self.runs(id),
+                    started: followed.started.map(|started| started.wall),
+                };
+                (id.clone(), tried)
+            })
+            .collect();
+        zone::StubTries { stubs }
+    }
+
+    /// How long to sleep: until the next stub is due that [`Task::start_due`] can start, a marked
+    /// one at once, at most [`LONGEST_SLEEP`], and at most [`REMOVAL_RETRY`] while a delete waits. With [`AT_ONCE`]
     /// refreshes under way no stub can start, so the task waits for one of them to end, which
     /// wakes it. A stub whose old file waits for its delete starts no refresh, so it waits for
     /// the retry of the delete. Review found both read as due at once, so the task turned with no
@@ -455,12 +646,8 @@ impl Task {
         let due = self
             .followed
             .iter()
-            .filter(|(id, _)| {
-                !full
-                    && !self.removals.contains(*id)
-                    && !self.in_flight.values().any(|running| running == *id)
-            })
-            .map(|(id, followed)| match followed.asked {
+            .filter(|(id, _)| !full && !self.removals.contains(*id) && !self.runs(id))
+            .map(|(id, followed)| match followed.asked && !followed.marked {
                 true => next_refresh(held.get(id).as_deref(), followed.failed_at, now),
                 false => now,
             })
@@ -482,17 +669,19 @@ impl Task {
 /// The client reads and writes the servers that lost a large datagram that `service` keeps, so a
 /// primary that the walk of its stub asks too is offered 1232 by both.
 /// The task takes over from `start` with the stubs of the last commit, so a revision that lands
-/// after it is followed from what the start loaded. Gives the count of the refreshes that ended,
-/// which a test waits on.
+/// after it is followed from what the start loaded. It answers each ask of `asks` at once, and
+/// stores the report of the tries after each turn that changes it. Gives the count of the
+/// refreshes that ended, which a test waits on.
 ///
 /// The task holds `live` weakly, so the signal of revisions closes when the last owner drops it.
 /// The task then ends, and the refreshes in flight go with it, because the end drops their set.
 /// A strong hold would own the sender of the signal, and the arm for a closed signal could never
-/// run.
+/// run. The asks still queued then drop with their replies, so each asker sees no answer.
 pub fn watch(
     service: pipeline::DnsService,
     live: &Arc<config::Live>,
     start: &Start,
+    asks: Asks,
     client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
 ) -> Arc<AtomicUsize> {
     let ended = Arc::new(AtomicUsize::new(0));
@@ -501,6 +690,10 @@ pub fn watch(
     let known = live.while_current(|_| start.take());
     let live = Arc::downgrade(live);
     let (held, state_root) = (Arc::clone(&start.held), start.state_root.clone());
+    let Asks {
+        asks: mut asking,
+        tries,
+    } = asks;
     tokio::spawn(async move {
         let mut task = Task {
             known,
@@ -528,46 +721,37 @@ pub fn watch(
                 let client = client_of(&snapshot).with_payload_marks(service.payload_marks());
                 task.client = Some((snapshot.revision, client));
             }
-            let now = SystemTime::now();
+            let now = Now::read();
             task.start_due(&held, now);
-            let sleep = task.sleep(&held, now);
+            let report = task.report();
+            if **tries.load() != report {
+                tries.store(Arc::new(report));
+            }
+            let sleep = task.sleep(&held, now.wall);
             drop(owner);
             tokio::select! {
                 () = tokio::time::sleep(sleep) => {}
                 Some(joined) = task.running.join_next_with_id(), if !task.running.is_empty() => {
-                    let (task_id, outcome) = match joined {
-                        Ok((task_id, outcome)) => (task_id, Some(outcome)),
-                        Err(error) => (error.id(), None),
-                    };
-                    task.in_flight.remove(&task_id);
-                    if let Some((id, identity, refreshed)) = outcome {
-                        let settled = refreshed.and_then(|learned| {
-                            let owner = live.upgrade().ok_or_else(|| {
-                                String::from("the revisions are gone")
-                            })?;
-                            settle(&state_root, &id, &identity, learned, &held, &service, &owner)
-                        });
-                        if let Some(followed) = task
-                            .followed
-                            .get_mut(&id)
-                            .filter(|followed| followed.identity == identity)
-                        {
-                            followed.asked = true;
-                            match settled {
-                                Ok(_) => followed.failed_at = None,
-                                Err(why) => {
-                                    tracing::warn!(
-                                        target: TARGET,
-                                        zone = %id,
-                                        %why,
-                                        "a stub zone did not learn its servers, and keeps what it held"
-                                    );
-                                    followed.failed_at = Some(SystemTime::now());
-                                }
-                            }
-                        }
-                    }
+                    task.joined(joined, |id, identity, learned| {
+                        let owner = live
+                            .upgrade()
+                            .ok_or_else(|| String::from("the revisions are gone"))?;
+                        settle(&state_root, id, identity, learned, &held, &service, &owner)
+                    });
                     counted.fetch_add(1, Ordering::SeqCst);
+                }
+                Some(ask) = asking.recv() => {
+                    // The revisions are gone, so the task ends at its next turn. The ask goes with
+                    // no reply, so the asker reads that no task runs.
+                    let Some(owner) = live.upgrade() else {
+                        drop(ask);
+                        continue;
+                    };
+                    // A fresh reading, because the turn's one can be a whole sleep old, and the
+                    // revision in force, which the task may not have followed yet.
+                    let revision = owner.snapshot().revision;
+                    drop(owner);
+                    task.ask(ask, Now::read(), revision);
                 }
                 changed = revisions.changed() => {
                     if changed.is_err() {
@@ -582,6 +766,103 @@ pub fn watch(
         }
     });
     ended
+}
+
+/// How a try ended: what it learned, and from which primary, kept with `keep`, or why it failed.
+/// A failure to keep what it learned is logged with its error, which names a file, and the words of
+/// the try say only that, because a viewer of the zone reads them.
+fn tried(
+    id: &zone::ZoneId,
+    refreshed: Result<(SocketAddr, zone::LearnedStub), String>,
+    keep: impl FnOnce(zone::LearnedStub) -> Result<bool, String>,
+) -> Result<String, String> {
+    let (primary, learned) = refreshed?;
+    let names: Vec<String> = learned
+        .servers()
+        .servers()
+        .iter()
+        .map(|server| server.name().to_string())
+        .collect();
+    let servers = match names.len() {
+        1 => String::from("1 server"),
+        count => format!("{count} servers"),
+    };
+    let words = format!("{primary} answered with {servers}: {}", names.join(", "));
+    match keep(learned) {
+        Ok(_) => Ok(words),
+        Err(why) => {
+            tracing::warn!(
+                target: TARGET,
+                zone = %id,
+                %why,
+                "the servers that a stub zone learned were not kept"
+            );
+            Err(String::from(
+                "the servers were learned, and stub.zone did not write. The log says why",
+            ))
+        }
+    }
+}
+
+impl Task {
+    /// Take the end of a try as the join of the set of the tries gives it, and keep what it
+    /// learned with `keep`. A try that panicked fails as any failure does, for the stub that it
+    /// started for, so its timer of a retry holds it back.
+    fn joined(
+        &mut self,
+        joined: Result<(tokio::task::Id, Refreshed), tokio::task::JoinError>,
+        keep: impl FnOnce(&zone::ZoneId, &Identity, zone::LearnedStub) -> Result<bool, String>,
+    ) {
+        let (task_id, outcome) = match joined {
+            Ok((task_id, outcome)) => (task_id, Some(outcome)),
+            Err(error) => (error.id(), None),
+        };
+        let stub = self.in_flight.remove(&task_id);
+        match (outcome, stub) {
+            (Some((id, identity, refreshed)), _) => {
+                let tried = tried(&id, refreshed, |learned| keep(&id, &identity, learned));
+                self.ended(&id, &identity, tried);
+            }
+            // The refresh panicked, and the log of the runtime says where.
+            (None, Some((id, identity))) => {
+                let words = String::from("the refresh stopped without an answer");
+                self.ended(&id, &identity, Err(words));
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// Note the end of a try of the stub `id` that started for `identity`: the next timer, as a
+    /// try of the timer sets it, and the last try of the report. A try of a stub that changed
+    /// since it started leaves the new stub as it is.
+    fn ended(&mut self, id: &zone::ZoneId, identity: &Identity, tried: Result<String, String>) {
+        let Some(followed) = self
+            .followed
+            .get_mut(id)
+            .filter(|followed| followed.identity == *identity)
+        else {
+            return;
+        };
+        followed.asked = true;
+        let at = SystemTime::now();
+        let last = match tried {
+            Ok(words) => {
+                followed.failed_at = None;
+                zone::LastTry::new(at, zone::TryOutcome::Succeeded, &words)
+            }
+            Err(why) => {
+                tracing::warn!(
+                    target: TARGET,
+                    zone = %id,
+                    %why,
+                    "a stub zone did not learn its servers, and keeps what it held"
+                );
+                followed.failed_at = Some(at);
+                zone::LastTry::new(at, zone::TryOutcome::Failed, &why)
+            }
+        };
+        followed.last_try = Some(last);
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -670,9 +951,9 @@ mod tests {
     /// A primary of `corp.example` on loopback that holds `dc1.corp.example` at `address`. It
     /// drops the first `drops` copies of each question, and a silent one answers nothing. It
     /// counts the questions and keeps the source address of the last one.
-    struct Primary {
-        socket: SocketAddr,
-        asked: Arc<AtomicUsize>,
+    pub(super) struct Primary {
+        pub(super) socket: SocketAddr,
+        pub(super) asked: Arc<AtomicUsize>,
         from: Arc<Mutex<Option<std::net::IpAddr>>>,
         /// The type of each question that came, and the size its OPT record offered, in order.
         offers: Arc<Mutex<Vec<Offered>>>,
@@ -755,11 +1036,11 @@ mod tests {
         }
     }
 
-    async fn primary(silent: bool) -> Primary {
+    pub(super) async fn primary(silent: bool) -> Primary {
         primary_with(silent, 0, [10, 0, 0, 53]).await
     }
 
-    fn client() -> resolver::UpstreamClient {
+    pub(super) fn client() -> resolver::UpstreamClient {
         resolver::UpstreamClient::new().with_timeout(Duration::from_millis(200))
     }
 
@@ -784,6 +1065,28 @@ mod tests {
         live: &Arc<config::Live>,
         client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
     ) -> (Arc<pipeline::LearnedStubs>, Arc<AtomicUsize>) {
+        let (held, ended, _, _) = asking(service, dir, live, client_of);
+        (held, ended)
+    }
+
+    /// The report of the tries that the task stores.
+    pub(super) type Tries = Arc<arc_swap::ArcSwap<zone::StubTries>>;
+
+    /// The same, with the sender of the asks and the report of the tries, as the binary gives them
+    /// to the API.
+    pub(super) fn asking(
+        service: pipeline::DnsService,
+        dir: &Path,
+        live: &Arc<config::Live>,
+        client_of: impl Fn(&config::Snapshot) -> resolver::UpstreamClient + Send + 'static,
+    ) -> (
+        Arc<pipeline::LearnedStubs>,
+        Arc<AtomicUsize>,
+        tokio::sync::mpsc::Sender<zone::RefreshAsk>,
+        Tries,
+    ) {
+        let (sender, asks) = tokio::sync::mpsc::channel(ASKS);
+        let tries = Tries::default();
         let held = Arc::new(pipeline::LearnedStubs::default());
         let start = Start::new(dir.to_path_buf(), Arc::clone(&held));
         let service = service.with_learned_stubs(Arc::clone(&held));
@@ -792,12 +1095,18 @@ mod tests {
             start.commit(&snapshot.stubs);
             service.reload_learned_stubs();
         });
-        let ended = watch(service, live, &start, client_of);
-        (held, ended)
+        let ended = watch(
+            service,
+            live,
+            &start,
+            Asks::new(asks, Arc::clone(&tries)),
+            client_of,
+        );
+        (held, ended, sender, tries)
     }
 
     /// Wait up to five seconds for `done`.
-    async fn until_done(done: impl Fn() -> bool) {
+    pub(super) async fn until_done(done: impl Fn() -> bool) {
         let end = std::time::Instant::now() + Duration::from_secs(5);
         while !done() && std::time::Instant::now() < end {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -812,9 +1121,10 @@ mod tests {
         let silent = primary(true).await;
         let answering = primary(false).await;
         let primaries = [silent.socket, answering.socket];
-        let learned = refresh(&client(), &name("corp.example"), &primaries, until())
+        let (from, learned) = refresh(&client(), &name("corp.example"), &primaries, until())
             .await
             .expect("the second primary answers");
+        assert_eq!(from, answering.socket, "the primary that taught it");
         assert!(silent.asked.load(Ordering::SeqCst) >= 1);
         assert!(learned.from_primaries(&primaries));
         let servers: Vec<_> = learned
@@ -842,7 +1152,7 @@ mod tests {
     #[tokio::test]
     async fn a_question_with_no_reply_is_asked_again() {
         let dropping = primary_with(false, 2, [10, 0, 0, 53]).await;
-        let learned = refresh(
+        let (_, learned) = refresh(
             &client(),
             &name("corp.example"),
             &[dropping.socket],
@@ -872,7 +1182,7 @@ mod tests {
     async fn the_tries_of_a_question_share_one_offer() {
         let client = client().with_payload_size(4096);
         let fragile = primary_through(false, 0, [10, 0, 0, 53], 1232).await;
-        let learned = refresh(&client, &name("corp.example"), &[fragile.socket], until())
+        let (_, learned) = refresh(&client, &name("corp.example"), &[fragile.socket], until())
             .await
             .expect("the second try of each question offers 1232");
         assert_eq!(learned.servers().servers().len(), 1);
@@ -1258,6 +1568,9 @@ mod tests {
             },
             failed_at: None,
             asked: false,
+            started: None,
+            marked: false,
+            last_try: None,
         };
         let mut stalled = Task::default();
         for at in 0..=AT_ONCE {
@@ -1265,7 +1578,9 @@ mod tests {
         }
         for at in 0..AT_ONCE {
             let handle = stalled.running.spawn(std::future::pending::<Refreshed>());
-            stalled.in_flight.insert(handle.id(), id(at));
+            stalled
+                .in_flight
+                .insert(handle.id(), (id(at), followed(at).identity));
         }
         assert_eq!(stalled.sleep(&held, now), LONGEST_SLEEP);
         let mut changed = Task::default();
@@ -1304,7 +1619,14 @@ mod tests {
         assert!(held.get(&corp()).is_some());
         let primaries = [silent.socket];
         live.publish(revision(2, &[("corp", "corp.example", &primaries, true)]));
-        let ended = watch(service, &live, &start, |_| client());
+        let (_, asks) = tokio::sync::mpsc::channel(ASKS);
+        let ended = watch(
+            service,
+            &live,
+            &start,
+            Asks::new(asks, Arc::default()),
+            |_| client(),
+        );
         until_done(|| ended.load(Ordering::SeqCst) >= 1).await;
         assert!(held.get(&corp()).is_none(), "the start's servers stayed");
         assert!(!zone_store::learned_stubs::path(dir.path(), &corp()).exists());
@@ -1462,3 +1784,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod ask_tests;

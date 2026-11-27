@@ -1611,11 +1611,10 @@ fn settle_zones(manager: &config::ConfigManager) {
 }
 
 /// The refresh of the stub zones that learn their servers, once the start published its revision.
+/// Each commit of the start loaded what the stubs kept in `stub.zone`, so a restart does not wait
+/// for a primary, and the task follows from the last of them. It gets the client of the walk, with
+/// the case marks and the sockets of the run.
 fn watch_learned(runtime: &tokio::runtime::Runtime, path: &QueryPath, reloading: &Reloading) {
-    // The refresh of the stub zones that learn their servers, once the start published its
-    // revision. Each commit of the start loaded what the stubs kept in `stub.zone`, so a restart
-    // does not wait for a primary, and the task follows from the last of them. It gets the client
-    // of the walk, with the case marks and the sockets of the run.
     let (marks, sockets) = {
         let walking = reloading
             .reload
@@ -1625,10 +1624,13 @@ fn watch_learned(runtime: &tokio::runtime::Runtime, path: &QueryPath, reloading:
         (Arc::clone(&walking.case_marks), walking.sockets.clone())
     };
     let _runtime = runtime.enter();
+    // No route asks yet, so the sender goes, and the arm of the asks never runs.
+    let (_, asks) = tokio::sync::mpsc::channel(learned::ASKS);
     learned::watch(
         path.service.clone(),
         &reloading.live,
         &reloading.reload.learned,
+        learned::Asks::new(asks, Arc::default()),
         move |snapshot: &config::Snapshot| {
             outbound_client(&snapshot.server, &snapshot.node, &sockets, &marks)
         },
