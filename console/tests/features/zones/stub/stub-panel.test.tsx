@@ -3,6 +3,7 @@
 import assert from "node:assert/strict"
 
 import { render, screen } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { test } from "vitest"
 
 import type { StubRow } from "../../../../lib/api/zones.ts"
@@ -57,4 +58,45 @@ test("a dnssec value that the console does not know shows as it comes, in ochre"
   const value = valueOf(row("zones.stub.dnssec"))
   assert.equal(value?.textContent, "strict")
   assert.ok(value?.classList.contains("text-ochre"))
+})
+
+test("a learned stub shows its last try with the words of the server, and a try that runs", () => {
+  render(
+    <StubPanel
+      panel={stubPanel({
+        source: "learned",
+        servers: [],
+        dnssec: "validate",
+        rebind_protection: true,
+        last_try: { at: 1_795_680_000, outcome: "failed", detail: "10.0.0.53 refused the question" },
+        running: true,
+      } as StubRow)}
+    />,
+  )
+  const tried = row("zones.stub.lastTry")
+  assert.ok(tried.textContent?.includes(words("zones.stub.tryOf.failed")))
+  assert.ok(tried.textContent?.includes("10.0.0.53 refused the question"))
+  assert.equal(row("zones.stub.running").textContent, words("zones.stub.runningNow"))
+  // No control was given, so no button shows.
+  assert.equal(screen.queryByRole("button", { name: words("zones.stub.refreshNow.action") }), null)
+})
+
+test("Refresh now asks, is off while an ask is in flight, and shows the line of the answer in its color", async () => {
+  const asks: number[] = []
+  const panel = stubPanel({ source: "learned", servers: [], dnssec: "validate", rebind_protection: true } as StubRow)
+  const line = { tone: "ochre", phrase: { key: "zones.stub.refreshNow.busy", values: {} } } as const
+  const { rerender } = render(
+    <StubPanel panel={panel} refresh={{ asking: false, line: null, onAsk: () => asks.push(1) }} />,
+  )
+  await userEvent.setup().click(screen.getByRole("button", { name: words("zones.stub.refreshNow.action") }))
+  assert.equal(asks.length, 1)
+  rerender(<StubPanel panel={panel} refresh={{ asking: true, line: null, onAsk: () => asks.push(1) }} />)
+  assert.equal(
+    (screen.getByRole("button", { name: words("zones.stub.refreshNow.action") }) as HTMLButtonElement).disabled,
+    true,
+  )
+  rerender(<StubPanel panel={panel} refresh={{ asking: false, line, onAsk: () => asks.push(1) }} />)
+  const shown = screen.getByText(words("zones.stub.refreshNow.busy"))
+  assert.ok(shown.classList.contains("text-ochre"))
+  assert.equal(row("zones.stub.lastTry").textContent, words("zones.stub.lastTryNotYet"))
 })

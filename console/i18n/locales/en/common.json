@@ -3147,7 +3147,29 @@
       "oneLabel": "{{name}} is a name of its own, outside the zone. For a server inside the zone, write {{inside}}.",
       "addServer": "Add a server",
       "removeServer": "Remove server {{number}}",
-      "addresses": "Addresses"
+      "addresses": "Addresses",
+      "lastTry": "Last try",
+      "lastTryNotYet": "Not yet in this run of the server",
+      "tryOf": {
+        "succeeded": "Worked",
+        "failed": "Failed",
+        "other": "{{state}}"
+      },
+      "running": "Refresh runs",
+      "runningNow": "A refresh runs now. Read the zone again for its result.",
+      "refreshFrom": "Refresh now works from",
+      "refreshFromHelp": "An ask before this time starts nothing. The timers of the stub keep their own times.",
+      "refreshNow": {
+        "action": "Refresh now",
+        "started": "The refresh started. Read the zone again for its result.",
+        "queued": "The refresh waits for a free place, and starts at the next one.",
+        "running": "A refresh runs already. Read the zone again for its result.",
+        "floor": "A try started less than a minute ago, so nothing started. Ask again from {{time}}.",
+        "floorSoon": "A try started less than a minute ago, so nothing started. Ask again in a minute.",
+        "pending": "The server does not follow this stub yet, as for a moment after a change. Ask again.",
+        "busy": "The server is busy, and nothing started. Ask again.",
+        "notRunning": "No task refreshes the stubs, so nothing started. The server log says why. A restart of the server starts it again."
+      }
     },
     "nsTtl": {
       "title": "NS records",

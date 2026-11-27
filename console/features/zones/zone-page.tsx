@@ -21,6 +21,8 @@ import { TransfersPanel } from "@/features/zones/transfers/transfers-panel"
 import { ReplaceDialog } from "@/features/zones/import/replace-dialog"
 import { RecordsImportDrawer } from "@/features/zones/import/records-import-form"
 import { ThawDialog } from "@/features/zones/thaw-dialog"
+import { canRefresh } from "@/features/zones/stub/refresh"
+import { useStubRefresh } from "@/features/zones/stub/use-stub-refresh"
 import { ZoneMenu } from "@/features/zones/zone-menu"
 import { useCrumb } from "@/contexts/crumb"
 import { type RecordsHanded, useRecordsHandoff } from "@/contexts/records-handoff"
@@ -106,9 +108,13 @@ function ZoneBody({ id }: { id: string }) {
     setRecordsNotice(null)
     void client.resetQueries({ queryKey: cacheKeys.records(id), exact: true })
   }
+  // "Refresh now" of a learned stub, whose line stays until "Read again" or
+  // a change of the zone.
+  const refresh = useStubRefresh({ id, name: withoutFinalDot(zone?.data.name ?? id) })
   // "Read again" also reads the DNS settings, where the transfers panel shows
   // them. An invalidation reads only a query that a component uses.
   const readAll = () => {
+    refresh.clear()
     reload()
     void client.invalidateQueries({ queryKey: cacheKeys.settings("server"), exact: true })
   }
@@ -266,7 +272,16 @@ function ZoneBody({ id }: { id: string }) {
       </header>
       {header.reason ? <p className="text-muted-foreground text-sm">{header.reason}</p> : null}
       <StaleProblem problem={error} />
-      {stub && stubRow ? <StubPanel panel={stubPanel(stubRow, i18n.language)} /> : null}
+      {stub && stubRow ? (
+        <StubPanel
+          panel={stubPanel(stubRow, i18n.language, { enabled: zone.data.enabled, at: zone.at })}
+          refresh={
+            canRefresh(zone.data, role)
+              ? { asking: refresh.asking, line: refresh.line, onAsk: () => void refresh.ask() }
+              : undefined
+          }
+        />
+      ) : null}
       {zone.data.kind === "primary" ? <TransfersPanel zone={zone.data} tag={zone.etag} /> : null}
       {zone.data.kind === "primary" ? <NsTtlPanel zone={zone.data} tag={zone.etag} /> : null}
       {anames && anames.length > 0 ? <AnameTable lines={anameLines(anames, zone.data.name)} /> : null}

@@ -19,6 +19,7 @@ import { SERIAL_CHOICES } from "../../../features/zones/add.ts"
 import { RECORD_FIELDS_WORDS } from "../../fixtures/words/record-fields.ts"
 import { REPLACE_AND_NOTES_WORDS } from "../../fixtures/words/replace-and-notes.ts"
 import { ZONE_FILES_WORDS } from "../../fixtures/words/zone-files.ts"
+import { ZONE_KINDS_WORDS } from "../../fixtures/words/zone-kinds.ts"
 import { ZONE_TRANSFERS_WORDS } from "../../fixtures/words/zone-transfers.ts"
 import { ZONES_WORDS } from "../../fixtures/words/zones.ts"
 import { english } from "../../helpers.ts"
@@ -112,9 +113,17 @@ test("each key of the page of a zone in the table of zone replication has the te
   }
 })
 
+test("each key of the table of the kinds of a zone has the text of the table", () => {
+  const rows = ZONE_KINDS_WORDS
+  assert.ok(rows.length >= 15, `the table gave only ${rows.length} rows`)
+  for (const [key, text] of rows) {
+    assert.equal(english(key), text, key)
+  }
+})
+
 test("no key is in two tables", () => {
   const seen = new Set<string>()
-  const rows = [...ZONES_WORDS, ...ZONE_FILES_WORDS, ...RECORD_FIELDS_WORDS, ...replicationRows()]
+  const rows = [...ZONES_WORDS, ...ZONE_FILES_WORDS, ...RECORD_FIELDS_WORDS, ...replicationRows(), ...ZONE_KINDS_WORDS]
   for (const [key] of rows) {
     assert.ok(!seen.has(key), key)
     seen.add(key)
@@ -122,7 +131,13 @@ test("no key is in two tables", () => {
 })
 
 test("no key of the table is both a text and the parent of other keys", () => {
-  const keys = [...ZONES_WORDS, ...ZONE_FILES_WORDS, ...RECORD_FIELDS_WORDS, ...replicationRows()].map(([key]) => key)
+  const keys = [
+    ...ZONES_WORDS,
+    ...ZONE_FILES_WORDS,
+    ...RECORD_FIELDS_WORDS,
+    ...replicationRows(),
+    ...ZONE_KINDS_WORDS,
+  ].map(([key]) => key)
   for (const key of keys) {
     assert.ok(!keys.some((other) => other.startsWith(`${key}.`)), key)
   }

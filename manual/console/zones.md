@@ -276,6 +276,42 @@ those servers. The panel shows:
 The console only reads the two settings. To change them, edit `dnssec` and `rebind_protection` in
 the `zone.toml` of the zone on the server.
 
+A stub that learns its servers, and that is on, also shows these rows. The server keeps them in
+memory, so after a restart they start again:
+
+- "Last try": the date and time when the last try to ask the primaries ended, "Worked" in green or
+  "Failed" in red, and under it the words of the server. They name the primary that answered and
+  the servers that it gave, or each primary and why it failed, such as a refusal or a timeout.
+  Before the first try after a start of the server, the row says "Not yet in this run of the
+  server".
+- "Refresh runs": a try runs now. Click "Read again" a moment later for its result.
+- "Refresh now works from": the time from which "Refresh now" can start a try. The server starts
+  at most one try a minute, whatever started the last one: the timers, a change of the zone, or a
+  click. The row is there only while that time is ahead.
+
+### Refresh a stub now
+
+An operator and an admin see "Refresh now" at the end of the panel of a stub that learns its
+servers and that is on. It asks the primaries at once, before the timers say so. Use it after the
+servers of the other domain changed, or to see why the last refresh failed. The page then reads the
+zone once, and a line under the button says what the server did:
+
+- "The refresh started": click "Read again" in a moment to see the result in "Last try".
+- "A refresh runs already": the same, for the try that runs.
+- "A try started less than a minute ago, so nothing started. Ask again from 14:03:20.": the
+  server starts at most one try a minute. Click again after that time.
+- "The refresh waits for a free place": the server runs a few refreshes at once, and this one
+  starts at the next free place.
+- "The server does not follow this stub yet": a change of the zone is still taking effect. Ask
+  again in a moment.
+- "The server is busy, and nothing started": ask again.
+- "No task refreshes the stubs" (in red): the part of the server that refreshes the stubs stopped.
+  The server log says why, and a restart starts it again.
+
+The line stays until you click "Read again" or change the zone. A stub that is off and a stub with
+servers that you list have no "Refresh now", because they have nothing to refresh. A viewer sees
+the rows and no button.
+
 ## Transfers and NOTIFY
 
 A zone transfer copies the whole zone to a secondary server, which then answers for it too. NOTIFY
