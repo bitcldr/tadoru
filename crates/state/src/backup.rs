@@ -12,6 +12,7 @@
 //! a file copy.
 
 use std::io::Read;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -1431,10 +1432,7 @@ fn put_file(staged: &Staged, root: &PinnedRoot, entry: &Entry) -> Result<(), Sto
 /// and `create_dir_all` follow whatever is on the disk, so a link planted inside a root sent the
 /// write outside the root. Found by review, and it was the worst defect in this file's third
 /// review.
-fn restored_directory(
-    root: &PinnedRoot,
-    relative: &Path,
-) -> Result<std::os::fd::OwnedFd, StoreError> {
+fn restored_directory(root: &PinnedRoot, relative: &Path) -> Result<OwnedFd, StoreError> {
     use rustix::fs::{AtFlags, FileType, Mode, OFlags};
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let mode = if in_secret_directory(relative) {
@@ -1868,7 +1866,7 @@ fn failed_at(what: &'static str, path: &Path, error: rustix::io::Errno) -> Store
 /// the path.
 #[derive(Debug)]
 pub struct PinnedRoot {
-    handle: std::os::fd::OwnedFd,
+    handle: OwnedFd,
     path: PathBuf,
 }
 
@@ -1910,7 +1908,7 @@ impl PinnedRoot {
         &self.path
     }
 
-    fn handle(&self) -> &std::os::fd::OwnedFd {
+    fn handle(&self) -> &OwnedFd {
         &self.handle
     }
 
@@ -1971,7 +1969,7 @@ fn open_directory(
     parent: impl std::os::fd::AsFd,
     relative: &Path,
     shown: &Path,
-) -> Result<std::os::fd::OwnedFd, Unopened> {
+) -> Result<OwnedFd, Unopened> {
     use rustix::fs::{Mode, OFlags};
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let unopened = |error: rustix::io::Errno| Unopened {
@@ -2031,7 +2029,7 @@ impl Sweep {
     /// sweep ([`sweep_blockers`]), into `found`.
     fn blockers(
         &self,
-        directory: &std::os::fd::OwnedFd,
+        directory: &OwnedFd,
         relative: &Path,
         found: &mut Vec<PathBuf>,
     ) -> Result<(), StoreError> {
@@ -2088,11 +2086,7 @@ impl Sweep {
     /// Sweep the open directory `directory`, which `relative` names under the state root: remove
     /// each file and each directory below it that the archive does not carry, the deepest first,
     /// and flush it once its entries are settled.
-    fn directory(
-        &self,
-        directory: &std::os::fd::OwnedFd,
-        relative: &Path,
-    ) -> Result<(), StoreError> {
+    fn directory(&self, directory: &OwnedFd, relative: &Path) -> Result<(), StoreError> {
         use rustix::fs::{AtFlags, FileType};
         use std::os::unix::ffi::OsStrExt as _;
         let mut entries = Vec::new();
@@ -2626,7 +2620,7 @@ fn unpacked_entries(staging: &Path, manifest: &Manifest, mac: bool) -> Result<()
         )
     };
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let kind_of = |directory: &std::os::fd::OwnedFd, name: &std::ffi::CStr, shown: &Path| {
+    let kind_of = |directory: &OwnedFd, name: &std::ffi::CStr, shown: &Path| {
         rustix::fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)
             .map(|stat| FileType::from_raw_mode(stat.st_mode))
             .map_err(|error| unread(shown, error))
