@@ -877,7 +877,7 @@ pub(crate) fn unlisted(why: &str) -> axum::response::Response {
     ),
     request_body(
         content = Object,
-        description = "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{\"from\": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A key that the file does not hold, sent as `null`, changes nothing",
+        description = "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{\"from\": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A key that the file does not hold, sent as `null`, changes nothing",
         example = json!({"enabled": false, "default_ttl": 600}),
     ),
     responses(
@@ -1030,20 +1030,25 @@ fn keep_name_and_kind(id: &zone::ZoneId, payload: &config::Payload) -> Result<()
                 format!("{setting:?} does not read as a key of zone.toml: {error}"),
             )
         })?;
-        if let Some(first) = path.first()
-            && matches!(first.get(), "name" | "kind")
-        {
-            return Err(Problem::new(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "zone-key",
-                "That setting makes another zone",
-                format!(
-                    "{} decides what zone {id} is, so it does not change here. Delete the zone \
-                     and make it again",
-                    first.get()
-                ),
-            ));
-        }
+        // No route changes an apex, so `name` keeps the way out of a new zone. A convert changes
+        // the kind.
+        let detail = match path.first().map(toml_edit::Key::get) {
+            Some("name") => format!(
+                "name decides what zone {id} is, so it does not change here. Delete the zone and \
+                 make it again"
+            ),
+            Some("kind") => format!(
+                "kind decides what zone {id} is, so PATCH does not change it. Change the kind \
+                 with POST /api/zones/{id}/convert"
+            ),
+            _ => continue,
+        };
+        return Err(Problem::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "zone-key",
+            "PATCH does not change this setting",
+            detail,
+        ));
     }
     Ok(())
 }

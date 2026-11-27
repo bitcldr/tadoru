@@ -657,6 +657,34 @@ async fn a_stale_if_match_is_a_conflict() {
     assert_eq!(running(&manager), before);
 }
 
+/// `PATCH` still refuses `name` and `kind` with `zone-key`, whose title says that `PATCH` does
+/// not change the setting. For `kind` the words name the convert, and for `name` they keep the way
+/// out of a new zone.
+#[tokio::test]
+async fn patch_names_the_convert_for_kind_alone() {
+    let (_dir, router, _manager) = four_zones_as(Role::Operator);
+    for (body, words) in [
+        (
+            r#"{"kind": "stub"}"#,
+            "kind decides what zone static-zone is, so PATCH does not change it. Change the kind \
+             with POST /api/zones/static-zone/convert",
+        ),
+        (
+            r#"{"name": "other.test"}"#,
+            "name decides what zone static-zone is, so it does not change here. Delete the zone \
+             and make it again",
+        ),
+    ] {
+        let (status, _, answer) =
+            call(&router, send("PATCH", "/api/zones/static-zone", &[], body)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+        let problem: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(problem["type"], "/problems/zone-key");
+        assert_eq!(problem["title"], "PATCH does not change this setting");
+        assert_eq!(problem["detail"], words);
+    }
+}
+
 /// The identity of a convert: the text of a whole body, and each part that tells two commands
 /// apart. An empty list is not an absent one, an id equal to the id of the path is not an absent
 /// one, and a valid and an invalid body under one key are two commands.
