@@ -29,6 +29,7 @@ use state::JournalPlace;
 use zone::Origin;
 
 use super::ConfigManager;
+use crate::command::ZonesHandle;
 #[cfg(test)]
 use crate::command::journal::updates::tests as updates_tests;
 use crate::command::journal::updates::{AtFiles, Head, MarkedAtHead, ZoneState, marked_at_head};
@@ -478,11 +479,22 @@ pub enum ZoneHead {
     Unsettled,
 }
 
-impl ConfigManager {
+impl ZonesHandle<'_> {
     /// The last [`ZoneView`] that the applier published, with no lock. `None` before the applier
     /// first let its lock go with a live snapshot.
-    pub fn zone_view(&self) -> Option<Arc<ZoneView>> {
-        self.view.load_full()
+    pub fn zone_view(self) -> Option<Arc<ZoneView>> {
+        self.manager.view.load_full()
+    }
+
+    /// What names the record of `revision`, from the last zone view alone, with no read: `None`
+    /// where the view is of another revision or its record did not read. For an async caller,
+    /// which reads the ledger on a blocking thread where this gives nothing.
+    pub fn viewed_identity(self, revision: u64) -> Option<[u8; 32]> {
+        let view = self.manager.view.load();
+        let view = view.as_ref()?;
+        (view.snapshot.revision == revision)
+            .then(|| view.identity())
+            .flatten()
     }
 }
 
@@ -872,7 +884,7 @@ mod tests {
     #[test]
     fn a_command_publishes_the_view_of_its_revision() {
         let (_dir, manager) = serving();
-        let view = manager.zone_view().expect("a view");
+        let view = manager.zones().zone_view().expect("a view");
         let revision = manager.generations.current().unwrap().unwrap();
         assert_eq!(view.snapshot.revision, revision);
         let zones = view.zones().unwrap();
@@ -887,6 +899,7 @@ mod tests {
         manager.view.store(None);
         manager.locked_for_tests(|locked| locked.publish_view());
         manager
+            .zones()
             .zone_view()
             .unwrap()
             .records_version(&example_test())
@@ -923,7 +936,7 @@ mod tests {
             first,
             "another nonce, the same records"
         );
-        let view = manager.zone_view().unwrap();
+        let view = manager.zones().zone_view().unwrap();
         assert_eq!(
             view.records_version(&zone::ZoneId::new("no-such-zone").unwrap()),
             None
@@ -949,6 +962,7 @@ mod tests {
         manager.submit(set_retries("r1", "4"), 200).unwrap();
         assert_eq!(note(&manager), start, "another file");
         manager
+            .zones()
             .submit_update(updates_tests::other_command("o1", 1), 210)
             .unwrap();
         assert_eq!(note(&manager), start, "an update of another zone");
@@ -962,6 +976,7 @@ mod tests {
         assert_eq!(note(&manager), start, "a checkpoint of another zone");
 
         manager
+            .zones()
             .submit_update(command("u1", add("h1", 1)), 230)
             .unwrap();
         let updated = note(&manager);
@@ -1014,7 +1029,10 @@ mod tests {
     fn read_now(manager: &ConfigManager) -> Option<(String, String)> {
         manager.view.store(None);
         manager.locked_for_tests(|locked| locked.publish_view());
-        let version = manager.zone_view()?.records_version(&example_test())?;
+        let version = manager
+            .zones()
+            .zone_view()?
+            .records_version(&example_test())?;
         Some((version, served_text(manager)))
     }
 
@@ -1027,6 +1045,7 @@ mod tests {
         let (dir, manager) = serving();
         for (name, label, last) in [("u1", "h1", 1), ("u2", "h2", 2)] {
             manager
+                .zones()
                 .submit_update(command(name, add(label, last)), 200)
                 .unwrap();
         }
@@ -1039,7 +1058,7 @@ mod tests {
         let (manager, _live, _) = restarted(&dir);
         manager.view.store(None);
         manager.locked_for_tests(|locked| locked.publish_view());
-        let view = manager.zone_view().unwrap();
+        let view = manager.zones().zone_view().unwrap();
         let status = view.zones().unwrap().get(&example_test()).unwrap().clone();
         assert!(
             matches!(status.serving, Some((ZoneState::Stopped, _))),
@@ -1061,6 +1080,7 @@ mod tests {
         let (dir, manager) = serving();
         for (name, label, last) in [("u1", "h1", 1), ("u2", "h2", 2)] {
             manager
+                .zones()
                 .submit_update(command(name, add(label, last)), 200)
                 .unwrap();
         }
@@ -1077,7 +1097,7 @@ mod tests {
         let state = |manager: &ConfigManager| {
             manager.view.store(None);
             manager.locked_for_tests(|locked| locked.publish_view());
-            let view = manager.zone_view().unwrap();
+            let view = manager.zones().zone_view().unwrap();
             let status = view.zones().unwrap().get(&example_test()).unwrap().clone();
             (status, view.records_version(&example_test()))
         };
@@ -1116,6 +1136,7 @@ mod tests {
     fn a_start_after_a_checkpoint_or_a_thaw_keeps_the_version() {
         let (dir, manager) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("h1", 1)), 200)
             .unwrap();
         manager
@@ -1127,6 +1148,7 @@ mod tests {
         assert_eq!(read_now(&manager).unwrap(), checkpointed, "a checkpoint");
 
         manager
+            .zones()
             .submit_update(command("u2", add("h2", 2)), 300)
             .unwrap();
         let by_hand = crate::command::tests::by_hand();
@@ -1158,6 +1180,7 @@ mod tests {
         let (dir, manager) = serving();
         let at_files = read_now(&manager).expect("a version");
         manager
+            .zones()
             .submit_update(command("u1", add("h1", 1)), 200)
             .unwrap();
         let updated = read_now(&manager).expect("a version");
@@ -1196,6 +1219,7 @@ mod tests {
         let (dir, manager) = serving();
         updates_tests::add_room_zone(&manager);
         manager
+            .zones()
             .submit_update(command("u1", add("h1", 1)), 200)
             .unwrap();
         let before = version_now(&manager);
@@ -1203,6 +1227,7 @@ mod tests {
         let aside = path.with_extension("aside");
         std::fs::rename(&path, &aside).unwrap();
         manager
+            .zones()
             .submit_update(updates_tests::other_command("o1", 1), 210)
             .unwrap();
         assert_eq!(version_now(&manager), before);
@@ -1214,7 +1239,7 @@ mod tests {
     #[test]
     fn a_view_for_tests_gives_a_version_with_its_inputs_alone() {
         let (_dir, manager) = serving();
-        let view = manager.zone_view().unwrap();
+        let view = manager.zones().zone_view().unwrap();
         let version = view.records_version(&example_test()).unwrap();
         let zones = view.zones().unwrap().clone();
         let bare = ZoneView::for_tests(Arc::clone(&view.snapshot), Ok(zones.clone()), None);
@@ -1239,6 +1264,7 @@ mod tests {
     fn each_part_of_a_head_moves_the_version() {
         let (_dir, manager) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("h1", 1)), 200)
             .unwrap();
         manager.submit(set_retries("r1", "4"), 210).unwrap();
@@ -1302,6 +1328,7 @@ mod tests {
     fn a_journal_that_goes_missing_keeps_the_version_of_its_head() {
         let (dir, manager) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("h1", 1)), 200)
             .unwrap();
         manager.submit(set_retries("r1", "4"), 210).unwrap();
@@ -1310,6 +1337,7 @@ mod tests {
         std::fs::remove_file(updates_tests::journal(&dir)).unwrap();
         assert!(
             manager
+                .zones()
                 .submit_update(command("u2", add("h2", 2)), 220)
                 .is_err()
         );
@@ -1404,11 +1432,12 @@ mod tests {
                 let kind = usize::try_from(draws.below(11)).unwrap();
                 let done = match kind {
                     0 => running
+                        .zones()
                         .submit_update(command(&name("u"), add(&name("h"), last)), now)
                         .is_ok(),
                     1 => {
                         let other = updates_tests::other_command(&name("o"), last);
-                        running.submit_update(other, now).is_ok()
+                        running.zones().submit_update(other, now).is_ok()
                     }
                     2 => running
                         .submit(set_retries(&name("r"), &step.to_string()), now)
@@ -1573,7 +1602,7 @@ mod tests {
             // A view of a new revision reads the record again.
             manager.view.store(None);
             manager.locked_for_tests(|locked| locked.publish_view());
-            let view = manager.zone_view().unwrap();
+            let view = manager.zones().zone_view().unwrap();
             let refused = view.zones().unwrap_err();
             match case {
                 "unreadable" => assert!(
@@ -1635,15 +1664,15 @@ mod tests {
         // A first view of the revision reads the record.
         manager.view.store(None);
         manager.locked_for_tests(|locked| locked.publish_view());
-        assert!(manager.zone_view().unwrap().zones().is_err());
+        assert!(manager.zones().zone_view().unwrap().zones().is_err());
         set_record(&manager, revision, Some(record.to_bytes().unwrap()));
         let refused = sent_by(
             command("r1", add("a", 1)),
             stranger(),
             tadoru_core::Transport::Tcp,
         );
-        assert!(manager.submit_update(refused, 200).is_err());
-        let view = manager.zone_view().unwrap();
+        assert!(manager.zones().submit_update(refused, 200).is_err());
+        let view = manager.zones().zone_view().unwrap();
         assert_eq!(view.snapshot.revision, revision);
         assert!(view.zones().unwrap().contains_key(&example_test()));
     }
@@ -1654,14 +1683,14 @@ mod tests {
     #[test]
     fn a_refused_update_builds_no_view() {
         let (_dir, manager) = serving();
-        let before = manager.zone_view().unwrap();
+        let before = manager.zones().zone_view().unwrap();
         for name in ["r1", "r2"] {
             let refused = sent_by(
                 command(name, add("a", 1)),
                 stranger(),
                 tadoru_core::Transport::Tcp,
             );
-            assert!(manager.submit_update(refused, 200).is_err());
+            assert!(manager.zones().submit_update(refused, 200).is_err());
         }
         // The prerequisite "new.example.test has an A record" fails, after the update is bound to
         // its journal.
@@ -1672,14 +1701,16 @@ mod tests {
         );
         let failing = dns_proto::Update::parse(&bytes).unwrap().into_owned();
         let error = manager
+            .zones()
             .submit_update(command("r3", failing), 250)
             .expect_err("the prerequisite fails");
         assert_eq!(error.rcode(), dns_proto::Rcode::NXRRSET, "{error}");
-        assert!(Arc::ptr_eq(&before, &manager.zone_view().unwrap()));
+        assert!(Arc::ptr_eq(&before, &manager.zones().zone_view().unwrap()));
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 300)
             .unwrap();
-        let after = manager.zone_view().unwrap();
+        let after = manager.zones().zone_view().unwrap();
         assert!(!Arc::ptr_eq(&before, &after));
         let status = &after.zones().unwrap()[&example_test()];
         assert!(matches!(status.head, ZoneHead::At(_)), "{status:?}");
@@ -1758,13 +1789,14 @@ mod tests {
                     move |_: &Arc<zone::Zones>| stall.hold()
                 }));
             manager.submit(add_zone(), 100).unwrap();
-            let before = manager.zone_view().unwrap();
+            let before = manager.zones().zone_view().unwrap();
             stall.armed.store(true, Ordering::SeqCst);
             let done = AtomicBool::new(false);
             let (during, mut seen) = std::thread::scope(|scope| {
                 let writer = scope.spawn(|| match update {
                     true => {
                         manager
+                            .zones()
                             .submit_update(command("u1", add("a", 1)), 300)
                             .unwrap();
                     }
@@ -1776,7 +1808,7 @@ mod tests {
                 let reader = scope.spawn(|| {
                     let mut seen: Vec<Arc<ZoneView>> = Vec::new();
                     while !done.load(Ordering::SeqCst) {
-                        let view = manager.zone_view().unwrap();
+                        let view = manager.zones().zone_view().unwrap();
                         if !seen.last().is_some_and(|last| Arc::ptr_eq(last, &view)) {
                             seen.push(view);
                         }
@@ -1784,14 +1816,15 @@ mod tests {
                     seen
                 });
                 stall.stalled();
-                let during: Vec<Arc<ZoneView>> =
-                    (0..100).map(|_| manager.zone_view().unwrap()).collect();
+                let during: Vec<Arc<ZoneView>> = (0..100)
+                    .map(|_| manager.zones().zone_view().unwrap())
+                    .collect();
                 stall.release();
                 writer.join().unwrap();
                 done.store(true, Ordering::SeqCst);
                 (during, reader.join().unwrap())
             });
-            let after = manager.zone_view().unwrap();
+            let after = manager.zones().zone_view().unwrap();
             assert!(!Arc::ptr_eq(&before.snapshot, &after.snapshot), "{update}");
             assert!(
                 during
@@ -1827,14 +1860,16 @@ mod tests {
                 panic!("a zones hook that fails")
             }));
         manager.submit(add_zone(), 100).unwrap();
-        assert!(manager.zone_view().unwrap().zones().is_ok());
+        assert!(manager.zones().zone_view().unwrap().zones().is_ok());
         let update = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            manager.submit_update(command("u1", add("a", 1)), 200)
+            manager
+                .zones()
+                .submit_update(command("u1", add("a", 1)), 200)
         }));
         assert!(update.is_err());
-        assert!(manager.zone_view().unwrap().zones().is_err());
+        assert!(manager.zones().zone_view().unwrap().zones().is_err());
         manager.submit(set_retries("set", "4"), 300).unwrap();
-        let view = manager.zone_view().unwrap();
+        let view = manager.zones().zone_view().unwrap();
         let status = &view.zones().unwrap()[&example_test()];
         assert_eq!(status.head, ZoneHead::Unsettled);
     }
@@ -1844,7 +1879,7 @@ mod tests {
     #[test]
     fn a_panic_under_the_lock_leaves_a_view_that_does_not_read() {
         let (_dir, manager) = serving();
-        assert!(manager.zone_view().unwrap().zones().is_ok());
+        assert!(manager.zones().zone_view().unwrap().zones().is_ok());
         let panicked = std::thread::scope(|scope| {
             scope
                 .spawn(|| {
@@ -1854,7 +1889,7 @@ mod tests {
                 .join()
         });
         assert!(panicked.is_err());
-        assert!(manager.zone_view().unwrap().zones().is_err());
+        assert!(manager.zones().zone_view().unwrap().zones().is_err());
     }
 
     /// A slow read of the view holds no lock of the applier: a command lands while a reader
@@ -1862,11 +1897,11 @@ mod tests {
     #[test]
     fn a_reader_of_the_view_holds_no_lock() {
         let (_dir, manager) = serving();
-        let held = manager.zone_view().unwrap();
+        let held = manager.zones().zone_view().unwrap();
         let before = held.snapshot.revision;
         manager.submit(set_retries("set", "4"), 200).unwrap();
         assert_eq!(held.snapshot.revision, before);
-        assert!(manager.zone_view().unwrap().snapshot.revision > before);
+        assert!(manager.zones().zone_view().unwrap().snapshot.revision > before);
     }
 
     /// A head that changes with no new snapshot, as after an append that failed, builds the view
@@ -1881,7 +1916,7 @@ mod tests {
         let applying = manager.hold_applying().unwrap();
         manager.set_head(&example_test(), Head::Unsettled { known });
         drop(applying);
-        let view = manager.zone_view().unwrap();
+        let view = manager.zones().zone_view().unwrap();
         assert_eq!(
             view.zones().unwrap()[&example_test()].head,
             ZoneHead::Unsettled

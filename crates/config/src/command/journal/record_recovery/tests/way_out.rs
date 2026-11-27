@@ -188,6 +188,7 @@ fn a_cut_or_a_remake_takes_a_zone_that_the_start_stops() {
             );
             assert!(manager.owed_barrier(&id()).is_none(), "{case}");
             manager
+                .zones()
                 .submit_update(update("u9", add("z", 9)), 400)
                 .unwrap_or_else(|error| panic!("{case}: {error}"));
             if stop == Stop::AnotherHolder {

@@ -362,10 +362,12 @@ mod escapes;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod file_limit;
+mod forwarding;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod grants_tests;
 pub(crate) mod hand_edit;
+mod handles;
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod held_generation;
@@ -412,6 +414,7 @@ pub use crate::command::journal::updates::{
 };
 pub use crate::command::journal::{acme, record_answer, record_change, record_submit};
 pub(in crate::command) use applying::Locked;
+pub use handles::ZonesHandle;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use hooks::{note_due_for_tests, publish_view_for_tests, set_checkpoint_limits_for_tests};
 pub use payload::Payload;
@@ -526,8 +529,8 @@ pub struct ConfigManager {
     /// Where the journal of each zone stood after the last transaction this process appended,
     /// or that an append did not settle. Under the lock of the applier
     /// (`command/journal/updates.rs`). It stays out of the book of the zones: the health report and
-    /// the expiry sweep read it with no gate, through [`ConfigManager::zone_states`] and
-    /// [`ConfigManager::expiry_states`].
+    /// the expiry sweep read it with no gate, through [`ZonesHandle::zone_states`] and
+    /// [`ZonesHandle::expiry_states`].
     heads: view::Counted<
         std::collections::HashMap<zone::ZoneId, crate::command::journal::updates::Head>,
     >,
@@ -551,7 +554,7 @@ pub struct ConfigManager {
     /// names at their files. A zone leaves it when the check of a remake passes, when `bound`
     /// accepts it for an update, or when a generation deletes it (`command/journal/updates.rs`).
     /// It stays out of the book of the zones: the health report and the expiry sweep read it
-    /// with no gate, through [`ConfigManager::zone_states`] and [`ConfigManager::expiry_states`].
+    /// with no gate, through [`ZonesHandle::zone_states`] and [`ZonesHandle::expiry_states`].
     at_files: view::Counted<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
     /// The freeze that stands of each zone, read from its journal at the start and kept for each
     /// generation.
@@ -821,7 +824,7 @@ impl ConfigManager {
     ///
     /// The zones are at their files and unchecked ([`crate::Unserved`]): neither the rules of
     /// their records nor the checks of the zones across the files have run on them. The start
-    /// runs those on the zones it serves ([`ConfigManager::replay_and_publish`]).
+    /// runs those on the zones it serves ([`ZonesHandle::replay_and_publish`]).
     pub fn snapshot_of(&self, revision: u64) -> Result<crate::Unserved, CommandError> {
         let files = self.files_of(revision)?;
         validate(
@@ -6811,21 +6814,10 @@ impl ConfigManager {
     /// when the command is staged, a rollback is a revision of its own, and a restore replaces the
     /// ledger only with the server stopped, under the lock of the state root.
     pub fn record_identity(&self, revision: u64) -> Result<Option<[u8; 32]>, CommandError> {
-        match self.viewed_identity(revision) {
+        match self.zones().viewed_identity(revision) {
             Some(identity) => Ok(Some(identity)),
             None => self.recorded_identity(revision),
         }
-    }
-
-    /// What names the record of `revision`, from the last zone view alone, with no read: `None`
-    /// where the view is of another revision or its record did not read. For an async caller,
-    /// which reads the ledger on a blocking thread where this gives nothing.
-    pub fn viewed_identity(&self, revision: u64) -> Option<[u8; 32]> {
-        let view = self.view.load();
-        let view = view.as_ref()?;
-        (view.snapshot.revision == revision)
-            .then(|| view.identity())
-            .flatten()
     }
 
     /// What names the record of `revision`, read from the ledger ([`ConfigManager::record_identity`]).

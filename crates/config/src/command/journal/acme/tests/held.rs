@@ -15,7 +15,8 @@ fn an_add_is_held_to_the_lifetime_and_the_values_that_stand() {
         content: records,
     };
     change(&manager, "longer-set", replace);
-    let AcmeOutcome::RefusedFinal(reason) = manager.submit_acme_record(record, acme_id(), 200)
+    let AcmeOutcome::RefusedFinal(reason) =
+        manager.zones().submit_acme_record(record, acme_id(), 200)
     else {
         panic!("a set of 300 seconds is refused for good");
     };
@@ -24,7 +25,8 @@ fn an_add_is_held_to_the_lifetime_and_the_values_that_stand() {
     let standing = format!("{ZONE_RECORDS}_acme-challenge 60 IN TXT \"{VALUE}\"\n");
     let (_dir, manager, live) = serving_with(&standing);
     let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
-    let AcmeOutcome::RefusedFinal(reason) = manager.submit_acme_record(record, acme_id(), 200)
+    let AcmeOutcome::RefusedFinal(reason) =
+        manager.zones().submit_acme_record(record, acme_id(), 200)
     else {
         panic!("a value that stands is refused for good");
     };

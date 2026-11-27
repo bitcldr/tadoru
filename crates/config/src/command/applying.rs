@@ -52,7 +52,7 @@ impl<'a> Locked<'a> {
 
 /// The gate of the applier, held with no check of whether it is open, for two writes of the start,
 /// where no writer runs: the quarantine rows of [`ConfigManager::open_witness`], and the mode of
-/// [`ConfigManager::start_record_times`] where the store does not open. Unlike [`Applying`], it
+/// [`crate::ZonesHandle::start_record_times`] where the store does not open. Unlike [`Applying`], it
 /// publishes nothing and drains nothing when it goes.
 pub(in crate::command) struct Plain<'a> {
     manager: &'a ConfigManager,
@@ -241,7 +241,7 @@ impl ConfigManager {
 
     /// Take the gate of the applier with no check of whether it is open, for two writes of the start:
     /// the quarantine rows of [`ConfigManager::open_witness`], and the mode of
-    /// [`ConfigManager::start_record_times`] where the store does not open. No writer runs then, so
+    /// [`crate::ZonesHandle::start_record_times`] where the store does not open. No writer runs then, so
     /// it never waits. A thread that holds a gate already panics here, in a build with debug
     /// assertions, where it would wait for itself for ever.
     pub(in crate::command) fn hold_plain(&self) -> Plain<'_> {

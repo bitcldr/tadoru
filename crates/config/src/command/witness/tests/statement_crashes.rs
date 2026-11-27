@@ -102,7 +102,9 @@ fn a_crash_after_the_append_settles_the_statement_activated() {
                 replayed.unwrap();
                 assert_eq!(stop_in(&live, "example-test"), Some(None));
                 assert_eq!(settle_of(&dir), CommandState::Activated);
-                let answered = manager.submit_update(command("u7", add("d", 4)), NOW + 110);
+                let answered = manager
+                    .zones()
+                    .submit_update(command("u7", add("d", 4)), NOW + 110);
                 assert!(
                     matches!(answered, Err(crate::command::UpdateFailed::Frozen { .. })),
                     "{answered:?}"

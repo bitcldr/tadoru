@@ -211,6 +211,7 @@ fn holds_new(live: &Live) -> bool {
 fn a_zone_turned_off_is_held_named_and_takes_no_update() {
     let (dir, manager, live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add_host()), 200)
         .unwrap();
     let meta = |text: String| Payload::ReplaceFile {
@@ -231,10 +232,11 @@ fn a_zone_turned_off_is_held_named_and_takes_no_update() {
         .expect("the zone stays in the set");
     assert!(!held.enabled());
     assert!(holds_new(&live), "with the update of its journal");
-    let states = manager.zone_states(&snapshot);
+    let states = manager.zones().zone_states(&snapshot);
     assert_eq!(states.len(), 1, "{states:?}");
     assert_eq!(states[0].1, ZoneState::Off);
     let refused = manager
+        .zones()
         .submit_update(command("u2", add("other", 7)), 400)
         .expect_err("a zone turned off");
     assert!(
@@ -254,8 +256,9 @@ fn a_zone_turned_off_is_held_named_and_takes_no_update() {
     assert_eq!(transactions(&dir).len(), 1, "no transaction for it");
 
     generation(&manager, "on", meta(ZONE_META.to_string()), 500);
-    assert!(manager.zone_states(&live.snapshot()).is_empty());
+    assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
     let done = manager
+        .zones()
         .submit_update(command("u3", add("other", 7)), 600)
         .unwrap();
     assert_eq!(done, UpdateDone::Applied);
@@ -279,6 +282,7 @@ fn an_update_of_a_zone_not_held_is_answered_as_the_query_path_answers() {
             ..command(name, add_host())
         };
         manager
+            .zones()
             .submit_update(command, 200)
             .expect_err("no such zone")
             .rcode()
@@ -305,7 +309,7 @@ fn an_update_of_a_zone_not_held_is_answered_as_the_query_path_answers() {
 fn an_update_sent_again_to_a_zone_turned_off_gets_its_answer() {
     let (dir, manager, _live) = serving();
     let first = command("u1", add_host());
-    let done = manager.submit_update(first.clone(), 200).unwrap();
+    let done = manager.zones().submit_update(first.clone(), 200).unwrap();
     assert_eq!(done, UpdateDone::Applied);
     generation(
         &manager,
@@ -317,7 +321,10 @@ fn an_update_sent_again_to_a_zone_turned_off_gets_its_answer() {
         300,
     );
     let row = manager.control.get(&id("u1")).unwrap();
-    let again = manager.submit_update(first, 400).expect("its first answer");
+    let again = manager
+        .zones()
+        .submit_update(first, 400)
+        .expect("its first answer");
     assert_eq!(again, UpdateDone::Repeated);
     assert_eq!(transactions(&dir).len(), 1, "no new transaction");
     assert_eq!(
@@ -326,6 +333,7 @@ fn an_update_sent_again_to_a_zone_turned_off_gets_its_answer() {
         "the row as it was"
     );
     let refused = manager
+        .zones()
         .submit_update(command("u2", add("other", 7)), 500)
         .expect_err("a new update of a zone turned off");
     assert_eq!(refused.rcode(), Rcode::REFUSED, "{refused}");
@@ -337,6 +345,7 @@ fn an_update_sent_again_to_a_zone_turned_off_gets_its_answer() {
 fn a_zone_turned_off_makes_no_journal_again() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add_host()), 200)
         .unwrap();
     generation(
@@ -350,6 +359,7 @@ fn a_zone_turned_off_makes_no_journal_again() {
     );
     std::fs::remove_file(journal(&dir)).unwrap();
     let refused = manager
+        .zones()
         .submit_update(command("u2", add("other", 7)), 400)
         .expect_err("a zone turned off");
     assert_eq!(refused.rcode(), Rcode::REFUSED, "{refused}");
@@ -368,6 +378,7 @@ fn an_update_is_journaled_published_and_makes_no_revision() {
     let (dir, manager, live) = serving();
     assert!(!holds_new(&live));
     let done = manager
+        .zones()
         .submit_update(command("u1", add_host()), 200)
         .unwrap();
     assert_eq!(done, UpdateDone::Applied);
@@ -422,16 +433,19 @@ fn an_update_is_journaled_published_and_makes_no_revision() {
 fn a_repeat_and_an_update_that_changes_nothing_write_nothing() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add_host()), 200)
         .unwrap();
     assert_eq!(
         manager
+            .zones()
             .submit_update(command("u1", add_host()), 210)
             .unwrap(),
         UpdateDone::Repeated
     );
     assert_eq!(
         manager
+            .zones()
             .submit_update(command("u2", add_host()), 220)
             .unwrap(),
         UpdateDone::Unchanged
@@ -459,6 +473,7 @@ fn a_refused_update_is_recorded_and_writes_nothing() {
     );
     let failing = Update::parse(&bytes).unwrap().into_owned();
     let error = manager
+        .zones()
         .submit_update(command("u1", failing.clone()), 200)
         .expect_err("the prerequisite fails");
     assert_eq!(error.rcode(), Rcode::NXRRSET, "{error}");
@@ -467,11 +482,13 @@ fn a_refused_update_is_recorded_and_writes_nothing() {
     assert!(row.problem.is_some());
     // A retry of a refused command gets the same code back.
     let again = manager
+        .zones()
         .submit_update(command("u1", failing), 210)
         .expect_err("refused before");
     assert_eq!(again.rcode(), Rcode::NXRRSET, "{again}");
     // The same identifier with another update is another change, and is refused.
     let other = manager
+        .zones()
         .submit_update(command("u1", add_host()), 215)
         .expect_err("another change under one identifier");
     assert!(matches!(other, UpdateFailed::Failed { .. }), "{other}");
@@ -485,7 +502,10 @@ fn a_refused_update_is_recorded_and_writes_nothing() {
         },
         ..command("u2", add_host())
     };
-    let error = manager.submit_update(other, 220).expect_err("no such zone");
+    let error = manager
+        .zones()
+        .submit_update(other, 220)
+        .expect_err("no such zone");
     assert_eq!(error.rcode(), Rcode::NOTAUTH, "{error}");
     assert!(!holds_new(&live));
     let zones = dir.path().join("state").join(crate::zones::DIR);
@@ -501,6 +521,7 @@ fn a_refused_update_is_recorded_and_writes_nothing() {
 fn an_update_needs_its_own_identifier_and_a_published_zone() {
     let (_dir, manager, _live) = serving();
     let error = manager
+        .zones()
         .submit_update(command("add-zone", add_host()), 200)
         .expect_err("the identifier names a revision");
     assert!(matches!(
@@ -510,6 +531,7 @@ fn an_update_needs_its_own_identifier_and_a_published_zone() {
 
     let (_dir, bare) = crate::command::tests::manager();
     let error = bare
+        .zones()
         .submit_update(command("u1", add_host()), 200)
         .expect_err("nothing is published");
     assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
@@ -521,6 +543,7 @@ fn an_update_needs_its_own_identifier_and_a_published_zone() {
 fn a_lost_journal_is_not_started_over() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add_host()), 200)
         .unwrap();
     // A generation after the first update marks the journal.
@@ -544,6 +567,7 @@ fn a_lost_journal_is_not_started_over() {
         .join(FILE);
     std::fs::remove_file(&journal).unwrap();
     let error = manager
+        .zones()
         .submit_update(
             command(
                 "u2",
@@ -643,7 +667,9 @@ fn a_journal_whose_write_fails_records_nothing() {
         std::fs::set_permissions(&state, mode(0o755)).unwrap();
         return;
     }
-    let result = manager.submit_update(command("u1", add_host()), 200);
+    let result = manager
+        .zones()
+        .submit_update(command("u1", add_host()), 200);
     std::fs::set_permissions(&state, mode(0o755)).unwrap();
     let error = result.expect_err("the journal cannot be made");
     assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
@@ -684,6 +710,7 @@ fn a_journal_not_recorded_in_place_is_recorded_before_its_append() {
         )
         .unwrap();
     let error = manager
+        .zones()
         .submit_update(command("u1", add_host()), 200)
         .expect_err("the journal is not recorded in place");
     assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
@@ -707,6 +734,7 @@ fn a_journal_not_recorded_in_place_is_recorded_before_its_append() {
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
 
     manager
+        .zones()
         .submit_update(command("u2", add("a", 1)), 210)
         .unwrap();
     let places = manager.control.places_of(&id("u2")).unwrap();
@@ -765,6 +793,7 @@ fn a_crash_after_each_step_of_a_new_journal_is_finished() {
             (manager, live)
         };
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         let place = manager.control.places_of(&id("u1")).unwrap()[0];
@@ -786,6 +815,7 @@ fn a_crash_after_each_step_of_a_new_journal_is_finished() {
     // A new journal that the ledger does not hold, beside a journal in place.
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let zones = dir.path().join("state").join(crate::zones::DIR);
@@ -798,6 +828,7 @@ fn a_crash_after_each_step_of_a_new_journal_is_finished() {
     };
     Journal::write_new(&zones, &stray).unwrap();
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 210)
         .unwrap();
     let first = manager.control.places_of(&id("u1")).unwrap()[0].journal;
@@ -853,7 +884,9 @@ fn a_journal_of_a_zone_with_no_anchor_is_recorded_in_place_before_its_append() {
             .unwrap();
         }
         drop(made);
-        let result = manager.submit_update(command("u1", add("a", 1)), 200);
+        let result = manager
+            .zones()
+            .submit_update(command("u1", add("a", 1)), 200);
         let row = manager
             .control
             .journal(header.id.octets())
@@ -900,6 +933,7 @@ fn a_new_journal_of_an_earlier_revision_is_moved_aside() {
     drop(manager);
     let (manager, _live, _replayed) = restarted(&dir);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let place = manager.control.places_of(&id("u1")).unwrap()[0];
@@ -929,6 +963,7 @@ fn the_finish_of_a_new_journal_over_a_journal_in_place() {
     ] {
         let (dir, manager, _live) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         let manager = if case == "no link" {
@@ -968,7 +1003,9 @@ fn the_finish_of_a_new_journal_over_a_journal_in_place() {
                     .unwrap();
                 Journal::write_new(&zones, &remake).unwrap();
                 // The update can be refused after the finish; the files are what count here.
-                let _ = manager.submit_update(command("u2", add("b", 2)), 300);
+                let _ = manager
+                    .zones()
+                    .submit_update(command("u2", add("b", 2)), 300);
                 let (_, placed) = Journal::open(&zones, &example_test()).unwrap();
                 assert_eq!(placed.header.id, remake.id, "{case}");
                 let row = manager
@@ -984,6 +1021,7 @@ fn the_finish_of_a_new_journal_over_a_journal_in_place() {
             "the same journal" => {
                 Journal::write_new(&zones, &reading.header).unwrap();
                 manager
+                    .zones()
                     .submit_update(command("u2", add("b", 2)), 300)
                     .unwrap();
                 assert_eq!(transactions(&dir).len(), 2, "{case}");
@@ -1007,6 +1045,7 @@ fn the_finish_of_a_new_journal_over_a_journal_in_place() {
                     .unwrap();
                 Journal::write_new(&zones, &stray).unwrap();
                 manager
+                    .zones()
                     .submit_update(command("u2", add("b", 2)), 300)
                     .unwrap();
                 assert_eq!(transactions(&dir).len(), 2, "{case}");
@@ -1020,6 +1059,7 @@ fn the_finish_of_a_new_journal_over_a_journal_in_place() {
             _ => {
                 std::fs::create_dir(directory.join(format!("{FILE}.new"))).unwrap();
                 let error = manager
+                    .zones()
                     .submit_update(command("u2", add("b", 2)), 300)
                     .expect_err("the new journal cannot be read");
                 assert!(error.to_string().contains("cannot be read"), "{error}");
@@ -1043,6 +1083,7 @@ fn a_link_in_place_of_a_first_journal_writes_nothing() {
     std::fs::create_dir_all(&directory).unwrap();
     std::os::unix::fs::symlink(dir.path().join("nowhere"), directory.join(FILE)).unwrap();
     let error = manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .expect_err("a link to nothing holds no journal");
     assert!(error.to_string().contains("holds no journal"), "{error}");
@@ -1084,6 +1125,7 @@ fn a_torn_create_is_moved_aside_by_the_next_update() {
     let (manager, _live, replayed) = restarted(&dir);
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let place = manager.control.places_of(&id("u1")).unwrap()[0];
@@ -1103,9 +1145,11 @@ fn a_torn_create_is_moved_aside_by_the_next_update() {
 fn two_updates_in_a_row_follow_each_other() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 210)
         .unwrap();
     assert_eq!(transactions(&dir), [(1, 1, 2), (2, 2, 3)]);
@@ -1118,10 +1162,12 @@ fn two_updates_in_a_row_follow_each_other() {
 fn a_journal_short_of_what_is_known_is_refused() {
     let (dir, manager, live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let after_one = std::fs::read(journal(&dir)).unwrap();
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 210)
         .unwrap();
     std::fs::write(journal(&dir), &after_one).unwrap();
@@ -1132,6 +1178,7 @@ fn a_journal_short_of_what_is_known_is_refused() {
         }
         let name = format!("u3-{restarted}");
         let error = manager
+            .zones()
             .submit_update(command(&name, add("c", 3)), 220)
             .expect_err("the journal ends short");
         assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
@@ -1158,6 +1205,7 @@ fn a_journal_cut_to_its_header_is_refused_by_the_ledger() {
     let (dir, manager, _live) = serving();
     let header_only = {
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         let bytes = std::fs::read(journal(&dir)).unwrap();
@@ -1167,6 +1215,7 @@ fn a_journal_cut_to_its_header_is_refused_by_the_ledger() {
     std::fs::write(journal(&dir), &header_only).unwrap();
     manager.heads.lock().unwrap().clear();
     let error = manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 210)
         .expect_err("the ledger knows sequence 1");
     assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
@@ -1184,6 +1233,7 @@ fn a_replaced_journal_is_refused() {
     for marked in [false, true] {
         let (dir, manager, _live) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         if marked {
@@ -1201,6 +1251,7 @@ fn a_replaced_journal_is_refused() {
         other.write(&mut bytes);
         std::fs::write(journal(&dir), &bytes).unwrap();
         let error = manager
+            .zones()
             .submit_update(command("u2", add("b", 2)), 300)
             .expect_err("another journal");
         assert_eq!(error.rcode(), Rcode::SERVFAIL, "{marked}: {error}");
@@ -1214,10 +1265,12 @@ fn a_replaced_journal_is_refused() {
 fn a_journal_lost_before_any_generation_is_not_started_over() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     std::fs::remove_file(journal(&dir)).unwrap();
     let error = manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 210)
         .expect_err("the journal is lost");
     assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
@@ -1233,11 +1286,13 @@ fn an_update_after_a_generation_follows_the_journal() {
     for files_alone in [false, true] {
         let (dir, manager, live) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         if files_alone {
             generation_of_files(&manager, "note", note(), 300);
             let error = manager
+                .zones()
                 .submit_update(command("u2", add("b", 2)), 400)
                 .expect_err("the zone does not hold the journal");
             assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
@@ -1246,8 +1301,9 @@ fn an_update_after_a_generation_follows_the_journal() {
         }
         generation(&manager, "note", note(), 300);
         assert!(serves(&live, "a"), "the replayed zone");
-        assert!(manager.zone_states(&live.snapshot()).is_empty());
+        assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
         manager
+            .zones()
             .submit_update(command("u2", add("b", 2)), 400)
             .unwrap();
         assert_eq!(transactions(&dir), [(1, 1, 2), (2, 2, 3)]);
@@ -1268,6 +1324,7 @@ fn the_check_of_a_generation_writes_nothing_and_stops_what_the_start_stops() {
         } else {
             for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
                 manager
+                    .zones()
                     .submit_update(command(name, add(label, last)), 200)
                     .unwrap();
             }
@@ -1285,7 +1342,7 @@ fn the_check_of_a_generation_writes_nothing_and_stops_what_the_start_stops() {
             "damaged" => {
                 let reason = stop_of(&live).flatten().expect("stopped");
                 assert!(reason.contains("damaged"), "{reason}");
-                let states = manager.zone_states(&live.snapshot());
+                let states = manager.zones().zone_states(&live.snapshot());
                 assert_eq!(states[0].1, ZoneState::Stopped, "{states:?}");
             }
             "torn" => assert!(serves(&live, "b"), "{case}"),
@@ -1312,6 +1369,7 @@ fn a_replayed_set_that_breaks_a_rule_of_zones_refuses_the_generation() {
     let mut alias = vec![0, 5, 0, 1, 0, 0, 1, 0x2c, 0, 15];
     alias.extend_from_slice(b"\x02ns\x05other\x04test\x00");
     manager
+        .zones()
         .submit_update(
             command_other("o1", update_in(OTHER, &alias, b"\x04host")),
             200,
@@ -1330,6 +1388,7 @@ fn a_replayed_set_that_breaks_a_rule_of_zones_refuses_the_generation() {
 fn a_generation_keeps_an_unsettled_head() {
     let (_dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let Some(Head::At { place, .. }) = manager.head(&example_test()) else {
@@ -1353,6 +1412,7 @@ fn a_journal_that_cannot_be_read_refuses_the_generation() {
     for case in ["ledger", "ledger, changed", "read-only", "directory"] {
         let (dir, manager, live) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         if case == "read-only" {
@@ -1492,6 +1552,7 @@ fn a_rollback_and_a_restore_list_a_zone_whose_journal_is_lost() {
         let revision = manager.generations.current().unwrap().unwrap();
         if updated {
             manager
+                .zones()
                 .submit_update(command("u1", add("a", 1)), 200)
                 .unwrap();
         } else {
@@ -1578,6 +1639,7 @@ fn a_rollback_over_a_ledger_that_cannot_answer_lists_a_missing_journal() {
 fn a_missing_journal_of_an_unmarked_zone_is_lost() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
@@ -1588,6 +1650,7 @@ fn a_missing_journal_of_an_unmarked_zone_is_lost() {
     std::fs::remove_file(journal(&dir)).unwrap();
     manager.heads.lock().unwrap().clear();
     let error = manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 400)
         .expect_err("the journal is lost");
     assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
@@ -1602,10 +1665,12 @@ fn a_missing_journal_of_an_unmarked_zone_is_lost() {
 fn a_zone_whose_append_did_not_settle_takes_no_update() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u0", add("z", 9)), 150)
         .unwrap();
     zone_store::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true));
     let error = manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .expect_err("the write fails");
     assert!(matches!(error, UpdateFailed::Unsettled { .. }), "{error}");
@@ -1613,6 +1678,7 @@ fn a_zone_whose_append_did_not_settle_takes_no_update() {
     let row = manager.control.get(&id("u1")).unwrap().unwrap();
     assert_eq!(row.state, CommandState::Received, "left for the recovery");
     let next = manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 210)
         .expect_err("unsettled");
     assert!(matches!(next, UpdateFailed::Failed { .. }), "{next}");
@@ -1639,6 +1705,7 @@ fn a_refusal_of_the_journal_before_any_write_is_settled() {
         Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
         for name in ["u1", "u2"] {
             let error = manager
+                .zones()
                 .submit_update(command(name, add("a", 1)), 200)
                 .expect_err("past the highest sequence");
             assert!(
@@ -1663,6 +1730,7 @@ fn a_journal_back_from_before_the_parent_is_not_marked() {
     let (dir, manager, _live) = serving();
     let served = manager.generations.current().unwrap().unwrap();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let path = journal(&dir);
@@ -1703,6 +1771,7 @@ fn an_append_to_a_journal_of_unknown_origin_records_no_first_revision() {
     };
     Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let (on_disk, _) = Header::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
@@ -1728,6 +1797,7 @@ fn an_append_to_a_journal_of_unknown_origin_records_no_first_revision() {
 fn the_next_generation_marks_a_journal_the_applier_made() {
     let (_dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 300);
@@ -1796,6 +1866,7 @@ fn a_journal_made_after_a_publish_that_did_not_return_is_not_marked() {
     assert_eq!(live.revision(), 1);
     assert_eq!(manager.generations.current().unwrap(), Some(2));
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let (header, _) = Header::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
@@ -1846,6 +1917,7 @@ fn a_checkpoint_moves_the_base_to_the_head() {
     let (dir, manager, live) = serving();
     for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
         manager
+            .zones()
             .submit_update(command(name, add(label, last)), 200)
             .unwrap();
     }
@@ -1854,7 +1926,7 @@ fn a_checkpoint_moves_the_base_to_the_head() {
     let marks = marks.expect("the checkpoint marks the zone");
     assert!(!listed);
     assert_eq!((marks.base, marks.base.sequence), (marks.head, 2));
-    assert!(manager.zone_states(&live.snapshot()).is_empty());
+    assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
     let files = manager.files_of(applied.revision).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
     let text = String::from_utf8_lossy(text);
@@ -1893,6 +1965,7 @@ fn a_checkpoint_moves_the_base_to_the_head() {
     assert!(replayed.replayed.is_empty() && replayed.stopped.is_empty());
     assert!(serves(&live, "a") && serves(&live, "b"));
     manager
+        .zones()
         .submit_update(command("u3", add("c", 3)), 400)
         .unwrap();
     assert_eq!(transactions(&dir).last(), Some(&(3, 3, 4)));
@@ -1917,11 +1990,14 @@ fn text_bound(live: &Live) -> u64 {
 fn an_update_past_the_room_of_a_zone_file_is_refused() {
     let (dir, manager, live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("h1", 1)), 200)
         .unwrap();
     let room = text_bound(&live);
     manager.set_room_for_tests(room, u64::MAX);
-    let refused = manager.submit_update(command("u2", add("h2", 2)), 210);
+    let refused = manager
+        .zones()
+        .submit_update(command("u2", add("h2", 2)), 210);
     let Err(UpdateFailed::Refused { rcode, reason }) = refused else {
         panic!("an update past the room is refused: {refused:?}");
     };
@@ -1942,15 +2018,21 @@ fn an_update_past_the_room_of_a_zone_file_is_refused() {
         .len();
     manager.set_room_for_tests(u64::try_from(export).unwrap(), u64::MAX);
     let removal = update(&[0, 1, 0, 0xfe, 0, 0, 0, 0, 0, 4, 192, 0, 2, 1], b"\x02h1");
-    manager.submit_update(command("u3", removal), 220).unwrap();
+    manager
+        .zones()
+        .submit_update(command("u3", removal), 220)
+        .unwrap();
     assert!(!serves(&live, "h1"));
-    let refused = manager.submit_update(command("u4", add("h3", 1)), 230);
+    let refused = manager
+        .zones()
+        .submit_update(command("u4", add("h3", 1)), 230);
     assert!(
         matches!(refused, Err(UpdateFailed::Refused { .. })),
         "{refused:?}"
     );
     manager.set_room_for_tests(room, u64::MAX);
     manager
+        .zones()
         .submit_update(command("u5", add("h3", 1)), 240)
         .unwrap();
     assert!(serves(&live, "h3"));
@@ -1965,6 +2047,7 @@ fn the_bound_of_a_zone_is_carried_from_update_to_update() {
     let start = counts();
     for (name, label) in [("u1", "h1"), ("u2", "h2"), ("u3", "h3")] {
         manager
+            .zones()
             .submit_update(command(name, add(label, 1)), 200)
             .unwrap();
         assert_eq!(
@@ -1977,10 +2060,12 @@ fn the_bound_of_a_zone_is_carried_from_update_to_update() {
     // of the zone, which keeps it under the files it writes.
     generation(&manager, "note", note(), 210);
     manager
+        .zones()
         .submit_update(command("u4", add("h4", 1)), 220)
         .unwrap();
     made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 230));
     manager
+        .zones()
         .submit_update(command("u5", add("h5", 1)), 240)
         .unwrap();
     assert_eq!(counts() - start, 1, "carried across both revisions");
@@ -1997,11 +2082,12 @@ fn the_bound_of_a_zone_is_carried_from_update_to_update() {
 fn a_bound_that_drifted_refuses_and_is_counted_again() {
     let (dir, manager, live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("h1", 1)), 200)
         .unwrap();
     manager.set_text_bound_for_tests(&example_test(), 1);
     let removal = || update(&[0, 1, 0, 0xfe, 0, 0, 0, 0, 0, 4, 192, 0, 2, 1], b"\x02h1");
-    let refused = manager.submit_update(command("u2", removal()), 210);
+    let refused = manager.zones().submit_update(command("u2", removal()), 210);
     let Err(UpdateFailed::Failed { reason }) = refused else {
         panic!("a drifted bound refuses: {refused:?}");
     };
@@ -2009,6 +2095,7 @@ fn a_bound_that_drifted_refuses_and_is_counted_again() {
     assert_eq!(transactions(&dir).len(), 1, "nothing appended");
     assert_eq!(manager.kept_text_bound(&example_test()), None);
     manager
+        .zones()
         .submit_update(command("u3", removal()), 220)
         .unwrap();
     assert_eq!(
@@ -2070,7 +2157,7 @@ fn a_zone_past_the_file_cap_takes_no_change_that_grows_its_text() {
         applied.zone.export().len() > before.export().len(),
         "the text grows"
     );
-    let refused = manager.submit_update(command("u1", update), 200);
+    let refused = manager.zones().submit_update(command("u1", update), 200);
     let Err(UpdateFailed::Refused { reason, .. }) = refused else {
         panic!("a change that grows the text past a cap is refused: {refused:?}");
     };
@@ -2116,7 +2203,7 @@ fn a_zone_past_the_cap_by_its_export_takes_a_shorter_text_only_where_it_fits() {
     assert!(export < u64::try_from(before.export().len()).unwrap());
     assert!(after.text_bound() > export, "the bound stays past the cap");
     manager.set_room_for_tests(export - 1, u64::MAX);
-    let refused = manager.submit_update(command("u1", removal()), 200);
+    let refused = manager.zones().submit_update(command("u1", removal()), 200);
     assert!(
         matches!(refused, Err(UpdateFailed::Refused { .. })),
         "a shorter export past the file is refused: {refused:?}"
@@ -2136,13 +2223,14 @@ fn a_zone_past_the_cap_by_its_export_takes_a_shorter_text_only_where_it_fits() {
         .bytes;
     let others = record.manifest.iter().map(|entry| entry.bytes).sum::<u64>() - file;
     manager.set_room_for_tests(export, others + export - 1);
-    let refused = manager.submit_update(command("u2", removal()), 205);
+    let refused = manager.zones().submit_update(command("u2", removal()), 205);
     assert!(
         matches!(refused, Err(UpdateFailed::Refused { .. })),
         "a shorter export past the set is refused: {refused:?}"
     );
     manager.set_room_for_tests(export, others + export);
     manager
+        .zones()
         .submit_update(command("u3", removal()), 210)
         .unwrap();
 }
@@ -2154,6 +2242,7 @@ fn a_zone_past_the_cap_by_its_export_takes_a_shorter_text_only_where_it_fits() {
 fn a_zone_listed_unmarked_counts_a_whole_file_in_the_room_of_the_set() {
     let (_dir, manager, live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
@@ -2194,7 +2283,7 @@ fn a_zone_listed_unmarked_counts_a_whole_file_in_the_room_of_the_set() {
         + (bound("example-test") - size("example-test"))
         + 300;
     manager.set_room_for_tests(4000, set);
-    let refused = manager.submit_update(other_command("o1", 7), 400);
+    let refused = manager.zones().submit_update(other_command("o1", 7), 400);
     let Err(UpdateFailed::Refused { reason, .. }) = refused else {
         panic!("the unmarked zone takes a whole file: {refused:?}");
     };
@@ -2207,6 +2296,7 @@ fn a_zone_listed_unmarked_counts_a_whole_file_in_the_room_of_the_set() {
 fn the_kept_bound_names_the_history_of_its_journal() {
     let (_dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let Some(Head::At { history, .. }) = manager.head(&example_test()) else {
@@ -2223,9 +2313,13 @@ fn the_tick_checkpoints_a_zone_noted_for_room_below_its_limits() {
     let (_dir, manager, live) = serving();
     add_room_zone(&manager);
     manager
+        .zones()
         .submit_update(command("u1", add("h1", 1)), 200)
         .unwrap();
-    manager.submit_update(other_command("o1", 7), 210).unwrap();
+    manager
+        .zones()
+        .submit_update(other_command("o1", 7), 210)
+        .unwrap();
     let snapshot = live.load();
     let record = manager
         .recorded_generation(snapshot.revision)
@@ -2251,7 +2345,9 @@ fn the_tick_checkpoints_a_zone_noted_for_room_below_its_limits() {
     let now =
         total + (text_bound(&live) - size("example-test")) + (other_bound - size("other-test"));
     manager.set_room_for_tests(u64::MAX, now + 50);
-    let refused = manager.submit_update(command("u2", add("h2", 2)), 220);
+    let refused = manager
+        .zones()
+        .submit_update(command("u2", add("h2", 2)), 220);
     assert!(
         matches!(refused, Err(UpdateFailed::Refused { .. })),
         "{refused:?}"
@@ -2262,6 +2358,7 @@ fn the_tick_checkpoints_a_zone_noted_for_room_below_its_limits() {
         "{ran:?}"
     );
     manager
+        .zones()
         .submit_update(command("u3", add("h2", 2)), 310)
         .unwrap();
     assert!(serves(&live, "h2"));
@@ -2317,6 +2414,7 @@ fn an_edit_that_raises_the_room_of_the_set_past_the_whole_is_refused() {
         .unwrap();
 
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     assert!(running_room(&manager, &live) > real_bytes(&manager, &live) + 500);
@@ -2459,7 +2557,10 @@ fn a_dry_run_says_what_the_save_says() {
     let cut = crate::command::tests::replace("zones/example-test/records.zone", &delegated);
     generation(&manager, "cut", cut, 240);
     let delete = update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
-    manager.submit_update(command("u1", delete), 250).unwrap();
+    manager
+        .zones()
+        .submit_update(command("u1", delete), 250)
+        .unwrap();
     let forward = crate::command::tests::replace(
         "server.toml",
         "[[forward]]\nsuffix = \"iot.example.test\"\nto = [\"192.0.2.53\"]\n",
@@ -2672,6 +2773,7 @@ fn a_dry_run_says_where_the_try_of_the_save_can_change_it() {
     let set = real_bytes(&manager, &live) + 1500;
     manager.set_room_for_tests(u64::MAX, set);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let big = || crate::command::tests::command("big", sized_note("big", 1000));
@@ -2738,6 +2840,7 @@ fn a_dry_run_over_a_damaged_journal_says_no_zone_is_stopped() {
         let address = [0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last];
         let more = update_in(OTHER, &address, b"\x04more");
         manager
+            .zones()
             .submit_update(command_other(name, more), 200)
             .unwrap();
     }
@@ -2767,6 +2870,7 @@ fn a_dry_run_keeps_nothing() {
     let set = real_bytes(&manager, &live) + 1500;
     manager.set_room_for_tests(u64::MAX, set);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager.checkpoints.lock().unwrap().texts.clear();
@@ -2817,6 +2921,7 @@ fn an_edit_that_lowers_the_room_of_the_set_passes_past_the_whole() {
     let (_dir, manager, live) = serving();
     generation(&manager, "note", sized_note("old", 2000), 150);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let before = running_room(&manager, &live);
@@ -2906,6 +3011,7 @@ fn a_zone_held_stopped_counts_a_whole_file_in_the_room_of_a_generation() {
 fn a_zone_listed_unmarked_counts_a_whole_file_in_the_room_of_a_generation() {
     let (_dir, manager, live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
@@ -2943,6 +3049,7 @@ fn with_no_live_snapshot_an_edit_that_lowers_the_room_still_passes() {
         let (_dir, mut manager, live) = serving();
         generation(&manager, "old", sized_note("old", 3000), 150);
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         let before = running_room(&manager, &live);
@@ -2985,6 +3092,7 @@ fn a_rollback_past_the_room_of_the_set_warns_and_activates() {
     generation(&manager, "big", sized_note("big", 4000), 160);
     let with_big = manager.generations.current().unwrap().unwrap();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager
@@ -3007,7 +3115,7 @@ fn a_rollback_past_the_room_of_the_set_warns_and_activates() {
         Some(with_big + 2),
         "activated"
     );
-    let refused = manager.submit_update(other_command("o1", 7), 310);
+    let refused = manager.zones().submit_update(other_command("o1", 7), 310);
     let Err(UpdateFailed::Refused { reason, .. }) = refused else {
         panic!("a growing update after the warning is refused: {refused:?}");
     };
@@ -3021,6 +3129,7 @@ fn a_sequence_of_edits_past_the_whole_cannot_climb_back() {
     let (_dir, manager, live) = serving();
     generation(&manager, "old", sized_note("old", 3000), 150);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let first = running_room(&manager, &live);
@@ -3056,6 +3165,7 @@ fn a_rollback_that_lowers_the_room_past_the_whole_still_warns() {
     let first = manager.generations.current().unwrap().unwrap();
     generation(&manager, "big", sized_note("big", 4000), 150);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager.set_room_for_tests(4000, running_room(&manager, &live) - 6000);
@@ -3092,6 +3202,7 @@ fn a_refusal_says_that_the_room_of_a_frozen_zone_waits_for_its_thaw() {
 fn the_recovery_of_a_staged_revision_past_the_room_warns_and_activates() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     crate::command::CRASH_BEFORE.with(|crash| crash.set(Some(crate::command::CrashBefore::Flip)));
@@ -3119,6 +3230,7 @@ fn the_recovery_of_a_staged_revision_past_the_room_warns_and_activates() {
 fn an_adoption_past_the_room_of_the_set_warns_and_activates() {
     let (_dir, mut manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     // The restore runs with no live pointer, so the room of the running revision is unknown.
@@ -3139,6 +3251,7 @@ fn an_adoption_past_the_room_of_the_set_warns_and_activates() {
 fn a_checkpoint_is_never_refused_by_the_room_of_the_set() {
     let (_dir, mut manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager.live = None;
@@ -3154,6 +3267,7 @@ fn a_checkpoint_is_never_refused_by_the_room_of_the_set() {
 fn a_generation_counts_no_bound_that_an_update_carried() {
     let (_dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let counts = || crate::command::zone_files::room::TEXT_COUNTS.with(std::cell::Cell::get);
@@ -3196,13 +3310,16 @@ fn a_zone_held_stopped_counts_a_whole_file_in_the_room_of_the_set() {
             std::sync::Arc::from("a test holds it stopped"),
         )
     });
-    let refused = manager.submit_update(command("u1", add("h1", 1)), 200);
+    let refused = manager
+        .zones()
+        .submit_update(command("u1", add("h1", 1)), 200);
     let Err(UpdateFailed::Refused { reason, .. }) = refused else {
         panic!("the stopped zone takes its room: {refused:?}");
     };
     assert!(reason.contains("a whole configuration holds"), "{reason}");
     manager.locked_for_tests(|locked| locked.zone_book().stopped.lock().unwrap().remove(&other));
     manager
+        .zones()
         .submit_update(command("u2", add("h1", 1)), 210)
         .unwrap();
 }
@@ -3215,9 +3332,13 @@ fn the_room_of_the_set_counts_every_zone_with_updates() {
     let (_dir, manager, live) = serving();
     add_room_zone(&manager);
     manager
+        .zones()
         .submit_update(command("u1", add("h1", 1)), 200)
         .unwrap();
-    manager.submit_update(other_command("o1", 7), 210).unwrap();
+    manager
+        .zones()
+        .submit_update(other_command("o1", 7), 210)
+        .unwrap();
 
     // The set as the room counts it now: every file, and each zone at its bound in place of
     // its file.
@@ -3249,7 +3370,9 @@ fn the_room_of_the_set_counts_every_zone_with_updates() {
         "the other zone takes more than an add: {other_room}"
     );
     manager.set_room_for_tests(u64::MAX, now + 50);
-    let refused = manager.submit_update(command("u2", add("h2", 2)), 220);
+    let refused = manager
+        .zones()
+        .submit_update(command("u2", add("h2", 2)), 220);
     let Err(UpdateFailed::Refused { reason, .. }) = refused else {
         panic!("an update past the room of the set is refused: {refused:?}");
     };
@@ -3261,6 +3384,7 @@ fn the_room_of_the_set_counts_every_zone_with_updates() {
         230,
     ));
     manager
+        .zones()
         .submit_update(command("u3", add("h2", 2)), 240)
         .unwrap();
     assert!(serves(&live, "h2"));
@@ -3287,6 +3411,7 @@ fn a_checkpoint_keeps_its_layout_where_it_fits_and_writes_the_export_past_the_se
         );
         assert!(text_bound(&live) < u64::try_from(records.len()).unwrap());
         manager
+            .zones()
             .submit_update(command("u1", add("h1", 1)), 200)
             .unwrap();
         if let Some(set) = set {
@@ -3362,7 +3487,10 @@ fn a_checkpoint_of_a_zone_over_the_cap_writes_no_layout_past_it() {
     );
     manager.set_room_for_tests(2000, u64::MAX);
     let removal = update(&[0, 1, 0, 0xfe, 0, 0, 0, 0, 0, 4, 192, 0, 2, 9], b"\x03old");
-    manager.submit_update(command("u1", removal), 200).unwrap();
+    manager
+        .zones()
+        .submit_update(command("u1", removal), 200)
+        .unwrap();
     assert!(!serves(&live, "old"));
     let applied = made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
     let files = manager.files_of(applied.revision).unwrap();
@@ -3380,6 +3508,7 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
     let by_hand = crate::command::tests::by_hand;
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let applied = made(manager.checkpoint(&example_test(), by_hand(), 300));
@@ -3387,6 +3516,7 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
     assert_eq!(row.origin, by_hand());
 
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 310)
         .unwrap();
     crate::command::CRASH_BEFORE.with(|crash| crash.set(Some(crate::command::CrashBefore::Flip)));
@@ -3441,6 +3571,7 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
 fn a_checkpoint_by_hand_names_the_state_of_the_zone_in_its_way() {
     let (_dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager.locked_for_tests(|locked| {
@@ -3532,6 +3663,7 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
 
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager.locked_for_tests(|locked| {
@@ -3604,6 +3736,7 @@ fn a_checkpoint_that_failed_after_its_row_is_tried_again() {
         Ok(())
     }));
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let error = manager
@@ -3625,6 +3758,7 @@ fn a_checkpoint_that_failed_after_its_row_is_tried_again() {
 fn a_checkpoint_after_a_rollback_binds_the_files_put_back() {
     let (dir, manager, live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let before = manager.generations.current().unwrap().unwrap();
@@ -3642,6 +3776,7 @@ fn a_checkpoint_after_a_rollback_binds_the_files_put_back() {
         "the history that the files lack is dropped"
     );
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 400)
         .unwrap();
     assert!(serves(&live, "b"));
@@ -3657,6 +3792,7 @@ fn a_checkpoint_finishes_a_journal_that_a_writer_left() {
     for step in ["written", "recorded", "old moved aside"] {
         let (dir, manager, _live) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         let zones = dir.path().join("state").join(crate::zones::DIR);
@@ -3740,10 +3876,10 @@ fn a_checkpoint_binds_a_listed_zone() {
     // A start serves the files of the listed zone, and the health report names it.
     drop(manager);
     let (manager, live, _replayed) = restarted(&dir);
-    assert!(!manager.zone_states(&live.snapshot()).is_empty());
+    assert!(!manager.zones().zone_states(&live.snapshot()).is_empty());
 
     let applied = made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
-    assert!(manager.zone_states(&live.snapshot()).is_empty());
+    assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
     let (marks, listed) = marks_at(&manager, applied.revision);
     assert!(!listed);
     let marks = marks.expect("the checkpoint marks the zone");
@@ -3751,6 +3887,7 @@ fn a_checkpoint_binds_a_listed_zone() {
     assert_eq!((marks.base.sequence, marks.head.sequence), (0, 0));
     assert_eq!(
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 400)
             .unwrap(),
         UpdateDone::Applied
@@ -3857,6 +3994,7 @@ fn a_checkpoint_with_the_server_stopped_asks_the_barrier_first() {
 fn the_tick_refuses_an_owed_zone_before_it_reads_the_revision() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 100)
         .unwrap();
     crate::note_due_for_tests(&manager, &example_test());
@@ -3924,6 +4062,7 @@ fn a_checkpoint_with_the_server_stopped_keeps_its_layout_once_the_revision_serve
             150,
         );
         manager
+            .zones()
             .submit_update(command("u1", add("h1", 1)), 200)
             .unwrap();
         drop(manager);
@@ -4003,6 +4142,7 @@ fn a_checkpoint_with_the_server_stopped_binds_a_listed_zone() {
 fn a_checkpoint_with_the_server_stopped_needs_a_live_pointer_that_serves_nothing() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let before = manager.generations.current().unwrap();
@@ -4025,6 +4165,7 @@ fn a_checkpoint_with_the_server_stopped_refuses_what_a_start_settles_first() {
     let refused = |prepare: &dyn Fn(&tempfile::TempDir), words: &str| {
         let (dir, manager, _live) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         drop(manager);
@@ -4118,6 +4259,7 @@ fn a_checkpoint_with_the_server_stopped_refuses_what_a_start_settles_first() {
 fn a_checkpoint_with_the_server_stopped_runs_the_preflight_before_its_row() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -4149,6 +4291,7 @@ fn a_checkpoint_with_the_server_stopped_runs_the_preflight_before_its_row() {
 fn a_checkpoint_with_the_server_stopped_names_a_torn_append_of_its_zone() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -4171,9 +4314,13 @@ fn a_checkpoint_with_the_server_stopped_names_a_torn_append_of_its_zone() {
 fn the_serve_with_the_server_stopped_counts_the_zones_that_the_start_serves_at_their_files() {
     let (dir, manager, _live) = serving();
     add_room_zone(&manager);
-    manager.submit_update(other_command("o1", 1), 200).unwrap();
+    manager
+        .zones()
+        .submit_update(other_command("o1", 1), 200)
+        .unwrap();
     made(manager.checkpoint(&other_test(), crate::command::tests::by_hand(), 210));
     manager
+        .zones()
         .submit_update(command("u1", add("h1", 1)), 220)
         .unwrap();
     drop(manager);
@@ -4236,8 +4383,12 @@ fn the_serve_with_the_server_stopped_counts_the_zones_that_the_start_serves_at_t
 fn the_serve_with_the_server_stopped_holds_back_a_zone_whose_journal_the_start_repairs() {
     let (dir, manager, _live) = serving();
     add_room_zone(&manager);
-    manager.submit_update(other_command("o1", 1), 200).unwrap();
     manager
+        .zones()
+        .submit_update(other_command("o1", 1), 200)
+        .unwrap();
+    manager
+        .zones()
         .submit_update(command("u1", add("h1", 1)), 220)
         .unwrap();
     drop(manager);
@@ -4325,6 +4476,7 @@ fn at(t0: std::time::Instant, seconds: i64) -> std::time::Instant {
 /// The update `u<n>` of `h<n>.example.test`.
 fn update_n(manager: &ConfigManager, n: usize, now: i64) {
     manager
+        .zones()
         .submit_update(command(&format!("u{n}"), add(&format!("h{n}"), 1)), now)
         .unwrap();
 }
@@ -4608,6 +4760,7 @@ fn a_zone_past_its_limit_of_transactions_is_checkpointed_once() {
     let (manager, live, replayed) = restarted(&dir);
     assert!(replayed.stopped.is_empty() && serves(&live, "h0"));
     manager
+        .zones()
         .submit_update(command("again", add("z", 9)), 400)
         .unwrap();
     assert!(serves(&live, "z"));
@@ -4744,7 +4897,7 @@ fn a_pressing_zone_behind_one_that_gives_way_is_checkpointed() {
         change.origin = ChangeOrigin::DynamicUpdate {
             zone: "other-test".into(),
         };
-        manager.submit_update(change, 200).unwrap();
+        manager.zones().submit_update(change, 200).unwrap();
     }
     let ran = manager.run_one_due_checkpoint(300, std::time::Instant::now(), true);
     assert!(
@@ -4829,7 +4982,7 @@ fn a_tick_runs_one_due_zone_and_gives_way_to_updates_for_a_bound() {
         change.origin = ChangeOrigin::DynamicUpdate {
             zone: "other-test".into(),
         };
-        manager.submit_update(change, 200).unwrap();
+        manager.zones().submit_update(change, 200).unwrap();
     }
     std::thread::sleep(std::time::Duration::from_millis(5));
     update_n(&manager, 0, 210);
@@ -6160,7 +6313,10 @@ fn a_frozen_zone_that_the_start_stops_is_not_kept_frozen() {
         150,
     );
     let delete = update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
-    manager.submit_update(command("u1", delete), 200).unwrap();
+    manager
+        .zones()
+        .submit_update(command("u1", delete), 200)
+        .unwrap();
     generation_of_files(
         &manager,
         "forward",
@@ -6519,6 +6675,7 @@ fn a_thaw_is_appended_after_its_flip() {
         crate::command::Held::Free
     );
     manager
+        .zones()
         .submit_update(command("u-after", add("after", 7)), 500)
         .expect("a thawed zone takes an update");
     drop(manager);
@@ -6747,6 +6904,7 @@ fn a_thaw_with_a_new_record_and_a_larger_serial_serves_it() {
         crate::command::Held::Free
     );
     manager
+        .zones()
         .submit_update(command("u-after", add("after", 7)), 500)
         .expect("a thawed zone takes an update");
     // A start reads the zone thawed.
@@ -7891,6 +8049,7 @@ fn a_listed_zone_that_a_remake_anchored_takes_no_hand_edit_past_its_updates() {
     };
     let (manager, _live, _replayed) = restarted(&dir);
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 600)
         .unwrap();
     assert_eq!(running_record(&manager).1, ["example-test"]);
@@ -9360,6 +9519,7 @@ fn each_mark_rebuilds_one_state() {
     };
     let thawed = thawed.revision;
     manager
+        .zones()
         .submit_update(command("u-after", add("after", 7)), 410)
         .unwrap();
     assert!(matches!(
@@ -9772,6 +9932,7 @@ fn the_start_appends_a_thaw_that_its_journal_lacks() {
     assert!(served.stopped().is_none() && served.frozen().is_none());
     assert!(holds_new(&live));
     manager
+        .zones()
         .submit_update(command("u-after", add("after", 7)), 500)
         .expect("a thawed zone takes an update");
     drop(manager);
@@ -10167,6 +10328,7 @@ fn a_freeze_of_a_zone_whose_journal_is_missing_names_the_first_update() {
     assert!(!journal(&dir).exists(), "nothing made the journal");
 
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 310)
         .unwrap();
     let (_, reading) = Journal::open(
@@ -10202,6 +10364,7 @@ fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
     };
     Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -10218,6 +10381,7 @@ fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
     assert!(!refused.contains("/records"), "{refused}");
     assert!(
         manager
+            .zones()
             .submit_update(command("u2", add("b", 2)), 310)
             .is_err(),
         "control: the zone takes no update"
@@ -10256,9 +10420,11 @@ fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
     crate::command::hand_edit::uncheck_hand_edits();
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 201)
         .unwrap();
     with_records(&manager, "host IN A 192.0.2.80\n");
@@ -10363,9 +10529,11 @@ fn a_freeze_of_a_frozen_listed_zone_names_the_thaw() {
     crate::command::hand_edit::uncheck_hand_edits();
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 201)
         .unwrap();
     with_records(&manager, "host IN A 192.0.2.80\n");
@@ -10399,6 +10567,7 @@ fn a_freeze_of_a_frozen_journal_not_made_while_served_names_the_thaw() {
     };
     Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -10604,6 +10773,7 @@ fn a_freeze_whose_publish_panics_leaves_the_zone_unsettled() {
     ));
     assert!(
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 310)
             .is_err()
     );
@@ -10721,6 +10891,7 @@ fn a_frozen_journal_takes_no_remake_and_no_cut() {
     std::fs::remove_file(journal(&dir)).unwrap();
     assert!(
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 310)
             .is_err()
     );
@@ -10760,6 +10931,7 @@ fn a_frozen_zone_refuses_an_update_and_a_checkpoint_by_hand() {
         .unwrap();
     let bytes = std::fs::read(journal(&dir)).unwrap();
     let refused = manager
+        .zones()
         .submit_update(command("u-late", add("late", 9)), 310)
         .expect_err("a frozen zone takes no update");
     assert_eq!(refused.rcode(), Rcode::REFUSED, "{refused}");
@@ -11358,7 +11530,7 @@ fn a_stale_entry_ahead_of_a_ripe_one_leaves_the_tick_to_it() {
     change.origin = ChangeOrigin::DynamicUpdate {
         zone: "other-test".into(),
     };
-    manager.submit_update(change, 200).unwrap();
+    manager.zones().submit_update(change, 200).unwrap();
     update_n(&manager, 0, 200);
     without_policy(&manager, 1_200);
     let ripe = ready_of(&manager);
@@ -11475,6 +11647,7 @@ fn an_empty_journal_behind_what_is_known_is_not_marked() {
     for witness in ["the ledger", "the head of this process"] {
         let (dir, manager, _live) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         let path = journal(&dir);
@@ -11545,7 +11718,9 @@ fn an_unsettled_head_witnesses_an_empty_journal() {
         100,
     );
     let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.submit_update(command("u1", add("a", 1)), 200)
+        manager
+            .zones()
+            .submit_update(command("u1", add("a", 1)), 200)
     }));
     assert!(first.is_err());
     let path = journal(&dir);
@@ -11582,6 +11757,7 @@ fn an_append_that_failed_is_no_witness() {
     let (dir, manager, _live) = serving();
     zone_store::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true));
     let error = manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .expect_err("the write fails");
     assert!(matches!(error, UpdateFailed::Unsettled { .. }), "{error}");
@@ -11612,6 +11788,7 @@ fn a_failed_append_keeps_the_witness_before_it() {
     crate::command::hand_edit::uncheck_hand_edits();
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager
@@ -11621,6 +11798,7 @@ fn a_failed_append_keeps_the_witness_before_it() {
         .unwrap();
     zone_store::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true));
     let error = manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 210)
         .expect_err("the write fails");
     assert!(matches!(error, UpdateFailed::Unsettled { .. }), "{error}");
@@ -11740,6 +11918,7 @@ fn replay_start(manager: &ConfigManager, live: &Arc<Live>) -> Replayed {
     let running = manager.generations.current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager
+        .zones()
         .replay_and_publish(snapshot, |snapshot| {
             live.publish(snapshot);
             Ok::<(), crate::command::CommandError>(())
@@ -11791,6 +11970,7 @@ fn the_start_replays_the_journal_and_takes_further_updates() {
     let (dir, manager, _live) = serving();
     for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
         manager
+            .zones()
             .submit_update(command(name, add(label, last)), 200)
             .unwrap();
     }
@@ -11801,6 +11981,7 @@ fn the_start_replays_the_journal_and_takes_further_updates() {
     assert!(serves(&live, "a") && serves(&live, "b"));
     assert_eq!(
         manager
+            .zones()
             .submit_update(command("u3", add("c", 3)), 300)
             .unwrap(),
         UpdateDone::Applied
@@ -11849,6 +12030,7 @@ fn an_update_moves_the_serial_by_the_scheme_of_the_table() {
         ("u3", "c", NOON + 86_400),
     ] {
         manager
+            .zones()
             .submit_update(command(name, add(label, 1)), now)
             .unwrap();
     }
@@ -11885,6 +12067,7 @@ fn an_update_applied_after_the_list_narrowed_is_refused() {
         let (dir, manager, _live) = serving();
         generation(&manager, name, narrowing, 150);
         let refused = manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .expect_err("the sender left the list");
         assert!(
@@ -11901,6 +12084,7 @@ fn an_update_applied_after_the_list_narrowed_is_refused() {
         let (dir, manager, _live) = serving();
         generation(&manager, name, widening, 150);
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         assert_eq!(transactions(&dir), [(1, 1, 2)], "{name}");
@@ -11932,6 +12116,7 @@ fn the_serial_of_zone_toml_wins_over_the_table() {
     );
     for (name, label) in [("u1", "a"), ("u2", "b")] {
         manager
+            .zones()
             .submit_update(command(name, add(label, 1)), NOON)
             .unwrap();
     }
@@ -11946,6 +12131,7 @@ fn the_serial_of_zone_toml_wins_over_the_table() {
     );
     for (name, label, now) in [("u1", "a", NOON), ("u2", "b", NOON + 60)] {
         manager
+            .zones()
             .submit_update(command(name, add(label, 1)), now)
             .unwrap();
     }
@@ -11963,10 +12149,12 @@ fn the_serial_of_zone_toml_wins_over_the_table() {
 fn a_new_scheme_counts_from_the_next_update() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     scheme(&manager, "unixtime", "unixtime", 250);
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), NOON)
         .unwrap();
     scheme(&manager, "date", "date", NOON + 10);
@@ -11975,6 +12163,7 @@ fn a_new_scheme_counts_from_the_next_update() {
     assert_eq!(replayed.replayed, [(example_test(), 2)]);
     assert_eq!(served_serial(&live), 1_792_152_000, "the serial recorded");
     manager
+        .zones()
         .submit_update(command("u3", add("c", 3)), NOON + 20)
         .unwrap();
     assert_eq!(
@@ -12007,6 +12196,7 @@ fn the_serial_reads_its_clock_under_the_lock() {
         NOON
     };
     manager
+        .zones()
         .submit_update_while(command("u1", add("a", 1)), 200, &wanted, &clock)
         .unwrap();
     assert_eq!(*asked.borrow(), ["wanted", "wanted", "clock"]);
@@ -12014,7 +12204,10 @@ fn the_serial_reads_its_clock_under_the_lock() {
     let row = manager.control.get(&id("u1")).unwrap().unwrap();
     assert_eq!((row.received_at, row.finished_at), (200, Some(200)));
 
-    let dropped = manager.submit_update_while(command("u2", add("b", 2)), 300, &|| false, &clock);
+    let dropped =
+        manager
+            .zones()
+            .submit_update_while(command("u2", add("b", 2)), 300, &|| false, &clock);
     assert!(
         matches!(dropped, Err(UpdateFailed::Abandoned)),
         "{dropped:?}"
@@ -12033,6 +12226,7 @@ fn the_serial_reads_its_clock_under_the_lock() {
 fn the_start_serves_the_replay_after_a_publish_of_the_reconcile() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -12041,6 +12235,7 @@ fn the_start_serves_the_replay_after_a_publish_of_the_reconcile() {
     assert_eq!(replayed.replayed, [(example_test(), 1)]);
     assert!(serves(&live, "a"), "the replayed zone, not the files");
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 300)
         .unwrap();
     assert!(serves(&live, "a") && serves(&live, "b"));
@@ -12061,6 +12256,7 @@ fn a_reconcile_that_publishes_serves_the_journal_before_the_replay() {
     for reconciles in [true, false] {
         let (dir, manager, _live) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         drop(manager);
@@ -12080,7 +12276,9 @@ fn a_reconcile_that_publishes_serves_the_journal_before_the_replay() {
             );
         });
         assert!(serves(&live, "a"), "{reconciles}");
-        let outcome = manager.submit_update(command("u2", add("b", 2)), 300);
+        let outcome = manager
+            .zones()
+            .submit_update(command("u2", add("b", 2)), 300);
         assert_eq!(outcome.unwrap(), UpdateDone::Applied, "{reconciles}");
     }
 }
@@ -12091,6 +12289,7 @@ fn a_reconcile_that_publishes_serves_the_journal_before_the_replay() {
 fn the_replay_starts_past_the_base_of_the_marks() {
     let (dir, manager, live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let after_one = live
@@ -12101,6 +12300,7 @@ fn the_replay_starts_past_the_base_of_the_marks() {
         .unwrap()
         .clone();
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 210)
         .unwrap();
     let reading = zone::journal::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
@@ -12144,6 +12344,7 @@ fn remade(
 ) -> (tempfile::TempDir, [u8; 16], state::ControlStore) {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
@@ -12212,6 +12413,7 @@ fn a_cut_below_the_head_mark_moves_the_marks() {
     let (dir, manager, _live) = serving();
     for (name, label, at) in [("u1", "a", 200), ("u2", "b", 201), ("u3", "c", 202)] {
         manager
+            .zones()
             .submit_update(command(name, add(label, 1)), at)
             .unwrap();
     }
@@ -12266,6 +12468,7 @@ fn a_cut_below_the_head_mark_moves_the_marks() {
     assert!(replayed.at_files.is_empty(), "{:?}", replayed.at_files);
     assert!(serves(&live, "a") && !serves(&live, "b"));
     manager
+        .zones()
         .submit_update(command("u4", add("d", 4)), 400)
         .unwrap();
     generation(&manager, "n3", note_at("three"), 450);
@@ -12314,6 +12517,7 @@ fn a_ledger_that_cannot_answer_keeps_the_marks() {
 fn a_cut_short_of_its_point_keeps_the_marks() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "n1", note_at("one"), 250);
@@ -12322,6 +12526,7 @@ fn a_cut_short_of_its_point_keeps_the_marks() {
     drop(manager);
     let (manager, _live, _replayed) = restarted(&dir);
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 260)
         .unwrap();
     let revision = manager.generations.current().unwrap().unwrap();
@@ -12461,6 +12666,7 @@ fn a_cut_of_an_unmarked_journal_is_marked_from_its_floor() {
     let (dir, manager, _live) = serving();
     for (name, label, at) in [("u1", "a", 200), ("u2", "b", 201)] {
         manager
+            .zones()
             .submit_update(command(name, add(label, 1)), at)
             .unwrap();
     }
@@ -12526,6 +12732,7 @@ fn a_generation_while_a_journal_is_lost_keeps_the_anchor() {
     for edit in [false, true] {
         let (dir, manager, _live) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         let zones = dir.path().join("state").join(crate::zones::DIR);
@@ -12685,6 +12892,7 @@ fn a_journal_of_an_anchored_zone_that_does_not_read_keeps_the_anchor() {
 fn a_lost_remake_keeps_the_anchor_not_the_floor() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let revision = manager.generations.current().unwrap().unwrap();
@@ -12776,6 +12984,7 @@ fn a_remake_of_a_listed_zone_is_marked_from_its_floor() {
         let edit = case == "edited";
         let (dir, manager, _live) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         with_records(&manager, "host IN A 192.0.2.80\n");
@@ -12962,6 +13171,7 @@ fn a_waiting_command_names_its_zones() {
 fn a_counting_mark_that_the_journal_does_not_hold_stops_the_zone() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
@@ -13025,6 +13235,7 @@ fn a_ledger_that_cannot_be_read_stops_only_a_zone_that_had_a_journal() {
 
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
@@ -13066,6 +13277,7 @@ fn with_no_ledger_a_zone_with_a_journal_directory_stops() {
     };
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -13145,6 +13357,7 @@ fn a_remade_journal_takes_updates_until_it_is_lost() {
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
     assert_eq!(
         manager
+            .zones()
             .submit_update(command("u2", add("b", 2)), 300)
             .unwrap(),
         UpdateDone::Applied
@@ -13162,6 +13375,7 @@ fn a_remade_journal_takes_updates_until_it_is_lost() {
         )
         .unwrap();
     let error = manager
+        .zones()
         .submit_update(command("u3", add("c", 3)), 310)
         .expect_err("the journal is lost");
     assert!(error.to_string().contains("is lost"), "{error}");
@@ -13195,7 +13409,7 @@ fn a_missing_journal_in_place_leaves_its_zone_at_its_files() {
     let (manager, live, replayed) = restarted(&dir);
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
     assert_eq!(replayed.at_files.len(), 1, "{:?}", replayed.at_files);
-    let states = manager.zone_states(&live.snapshot());
+    let states = manager.zones().zone_states(&live.snapshot());
     assert_eq!(states.len(), 1);
     assert_eq!(states[0].1, ZoneState::AtFiles);
     // A command that waits at `received` and names the zone does not make the journal lost
@@ -13205,6 +13419,7 @@ fn a_missing_journal_in_place_leaves_its_zone_at_its_files() {
         .record_without_revision(&id("u0"), &origin(), "update", &["example-test"], 250)
         .unwrap();
     let error = manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 300)
         .expect_err("the zone takes no update");
     assert!(error.to_string().contains("missing"), "{error}");
@@ -13341,7 +13556,7 @@ fn a_remake_comes_only_after_its_check() {
             "refused" => sent_by(command("u1", add("a", 1)), stranger(), Transport::Tcp),
             _ => command("u1", add("a", 1)),
         };
-        let result = manager.submit_update(sent, 300);
+        let result = manager.zones().submit_update(sent, 300);
         let made = journal(&dir).exists();
         match case {
             "remade" => {
@@ -13365,6 +13580,7 @@ fn a_remake_comes_only_after_its_check() {
                     .execute_batch("DROP TRIGGER no_remake")
                     .unwrap();
                 manager
+                    .zones()
                     .submit_update(command("u2", add("b", 2)), 310)
                     .unwrap();
                 assert!(journal(&dir).exists() && !new.exists(), "{case}");
@@ -13426,6 +13642,7 @@ fn a_refused_or_failed_remake_is_named_until_an_update_passes_the_check() {
         let (manager, live, _replayed) = restarted(&dir);
         let states = |manager: &ConfigManager| -> Vec<(ZoneState, String)> {
             manager
+                .zones()
                 .zone_states(&live.snapshot())
                 .into_iter()
                 .map(|(_, state, reason)| (state, reason.to_string()))
@@ -13453,6 +13670,7 @@ fn a_refused_or_failed_remake_is_named_until_an_update_passes_the_check() {
             _ => std::fs::create_dir(&new).unwrap(),
         }
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 300)
             .expect_err("no remake is made");
         let named = states(&manager);
@@ -13477,6 +13695,7 @@ fn a_refused_or_failed_remake_is_named_until_an_update_passes_the_check() {
                     .set_state(&id("u0"), CommandState::Failed, Some("settled"), 305)
                     .unwrap();
                 manager
+                    .zones()
                     .submit_update(command("u2", add("b", 2)), 310)
                     .unwrap();
             }
@@ -13484,6 +13703,7 @@ fn a_refused_or_failed_remake_is_named_until_an_update_passes_the_check() {
                 // The check returns while the file is there, and `bound` accepts the zone.
                 drop(Journal::create(&zones, &header).unwrap());
                 manager
+                    .zones()
                     .submit_update(command("u2", add("b", 2)), 310)
                     .unwrap();
             }
@@ -13498,6 +13718,7 @@ fn a_refused_or_failed_remake_is_named_until_an_update_passes_the_check() {
                     )
                     .unwrap();
                 let error = manager
+                    .zones()
                     .submit_update(command("u2", add("b", 2)), 310)
                     .expect_err("the row of the update fails");
                 assert!(error.to_string().contains("no row"), "{error}");
@@ -13506,6 +13727,7 @@ fn a_refused_or_failed_remake_is_named_until_an_update_passes_the_check() {
             _ => {
                 std::fs::remove_dir(&new).unwrap();
                 manager
+                    .zones()
                     .submit_update(command("u2", add("b", 2)), 310)
                     .unwrap();
             }
@@ -13527,6 +13749,7 @@ fn stopped(dir: &tempfile::TempDir) -> ConfigManager {
 fn marked() -> (tempfile::TempDir, [u8; 16]) {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
@@ -13856,6 +14079,7 @@ fn a_stop_after_a_failed_read_of_the_ledger_is_a_failure() {
     let (dir, first) = marked();
     let (manager, _live, _replayed) = restarted(&dir);
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 260)
         .unwrap();
     let revision = manager.generations.current().unwrap().unwrap();
@@ -13922,6 +14146,7 @@ fn a_stop_after_a_failed_read_of_the_ledger_is_a_failure() {
     };
     Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -14076,6 +14301,7 @@ fn a_header_with_the_id_of_zeros_does_not_read() {
     );
     assert!(
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .is_err()
     );
@@ -14097,15 +14323,18 @@ fn a_header_with_the_id_of_zeros_does_not_read() {
 fn the_count_of_a_remake_reads_the_cut_point_and_no_pair_behind_a_remake() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "n1", note_at("one"), 250);
     drop(manager);
     let (manager, _live, _replayed) = restarted(&dir);
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 260)
         .unwrap();
     manager
+        .zones()
         .submit_update(command("u3", add("c", 3)), 261)
         .unwrap();
     let revision = manager.generations.current().unwrap().unwrap();
@@ -14495,6 +14724,7 @@ fn a_remake_stopped_after_each_step_is_finished_with_one_row() {
                 replayed.stopped
             );
             manager
+                .zones()
                 .submit_update(command("u2", add("b", 2)), 600)
                 .unwrap();
             let place = manager.control.places_of(&id("u2")).unwrap()[0].journal;
@@ -14596,6 +14826,7 @@ fn an_update_that_finishes_a_remake_leaves_the_command_nothing_to_do() {
     let (manager, _live, replayed) = restarted(&dir);
     assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
     let error = manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 600)
         .expect_err("the zone is stopped");
     assert!(error.to_string().contains("stopped"), "{error}");
@@ -14623,6 +14854,7 @@ fn a_remade_listed_zone_takes_updates_past_a_generation() {
     crate::command::hand_edit::uncheck_hand_edits();
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     with_records(&manager, "host IN A 192.0.2.80\n");
@@ -14635,6 +14867,7 @@ fn a_remade_listed_zone_takes_updates_past_a_generation() {
     let (manager, live, replayed) = restarted(&dir);
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 600)
         .unwrap();
     drop(manager);
@@ -14647,6 +14880,7 @@ fn a_remade_listed_zone_takes_updates_past_a_generation() {
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
     assert!(serves(&live, "b"));
     manager
+        .zones()
         .submit_update(command("u3", add("c", 3)), 700)
         .unwrap();
     assert!(serves(&live, "c"));
@@ -14832,6 +15066,7 @@ fn a_remake_left_in_its_new_file_is_finished_by_the_next_update() {
         )
         .unwrap();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 300)
         .unwrap();
     assert_eq!(
@@ -14861,6 +15096,7 @@ fn three(case: &str) -> (tempfile::TempDir, [u8; 16]) {
     let (dir, manager, _live) = serving();
     for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2), ("u3", "c", 3)] {
         manager
+            .zones()
             .submit_update(command(name, add(label, last)), 200)
             .unwrap();
     }
@@ -15015,6 +15251,7 @@ fn mended_four() -> (tempfile::TempDir, [u8; 16]) {
         ("u4", "d", 4),
     ] {
         manager
+            .zones()
             .submit_update(command(name, add(label, last)), 200)
             .unwrap();
     }
@@ -15138,6 +15375,7 @@ fn the_last_whole_frame_alone_gives_the_count() {
     let (dir, manager, _live) = serving();
     for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2), ("u3", "c", 3)] {
         manager
+            .zones()
             .submit_update(command(name, add(label, last)), 200)
             .unwrap();
     }
@@ -15165,6 +15403,7 @@ fn a_cut_of_a_stopped_zone_starts_from_its_files() {
     let (dir, manager, _live) = serving();
     for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2), ("u3", "c", 3)] {
         manager
+            .zones()
             .submit_update(command(name, add(label, last)), 200)
             .unwrap();
     }
@@ -15196,6 +15435,7 @@ fn a_cut_keeps_the_header_base_where_the_floor_is_above_it() {
     crate::command::hand_edit::uncheck_hand_edits();
     let (dir, manager, live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let after_one = live
@@ -15207,6 +15447,7 @@ fn a_cut_keeps_the_header_base_where_the_floor_is_above_it() {
         .export();
     for (name, label, last) in [("u2", "b", 2), ("u3", "c", 3)] {
         manager
+            .zones()
             .submit_update(command(name, add(label, last)), 210)
             .unwrap();
     }
@@ -15616,6 +15857,7 @@ fn cut_starts_and_takes_updates(dir: &tempfile::TempDir, point: u64, case: &str)
     let count = usize::try_from(point).unwrap();
     assert_eq!(replayed.replayed, [(example_test(), count)], "{case}");
     manager
+        .zones()
         .submit_update(command("u9", add("z", 9)), 600)
         .unwrap();
     let place = manager.control.places_of(&id("u9")).unwrap()[0];
@@ -15678,6 +15920,7 @@ fn a_cut_stopped_after_each_step_is_finished_with_one_row() {
                 replayed.stopped
             );
             manager
+                .zones()
                 .submit_update(command("u4", add("d", 4)), 600)
                 .unwrap();
             let place = manager.control.places_of(&id("u4")).unwrap()[0];
@@ -15709,6 +15952,7 @@ fn a_cut_at_the_header_base_keeps_no_frame() {
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
     assert!(replayed.replayed.is_empty(), "{:?}", replayed.replayed);
     manager
+        .zones()
         .submit_update(command("u4", add("d", 4)), 600)
         .unwrap();
     let place = manager.control.places_of(&id("u4")).unwrap()[0];
@@ -15907,6 +16151,7 @@ fn a_cut_survives_a_generation_that_marks_past_it() {
     for last in 1..=100u8 {
         let name = format!("u{last}");
         manager
+            .zones()
             .submit_update(command(&name, add(&format!("h{last}"), last)), 200)
             .unwrap();
     }
@@ -16017,6 +16262,7 @@ fn bound_refuses_a_file_that_differs_from_its_chain() {
     };
     replace(&dir, &stranger);
     let error = manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 300)
         .expect_err("another journal");
     assert!(error.to_string().contains("is lost"), "{error}");
@@ -16032,6 +16278,7 @@ fn bound_refuses_a_file_that_differs_from_its_chain() {
     header.base_checksum = [1; 32];
     replace(&dir, &header);
     let error = manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 300)
         .expect_err("another floor");
     assert!(error.to_string().contains("does not hold"), "{error}");
@@ -16040,6 +16287,7 @@ fn bound_refuses_a_file_that_differs_from_its_chain() {
     // A marked journal whose transaction at the head mark changed.
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
@@ -16054,6 +16302,7 @@ fn bound_refuses_a_file_that_differs_from_its_chain() {
     rewritten.append(&changed).unwrap();
     drop(rewritten);
     let error = manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 300)
         .expect_err("a changed mark");
     assert!(error.to_string().contains("is lost"), "{error}");
@@ -16084,6 +16333,7 @@ fn a_journal_not_in_place_is_recorded_before_its_append() {
     let (manager, live, replayed) = restarted(&dir);
     assert!(replayed.stopped.is_empty() && replayed.at_files.is_empty());
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 300)
         .unwrap();
     let row = manager
@@ -16105,8 +16355,9 @@ fn a_journal_not_in_place_is_recorded_before_its_append() {
     drop(manager);
     let (manager, live, replayed) = restarted(&dir);
     assert!(replayed.stopped.is_empty() && replayed.at_files.is_empty());
-    assert!(manager.zone_states(&live.snapshot()).is_empty());
+    assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 300)
         .unwrap();
     let first = manager.control.places_of(&id("u1")).unwrap()[0].journal;
@@ -16131,6 +16382,7 @@ fn a_refused_update_records_nothing_in_place() {
     let zones = dir.path().join("state").join(crate::zones::DIR);
     drop(Journal::create(&zones, &header).unwrap());
     let error = manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 300)
         .expect_err("another floor");
     assert!(error.to_string().contains("does not hold"), "{error}");
@@ -16169,6 +16421,7 @@ fn a_missing_marked_journal_that_is_not_lost_is_remade() {
     assert_eq!(replayed.at_files.len(), 1, "{:?}", replayed.at_files);
     assert!(replayed.at_files[0].1.contains("makes it again"));
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 300)
         .unwrap();
     assert!(serves(&live, "a"));
@@ -16204,6 +16457,7 @@ fn a_missing_marked_journal_that_is_not_lost_is_remade() {
 fn a_lost_journal_stops_and_one_lost_at_a_generation_comes_back() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
@@ -16223,6 +16477,7 @@ fn a_lost_journal_stops_and_one_lost_at_a_generation_comes_back() {
     // anchor as base and head, and the start replays the journal that came back.
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let path = journal(&dir);
@@ -16264,6 +16519,7 @@ fn the_start_moves_a_header_cut_short_aside() {
         b"TADORUJ1"
     );
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 300)
         .unwrap();
     assert!(path.exists());
@@ -16332,6 +16588,7 @@ fn two_zones_replay_together() {
     add_other(&manager);
     let delete_alias = update_in(OTHER, &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail");
     manager
+        .zones()
         .submit_update(command_other("o1", delete_alias), 200)
         .unwrap();
     let address = update_in(
@@ -16340,12 +16597,14 @@ fn two_zones_replay_together() {
         b"\x04mail",
     );
     manager
+        .zones()
         .submit_update(command_other("o2", address), 201)
         .unwrap();
     let mut mx = vec![0, 15, 0, 1, 0, 0, 1, 0x2c, 0, 19, 0, 10];
     mx.extend_from_slice(b"\x04mail");
     mx.extend_from_slice(OTHER);
     manager
+        .zones()
         .submit_update(command("e1", update(&mx, b"\x02mx")), 202)
         .unwrap();
     drop(manager);
@@ -16353,6 +16612,7 @@ fn two_zones_replay_together() {
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
     assert_eq!(replayed.replayed.len(), 2, "{:?}", replayed.replayed);
     manager
+        .zones()
         .submit_update(command("e2", add("a", 1)), 300)
         .unwrap();
     let more = update_in(
@@ -16361,6 +16621,7 @@ fn two_zones_replay_together() {
         b"\x04more",
     );
     manager
+        .zones()
         .submit_update(command_other("o3", more), 301)
         .unwrap();
 }
@@ -16379,10 +16640,12 @@ fn a_rule_that_the_files_break_and_a_journal_mends_refuses_nothing() {
         if mended {
             let delete = update_in(OTHER, &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail");
             manager
+                .zones()
                 .submit_update(command_other("o1", delete), 200)
                 .unwrap();
             let address = update_in(OTHER, &address_record(25), b"\x04mail");
             manager
+                .zones()
                 .submit_update(command_other("o2", address), 201)
                 .unwrap();
         }
@@ -16410,10 +16673,12 @@ fn mended_then_damaged() -> tempfile::TempDir {
     add_other(&manager);
     let delete = update_in(OTHER, &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail");
     manager
+        .zones()
         .submit_update(command_other("o1", delete), 200)
         .unwrap();
     let address = update_in(OTHER, &address_record(25), b"\x04mail");
     manager
+        .zones()
         .submit_update(command_other("o2", address), 201)
         .unwrap();
     let records = format!("{ZONE_RECORDS}mx IN MX 10 mail.other.test.\n");
@@ -16467,6 +16732,7 @@ fn other_stopped(dir: &tempfile::TempDir, manager: ConfigManager) {
     for (name, last) in [("m1", 26), ("m2", 27)] {
         let more = update_in(OTHER, &address_record(last), b"\x04more");
         manager
+            .zones()
             .submit_update(command_other(name, more), 200)
             .unwrap();
     }
@@ -16501,10 +16767,12 @@ fn mx_mended_by_other(stopped: bool) -> tempfile::TempDir {
     add_other(&manager);
     let delete = update_in(OTHER, &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail");
     manager
+        .zones()
         .submit_update(command_other("o1", delete), 200)
         .unwrap();
     let address = update_in(OTHER, &address_record(25), b"\x04mail");
     manager
+        .zones()
         .submit_update(command_other("o2", address), 201)
         .unwrap();
     let records = format!("{ZONE_RECORDS}mx IN MX 10 mail.other.test.\n");
@@ -16512,6 +16780,7 @@ fn mx_mended_by_other(stopped: bool) -> tempfile::TempDir {
     generation(&manager, "mx", edit, 300);
     for (name, last) in [("u1", 1), ("u2", 2)] {
         manager
+            .zones()
             .submit_update(command(name, add("a", last)), 310)
             .unwrap();
     }
@@ -16596,6 +16865,7 @@ fn a_remake_is_refused_where_a_forward_needs_a_cut_of_its_journal() {
     let mut delegation = vec![0, 2, 0, 1, 0, 0, 1, 0x2c, 0, 16];
     delegation.extend_from_slice(b"\x02ns\x07example\x03net\x00");
     manager
+        .zones()
         .submit_update(
             command_other("o1", update_in(OTHER, &delegation, b"\x03iot")),
             200,
@@ -16629,7 +16899,9 @@ fn a_remake_is_refused_where_another_zones_journal_breaks_the_rule() {
     add_other(&manager);
     other_stopped(&dir, manager);
     let (manager, _live, _replayed) = restarted(&dir);
-    let outcome = manager.submit_update(command("e1", mx_at_other_mail()), 300);
+    let outcome = manager
+        .zones()
+        .submit_update(command("e1", mx_at_other_mail()), 300);
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
     drop(manager);
     refused_with(stopped(&dir).decide_remake(&other_test()), "is an alias");
@@ -16652,6 +16924,7 @@ fn a_cut_that_keeps_a_breaking_frame_and_drops_its_mend_is_refused() {
     let alias = update_in(OTHER, &alias, b"\x04mail");
     for (name, change) in [("o1", delete.clone()), ("o2", alias), ("o3", delete)] {
         manager
+            .zones()
             .submit_update(command_other(name, change), 200)
             .unwrap();
     }
@@ -16660,6 +16933,7 @@ fn a_cut_that_keeps_a_breaking_frame_and_drops_its_mend_is_refused() {
     generation(&manager, "mx", edit, 250);
     let more = update_in(OTHER, &address_record(26), b"\x04more");
     manager
+        .zones()
         .submit_update(command_other("o4", more), 260)
         .unwrap();
     drop(manager);
@@ -16704,6 +16978,7 @@ fn a_remake_of_a_zone_with_no_anchor_is_checked_too() {
     for (name, last) in [("m1", 26), ("m2", 27)] {
         let more = update_in(OTHER, &address_record(last), b"\x04more");
         manager
+            .zones()
             .submit_update(command_other(name, more), 200)
             .unwrap();
     }
@@ -16848,6 +17123,7 @@ fn a_host_of_a_stopped_zone_holds_through_a_generation_and_a_start() {
         let address = [0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last];
         let more = update_in(OTHER, &address, b"\x04more");
         manager
+            .zones()
             .submit_update(command_other(name, more), 200)
             .unwrap();
     }
@@ -16855,7 +17131,9 @@ fn a_host_of_a_stopped_zone_holds_through_a_generation_and_a_start() {
     damage_other(&dir);
     let (manager, _live, replayed) = restarted(&dir);
     assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
-    let outcome = manager.submit_update(command("e1", mx_at_other_mail()), 300);
+    let outcome = manager
+        .zones()
+        .submit_update(command("e1", mx_at_other_mail()), 300);
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
     generation(&manager, "note", note(), 400);
     drop(manager);
@@ -16873,14 +17151,17 @@ fn a_damaged_zone_whose_files_break_a_rule_with_a_replay_refuses_nothing() {
     add_other(&manager);
     let delete_alias = update_in(OTHER, &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail");
     manager
+        .zones()
         .submit_update(command_other("o1", delete_alias), 200)
         .unwrap();
     let address = [0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 25];
     let address = update_in(OTHER, &address, b"\x04mail");
     manager
+        .zones()
         .submit_update(command_other("o2", address), 201)
         .unwrap();
     manager
+        .zones()
         .submit_update(command("e1", mx_at_other_mail()), 202)
         .unwrap();
     drop(manager);
@@ -16910,6 +17191,7 @@ fn an_update_reads_a_zone_held_stopped_with_its_replay() {
     ] {
         let change = update_in(OTHER, &rest, owner);
         manager
+            .zones()
             .submit_update(command_other(name, change), 200)
             .unwrap();
     }
@@ -16933,12 +17215,16 @@ fn an_update_reads_a_zone_held_stopped_with_its_replay() {
     let mut mx = vec![0, 15, 0, 1, 0, 0, 1, 0x2c, 0, 20, 0, 10];
     mx.extend_from_slice(b"\x05alias");
     mx.extend_from_slice(OTHER);
-    let outcome = manager.submit_update(command("e1", update(&mx, b"\x02mx")), 400);
+    let outcome = manager
+        .zones()
+        .submit_update(command("e1", update(&mx, b"\x02mx")), 400);
     let error = outcome.expect_err("an MX at an alias of the replay");
     assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
     assert!(error.to_string().contains("is an alias"), "{error}");
     generation(&manager, "note", note(), 500);
-    let outcome = manager.submit_update(command("e2", add("a", 1)), 600);
+    let outcome = manager
+        .zones()
+        .submit_update(command("e2", add("a", 1)), 600);
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
     let snapshot = live.load();
     let other = snapshot
@@ -16997,7 +17283,7 @@ fn unsettle(manager: &ConfigManager, armed: &AtomicBool, command: Command) {
     };
     armed.store(true, Ordering::SeqCst);
     let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.submit_update(command, 200)
+        manager.zones().submit_update(command, 200)
     }));
     assert!(first.is_err(), "the hook panicked");
     assert!(matches!(manager.head(&zone), Some(Head::Unsettled { .. })));
@@ -17020,11 +17306,15 @@ fn mx_at_other(target: &[u8]) -> Update<'static> {
 #[test]
 fn an_update_reads_an_unsettled_zone_with_its_replay() {
     let (_dir, manager, live) = unsettled_alias();
-    let outcome = manager.submit_update(command("e1", mx_at_other(b"\x05alias")), 300);
+    let outcome = manager
+        .zones()
+        .submit_update(command("e1", mx_at_other(b"\x05alias")), 300);
     let error = outcome.expect_err("an MX at an alias of the replay");
     assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
     assert!(error.to_string().contains("is an alias"), "{error}");
-    let outcome = manager.submit_update(command("e2", mx_at_other(b"\x02ns")), 400);
+    let outcome = manager
+        .zones()
+        .submit_update(command("e2", mx_at_other(b"\x02ns")), 400);
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
     assert!(holds_new_named(&live, "mx.example.test"));
     assert!(!holds_new_named(&live, "alias.other.test"));
@@ -17039,7 +17329,9 @@ fn an_update_reads_an_unsettled_zone_with_its_replay() {
 fn an_update_publishes_a_held_zone_by_its_arc() {
     let (_dir, manager, live) = unsettled_alias();
     let before = live.snapshot();
-    let outcome = manager.submit_update(command("e1", add("a", 1)), 300);
+    let outcome = manager
+        .zones()
+        .submit_update(command("e1", add("a", 1)), 300);
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
     let after = live.snapshot();
     let zone = |snapshot: &crate::live::Snapshot, id: zone::ZoneId| {
@@ -17071,7 +17363,9 @@ fn a_held_journal_that_cannot_be_read_fails_the_update_before_its_row() {
         std::fs::set_permissions(&directory, mode(0o755)).unwrap();
         return;
     }
-    let outcome = manager.submit_update(command("e1", add("a", 1)), 300);
+    let outcome = manager
+        .zones()
+        .submit_update(command("e1", add("a", 1)), 300);
     let nowhere = Command {
         payload: Payload::ZoneUpdate {
             zone: zone::ZoneId::new("nowhere-test").unwrap(),
@@ -17081,9 +17375,9 @@ fn a_held_journal_that_cannot_be_read_fails_the_update_before_its_row() {
         },
         ..command("n1", add("a", 1))
     };
-    let nowhere = manager.submit_update(nowhere, 300);
+    let nowhere = manager.zones().submit_update(nowhere, 300);
     let refused = sent_by(command("s1", add("a", 1)), stranger(), Transport::Tcp);
-    let refused = manager.submit_update(refused, 300);
+    let refused = manager.zones().submit_update(refused, 300);
     std::fs::set_permissions(&directory, mode(0o755)).unwrap();
     let error = nowhere.expect_err("a zone that this server does not hold");
     assert_eq!(error.rcode(), Rcode::NOTAUTH, "{error}");
@@ -17094,7 +17388,9 @@ fn a_held_journal_that_cannot_be_read_fails_the_update_before_its_row() {
     assert_eq!(error.rcode(), Rcode::SERVFAIL);
     assert!(error.to_string().contains("other-test"), "{error}");
     assert!(manager.control.get(&id("e1")).unwrap().is_none());
-    let outcome = manager.submit_update(command("e1", add("a", 1)), 400);
+    let outcome = manager
+        .zones()
+        .submit_update(command("e1", add("a", 1)), 400);
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
 }
 
@@ -17112,7 +17408,7 @@ fn an_unsettled_zone_stopped_for_its_journal_counts_by_its_name() {
     let mut alias = vec![0, 5, 0, 1, 0, 0, 1, 0x2c, 0, 15];
     alias.extend_from_slice(b"\x02ns\x05other\x04test\x00");
     let alias = command_other("o1", update_in(OTHER, &alias, b"\x05alias"));
-    manager.submit_update(alias, 200).unwrap();
+    manager.zones().submit_update(alias, 200).unwrap();
     let files = |name: &str, content: &str| Payload::CreateFile {
         path: std::path::PathBuf::from(format!("zones/third-test/{name}")),
         content: content.into(),
@@ -17158,6 +17454,7 @@ fn an_unsettled_zone_stopped_for_its_journal_counts_by_its_name() {
         ..command("t1", add("a", 1))
     };
     let error = manager
+        .zones()
         .submit_update(third, 400)
         .expect_err("an MX at an alias");
     assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
@@ -17184,6 +17481,7 @@ fn refused_for_a_held_zone(
     let served = live.snapshot();
 
     let error = manager
+        .zones()
         .submit_update(command(name, add("a", 1)), 300)
         .expect_err("a held zone that is not as recorded");
     assert_eq!(error.rcode(), Rcode::SERVFAIL, "{name}: {error}");
@@ -17308,7 +17606,9 @@ fn an_update_holds_the_files_of_its_held_zones_alone() {
                 assert!(held.len() >= FILES);
             })),
             "update" => report(peak_of(|| {
-                let outcome = manager.submit_update(command("e1", add("a", 1)), 300);
+                let outcome = manager
+                    .zones()
+                    .submit_update(command("e1", add("a", 1)), 300);
                 assert_eq!(outcome.unwrap(), UpdateDone::Applied);
             })),
             other => panic!("no step {other}"),
@@ -17358,6 +17658,7 @@ fn an_update_passes_where_a_held_replay_alone_breaks_the_set() {
     generation(&manager, "add-other", Payload::Batch(batch), 120);
     let delete_cut = update_in(OTHER, &[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
     manager
+        .zones()
         .submit_update(command_other("o1", delete_cut), 200)
         .unwrap();
     let forward = "[[forward]]\nsuffix = \"iot.other.test\"\nto = [\"192.0.2.53\"]\n";
@@ -17370,7 +17671,9 @@ fn an_update_passes_where_a_held_replay_alone_breaks_the_set() {
     manager
         .submit(crate::command::tests::command("note", note()), 400)
         .expect_err("the replay of other.test breaks the forward");
-    let outcome = manager.submit_update(command("e1", add("a", 1)), 500);
+    let outcome = manager
+        .zones()
+        .submit_update(command("e1", add("a", 1)), 500);
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
 }
 
@@ -17407,11 +17710,12 @@ fn a_replay_that_the_start_does_not_keep_counts_as_stopped() {
     ] {
         let change = update_in(OTHER, rest, owner);
         manager
+            .zones()
             .submit_update(command_other(name, change), 200)
             .unwrap();
     }
     let mx = command("e1", mx_at_other_mail());
-    manager.submit_update(mx, 202).unwrap();
+    manager.zones().submit_update(mx, 202).unwrap();
     let forward = "[[forward]]\nsuffix = \"iot.other.test\"\nto = [\"192.0.2.53\"]\n";
     let forward = crate::command::tests::replace("server.toml", forward);
     generation_of_files(&manager, "forward", forward, 300);
@@ -17437,13 +17741,17 @@ fn a_refused_set_keeps_the_replay_of_an_unrelated_zone() {
         150,
     );
     let delete = update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
-    manager.submit_update(command("u1", delete), 200).unwrap();
+    manager
+        .zones()
+        .submit_update(command("u1", delete), 200)
+        .unwrap();
     let more = update_in(
         OTHER,
         &[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 26],
         b"\x04more",
     );
     manager
+        .zones()
         .submit_update(command_other("o1", more), 201)
         .unwrap();
     generation_of_files(
@@ -17470,6 +17778,7 @@ fn a_refused_set_keeps_the_replay_of_an_unrelated_zone() {
         b"\x05again",
     );
     manager
+        .zones()
         .submit_update(command_other("o2", again), 300)
         .unwrap();
 }
@@ -17525,7 +17834,7 @@ fn forward_under_deleted_cuts(manager: &ConfigManager, labels: &[&str]) {
             },
         };
         let now = 230 + i64::try_from(at).unwrap();
-        manager.submit_update(command, now).unwrap();
+        manager.zones().submit_update(command, now).unwrap();
         forwards.push_str(&format!(
             "[[forward]]\nsuffix = \"iot.{label}.test\"\nto = [\"192.0.2.53\"]\n"
         ));
@@ -17550,6 +17859,7 @@ fn a_zone_that_needs_a_later_zone_keeps_its_replay() {
     add_cut_zone(&manager, "fourth", 122);
     let delete_alias = update_in(OTHER, &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail");
     manager
+        .zones()
         .submit_update(command_other("o1", delete_alias), 200)
         .unwrap();
     let address = update_in(
@@ -17558,12 +17868,14 @@ fn a_zone_that_needs_a_later_zone_keeps_its_replay() {
         b"\x04mail",
     );
     manager
+        .zones()
         .submit_update(command_other("o2", address), 201)
         .unwrap();
     let mut mx = vec![0, 15, 0, 1, 0, 0, 1, 0x2c, 0, 19, 0, 10];
     mx.extend_from_slice(b"\x04mail");
     mx.extend_from_slice(OTHER);
     manager
+        .zones()
         .submit_update(command("e1", update(&mx, b"\x02mx")), 202)
         .unwrap();
     forward_under_deleted_cuts(&manager, &["third", "fourth"]);
@@ -17582,6 +17894,7 @@ fn a_zone_that_needs_a_later_zone_keeps_its_replay() {
     assert_eq!(stopped, ["fourth-test", "third-test"]);
     assert!(serves(&live, "mx"));
     manager
+        .zones()
         .submit_update(command("e2", add("a", 1)), 300)
         .unwrap();
     let more = update_in(
@@ -17590,6 +17903,7 @@ fn a_zone_that_needs_a_later_zone_keeps_its_replay() {
         b"\x04more",
     );
     manager
+        .zones()
         .submit_update(command_other("o3", more), 301)
         .unwrap();
 }
@@ -17611,7 +17925,7 @@ fn started_with_server(
     let raw: crate::raw::Server = toml::from_str(server).unwrap();
     let path = std::path::Path::new(crate::server::FILE);
     snapshot.server = crate::server::Server::validate(raw, path).unwrap();
-    let replayed = manager.replay_and_publish(snapshot, |snapshot| {
+    let replayed = manager.zones().replay_and_publish(snapshot, |snapshot| {
         live.publish(snapshot);
         Ok::<(), crate::command::CommandError>(())
     });
@@ -17652,9 +17966,11 @@ fn the_passes_of_the_start_count_a_zone_not_yet_kept_as_stopped() {
     let mut cut = vec![0, 2, 0, 1, 0, 0, 1, 0x2c, 0, 16];
     cut.extend_from_slice(b"\x02ns\x07example\x03org\x00");
     manager
+        .zones()
         .submit_update(command("e1", update(&cut, b"\x03iot")), 200)
         .unwrap();
     manager
+        .zones()
         .submit_update(command_other("o1", update_in(OTHER, &cut, b"\x03iot")), 201)
         .unwrap();
     forward_under_deleted_cuts(&manager, &["third", "fourth"]);
@@ -17692,6 +18008,7 @@ fn forward_at_added_cut(manager: &ConfigManager) {
     let mut cut = vec![0, 2, 0, 1, 0, 0, 1, 0x2c, 0, 16];
     cut.extend_from_slice(b"\x02ns\x07example\x03org\x00");
     manager
+        .zones()
         .submit_update(command("cut", update(&cut, b"\x03iot")), 200)
         .unwrap();
     let forward = crate::command::tests::replace("server.toml", FORWARD);
@@ -17757,6 +18074,7 @@ fn a_stub_at_a_cut_that_an_update_added_passes() {
     let mut cut = vec![0, 2, 0, 1, 0, 0, 1, 0x2c, 0, 16];
     cut.extend_from_slice(b"\x02ns\x07example\x03org\x00");
     manager
+        .zones()
         .submit_update(command("cut", update(&cut, b"\x03iot")), 200)
         .unwrap();
     generation(&manager, "stub", stub_at_iot("example.test"), 260);
@@ -17803,6 +18121,7 @@ fn an_update_that_removes_the_cut_over_a_stub_is_refused() {
         },
     };
     let refused = manager
+        .zones()
         .submit_update(command, 230)
         .expect_err("the cut over a stub");
     let said = format!("{refused:?}");
@@ -17822,6 +18141,7 @@ fn a_damaged_zone_under_such_a_forward_stops_alone() {
     let (dir, manager, live) = serving();
     add_other(&manager);
     manager
+        .zones()
         .submit_update(command("a", add("a", 1)), 190)
         .unwrap();
     forward_at_added_cut(&manager);
@@ -18010,7 +18330,7 @@ fn the_start_refuses_a_set_at_its_files_that_breaks_a_rule() {
             let zone = zone::Zone::read(example_test(), apex, &text).unwrap();
             unserved.zones = unserved.zones.with_zones(vec![zone]).unwrap();
         }
-        let outcome = manager.replay_and_publish(unserved, |snapshot| {
+        let outcome = manager.zones().replay_and_publish(unserved, |snapshot| {
             live.publish(snapshot);
             Ok::<(), crate::command::CommandError>(())
         });
@@ -18037,10 +18357,12 @@ fn a_rollback_to_the_mx_is_refused_while_it_lists_the_zone() {
     add_other(&manager);
     let delete = update_in(OTHER, &[0, 5, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail");
     manager
+        .zones()
         .submit_update(command_other("o1", delete), 200)
         .unwrap();
     let address = update_in(OTHER, &address_record(25), b"\x04mail");
     manager
+        .zones()
         .submit_update(command_other("o2", address), 201)
         .unwrap();
     let records = format!("{ZONE_RECORDS}mx IN MX 10 mail.other.test.\n");
@@ -18078,6 +18400,7 @@ fn the_recovery_refuses_a_staged_change_of_a_zone_whose_journal_stops() {
         let (dir, manager, _live) = serving();
         for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
             manager
+                .zones()
                 .submit_update(command(name, add(label, last)), 200)
                 .unwrap();
         }
@@ -18135,6 +18458,7 @@ fn the_recovery_refuses_a_staged_change_of_a_zone_whose_journal_stops() {
 fn a_staged_generation_beside_a_rewritten_zone_toml_finishes() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
@@ -18213,6 +18537,7 @@ fn a_staged_policy_edit_over_a_rewritten_zone_toml_counts_as_a_change() {
         let (dir, manager, _live) = serving();
         for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
             manager
+                .zones()
                 .submit_update(command(name, add(label, last)), 200)
                 .unwrap();
         }
@@ -18275,6 +18600,7 @@ fn a_start_refused_after_its_reconcile_keeps_what_the_reconcile_published() {
     let (dir, manager, _live) = serving();
     add_other(&manager);
     manager
+        .zones()
         .submit_update(command("a", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -18293,6 +18619,7 @@ fn a_start_refused_after_its_reconcile_keeps_what_the_reconcile_published() {
     let path = std::path::Path::new(crate::server::FILE);
     snapshot.server = crate::server::Server::validate(raw, path).unwrap();
     let error = manager
+        .zones()
         .replay_and_publish(snapshot, |snapshot| {
             live.publish(snapshot);
             Ok::<(), crate::command::CommandError>(())
@@ -18303,7 +18630,7 @@ fn a_start_refused_after_its_reconcile_keeps_what_the_reconcile_published() {
     assert!(live.snapshot().server.forwards().iter().count() == 0);
     assert!(serves(&live, "a"));
     assert_eq!(manager.head(&example_test()), head);
-    assert!(manager.zone_states(&live.snapshot()).is_empty());
+    assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
 }
 
 /// The replay of the start holds the lock of the applier until the heads are set: an update
@@ -18313,6 +18640,7 @@ fn a_start_refused_after_its_reconcile_keeps_what_the_reconcile_published() {
 fn an_update_waits_for_the_replay_of_the_start() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -18327,9 +18655,12 @@ fn an_update_waits_for_the_replay_of_the_start() {
     std::thread::scope(|scope| {
         let manager = &manager;
         manager
+            .zones()
             .replay_and_publish(snapshot, |snapshot| {
                 scope.spawn(move || {
-                    let outcome = manager.submit_update(command("u2", add("b", 2)), 300);
+                    let outcome = manager
+                        .zones()
+                        .submit_update(command("u2", add("b", 2)), 300);
                     sent.send(outcome).unwrap();
                 });
                 std::thread::sleep(Duration::from_millis(200));
@@ -18353,9 +18684,11 @@ fn an_update_waits_for_the_replay_of_the_start() {
 fn damage_inside_the_marks_is_reported_as_damage() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 201)
         .unwrap();
     generation(&manager, "note", note(), 250);
@@ -18395,6 +18728,7 @@ fn an_empty_journal_needs_no_first_revision() {
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
     assert!(replayed.replayed.is_empty());
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 300)
         .unwrap();
     let (_, reading) = Journal::open(&zones_dir, &example_test()).unwrap();
@@ -18453,6 +18787,7 @@ fn zones_whose_replays_need_each_other_keep_them() {
     assert_eq!(replayed.stopped[0].0.as_str(), "third-test");
     assert!(serves(&live, "mx"));
     manager
+        .zones()
         .submit_update(command("e4", add("a", 1)), 300)
         .unwrap();
     let more = update_in(
@@ -18461,6 +18796,7 @@ fn zones_whose_replays_need_each_other_keep_them() {
         b"\x04more",
     );
     manager
+        .zones()
         .submit_update(command_other("o4", more), 301)
         .unwrap();
 }
@@ -18476,6 +18812,7 @@ fn a_stopped_zone_loses_the_head_of_an_update_before_the_replay() {
     add_other(&manager);
     with_records(&manager, "mail IN A 192.0.2.25\n");
     manager
+        .zones()
         .submit_update(
             command("e1", update(&[0, 1, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04mail")),
             200,
@@ -18484,6 +18821,7 @@ fn a_stopped_zone_loses_the_head_of_an_update_before_the_replay() {
     let mut alias = vec![0, 5, 0, 1, 0, 0, 1, 0x2c, 0, 17];
     alias.extend_from_slice(b"\x02ns\x07example\x04test\x00");
     manager
+        .zones()
         .submit_update(command("e2", update(&alias, b"\x04mail")), 201)
         .unwrap();
     drop(manager);
@@ -18498,8 +18836,12 @@ fn a_stopped_zone_loses_the_head_of_an_update_before_the_replay() {
     live.publish(crate::command::tests::served_of(&manager, running));
     let snapshot = manager.snapshot_of(running).unwrap();
     let mx = update_in(OTHER, &mx_to(b"\x07example\x04test\x00"), b"\x02mx");
-    manager.submit_update(command_other("o1", mx), 250).unwrap();
+    manager
+        .zones()
+        .submit_update(command_other("o1", mx), 250)
+        .unwrap();
     let replayed = manager
+        .zones()
         .replay_and_publish(snapshot, |snapshot| {
             live.publish(snapshot);
             Ok::<(), crate::command::CommandError>(())
@@ -18513,7 +18855,9 @@ fn a_stopped_zone_loses_the_head_of_an_update_before_the_replay() {
         &[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 26],
         b"\x04more",
     );
-    let refused = manager.submit_update(command_other("o2", next), 300);
+    let refused = manager
+        .zones()
+        .submit_update(command_other("o2", next), 300);
     assert!(
         matches!(
             &refused,
@@ -18551,22 +18895,30 @@ fn need_each_other(manager: &ConfigManager) {
     let delete_alias = || [0, 5, 0, 255, 0, 0, 0, 0, 0, 0];
     let address = |last: u8| [0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last];
     manager
+        .zones()
         .submit_update(command("e1", update(&delete_alias(), b"\x04mail")), 200)
         .unwrap();
     manager
+        .zones()
         .submit_update(command("e2", update(&address(25), b"\x04mail")), 201)
         .unwrap();
     let mx = update_in(OTHER, &mx_to(b"\x07example\x04test\x00"), b"\x02mx");
-    manager.submit_update(command_other("o1", mx), 202).unwrap();
+    manager
+        .zones()
+        .submit_update(command_other("o1", mx), 202)
+        .unwrap();
     let alias = update_in(OTHER, &delete_alias(), b"\x04mail");
     manager
+        .zones()
         .submit_update(command_other("o2", alias), 203)
         .unwrap();
     let other_address = update_in(OTHER, &address(26), b"\x04mail");
     manager
+        .zones()
         .submit_update(command_other("o3", other_address), 204)
         .unwrap();
     manager
+        .zones()
         .submit_update(command("e3", update(&mx_to(OTHER), b"\x02mx")), 205)
         .unwrap();
 }
@@ -18598,6 +18950,7 @@ fn the_zone_left_out_keeps_the_reason_of_the_whole_set() {
         b"\x02mx",
     );
     manager
+        .zones()
         .submit_update(command_in("third", "t-mx", third_mx), 210)
         .unwrap();
     forward_under_deleted_cuts(&manager, &["third"]);
@@ -18628,6 +18981,7 @@ fn leaving_a_zone_out_keeps_the_zones_of_the_passes() {
         b"\x01k",
     );
     manager
+        .zones()
         .submit_update(command_in("fourth", "f1", k), 210)
         .unwrap();
     forward_under_deleted_cuts(&manager, &["third"]);
@@ -18641,6 +18995,7 @@ fn leaving_a_zone_out_keeps_the_zones_of_the_passes() {
         b"\x02k2",
     );
     manager
+        .zones()
         .submit_update(command_in("fourth", "f2", k2), 300)
         .unwrap();
     assert!(holds_name(&live, "k.fourth.test") && holds_name(&live, "k2.fourth.test"));
@@ -18652,6 +19007,7 @@ fn leaving_a_zone_out_keeps_the_zones_of_the_passes() {
 fn an_unsettled_head_stays_unsettled_through_the_replay() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -18669,7 +19025,9 @@ fn an_unsettled_head_stays_unsettled_through_the_replay() {
     });
     assert_eq!(replayed.replayed, [(example_test(), 1)]);
     assert!(serves(&live, "a"));
-    let refused = manager.submit_update(command("u2", add("b", 2)), 300);
+    let refused = manager
+        .zones()
+        .submit_update(command("u2", add("b", 2)), 300);
     assert!(
         matches!(
             &refused,
@@ -18684,9 +19042,11 @@ fn an_unsettled_head_stays_unsettled_through_the_replay() {
 fn damaged_journal() -> tempfile::TempDir {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 201)
         .unwrap();
     drop(manager);
@@ -18721,7 +19081,7 @@ fn a_stopped_zone_stays_stopped_through_a_generation() {
     generation(&manager, "note", note(), 300);
     assert_eq!(stop_of(&live), Some(Some(reason.clone())));
     assert_eq!(
-        manager.zone_states(&live.snapshot()),
+        manager.zones().zone_states(&live.snapshot()),
         [(
             example_test(),
             ZoneState::Stopped,
@@ -18743,7 +19103,7 @@ fn a_stopped_zone_stays_stopped_through_a_generation() {
         310,
     );
     assert_eq!(stop_of(&live), None);
-    assert!(manager.zone_states(&live.snapshot()).is_empty());
+    assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
     generation(
         &manager,
         "again",
@@ -18789,7 +19149,9 @@ fn a_stopped_zone_takes_no_update() {
     let (manager, _live, replayed) = restarted(&dir);
     assert_eq!(replayed.stopped.len(), 1);
     std::fs::rename(journal(&dir), journal(&dir).with_extension("aside")).unwrap();
-    let refused = manager.submit_update(command("u3", add("c", 3)), 300);
+    let refused = manager
+        .zones()
+        .submit_update(command("u3", add("c", 3)), 300);
     assert!(
         matches!(&refused, Err(UpdateFailed::Failed { reason }) if reason.contains("stopped")),
         "{refused:?}"
@@ -18885,6 +19247,7 @@ fn every_path_holds_an_aname_behind_a_forward_to_node_toml() {
     let mut narrow = manager.snapshot_of(running).unwrap();
     narrow.node = crate::node::Node::default();
     let refused = manager
+        .zones()
         .replay_and_publish(narrow, |_| Ok::<(), CommandError>(()))
         .expect_err("a narrow node.toml");
     refusal(refused);
@@ -18945,6 +19308,7 @@ fn every_path_refuses_an_aname_behind_a_forward_under_a_narrow_node_toml() {
     alias.extend_from_slice(b"\x02lb\x07example\x03net\x00");
     let update = |name: &str| command_other(name, update_in(OTHER, &alias, b"\x01t"));
     let refused = manager
+        .zones()
         .submit_update(update("u-narrow"), 200)
         .expect_err("the default allow_recursion");
     assert_eq!(refused.rcode(), Rcode::REFUSED, "{refused}");
@@ -18962,7 +19326,10 @@ fn every_path_refuses_an_aname_behind_a_forward_under_a_narrow_node_toml() {
         210,
     );
     assert_eq!(
-        manager.submit_update(update("u-open"), 220).unwrap(),
+        manager
+            .zones()
+            .submit_update(update("u-open"), 220)
+            .unwrap(),
         UpdateDone::Applied
     );
     generation_of_files(
@@ -19045,6 +19412,7 @@ fn an_update_reads_a_stopped_zone_by_its_name() {
         );
         for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
             manager
+                .zones()
                 .submit_update(command(name, add(label, last)), 200)
                 .unwrap();
         }
@@ -19059,8 +19427,9 @@ fn an_update_reads_a_stopped_zone_by_its_name() {
         assert_eq!(replayed.stopped.len(), usize::from(damaged));
         let mut alias = vec![0, 5, 0, 1, 0, 0, 1, 0x2c, 0, 22];
         alias.extend_from_slice(b"\x03www\x03lab\x07example\x04test\x00");
-        let outcome =
-            manager.submit_update(command_other("o1", update_in(OTHER, &alias, b"\x01t")), 300);
+        let outcome = manager
+            .zones()
+            .submit_update(command_other("o1", update_in(OTHER, &alias, b"\x01t")), 300);
         if damaged {
             assert_eq!(outcome.unwrap(), UpdateDone::Applied);
         } else {
@@ -19080,9 +19449,11 @@ fn a_records_edit_after_an_update_leaves_the_zone_its_files() {
     crate::command::hand_edit::uncheck_hand_edits();
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 201)
         .unwrap();
     with_records(&manager, "host IN A 192.0.2.80\n");
@@ -19100,7 +19471,7 @@ fn a_records_edit_after_an_update_leaves_the_zone_its_files() {
         Some(None),
         "a later generation does not stop it"
     );
-    let statuses = manager.zone_states(&live.snapshot());
+    let statuses = manager.zones().zone_states(&live.snapshot());
     assert_eq!(statuses.len(), 1);
     assert_eq!(statuses[0].0, example_test());
     assert_eq!(statuses[0].1, ZoneState::AtFiles);
@@ -19119,7 +19490,7 @@ fn a_records_edit_after_an_update_leaves_the_zone_its_files() {
         310,
     );
     assert!(
-        manager.zone_states(&live.snapshot()).is_empty(),
+        manager.zones().zone_states(&live.snapshot()).is_empty(),
         "the zone went with its status"
     );
     assert!(
@@ -19143,6 +19514,7 @@ fn a_journal_with_no_first_revision_leaves_the_zone_its_files() {
     };
     Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -19152,26 +19524,27 @@ fn a_journal_with_no_first_revision_leaves_the_zone_its_files() {
     assert!(replayed.at_files[0].1.contains("made while"));
     assert_eq!(stop_of(&live), Some(None));
     assert!(!serves(&live, "a"));
-    let states = manager.zone_states(&live.snapshot());
+    let states = manager.zones().zone_states(&live.snapshot());
     assert_eq!(states.len(), 1, "{states:?}");
     assert!(states[0].2.contains("made while"), "{}", states[0].2);
     // An update that the zone refuses leaves the state.
     assert!(
         manager
+            .zones()
             .submit_update(command("u2", add("b", 2)), 290)
             .is_err()
     );
-    assert_eq!(manager.zone_states(&live.snapshot()).len(), 1);
+    assert_eq!(manager.zones().zone_states(&live.snapshot()).len(), 1);
 
     // An update that the zone accepts ends the state, even one that changes nothing: here the
     // journal is gone.
     std::fs::remove_file(journal(&dir)).unwrap();
     let nothing = update(&[0, 1, 0, 255, 0, 0, 0, 0, 0, 0], b"\x04none");
     assert!(matches!(
-        manager.submit_update(command("u3", nothing), 300),
+        manager.zones().submit_update(command("u3", nothing), 300),
         Ok(UpdateDone::Unchanged)
     ));
-    assert!(manager.zone_states(&live.snapshot()).is_empty());
+    assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
 }
 
 /// A listed journal that the ledger knows to be short of an answered update stops the zone: the
@@ -19182,9 +19555,11 @@ fn a_listed_journal_short_of_the_ledger_stops_the_zone() {
     crate::command::hand_edit::uncheck_hand_edits();
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 201)
         .unwrap();
     with_records(&manager, "host IN A 192.0.2.80\n");
@@ -19232,6 +19607,7 @@ fn a_zone_at_its_files_loses_the_head_of_an_update_before_the_replay() {
         b"\x04more",
     );
     manager
+        .zones()
         .submit_update(command_other("o1", more), 200)
         .unwrap();
     drop(manager);
@@ -19239,13 +19615,16 @@ fn a_zone_at_its_files_loses_the_head_of_an_update_before_the_replay() {
         generation(manager, "note", note(), 250);
         hand_made_journal(&dir);
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 260)
             .unwrap();
     });
     assert_eq!(replayed.replayed, [(other_test(), 1)]);
     assert_eq!(replayed.at_files.len(), 1, "{:?}", replayed.stopped);
     assert!(replayed.at_files[0].1.contains("made while"));
-    let refused = manager.submit_update(command("u2", add("b", 2)), 300);
+    let refused = manager
+        .zones()
+        .submit_update(command("u2", add("b", 2)), 300);
     assert!(
         matches!(
             &refused,
@@ -19263,9 +19642,11 @@ fn an_unplaced_journal_short_of_the_ledger_stops_the_zone() {
     let (dir, manager, _live) = serving();
     hand_made_journal(&dir);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 201)
         .unwrap();
     drop(manager);
@@ -19291,6 +19672,7 @@ fn a_ledger_that_cannot_be_read_stops_an_unplaced_journal() {
     let (dir, manager, _live) = serving();
     hand_made_journal(&dir);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -19322,6 +19704,7 @@ fn a_listed_journal_is_not_cut_and_must_be_its_own() {
     crate::command::hand_edit::uncheck_hand_edits();
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     with_records(&manager, "host IN A 192.0.2.80\n");
@@ -19395,6 +19778,7 @@ fn a_witness_past_the_end_stops_a_journal_at_its_files() {
     // Listed, with a head past the end.
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     with_records(&manager, "host IN A 192.0.2.80\n");
@@ -19425,6 +19809,7 @@ fn a_witness_past_the_end_stops_a_journal_at_its_files() {
     let (dir, manager, _live) = serving();
     hand_made_journal(&dir);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -19445,6 +19830,7 @@ fn a_witness_past_the_end_stops_a_journal_at_its_files() {
     let (dir, manager, _live) = serving();
     hand_made_journal(&dir);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -19459,9 +19845,11 @@ fn a_witness_past_the_end_stops_a_journal_at_its_files() {
     // ledger knows.
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 201)
         .unwrap();
     let path = journal(&dir);
@@ -19487,21 +19875,23 @@ fn a_generation_after_an_update_names_the_zone_at_its_files() {
     crate::command::hand_edit::uncheck_hand_edits();
     let (_dir, manager, live) = serving();
     add_other(&manager);
-    assert!(manager.zone_states(&live.snapshot()).is_empty());
+    assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
     let more = update_in(
         OTHER,
         &[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 26],
         b"\x04more",
     );
     manager
+        .zones()
         .submit_update(command_other("o1", more), 200)
         .unwrap();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 201)
         .unwrap();
-    assert!(manager.zone_states(&live.snapshot()).is_empty());
+    assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
     generation_of_files(&manager, "note", note(), 250);
-    let states = manager.zone_states(&live.snapshot());
+    let states = manager.zones().zone_states(&live.snapshot());
     let ids: Vec<&str> = states.iter().map(|(id, _, _)| id.as_str()).collect();
     assert_eq!(ids, ["example-test", "other-test"]);
     for (_, state, reason) in &states {
@@ -19513,7 +19903,7 @@ fn a_generation_after_an_update_names_the_zone_at_its_files() {
     }
     // A generation with the replay serves both zones replayed again, at its heads.
     with_records(&manager, "host IN A 192.0.2.80\n");
-    let states = manager.zone_states(&live.snapshot());
+    let states = manager.zones().zone_states(&live.snapshot());
     assert!(states.is_empty(), "{states:?}");
 
     // A zone made again over its kept journal: no head and no reason of the start name it,
@@ -19547,7 +19937,7 @@ fn a_generation_after_an_update_names_the_zone_at_its_files() {
         ]),
         310,
     );
-    let states = manager.zone_states(&live.snapshot());
+    let states = manager.zones().zone_states(&live.snapshot());
     let example = states
         .iter()
         .find(|(id, _, _)| *id == example_test())
@@ -19565,6 +19955,7 @@ fn a_later_listing_names_its_own_reason() {
     let (dir, manager, _live) = serving();
     hand_made_journal(&dir);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -19572,7 +19963,7 @@ fn a_later_listing_names_its_own_reason() {
     assert_eq!(replayed.at_files.len(), 1);
     assert!(replayed.at_files[0].1.contains("made while"));
     with_records(&manager, "host IN A 192.0.2.80\n");
-    let states = manager.zone_states(&live.snapshot());
+    let states = manager.zones().zone_states(&live.snapshot());
     assert_eq!(states.len(), 1, "{states:?}");
     assert_eq!(states[0].1, ZoneState::AtFiles);
     assert!(states[0].2.contains("unmarked"), "{}", states[0].2);
@@ -19584,11 +19975,12 @@ fn a_later_listing_names_its_own_reason() {
 fn a_listed_zone_is_named_for_its_listing() {
     let (_dir, manager, live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
     generation(&manager, "back", Payload::Rollback { to: 1 }, 300);
-    let states = manager.zone_states(&live.snapshot());
+    let states = manager.zones().zone_states(&live.snapshot());
     assert_eq!(states.len(), 1, "{states:?}");
     assert_eq!(states[0].1, ZoneState::AtFiles);
     assert!(states[0].2.contains("unmarked"), "{}", states[0].2);
@@ -19602,11 +19994,12 @@ fn a_head_names_the_zone_only_under_a_later_revision() {
     let first = live.revision();
     generation(&manager, "note", note(), 250);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 300)
         .unwrap();
-    assert!(manager.zone_states(&live.snapshot()).is_empty());
+    assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
     let older = crate::command::tests::served_of(&manager, first);
-    assert!(manager.zone_states(&older).is_empty());
+    assert!(manager.zones().zone_states(&older).is_empty());
 }
 
 /// A head of an earlier revision is named at its files unless the record of the revision marks
@@ -19616,6 +20009,7 @@ fn a_head_names_the_zone_only_under_a_later_revision() {
 fn only_marks_at_the_head_unlisted_leave_an_earlier_head_unnamed() {
     let (_dir, manager, live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager
@@ -19678,9 +20072,11 @@ fn a_checkpoint_then_another_zones_generation_leaves_the_zone_taking_updates() {
     // Past one transaction the zone is due, so the tick checkpoints it, as on the server.
     crate::set_checkpoint_limits_for_tests(&manager, 1, u64::MAX);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 201)
         .unwrap();
     let ran = manager.run_one_due_checkpoint(210, std::time::Instant::now(), false);
@@ -19694,15 +20090,16 @@ fn a_checkpoint_then_another_zones_generation_leaves_the_zone_taking_updates() {
     };
     generation(&manager, "off", other_meta(false), 250);
     generation(&manager, "on", other_meta(true), 260);
-    let states = manager.zone_states(&live.snapshot());
+    let states = manager.zones().zone_states(&live.snapshot());
     assert!(states.is_empty(), "{states:?}");
     manager
+        .zones()
         .submit_update(command("u3", add("c", 3)), 300)
         .unwrap();
-    assert!(manager.zone_states(&live.snapshot()).is_empty());
+    assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
     // Past the checkpoint, a generation of the files alone lacks u3, so it names the zone.
     generation_of_files(&manager, "note", note(), 310);
-    let states = manager.zone_states(&live.snapshot());
+    let states = manager.zones().zone_states(&live.snapshot());
     assert_eq!(states.len(), 1, "{states:?}");
     assert_eq!(states[0].1, ZoneState::AtFiles);
     assert!(
@@ -19737,10 +20134,12 @@ fn an_unsettled_zone_is_named() {
         100,
     );
     let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.submit_update(command("u1", add("a", 1)), 200)
+        manager
+            .zones()
+            .submit_update(command("u1", add("a", 1)), 200)
     }));
     assert!(first.is_err());
-    let states = manager.zone_states(&live.snapshot());
+    let states = manager.zones().zone_states(&live.snapshot());
     assert_eq!(states.len(), 1, "{states:?}");
     assert_eq!(states[0].1, ZoneState::Unsettled);
     assert!(states[0].2.contains("did not finish"), "{}", states[0].2);
@@ -19753,6 +20152,7 @@ fn an_unsettled_zone_is_named() {
 fn damage_the_ledger_does_not_know_is_reported_as_damage() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -19784,6 +20184,7 @@ fn damage_the_ledger_does_not_know_is_reported_as_damage() {
 fn a_header_cut_short_is_moved_aside_only_where_nothing_marks_it() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
@@ -19805,6 +20206,7 @@ fn a_header_cut_short_is_moved_aside_only_where_nothing_marks_it() {
     assert!(!path.exists());
     assert!(path.with_extension("jnl.torn").exists(), "moved aside");
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 300)
         .unwrap();
 }
@@ -19816,6 +20218,7 @@ fn a_header_cut_short_is_moved_aside_only_where_nothing_marks_it() {
 fn a_journal_behind_a_link_to_nothing_stops_the_zone() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -19839,6 +20242,7 @@ fn a_journal_behind_a_link_to_nothing_stops_the_zone() {
 fn a_zones_directory_behind_a_link_to_nothing_stops_the_zone() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -19881,7 +20285,9 @@ fn the_start_recovers_and_then_replays_an_update() {
         100,
     );
     let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.submit_update(command("u1", add("a", 1)), 200)
+        manager
+            .zones()
+            .submit_update(command("u1", add("a", 1)), 200)
     }));
     assert!(first.is_err());
     drop(manager);
@@ -19893,6 +20299,7 @@ fn the_start_recovers_and_then_replays_an_update() {
     assert_eq!(replayed.replayed, [(example_test(), 1)]);
     assert!(serves(&live, "a"));
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 300)
         .unwrap();
 }
@@ -19904,6 +20311,7 @@ fn the_start_recovers_and_then_replays_an_update() {
 fn a_transaction_that_does_not_replay_leaves_the_journal_as_it_was() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -19954,7 +20362,10 @@ fn a_replay_that_breaks_a_check_across_files_stops_the_zone() {
         150,
     );
     let delete = update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
-    manager.submit_update(command("u1", delete), 200).unwrap();
+    manager
+        .zones()
+        .submit_update(command("u1", delete), 200)
+        .unwrap();
     let forward = || {
         crate::command::tests::replace(
             "server.toml",
@@ -20013,6 +20424,7 @@ fn a_replay_that_breaks_a_check_across_files_stops_the_zone() {
 fn the_start_cuts_a_torn_append() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -20031,6 +20443,7 @@ fn the_start_cuts_a_torn_append() {
     );
     assert!(serves(&live, "a"));
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 300)
         .unwrap();
 }
@@ -20055,6 +20468,7 @@ fn a_journal_that_cannot_be_replayed_stops_the_zone() {
         let (dir, manager, _live) = serving();
         for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
             manager
+                .zones()
                 .submit_update(command(name, add(label, last)), 200)
                 .unwrap();
         }
@@ -20091,6 +20505,7 @@ fn a_journal_against_its_marks_or_listed_is_not_replayed() {
     // Marked at the next generation, then replaced by another journal of the same zone.
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
@@ -20125,6 +20540,7 @@ fn a_journal_against_its_marks_or_listed_is_not_replayed() {
     };
     Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
@@ -20186,6 +20602,7 @@ fn a_journal_against_its_marks_or_listed_is_not_replayed() {
 fn a_head_past_the_end_of_the_journal_stops_the_zone() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);
@@ -20240,6 +20657,7 @@ fn a_hand_edit_at_the_serial_of_the_journal_is_refused() {
     for marked in [false, true] {
         let (dir, manager, _live) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         let edit = || crate::command::tests::replace("zones/example-test/records.zone", &at_two);
@@ -20255,6 +20673,7 @@ fn a_hand_edit_at_the_serial_of_the_journal_is_refused() {
             generation(&manager, "edit", edit(), 300);
         }
         let error = manager
+            .zones()
             .submit_update(command("u2", add("b", 2)), 400)
             .expect_err("the file does not hold the journal");
         assert!(
@@ -20273,6 +20692,7 @@ fn a_hand_edit_at_the_serial_of_the_journal_is_refused() {
 fn nothing_is_decided_against_a_zone_that_lacks_its_journal() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation_of_files(&manager, "note", note(), 250);
@@ -20286,6 +20706,7 @@ fn nothing_is_decided_against_a_zone_that_lacks_its_journal() {
     let condition = Update::parse(&bytes).unwrap().into_owned();
     for (name, update) in [("delete", delete), ("condition", condition)] {
         let error = manager
+            .zones()
             .submit_update(command(name, update), 300)
             .expect_err("the zone lacks its journal");
         assert!(
@@ -20317,11 +20738,13 @@ fn a_missing_journal_written_after_its_marks_is_lost() {
     let record = manager.recorded_generation(running).unwrap().unwrap();
     assert_eq!(record.journals[0].head.sequence, 0, "marked at its header");
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     std::fs::remove_file(journal(&dir)).unwrap();
     manager.heads.lock().unwrap().clear();
     let error = manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 300)
         .expect_err("the marks name the journal");
     assert!(matches!(error, UpdateFailed::Failed { .. }), "{error}");
@@ -20345,10 +20768,12 @@ fn a_missing_journal_written_after_its_marks_is_lost() {
 fn a_journal_no_revision_marks_is_not_held_by_the_file() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager.heads.lock().unwrap().clear();
     let error = manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 300)
         .expect_err("the file lacks transaction 1");
     assert!(matches!(error, UpdateFailed::Failed { .. }), "{error}");
@@ -20375,6 +20800,7 @@ fn a_listed_zone_is_refused_whatever_its_journal_holds() {
     let record = manager.recorded_generation(running).unwrap().unwrap();
     assert_eq!(record.unmarked, ["example-test"]);
     let error = manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .expect_err("the zone is listed");
     assert!(matches!(error, UpdateFailed::Failed { .. }), "{error}");
@@ -20391,6 +20817,7 @@ fn a_record_that_does_not_decode_is_a_failure() {
         .control
         .stage_again_for_tests(&id("add-zone"), b"not a generation");
     let error = manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .expect_err("the record does not decode");
     assert!(matches!(error, UpdateFailed::Failed { .. }), "{error}");
@@ -20404,6 +20831,7 @@ fn an_update_before_the_first_publish_is_a_failure() {
     let (_dir, manager) = crate::command::tests::manager();
     let manager = manager.with_live(Arc::new(Live::starting()));
     let error = manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .expect_err("nothing is published");
     assert!(matches!(error, UpdateFailed::Failed { .. }), "{error}");
@@ -20434,6 +20862,7 @@ fn a_refusal_of_the_set_alone_is_refused() {
     let mut rest = vec![0, 5, 0, 1, 0, 0, 1, 0x2c, 0, 17];
     rest.extend_from_slice(b"\x02c8\x07example\x04test\x00");
     let error = manager
+        .zones()
         .submit_update(command("u1", update(&rest, b"\x02c7")), 200)
         .expect_err("nine links");
     assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
@@ -20471,6 +20900,7 @@ fn an_update_that_breaks_a_check_across_files_is_refused() {
     // Delete the NS set at iot.example.test: class ANY, type NS, no data.
     let delete = update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
     let error = manager
+        .zones()
         .submit_update(command("u1", delete), 200)
         .expect_err("the forward would land in the zone");
     assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
@@ -20535,6 +20965,7 @@ fn an_update_runs_the_zones_hook_alone() {
     );
     assert_eq!(commits.load(Ordering::SeqCst), 1);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     assert_eq!(commits.load(Ordering::SeqCst), 1, "the generation hook ran");
@@ -20565,12 +20996,12 @@ fn two_commands_of_one_update_get_two_ids() {
 fn the_same_add_sent_twice_applies_once_and_is_never_repeated() {
     let (_dir, manager, _live) = serving();
     let first = update_command(example_test(), add("a", 1), sender(), Transport::Tcp);
-    let outcome = manager.submit_update(first.clone(), 200);
+    let outcome = manager.zones().submit_update(first.clone(), 200);
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
     let second = update_command(example_test(), add("a", 1), sender(), Transport::Tcp);
-    let outcome = manager.submit_update(second, 210);
+    let outcome = manager.zones().submit_update(second, 210);
     assert_eq!(outcome.unwrap(), UpdateDone::Unchanged);
-    let outcome = manager.submit_update(first, 220);
+    let outcome = manager.zones().submit_update(first, 220);
     assert_eq!(outcome.unwrap(), UpdateDone::Repeated);
 }
 
@@ -20597,7 +21028,9 @@ fn a_rule_removed_while_an_update_waits_refuses_it() {
         let (dir, manager, _live) = serving();
         let edit = crate::command::tests::replace("zones/example-test/zone.toml", &zone_toml);
         generation(&manager, "rules", edit, 150);
-        let outcome = manager.submit_update(command("u1", add("a", 1)), 200);
+        let outcome = manager
+            .zones()
+            .submit_update(command("u1", add("a", 1)), 200);
         if applies {
             assert_eq!(outcome.unwrap(), UpdateDone::Applied, "{case}");
             continue;
@@ -20636,17 +21069,21 @@ fn a_deletion_of_a_name_reads_the_types_it_holds_under_the_lock() {
         let (_dir, manager, _live) = serving();
         let edit = crate::command::tests::replace("zones/example-test/zone.toml", rules);
         generation(&manager, "rules", edit, 150);
-        let outcome = manager.submit_update(command("a1", add("n", 1)), 200);
+        let outcome = manager
+            .zones()
+            .submit_update(command("a1", add("n", 1)), 200);
         assert_eq!(outcome.unwrap(), UpdateDone::Applied);
         if txt_first {
             let second = std::net::IpAddr::from([192, 0, 2, 2]);
             let txt = sent_by(command("t1", txt.clone()), second, Transport::Tcp);
             assert_eq!(
-                manager.submit_update(txt, 210).unwrap(),
+                manager.zones().submit_update(txt, 210).unwrap(),
                 UpdateDone::Applied
             );
         }
-        let outcome = manager.submit_update(command("d1", delete.clone()), 220);
+        let outcome = manager
+            .zones()
+            .submit_update(command("d1", delete.clone()), 220);
         match txt_first {
             true => {
                 let error = outcome.expect_err("the name holds a TXT set");
@@ -20680,6 +21117,7 @@ fn a_refused_update_still_finishes_what_an_earlier_writer_left() {
     let (manager, _live, _replayed) = restarted(&dir);
     let refused = sent_by(command("s1", add("c", 3)), stranger(), Transport::Tcp);
     let error = manager
+        .zones()
         .submit_update(refused, 600)
         .expect_err("no rule names it");
     assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
@@ -20712,21 +21150,31 @@ fn udp_without_its_rule_is_refused_under_the_lock() {
         )
     };
     assert!(refused(
-        manager.submit_update(over("u1", Transport::Udp), 200)
+        manager
+            .zones()
+            .submit_update(over("u1", Transport::Udp), 200)
     ));
     assert!(refused(
-        manager.submit_update(over("h1", Transport::Https), 200)
+        manager
+            .zones()
+            .submit_update(over("h1", Transport::Https), 200)
     ));
     let udp = format!("{ZONE_META}udp = true\n");
     let edit = crate::command::tests::replace("zones/example-test/zone.toml", &udp);
     generation(&manager, "udp", edit, 250);
-    let outcome = manager.submit_update(over("u2", Transport::Udp), 300);
+    let outcome = manager
+        .zones()
+        .submit_update(over("u2", Transport::Udp), 300);
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
     assert!(refused(
-        manager.submit_update(over("h2", Transport::Https), 300)
+        manager
+            .zones()
+            .submit_update(over("h2", Transport::Https), 300)
     ));
     assert!(refused(
-        manager.submit_update(over("h3", Transport::Http3), 300)
+        manager
+            .zones()
+            .submit_update(over("h3", Transport::Http3), 300)
     ));
 }
 
@@ -20740,10 +21188,12 @@ fn the_policy_refuses_before_the_stop() {
     assert_eq!(replayed.stopped.len(), 1);
     let stranger = sent_by(command("s1", add("c", 3)), stranger(), Transport::Tcp);
     let error = manager
+        .zones()
         .submit_update(stranger, 300)
         .expect_err("no rule names it");
     assert_eq!(error.rcode(), Rcode::REFUSED, "{error}");
     let error = manager
+        .zones()
         .submit_update(command("s2", add("c", 3)), 300)
         .expect_err("a stopped zone");
     assert!(
@@ -20767,12 +21217,15 @@ fn a_reused_id_is_told_apart_by_its_transport_not_its_sender() {
     assert_ne!(derived(&base), derived(&tls));
     let (_dir, manager, _live) = serving();
     assert_eq!(
-        manager.submit_update(base, 200).unwrap(),
+        manager.zones().submit_update(base, 200).unwrap(),
         UpdateDone::Applied
     );
-    let error = manager.submit_update(tls, 210).expect_err("another change");
+    let error = manager
+        .zones()
+        .submit_update(tls, 210)
+        .expect_err("another change");
     assert!(error.to_string().contains("another change"), "{error}");
-    let outcome = manager.submit_update(other, 220);
+    let outcome = manager.zones().submit_update(other, 220);
     assert_eq!(outcome.unwrap(), UpdateDone::Repeated);
     let row = manager.control.get(&id("x")).unwrap().unwrap();
     let address = stranger().to_string();
@@ -20801,7 +21254,9 @@ fn refuse_inserts(manager: &ConfigManager, table: &str) {
 fn an_update_whose_outcome_the_ledger_refuses_is_witnessed_by_its_place() {
     let (dir, manager, live) = serving();
     refuse_inserts(&manager, "journal_places");
-    let outcome = manager.submit_update(command("u1", add("a", 1)), 200);
+    let outcome = manager
+        .zones()
+        .submit_update(command("u1", add("a", 1)), 200);
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
     assert!(serves(&live, "a"));
     let row = manager.control.get(&id("u1")).unwrap().unwrap();
@@ -20816,7 +21271,9 @@ fn an_update_whose_outcome_the_ledger_refuses_is_witnessed_by_its_place() {
         .lock_for_tests()
         .execute_batch("DROP TRIGGER no_journal_places")
         .unwrap();
-    let outcome = manager.submit_update(command("u2", add("b", 2)), 210);
+    let outcome = manager
+        .zones()
+        .submit_update(command("u2", add("b", 2)), 210);
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
     let next = JournalPlace {
         journal: place.journal,
@@ -20842,7 +21299,9 @@ fn an_update_whose_outcome_the_ledger_refuses_is_witnessed_by_its_place() {
 fn a_short_frame_of_a_witnessed_update_stops_the_zone() {
     let (dir, manager, _live) = serving();
     refuse_inserts(&manager, "journal_places");
-    let outcome = manager.submit_update(command("u1", add("a", 1)), 200);
+    let outcome = manager
+        .zones()
+        .submit_update(command("u1", add("a", 1)), 200);
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
     manager
         .control
@@ -20871,6 +21330,7 @@ fn an_update_with_no_witness_answers_servfail() {
     refuse_inserts(&manager, "journal_places");
     refuse_inserts(&manager, "journal_highest");
     let error = manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .expect_err("no witness");
     assert_eq!(error.rcode(), Rcode::SERVFAIL, "{error}");
@@ -20911,7 +21371,10 @@ fn an_update_is_asked_under_the_lock_before_anything_is_made() {
             assert!(manager.applier.held_for_tests(), "asked under the lock");
             wanted
         };
-        let outcome = manager.submit_update_while(command("u1", add("a", 1)), 300, &asked, &|| 300);
+        let outcome =
+            manager
+                .zones()
+                .submit_update_while(command("u1", add("a", 1)), 300, &asked, &|| 300);
         if wanted {
             assert_eq!(outcome.unwrap(), UpdateDone::Applied);
             assert!(journal(&dir).exists(), "made again");
@@ -20937,7 +21400,10 @@ fn an_update_that_nobody_waits_for_before_its_row_writes_nothing() {
         assert!(manager.applier.held_for_tests(), "asked under the lock");
         asked.fetch_add(1, Ordering::SeqCst) == 0
     };
-    let outcome = manager.submit_update_while(command("u1", add("a", 1)), 200, &wanted, &|| 200);
+    let outcome =
+        manager
+            .zones()
+            .submit_update_while(command("u1", add("a", 1)), 200, &wanted, &|| 200);
     assert!(
         matches!(outcome, Err(UpdateFailed::Abandoned)),
         "{outcome:?}"
@@ -20952,14 +21418,20 @@ fn an_update_that_nobody_waits_for_before_its_row_writes_nothing() {
 #[test]
 fn an_update_that_nobody_waits_for_under_the_lock_writes_nothing() {
     let (dir, manager, _live) = serving();
-    let outcome = manager.submit_update_while(command("u1", add("a", 1)), 200, &|| false, &|| 200);
+    let outcome =
+        manager
+            .zones()
+            .submit_update_while(command("u1", add("a", 1)), 200, &|| false, &|| 200);
     assert!(
         matches!(outcome, Err(UpdateFailed::Abandoned)),
         "{outcome:?}"
     );
     assert!(manager.control.get(&id("u1")).unwrap().is_none());
     assert!(!journal(&dir).exists());
-    let outcome = manager.submit_update_while(command("u2", add("a", 1)), 210, &|| true, &|| 210);
+    let outcome =
+        manager
+            .zones()
+            .submit_update_while(command("u2", add("a", 1)), 210, &|| true, &|| 210);
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
 }
 
@@ -20968,6 +21440,7 @@ fn an_update_that_nobody_waits_for_under_the_lock_writes_nothing() {
 fn a_reused_identifier_for_another_zone_is_refused() {
     let (_dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let other = Command {
@@ -20980,6 +21453,7 @@ fn a_reused_identifier_for_another_zone_is_refused() {
         ..command("u1", add("a", 1))
     };
     let error = manager
+        .zones()
         .submit_update(other, 210)
         .expect_err("another change");
     assert!(matches!(error, UpdateFailed::Failed { .. }), "{error}");
@@ -21010,6 +21484,7 @@ fn two_updates_get_two_identifiers() {
 fn a_clock_before_1970_is_refused() {
     let (dir, manager, _live) = serving();
     let error = manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), -5)
         .expect_err("the clock is wrong");
     assert!(matches!(error, UpdateFailed::Failed { .. }), "{error}");
@@ -21049,11 +21524,14 @@ fn a_publish_that_did_not_return_stops_the_zone() {
         100,
     );
     let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.submit_update(command("u1", add("a", 1)), 200)
+        manager
+            .zones()
+            .submit_update(command("u1", add("a", 1)), 200)
     }));
     assert!(first.is_err(), "the hook panicked");
     assert!(!holds_new_named(&live, "a.example.test"));
     let error = manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 210)
         .expect_err("the zone is unsettled");
     assert!(
@@ -21080,6 +21558,7 @@ fn holds_new_named(live: &Live, text: &str) -> bool {
 fn a_frame_replaced_at_the_same_sequence_is_refused() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let bytes = std::fs::read(journal(&dir)).unwrap();
@@ -21091,6 +21570,7 @@ fn a_frame_replaced_at_the_same_sequence_is_refused() {
     other.write(&mut replaced).unwrap();
     std::fs::write(journal(&dir), &replaced).unwrap();
     let error = manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 300)
         .expect_err("another frame at sequence 1");
     assert!(matches!(error, UpdateFailed::Failed { .. }), "{error}");
@@ -21120,6 +21600,7 @@ fn a_header_with_another_base_checksum_is_refused() {
     header([2; 32]).write(&mut bytes);
     std::fs::write(journal(&dir), &bytes).unwrap();
     let error = manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .expect_err("another base checksum");
     assert!(
@@ -21146,6 +21627,7 @@ fn a_missing_empty_journal_that_the_marks_name_is_remade() {
     generation(&manager, "note", note(), 150);
     std::fs::remove_file(journal(&dir)).unwrap();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let (_, reading) = Journal::open(
@@ -21168,6 +21650,7 @@ fn a_missing_empty_journal_that_the_marks_name_is_remade() {
 fn a_zone_made_again_is_not_held_by_the_head_of_the_zone_before() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let delete = |name: &str| Payload::DeleteFile {
@@ -21195,6 +21678,7 @@ fn a_zone_made_again_is_not_held_by_the_head_of_the_zone_before() {
     );
     assert_eq!(
         manager
+            .zones()
             .submit_update(command("u2", add("b", 2)), 300)
             .unwrap(),
         UpdateDone::Applied
@@ -21218,7 +21702,9 @@ fn refused_and_stopped(
     if files_alone {
         return reason.contains("lost");
     }
-    let states = manager.zone_states(&manager.live().unwrap().snapshot());
+    let states = manager
+        .zones()
+        .zone_states(&manager.live().unwrap().snapshot());
     reason.contains("is stopped")
         && reason.contains(words)
         && states.iter().any(|(id, state, why)| {
@@ -21241,11 +21727,13 @@ fn a_journal_lost_before_an_unrelated_generation_is_lost() {
     for files_alone in [false, true] {
         let (dir, manager, _live) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         std::fs::remove_file(journal(&dir)).unwrap();
         note_of(&manager, files_alone);
         let error = manager
+            .zones()
             .submit_update(command("u2", add("b", 2)), 300)
             .expect_err("this process wrote the journal");
         assert!(
@@ -21263,9 +21751,11 @@ fn a_journal_lost_before_an_unrelated_generation_is_lost() {
 fn an_earlier_frame_replaced_is_refused() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 210)
         .unwrap();
     let bytes = std::fs::read(journal(&dir)).unwrap();
@@ -21280,6 +21770,7 @@ fn an_earlier_frame_replaced_is_refused() {
     assert_eq!(rewritten, kept, "the last frame is the same");
     std::fs::write(journal(&dir), &replaced).unwrap();
     let error = manager
+        .zones()
         .submit_update(command("u3", add("c", 3)), 300)
         .expect_err("frame 1 is another frame");
     assert!(
@@ -21311,6 +21802,7 @@ fn a_journal_that_lost_the_mark_of_its_revision_is_refused() {
     .unwrap();
     generation(&manager, "note", note(), 150);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let bytes = std::fs::read(journal(&dir)).unwrap();
@@ -21320,6 +21812,7 @@ fn a_journal_that_lost_the_mark_of_its_revision_is_refused() {
     rewritten.extend_from_slice(&bytes[length..]);
     std::fs::write(journal(&dir), &rewritten).unwrap();
     let error = manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 300)
         .expect_err("the mark of the revision is gone");
     assert!(
@@ -21340,6 +21833,7 @@ fn a_journal_cut_below_the_head_of_its_marks_is_refused() {
     // it was made under is recorded by hand.
     let (elsewhere, other, _other_live) = serving();
     other
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let bytes = std::fs::read(journal(&elsewhere)).unwrap();
@@ -21366,6 +21860,7 @@ fn a_journal_cut_below_the_head_of_its_marks_is_refused() {
     let (_, length) = Header::read(&bytes).unwrap();
     std::fs::write(journal(&dir), &bytes[..length]).unwrap();
     let error = manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 300)
         .expect_err("the marks name transaction 1");
     assert!(
@@ -21385,6 +21880,7 @@ fn a_journal_replaced_after_a_generation_is_lost() {
     for files_alone in [false, true] {
         let (dir, manager, _live) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         std::fs::remove_file(journal(&dir)).unwrap();
@@ -21400,6 +21896,7 @@ fn a_journal_replaced_after_a_generation_is_lost() {
         other.write(&mut bytes);
         std::fs::write(journal(&dir), &bytes).unwrap();
         let error = manager
+            .zones()
             .submit_update(command("u2", add("b", 2)), 300)
             .expect_err("this process wrote another journal");
         assert!(
@@ -21417,6 +21914,7 @@ fn a_journal_replaced_after_a_generation_is_lost() {
 fn a_header_rewritten_with_a_cut_is_refused() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let bytes = std::fs::read(journal(&dir)).unwrap();
@@ -21430,6 +21928,7 @@ fn a_header_rewritten_with_a_cut_is_refused() {
     rewritten.extend_from_slice(&bytes[length..]);
     std::fs::write(journal(&dir), &rewritten).unwrap();
     let error = manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 300)
         .expect_err("another header");
     assert!(
@@ -21471,6 +21970,7 @@ fn a_generation_whose_commit_panics_keeps_the_heads() {
         100,
     );
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let delete = |name: &str| Payload::DeleteFile {
@@ -21490,6 +21990,7 @@ fn a_generation_whose_commit_panics_keeps_the_heads() {
     assert_eq!(live.revision(), 1, "the snapshot before is still served");
     std::fs::remove_file(journal(&dir)).unwrap();
     let error = manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 300)
         .expect_err("the zone served lacks its journal");
     assert!(
@@ -21509,6 +22010,7 @@ fn a_journal_cut_to_the_place_of_the_head_is_lost() {
     for files_alone in [false, true] {
         let (dir, manager, _live) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         let bytes = std::fs::read(journal(&dir)).unwrap();
@@ -21531,6 +22033,7 @@ fn a_journal_cut_to_the_place_of_the_head_is_lost() {
             "marked at its anchor"
         );
         let error = manager
+            .zones()
             .submit_update(command("u2", add("b", 2)), 300)
             .expect_err("another history");
         assert!(
@@ -21610,6 +22113,7 @@ fn an_append_names_its_write_or_its_sync() {
         let (_dir, manager, _live) = serving();
         hook.with(|fail| fail.set(true));
         let error = manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .expect_err("the append fails");
         assert!(
@@ -21627,6 +22131,7 @@ fn an_append_names_its_write_or_its_sync() {
 fn an_append_names_its_place_and_its_stage() {
     let (dir, manager, live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 100)
         .unwrap();
     let revision = live.snapshot().revision;
@@ -22248,6 +22753,7 @@ fn a_listed_zone_with_its_last_journal_missing_keeps_its_update() {
     for (case, waits) in cases {
         let (dir, manager, _live) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         with_records(&manager, "host IN A 192.0.2.80\n");
@@ -22560,7 +23066,9 @@ fn an_update_whose_publish_panicked_is_finished_at_the_next_start() {
         100,
     );
     let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.submit_update(command("u1", add("a", 1)), 200)
+        manager
+            .zones()
+            .submit_update(command("u1", add("a", 1)), 200)
     }));
     assert!(first.is_err());
     assert_eq!(
@@ -22577,6 +23085,7 @@ fn an_update_whose_publish_panicked_is_finished_at_the_next_start() {
     // A retry of the command gets the answer of a change that was made.
     assert_eq!(
         restarted
+            .zones()
             .submit_update(command("u1", add("a", 1)), 400)
             .unwrap(),
         UpdateDone::Repeated
@@ -22733,6 +23242,7 @@ fn a_journal_cut_under_a_new_id_is_read() {
 fn a_missing_journal_of_a_listed_zone_keeps_the_command_waiting() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
@@ -23124,7 +23634,7 @@ impl Million {
     fn apply(&mut self, name: &str, update: Update<'static>) -> std::time::Duration {
         let command = Self::command(name, update);
         let now = self.tick();
-        let (took, done) = timed(|| self.manager.submit_update(command, now));
+        let (took, done) = timed(|| self.manager.zones().submit_update(command, now));
         assert_eq!(done.expect("an update"), UpdateDone::Applied);
         took
     }
@@ -23229,7 +23739,7 @@ fn measure_step_three() {
                 let name = format!("nothing-{transactions}-{run}");
                 let command = Million::command(&name, Million::unchanged());
                 let now = million.tick();
-                let (took, done) = timed(|| million.manager.submit_update(command, now));
+                let (took, done) = timed(|| million.manager.zones().submit_update(command, now));
                 assert_eq!(done.expect("an update"), UpdateDone::Unchanged);
                 took
             })
@@ -23407,11 +23917,13 @@ fn pruned_before_the_ledger() -> (tempfile::TempDir, [u8; 16]) {
     let (dir, manager, _live) = serving();
     for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2), ("u3", "c", 3)] {
         manager
+            .zones()
             .submit_update(command(name, add(label, last)), 200)
             .unwrap();
     }
     made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
     manager
+        .zones()
         .submit_update(command("u4", add("d", 4)), 310)
         .unwrap();
     let journal = manager.control.places_of(&id("u4")).unwrap()[0].journal;
@@ -23441,6 +23953,7 @@ fn a_start_takes_the_base_of_a_file_that_a_prune_raised() {
     let row = manager.control.journal(journal).unwrap().unwrap();
     assert_eq!(row.base, 3);
     manager
+        .zones()
         .submit_update(command("u5", add("e", 5)), 400)
         .unwrap();
     assert!(serves(&live, "e"));
@@ -23487,11 +24000,13 @@ fn checkpointed_at_three() -> (tempfile::TempDir, [u8; 16]) {
     let (dir, manager, _live) = serving();
     for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2), ("u3", "c", 3)] {
         manager
+            .zones()
             .submit_update(command(name, add(label, last)), 200)
             .unwrap();
     }
     made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
     manager
+        .zones()
         .submit_update(command("u4", add("d", 4)), 310)
         .unwrap();
     let journal = manager.control.places_of(&id("u4")).unwrap()[0].journal;
@@ -23596,9 +24111,11 @@ fn a_listed_zone_keeps_the_rule_of_the_base() {
         crate::command::hand_edit::uncheck_hand_edits();
         let (dir, manager, _live) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         manager
+            .zones()
             .submit_update(command("u2", add("b", 2)), 201)
             .unwrap();
         with_records(&manager, "host IN A 192.0.2.80\n");
@@ -23658,11 +24175,13 @@ fn a_raised_file_with_another_head_leaves_the_command_waiting() {
     let (dir, manager, _live) = serving();
     for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2), ("u3", "c", 3)] {
         manager
+            .zones()
             .submit_update(command(name, add(label, last)), 200)
             .unwrap();
     }
     made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
     manager
+        .zones()
         .submit_update(command("u4", add("d", 4)), 310)
         .unwrap();
     // A revision that marks the head at 4.
@@ -23900,7 +24419,7 @@ fn a_start_that_does_not_publish_keeps_the_base_of_the_ledger() {
     let manager = stopped(&dir);
     let running = manager.generations.current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
-    let failed = manager.replay_and_publish(snapshot, |_| {
+    let failed = manager.zones().replay_and_publish(snapshot, |_| {
         // Any error, for a publish that fails.
         Err(crate::command::CommandError::Moved { base: 0 })
     });
@@ -23929,11 +24448,15 @@ fn a_raised_file_whose_replay_breaks_a_check_across_files_keeps_the_base() {
         150,
     );
     manager
+        .zones()
         .submit_update(command("u0", add("a", 1)), 190)
         .unwrap();
     made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 195));
     let delete = update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
-    manager.submit_update(command("u1", delete), 200).unwrap();
+    manager
+        .zones()
+        .submit_update(command("u1", delete), 200)
+        .unwrap();
     let journal_id = manager.control.places_of(&id("u1")).unwrap()[0].journal;
     let forward = crate::command::tests::replace(
         "server.toml",
@@ -24024,6 +24547,7 @@ fn checkpointed_then(after: u64) -> (tempfile::TempDir, ConfigManager, Arc<Live>
         ("u5", "e", 5),
     ] {
         manager
+            .zones()
             .submit_update(command(name, add(label, last)), 200)
             .unwrap();
     }
@@ -24038,6 +24562,7 @@ fn checkpointed_then(after: u64) -> (tempfile::TempDir, ConfigManager, Arc<Live>
         );
     }
     manager
+        .zones()
         .submit_update(command("u6", add("f", 6)), 400)
         .unwrap();
     let journal = manager.control.places_of(&id("u6")).unwrap()[0].journal;
@@ -24083,7 +24608,10 @@ fn copy_of(dir: &tempfile::TempDir) -> std::path::PathBuf {
 }
 
 fn records_version(manager: &ConfigManager) -> Option<String> {
-    manager.zone_view()?.records_version(&example_test())
+    manager
+        .zones()
+        .zone_view()?
+        .records_version(&example_test())
 }
 
 /// The prune drops the frames behind every kept revision. The ledger takes the new base, and
@@ -24145,6 +24673,7 @@ fn a_due_journal_is_pruned_behind_its_kept_revisions() {
         "and a start does not"
     );
     manager
+        .zones()
         .submit_update(command("u7", add("g", 7)), 500)
         .unwrap();
     for label in ["a", "e", "f", "g"] {
@@ -24236,6 +24765,7 @@ fn an_update_during_the_copy_comes_with_the_last_step() {
     crate::command::prune::journal_prune::AFTER_COPY.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(|manager: &ConfigManager| {
             manager
+                .zones()
                 .submit_update(command("u7", add("g", 7)), 450)
                 .unwrap();
         }));
@@ -24270,6 +24800,7 @@ fn an_update_during_the_copy_comes_with_the_last_step() {
     );
     assert_eq!(journal_frames(&dir), (5, vec![6, 7]));
     manager
+        .zones()
         .submit_update(command("u8", add("h", 8)), 500)
         .unwrap();
     assert!(serves(&live, "g") && serves(&live, "h"));
@@ -24298,7 +24829,9 @@ fn an_update_goes_through_while_the_copy_runs() {
         });
         copying.wait();
         scope.spawn(|| {
-            let sent = manager.submit_update(command("u7", add("g", 7)), 450);
+            let sent = manager
+                .zones()
+                .submit_update(command("u7", add("g", 7)), 450);
             let _ = done.send(sent.is_ok());
         });
         let during = landed.recv_timeout(std::time::Duration::from_secs(20));
@@ -24514,6 +25047,7 @@ fn two_zones_due_one_damaged() -> (tempfile::TempDir, ConfigManager) {
         ("u5", "e", 5),
     ] {
         manager
+            .zones()
             .submit_update(command(name, add(label, last)), 200)
             .unwrap();
     }
@@ -24526,6 +25060,7 @@ fn two_zones_due_one_damaged() -> (tempfile::TempDir, ConfigManager) {
         ("o5", b"\x02h5", 15),
     ] {
         manager
+            .zones()
             .submit_update(
                 command_other(name, update_in(OTHER, &address(last), owner)),
                 200,
@@ -24544,9 +25079,11 @@ fn two_zones_due_one_damaged() -> (tempfile::TempDir, ConfigManager) {
         );
     }
     manager
+        .zones()
         .submit_update(command("u6", add("f", 6)), 400)
         .unwrap();
     manager
+        .zones()
         .submit_update(
             command_other("o6", update_in(OTHER, &address(16), b"\x02h6")),
             400,
@@ -24767,6 +25304,7 @@ fn a_failed_sync_after_the_rename_holds_the_zone_until_the_start() {
         Some(Head::Unsettled { known: place })
     );
     let refused = manager
+        .zones()
         .submit_update(command("u7", add("g", 7)), 500)
         .unwrap_err();
     assert!(
@@ -24945,6 +25483,7 @@ fn renamed_and_changed(
         "{reason}"
     );
     let refused = manager
+        .zones()
         .submit_update(command("u7", add("g", 7)), 500)
         .unwrap_err();
     assert!(
@@ -25006,6 +25545,7 @@ fn a_generation_stops_a_zone_whose_journal_differs_from_its_head() {
         };
         if differs.is_some() {
             let refused = manager
+                .zones()
                 .submit_update(command("u7", add("g", 7)), 500)
                 .unwrap_err();
             assert!(
@@ -25047,6 +25587,7 @@ fn a_generation_stops_a_zone_whose_journal_differs_from_its_head() {
             "{case}"
         );
         let refused = manager
+            .zones()
             .submit_update(command("u8", add("h", 8)), 520)
             .unwrap_err();
         assert!(
@@ -25235,6 +25776,7 @@ fn a_copy_that_does_not_read_back_gives_the_prune_up() {
             crate::command::prune::journal_prune::AFTER_COPY.with(|hook| {
                 *hook.borrow_mut() = Some(Box::new(|manager: &ConfigManager| {
                     manager
+                        .zones()
                         .submit_update(command("u7", add("g", 7)), 450)
                         .unwrap();
                 }));
@@ -25351,11 +25893,13 @@ fn an_update_goes_through_while_the_copy_is_checked() {
         checking.wait();
         scope.spawn(|| {
             let address = [0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, 31];
-            let other = manager.submit_update(
+            let other = manager.zones().submit_update(
                 command_other("o1", update_in(OTHER, &address, b"\x02h1")),
                 460,
             );
-            let own = manager.submit_update(command("u7", add("g", 7)), 460);
+            let own = manager
+                .zones()
+                .submit_update(command("u7", add("g", 7)), 460);
             let _ = done.send((other.is_ok(), own.is_ok()));
         });
         let during = landed.recv_timeout(std::time::Duration::from_secs(20));
@@ -25375,6 +25919,7 @@ fn an_update_goes_through_while_the_copy_is_checked() {
     assert_eq!(journal_frames(&dir), (5, vec![6, 7]));
     assert!(serves(&live, "g"));
     manager
+        .zones()
         .submit_update(command("u8", add("h", 8)), 500)
         .unwrap();
     assert!(serves(&live, "h"));

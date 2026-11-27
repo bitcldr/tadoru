@@ -535,6 +535,7 @@ fn a_frozen_stub_deleted_and_made_again_is_published_frozen() {
             .and_then(zone::Zone::frozen);
         assert!(frozen.is_some(), "{when:?}: published frozen");
         let refused = manager
+            .zones()
             .submit_update(command("u2", add("b", 8)), 230)
             .unwrap_err();
         assert!(matches!(refused, UpdateFailed::Frozen { .. }), "{refused}");
@@ -738,6 +739,7 @@ fn a_stub_made_again_over_a_journal_still_takes_no_change() {
     ]);
     generation(&manager, "primary", primary, 100);
     let done = manager
+        .zones()
         .submit_update(command("u1", add("a", 7)), 110)
         .unwrap();
     assert_eq!(done, UpdateDone::Applied);
@@ -931,6 +933,7 @@ fn the_first_write_to_a_journal_with_no_row_ties_its_history_to_its_zone() {
     ]);
     generation(&manager, "primary", primary, 100);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 7)), 110)
         .unwrap();
     let bytes = std::fs::read(manager.journal_path(&example_test())).unwrap();
@@ -946,6 +949,7 @@ fn the_first_write_to_a_journal_with_no_row_ties_its_history_to_its_zone() {
     );
     assert!(manager.control.journal(journal).unwrap().is_none());
     manager
+        .zones()
         .submit_update(command("u2", add("b", 8)), 120)
         .unwrap();
     let row = manager.control.journal(journal).unwrap().unwrap();

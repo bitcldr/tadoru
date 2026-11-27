@@ -95,7 +95,7 @@ pub async fn stale_for(
     if against.tags.is_empty() {
         return Ok(refused());
     }
-    let identity = match config.viewed_identity(base) {
+    let identity = match config.zones().viewed_identity(base) {
         Some(identity) => Some(identity),
         None => {
             if Instant::now() >= deadline {

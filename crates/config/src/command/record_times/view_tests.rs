@@ -47,6 +47,7 @@ fn view(manager: &ConfigManager) -> Arc<super::super::view::ZoneView> {
 fn the_view_gives_the_times_with_their_change() {
     let (_dir, manager, _live) = two_zones();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     let rows = view(&manager)
@@ -73,6 +74,7 @@ fn a_change_makes_a_new_map_for_its_zone_alone() {
     let (_dir, manager, _live) = two_zones();
     let before = Arc::clone(&view(&manager).times_of(&other()).unwrap().rows);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     let after = Arc::clone(&view(&manager).times_of(&other()).unwrap().rows);
@@ -85,11 +87,13 @@ fn a_change_makes_a_new_map_for_its_zone_alone() {
 fn a_write_that_fails_drops_the_map_from_the_view() {
     let (_dir, manager, _live) = two_zones();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     assert!(view(&manager).times_of(&example()).is_some(), "control");
     FAIL_WRITES.with(|fail| fail.set(true));
     manager
+        .zones()
         .submit_update(command("u2", add("b", 8)), 210)
         .unwrap();
     FAIL_WRITES.with(|fail| fail.set(false));
@@ -106,6 +110,7 @@ fn a_write_that_fails_drops_the_map_from_the_view() {
 fn a_map_of_another_version_gives_no_times() {
     let (_dir, manager, _live) = two_zones();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     {
@@ -170,6 +175,7 @@ fn measure_the_copy_of_a_large_map() {
         }
         let started = std::time::Instant::now();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 9)), 400)
             .unwrap();
         took.push(format!(

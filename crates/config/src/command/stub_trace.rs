@@ -6,6 +6,7 @@
 
 use super::ConfigManager;
 use super::zone_files::freeze::Held;
+use crate::command::ZonesHandle;
 
 /// What the look for a trace of a journal under an id found: a trace, or a look that failed, each
 /// in the words of the look. A look that failed counts as a trace for every writer, so each fails
@@ -30,15 +31,17 @@ impl Trace {
     }
 }
 
-impl ConfigManager {
+impl ZonesHandle<'_> {
     /// Whether the id `id` holds a trace of a journal, for the read of one zone: the look of
     /// [`ConfigManager::journal_trace`], which every writer meets, and a look that fails counts as
     /// a trace. It takes no lock of the applier, so a change can land between it and a write, and
     /// the writer looks again under its lock.
-    pub fn holds_journal_trace(&self, id: &zone::ZoneId) -> bool {
-        self.journal_trace(id).is_some()
+    pub fn holds_journal_trace(self, id: &zone::ZoneId) -> bool {
+        self.manager.journal_trace(id).is_some()
     }
+}
 
+impl ConfigManager {
     /// The first trace of a journal under the id `id`, or `None` where there is none:
     ///
     /// 1. a freeze state that is not free;

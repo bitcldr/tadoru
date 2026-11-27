@@ -556,7 +556,7 @@ impl crate::command::Locked<'_> {
         let states = self
             .live
             .as_ref()
-            .map(|live| self.zone_states(&live.snapshot()))
+            .map(|live| self.zones().zone_states(&live.snapshot()))
             .unwrap_or_default();
         let waiters = self.waiters();
         for id in ids {

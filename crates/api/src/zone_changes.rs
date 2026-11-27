@@ -186,7 +186,7 @@ pub async fn create(
         if let Some(answer) = repeated(&state, &headers, &identity, &caller, deadline).await {
             return answer;
         }
-        let Some(view) = state.config.zone_view() else {
+        let Some(view) = state.config.zones().zone_view() else {
             return unpublished();
         };
         let base = view.snapshot.revision;
@@ -759,7 +759,7 @@ pub async fn delete(
         if let Some(answer) = repeated(&state, &headers, &identity, &caller, deadline).await {
             return answer;
         }
-        let Some(view) = state.config.zone_view() else {
+        let Some(view) = state.config.zones().zone_view() else {
             return unpublished();
         };
         let base = view.snapshot.revision;
@@ -935,7 +935,7 @@ pub async fn patch(
         }
         #[cfg(test)]
         tests::VIEW_READS.with(|reads| reads.set(reads.get() + 1));
-        let Some(view) = state.config.zone_view() else {
+        let Some(view) = state.config.zones().zone_view() else {
             return unpublished();
         };
         let base = view.snapshot.revision;
@@ -3421,7 +3421,7 @@ mod tests {
             drop((router, manager));
             four_zones_as(Role::Operator)
         };
-        let before = manager.zone_view().unwrap();
+        let before = manager.zones().zone_view().unwrap();
         turn_into_a_stub(&manager);
         let revision = manager.generations().current().unwrap().unwrap();
         stale_view(&manager, &before);
@@ -3446,7 +3446,7 @@ mod tests {
             drop((router, manager));
             four_zones_as(Role::Operator)
         };
-        let before = manager.zone_view().unwrap();
+        let before = manager.zones().zone_view().unwrap();
         let (status, _, answer) =
             call(&router, send("DELETE", "/api/zones/static-zone", &[], "")).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
@@ -3574,7 +3574,7 @@ mod tests {
     #[tokio::test]
     async fn a_deletion_whose_files_cannot_be_listed_submits_nothing() {
         let (_dir, router, manager) = four_zones_as(Role::Operator);
-        let view = manager.zone_view().unwrap();
+        let view = manager.zones().zone_view().unwrap();
         let mut snapshot = (*view.snapshot).clone();
         snapshot.revision = 999;
         config::publish_view_for_tests(

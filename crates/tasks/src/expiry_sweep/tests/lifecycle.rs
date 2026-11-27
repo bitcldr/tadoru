@@ -321,6 +321,7 @@ async fn the_route_reads_what_the_scheduler_saw() {
     let id = id("example-test");
     let row = |now: i64| {
         let version = manager
+            .zones()
             .zone_view()
             .and_then(|view| view.records_version(&id));
         api::expiry::row_of(
@@ -452,6 +453,7 @@ async fn a_publish_between_the_reads_leaves_no_version() {
     let id = id("example-test");
     let row = || {
         let version = manager
+            .zones()
             .zone_view()
             .and_then(|view| view.records_version(&id));
         api::expiry::row_of(
@@ -496,6 +498,7 @@ async fn a_comment_moves_the_version_and_the_reason_follows_it() {
     let now = i64::try_from(T).unwrap();
     let row = |now: i64| {
         let version = manager
+            .zones()
             .zone_view()
             .and_then(|view| view.records_version(&id));
         api::expiry::row_of(
@@ -510,6 +513,7 @@ async fn a_comment_moves_the_version_and_the_reason_follows_it() {
     // route gives no reason of the records before, until the task looks again, and then the reason
     // again.
     let before = manager
+        .zones()
         .zone_view()
         .and_then(|view| view.records_version(&id))
         .unwrap();
@@ -525,6 +529,7 @@ async fn a_comment_moves_the_version_and_the_reason_follows_it() {
     )
     .await;
     let after_note = manager
+        .zones()
         .zone_view()
         .and_then(|view| view.records_version(&id))
         .unwrap();
@@ -561,6 +566,7 @@ async fn a_refusal_of_newer_records_gives_no_reason_to_the_older_version() {
     let id = id("example-test");
     let older = served(&live);
     let v1 = manager
+        .zones()
         .zone_view()
         .and_then(|view| view.records_version(&id))
         .unwrap();
@@ -619,6 +625,7 @@ async fn a_refusal_of_newer_records_gives_no_reason_to_the_older_version() {
     release.send(()).unwrap();
     let current = || {
         let version = manager
+            .zones()
             .zone_view()
             .and_then(|view| view.records_version(&id));
         api::expiry::row_of(

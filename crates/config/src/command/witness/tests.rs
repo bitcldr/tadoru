@@ -100,15 +100,17 @@ fn replay(
 ) -> Result<Replayed, CommandError> {
     let running = manager.generations.current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
-    manager.replay_and_publish(snapshot, |snapshot| match lands {
-        true => {
-            live.publish(snapshot);
-            Ok(())
-        }
-        false => Err(CommandError::Storage(state::StoreError::Refused {
-            problem: String::from("the test stops the start before its publish"),
-        })),
-    })
+    manager
+        .zones()
+        .replay_and_publish(snapshot, |snapshot| match lands {
+            true => {
+                live.publish(snapshot);
+                Ok(())
+            }
+            false => Err(CommandError::Storage(state::StoreError::Refused {
+                problem: String::from("the test stops the start before its publish"),
+            })),
+        })
 }
 
 /// Add the zone `label.test` at serial `serial` through a generation, as an edit of the
@@ -254,6 +256,7 @@ fn the_first_start_seeds_each_zone_that_serves_and_writes_the_mark() {
 fn the_seed_takes_the_serial_of_the_replayed_journal() {
     let (dir, manager, live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let (head, _) = served(&live, "example-test");
@@ -270,9 +273,11 @@ fn the_seed_takes_the_serial_of_the_replayed_journal() {
     // A damaged journal stops its zone, which gets no row.
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 201)
         .unwrap();
     drop(manager);

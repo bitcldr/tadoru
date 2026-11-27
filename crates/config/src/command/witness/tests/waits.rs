@@ -115,6 +115,7 @@ pub(super) fn example_waiting_with(
 ) -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(
             crate::command::journal::updates::tests::command(
                 "u1",

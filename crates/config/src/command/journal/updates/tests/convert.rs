@@ -283,6 +283,7 @@ fn a_trace_under_the_id_that_a_zone_leaves_needs_a_new_id() {
     for target in [Target::StaticStub, learned()] {
         let (dir, manager, live) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 150)
             .unwrap();
         let refused = submitted(
@@ -526,6 +527,7 @@ fn a_look_that_fails_refuses_and_names_no_other_id() {
 fn after_a_move_the_journal_stays_and_a_rollback_brings_the_zone_back() {
     let (dir, manager, live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 150)
         .unwrap();
     let frames_before = super::stub_patch::frames(&dir);

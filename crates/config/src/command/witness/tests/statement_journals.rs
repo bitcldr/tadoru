@@ -35,6 +35,7 @@ fn a_cut_or_a_remake_of_a_damaged_journal_after_a_statement_stops_the_zone_again
         assert_eq!(stop_in(&live, "example-test"), Some(None));
         for (name, label, value) in [("u2", "b", 2), ("u3", "c", 3)] {
             manager
+                .zones()
                 .submit_update(command(name, add(label, value)), NOW + 110)
                 .unwrap();
         }
@@ -119,6 +120,7 @@ fn a_stated_gone_journal_takes_a_freeze_once_an_update_makes_it_again() {
     let refused = freeze("freeze-gone", NOW + 110).unwrap_err().to_string();
     assert!(refusal_names_the_update(&refused), "{refused}");
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), NOW + 120)
         .unwrap();
     assert!(matches!(

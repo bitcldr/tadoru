@@ -175,7 +175,7 @@ async fn a_record_read_past_the_deadline_is_out_of_time() {
     // A revision that the view of the zones does not hold, so the check reads its record.
     let base = [first, first + 1]
         .into_iter()
-        .find(|revision| manager.viewed_identity(*revision).is_none())
+        .find(|revision| manager.zones().viewed_identity(*revision).is_none())
         .expect("a revision that the view does not hold");
     let tag = crate::entity_tag::tag_of_for_tests(&manager, base);
     let against = crate::entity_tag::against(&headers(&[("if-match", tag.as_str())])).unwrap();

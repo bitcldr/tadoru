@@ -449,6 +449,7 @@ fn reported() -> (tempfile::TempDir, crate::ApiState, String) {
         )
         .unwrap();
     let version = manager
+        .zones()
         .zone_view()
         .and_then(|view| view.records_version(&zone::ZoneId::new("keyed-zone").unwrap()))
         .unwrap();

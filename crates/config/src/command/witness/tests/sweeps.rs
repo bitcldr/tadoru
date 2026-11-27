@@ -92,7 +92,9 @@ fn clock_with(wall: u64, gate: tadoru_core::Clock) -> (tempfile::TempDir, Shared
 /// The sweep of `example-test` at `CLOCK`.
 fn sweep(manager: &ConfigManager, now: i64) -> ExpiryOutcome {
     let (_clock_dir, clock) = clock_at(CLOCK);
-    manager.submit_record_expiry(&example_test(), &clock, now)
+    manager
+        .zones()
+        .submit_record_expiry(&example_test(), &clock, now)
 }
 
 fn example_test() -> zone::ZoneId {
@@ -206,7 +208,9 @@ fn a_sweep_with_nothing_due_writes_nothing() {
     // 2026-12-01T00:00:00Z, before every time of the zone.
     let (_clock_dir, clock) = clock_at(1_796_083_200);
     assert_eq!(
-        manager.submit_record_expiry(&example_test(), &clock, NOW + 10),
+        manager
+            .zones()
+            .submit_record_expiry(&example_test(), &clock, NOW + 10),
         ExpiryOutcome::Nothing
     );
     assert_eq!(changes(&dir), []);
@@ -329,7 +333,9 @@ fn the_clock_blocks_a_sweep_with_no_row() {
     for gate in [Clock::Wrong, Clock::Unconfirmed] {
         let (_clock_dir, clock) = clock_with(CLOCK, gate);
         assert_eq!(
-            manager.submit_record_expiry(&example_test(), &clock, NOW + 10),
+            manager
+                .zones()
+                .submit_record_expiry(&example_test(), &clock, NOW + 10),
             ExpiryOutcome::Blocked(ClockBlock::Gate(gate))
         );
     }
@@ -345,7 +351,9 @@ fn the_clock_blocks_a_sweep_with_no_row() {
         |_| tadoru_core::Clock::Synchronized,
     );
     assert_eq!(
-        manager.submit_record_expiry(&example_test(), &incoherent, NOW + 10),
+        manager
+            .zones()
+            .submit_record_expiry(&example_test(), &incoherent, NOW + 10),
         ExpiryOutcome::Blocked(ClockBlock::Unsampled)
     );
     // A clock whose file is lost while a zone relies on it holds until the resume.
@@ -357,20 +365,26 @@ fn the_clock_blocks_a_sweep_with_no_row() {
         |_| tadoru_core::Clock::Synchronized,
     );
     assert!(matches!(
-        manager.submit_record_expiry(&example_test(), &held, NOW + 10),
+        manager
+            .zones()
+            .submit_record_expiry(&example_test(), &held, NOW + 10),
         ExpiryOutcome::Blocked(ClockBlock::Held(_))
     ));
     let (_stopped_dir, stopped) = clock_at(CLOCK);
     stopped.stop().unwrap().unwrap();
     assert_eq!(
-        manager.submit_record_expiry(&example_test(), &stopped, NOW + 10),
+        manager
+            .zones()
+            .submit_record_expiry(&example_test(), &stopped, NOW + 10),
         ExpiryOutcome::Blocked(ClockBlock::Gone(zone_store::zone_clock::ClockGone::Stopped))
     );
     assert_eq!(changes(&dir), []);
     assert!(sweeps(&manager).is_empty());
     let (_clock_dir, assumed) = clock_with(CLOCK, Clock::Assumed);
     assert!(matches!(
-        manager.submit_record_expiry(&example_test(), &assumed, NOW + 10),
+        manager
+            .zones()
+            .submit_record_expiry(&example_test(), &assumed, NOW + 10),
         ExpiryOutcome::Removed { .. }
     ));
 }
@@ -403,7 +417,9 @@ fn the_sweep_holds_the_lock_of_the_clock_through_its_writes() {
         });
     }
     assert!(matches!(
-        manager.submit_record_expiry(&example_test(), &clock, NOW + 10),
+        manager
+            .zones()
+            .submit_record_expiry(&example_test(), &clock, NOW + 10),
         ExpiryOutcome::Removed { .. }
     ));
     assert_eq!(
@@ -420,7 +436,11 @@ fn a_zone_passed_over_gets_no_row() {
     let (dir, manager, _live) = timed();
     let (_clock_dir, clock) = clock_at(CLOCK);
     assert_eq!(
-        manager.submit_record_expiry(&zone::ZoneId::new("other-test").unwrap(), &clock, NOW + 10),
+        manager.zones().submit_record_expiry(
+            &zone::ZoneId::new("other-test").unwrap(),
+            &clock,
+            NOW + 10
+        ),
         ExpiryOutcome::Passed(PassedOver::NotHeld)
     );
     manager
@@ -432,7 +452,9 @@ fn a_zone_passed_over_gets_no_row() {
         )
         .unwrap();
     assert_eq!(
-        manager.submit_record_expiry(&example_test(), &clock, NOW + 10),
+        manager
+            .zones()
+            .submit_record_expiry(&example_test(), &clock, NOW + 10),
         ExpiryOutcome::Passed(PassedOver::Frozen)
     );
     assert_eq!(changes(&dir), []);
@@ -458,7 +480,9 @@ fn a_zone_passed_over_gets_no_row() {
         NOW + 6,
     );
     assert_eq!(
-        manager.submit_record_expiry(&example_test(), &clock, NOW + 10),
+        manager
+            .zones()
+            .submit_record_expiry(&example_test(), &clock, NOW + 10),
         ExpiryOutcome::Passed(PassedOver::ExpiryOff)
     );
 }
@@ -655,7 +679,9 @@ fn a_row_of_the_witness_that_does_not_write_writes_no_frame() {
         // The next sweep at a later clock, which `new` is due at too, so its content is not the
         // content of a row that the failed write left.
         let (_later_dir, later) = clock_at(LATER);
-        let next = manager.submit_record_expiry(&example_test(), &later, NOW + 20);
+        let next = manager
+            .zones()
+            .submit_record_expiry(&example_test(), &later, NOW + 20);
         match (committed, reload_fails) {
             (false, _) => {
                 assert_eq!(row_serial(&manager), Some(2));
@@ -704,7 +730,7 @@ fn an_append_that_fails_waits_for_the_next_start() {
         // A first sweep makes the journal, so the faults act on an append to a journal there.
         let (_early_dir, early) = clock_at(EARLY);
         assert!(matches!(
-            manager.submit_record_expiry(&example_test(), &early, NOW + 5),
+            manager.zones().submit_record_expiry(&example_test(), &early, NOW + 5),
             ExpiryOutcome::Removed {
                 removed: 1,
                 from,
@@ -836,7 +862,9 @@ fn an_append_that_the_journal_refuses_fails_the_row() {
     assert_eq!(changes(&dir), []);
     assert!(holds(&live, "old"));
     let (_later_dir, later) = clock_at(LATER);
-    let next = manager.submit_record_expiry(&example_test(), &later, NOW + 20);
+    let next = manager
+        .zones()
+        .submit_record_expiry(&example_test(), &later, NOW + 20);
     assert!(
         matches!(
             next,
@@ -968,7 +996,9 @@ fn a_panic_inside_a_sweep_leaves_the_clock_whole() {
     let (_clock_dir, clock) = clock_at(CLOCK);
     armed.store(true, Ordering::SeqCst);
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.submit_record_expiry(&example_test(), &clock, NOW + 10)
+        manager
+            .zones()
+            .submit_record_expiry(&example_test(), &clock, NOW + 10)
     }));
     assert!(panicked.is_err(), "the zones hook panicked");
     assert!(!clock.locked());
@@ -1014,6 +1044,7 @@ fn a_zone_at_its_files_unsettled_or_off_is_passed_over() {
         ExpiryOutcome::Passed(PassedOver::AtFiles)
     );
     manager
+        .zones()
         .submit_update(command("u1", add("x", 9)), NOW + 20)
         .unwrap();
     assert!(matches!(

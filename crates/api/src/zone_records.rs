@@ -1,7 +1,7 @@
 //! The change of records through the API, `POST /api/zones/{id}/records`.
 //!
 //! A change states the records that the operator wants, in seven lists, and the journal path of
-//! the zone applies it, under a key that names it ([`config::ConfigManager::submit_record_change`]).
+//! the zone applies it, under a key that names it ([`config::ZonesHandle::submit_record_change`]).
 //! This module reads the request alone ([`request`]), before any lock, and gives each answer that
 //! no row of the key keeps as a [`RecordProblem`]. A stored answer goes out as the row keeps it.
 
@@ -300,7 +300,7 @@ async fn settled(
         if let Some(stall) = stall {
             stall.wait();
         }
-        config.record_repeat(&sent, now_seconds())
+        config.zones().record_repeat(&sent, now_seconds())
     });
     match tokio::time::timeout_at(deadline, looking).await {
         Ok(Ok(RecordRepeat::Settled(answer))) => Some(answer),
@@ -520,7 +520,9 @@ async fn submitted(
         let _place = place;
         let _keep = keep;
         let still = || still_wanted(&wanted, deadline);
-        config.submit_record_change(&sent, &now_seconds, &still, &now_seconds)
+        config
+            .zones()
+            .submit_record_change(&sent, &now_seconds, &still, &now_seconds)
     });
     match tokio::time::timeout_at(deadline, working).await {
         Ok(Ok(RecordChangeOutcome::Answered(answer))) => answer::response_of(answer, id),

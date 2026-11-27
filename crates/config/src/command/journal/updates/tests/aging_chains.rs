@@ -217,6 +217,7 @@ fn timed_journal(damaged: bool) -> (tempfile::TempDir, u64) {
     );
     let marked = manager.generations.current().unwrap().unwrap();
     manager
+        .zones()
         .submit_update(command("u1", add("x", 9)), 200)
         .unwrap();
     generation(&manager, "note-1", note_at("one"), 210);
@@ -234,7 +235,10 @@ fn timed_journal(damaged: bool) -> (tempfile::TempDir, u64) {
         ("u4", update_of(&[address("web", 81, 254, 0)])),
         ("u5", add("z", 7)),
     ] {
-        manager.submit_update(command(name, update), 230).unwrap();
+        manager
+            .zones()
+            .submit_update(command(name, update), 230)
+            .unwrap();
     }
     generation(&manager, "note-2", note_at("two"), 250);
     drop(manager);
@@ -485,6 +489,7 @@ fn journal_of(changes: &[zone::Change]) -> tempfile::TempDir {
         100,
     );
     manager
+        .zones()
         .submit_update(command("u1", add("x", 9)), 200)
         .unwrap();
     generation(&manager, "note-1", note_at("one"), 210);

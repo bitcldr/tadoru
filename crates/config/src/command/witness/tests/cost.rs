@@ -100,7 +100,7 @@ fn run(synced: bool) -> (Vec<Duration>, Duration) {
         );
         let now = NOW + 10 + i64::try_from(index).unwrap();
         let started = Instant::now();
-        let done = manager.submit_update(command, now);
+        let done = manager.zones().submit_update(command, now);
         times.push(started.elapsed());
         assert_eq!(done.unwrap(), UpdateDone::Applied);
     }

@@ -112,13 +112,16 @@ fn a_statement_that_it_is_frozen_appends_one_freeze_frame() {
     let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
     replayed.unwrap();
     assert_eq!(stop_in(&live, "example-test"), Some(None));
-    let answered = manager.submit_update(command("u7", add("d", 4)), NOW + 110);
+    let answered = manager
+        .zones()
+        .submit_update(command("u7", add("d", 4)), NOW + 110);
     assert!(
         matches!(answered, Err(crate::command::UpdateFailed::Frozen { .. })),
         "{answered:?}"
     );
     super::thaws::thaw(&manager, "example-test", NOW + 120, false).unwrap();
     manager
+        .zones()
         .submit_update(command("u8", add("d", 4)), NOW + 130)
         .unwrap();
 }
@@ -269,6 +272,7 @@ fn a_statement_reports_a_stop_of_the_replay_first() {
             b"\x03iot",
         );
         manager
+            .zones()
             .submit_update(command("u9", delete), NOW + 62)
             .unwrap();
         if forward {

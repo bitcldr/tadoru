@@ -136,7 +136,7 @@ async fn a_new_zone_takes_the_day_of_its_clock() {
     ] {
         let (_dir, _router, manager) = four_zones_as(Role::Operator);
         with_defaults(&manager, table);
-        let view = manager.zone_view().unwrap();
+        let view = manager.zones().zone_view().unwrap();
         let asked: super::NewZone = serde_json::from_str(&format!(
             r#"{{"id": "home-arpa", "name": "home.arpa", "serial": "{scheme}"}}"#
         ))

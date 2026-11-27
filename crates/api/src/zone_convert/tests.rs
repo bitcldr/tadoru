@@ -755,7 +755,7 @@ fn view_at_running(manager: &config::ConfigManager, view: &config::command::view
 #[tokio::test]
 async fn the_applier_refuses_in_the_words_of_the_route() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
-    let view = manager.zone_view().unwrap();
+    let view = manager.zones().zone_view().unwrap();
     add_stubs(&manager);
     view_at_running(&manager, &view);
     let (status, answer) = convert(&router, "static-zone", &moved(learned(), "lab"), &[]).await;
@@ -770,7 +770,7 @@ async fn the_applier_refuses_in_the_words_of_the_route() {
         "{answer}"
     );
 
-    let view = manager.zone_view().unwrap();
+    let view = manager.zones().zone_view().unwrap();
     manager
         .submit(
             config::Command {

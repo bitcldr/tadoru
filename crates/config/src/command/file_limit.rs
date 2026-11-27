@@ -165,6 +165,7 @@ fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
         )
         .expect("an edit keeps the count");
     manager
+        .zones()
         .submit_update(
             crate::command::journal::updates::tests::command(
                 "u1",

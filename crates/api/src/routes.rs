@@ -1017,8 +1017,8 @@ async fn health(
 
     // On a blocking thread too: the zones read the record of the revision from the disk.
     let config = std::sync::Arc::clone(&state.config);
-    let served = std::sync::Arc::clone(&snapshot);
-    let zones = match tokio::task::spawn_blocking(move || config.zone_states(&served)).await {
+    let snap = std::sync::Arc::clone(&snapshot);
+    let zones = match tokio::task::spawn_blocking(move || config.zones().zone_states(&snap)).await {
         Ok(states) => zone_health(states),
         Err(error) => {
             tracing::warn!(error = %crate::problem::ended(&error), "the read of the zones for /health did not finish");
@@ -11377,6 +11377,7 @@ mod tests {
         std::fs::write(&journal, [0xaa; 200]).unwrap();
         let snapshot = manager.snapshot_of(live.revision()).unwrap();
         manager
+            .zones()
             .replay_and_publish(snapshot, |snapshot| {
                 live.publish(snapshot);
                 Ok::<(), CommandError>(())
@@ -16604,6 +16605,7 @@ mod tests {
         // The zone turned off, which the list names `off`, frozen in the snapshot too.
         let mut snapshot = (*live.snapshot()).clone();
         let frozen = manager
+            .zones()
             .zone_view()
             .unwrap()
             .snapshot

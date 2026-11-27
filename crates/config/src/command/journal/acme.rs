@@ -13,7 +13,10 @@ use tadoru_core::acme::{AcmeOutcome, is_acme_id};
 use tadoru_core::{ChangeOrigin, CommandId, CommandState};
 
 use super::updates::{UpdateDone, UpdateFailed};
-use crate::command::{Command, ConfigManager, Payload};
+#[cfg(test)]
+use crate::command::ConfigManager;
+use crate::command::ZonesHandle;
+use crate::command::{Command, Payload};
 use crate::cross_file::DNS01_LIFETIME;
 use crate::live::Snapshot;
 
@@ -379,7 +382,7 @@ pub(in crate::command) fn proves(
     Ok(row.state == CommandState::Activated && row.origin == origin && entry == added)
 }
 
-impl ConfigManager {
+impl ZonesHandle<'_> {
     /// The one entry point of [`Payload::AcmeRecord`]. It makes the whole command of
     /// `record` with `id`, an id of [`tadoru_core::acme::acme_id`] that the task wrote into its
     /// line first, and takes the journal change of an update, with the placement of the record or
@@ -393,7 +396,7 @@ impl ConfigManager {
     /// command takes its id. The task retries an add with the same id (`DNS01_TRIES` of the `acme`
     /// crate), and the 7 days cover those repeats. A caller that passes an id of its own is outside
     /// that guarantee.
-    pub fn submit_acme_record(&self, record: AcmeRecord, id: CommandId, now: i64) -> AcmeOutcome {
+    pub fn submit_acme_record(self, record: AcmeRecord, id: CommandId, now: i64) -> AcmeOutcome {
         if !is_acme_id(&id) {
             return AcmeOutcome::RefusedFinal(format!(
                 "{id} is not the id of an ACME record, acme: and 32 hex digits"
@@ -408,7 +411,10 @@ impl ConfigManager {
             revision: None,
             payload: Payload::AcmeRecord(record),
         };
-        outcome_of(self.submit_change(command, now, &|| true, &|| now), removal)
+        outcome_of(
+            self.manager.submit_change(command, now, &|| true, &|| now),
+            removal,
+        )
     }
 
     /// The answer to a try of the add `id` that the ledger holds already, from its row, under the
@@ -419,7 +425,7 @@ impl ConfigManager {
     /// of another command, or of another record, is refused for good, as the applier refuses it. A
     /// failed row whose reason does not read is unsettled, as the applier answers it.
     pub fn answer_acme_repeat(
-        &self,
+        self,
         id: &CommandId,
         zone: &str,
         owner: &str,
@@ -434,14 +440,14 @@ impl ConfigManager {
             action: AcmeAction::Add,
             digest: digest_of(zone, &owner, value),
         };
-        let _applying = match self.hold_applying() {
+        let _applying = match self.manager.hold_applying() {
             Ok(applying) => applying,
             Err(closed) => {
                 let error = crate::command::CommandError::from(closed);
                 return Some(AcmeOutcome::Unsettled(error.to_string()));
             }
         };
-        let (row, entry) = match self.control.acme_row(id) {
+        let (row, entry) = match self.manager.control.acme_row(id) {
             Ok(Some(found)) => found,
             Ok(None) => return None,
             Err(error) => return Some(AcmeOutcome::Unsettled(error.to_string())),
@@ -613,7 +619,7 @@ mod tests {
         let record = AcmeRecord::add(&live.load(), "example.test", value).unwrap();
         let add = acme_id();
         assert_eq!(
-            manager.submit_acme_record(record, add.clone(), now),
+            manager.zones().submit_acme_record(record, add.clone(), now),
             AcmeOutcome::Applied
         );
         add
@@ -665,7 +671,7 @@ mod tests {
             revision: None,
             payload: Payload::AcmeRecord(record),
         };
-        assert!(manager.submit_update(command.clone(), 200).is_err());
+        assert!(manager.zones().submit_update(command.clone(), 200).is_err());
         assert!(manager.submit(command, 200).is_err());
         assert!(txt(&live).is_empty(), "nothing went in");
     }
@@ -738,7 +744,9 @@ mod tests {
         let (_dir, manager, live) = serving();
         let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
         let add = acme_id();
-        let outcome = manager.submit_acme_record(record.clone(), add.clone(), 200);
+        let outcome = manager
+            .zones()
+            .submit_acme_record(record.clone(), add.clone(), 200);
         assert_eq!(outcome, AcmeOutcome::Applied);
         let set = txt(&live);
         assert_eq!((set.len(), set[0].ttl.seconds()), (1, DNS01_LIFETIME));
@@ -760,11 +768,14 @@ mod tests {
             record: Some(words),
         };
         assert_eq!(manager.control.held_adds().unwrap(), [holding]);
-        let again = manager.submit_acme_record(record, add.clone(), 210);
+        let again = manager.zones().submit_acme_record(record, add.clone(), 210);
         assert_eq!(again, AcmeOutcome::Applied, "a repeat");
 
         let removing = acme_id();
-        let outcome = manager.submit_acme_record(removal(VALUE, &add), removing.clone(), 220);
+        let outcome =
+            manager
+                .zones()
+                .submit_acme_record(removal(VALUE, &add), removing.clone(), 220);
         assert_eq!(outcome, AcmeOutcome::Applied);
         assert!(txt(&live).is_empty());
         assert!(!held(&manager, &add));
@@ -781,7 +792,9 @@ mod tests {
         };
         let before = serial(&live);
         let second = acme_id();
-        let outcome = manager.submit_acme_record(removal(VALUE, &add), second.clone(), 230);
+        let outcome = manager
+            .zones()
+            .submit_acme_record(removal(VALUE, &add), second.clone(), 230);
         assert_eq!(outcome, AcmeOutcome::Gone);
         assert_eq!((places(&second), serial(&live)), (0, before));
     }
@@ -803,7 +816,9 @@ mod tests {
             },
         );
         let refused = acme_id();
-        let outcome = manager.submit_acme_record(record, refused.clone(), 200);
+        let outcome = manager
+            .zones()
+            .submit_acme_record(record, refused.clone(), 200);
         let AcmeOutcome::RefusedFinal(reason) = outcome else {
             panic!("a name gone from acme_names is refused for good");
         };
@@ -824,20 +839,27 @@ mod tests {
             "acme:0123",
             "acme:0123456789ABCDEF0123456789ABCDEF",
         ] {
-            let outcome = manager.submit_acme_record(record.clone(), id(forged), 200);
+            let outcome = manager
+                .zones()
+                .submit_acme_record(record.clone(), id(forged), 200);
             assert!(matches!(outcome, AcmeOutcome::RefusedFinal(_)), "{forged}");
             assert_eq!(manager.control.get(&id(forged)).unwrap(), None, "{forged}");
         }
         let add = added(&manager, &live, VALUE);
         let again = AcmeRecord::add(&live.load(), "example.test", OTHER).unwrap();
-        let outcome = manager.submit_acme_record(again.clone(), add.clone(), 210);
+        let outcome = manager
+            .zones()
+            .submit_acme_record(again.clone(), add.clone(), 210);
         assert!(
             matches!(outcome, AcmeOutcome::RefusedFinal(_)),
             "an id used again"
         );
         assert_eq!(txt(&live).len(), 1);
         for (value, claimed) in [(OTHER, add.clone()), (VALUE, acme_id())] {
-            let refused = manager.submit_acme_record(removal(value, &claimed), acme_id(), 220);
+            let refused =
+                manager
+                    .zones()
+                    .submit_acme_record(removal(value, &claimed), acme_id(), 220);
             let AcmeOutcome::RefusedFinal(reason) = refused else {
                 panic!("{value}: an unproved removal is refused for good: {refused:?}");
             };
@@ -850,7 +872,9 @@ mod tests {
         // the entry point and where the row comes first.
         let taken = acme_id();
         change(&manager, taken.as_str(), Payload::Adopt);
-        let outcome = manager.submit_acme_record(again.clone(), taken.clone(), 215);
+        let outcome = manager
+            .zones()
+            .submit_acme_record(again.clone(), taken.clone(), 215);
         assert!(
             matches!(outcome, AcmeOutcome::RefusedFinal(_)),
             "{outcome:?}"
@@ -884,7 +908,9 @@ mod tests {
         for record in [record, removal(VALUE, &add)] {
             let tried = acme_id();
             for at in [310, 320] {
-                let outcome = manager.submit_acme_record(record.clone(), tried.clone(), at);
+                let outcome = manager
+                    .zones()
+                    .submit_acme_record(record.clone(), tried.clone(), at);
                 let AcmeOutcome::RefusedRetry(reason) = outcome else {
                     panic!("{at}: a frozen zone refuses for now: {outcome:?}");
                 };
@@ -910,7 +936,9 @@ mod tests {
                 crate::ThawSerial::AsWritten,
             )
             .unwrap();
-        let outcome = manager.submit_acme_record(removal(VALUE, &add), acme_id(), 340);
+        let outcome = manager
+            .zones()
+            .submit_acme_record(removal(VALUE, &add), acme_id(), 340);
         assert_eq!(outcome, AcmeOutcome::Applied);
         assert!(!held(&manager, &add));
 
@@ -923,7 +951,9 @@ mod tests {
             content: off.into(),
         };
         change(&manager, "turn-off", replace);
-        let outcome = manager.submit_acme_record(removal(VALUE, &add), acme_id(), 310);
+        let outcome = manager
+            .zones()
+            .submit_acme_record(removal(VALUE, &add), acme_id(), 310);
         let AcmeOutcome::RefusedRetry(reason) = outcome else {
             panic!("a zone turned off refuses for now: {outcome:?}");
         };
@@ -938,7 +968,9 @@ mod tests {
             delete("zones/example-test/records.zone"),
         ]);
         change(&manager, "delete-zone", gone);
-        let outcome = manager.submit_acme_record(removal(VALUE, &add), acme_id(), 320);
+        let outcome = manager
+            .zones()
+            .submit_acme_record(removal(VALUE, &add), acme_id(), 320);
         let AcmeOutcome::RefusedFinal(reason) = outcome else {
             panic!("a zone that is gone refuses for good: {outcome:?}");
         };
@@ -964,7 +996,9 @@ mod tests {
         let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
         let add = acme_id();
         for at in [200, 210] {
-            let outcome = manager.submit_acme_record(record.clone(), add.clone(), at);
+            let outcome = manager
+                .zones()
+                .submit_acme_record(record.clone(), add.clone(), at);
             assert!(
                 matches!(outcome, AcmeOutcome::Unsettled(_)),
                 "{at}: {outcome:?}"
@@ -993,7 +1027,7 @@ mod tests {
             .unwrap();
         let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
         let add = acme_id();
-        let outcome = manager.submit_acme_record(record, add.clone(), 200);
+        let outcome = manager.zones().submit_acme_record(record, add.clone(), 200);
         assert!(matches!(outcome, AcmeOutcome::Unsettled(_)), "{outcome:?}");
         manager
             .control
@@ -1001,7 +1035,10 @@ mod tests {
             .execute_batch("DROP TRIGGER no_journal_places")
             .unwrap();
         let removing = acme_id();
-        let outcome = manager.submit_acme_record(removal(VALUE, &add), removing.clone(), 210);
+        let outcome =
+            manager
+                .zones()
+                .submit_acme_record(removal(VALUE, &add), removing.clone(), 210);
         let AcmeOutcome::Unsettled(reason) = outcome else {
             panic!("a removal of an add with no outcome waits: {outcome:?}");
         };
@@ -1022,24 +1059,35 @@ mod tests {
             },
         );
         let owner_text = "_acme-challenge.example.test.";
-        let repeat = manager.answer_acme_repeat(&add, "example-test", owner_text, VALUE);
+        let repeat = manager
+            .zones()
+            .answer_acme_repeat(&add, "example-test", owner_text, VALUE);
         assert!(
             matches!(repeat, Some(AcmeOutcome::Unsettled(_))),
             "{repeat:?}"
         );
         assert_eq!(
-            manager.answer_acme_repeat(&acme_id(), "example-test", owner_text, VALUE),
+            manager
+                .zones()
+                .answer_acme_repeat(&acme_id(), "example-test", owner_text, VALUE),
             None
         );
         assert_eq!(
-            manager.answer_acme_repeat(&applied, "example-test", owner_text, OTHER),
+            manager
+                .zones()
+                .answer_acme_repeat(&applied, "example-test", owner_text, OTHER),
             Some(AcmeOutcome::Applied)
         );
-        let outcome = manager.answer_acme_repeat(&removing, "example-test", owner_text, VALUE);
+        let outcome =
+            manager
+                .zones()
+                .answer_acme_repeat(&removing, "example-test", owner_text, VALUE);
         assert_eq!(outcome, None, "the waiting removal wrote no row");
         let taken = acme_id();
         change(&manager, taken.as_str(), Payload::Adopt);
-        let outcome = manager.answer_acme_repeat(&taken, "example-test", owner_text, VALUE);
+        let outcome = manager
+            .zones()
+            .answer_acme_repeat(&taken, "example-test", owner_text, VALUE);
         assert!(
             matches!(outcome, Some(AcmeOutcome::RefusedFinal(_))),
             "{outcome:?}"
@@ -1055,18 +1103,24 @@ mod tests {
         let (_dir, manager, live) = serving();
         let add = added(&manager, &live, VALUE);
         let owner = "_acme-challenge.example.test.";
-        let outcome = manager.answer_acme_repeat(&add, "example-test", owner, OTHER);
+        let outcome = manager
+            .zones()
+            .answer_acme_repeat(&add, "example-test", owner, OTHER);
         assert!(
             matches!(outcome, Some(AcmeOutcome::RefusedFinal(_))),
             "{outcome:?}"
         );
-        let outcome = manager.answer_acme_repeat(&add, "other-zone", owner, VALUE);
+        let outcome = manager
+            .zones()
+            .answer_acme_repeat(&add, "other-zone", owner, VALUE);
         assert!(
             matches!(outcome, Some(AcmeOutcome::RefusedFinal(_))),
             "{outcome:?}"
         );
         assert_eq!(
-            manager.answer_acme_repeat(&add, "example-test", owner, VALUE),
+            manager
+                .zones()
+                .answer_acme_repeat(&add, "example-test", owner, VALUE),
             Some(AcmeOutcome::Applied)
         );
         for problem in ["NULL", "'no code at all'"] {
@@ -1077,7 +1131,9 @@ mod tests {
                     "UPDATE commands SET state = 'failed', problem = {problem} WHERE id = '{add}'"
                 ))
                 .unwrap();
-            let outcome = manager.answer_acme_repeat(&add, "example-test", owner, VALUE);
+            let outcome = manager
+                .zones()
+                .answer_acme_repeat(&add, "example-test", owner, VALUE);
             assert!(
                 matches!(outcome, Some(AcmeOutcome::Unsettled(_))),
                 "{problem}: {outcome:?}"
@@ -1095,7 +1151,9 @@ mod tests {
             .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
             .unwrap();
         assert!(held(&manager, &add));
-        let outcome = manager.submit_acme_record(removal(VALUE, &add), acme_id(), 310);
+        let outcome = manager
+            .zones()
+            .submit_acme_record(removal(VALUE, &add), acme_id(), 310);
         assert_eq!(outcome, AcmeOutcome::Applied);
         assert!(txt(&live).is_empty());
         assert!(!held(&manager, &add));
@@ -1259,7 +1317,9 @@ mod tests {
                 [ttl]
             );
             drop(snapshot);
-            let outcome = manager.submit_acme_record(removal(VALUE, &add), acme_id(), 310);
+            let outcome = manager
+                .zones()
+                .submit_acme_record(removal(VALUE, &add), acme_id(), 310);
             assert_eq!(outcome, AcmeOutcome::Applied, "{name}");
             let snapshot = live.load();
             let zone = snapshot
@@ -1292,7 +1352,7 @@ mod tests {
         let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
         assert_eq!((record.zone(), record.owner()), (&challenges, &target));
         let add = acme_id();
-        let outcome = manager.submit_acme_record(record, add.clone(), 200);
+        let outcome = manager.zones().submit_acme_record(record, add.clone(), 200);
         assert_eq!(outcome, AcmeOutcome::Applied);
         let found = |id: &zone::ZoneId, owner: &Name<'_>| {
             let snapshot = live.load();
@@ -1319,7 +1379,7 @@ mod tests {
         };
         change(&manager, "moved-alias", replace);
         let removal = AcmeRecord::remove(challenges.clone(), target.clone(), VALUE, add).unwrap();
-        let outcome = manager.submit_acme_record(removal, acme_id(), 210);
+        let outcome = manager.zones().submit_acme_record(removal, acme_id(), 210);
         assert_eq!(outcome, AcmeOutcome::Applied);
         assert_eq!(found(&challenges, &target), Some(0));
 
@@ -1335,7 +1395,7 @@ mod tests {
             content: off.into(),
         };
         change(&manager, "alias-off", turn_off);
-        let outcome = manager.submit_acme_record(record, acme_id(), 220);
+        let outcome = manager.zones().submit_acme_record(record, acme_id(), 220);
         let AcmeOutcome::RefusedFinal(reason) = outcome else {
             panic!("a zone of the alias turned off places nothing: {outcome:?}");
         };
@@ -1372,7 +1432,9 @@ mod tests {
             assert_eq!(serial(), 1, "{scheme}");
             let add = added_at(&manager, &live, VALUE, 200);
             assert_eq!(serial(), added, "{scheme}: the add");
-            let outcome = manager.submit_acme_record(removal(VALUE, &add), acme_id(), 210);
+            let outcome = manager
+                .zones()
+                .submit_acme_record(removal(VALUE, &add), acme_id(), 210);
             assert_eq!(outcome, AcmeOutcome::Applied);
             assert_eq!(serial(), removed, "{scheme}: the removal");
         }
@@ -1392,7 +1454,9 @@ mod tests {
         );
         let waiting = acme_id();
         let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
-        let outcome = manager.submit_acme_record(record, waiting.clone(), 200);
+        let outcome = manager
+            .zones()
+            .submit_acme_record(record, waiting.clone(), 200);
         let AcmeOutcome::RefusedRetry(reason) = outcome else {
             panic!("a zone that owes a result: {outcome:?}");
         };
@@ -1411,14 +1475,16 @@ mod tests {
             )
             .unwrap();
         let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
-        let outcome = manager.submit_acme_record(record, waiting.clone(), 210);
+        let outcome = manager
+            .zones()
+            .submit_acme_record(record, waiting.clone(), 210);
         assert!(
             matches!(&outcome, AcmeOutcome::RefusedRetry(reason) if reason.contains("owes the result")),
             "{outcome:?}"
         );
         manager.owed.lock().unwrap().clear();
         let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
-        let outcome = manager.submit_acme_record(record, waiting, 220);
+        let outcome = manager.zones().submit_acme_record(record, waiting, 220);
         assert!(
             matches!(&outcome, AcmeOutcome::RefusedFinal(reason) if reason.contains("another command")),
             "{outcome:?}"

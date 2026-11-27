@@ -30,7 +30,9 @@ fn thirty_days_of_renewals_keep_the_rows_of_the_last_7_days_and_1_hour() {
     let other = "A".repeat(43);
     let record = AcmeRecord::add(&live.load(), "example.test", &other).unwrap();
     assert_eq!(
-        manager.submit_acme_record(record, held.clone(), WALL),
+        manager
+            .zones()
+            .submit_acme_record(record, held.clone(), WALL),
         AcmeOutcome::Applied
     );
     let zone = zone::ZoneId::new("example-test").unwrap();
@@ -44,7 +46,9 @@ fn thirty_days_of_renewals_keep_the_rows_of_the_last_7_days_and_1_hour() {
             assert_eq!(try_add(&manager, &live, &add, wall), AcmeOutcome::Applied);
             let remove = AcmeRecord::remove(zone.clone(), owner.clone(), VALUE, add.clone());
             assert_eq!(
-                manager.submit_acme_record(remove.unwrap(), removal.clone(), wall + 60),
+                manager
+                    .zones()
+                    .submit_acme_record(remove.unwrap(), removal.clone(), wall + 60),
                 AcmeOutcome::Applied
             );
             renewals.push((seconds / DAY, add, removal));

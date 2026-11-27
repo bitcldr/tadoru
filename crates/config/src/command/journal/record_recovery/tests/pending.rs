@@ -441,6 +441,7 @@ fn a_base_past_a_pending_place_stops_its_zone_before_the_marks() {
     let (dir, manager, _live) = serving();
     for (name, label, last) in [("u1", "a", 1), ("u2", "b", 2)] {
         manager
+            .zones()
             .submit_update(update(name, add(label, last)), 100)
             .unwrap();
     }

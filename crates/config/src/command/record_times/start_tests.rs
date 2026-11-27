@@ -22,7 +22,7 @@ pub(super) fn example() -> zone::ZoneId {
 /// server start leaves it.
 pub(super) fn ready() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, live) = serving();
-    manager.start_record_times();
+    manager.zones().start_record_times();
     (dir, manager, live)
 }
 
@@ -47,7 +47,7 @@ fn a_store_that_does_not_open_leaves_the_times_unavailable() {
     let (dir, manager, _live) = serving();
     let file = dir.path().join("state").join(state::record_times::FILE);
     std::fs::create_dir_all(file.join("inside")).unwrap();
-    manager.start_record_times();
+    manager.zones().start_record_times();
     let unavailable = manager.locked_for_tests(|locked| {
         matches!(
             locked.zone_book().times.lock().unwrap().mode,
@@ -96,6 +96,7 @@ fn row(at: u64) -> TimedRow {
 fn a_zone_with_no_point_starts_with_no_rows_and_no_start_writes_nothing() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     assert!(manager.locked_for_tests(|locked| locked.times_known(&example()).is_none()));
@@ -105,7 +106,7 @@ fn a_zone_with_no_point_starts_with_no_rows_and_no_start_writes_nothing() {
             .join(state::record_times::FILE)
             .exists()
     );
-    manager.start_record_times();
+    manager.zones().start_record_times();
     let known = known(&manager).expect("known");
     assert!(known.rows.is_empty() && known.point.is_none());
 }
@@ -120,18 +121,19 @@ fn the_start_keeps_a_point_at_the_zone_alone() {
     seed(&manager, &[row(150)]);
     drop(manager);
     let (manager, _live, _replayed) = restarted(&dir);
-    manager.start_record_times();
+    manager.zones().start_record_times();
     assert_eq!(known(&manager).unwrap().rows.len(), 1, "kept");
     drop(manager);
 
     // Behind: a change that a manager with no store makes.
     let (manager, _live, _replayed) = restarted(&dir);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     drop(manager);
     let (manager, _live, _replayed) = restarted(&dir);
-    manager.start_record_times();
+    manager.zones().start_record_times();
     assert_eq!(
         manager.locked_for_tests(|locked| locked.times_known(&example())),
         Some(None),
@@ -141,18 +143,20 @@ fn the_start_keeps_a_point_at_the_zone_alone() {
     // Ahead: the point at the last frame, and the frame then cut by the start.
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     manager
+        .zones()
         .submit_update(command("u2", add("b", 8)), 210)
         .unwrap();
-    manager.start_record_times();
+    manager.zones().start_record_times();
     seed(&manager, &[row(150)]);
     drop(manager);
     let bytes = std::fs::read(journal(&dir)).unwrap();
     std::fs::write(journal(&dir), &bytes[..bytes.len() - 1]).unwrap();
     let (manager, _live, _replayed) = restarted(&dir);
-    manager.start_record_times();
+    manager.zones().start_record_times();
     assert_eq!(
         manager.locked_for_tests(|locked| locked.times_known(&example())),
         Some(None),
@@ -172,6 +176,7 @@ fn a_zone_that_the_start_stops() {
     };
     let (dir, manager, _live) = ready();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     seed(&manager, &[row(150)]);
@@ -179,7 +184,7 @@ fn a_zone_that_the_start_stops() {
     damage(&dir);
     let (manager, _live, replayed) = restarted(&dir);
     assert_eq!(replayed.stopped.len(), 1, "control: the zone is stopped");
-    manager.start_record_times();
+    manager.zones().start_record_times();
     assert_eq!(
         manager.locked_for_tests(|locked| locked.times_known(&example())),
         Some(None),
@@ -188,12 +193,13 @@ fn a_zone_that_the_start_stops() {
 
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     drop(manager);
     damage(&dir);
     let (manager, live, _replayed) = restarted(&dir);
-    manager.start_record_times();
+    manager.zones().start_record_times();
     assert!(
         known(&manager).unwrap().rows.is_empty(),
         "no rows and no point"
@@ -257,7 +263,7 @@ fn a_start_judges_the_changes_made_with_the_server_stopped() {
     drop(manager);
     offline(&dir, "note", note(), 300);
     let (manager, _live, _replayed) = restarted(&dir);
-    manager.start_record_times();
+    manager.zones().start_record_times();
     assert_eq!(
         known(&manager).unwrap().rows.len(),
         1,
@@ -272,7 +278,7 @@ fn a_start_judges_the_changes_made_with_the_server_stopped() {
         400,
     );
     let (manager, _live, _replayed) = restarted(&dir);
-    manager.start_record_times();
+    manager.zones().start_record_times();
     assert_eq!(
         manager.locked_for_tests(|locked| locked.times_known(&example())),
         Some(None),
@@ -290,7 +296,7 @@ fn a_start_judges_the_changes_made_with_the_server_stopped() {
     );
     offline(&dir, "undo", replace(records_path, ZONE_RECORDS), 310);
     let (manager, _live, _replayed) = restarted(&dir);
-    manager.start_record_times();
+    manager.zones().start_record_times();
     assert_eq!(
         manager.locked_for_tests(|locked| locked.times_known(&example())),
         Some(None),
@@ -313,6 +319,7 @@ fn a_writer_that_panics_stops_the_times() {
     assert!(manager.locked_for_tests(|locked| locked.times_known(&example()).is_none()));
     generation(&manager, "note", note(), 300);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 310)
         .unwrap();
     assert!(
@@ -360,11 +367,13 @@ fn the_files_of_a_point_follow_the_files_of_the_zone() {
 fn a_change_that_changes_nothing_builds_no_view() {
     let (_dir, manager, _live) = ready();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     let before = manager.view.load_full().unwrap();
     let changes = manager.locked_for_tests(|locked| locked.zone_book().times.changes());
     let again = manager
+        .zones()
         .submit_update(command("u2", add("a", 9)), 210)
         .unwrap();
     assert!(

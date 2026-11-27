@@ -11,6 +11,7 @@ use super::super::record_submit::Barrier;
 use super::super::updates::{Bound, Head, Writing};
 use super::write;
 use super::{ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepRecorded};
+use crate::command::ZonesHandle;
 use crate::command::{Command, ConfigManager, Payload};
 use zone_store::zone_clock::{Blocked, Limit, SharedClock};
 
@@ -61,18 +62,18 @@ fn removed_by(change: &zone::Change) -> usize {
     served.saturating_add(change.off_removed.len())
 }
 
-impl ConfigManager {
+impl ZonesHandle<'_> {
     /// Sweep zone `id` once: remove each record whose expiry time is at or before the limit that
     /// `clock` gives, within the bound of one sweep, as one transaction of its journal. `now` is
     /// the time of the ledger and of the frame. The serial counts by the scheme of the zone at the
     /// wall clock of this process, read once under the lock, and from the row of the witness.
     pub fn submit_record_expiry(
-        &self,
+        self,
         id: &zone::ZoneId,
         clock: &SharedClock,
         now: i64,
     ) -> ExpiryOutcome {
-        let applying = match self.hold_applying() {
+        let applying = match self.manager.hold_applying() {
             Ok(applying) => applying,
             Err(closed) => {
                 return ExpiryOutcome::Failed {
@@ -82,7 +83,10 @@ impl ConfigManager {
             }
         };
         // The owed result first, as every writer of a journal.
-        match applying.locked().tried_barrier(id, &|| self.wall_now()) {
+        match applying
+            .locked()
+            .tried_barrier(id, &|| self.manager.wall_now())
+        {
             Barrier::Open => {}
             Barrier::Owed { .. } => return ExpiryOutcome::Passed(PassedOver::Received),
             Barrier::Stopped { .. } => return ExpiryOutcome::Passed(PassedOver::Stopped),
@@ -90,21 +94,27 @@ impl ConfigManager {
         // A command of the zone that waits at `received`, which no result owes: a sweep or an
         // update whose finish did not take, which the next start settles. A ledger that cannot say
         // holds the zone too.
-        if self.waiting_names(id) {
+        if self.manager.waiting_names(id) {
             return ExpiryOutcome::Passed(PassedOver::Received);
         }
-        if let Some(unswept) = self.unswept(id) {
+        if let Some(unswept) = self.manager.unswept(id) {
             return unswept;
         }
         // A missing journal that is not lost is made again before anything is judged, as every
         // writer makes it before its row, and the repair can stop the zone, so the state again.
-        if let Err(failure) = self.remake_missing(&applying, Writing::RecordExpiry, id) {
+        if let Err(failure) = self
+            .manager
+            .remake_missing(&applying, Writing::RecordExpiry, id)
+        {
             return failed(failure.to_string());
         }
-        if let Some(unswept) = self.unswept(id) {
+        if let Some(unswept) = self.manager.unswept(id) {
             return unswept;
         }
-        let held = match self.held_replays(&applying, Writing::RecordExpiry, id) {
+        let held = match self
+            .manager
+            .held_replays(&applying, Writing::RecordExpiry, id)
+        {
             Ok(held) => held,
             Err(failure) => return failed(failure.to_string()),
         };
@@ -121,7 +131,9 @@ impl ConfigManager {
         drop(applying);
         outcome
     }
+}
 
+impl ConfigManager {
     /// The outcome of zone `id` where the sweep passes over its state, in its order of checks, or
     /// fails because the record of the revision does not read, or `None` where it can sweep.
     fn unswept(&self, id: &zone::ZoneId) -> Option<ExpiryOutcome> {

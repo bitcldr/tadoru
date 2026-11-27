@@ -53,6 +53,7 @@ fn start(dir: &tempfile::TempDir, now: i64) -> (Arc<ConfigManager>, Arc<Live>, S
     let snapshot = manager.snapshot_of(running).unwrap();
     let logs = logged_debug(|| {
         manager
+            .zones()
             .replay_and_publish(snapshot, |snapshot| {
                 live.publish(snapshot);
                 Ok::<(), CommandError>(())
@@ -109,6 +110,7 @@ fn update(manager: &ConfigManager, (zone, apex): (&str, &str), name: &str, now: 
     wall_at(now);
     let update = update_of(apex, &[(name, 60, true)]);
     manager
+        .zones()
         .submit_update(sent(name, zone, update), now)
         .unwrap();
 }
@@ -755,6 +757,7 @@ fn a_publish_that_fails_counts_no_empty_list() {
     let (_dir, manager, live) = kept();
     let prime = update_of("example.test", &[("p", 50, true)]);
     manager
+        .zones()
         .submit_update(sent("u0", "example-test", prime), 200)
         .unwrap();
     let owners: Vec<String> = (0..20).map(|host| format!("h{host:02}")).collect();
@@ -770,6 +773,7 @@ fn a_publish_that_fails_counts_no_empty_list() {
         let update = update_of("example.test", &records);
         assert!(
             manager
+                .zones()
                 .submit_update(sent("u1", "example-test", update), 210)
                 .is_err()
         );
@@ -778,6 +782,7 @@ fn a_publish_that_fails_counts_no_empty_list() {
     metrics::with_local_recorder(&counts, || {
         let update = update_of("example.test", &records);
         manager
+            .zones()
             .submit_update(sent("u2", "example-test", update), 220)
             .unwrap();
     });
@@ -880,6 +885,7 @@ fn the_line_of_a_new_history_goes_out_once_its_publish_lands() {
         let update = update_of("example.test", &[("f1", 61, true)]);
         assert!(
             manager
+                .zones()
                 .submit_update(sent("f1", "example-test", update), until - 100)
                 .is_err()
         );

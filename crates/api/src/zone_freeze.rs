@@ -395,7 +395,7 @@ async fn first_check(
         }
     }
     for _ in 0..ATTEMPTS {
-        let Some(view) = state.config.zone_view() else {
+        let Some(view) = state.config.zones().zone_view() else {
             return Err(
                 Problem::unavailable("the state of the zones is not published yet").into_response(),
             );
@@ -983,7 +983,7 @@ mod tests {
     #[tokio::test]
     async fn a_thaw_that_loses_a_race_is_not_frozen() {
         let (_dir, router, manager) = four_zones_as(Role::Operator);
-        let before = manager.zone_view().unwrap();
+        let before = manager.zones().zone_view().unwrap();
         let (status, _, body) = call(&router, post("/api/zones/frozen-zone/thaw", &[], "")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         config::publish_view_for_tests(
@@ -1005,7 +1005,7 @@ mod tests {
     #[tokio::test]
     async fn the_manager_decides_where_the_view_cannot() {
         let (_dir, router, manager) = four_zones_as(Role::Operator);
-        let view = manager.zone_view().unwrap();
+        let view = manager.zones().zone_view().unwrap();
         config::publish_view_for_tests(
             &manager,
             config::command::view::ZoneView::for_tests(
@@ -1044,7 +1044,7 @@ mod tests {
     #[tokio::test]
     async fn a_keyed_refusal_of_the_manager_keeps_its_answer() {
         let (_dir, router, manager) = four_zones_as(Role::Operator);
-        let before = manager.zone_view().unwrap();
+        let before = manager.zones().zone_view().unwrap();
         let (status, _, body) = call(&router, post("/api/zones/frozen-zone/thaw", &[], "")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         config::publish_view_for_tests(

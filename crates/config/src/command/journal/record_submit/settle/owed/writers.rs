@@ -68,6 +68,7 @@ fn owing(stops: bool) -> Owing {
         )
         .unwrap();
     manager
+        .zones()
         .submit_update(update("u0", add("z", 9)), 101)
         .unwrap();
     let key = manager.owe_refused_change_for_tests(&example(), "k0");
@@ -140,6 +141,7 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
     let words = |error: &dyn std::fmt::Display| error.to_string();
     match writer {
         "update" => manager
+            .zones()
             .submit_update(update("u7", add("w", 3)), 130)
             .map(drop)
             .map_err(|error| words(&error)),
@@ -150,7 +152,10 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
                 VALUE,
             )
             .unwrap();
-            match manager.submit_acme_record(record, tadoru_core::acme::acme_id(), 130) {
+            match manager
+                .zones()
+                .submit_acme_record(record, tadoru_core::acme::acme_id(), 130)
+            {
                 tadoru_core::acme::AcmeOutcome::Applied => Ok(()),
                 tadoru_core::acme::AcmeOutcome::RefusedRetry(words)
                 | tadoru_core::acme::AcmeOutcome::Unsettled(words) => Err(words),
@@ -159,7 +164,10 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
         }
         "record change" => {
             let sent = super::super::super::tests::submission("example-test", "k7", None, "op");
-            match manager.submit_record_change(&sent, &|| REQUEST, &|| true, &|| SERIAL) {
+            match manager
+                .zones()
+                .submit_record_change(&sent, &|| REQUEST, &|| true, &|| SERIAL)
+            {
                 super::super::super::RecordChangeOutcome::Answered(
                     super::super::super::RecordChangeAnswer::Stored(stored),
                 ) if stored.status == 200 => Ok(()),
@@ -280,6 +288,7 @@ fn a_client_update_tries_before_wanted() {
     };
     owing
         .manager
+        .zones()
         .submit_update_while(update("u7", add("w", 3)), 130, &wanted, &|| 130)
         .unwrap();
     assert!(asked.get());
@@ -321,6 +330,7 @@ fn a_freeze_tries_again_at_its_second_lock() {
         let (_dir, manager, _live) = crate::command::journal::updates::tests::serving();
         manager.set_wall_clock_for_tests(|| WALL);
         manager
+            .zones()
             .submit_update(update("u0", add("z", 9)), 100)
             .unwrap();
         let key = std::rc::Rc::new(std::cell::RefCell::new(None));
@@ -405,9 +415,11 @@ fn a_stop_at_the_try_is_answered_as_a_stop() {
         );
     }
     let sent = super::super::super::tests::submission("example-test", "k7", None, "op");
-    let answered = owing
-        .manager
-        .submit_record_change(&sent, &|| REQUEST, &|| true, &|| SERIAL);
+    let answered =
+        owing
+            .manager
+            .zones()
+            .submit_record_change(&sent, &|| REQUEST, &|| true, &|| SERIAL);
     assert!(
         matches!(
             &answered,
@@ -682,9 +694,11 @@ fn the_tick_tries_every_owed_result_right_after_its_lock() {
     manager.set_wall_clock_for_tests(|| WALL);
     crate::command::journal::updates::tests::add_room_zone(&manager);
     manager
+        .zones()
         .submit_update(update("u0", add("z", 9)), 100)
         .unwrap();
     manager
+        .zones()
         .submit_update(
             crate::command::journal::updates::tests::other_command("o0", 6),
             101,

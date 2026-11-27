@@ -204,6 +204,7 @@ fn a_try_of_a_zone_that_a_generation_deleted() {
             LEDGER_FAILS.with(|fails| fails.set(2));
             let held = row
                 .manager
+                .zones()
                 .submit_update(update("u8", add("x", 7)), 127)
                 .expect_err("the old result holds the zone until a try");
             assert!(
@@ -226,7 +227,10 @@ fn a_try_of_a_zone_that_a_generation_deleted() {
                 .is_empty()),
             "{case}"
         );
-        let next = row.manager.submit_update(update("u9", add("y", 8)), 140);
+        let next = row
+            .manager
+            .zones()
+            .submit_update(update("u9", add("y", 8)), 140);
         match case {
             "another journal" => {
                 next.unwrap();
@@ -298,6 +302,7 @@ fn a_change_with_no_version_known_settles_at_a_try() {
             );
             assert_eq!(
                 manager
+                    .zones()
                     .zone_view()
                     .and_then(|view| view.records_version(&id)),
                 None

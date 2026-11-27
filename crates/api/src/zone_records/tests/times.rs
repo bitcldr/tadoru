@@ -43,7 +43,7 @@ async fn changed() -> (
     (u64, u64),
 ) {
     let (dir, state, manager) = four_zones_state(Role::Operator);
-    manager.start_record_times();
+    manager.zones().start_record_times();
     let router = bare(state);
     let before = now();
     let (status, _, body) = call(&router, post("static-zone", "times-1", CHANGE)).await;
@@ -97,7 +97,7 @@ async fn a_change_through_the_route_gives_its_records_their_time() {
 async fn a_time_shows_only_for_its_version_and_its_record() {
     let (_dir, router, manager, _) = changed().await;
     let id = zone::ZoneId::new("static-zone").unwrap();
-    let view = manager.zone_view().unwrap();
+    let view = manager.zones().zone_view().unwrap();
     let known = view.times_of(&id).unwrap().clone();
     let (_, tag, body) = call(&router, records("static-zone")).await;
     let page = json(&body);
@@ -192,7 +192,7 @@ fn the_time_of_a_line_is_optional_and_never_null() {
 #[tokio::test]
 async fn an_aname_line_takes_the_time_of_its_generation() {
     let (_dir, state, manager) = four_zones_state(Role::Operator);
-    manager.start_record_times();
+    manager.zones().start_record_times();
     let text = "$TTL 300\n@ IN SOA ns admin ( 8 3600 600 604800 300 )\n@ IN NS ns\n\
                 ns IN A 192.0.2.1\n;off www IN A 192.0.2.9\nwww IN A 192.0.2.8\n\
                 lb 120 IN ANAME ns\nlb 60 IN ANAME www\n";
@@ -273,7 +273,7 @@ fn line_of<'p>(page: &'p serde_json::Value, record: &str) -> &'p serde_json::Val
 #[tokio::test]
 async fn a_record_that_ages_shows_the_time_of_its_mark() {
     let (_dir, state, manager) = four_zones_state(Role::Operator);
-    manager.start_record_times();
+    manager.zones().start_record_times();
     hand_edit(&manager, "aged-1", &marked("2026-10-01T00:00:00Z"), 400);
     let router = bare(state);
     let (_, first_tag, body) = call(&router, records("static-zone")).await;
@@ -340,7 +340,7 @@ fn the_time_of_aging_is_optional_and_never_null() {
 #[tokio::test]
 async fn a_record_that_is_turned_off_has_no_refreshed_at() {
     let (_dir, state, manager) = four_zones_state(Role::Operator);
-    manager.start_record_times();
+    manager.zones().start_record_times();
     hand_edit(&manager, "aged-1", &marked("2026-10-01T00:00:00Z"), 400);
     let router = bare(state);
     let line = "aged.static.test. 300 IN A 192.0.2.41";

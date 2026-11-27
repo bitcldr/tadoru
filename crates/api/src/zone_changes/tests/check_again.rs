@@ -20,7 +20,7 @@ async fn a_change_that_lands_after_the_check_is_checked_again() {
         ("PATCH", r#"{"default_ttl": 600}"#),
     ] {
         let (_dir, router, manager) = four_zones_as(Role::Operator);
-        let before = manager.zone_view().unwrap();
+        let before = manager.zones().zone_view().unwrap();
         turn_into_a_stub(&manager);
         assert!(stub_of_static(&manager));
         let revision = manager.generations().current().unwrap().unwrap();
@@ -78,7 +78,7 @@ async fn a_change_that_lands_after_the_check_is_checked_again() {
 async fn if_match_does_not_skip_the_revision_of_the_check() {
     for (method, body) in [("DELETE", ""), ("PATCH", r#"{"enabled": false}"#)] {
         let (_dir, router, manager) = four_zones_as(Role::Operator);
-        let before = manager.zone_view().unwrap();
+        let before = manager.zones().zone_view().unwrap();
         turn_into_a_stub(&manager);
         let revision = manager.generations().current().unwrap().unwrap();
         stale_view(&manager, &before);

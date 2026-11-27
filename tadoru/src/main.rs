@@ -1555,7 +1555,7 @@ fn replay_and_serve(
     // stopped. This publishes what the start decided, with its writes: a
     // torn append cut, a header cut short moved aside. The heads of the replayed zones are set
     // after it.
-    let replayed = manager.replay_and_publish(held, |snapshot| {
+    let replayed = manager.zones().replay_and_publish(held, |snapshot| {
         // The snapshot read above rather than a second read of the same revision. Validating a
         // revision compiles every group's pattern rules, so a second read paid for that twice at
         // every start. Found by review.
@@ -1587,7 +1587,7 @@ fn settle_zones(manager: &config::ConfigManager) {
     // The change times of the records: the store opens, and each point is judged against the zones
     // that the replay published, before any writer of this process changes a zone. The adoption and
     // the reconcile above ran before it, and the judgment covers them.
-    manager.start_record_times();
+    manager.zones().start_record_times();
     // The moves of the serial witness, right after the publish, each under its own hold of the lock
     // of the applier: a zone whose serial must move past the serial that it served waits for it
     // stopped, and serves once its move lands. The adoption of the edits that wait came first, so a

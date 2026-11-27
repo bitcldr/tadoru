@@ -165,7 +165,7 @@ fn a_candidate_that_settles_while_every_zone_is_held_keeps_its_head_held() {
             "{case}: {:?}",
             manager.head(&id())
         );
-        let view = manager.zone_view().unwrap();
+        let view = manager.zones().zone_view().unwrap();
         assert_eq!(view.records_version(&id()), None, "{case}");
         assert!(manager.owed_barrier(&id()).is_some(), "{case}");
         assert!(manager.owes_for_every_zone(), "{case}");
@@ -414,6 +414,7 @@ fn a_settlement_after_the_replay_that_fails_twice_waits_for_the_next_start() {
 fn a_record_that_fails_to_read_leaves_the_row_pending() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 100)
         .unwrap();
     let (version, body) = landed_live(&manager, "k1");
@@ -484,6 +485,7 @@ fn tag(version: [u8; 16]) -> String {
 fn a_record_that_does_not_read_gives_an_answer_with_no_version() {
     let (dir, manager, live) = serving();
     manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 100)
         .unwrap();
     let revision = live.snapshot().revision;
@@ -528,6 +530,7 @@ fn the_version_of_a_settled_change_is_the_version_of_its_landing() {
     for cut in [false, true] {
         let (dir, manager, _live) = crate::command::journal::updates::tests::serving();
         manager
+            .zones()
             .submit_update(
                 crate::command::journal::updates::tests::command(
                     "u1",

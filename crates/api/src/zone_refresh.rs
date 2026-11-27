@@ -228,6 +228,7 @@ async fn refreshed(
 fn learned_stub(state: &ApiState, id: &zone::ZoneId) -> Result<(), Problem> {
     let view = state
         .config
+        .zones()
         .zone_view()
         .ok_or_else(|| Problem::unavailable("the state of the zones is not published yet"))?;
     let kind = |detail: String| {

@@ -72,6 +72,7 @@ fn root_before(before: Before) -> tempfile::TempDir {
     }
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 100)
         .unwrap();
     drop(manager);

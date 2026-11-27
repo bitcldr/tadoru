@@ -94,7 +94,7 @@ pub enum Payload {
     Adopt,
     /// Change the records of one zone with an RFC 2136 update. It appends one transaction to the
     /// journal of the zone and makes no generation and no revision, so it goes
-    /// through [`ConfigManager::submit_update`] and no other entry point.
+    /// through [`crate::ZonesHandle::submit_update`] and no other entry point.
     ZoneUpdate {
         zone: zone::ZoneId,
         update: dns_proto::Update<'static>,
@@ -106,7 +106,7 @@ pub enum Payload {
         transport: tadoru_core::Transport,
     },
     /// Add or remove the record of an ACME DNS-01 challenge: a command of its own kind, which no
-    /// update policy reads, and which [`ConfigManager::submit_acme_record`] alone takes.
+    /// update policy reads, and which [`crate::ZonesHandle::submit_acme_record`] alone takes.
     /// It writes the journal of its zone, as an update does, and makes no revision.
     AcmeRecord(crate::command::journal::acme::AcmeRecord),
     /// Change the records of one zone through the API: the desired-state edit. It writes the

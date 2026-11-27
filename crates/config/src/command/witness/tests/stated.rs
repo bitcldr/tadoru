@@ -162,6 +162,7 @@ fn a_statement_of_a_gone_journal_lets_the_zone_serve_its_files() {
         }
         assert_eq!(stop, None);
         manager
+            .zones()
             .submit_update(command("u2", add("b", 2)), NOW + 150)
             .unwrap();
         let current = manager

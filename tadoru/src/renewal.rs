@@ -254,7 +254,7 @@ impl acme::run::Dns01Submit for Dns01Channel {
 }
 
 /// Make the record of `request` from `snapshot`, and submit it through its one entry point
-/// ([`ConfigManager::submit_acme_record`]). A request that the configuration that runs does not
+/// ([`config::ZonesHandle::submit_acme_record`]). A request that the configuration that runs does not
 /// make is refused for good, before anything is written. So is an add whose name the
 /// configuration now places elsewhere than its line says, because its removal reads the line. An
 /// add whose id the ledger holds already gets the answer of its row first, so a retry of an add
@@ -268,7 +268,9 @@ fn submit(
     if let Dns01Change::Add {
         zone, owner, value, ..
     } = &request.change
-        && let Some(repeat) = manager.answer_acme_repeat(&request.id, zone, owner, value)
+        && let Some(repeat) = manager
+            .zones()
+            .answer_acme_repeat(&request.id, zone, owner, value)
     {
         return repeat;
     }
@@ -301,7 +303,7 @@ fn submit(
         } => removal(&zone, &owner, &value, add),
     };
     match record {
-        Ok(record) => manager.submit_acme_record(record, request.id, now),
+        Ok(record) => manager.zones().submit_acme_record(record, request.id, now),
         Err(reason) => AcmeOutcome::RefusedFinal(reason),
     }
 }

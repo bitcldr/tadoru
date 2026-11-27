@@ -287,6 +287,7 @@ fn journal_of(
         110,
     );
     manager
+        .zones()
         .submit_update(command("u1", add("x", 9)), 200)
         .unwrap();
     drop(manager);

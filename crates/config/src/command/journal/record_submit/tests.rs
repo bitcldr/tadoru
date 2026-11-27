@@ -32,7 +32,7 @@ pub(in crate::command) fn adds(count: usize) -> zone::Lists {
 #[test]
 fn a_record_change_writes_the_times_of_what_it_changes() {
     let (_dir, manager, live) = serving();
-    manager.start_record_times();
+    manager.zones().start_record_times();
     let item = || {
         zone::Item::new(
             Name::from_text("h0.example.test.").unwrap(),
@@ -130,7 +130,10 @@ pub(in crate::command) fn submission_of(
 }
 
 fn answer(manager: &ConfigManager, submission: &RecordSubmission, now: i64) -> RecordChangeAnswer {
-    match manager.submit_record_change(submission, &|| now, &|| true, &|| now) {
+    match manager
+        .zones()
+        .submit_record_change(submission, &|| now, &|| true, &|| now)
+    {
         RecordChangeOutcome::Answered(answer) => answer,
         RecordChangeOutcome::Abandoned => panic!("abandoned"),
     }
@@ -298,7 +301,7 @@ fn each_refusal_of_the_gates_is_stored_under_the_key() {
         "its command row"
     );
 
-    let abandoned = manager.submit_record_change(
+    let abandoned = manager.zones().submit_record_change(
         &submission("example-test", "k2", None, "op"),
         &|| 120,
         &|| false,
@@ -314,7 +317,7 @@ fn each_refusal_of_the_gates_is_stored_under_the_key() {
             .is_none()
     );
     // Before step 5, so a zone not held stores nothing either.
-    let abandoned = manager.submit_record_change(
+    let abandoned = manager.zones().submit_record_change(
         &submission("no-zone", "k5", None, "op"),
         &|| 120,
         &|| false,
@@ -374,8 +377,14 @@ fn each_refusal_of_the_gates_is_stored_under_the_key() {
 fn a_repeat_gets_the_first_answer_and_a_stored_version_moved_holds() {
     let (_dir, manager, _live) = serving();
     let id = zone::ZoneId::new("example-test").unwrap();
-    let version =
-        |manager: &ConfigManager| manager.zone_view().unwrap().records_version(&id).unwrap();
+    let version = |manager: &ConfigManager| {
+        manager
+            .zones()
+            .zone_view()
+            .unwrap()
+            .records_version(&id)
+            .unwrap()
+    };
     let first = version(&manager);
     let tag = format!("\"{first}\"");
     generation(&manager, "comment", meta("# a comment\n"), 200);
@@ -437,7 +446,12 @@ fn an_empty_if_match_list_is_a_stored_version_moved() {
     let id = zone::ZoneId::new("example-test").unwrap();
     let tag = format!(
         "\"{}\"",
-        manager.zone_view().unwrap().records_version(&id).unwrap()
+        manager
+            .zones()
+            .zone_view()
+            .unwrap()
+            .records_version(&id)
+            .unwrap()
     );
     manager.locked_for_tests(|locked| locked.lose_view());
     let unknown = answer(
@@ -674,6 +688,7 @@ fn the_bases_pin_a_place_that_a_reading_needs() {
     let (_dir, manager, _live) = serving();
     use crate::command::journal::updates::tests::{add, command as update};
     manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 100)
         .unwrap();
     let id = zone::ZoneId::new("example-test").unwrap();
@@ -798,6 +813,7 @@ fn quiet_within(
 pub(super) fn first_journal(manager: &ConfigManager) -> ([u8; 16], u64) {
     use crate::command::journal::updates::tests::{add, command as update};
     manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 100)
         .unwrap();
     let id = zone::ZoneId::new("example-test").unwrap();
@@ -1398,7 +1414,10 @@ fn a_pending_row_with_other_lines_goes_on_to_the_lock() {
     let waits = submission("example-test", "k1", None, "op");
     start(&manager, &waits, 100, |_| pending());
     let others = submission_of("example-test", "k1", None, "op", adds(2));
-    assert_eq!(manager.record_repeat(&others, 110), RecordRepeat::Continue);
+    assert_eq!(
+        manager.zones().record_repeat(&others, 110),
+        RecordRepeat::Continue
+    );
     assert_eq!(
         manager.owed_barrier(&id),
         None,
@@ -1444,18 +1463,24 @@ fn the_lookup_alone_answers_a_settled_row_and_holds_nothing() {
     };
     assert_eq!(kept.status, 200);
     assert_eq!(
-        manager.record_repeat(&sent, 110),
+        manager.zones().record_repeat(&sent, 110),
         RecordRepeat::Settled(first.clone())
     );
     let reused = submission_of("example-test", "k1", None, "op", adds(2));
-    assert!(matches!(manager.record_repeat(&reused, 110),
+    assert!(matches!(manager.zones().record_repeat(&reused, 110),
             RecordRepeat::Settled(RecordChangeAnswer::KeyReused { body, .. })
                 if String::from_utf8_lossy(&body).contains("key-reused")),);
     let new = submission("example-test", "k2", None, "op");
-    assert_eq!(manager.record_repeat(&new, 110), RecordRepeat::Continue);
+    assert_eq!(
+        manager.zones().record_repeat(&new, 110),
+        RecordRepeat::Continue
+    );
     let waits = submission("other-test", "k3", None, "op");
     start(&manager, &waits, 120, |_| pending());
-    assert_eq!(manager.record_repeat(&waits, 130), RecordRepeat::Continue);
+    assert_eq!(
+        manager.zones().record_repeat(&waits, 130),
+        RecordRepeat::Continue
+    );
     assert_eq!(
         manager.owed_barrier(&id),
         None,
@@ -1475,7 +1500,10 @@ fn the_lookup_alone_answers_a_settled_row_and_holds_nothing() {
             row.command()
         ))
         .unwrap();
-    assert_eq!(manager.record_repeat(&sent, 150), RecordRepeat::Continue);
+    assert_eq!(
+        manager.zones().record_repeat(&sent, 150),
+        RecordRepeat::Continue
+    );
     assert_eq!(
         manager.owed_barrier(&id),
         None,
@@ -1500,6 +1528,7 @@ fn the_lookup_alone_answers_a_settled_row_and_holds_nothing() {
 fn an_unsettled_head_stores_nothing() {
     let (_dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(update("u1", add("h1", 1)), 100)
         .unwrap();
     let id = zone::ZoneId::new("example-test").unwrap();
@@ -1531,6 +1560,7 @@ fn an_unsettled_head_stores_nothing() {
 fn a_listed_zone_and_a_lost_journal_are_stored() {
     let (_dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 200)
         .unwrap();
     generation(
@@ -1578,6 +1608,7 @@ fn a_listed_zone_and_a_lost_journal_are_stored() {
         150,
     );
     manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 200)
         .unwrap();
     std::fs::remove_file(crate::command::journal::updates::tests::journal(&dir)).unwrap();
@@ -1653,6 +1684,7 @@ fn the_gates_answer_in_their_order() {
 
     let (_dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 200)
         .unwrap();
     generation(&manager, "note", note(), 250);
@@ -1674,7 +1706,9 @@ fn the_gates_answer_in_their_order() {
         asked.get() == 1
     };
     let sent = submission("example-test", "k5", None, "op");
-    let outcome = manager.submit_record_change(&sent, &|| 100, &once, &|| 100);
+    let outcome = manager
+        .zones()
+        .submit_record_change(&sent, &|| 100, &once, &|| 100);
     assert_eq!(outcome, RecordChangeOutcome::Abandoned);
     assert_eq!(asked.get(), 2, "asked at step 2 and at step 7");
     assert!(
@@ -1700,7 +1734,7 @@ fn a_bare_wildcard_reads_no_version() {
     );
     assert!(landed(&any), "{any:?}");
     // The release of the lock puts a view in place again.
-    assert!(manager.zone_view().is_some());
+    assert!(manager.zones().zone_view().is_some());
     manager.view.store(None);
     let tag = format!("\"{}\"", "0f".repeat(16));
     let sent = submission("example-test", "k2", Some(&tag), "op");
@@ -1909,7 +1943,12 @@ fn a_change_in_effect_is_stored_unchanged() {
     let (_dir, manager, _live) = serving();
     let id = zone::ZoneId::new("example-test").unwrap();
     manager.set_at_files(&id, String::from("a reason of the start"));
-    let version = manager.zone_view().unwrap().records_version(&id).unwrap();
+    let version = manager
+        .zones()
+        .zone_view()
+        .unwrap()
+        .records_version(&id)
+        .unwrap();
     let held = submission_of(
         "example-test",
         "k1",
@@ -2146,13 +2185,13 @@ fn a_long_line_is_stored_with_one_excerpt() {
 #[test]
 fn a_change_in_effect_builds_no_view() {
     let (_dir, manager, _live) = serving();
-    let before = manager.zone_view().unwrap();
+    let before = manager.zones().zone_view().unwrap();
     let lists = one(zone::EditList::Add, "ns.example.test.", 1);
     let sent = submission_of("example-test", "k1", None, "op", lists);
     assert_eq!(stored(answer(&manager, &sent, 100)).status, 200);
     assert!(std::sync::Arc::ptr_eq(
         &before,
-        &manager.zone_view().unwrap()
+        &manager.zones().zone_view().unwrap()
     ));
 }
 
@@ -2282,7 +2321,9 @@ fn a_change_plans_with_the_settings_of_its_zone() {
             ..zone::Lists::default()
         };
         let sent = submission_of("example-test", key, None, "op", lists);
-        manager.submit_record_change(&sent, &|| 200, &|| true, &clock);
+        manager
+            .zones()
+            .submit_record_change(&sent, &|| 200, &|| true, &clock);
         let planned = PLANNED
             .with(|planned| planned.take())
             .expect("a planned zone");
@@ -2463,13 +2504,13 @@ fn an_ns_add_takes_the_most_specific_key() {
 #[test]
 fn a_refusal_of_a_line_builds_no_view() {
     let (_dir, manager, _live) = serving();
-    let before = manager.zone_view().unwrap();
+    let before = manager.zones().zone_view().unwrap();
     let lists = one(zone::EditList::TurnOff, "gone.example.test.", 7);
     let sent = submission_of("example-test", "k1", None, "op", lists);
     assert_eq!(stored(answer(&manager, &sent, 100)).status, 422);
     assert!(std::sync::Arc::ptr_eq(
         &before,
-        &manager.zone_view().unwrap()
+        &manager.zones().zone_view().unwrap()
     ));
 }
 
@@ -2488,7 +2529,9 @@ fn the_clock_of_the_serial_is_read_once() {
             100
         };
         let sent = submission_of("example-test", key, None, "op", lists);
-        manager.submit_record_change(&sent, &|| 100, &|| true, &clock);
+        manager
+            .zones()
+            .submit_record_change(&sent, &|| 100, &|| true, &clock);
         assert_eq!(read.get(), 1, "{key}");
     }
 }
@@ -2505,7 +2548,10 @@ fn a_change_that_lands_reaches_the_append() {
         "op",
         one(zone::EditList::Add, "new.example.test.", 9),
     );
-    let late = match manager.submit_record_change(&landing, &|| 100, &|| true, &|| -1) {
+    let late = match manager
+        .zones()
+        .submit_record_change(&landing, &|| 100, &|| true, &|| -1)
+    {
         RecordChangeOutcome::Answered(answer) => answer,
         RecordChangeOutcome::Abandoned => panic!("abandoned"),
     };
@@ -2585,6 +2631,7 @@ fn a_check_across_files_is_stored() {
     let (_dir, manager, _live) = serving();
     let ns = b"\x00\x02\x00\x01\x00\x00\x01\x2c\x00\x11\x02ns\x07example\x04test\x00";
     manager
+        .zones()
         .submit_update(
             update(
                 "cut",
@@ -2612,7 +2659,7 @@ fn a_check_across_files_is_stored() {
         }],
         ..zone::Lists::default()
     };
-    let before = manager.zone_view().unwrap();
+    let before = manager.zones().zone_view().unwrap();
     let sent = submission_of("example-test", "k1", None, "op", cut);
     let refused = stored(answer(&manager, &sent, 120));
     assert_eq!(
@@ -2620,7 +2667,7 @@ fn a_check_across_files_is_stored() {
         (422, String::from("cross-file"))
     );
     assert!(
-        std::sync::Arc::ptr_eq(&before, &manager.zone_view().unwrap()),
+        std::sync::Arc::ptr_eq(&before, &manager.zones().zone_view().unwrap()),
         "a change that writes nothing builds no view"
     );
     assert_eq!(stored(answer(&manager, &sent, 130)), refused, "a repeat");
@@ -2633,7 +2680,10 @@ fn a_set_past_the_room_notes_the_zones_with_updates_due() {
     use crate::command::journal::updates::tests::{add_room_zone, other_command};
     let (_dir, manager, live) = serving();
     add_room_zone(&manager);
-    manager.submit_update(other_command("o1", 7), 150).unwrap();
+    manager
+        .zones()
+        .submit_update(other_command("o1", 7), 150)
+        .unwrap();
     let other = zone::ZoneId::new("other-test").unwrap();
     let snapshot = live.load();
     let record = manager
@@ -2694,6 +2744,7 @@ fn a_set_past_the_room_notes_the_zones_with_updates_due() {
 fn a_bound_that_drifted_is_counted_again() {
     let (_dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(update("u1", add("h1", 1)), 100)
         .unwrap();
     let id = zone::ZoneId::new("example-test").unwrap();
@@ -2870,6 +2921,7 @@ fn a_start_that_cannot_read_the_rows_decides_no_change() {
     // A client update that the last run left at `received` too.
     zone_store::journal::FAIL_NEXT_APPEND.with(|fail| fail.set(true));
     manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 110)
         .expect_err("the write fails");
     manager
@@ -2912,6 +2964,7 @@ fn a_zone_that_owes_a_result_takes_no_change() {
     let id = zone::ZoneId::new("example-test").unwrap();
 
     let refused = manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 300)
         .expect_err("the zone owes a result");
     assert!(
@@ -3044,6 +3097,7 @@ fn the_health_report_names_what_a_zone_owes() {
     let owes = format!("owes the result of the change of records {command}");
     let state_of = |manager: &ConfigManager| {
         manager
+            .zones()
             .zone_states(&live.snapshot())
             .into_iter()
             .find(|(zone, _, _)| zone == &id)
@@ -3109,6 +3163,7 @@ fn an_owed_zone_stays_unsettled_through_generations() {
     use crate::command::journal::updates::{Head, ZoneState};
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 100)
         .unwrap();
     let sent = submission("example-test", "k1", None, "op");
@@ -3133,7 +3188,7 @@ fn an_owed_zone_stays_unsettled_through_generations() {
             "{:?}",
             manager.head(&id)
         );
-        let states = manager.zone_states(&live.snapshot());
+        let states = manager.zones().zone_states(&live.snapshot());
         assert!(
             states
                 .iter()
@@ -3141,7 +3196,7 @@ fn an_owed_zone_stays_unsettled_through_generations() {
             "{states:?}"
         );
         assert_eq!(
-            manager.zone_view().unwrap().records_version(&id),
+            manager.zones().zone_view().unwrap().records_version(&id),
             None,
             "no version"
         );
@@ -3187,6 +3242,7 @@ fn a_pending_command_with_no_zone_holds_every_zone() {
     let (manager, live, recovered) = started(&dir);
     assert_eq!(recovered.owed_records, std::slice::from_ref(&command));
     let refused = manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 300)
         .expect_err("every zone is held");
     assert!(refused.to_string().contains("does not read"), "{refused}");
@@ -3313,6 +3369,7 @@ fn an_owed_row_whose_zone_the_ledger_gives_wrong_holds_every_zone() {
         let (manager, _live, recovered) = started(&dir);
         assert_eq!(recovered.owed_records, std::slice::from_ref(&command));
         let refused = manager
+            .zones()
             .submit_update(update("u2", add("b", 2)), 300)
             .expect_err("every zone is held");
         assert!(refused.to_string().contains(held), "{refused}");
@@ -3341,6 +3398,7 @@ fn a_pending_row_with_a_whole_frame_is_served_and_settled() {
     use crate::command::journal::updates::tests::{add, command as update};
     let (dir, manager, live) = serving();
     manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 100)
         .unwrap();
     let id = zone::ZoneId::new("example-test").unwrap();
@@ -3411,6 +3469,7 @@ fn a_pending_row_with_a_whole_frame_is_served_and_settled() {
         tadoru_core::CommandState::Activated
     );
     manager
+        .zones()
         .submit_update(update("u2", add("b", 2)), 300)
         .unwrap();
 }
@@ -3432,7 +3491,7 @@ fn a_change_past_a_bound_makes_no_journal() {
     ) else {
         panic!("a new row");
     };
-    let version = || manager.zone_view().unwrap().records_version(&id);
+    let version = || manager.zones().zone_view().unwrap().records_version(&id);
     let before = version();
     assert!(before.is_some());
     let refused = |key: &str, limits: state::RecordLimits| {
@@ -3649,7 +3708,10 @@ fn an_owed_zone_meets_the_barrier_before_the_clock() {
         100
     };
     let sent = submission("example-test", "k1", None, "op");
-    let answered = match manager.submit_record_change(&sent, &clock, &|| true, &|| 100) {
+    let answered = match manager
+        .zones()
+        .submit_record_change(&sent, &clock, &|| true, &|| 100)
+    {
         RecordChangeOutcome::Answered(answer) => answer,
         RecordChangeOutcome::Abandoned => panic!("abandoned"),
     };
@@ -3767,6 +3829,7 @@ fn a_row_started_before_the_admission_is_held() {
         let (dir, manager, _live) = serving();
         crate::command::journal::updates::tests::add_room_zone(&manager);
         manager
+            .zones()
             .submit_update(update("u0", add("z", 9)), 100)
             .unwrap();
         let journal_path = journal(&dir);
@@ -3845,6 +3908,7 @@ fn a_row_started_before_the_admission_is_held() {
         let (owner, _) = manager.owed_barrier(&id).expect("the zone owes the result");
         assert_eq!(owner, Some(command.clone()));
         let refused = manager
+            .zones()
             .submit_update(update("u1", add("a", 1)), 210)
             .expect_err("the zone owes a result");
         assert!(refused.to_string().contains("owes the result"), "{refused}");
@@ -3869,6 +3933,7 @@ fn a_row_started_before_the_admission_is_held() {
         );
         assert_eq!(std::fs::read(&journal_path).unwrap(), bytes, "no frame");
         manager
+            .zones()
             .submit_update(
                 crate::command::journal::updates::tests::other_command("o1", 7),
                 230,

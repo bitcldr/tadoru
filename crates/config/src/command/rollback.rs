@@ -1198,7 +1198,7 @@ mod tests {
         let made = manager.generations.current().unwrap().unwrap();
         for n in 0..3 {
             let update = command(&format!("u{n}"), add(&format!("h{n}"), 1));
-            manager.submit_update(update, 200 + n).unwrap();
+            manager.zones().submit_update(update, 200 + n).unwrap();
         }
         let note = Payload::CreateFile {
             path: PathBuf::from("notes/a.md"),

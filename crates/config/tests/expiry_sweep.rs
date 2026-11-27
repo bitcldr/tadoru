@@ -71,8 +71,11 @@ fn a_sweep_of_a_manager_with_nothing_published_passes_over_the_zone() {
         move || Sample::Coherent(reading),
         |_| tadoru_core::Clock::Synchronized,
     );
-    let outcome =
-        manager.submit_record_expiry(&zone::ZoneId::new("example-test").unwrap(), &clock, 100);
+    let outcome = manager.zones().submit_record_expiry(
+        &zone::ZoneId::new("example-test").unwrap(),
+        &clock,
+        100,
+    );
     assert_eq!(outcome, ExpiryOutcome::Passed(PassedOver::NotHeld));
     assert_eq!(reason(&outcome), None);
     assert_eq!(

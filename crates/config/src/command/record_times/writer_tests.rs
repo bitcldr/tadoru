@@ -42,6 +42,7 @@ fn time_of(manager: &ConfigManager, digest: &[u8; 32]) -> Option<u64> {
 fn an_update_sets_the_row_of_its_record_at_the_time_of_its_frame() {
     let (dir, manager, live) = ready();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     let digest = digest_of(&live, "a");
@@ -61,7 +62,7 @@ fn an_update_sets_the_row_of_its_record_at_the_time_of_its_frame() {
         Some(200)
     );
     let (manager, _live, _replayed) = restarted(&dir);
-    manager.start_record_times();
+    manager.zones().start_record_times();
     assert_eq!(
         time_of(&manager, &digest),
         Some(200),
@@ -75,15 +76,20 @@ fn an_update_sets_the_row_of_its_record_at_the_time_of_its_frame() {
 fn a_frame_that_deletes_a_record_deletes_its_row() {
     let (_dir, manager, live) = ready();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     manager
+        .zones()
         .submit_update(command("u2", add("b", 8)), 210)
         .unwrap();
     let (a, b) = (digest_of(&live, "a"), digest_of(&live, "b"));
     // The delete of every record of the set at `a`: class ANY, type A.
     let delete = update(&[0, 1, 0, 255, 0, 0, 0, 0, 0, 0], b"\x01a");
-    manager.submit_update(command("u3", delete), 220).unwrap();
+    manager
+        .zones()
+        .submit_update(command("u3", delete), 220)
+        .unwrap();
     let rows = known(&manager).unwrap();
     assert!(!rows.rows.contains_key(&a), "the deleted record has no row");
     assert_eq!(rows.rows.get(&b).map(|timed| timed.at()), Some(210));
@@ -201,6 +207,7 @@ fn a_freeze_keeps_every_row_and_writes_none() {
 fn a_write_that_fails_sends_the_zone_unrepaired() {
     let (dir, manager, live) = ready();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     // The record and the SOA, whose serial moved.
@@ -208,6 +215,7 @@ fn a_write_that_fails_sends_the_zone_unrepaired() {
     assert_eq!(rows, 2);
     FAIL_WRITES.with(|fail| fail.set(true));
     manager
+        .zones()
         .submit_update(command("u2", add("b", 8)), 210)
         .unwrap();
     FAIL_WRITES.with(|fail| fail.set(false));
@@ -218,6 +226,7 @@ fn a_write_that_fails_sends_the_zone_unrepaired() {
     );
     assert_ne!(digest_of(&live, "b"), [0; 32], "control: the change stands");
     manager
+        .zones()
         .submit_update(command("u3", add("c", 7)), 220)
         .unwrap();
     assert_eq!(
@@ -229,7 +238,7 @@ fn a_write_that_fails_sends_the_zone_unrepaired() {
     let held = stored(&dir).unwrap();
     assert_eq!(held.rows.len(), rows, "nothing written after the failure");
     let (manager, _live, _replayed) = restarted(&dir);
-    manager.start_record_times();
+    manager.zones().start_record_times();
     assert_eq!(
         manager.locked_for_tests(|locked| locked.times_known(&example())),
         Some(None),
@@ -244,7 +253,9 @@ fn a_write_that_fails_sends_the_zone_unrepaired() {
 fn a_panic_in_the_drain_stops_the_times_and_the_change_stands() {
     let (dir, manager, _live) = super::view_fixture::two_zones();
     PANIC_IN_DRAIN.with(|at| at.set(Some(1)));
-    let answered = manager.submit_update(command("u1", add("a", 9)), 200);
+    let answered = manager
+        .zones()
+        .submit_update(command("u1", add("a", 9)), 200);
     PANIC_IN_DRAIN.with(|at| at.set(None));
     assert!(answered.is_ok(), "{answered:?}");
     assert!(
@@ -270,10 +281,12 @@ fn a_panic_in_the_drain_stops_the_times_and_the_change_stands() {
 fn a_frame_that_queued_nothing_sends_the_zone_unrepaired() {
     let (_dir, manager, _live) = ready();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     SKIP_QUEUE.with(|skip| skip.set(true));
     manager
+        .zones()
         .submit_update(command("u2", add("b", 8)), 210)
         .unwrap();
     SKIP_QUEUE.with(|skip| skip.set(false));
@@ -289,6 +302,7 @@ fn a_frame_that_queued_nothing_sends_the_zone_unrepaired() {
 fn a_generation_of_another_zone_keeps_the_times() {
     let (_dir, manager, live) = ready();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     let digest = digest_of(&live, "a");
@@ -350,11 +364,13 @@ fn frames_from_a_stopped_stand_in_give_no_rows() {
 fn an_update_that_writes_its_rows_builds_one_view() {
     let (_dir, manager, live) = ready();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     let built = || super::super::view::VIEWS_BUILT.with(std::cell::Cell::get);
     let before = built();
     manager
+        .zones()
         .submit_update(command("u2", add("b", 8)), 210)
         .unwrap();
     assert_eq!(built() - before, 1);

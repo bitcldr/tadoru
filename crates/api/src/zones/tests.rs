@@ -194,7 +194,7 @@ fn with_stubs_as(role: Role) -> (tempfile::TempDir, Router, InForce, u64) {
             200,
         )
         .unwrap();
-    let revision = manager.zone_view().unwrap().snapshot.revision;
+    let revision = manager.zones().zone_view().unwrap().snapshot.revision;
     (
         dir,
         crate::router(state, crate::Door::Socket),
@@ -530,7 +530,7 @@ async fn one_zone_gives_where_each_aname_owner_stands() {
             200,
         )
         .unwrap();
-    let revision = manager.zone_view().unwrap().snapshot.revision;
+    let revision = manager.zones().zone_view().unwrap().snapshot.revision;
     let router = crate::router(state, crate::Door::Socket);
     let name = |text: &str| dns_proto::Name::from_text(text).unwrap();
     let at = |seconds: u64| std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
@@ -753,6 +753,7 @@ async fn one_zone_gives_the_serials_of_its_row_in_the_witness() {
 
     let snapshot = manager.snapshot_of(live.revision()).unwrap();
     manager
+        .zones()
         .replay_and_publish(snapshot, |snapshot| {
             live.publish(snapshot);
             Ok::<(), config::CommandError>(())
@@ -807,6 +808,7 @@ async fn one_zone_reads_its_serials_while_a_writer_holds_the_witness() {
     manager.open_witness(400).unwrap();
     let snapshot = manager.snapshot_of(live.revision()).unwrap();
     manager
+        .zones()
         .replay_and_publish(snapshot, |snapshot| {
             live.publish(snapshot);
             Ok::<(), config::CommandError>(())
@@ -1340,7 +1342,9 @@ async fn the_version_follows_the_journal() {
     let value = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
     let snapshot = manager.live().unwrap().snapshot();
     let record = config::command::acme::AcmeRecord::add(&snapshot, "static.test", value).unwrap();
-    let outcome = manager.submit_acme_record(record, tadoru_core::acme::acme_id(), 500);
+    let outcome = manager
+        .zones()
+        .submit_acme_record(record, tadoru_core::acme::acme_id(), 500);
     assert_eq!(outcome, tadoru_core::acme::AcmeOutcome::Applied);
     let (status, tag, after) = call(&router, get("/api/zones/static-zone/records")).await;
     assert_eq!(status, StatusCode::OK, "{after}");
@@ -1441,7 +1445,7 @@ async fn the_export_reads_back() {
 #[tokio::test]
 async fn a_zone_with_no_inputs_of_its_version_is_a_503_that_says_so() {
     let (_dir, router, manager) = four_zones_with_manager();
-    let view = manager.zone_view().unwrap();
+    let view = manager.zones().zone_view().unwrap();
     config::publish_view_for_tests(
         &manager,
         config::command::view::ZoneView::for_tests(
@@ -1465,7 +1469,7 @@ async fn a_zone_with_no_inputs_of_its_version_is_a_503_that_says_so() {
 #[tokio::test]
 async fn states_that_do_not_read_are_a_503() {
     let (_dir, router, manager) = four_zones_with_manager();
-    let snapshot = manager.zone_view().unwrap().snapshot.clone();
+    let snapshot = manager.zones().zone_view().unwrap().snapshot.clone();
     config::publish_view_for_tests(
         &manager,
         config::command::view::ZoneView::for_tests(
@@ -1504,7 +1508,7 @@ async fn states_that_do_not_read_are_a_503() {
 #[tokio::test]
 async fn an_unsettled_or_stopped_zone_has_no_records_to_read() {
     let (_dir, router, manager) = four_zones_with_manager();
-    let view = manager.zone_view().unwrap();
+    let view = manager.zones().zone_view().unwrap();
     let mut statuses = view.zones().unwrap().clone();
     let unsettled = zone::ZoneId::new("dynamic-zone").unwrap();
     statuses.get_mut(&unsettled).unwrap().head = config::command::view::ZoneHead::Unsettled;

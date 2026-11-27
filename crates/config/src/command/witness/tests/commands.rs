@@ -924,6 +924,7 @@ fn a_raise_of_a_zone_whose_head_does_not_read_is_refused() {
 pub(super) fn lost_pair() -> tempfile::TempDir {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 100)
         .unwrap();
     add_zone(&manager, "lab", 3, 110);

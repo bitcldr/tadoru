@@ -129,6 +129,7 @@ fn journal_zone(
         100,
     );
     manager
+        .zones()
         .submit_update(command("u1", add("x", 9)), 200)
         .unwrap();
     generation(&manager, "note-1", note_at("one"), 210);
@@ -369,6 +370,7 @@ fn a_checkpoint_of_a_zone_with_the_key_writes_the_expiry_time_of_the_journal() {
         );
     }
     manager
+        .zones()
         .submit_update(command("u2", add("f", 6)), 400)
         .unwrap();
     state::prune_lock::PruneLock::make(&dir.path().join("state")).unwrap();
@@ -630,6 +632,7 @@ fn a_rollback_that_turns_the_key_off_clears_every_expiry_time() {
     manager.submit(turn("on", "true"), 150).unwrap();
     assert_eq!(www_in(&live).0, Some(1_893_456_000));
     manager
+        .zones()
         .submit_update(command("u1", add("x", 9)), 200)
         .unwrap();
     generation(&manager, "note-1", note_at("one"), 210);
@@ -765,6 +768,7 @@ fn ten_marks() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
         100,
     );
     manager
+        .zones()
         .submit_update(command("u1", add("x", 9)), 200)
         .unwrap();
     // A generation after the update marks the journal, so the zone has the same base in the
@@ -883,7 +887,10 @@ fn landed(
     sent: &crate::command::journal::record_change::RecordSubmission,
     now: i64,
 ) {
-    match manager.submit_record_change(sent, &|| now, &|| true, &|| now) {
+    match manager
+        .zones()
+        .submit_record_change(sent, &|| now, &|| true, &|| now)
+    {
         crate::command::journal::record_submit::RecordChangeOutcome::Answered(
             crate::command::journal::record_submit::RecordChangeAnswer::Stored(stored),
         ) => assert_eq!(
@@ -992,7 +999,10 @@ fn stored_of(
     sent: &crate::command::journal::record_change::RecordSubmission,
     now: i64,
 ) -> crate::command::journal::record_answer::Stored {
-    match manager.submit_record_change(sent, &|| now, &|| true, &|| now) {
+    match manager
+        .zones()
+        .submit_record_change(sent, &|| now, &|| true, &|| now)
+    {
         crate::command::journal::record_submit::RecordChangeOutcome::Answered(
             crate::command::journal::record_submit::RecordChangeAnswer::Stored(stored),
         ) => stored,

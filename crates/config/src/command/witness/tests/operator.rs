@@ -155,7 +155,7 @@ fn a_lost_witness_logs_its_line_counts_its_stops_and_names_each_zone() {
         for other in [STOP_BOUND, STOP_FENCED, STOP_FREEZE_UNCERTAIN, STOP_WAITS] {
             assert_eq!(stops(&metrics, other), Some(0.0), "{other}: {metrics}");
         }
-        let states = manager.zone_states(&live.snapshot());
+        let states = manager.zones().zone_states(&live.snapshot());
         for id in ["example-test", "other-test"] {
             let state = states.iter().find(|(zone, _, _)| zone.as_str() == id);
             match lost {
@@ -354,7 +354,7 @@ fn a_stopped_zone_turned_off_leaves_the_gauge() {
     assert_eq!(stops(&metrics, STOP_WAITS), Some(1.0), "{metrics}");
     let (_, metrics) = seen(|| switch_lab(&manager, false, NOW + 120));
     assert_eq!(stops(&metrics, STOP_WAITS), Some(0.0), "{metrics}");
-    let states = manager.zone_states(&live.snapshot());
+    let states = manager.zones().zone_states(&live.snapshot());
     let (_, state, _) = states
         .iter()
         .find(|(zone, _, _)| zone.as_str() == "lab-test")

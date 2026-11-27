@@ -229,6 +229,7 @@ fn a_rollback_over_a_frozen_stub_needs_its_deletion_first() {
             .and_then(zone::Zone::frozen);
         assert!(frozen.is_some(), "{when:?}: published frozen");
         let refused = manager
+            .zones()
             .submit_update(command("u2", add("b", 8)), 330)
             .unwrap_err();
         assert!(matches!(refused, UpdateFailed::Frozen { .. }), "{refused}");

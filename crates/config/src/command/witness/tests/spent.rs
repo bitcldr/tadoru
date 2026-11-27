@@ -18,6 +18,7 @@ fn at_last() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, live) = example();
     super::thaws::raise_row(&manager, "example.test", LAST - 1);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), NOW + 10)
         .unwrap();
     assert_eq!(served(&live, "example-test").0, LAST);
@@ -27,6 +28,7 @@ fn at_last() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
 /// Update `u2`, which finds no next serial and is refused.
 fn spend(manager: &ConfigManager) {
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), NOW + 20)
         .unwrap_err();
 }
@@ -151,6 +153,7 @@ fn a_reset_with_the_server_stopped_lifts_the_spent_history() {
     replayed.unwrap();
     assert_eq!(stop_in(&live, "example-test"), Some(None));
     manager
+        .zones()
         .submit_update(command("u3", add("c", 3)), NOW + 110)
         .unwrap();
     assert_eq!(served(&live, "example-test").0, LAST + 1);

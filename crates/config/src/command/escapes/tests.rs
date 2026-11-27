@@ -484,7 +484,10 @@ fn a_freeze_writes_a_backslash_before_a_crlf_line_end_only_where_it_checkpoints(
                 "u1",
                 crate::command::journal::updates::tests::add_host(),
             );
-            manager.submit_update(update, 200).expect("an update");
+            manager
+                .zones()
+                .submit_update(update, 200)
+                .expect("an update");
         }
         match manager
             .freeze(&zone, super::super::tests::id("freeze"), origin(), 300)

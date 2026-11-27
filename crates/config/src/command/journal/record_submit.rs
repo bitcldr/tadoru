@@ -52,6 +52,7 @@ use super::record_answer::{self, Repeat, Stored};
 use super::record_change::{self, QuotaScope, RecordSubmission, RecordWork};
 use super::updates::{Head, Writing};
 use crate::command::ConfigManager;
+use crate::command::ZonesHandle;
 
 /// `count` as a quota, where it is at least 1.
 const fn quota(count: u64) -> NonZeroU64 {
@@ -296,7 +297,7 @@ fn answer_of(repeat: Repeat) -> Option<RecordChangeAnswer> {
 /// row, whatever its lines, goes on to the lookup under the lock, which holds its zone, so a retry
 /// while the first request runs waits for it. So do no row, a row of another caller and a row whose
 /// answer does not read. The lookup before the lock of each request and
-/// [`ConfigManager::record_repeat`] share this one rule.
+/// [`ZonesHandle::record_repeat`] share this one rule.
 fn before_the_lock(
     row: Option<&state::RecordChange>,
     caller: &str,
@@ -528,7 +529,9 @@ impl ConfigManager {
         }
         Ok(bases)
     }
+}
 
+impl ZonesHandle<'_> {
     /// The one entry point of [`crate::command::Payload::RecordChange`], up to step 12. A repeat of a
     /// settled row answers before the lock. Under the lock: the check that the request is still
     /// wanted, the repeat by the key id, the published snapshot, the zone and its kind, the gates
@@ -549,16 +552,23 @@ impl ConfigManager {
     /// and the settlement. So a request that waited for the lock across the end of a window reads
     /// the window as it is when it acts.
     pub fn submit_record_change(
-        &self,
+        self,
         submission: &RecordSubmission,
         clock: &dyn Fn() -> i64,
         wanted: &dyn Fn() -> bool,
         serial_now: &dyn Fn() -> i64,
     ) -> RecordChangeOutcome {
-        self.submit_record_change_within(submission, (clock, serial_now), wanted, &RECORD_LIMITS)
+        self.manager.submit_record_change_within(
+            submission,
+            (clock, serial_now),
+            wanted,
+            &RECORD_LIMITS,
+        )
     }
+}
 
-    /// [`ConfigManager::submit_record_change`] under the quotas `limits`, so a test reaches one.
+impl ConfigManager {
+    /// [`ZonesHandle::submit_record_change`] under the quotas `limits`, so a test reaches one.
     /// A panic inside the change is caught here, and its zone held before the answer
     /// ([`ConfigManager::quarantine`]).
     fn submit_record_change_within(
@@ -611,7 +621,7 @@ impl ConfigManager {
         }
     }
 
-    /// The steps of [`ConfigManager::submit_record_change`], under the quotas `limits`.
+    /// The steps of [`ZonesHandle::submit_record_change`], under the quotas `limits`.
     fn submit_record_change_once(
         &self,
         submission: &RecordSubmission,
@@ -779,7 +789,10 @@ impl ConfigManager {
             && !precondition.is_any()
         {
             let stale = precondition.is_empty_list() || {
-                let Some(version) = self.zone_view().and_then(|view| view.records_version(id))
+                let Some(version) = self
+                    .zones()
+                    .zone_view()
+                    .and_then(|view| view.records_version(id))
                 else {
                     return answered(RecordChangeAnswer::again(format!(
                         "the version of the records of zone {id} is not known now"
@@ -934,7 +947,10 @@ impl ConfigManager {
                     Ok(outcomes) => outcomes,
                     Err(answer) => return answered(answer),
                 };
-                let Some(version) = self.zone_view().and_then(|view| view.records_version(id))
+                let Some(version) = self
+                    .zones()
+                    .zone_view()
+                    .and_then(|view| view.records_version(id))
                 else {
                     return answered(RecordChangeAnswer::again(format!(
                         "the version of the records of zone {id} is not known now"
@@ -1325,7 +1341,9 @@ impl ConfigManager {
                 } if command.as_str().starts_with(&prefix))
             })
     }
+}
 
+impl ZonesHandle<'_> {
     /// The answer that the row of the key of `submission` gives now, read whatever the bound of the
     /// lookups: its stored answer, `key-reused`, `unsettled` for a row still pending, or the answer
     /// of a ledger that does not answer, which says "send it again" where it can. `None` only where
@@ -1333,12 +1351,16 @@ impl ConfigManager {
     /// refusal of the file, which depends on the apex of the zone now, so a settled row of an exact
     /// retry is never hidden behind a parse. It writes nothing and holds nothing.
     pub fn record_answer_now(
-        &self,
+        self,
         submission: &RecordSubmission,
         now: i64,
     ) -> Option<RecordChangeAnswer> {
         let change = submission.change();
-        match self.control.stored_record_change(&submission.key(), now) {
+        match self
+            .manager
+            .control
+            .stored_record_change(&submission.key(), now)
+        {
             Err(error) => Some(store_answer(&error)),
             Ok(row) => answer_of(repeat_of(
                 row.as_ref(),
@@ -1351,11 +1373,15 @@ impl ConfigManager {
     /// The repeat lookup before the lock, alone, for a route that asks it before it takes a place
     /// among the writers, and again where every place is taken: a settled row of the same caller
     /// and request answers, and another request under the key is `key-reused`. Anything else goes
-    /// on to the lock, where [`ConfigManager::submit_record_change`] looks again, so this writes
+    /// on to the lock, where [`ZonesHandle::submit_record_change`] looks again, so this writes
     /// nothing and holds nothing.
-    pub fn record_repeat(&self, submission: &RecordSubmission, now: i64) -> RecordRepeat {
+    pub fn record_repeat(self, submission: &RecordSubmission, now: i64) -> RecordRepeat {
         let change = submission.change();
-        let Ok(row) = self.control.stored_record_change(&submission.key(), now) else {
+        let Ok(row) = self
+            .manager
+            .control
+            .stored_record_change(&submission.key(), now)
+        else {
             return RecordRepeat::Continue;
         };
         match before_the_lock(row.as_ref(), change.caller().as_str(), change.fingerprint()) {
@@ -1363,7 +1389,9 @@ impl ConfigManager {
             None => RecordRepeat::Continue,
         }
     }
+}
 
+impl ConfigManager {
     /// The answer of a repeat of `row` under the lock, for the change of `submission`, where the
     /// request does not go on. A pending row, of this request or of another under the same key,
     /// which another writer of the ledger started, holds its zone as owing its result

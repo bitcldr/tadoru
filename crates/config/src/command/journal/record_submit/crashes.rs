@@ -27,7 +27,10 @@ fn id() -> zone::ZoneId {
 }
 
 fn answer(manager: &ConfigManager, sent: &RecordSubmission, now: i64) -> RecordChangeAnswer {
-    match manager.submit_record_change(sent, &|| now, &|| true, &|| now) {
+    match manager
+        .zones()
+        .submit_record_change(sent, &|| now, &|| true, &|| now)
+    {
         RecordChangeOutcome::Answered(answer) => answer,
         RecordChangeOutcome::Abandoned => panic!("abandoned"),
     }
@@ -52,6 +55,7 @@ fn row_of(manager: &ConfigManager, sent: &RecordSubmission) -> Option<state::Rec
 /// The state of zone example-test in the health report, and its reason.
 fn health(manager: &ConfigManager, live: &Live) -> Option<(ZoneState, String)> {
     manager
+        .zones()
         .zone_states(&live.snapshot())
         .into_iter()
         .find(|(zone, _, _)| zone == &id())
@@ -76,6 +80,7 @@ fn served() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, live) = serving();
     add_room_zone(&manager);
     manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 100)
         .unwrap();
     (dir, manager, live)
@@ -100,6 +105,7 @@ fn applied_after_restart(dir: &tempfile::TempDir, sent: &RecordSubmission, seque
     );
     let place = state::JournalPlace { journal, sequence };
     let version = manager
+        .zones()
         .zone_view()
         .unwrap()
         .records_version(&id())
@@ -131,10 +137,14 @@ fn applied_after_restart(dir: &tempfile::TempDir, sent: &RecordSubmission, seque
         "{repeat:?}"
     );
     manager
+        .zones()
         .submit_update(update("u9", add("z", 9)), 310)
         .unwrap();
     assert_eq!(on_disk(dir).1.last().copied(), Some(sequence + 1));
-    manager.submit_update(other_command("o1", 7), 340).unwrap();
+    manager
+        .zones()
+        .submit_update(other_command("o1", 7), 340)
+        .unwrap();
 }
 
 /// A crash after the journal is made and before the row: the next start serves the zone from an
@@ -142,7 +152,7 @@ fn applied_after_restart(dir: &tempfile::TempDir, sent: &RecordSubmission, seque
 #[test]
 fn a_crash_after_the_journal_leaves_an_empty_journal() {
     let (dir, manager, _live) = serving();
-    let version = manager.zone_view().unwrap().records_version(&id());
+    let version = manager.zones().zone_view().unwrap().records_version(&id());
     assert!(version.is_some());
     let sent = submission("example-test", "k1", None, "op");
     CRASH_AFTER.with(|crash| crash.set(Some(LandStep::Journal)));
@@ -160,7 +170,10 @@ fn a_crash_after_the_journal_leaves_an_empty_journal() {
     // the next change opens the journal and appends at its first place.
     assert_eq!(manager.head(&id()), None);
     assert!(!serves(&live, "h0.example.test."));
-    assert_eq!(manager.zone_view().unwrap().records_version(&id()), version);
+    assert_eq!(
+        manager.zones().zone_view().unwrap().records_version(&id()),
+        version
+    );
     let again = answer(&manager, &sent, 300);
     assert!(super::tests::landed(&again), "{again:?}");
     assert_eq!(on_disk(&dir).1, [1]);
@@ -206,6 +219,7 @@ fn a_crash_after_the_row_settles_it_failed_at_the_next_start() {
     assert!(manager.owed_barrier(&id()).is_none());
     assert!(health(&manager, &live).is_none());
     manager
+        .zones()
         .submit_update(update("u9", add("z", 9)), 310)
         .unwrap();
     assert_eq!(on_disk(&dir).1, [1, 2], "the next update takes the place");
@@ -253,9 +267,13 @@ fn a_panic_after_the_pending_row_holds_its_zone_until_the_next_start() {
     assert!(row_of(&manager, &other).is_none(), "no row of another key");
     assert_eq!(on_disk(&dir), before, "no frame");
     manager
+        .zones()
         .submit_update(update("u2", add("b", 2)), 220)
         .expect_err("the zone is held");
-    manager.submit_update(other_command("o1", 3), 230).unwrap();
+    manager
+        .zones()
+        .submit_update(other_command("o1", 3), 230)
+        .unwrap();
     drop(manager);
     let (manager, _live, _replayed, _recovered) = restarted_recovered(&dir);
     let row = row_of(&manager, &sent).expect("the row stays");
@@ -308,6 +326,7 @@ fn a_panic_after_the_append_holds_its_zone_until_the_start_settles_it() {
     ));
     assert!(row_of(&manager, &other).is_none(), "no row of another key");
     manager
+        .zones()
         .submit_update(update("u2", add("b", 2)), 220)
         .expect_err("the zone is held");
     assert_eq!(on_disk(&dir).1, frames, "no frame more");
@@ -437,6 +456,7 @@ fn a_torn_frame_is_cut_and_its_row_settled() {
                 assert!(matches!(manager.head(&id()), Some(Head::At { place, .. })
                     if place == state::JournalPlace { journal, sequence: 1 }));
                 manager
+                    .zones()
                     .submit_update(update("u9", add("z", 9)), 310)
                     .unwrap();
                 assert_eq!(on_disk(&dir).1, [1, 2]);
@@ -538,7 +558,10 @@ fn an_applied_row_with_no_frame_stops_the_zone() {
     );
     let command = manager.control.get(row.command()).unwrap().unwrap();
     assert_eq!(command.state, CommandState::Activated);
-    manager.submit_update(other_command("o1", 7), 340).unwrap();
+    manager
+        .zones()
+        .submit_update(other_command("o1", 7), 340)
+        .unwrap();
 }
 
 /// Every zone held for a row of a change of records that does not read: the one entry of every
@@ -562,7 +585,7 @@ fn every_zone_held_unread(manager: &ConfigManager, case: &str) {
             .all(|head| matches!(head, Head::Unsettled { .. })),
         "{case}: {heads:?}"
     );
-    let view = manager.zone_view().unwrap();
+    let view = manager.zones().zone_view().unwrap();
     for zone in ["example-test", "other-test"] {
         let zone_id = zone::ZoneId::new(zone).unwrap();
         assert_eq!(view.records_version(&zone_id), None, "{case}, {zone}");
@@ -573,11 +596,13 @@ fn every_zone_held_unread(manager: &ConfigManager, case: &str) {
     for (zone, refused) in [
         (
             "example-test",
-            manager.submit_update(update("u9", add("y", 8)), 310),
+            manager
+                .zones()
+                .submit_update(update("u9", add("y", 8)), 310),
         ),
         (
             "other-test",
-            manager.submit_update(other_command("o1", 7), 300),
+            manager.zones().submit_update(other_command("o1", 7), 300),
         ),
     ] {
         let refused = refused.expect_err("every zone is held");
@@ -602,9 +627,13 @@ fn a_row_that_turns_unreadable_under_the_lock_holds_every_zone() {
         let (dir, manager, _live) = serving();
         add_room_zone(&manager);
         manager
+            .zones()
             .submit_update(update("u0", add("z", 9)), 100)
             .unwrap();
-        manager.submit_update(other_command("o0", 6), 101).unwrap();
+        manager
+            .zones()
+            .submit_update(other_command("o0", 6), 101)
+            .unwrap();
         let path = dir
             .path()
             .join("state")
@@ -678,9 +707,13 @@ fn the_zone_that_a_pending_row_holds_is_the_one_of_its_journal() {
         let (dir, manager, _live) = serving();
         add_room_zone(&manager);
         manager
+            .zones()
             .submit_update(update("u0", add("z", 9)), 100)
             .unwrap();
-        manager.submit_update(other_command("o0", 6), 101).unwrap();
+        manager
+            .zones()
+            .submit_update(other_command("o0", 6), 101)
+            .unwrap();
         let journal_of = |name: &str| {
             let path = dir
                 .path()
@@ -750,18 +783,25 @@ fn the_zone_that_a_pending_row_holds_is_the_one_of_its_journal() {
             "its zone" => {
                 assert_eq!(held, [Some(id())], "{case}");
                 assert!(manager.owed_barrier(&other_id).is_none());
-                manager.submit_update(other_command("o1", 7), 300).unwrap();
+                manager
+                    .zones()
+                    .submit_update(other_command("o1", 7), 300)
+                    .unwrap();
             }
             _ => {
                 assert_eq!(held, [None], "{case}");
                 assert!(manager.owed_barrier(&other_id).is_some(), "{case}");
                 assert!(
-                    manager.submit_update(other_command("o1", 7), 300).is_err(),
+                    manager
+                        .zones()
+                        .submit_update(other_command("o1", 7), 300)
+                        .is_err(),
                     "{case}"
                 );
             }
         }
         let refused = manager
+            .zones()
             .submit_update(update("u9", add("y", 8)), 310)
             .expect_err("the row's zone is held");
         assert!(

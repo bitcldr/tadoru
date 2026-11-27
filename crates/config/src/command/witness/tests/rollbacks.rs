@@ -212,6 +212,7 @@ fn a_rollback_counts_past_every_zone_that_serves_its_apex() {
         assert_eq!(served(&live, "example-test").0, 42);
         if updated {
             manager
+                .zones()
                 .submit_update(command("u1", add("a", 1)), NOW + 50)
                 .unwrap();
             assert_eq!(served(&live, "example-test").0, 43);
@@ -250,6 +251,7 @@ fn a_rollback_of_a_zone_with_a_kept_journal_counts_from_its_row_alone() {
         let with_zone = current(&manager);
         if updated {
             manager
+                .zones()
                 .submit_update(command("u1", add("a", 1)), NOW + 10)
                 .unwrap();
             assert_eq!(
@@ -657,6 +659,7 @@ fn a_rollback_counts_past_the_update_of_a_zone_deleted_since() {
         assert_eq!(served(&live, "example-test").0, 41);
         if updated {
             manager
+                .zones()
                 .submit_update(command("u1", add("a", 1)), NOW + 30)
                 .unwrap();
             assert_eq!(served(&live, "example-test").0, 42);

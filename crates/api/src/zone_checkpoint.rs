@@ -163,7 +163,7 @@ pub async fn checkpoint(
         None => false,
     };
     if !held_key {
-        let Some(view) = state.config.zone_view() else {
+        let Some(view) = state.config.zones().zone_view() else {
             return Problem::unavailable("the state of the zones is not published yet")
                 .into_response();
         };
@@ -327,6 +327,7 @@ mod tests {
         bytes.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last]);
         let update = dns_proto::Update::parse(&bytes).unwrap().into_owned();
         manager
+            .zones()
             .submit_update(
                 config::Command {
                     id: config::CommandId::new(name.to_string()).unwrap(),

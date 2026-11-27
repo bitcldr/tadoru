@@ -129,7 +129,7 @@ fn a_move_of_three_steps_times_its_soa_alone() {
         manager.set_wall_clock_for_tests(|| CLOCK);
     });
     replayed.unwrap();
-    manager.start_record_times();
+    manager.zones().start_record_times();
     let lab = zone::ZoneId::new("lab-test").unwrap();
     assert!(matches!(
         manager.run_serial_moves(NOW + 150)[0].1,
@@ -158,7 +158,7 @@ fn a_move_of_three_steps_times_its_soa_alone() {
         manager.set_wall_clock_for_tests(|| CLOCK);
     });
     replayed.unwrap();
-    manager.start_record_times();
+    manager.zones().start_record_times();
     assert_eq!(
         manager.locked_for_tests(|locked| locked
             .times_known(&lab)
@@ -177,7 +177,7 @@ fn a_move_of_three_steps_times_its_soa_alone() {
 #[test]
 fn a_generation_that_lifts_a_wait_times_no_record() {
     let (_dir, manager, live) = waiting();
-    manager.start_record_times();
+    manager.zones().start_record_times();
     edit_lab(&manager, 5, 9, NOW + 200);
     assert_eq!(
         stop_in(&live, "lab-test"),
@@ -348,6 +348,7 @@ fn a_refused_move_moves_after_a_change_of_the_configuration() {
 fn the_checks_of_a_move_replay_each_held_zone() {
     let (_dir, manager, _live) = waiting();
     manager
+        .zones()
         .submit_update(
             crate::command::journal::updates::tests::command(
                 "u2",

@@ -551,11 +551,12 @@ async fn read(
             between_reads();
         }
         let view = manager
+            .zones()
             .zone_view()
             .filter(|view| Arc::ptr_eq(&view.snapshot, &snapshot));
         let versioned = view.is_some();
         let states = match states {
-            true => Some(manager.expiry_states(&snapshot)),
+            true => Some(manager.zones().expiry_states(&snapshot)),
             false => None,
         };
         let zones = snapshot
@@ -650,7 +651,9 @@ async fn sweep(
         if let Some(before) = before {
             before(&id);
         }
-        manager.submit_record_expiry(&id, &clock, crate::unix_time())
+        manager
+            .zones()
+            .submit_record_expiry(&id, &clock, crate::unix_time())
     })
     .await
 }

@@ -156,6 +156,7 @@ fn a_cut_or_a_remake_that_records_unread_names_settle_freeze() {
     crate::command::hand_edit::uncheck_hand_edits();
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     generation(

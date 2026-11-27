@@ -33,7 +33,7 @@ fn the_identity_of_a_record_comes_from_the_view_or_the_ledger() {
         "with no view, the ledger answers"
     );
     manager.locked_for_tests(|locked| locked.publish_view());
-    assert!(manager.zone_view().is_some());
+    assert!(manager.zones().zone_view().is_some());
     assert_eq!(
         manager.record_identity(revision + 1).unwrap(),
         None,

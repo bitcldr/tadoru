@@ -165,7 +165,7 @@ async fn a_check_needs_a_writer() {
 #[tokio::test]
 async fn a_check_on_a_view_behind_checks_again() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
-    let view = manager.zone_view().unwrap();
+    let view = manager.zones().zone_view().unwrap();
     let path = |name: &str| std::path::PathBuf::from(format!("zones/static-zone/{name}"));
     manager
         .submit(

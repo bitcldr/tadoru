@@ -19,7 +19,10 @@ use crate::command::journal::updates::tests::{
 use crate::live::Live;
 
 fn answer(manager: &ConfigManager, sent: &RecordSubmission, now: i64) -> RecordChangeAnswer {
-    match manager.submit_record_change(sent, &|| now, &|| true, &|| now) {
+    match manager
+        .zones()
+        .submit_record_change(sent, &|| now, &|| true, &|| now)
+    {
         RecordChangeOutcome::Answered(answer) => answer,
         RecordChangeOutcome::Abandoned => panic!("abandoned"),
     }
@@ -100,6 +103,7 @@ fn a_merge_lands_with_its_counts() {
     assert_eq!(value["result"], "applied");
     assert_eq!(value["serial"], 2);
     let version = manager
+        .zones()
         .zone_view()
         .unwrap()
         .records_version(&zone::ZoneId::new("example-test").unwrap())
@@ -159,6 +163,7 @@ fn a_merge_with_replace_counts_what_it_takes() {
 fn a_merge_in_effect_is_stored_unchanged() {
     let (_dir, manager, _live) = serving();
     let version = manager
+        .zones()
         .zone_view()
         .unwrap()
         .records_version(&zone::ZoneId::new("example-test").unwrap())
@@ -397,6 +402,7 @@ fn a_merge_stopped_after_its_append_lands_at_the_next_start() {
     let (dir, manager, _live) = serving();
     add_room_zone(&manager);
     manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 100)
         .unwrap();
     let sent = read(
@@ -457,6 +463,7 @@ fn journaled() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, live) = serving();
     add_room_zone(&manager);
     manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 100)
         .unwrap();
     (dir, manager, live)

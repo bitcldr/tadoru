@@ -20,7 +20,7 @@ fn example() -> zone::ZoneId {
 
 fn ready() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, live) = serving();
-    manager.start_record_times();
+    manager.zones().start_record_times();
     (dir, manager, live)
 }
 
@@ -87,6 +87,7 @@ fn a_hand_edit_takes_received_at_and_not_finished_at() {
 fn a_change_of_a_setting_keeps_every_row() {
     let (dir, manager, live) = ready();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     let before = known(&manager).unwrap();
@@ -100,7 +101,7 @@ fn a_change_of_a_setting_keeps_every_row() {
     assert_eq!(after.point.unwrap().revision, revision);
     drop(manager);
     let (manager, live, _replayed) = restarted(&dir);
-    manager.start_record_times();
+    manager.zones().start_record_times();
     assert_eq!(
         time_at(&manager, &live, "a"),
         Some(200),
@@ -115,6 +116,7 @@ fn a_change_of_a_setting_keeps_every_row() {
 fn a_checkpoint_keeps_every_row_across_a_restart() {
     let (dir, manager, live) = ready();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     manager.checkpoint(&example(), by_hand(), 300).unwrap();
@@ -127,7 +129,7 @@ fn a_checkpoint_keeps_every_row_across_a_restart() {
     assert_eq!(time_at(&manager, &live, "a"), Some(200));
     drop(manager);
     let (manager, live, _replayed) = restarted(&dir);
-    manager.start_record_times();
+    manager.zones().start_record_times();
     assert_eq!(
         time_at(&manager, &live, "a"),
         Some(200),
@@ -158,6 +160,7 @@ fn a_rollback_takes_its_own_time() {
 fn a_thaw_is_one_change_at_its_time() {
     let (dir, manager, live) = ready();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     assert!(matches!(
@@ -196,6 +199,7 @@ fn a_thaw_is_one_change_at_its_time() {
 fn a_deleted_zone_loses_its_rows() {
     let (dir, manager, live) = ready();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     let a = digest_at(&live, "a").unwrap();
@@ -339,6 +343,7 @@ fn a_zone_dropped_and_made_again_in_one_lock_is_one_write() {
     };
     let (dir, manager, live) = ready();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     let a = digest_at(&live, "a").unwrap();
@@ -358,6 +363,7 @@ fn a_zone_dropped_and_made_again_in_one_lock_is_one_write() {
 
     let (dir, manager, _live) = ready();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     let before = super::start_tests::stored(&dir).unwrap();

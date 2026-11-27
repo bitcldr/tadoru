@@ -110,10 +110,10 @@ fn the_open_of_the_witness_publishes_no_view_of_the_zones() {
     let manager = ConfigManager::open(&roots_of(&dir))
         .unwrap()
         .with_live(Arc::clone(&live));
-    assert!(manager.zone_view().is_none());
+    assert!(manager.zones().zone_view().is_none());
     manager.open_witness(NOW).unwrap();
     assert!(
-        manager.zone_view().is_none(),
+        manager.zones().zone_view().is_none(),
         "the open of the witness published a view"
     );
 }
@@ -132,6 +132,7 @@ fn a_start_with_nothing_changed_writes_no_row_no_frame_and_no_revision() {
     let (dir, manager, _live) = serving();
     for (name, last) in [("u1", 1), ("u2", 2), ("u3", 3)] {
         manager
+            .zones()
             .submit_update(command(name, add(name, last)), 200)
             .unwrap();
     }
@@ -213,6 +214,7 @@ fn a_dynamic_zone_2_pow_31_from_its_row_moves_at_its_start_in_two_steps() {
     for undefined in [true, false] {
         let (dir, manager, _live) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         drop(manager);

@@ -14,6 +14,7 @@ use tadoru_core::CommandState;
 use zone::journal::{Header, Summary, Transaction};
 use zone::{Origin, ZoneId};
 
+use crate::command::ZonesHandle;
 use crate::command::applying::Applying;
 use crate::command::zone_files::{checkpoint, room};
 use crate::command::{Command, CommandError, ConfigManager, Payload, Run, summarize, witness};
@@ -73,7 +74,7 @@ pub enum UpdateFailed {
     Command(#[from] CommandError),
     /// Nobody waits for the update any more: its query is gone, or its deadline passed while it
     /// waited for the lock of the applier. It wrote nothing, and nothing answers it
-    /// ([`ConfigManager::submit_update_while`]).
+    /// ([`ZonesHandle::submit_update_while`]).
     #[error("nobody waits for the update any more, so it wrote nothing")]
     Abandoned,
 }
@@ -339,7 +340,7 @@ pub(in crate::command) fn command_digest(id: &tadoru_core::CommandId) -> [u8; 16
 }
 
 /// The command of an RFC 2136 update of zone `zone` from `sender` over `transport`, as the binary
-/// submits it ([`ConfigManager::submit_update`]).
+/// submits it ([`ZonesHandle::submit_update`]).
 ///
 /// Its id is `update:` and 128 random bits in hex, so every update that arrives is its own command.
 /// A derived id (`command_id`) would give two updates of the same change at one revision the same
@@ -1136,7 +1137,9 @@ impl ConfigManager {
             }),
         }
     }
+}
 
+impl ZonesHandle<'_> {
     /// Apply the update that `command` carries, and answer with what it did.
     ///
     /// Under the lock of the applier, as every command is. The steps are these: the zone as it is
@@ -1152,11 +1155,11 @@ impl ConfigManager {
     /// draws 128 random bits for each new update, so no other command takes its id. A retry of
     /// the same update repeats its id, and the 7 days cover those repeats. A caller that passes an
     /// id of its own is outside that guarantee.
-    pub fn submit_update(&self, command: Command, now: i64) -> Result<UpdateDone, UpdateFailed> {
+    pub fn submit_update(self, command: Command, now: i64) -> Result<UpdateDone, UpdateFailed> {
         self.submit_update_while(command, now, &|| true, &|| now)
     }
 
-    /// [`ConfigManager::submit_update`] for an update that a client waits for: `wanted` says
+    /// [`ZonesHandle::submit_update`] for an update that a client waits for: `wanted` says
     /// whether it still does. It is asked once the lock of the applier is held and the try of what
     /// the zone owes ran (step 1 before step 2), before anything reads or writes for the update
     /// itself, and again just before the row. The try can settle the result of another command, or
@@ -1174,9 +1177,9 @@ impl ConfigManager {
     /// day after a midnight that passed while it waited. An update dropped before it never reads
     /// it.
     ///
-    /// The row of the update stays at least 7 days, as [`ConfigManager::submit_update`] says.
+    /// The row of the update stays at least 7 days, as [`ZonesHandle::submit_update`] says.
     pub fn submit_update_while(
-        &self,
+        self,
         command: Command,
         now: i64,
         wanted: &dyn Fn() -> bool,
@@ -1199,11 +1202,13 @@ impl ConfigManager {
                 "an expiry sweep goes through submit_record_expiry",
             ));
         }
-        self.submit_change(command, now, wanted, serial_now)
+        self.manager.submit_change(command, now, wanted, serial_now)
     }
+}
 
+impl ConfigManager {
     /// The journal change of an update or of the record of a challenge, which
-    /// [`ConfigManager::submit_update_while`] and [`ConfigManager::submit_acme_record`] share.
+    /// [`ZonesHandle::submit_update_while`] and [`ZonesHandle::submit_acme_record`] share.
     pub(in crate::command) fn submit_change(
         &self,
         command: Command,
@@ -1923,17 +1928,17 @@ impl ConfigManager {
     /// ([`zone::UncheckedZones::check`]). The checks across the files run on that set too, with
     /// each stopped zone by its name ([`crate::cross_file::check_zones`]). Where no zone replays,
     /// the set at its files with its stops is checked the same way.
-    /// [`ConfigManager::replay_and_publish`] runs them again on the set it serves, whatever
+    /// [`ZonesHandle::replay_and_publish`] runs them again on the set it serves, whatever
     /// replayed. Where the set is refused, the zones go in one at a time, in passes, and then with
     /// one zone left out at a time. A replayed zone that a set does not keep counts as stopped.
     /// Each zone that no such set keeps is stopped. A zone is stopped too where its files are known
     /// to be behind its journal: the journal is damaged, lost while marked, behind a link to
     /// nothing, or against its marks, or it does not replay. A zone serves its files where nothing
     /// places them against its journal. [`Replayed::stopped`], [`Replayed::at_files`] and
-    /// the log say why. [`ConfigManager::replay_and_publish`] stops each zone of
+    /// the log say why. [`ZonesHandle::replay_and_publish`] stops each zone of
     /// [`Replayed::stopped`].
     ///
-    /// No head is set here. [`ConfigManager::replay_and_publish`] publishes the snapshot, then
+    /// No head is set here. [`ZonesHandle::replay_and_publish`] publishes the snapshot, then
     /// sets the heads, so a head never claims a zone that is not served.
     fn replay_journals(
         &self,
@@ -2512,54 +2517,6 @@ impl crate::command::Locked<'_> {
 }
 
 impl ConfigManager {
-    /// Each operator's zone of `snapshot` that takes no update as its journal says, with what it
-    /// answers and why, in the order of the zone ids. The health report names them.
-    ///
-    /// A zone turned off is [`ZoneState::Off`]. A zone that `snapshot` holds stopped is
-    /// [`ZoneState::Stopped`]. A zone is
-    /// [`ZoneState::AtFiles`] where the revision of `snapshot` lists it as unmarked and it has no
-    /// anchor, where the
-    /// replay of the start left it at its files, where the check of a remake read its missing
-    /// journal as lost or the remake failed, or where it holds a head of an earlier
-    /// revision than the one of `snapshot`, from an update of this process or from the replay of the
-    /// start, and that revision does not mark it at that head as base and head. After such a head
-    /// a generation served the zone from its files, and the zone takes no update until the next
-    /// start replays its journal. Marks at the head, as after a checkpoint or a thaw, say that the
-    /// files hold every transaction, so the zone takes updates and is not named. A zone whose
-    /// append or publish did not settle is [`ZoneState::Unsettled`]. The first source that names a zone gives its reason, in
-    /// that order. A record that cannot be read names no listed zone, and the log says so. A zone
-    /// that `bound` accepts, or whose check of a remake passes, leaves the reasons of the start and
-    /// of a remake.
-    pub fn zone_states(&self, snapshot: &Snapshot) -> Vec<(ZoneId, ZoneState, Arc<str>)> {
-        // A record that cannot be read names no listed zone and is logged, so the health report
-        // still answers. It is read once, for the listing and for the marks at the heads, and one
-        // that does not read marks no zone at its head, the safe side.
-        let read = self
-            .recorded_generation(snapshot.revision)
-            .and_then(|record| {
-                record
-                    .map(|record| {
-                        let listed = self.listed_in(&record, snapshot.revision, false)?;
-                        Ok((listed, marked_at_head(&record)))
-                    })
-                    .transpose()
-            });
-        let (listed, at_head) = match read {
-            Ok(Some(read)) => read,
-            Ok(None) => (Vec::new(), MarkedAtHead::new()),
-            Err(error) => {
-                tracing::warn!(
-                    error = %error.logged(),
-                    revision = snapshot.revision,
-                    "the record of the revision cannot be read, so the health report names no \
-                     zone that it lists"
-                );
-                (Vec::new(), MarkedAtHead::new())
-            }
-        };
-        self.states_of(snapshot, &listed, &at_head)
-    }
-
     /// Each zone that `record`, the record of `revision`, lists as unmarked and that has no
     /// anchor, the last remake made under the revision, with the reason that names it at
     /// its files: [`AtFilesReason::MissingUnmarked`] where its journal is missing, whose way out
@@ -2623,7 +2580,7 @@ impl ConfigManager {
         Ok(Some(chain.is_none()))
     }
 
-    /// The states of [`ConfigManager::zone_states`], with `listed` as the zones that the record of
+    /// The states of [`ZonesHandle::zone_states`], with `listed` as the zones that the record of
     /// the revision lists at their files ([`ConfigManager::listed_in`]), and `at_head` as
     /// the zones that it marks at one place as base and head ([`marked_at_head`]).
     pub(in crate::command) fn states_of(
@@ -2814,7 +2771,7 @@ impl crate::command::Locked<'_> {
     }
 }
 
-impl ConfigManager {
+impl ZonesHandle<'_> {
     /// The start's replay of the journals, in the one order the binary and the tests share: the
     /// snapshot of the running revision with each journal replayed onto it
     /// (`ConfigManager::replay_journals`) and each zone of [`Replayed::stopped`] stopped
@@ -2839,17 +2796,17 @@ impl ConfigManager {
     /// Or it stops the zone. Review found an update applied between the replay and its
     /// publish, and the publish taking it away while its head stayed.
     pub fn replay_and_publish<E: From<CommandError>>(
-        &self,
+        self,
         unserved: crate::Unserved,
         publish: impl FnOnce(Snapshot) -> Result<(), E>,
     ) -> Result<Replayed, E> {
-        let applying = self.hold_applying().map_err(CommandError::from)?;
-        self.remove_prune_copies();
+        let applying = self.manager.hold_applying().map_err(CommandError::from)?;
+        self.manager.remove_prune_copies();
         let revision = unserved.revision;
-        let (mut snapshot, mut replayed) = self.replay_journals(unserved)?;
+        let (mut snapshot, mut replayed) = self.manager.replay_journals(unserved)?;
         // What the reading found of the freeze state of each zone, kept for the process before
         // the stops of the witness read it.
-        self.note_freeze_doubts(
+        self.manager.note_freeze_doubts(
             std::mem::take(&mut replayed.read),
             std::mem::take(&mut replayed.doubts),
         );
@@ -2868,7 +2825,7 @@ impl ConfigManager {
         // The stops of the serial witness, which a row gives: past the bound, fenced, or no row
         // after a lost history. Where another stop holds the zone, its reason comes
         // first.
-        for (id, reason) in self.witness_stops_of(&snapshot.zones) {
+        for (id, reason) in self.manager.witness_stops_of(&snapshot.zones) {
             match replayed.stopped.iter_mut().find(|(zone, _)| *zone == id) {
                 Some((_, stop)) => *stop = witness::with_witness_stop(stop, &reason),
                 None => replayed.stopped.push((id, reason.to_string())),
@@ -2877,10 +2834,10 @@ impl ConfigManager {
         // A spent history that the store marks gives the line of the bound. Its stop holds the
         // apex, so it stays out of the stops that this process keeps by zone id, and every publish
         // works it out again.
-        self.log_spent_at_start(&snapshot.zones);
+        self.manager.log_spent_at_start(&snapshot.zones);
         // A history with little room left gives its warning once at each start.
-        self.log_arc_at_start(&snapshot.zones);
-        let spent = self.witness_spent_of(&snapshot.zones);
+        self.manager.log_arc_at_start(&snapshot.zones);
+        let spent = self.manager.witness_spent_of(&snapshot.zones);
         // The zones as the replay leaves them, before the stops take their records: the seed of
         // a first start reads their serials and their digests.
         let replayed_zones = Arc::clone(&snapshot.zones);
@@ -2898,9 +2855,11 @@ impl ConfigManager {
                     .map(|(id, reason)| (id.clone(), reason.to_string())),
             )
             .collect();
-        let gate = self.judge_start(&snapshot, &held_back, &replayed.frozen, &|id| {
-            replayed.head_of(id)
-        });
+        let gate = self
+            .manager
+            .judge_start(&snapshot, &held_back, &replayed.frozen, &|id| {
+                replayed.head_of(id)
+            });
         replayed.stopped.extend(gate.stops.iter().cloned());
         // Each zone of `Replayed::stopped` is stopped: its files are known to be behind its
         // journal, which can hold an answered update that they lack, or take away a record that
@@ -2920,7 +2879,7 @@ impl ConfigManager {
         // journal. A zone at its files, or a name, breaks it with every replayed zone stopped. The
         // start refuses that set, as a check of the files alone did.
         crate::cross_file::check_zones(
-            &self.roots.config.path,
+            &self.manager.roots.config.path,
             Some(&snapshot.node),
             &snapshot.server,
             &snapshot.zones,
@@ -2928,6 +2887,7 @@ impl ConfigManager {
         )
         .map_err(|error| E::from(CommandError::Invalid(error)))?;
         let live = self
+            .manager
             .live
             .as_ref()
             .map_or(crate::live::Live::NOTHING_PUBLISHED, |live| live.revision());
@@ -2942,10 +2902,11 @@ impl ConfigManager {
         // The seed and the mark of a first start, after the checks and before the publish, so no
         // zone serves before its row. A generation of the start that
         // published a zone waiting for its row is published away here.
-        let waited = self.witness_waits_published();
-        self.seed_witness(&replayed_zones, &replayed.stopped)?;
+        let waited = self.manager.witness_waits_published();
+        self.manager
+            .seed_witness(&replayed_zones, &replayed.stopped)?;
         // The rows of the zones that the gate judged ahead, before the publish, and its waits.
-        self.commit_start_gate(&gate)?;
+        self.manager.commit_start_gate(&gate)?;
         if waited || gate.changes_the_publish() || replayed.needs_publish(live, revision) {
             // Every list of differences starts empty at a start (`command/witness/lists.rs`).
             let mut emptied = witness::lists::EmptiedLists::default();
@@ -2964,8 +2925,8 @@ impl ConfigManager {
         // against what this call published, with every head of a zone that owes held already.
         let stopped = applying.locked().settle_recovering(&replayed, revision);
         replayed.stopped.extend(stopped);
-        self.record_raised(&replayed);
-        self.note_due_at_start(revision, &operators);
+        self.manager.record_raised(&replayed);
+        self.manager.note_due_at_start(revision, &operators);
         Ok(replayed)
     }
 }
@@ -4281,7 +4242,7 @@ impl ConfigManager {
     /// with no row of the command.
     ///
     /// Where the check reads the journal as lost, or the remake fails, the zone is named at its
-    /// files with the reason, which [`ConfigManager::zone_states`] gives the health report. The
+    /// files with the reason, which [`ZonesHandle::zone_states`] gives the health report. The
     /// entry ends at the next update that passes the check, where `bound` accepts the zone, or at
     /// the next start.
     pub(in crate::command) fn remake_missing(
@@ -4666,7 +4627,7 @@ pub(in crate::command) type MarkedAtHead = std::collections::HashMap<ZoneId, sta
 /// The zones that `record` marks at one place as both base and head, as a checkpoint or a thaw
 /// marks them, and does not list as unmarked. The files of such a zone hold its journal up to that
 /// place, so a head of an earlier revision at that place does not name the zone at its files
-/// ([`ConfigManager::zone_states`]). Built once per record, so each zone is found by its key.
+/// ([`ZonesHandle::zone_states`]). Built once per record, so each zone is found by its key.
 pub(in crate::command) fn marked_at_head(record: &crate::ConfigGeneration) -> MarkedAtHead {
     let unmarked: HashSet<&str> = record.unmarked.iter().map(String::as_str).collect();
     record
@@ -4686,7 +4647,7 @@ pub(in crate::command) fn marked_at_head(record: &crate::ConfigGeneration) -> Ma
         .collect()
 }
 
-/// What the start did with the journal of each zone (`ConfigManager::replay_and_publish`).
+/// What the start did with the journal of each zone (`ZonesHandle::replay_and_publish`).
 #[derive(Debug, Default)]
 pub struct Replayed {
     /// The zones whose journal was replayed, with the count of transactions past the base.
@@ -5517,3 +5478,4 @@ impl OpenJournal {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(in crate::command) mod tests;
+mod zone_states;

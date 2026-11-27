@@ -508,6 +508,7 @@ mod tests {
     fn a_checkpoint_names_its_records() {
         let (_dir, manager, _live) = crate::command::journal::updates::tests::serving();
         manager
+            .zones()
             .submit_update(
                 crate::command::journal::updates::tests::command(
                     "u1",

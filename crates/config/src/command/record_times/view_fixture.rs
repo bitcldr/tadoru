@@ -28,6 +28,6 @@ pub(super) fn two_zones() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
         ]),
         150,
     );
-    manager.start_record_times();
+    manager.zones().start_record_times();
     (dir, manager, live)
 }

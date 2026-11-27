@@ -6,7 +6,7 @@
 #[test]
 fn a_freeze_is_noted_after_a_day() {
     let (_dir, _router, manager) = crate::zones::tests::four_zones_as(tadoru_core::Role::Operator);
-    let view = manager.zone_view().unwrap();
+    let view = manager.zones().zone_view().unwrap();
     let noted = |now: u64, floor: Option<u64>| {
         let listed = super::super::with_frozen(&view.snapshot.zones, Vec::new(), now, floor);
         assert_eq!(listed.len(), 1, "{listed:?}");

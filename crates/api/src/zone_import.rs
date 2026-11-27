@@ -157,7 +157,7 @@ pub async fn import(
         if let Some(answer) = repeated(&state, &headers, &identity, &caller, deadline).await {
             return answer;
         }
-        let Some(view) = state.config.zone_view() else {
+        let Some(view) = state.config.zones().zone_view() else {
             return unpublished();
         };
         let base = view.snapshot.revision;

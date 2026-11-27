@@ -169,7 +169,7 @@ pub async fn merge(
     }
     // The file, against the apex of the zone that the snapshot holds now. A zone that it does not
     // hold leaves the file unread, and the gates answer it under the lock.
-    let apex = state.config.zone_view().and_then(|view| {
+    let apex = state.config.zones().zone_view().and_then(|view| {
         view.snapshot
             .zones
             .iter()
@@ -197,7 +197,7 @@ pub async fn merge(
                     // first: a settled exact retry gets its stored answer, though the lookup before
                     // the parse did not run, as where every place among the lookups is taken. A
                     // ledger that does not answer says to send it again.
-                    Err(refused) => match config.record_answer_now(&sent, now_seconds()) {
+                    Err(refused) => match config.zones().record_answer_now(&sent, now_seconds()) {
                         Some(answer) => Ok(Parsed::Answered(answer)),
                         None => Err(refusal_of(&zone, refused)),
                     },

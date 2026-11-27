@@ -29,7 +29,7 @@ const TARGET: &str = "tadoru::updates";
 /// in the order of the channel. A request that nobody waits for any more is dropped before it
 /// writes anything: its deadline passed and the query path answered SERVFAIL, or its query is
 /// gone. The applier decides it at two points: once it holds its lock, and again just before the
-/// row ([`ConfigManager::submit_update_while`]). Past them it is answered even where its deadline
+/// row ([`config::ZonesHandle::submit_update_while`]). Past them it is answered even where its deadline
 /// passes meanwhile, because the change happens, so a late SERVFAIL can still come for an update
 /// that applies. A panic of the applier drops its request, which the query path answers
 /// SERVFAIL, and the next request goes on.
@@ -185,7 +185,7 @@ fn wanted(reply: &Reply, deadline: tokio::time::Instant) -> impl Fn() -> bool + 
 /// Apply `request` and answer it, and give the code that it answered, or `None` where nobody
 /// waits for it any more and it is dropped unanswered. It looks at the deadline once more on the
 /// blocking thread, and the applier asks again once it holds its lock
-/// ([`ConfigManager::submit_update_while`]), because the request can wait for both. The request
+/// ([`config::ZonesHandle::submit_update_while`]), because the request can wait for both. The request
 /// keeps its place in the queue of its zone until this returns.
 fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<UpdateAnswer> {
     if request.is_abandoned() {
@@ -203,7 +203,10 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
     let wanted = wanted(&reply, deadline);
     let command = config::command::update_command(zone.clone(), update, sender, transport);
     let id = command.id.clone();
-    let answer = match manager.submit_update_while(command, now, &wanted, &crate::unix_time) {
+    let answer = match manager
+        .zones()
+        .submit_update_while(command, now, &wanted, &crate::unix_time)
+    {
         Err(UpdateFailed::Abandoned) => {
             tracing::debug!(target: TARGET, %zone, command = %id, "an update that nobody waits for was dropped");
             return None;
@@ -913,6 +916,7 @@ mod tests {
         let running = manager.verified_current().unwrap().unwrap();
         let snapshot = manager.snapshot_of(running).unwrap();
         manager
+            .zones()
             .replay_and_publish(snapshot, |snapshot| {
                 live.publish(snapshot);
                 Ok::<(), config::CommandError>(())

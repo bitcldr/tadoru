@@ -445,6 +445,7 @@ fn an_owed_result_holds_the_move_until_it_settles() {
     for (owes, between) in [(true, false), (true, true), (false, false)] {
         let (dir, manager, _live) = serving();
         manager
+            .zones()
             .submit_update(command("u1", add("a", 1)), 200)
             .unwrap();
         drop(manager);
@@ -520,6 +521,7 @@ fn owing_example() -> (tempfile::TempDir, ConfigManager, Arc<Live>, u32) {
 fn owing_example_cut(cut: bool) -> (tempfile::TempDir, ConfigManager, Arc<Live>, u32) {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     drop(manager);

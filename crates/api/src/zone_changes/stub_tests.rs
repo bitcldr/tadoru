@@ -296,7 +296,7 @@ async fn the_guards_of_the_route_hold_for_a_stub() {
 async fn a_change_read_on_a_stub_that_became_a_primary_lands_on_the_primary() {
     let (_dir, router, manager) = four_zones_as(Role::Operator);
     with_stubs(&manager);
-    let before = manager.zone_view().unwrap();
+    let before = manager.zones().zone_view().unwrap();
     let by_hand = |name: &str, payload: config::Payload| {
         manager
             .submit(

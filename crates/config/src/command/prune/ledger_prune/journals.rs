@@ -29,10 +29,12 @@ fn batch(manager: &ConfigManager, wall: i64, at: Instant) -> Result<usize, Prune
 fn pruned() -> (tempfile::TempDir, ConfigManager, u64, state::JournalPlace) {
     let (dir, manager, _live) = serving_with(|manager| manager);
     manager
+        .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let short = std::fs::metadata(journal(&dir)).unwrap().len();
     manager
+        .zones()
         .submit_update(command("u2", add("b", 2)), 201)
         .unwrap();
     let place = manager.control.places_of(&id("u2")).unwrap()[0];
@@ -56,6 +58,7 @@ fn a_pruned_update_leaves_the_highest_sequence_and_the_journal_replays() {
     let highest = manager.control.highest_sequence(place.journal).unwrap();
     assert_eq!(highest, Some(place.sequence));
     manager
+        .zones()
         .submit_update(command("u3", add("c", 3)), 300)
         .unwrap();
     let next = manager.control.places_of(&id("u3")).unwrap();
@@ -148,11 +151,13 @@ pub(super) fn try_add(
     now: i64,
 ) -> AcmeOutcome {
     let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
-    manager.submit_acme_record(record, add.clone(), now)
+    manager.zones().submit_acme_record(record, add.clone(), now)
 }
 
 fn repeat(manager: &ConfigManager, add: &CommandId) -> Option<AcmeOutcome> {
-    manager.answer_acme_repeat(add, "example-test", OWNER, VALUE)
+    manager
+        .zones()
+        .answer_acme_repeat(add, "example-test", OWNER, VALUE)
 }
 
 /// An ACME add that the task retries with its id answers from its row across a prune and a
@@ -260,7 +265,9 @@ fn a_finished_removal_whose_add_went_answers_its_repeat() {
     let removed = acme_id();
     let at = 200 + 3 * DAY;
     assert_eq!(
-        manager.submit_acme_record(removal(), removed.clone(), at),
+        manager
+            .zones()
+            .submit_acme_record(removal(), removed.clone(), at),
         AcmeOutcome::Applied
     );
     let served = live.load().revision;
@@ -269,7 +276,9 @@ fn a_finished_removal_whose_add_went_answers_its_repeat() {
     assert_eq!(batch(&manager, 200 + 8 * DAY, days(8)), Ok(1));
     assert_eq!(manager.control.get(&add).unwrap(), None);
     assert_eq!(
-        manager.submit_acme_record(removal(), removed, 200 + 8 * DAY),
+        manager
+            .zones()
+            .submit_acme_record(removal(), removed, 200 + 8 * DAY),
         AcmeOutcome::Applied
     );
     assert_eq!(live.load().revision, served);

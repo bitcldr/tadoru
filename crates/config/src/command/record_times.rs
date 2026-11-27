@@ -17,6 +17,7 @@ use state::record_times::{
 use zone::RecordTimesChange;
 
 use super::ConfigManager;
+use crate::command::ZonesHandle;
 
 /// The rows that one change writes: those it sets with their time, and those it deletes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -585,7 +586,7 @@ impl crate::command::Locked<'_> {
     }
 }
 
-impl ConfigManager {
+impl ZonesHandle<'_> {
     /// Open the store of the times of the records and judge each point against the zones that the
     /// start serves. The server calls it once, after the replay of the
     /// start published the zones, under the lock of the applier, so its judgment and the first
@@ -596,8 +597,8 @@ impl ConfigManager {
     /// record from the point to it holds the same files of the zone (rule 0 of the repair). A zone
     /// with no point starts with no rows. Any other zone is unrepaired: the rules of the repair that replay frames or read an older generation are task
     /// 4's.
-    pub fn start_record_times(&self) {
-        let start = match RecordTimes::open_at_start(&self.roots.state.path) {
+    pub fn start_record_times(self) {
+        let start = match RecordTimes::open_at_start(&self.manager.roots.state.path) {
             Ok(start) => start,
             Err(error) => {
                 tracing::warn!(
@@ -605,7 +606,8 @@ impl ConfigManager {
                     "the store of the change times of records does not open, so no record shows \
                      one. The zones answer as before"
                 );
-                self.hold_plain()
+                self.manager
+                    .hold_plain()
                     .locked()
                     .zone_book()
                     .times
@@ -623,13 +625,13 @@ impl ConfigManager {
                  record shows a time until it changes"
             );
         }
-        let Ok(applying) = self.hold_applying() else {
+        let Ok(applying) = self.manager.hold_applying() else {
             return;
         };
         let TimesStart { store, zones, .. } = start;
         let store = Arc::new(store);
         let judged = match applying.locked().built_view() {
-            Some(view) => self.times_judge(&store, &view, zones),
+            Some(view) => self.manager.times_judge(&store, &view, zones),
             None => BTreeMap::new(),
         };
         let mut times = applying
@@ -644,7 +646,9 @@ impl ConfigManager {
         drop(times);
         drop(applying);
     }
+}
 
+impl ConfigManager {
     /// The judgment of the start for each zone of an operator of `view`, against `stored`, the
     /// rows and the point of each zone that the store holds (rule 0 of the repair). The points that
     /// rule 0 keeps at an older revision move to the revision of the view in one statement.

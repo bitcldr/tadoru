@@ -227,7 +227,7 @@ static UNTAGGED: AtomicU64 = AtomicU64::new(0);
 /// The entity tag of `revision`: from the last zone view, or from the ledger on a blocking
 /// thread. `None` where its record does not read, which the log says once for each revision.
 pub(crate) async fn tag_of(state: &ApiState, revision: u64) -> Option<RecordTag> {
-    let identity = match state.config.viewed_identity(revision) {
+    let identity = match state.config.zones().viewed_identity(revision) {
         Some(identity) => Ok(Some(identity)),
         None => {
             let config = std::sync::Arc::clone(&state.config);
@@ -317,7 +317,7 @@ mod tests {
             )
             .unwrap();
         drop(ledger);
-        assert!(state.config.viewed_identity(revision).is_none());
+        assert!(state.config.zones().viewed_identity(revision).is_none());
         for json in [false, true] {
             // The note of the last revision that did not read, so each form logs its line.
             UNTAGGED.store(0, Ordering::Relaxed);

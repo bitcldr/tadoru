@@ -585,7 +585,7 @@ async fn journal_of(state: &ApiState, id: &zone::ZoneId) -> bool {
     let id = id.clone();
     let look = tokio::task::spawn_blocking(move || {
         let _place = place;
-        config.holds_journal_trace(&id)
+        config.zones().holds_journal_trace(&id)
     });
     !matches!(
         tokio::time::timeout(JOURNAL_LOOK, look).await,
@@ -858,6 +858,7 @@ pub(crate) fn no_zone(snapshot: &config::Snapshot, id: &zone::ZoneId) -> Problem
 fn view_of(state: &ApiState) -> Result<Arc<config::command::view::ZoneView>, Problem> {
     state
         .config
+        .zones()
         .zone_view()
         .ok_or_else(|| Problem::unavailable("the state of the zones is not published yet"))
 }

@@ -19,6 +19,7 @@ fn a_try_puts_back_the_head_of_a_refusal_that_a_hold_left() {
     let next = super::super::super::super::tests::submission("example-test", "k2", None, "op");
     let answered = row
         .manager
+        .zones()
         .submit_record_change(&next, &|| 140, &|| true, &|| 140);
     let stored = row
         .manager

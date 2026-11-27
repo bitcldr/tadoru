@@ -171,6 +171,7 @@ fn a_freeze_over_updates_past_the_files_is_refused() {
             manager.recover(NOW + 65).unwrap();
             replay(&manager, &live, true).unwrap();
             manager
+                .zones()
                 .submit_update(command("u9", add("c", 3)), NOW + 70)
                 .unwrap();
         }

@@ -51,7 +51,10 @@ pub(super) fn answer(
     sent: &RecordSubmission,
     now: i64,
 ) -> RecordChangeAnswer {
-    match manager.submit_record_change(sent, &|| now, &|| true, &|| now) {
+    match manager
+        .zones()
+        .submit_record_change(sent, &|| now, &|| true, &|| now)
+    {
         RecordChangeOutcome::Answered(answer) => answer,
         RecordChangeOutcome::Abandoned => panic!("abandoned"),
     }
@@ -86,6 +89,7 @@ fn the_start_finishes_a_new_journal_of_a_zone_with_a_row() {
             ))),
             false => {
                 manager
+                    .zones()
                     .submit_update(update("u1", add("a", 1)), 200)
                     .unwrap();
             }
@@ -124,6 +128,7 @@ fn the_start_finishes_a_new_journal_of_a_zone_with_a_row() {
 fn the_stops_of_a_start_hold_through_the_replay_and_every_generation() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 100)
         .unwrap();
     drop(manager);
@@ -145,6 +150,7 @@ fn the_stops_of_a_start_hold_through_the_replay_and_every_generation() {
 
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 100)
         .unwrap();
     drop(manager);
@@ -215,6 +221,7 @@ fn the_start_reads_the_journal_of_a_zone_by_its_rules() {
     for case in ["whole", "listed", "missing", "lost"] {
         let (dir, manager, _live) = two_zones();
         manager
+            .zones()
             .submit_update(update("u2", add("b", 2)), 110)
             .unwrap();
         if case == "listed" {
@@ -285,9 +292,13 @@ pub(super) fn two_zones() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, live) = serving();
     add_room_zone(&manager);
     manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 100)
         .unwrap();
-    manager.submit_update(other_command("o1", 6), 101).unwrap();
+    manager
+        .zones()
+        .submit_update(other_command("o1", 6), 101)
+        .unwrap();
     (dir, manager, live)
 }
 
@@ -413,7 +424,10 @@ fn a_settled_row_whose_frame_is_served_stops_its_zone() {
                 assert!(recovered.owed_records.is_empty(), "{case}");
             }
         }
-        manager.submit_update(other_command("o2", 7), 300).unwrap();
+        manager
+            .zones()
+            .submit_update(other_command("o2", 7), 300)
+            .unwrap();
     }
 }
 
@@ -449,6 +463,7 @@ fn a_settled_row_that_agrees_is_repaired() {
                 assert!(recovered.owed_records.is_empty());
                 assert!(manager.owed_barrier(&id()).is_none());
                 manager
+                    .zones()
                     .submit_update(update("u2", add("b", 2)), 300)
                     .unwrap();
             }
@@ -829,7 +844,7 @@ fn bench_zone(manager: &ConfigManager, label: &str) -> zone::ZoneId {
     change.origin = tadoru_core::ChangeOrigin::DynamicUpdate {
         zone: id.as_str().into(),
     };
-    manager.submit_update(change, 160).unwrap();
+    manager.zones().submit_update(change, 160).unwrap();
     id
 }
 
@@ -853,6 +868,7 @@ fn the_start_checks_a_full_window() {
     let zones = count("TADORU_RECOVERY_ZONES", 1).max(1);
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .submit_update(update("u1", add("a", 1)), 100)
         .unwrap();
     let mut ids = vec![id()];

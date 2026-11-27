@@ -64,12 +64,13 @@ fn a_closed_manager_writes_nothing() {
     stopping(
         "replay_and_publish",
         manager
+            .zones()
             .replay_and_publish(unserved, |_| -> Result<(), CommandError> {
                 panic!("a closed applier published")
             })
             .map(drop),
     );
-    let update = manager.submit_update_while(
+    let update = manager.zones().submit_update_while(
         command("u", replace("server.toml", "# u\n")),
         200,
         &|| true,

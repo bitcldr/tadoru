@@ -167,7 +167,7 @@ pub async fn convert(
         {
             return converted(&state, &zone, keyed, answer).await;
         }
-        let Some(view) = state.config.zone_view() else {
+        let Some(view) = state.config.zones().zone_view() else {
             return unpublished();
         };
         let base = view.snapshot.revision;
@@ -310,7 +310,7 @@ pub async fn check(
         return repeat_checked(&state, &zone, keyed, answer).await;
     }
     for _ in 0..ATTEMPTS {
-        let Some(view) = state.config.zone_view() else {
+        let Some(view) = state.config.zones().zone_view() else {
             return unpublished();
         };
         let base = view.snapshot.revision;

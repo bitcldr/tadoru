@@ -16,7 +16,9 @@ fn an_add_past_the_room_of_its_zone_is_refused_for_good() {
     manager.set_room_for_tests(bound, u64::MAX);
     let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
     let refused = acme_id();
-    let outcome = manager.submit_acme_record(record, refused.clone(), 200);
+    let outcome = manager
+        .zones()
+        .submit_acme_record(record, refused.clone(), 200);
     let AcmeOutcome::RefusedFinal(reason) = outcome else {
         panic!("an add past the room is refused for good: {outcome:?}");
     };
@@ -33,7 +35,7 @@ fn an_add_that_fills_the_set_alone_promises_no_checkpoint() {
     let (_dir, manager, live) = serving();
     manager.set_room_for_tests(u64::MAX, 1);
     let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
-    let outcome = manager.submit_acme_record(record, acme_id(), 200);
+    let outcome = manager.zones().submit_acme_record(record, acme_id(), 200);
     let AcmeOutcome::RefusedRetry(reason) = outcome else {
         panic!("an add past the room of the set waits: {outcome:?}");
     };
@@ -50,7 +52,10 @@ fn an_add_past_the_room_of_the_set_waits_for_a_checkpoint() {
     use super::super::super::updates::tests::{add_room_zone, other_command};
     let (_dir, manager, live) = serving();
     add_room_zone(&manager);
-    manager.submit_update(other_command("o1", 7), 150).unwrap();
+    manager
+        .zones()
+        .submit_update(other_command("o1", 7), 150)
+        .unwrap();
     let other = zone::ZoneId::new("other-test").unwrap();
     let snapshot = live.load();
     let record = manager
@@ -81,7 +86,9 @@ fn an_add_past_the_room_of_the_set_waits_for_a_checkpoint() {
     manager.set_room_for_tests(u64::MAX, set);
     let record_of = || AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
     let waiting = acme_id();
-    let outcome = manager.submit_acme_record(record_of(), waiting.clone(), 200);
+    let outcome = manager
+        .zones()
+        .submit_acme_record(record_of(), waiting.clone(), 200);
     let AcmeOutcome::RefusedRetry(reason) = outcome else {
         panic!("an add past the room of the set waits: {outcome:?}");
     };
@@ -104,6 +111,8 @@ fn an_add_past_the_room_of_the_set_waits_for_a_checkpoint() {
     manager
         .checkpoint(&other, crate::command::tests::by_hand(), 210)
         .unwrap();
-    let outcome = manager.submit_acme_record(record_of(), acme_id(), 220);
+    let outcome = manager
+        .zones()
+        .submit_acme_record(record_of(), acme_id(), 220);
     assert_eq!(outcome, AcmeOutcome::Applied);
 }

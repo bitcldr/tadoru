@@ -145,6 +145,7 @@ mod tests {
         use crate::command::journal::updates::tests::{add, command as update, serving};
         let (dir, manager, _live) = serving();
         manager
+            .zones()
             .submit_update(update("u1", add("a", 1)), 100)
             .unwrap();
         let id = zone::ZoneId::new("example-test").unwrap();

@@ -1398,6 +1398,7 @@ mod tests {
         }
         assert_eq!(manager.generations.current().unwrap(), before);
         let refused = manager
+            .zones()
             .submit_update(command("u1", held), 100)
             .expect_err("no update takes it");
         assert!(

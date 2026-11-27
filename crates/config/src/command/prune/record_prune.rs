@@ -277,10 +277,14 @@ pub(in crate::command) mod tests {
 
     /// The command that the stored answer of `submission` at `now` names.
     fn command_of(manager: &ConfigManager, submission: &RecordSubmission, now: i64) -> String {
-        let answer = match manager.submit_record_change(submission, &|| now, &|| true, &|| now) {
-            RecordChangeOutcome::Answered(RecordChangeAnswer::Stored(stored)) => stored,
-            other => panic!("not stored: {other:?}"),
-        };
+        let answer =
+            match manager
+                .zones()
+                .submit_record_change(submission, &|| now, &|| true, &|| now)
+            {
+                RecordChangeOutcome::Answered(RecordChangeAnswer::Stored(stored)) => stored,
+                other => panic!("not stored: {other:?}"),
+            };
         let body: serde_json::Value = serde_json::from_slice(&answer.body).unwrap();
         body["command"].as_str().unwrap().to_owned()
     }
