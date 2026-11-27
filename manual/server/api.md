@@ -2232,6 +2232,66 @@ curl -s -X POST --unix-socket $S -H "$A" \
 }
 ```
 
+### POST /api/zones/{id}/convert/check
+
+Check a convert of a zone as its save would check it, and change nothing.
+
+Role: `operator` or `admin`, or the server's own uid or root on the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
+| header | `if-match` | string | no | The ETag of a read of the configuration, as the convert takes it. A check against a tag that does not run is refused with 409, as its convert is |
+| header | `idempotency-key` | string | no | The key of the convert that this check speaks for. A key that names a convert that landed answers `unchanged` with its command and its lists, before any check of the zones, so also where it moved the zone. Any other key runs every check. The check records nothing, so the key stays free for the convert |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token |
+| body | `addresses` | array of string | no | The addresses of the name server of a primary, as `POST /api/zones` takes them. |
+| body | `id` | string | no | A new id for the zone, in the form of the `id` of `POST /api/zones`. Left out, or equal to the id of the path, the zone keeps its id. |
+| body | `kind` | [`NewZoneKind`](#schema-newzonekind) | yes | The kind of the zone after the change: `primary` or `stub`. A static and a learned stub are one kind with two sources, so a stub that changes its source names `stub` again. |
+| body | `name_server` | string | no | The name server of the NS set of a primary, as `POST /api/zones` takes it. |
+| body | `primaries` | array of string | no | The primaries of a stub that learns its servers from them, as `POST /api/zones` takes them. |
+| body | `serial` | [`SerialScheme`](#schema-serialscheme) | no | How the server moves the serial of a primary, as `POST /api/zones` takes it. |
+| body | `servers` | array of [`NewStubServer`](#schema-newstubserver) | no | The servers of a static stub, as `POST /api/zones` takes them. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`ConvertChecked`](#schema-convertchecked) as `application/json` | The convert passed every check of its save that binds nothing, with the id after it and the keys that would go over and that would be dropped. Or its save would make no new revision (`unchanged`), with the command that landed and the lists of its record |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not JSON, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator and no stub zone with this id, as the convert answers |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The refusals of the convert: `zone-frozen`, `zone-exists`, a revision that moved or an If-Match that does not match, or a change already refused by its key |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The refusals of the convert: `invalid-zone`, `same-kind`, `zone-journal`, `new-zone` and `invalid-configuration`, each as the convert gives it. Where a zone owes a result of a change of records that the save tries first, a refusal of the checks carries `"results_owed": true` |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the ledger failed, reading the credential failed, the files of the zone could not be listed, or the lists of a convert that landed could not be read from its record |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`), other changes landed each time it was checked (`configuration-moving`), the zones are not published yet, or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"id":"corp-example-2","kind":"stub","primaries":["10.0.0.53"]}' \
+  http://localhost/api/zones/{id}/convert/check
+```
+
+```json
+{
+  "carried": [
+    "enabled"
+  ],
+  "dropped": [
+    "update",
+    "notify",
+    "transfer"
+  ],
+  "results_owed": false,
+  "revision": 412,
+  "unchanged": false,
+  "zone": "corp-example-2"
+}
+```
+
 ### GET /api/zones/{id}/export
 
 The zone at its head as a master file.
@@ -5046,6 +5106,22 @@ the other signed names can fail on their times. This object says which of those 
 How far the server trusts the wall clock.
 
 One of `wrong`, `unconfirmed`, `synchronized`, `assumed`.
+
+<a id="schema-convertchecked"></a>
+
+### ConvertChecked
+
+What a check of a convert answers: what the convert of the same request would do.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `carried` | array of string | yes | The keys of the old `zone.toml` that would go over, other than `name` and `kind`, in the order of the file. Where `command` is present, those of its record. |
+| `command` | string | no | The command that the request names, where the ledger holds it as applied. The convert answers with that command and its revision again. Absent otherwise. |
+| `dropped` | array of string | yes | The keys of the old `zone.toml` that would be dropped, in the order of the file. Where `command` is present, those of its record. |
+| `results_owed` | boolean | yes | Whether a zone owes a result of a change of records that the convert tries to settle first, as in the answer of the other checks. The answer is provisional while it is true. |
+| `revision` | integer | no | The revision that ran where the convert was checked. Where `command` is present, the revision that command became. |
+| `unchanged` | boolean | yes | Whether the convert would make no new revision: a key that names a convert already applied, or without a key the same body against the same revision as a convert that landed. |
+| `zone` | string | yes | The id of the zone after the change. |
 
 <a id="schema-convertzone"></a>
 

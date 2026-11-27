@@ -1,4 +1,6 @@
-//! The change of the kind of a zone, or of the source of a stub: `POST /api/zones/{id}/convert`.
+//! The change of the kind of a zone, or of the source of a stub: `POST /api/zones/{id}/convert`,
+//! and its check, `POST /api/zones/{id}/convert/check`, which judges the same payload through the
+//! dry run of the applier and records nothing.
 //!
 //! A convert keeps the apex of the zone and the row of its serial witness, in one revision. It is
 //! the deletion of the old zone and the making of the new one at the same apex, so it takes the
@@ -202,6 +204,387 @@ pub async fn convert(
         }
     }
     crate::routes::moving().into_response()
+}
+
+/// What a check of a convert answers: what the convert of the same request would do.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct ConvertChecked {
+    /// The revision that ran where the convert was checked. Where `command` is present, the
+    /// revision that command became.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<u64>)]
+    pub revision: Option<Revision>,
+    /// Whether the convert would make no new revision: a key that names a convert already applied,
+    /// or without a key the same body against the same revision as a convert that landed.
+    pub unchanged: bool,
+    /// The command that the request names, where the ledger holds it as applied. The convert
+    /// answers with that command and its revision again. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// The id of the zone after the change.
+    pub zone: String,
+    /// The keys of the old `zone.toml` that would go over, other than `name` and `kind`, in the
+    /// order of the file. Where `command` is present, those of its record.
+    pub carried: Vec<String>,
+    /// The keys of the old `zone.toml` that would be dropped, in the order of the file. Where
+    /// `command` is present, those of its record.
+    pub dropped: Vec<String>,
+    /// Whether a zone owes a result of a change of records that the convert tries to settle first,
+    /// as in the answer of the other checks. The answer is provisional while it is true.
+    pub results_owed: bool,
+}
+
+/// Check a convert of a zone as its save would check it, and change nothing.
+///
+/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
+#[utoipa::path(
+    post,
+    path = "/api/zones/{id}/convert/check",
+    tag = "zones",
+    params(
+        ("id" = String, Path, description = "The id of the zone, the name of its directory under `zones/`"),
+        ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the convert takes it. A check against a tag that does not run is refused with 409, as its convert is"),
+        ("idempotency-key" = Option<String>, Header, description = "The key of the convert that this check speaks for. A key that names a convert that landed answers `unchanged` with its command and its lists, before any check of the zones, so also where it moved the zone. Any other key runs every check. The check records nothing, so the key stays free for the convert"),
+        ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token"),
+    ),
+    request_body(
+        content = ConvertZone,
+        description = "The convert, as `POST /api/zones/{id}/convert` takes it",
+        example = json!({"kind": "stub", "primaries": ["10.0.0.53"], "id": "corp-example-2"}),
+    ),
+    responses(
+        (status = 200, body = ConvertChecked, description = "The convert passed every check of its save that binds nothing, with the id after it and the keys that would go over and that would be dropped. Or its save would make no new revision (`unchanged`), with the command that landed and the lists of its record", example = json!({"revision": 412, "unchanged": false, "zone": "corp-example-2", "carried": ["enabled"], "dropped": ["update", "notify", "transfer"], "results_owed": false})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not JSON, or a header this cannot read"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator and no stub zone with this id, as the convert answers"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The refusals of the convert: `zone-frozen`, `zone-exists`, a revision that moved or an If-Match that does not match, or a change already refused by its key"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The refusals of the convert: `invalid-zone`, `same-kind`, `zone-journal`, `new-zone` and `invalid-configuration`, each as the convert gives it. Where a zone owes a result of a change of records that the save tries first, a refusal of the checks carries `\"results_owed\": true`"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the ledger failed, reading the credential failed, the files of the zone could not be listed, or the lists of a convert that landed could not be read from its record"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`), other changes landed each time it was checked (`configuration-moving`), the zones are not published yet, or the server is stopping"),
+    ),
+)]
+pub async fn check(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+    client: crate::guard::Client,
+    path: Result<Path<String>, PathRejection>,
+    charge: Option<axum::Extension<Arc<Charge>>>,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    let charge = charge.map(|axum::Extension(charge)| charge);
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    let id = match crate::zones::zone_id(path) {
+        Ok(id) => id,
+        Err(problem) => return problem.into_response(),
+    };
+    let asked: ConvertZone = match crate::problem::json_of(&headers, &body) {
+        Ok(asked) => asked,
+        Err(problem) => return problem.into_response(),
+    };
+    let against = match crate::entity_tag::against(&headers) {
+        Ok(against) => against,
+        Err(problem) => return problem.into_response(),
+    };
+    let identity = convert_identity(&id, &asked);
+    let zone = arrives_at(&id, &asked);
+    let deadline = tokio::time::Instant::now() + crate::WRITE_TIMEOUT;
+    // A place of the checks, and one among the changes that wait, held until the check ends.
+    let place = match crate::dry_run::admit(&state) {
+        Ok(place) => Arc::new(place),
+        Err(problem) => return problem.into_response(),
+    };
+    // With a key, the ledger first, as the save reads it: a convert that landed answers before any
+    // check of the view, so also where it moved the zone and the old id holds no zone.
+    let keyed = headers.contains_key("idempotency-key");
+    if keyed
+        && let Some(answer) =
+            crate::zone_changes::repeated(&state, &headers, &identity, &caller, deadline).await
+    {
+        return repeat_checked(&state, &zone, keyed, answer).await;
+    }
+    for _ in 0..ATTEMPTS {
+        let Some(view) = state.config.zone_view() else {
+            return unpublished();
+        };
+        let base = view.snapshot.revision;
+        let payload = match built_on(&state, &asked, &id, &view.snapshot, deadline).await {
+            Built::Payload(payload) => payload,
+            Built::Refused(problem) => {
+                let judging = Judging {
+                    against: against.clone(),
+                    base,
+                    deadline,
+                    held: Arc::clone(&place),
+                    keep: charge.clone(),
+                };
+                match judged_in_view(&state, judging, problem).await {
+                    Step::Answer(answer) => return answer,
+                    Step::Again => continue,
+                }
+            }
+            Built::Answer(answer) => return answer,
+        };
+        // The identifier of the save of this request, as `routes::change_on` derives it.
+        let named = match crate::routes::keyed_id(&headers, &identity, &caller) {
+            Ok(Some(named)) => named,
+            Ok(None) => match &against {
+                Some(against) => config::command_id_against("api", &identity, against),
+                None => config::command_id("api", &identity, base),
+            },
+            Err(problem) => return problem.into_response(),
+        };
+        let command = config::Command {
+            id: named,
+            origin: config::ChangeOrigin::Api {
+                user: caller.name.clone(),
+            },
+            revision: against.clone(),
+            payload,
+        };
+        let config = Arc::clone(&state.config);
+        let now = now_seconds();
+        let held = Arc::clone(&place);
+        // The command copies the body, so the check keeps its charge until it ends.
+        let keep = charge.clone();
+        let checking = tokio::task::spawn_blocking(move || {
+            let _held = held;
+            let _keep = keep;
+            let dry = match keyed {
+                true => config.check(&command, false, now),
+                false => config.check_without_key(&command, now),
+            };
+            // The revision that the dry run judged against, read after it. A change that lands
+            // between the two moves it too, and the check then checks again, which is safe.
+            let judged = config
+                .generations()
+                .current()
+                .map_err(|error| error.to_string());
+            (dry, judged)
+        });
+        let Ok(checked) = tokio::time::timeout_at(deadline, checking).await else {
+            return crate::dry_run::still_checking().into_response();
+        };
+        let (dry, judged) = match checked {
+            Ok(checked) => checked,
+            Err(error) => {
+                return Problem::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal",
+                    "The convert could not be checked",
+                    crate::problem::ended(&error).to_string(),
+                )
+                .into_response();
+            }
+        };
+        let judged = Judged { base, judged };
+        match checked_of(&state, &caller, &zone, keyed, judged, dry).await {
+            Step::Answer(answer) => return answer,
+            Step::Again => continue,
+        }
+    }
+    crate::routes::moving().into_response()
+}
+
+/// What the judge of a refusal of the view takes: `If-Match`, the revision of the view, the
+/// deadline of the check, and what its blocking task holds until it ends.
+struct Judging {
+    against: Option<config::Against>,
+    base: u64,
+    deadline: tokio::time::Instant,
+    /// The places of the check, which go back when the task ends, also past a `still-checking`.
+    held: Arc<crate::dry_run::Admitted>,
+    /// The charge of the body, whose words the refusal carries.
+    keep: Option<Arc<Charge>>,
+}
+
+/// Answer `problem`, a refusal that the check found against the view, as the save answers it before
+/// it records anything: a malformed or stale `If-Match` first, and a revision of the view that no
+/// longer runs is a check again. The check records nothing, so no command goes with it. The task
+/// waits for the lock of the applier, so it holds the places of the check and the charge of the
+/// body until it ends.
+async fn judged_in_view(state: &ApiState, judging: Judging, problem: Problem) -> Step {
+    let Judging {
+        against,
+        base,
+        deadline,
+        held,
+        keep,
+    } = judging;
+    let config = Arc::clone(&state.config);
+    let detail = problem.detail.clone();
+    let now = now_seconds();
+    let judging = tokio::task::spawn_blocking(move || {
+        let _held = held;
+        let _keep = keep;
+        config.refuse_on(None, None, against.as_ref(), &detail, base, now)
+    });
+    match tokio::time::timeout_at(deadline, judging).await {
+        Ok(Ok(Ok(()))) => Step::Answer(problem.into_response()),
+        Ok(Ok(Err(config::CommandError::Moved { .. }))) => Step::Again,
+        Ok(Ok(Err(error))) => Step::Answer(Problem::from(&error).into_response()),
+        Ok(Err(error)) => Step::Answer(
+            Problem::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "The convert could not be checked",
+                crate::problem::ended(&error).to_string(),
+            )
+            .into_response(),
+        ),
+        Err(_) => Step::Answer(crate::dry_run::still_checking().into_response()),
+    }
+}
+
+/// The answer of a check whose ledger read found the command of its key: a convert that landed is
+/// `unchanged`, with its command and the lists of its record. Every other answer goes out as it is.
+async fn repeat_checked(
+    state: &ApiState,
+    zone: &str,
+    keyed: bool,
+    answer: axum::response::Response,
+) -> axum::response::Response {
+    if answer.status() != StatusCode::OK {
+        return answer;
+    }
+    let landed = match landed_of(answer).await {
+        Ok(landed) => landed,
+        Err(problem) => return problem.into_response(),
+    };
+    unchanged(state, zone, keyed, landed).await
+}
+
+/// The answer of a convert that landed as `landed`, as a check gives it.
+async fn unchanged(
+    state: &ApiState,
+    zone: &str,
+    keyed: bool,
+    landed: Landed,
+) -> axum::response::Response {
+    match lists_of(state, &landed, zone, keyed).await {
+        Ok(lists) => (
+            StatusCode::OK,
+            Json(ConvertChecked {
+                revision: Some(Revision::new(landed.revision)),
+                unchanged: true,
+                command: Some(landed.command),
+                zone: zone.to_owned(),
+                carried: lists.carried,
+                dropped: lists.dropped,
+                results_owed: false,
+            }),
+        )
+            .into_response(),
+        Err(problem) => problem.into_response(),
+    }
+}
+
+/// The revision of the view that a check built its payload from, `base`, and the revision that ran
+/// after its dry run, as the generations read it.
+pub(crate) struct Judged {
+    pub(crate) base: u64,
+    pub(crate) judged: Result<Option<u64>, String>,
+}
+
+impl Judged {
+    /// Whether a revision other than `base` ran: the dry run then judged another revision than
+    /// the one that the payload was built from. A read that failed says nothing of it, so the
+    /// answer goes out as it is.
+    fn moved(&self) -> bool {
+        matches!(self.judged, Ok(Some(judged)) if judged != self.base)
+    }
+}
+
+/// The answer of the dry run `dry` of a convert checked as `judged` says. The payload was built
+/// from the revision of the view, so a pass or a refusal of another revision is a check again, as
+/// the save checks again where its base moved. The repeat of a command that the ledger holds is
+/// the exception: it depends on no revision.
+pub(crate) async fn checked_of(
+    state: &ApiState,
+    caller: &auth::Caller,
+    zone: &str,
+    keyed: bool,
+    judged: Judged,
+    dry: config::DryRun,
+) -> Step {
+    let config::DryRun {
+        outcome,
+        results_owed,
+    } = dry;
+    let answer = match outcome {
+        Ok(config::CheckedChange::Passed { revision, .. }) if revision != Some(judged.base) => {
+            return Step::Again;
+        }
+        Err(ref error)
+            if judged.moved() && !matches!(error, config::CommandError::AlreadyApplied(_)) =>
+        {
+            return Step::Again;
+        }
+        // A change that gives what an admin alone gives is refused as its save refuses it.
+        Ok(config::CheckedChange::Passed { grants, .. })
+            if !grants.is_empty()
+                && crate::routes::Sees::of(caller) == crate::routes::Sees::Coarse =>
+        {
+            crate::routes::needs_admin(caller, &grants).into_response()
+        }
+        Ok(config::CheckedChange::Passed {
+            revision,
+            convert: Some(lists),
+            ..
+        }) => (
+            StatusCode::OK,
+            Json(ConvertChecked {
+                revision: revision.map(Revision::new),
+                unchanged: false,
+                command: None,
+                zone: zone.to_owned(),
+                carried: lists.carried,
+                dropped: lists.dropped,
+                results_owed,
+            }),
+        )
+            .into_response(),
+        // A convert always writes another kind or another source, so its dry run gives its lists
+        // and never writes what runs.
+        Ok(
+            config::CheckedChange::Passed { convert: None, .. }
+            | config::CheckedChange::Unchanged { .. },
+        ) => Problem::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "The convert could not be checked",
+            "the check of the convert gave no keys that go over, or found that it writes what \
+                 runs, and a convert does neither",
+        )
+        .into_response(),
+        // The answer of the repeat of a command that the ledger holds, as the save gives it again.
+        Err(config::CommandError::AlreadyApplied(applied)) => {
+            let landed = Landed {
+                revision: applied.revision,
+                command: applied.id.to_string(),
+            };
+            unchanged(state, zone, keyed, landed).await
+        }
+        Err(
+            error @ (config::CommandError::Invalid(_)
+            | config::CommandError::Frozen(_)
+            | config::CommandError::ZoneState(_)
+            | config::CommandError::Exists(_)
+            | config::CommandError::Missing(_)),
+        ) if results_owed => {
+            crate::dry_run::owing(convert_refined(&error).unwrap_or_else(|| Problem::from(&error)))
+        }
+        Err(error) => convert_refined(&error)
+            .unwrap_or_else(|| Problem::from(&error))
+            .into_response(),
+    };
+    Step::Answer(answer)
 }
 
 /// The id of the zone after the convert that `asked` names, as the request writes it.
@@ -685,3 +1068,8 @@ pub(crate) async fn lists_of(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "zone_convert/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "zone_convert/check_tests.rs"]
+mod check_tests;

@@ -109,7 +109,7 @@ fn too_many_checks() -> Problem {
 }
 
 /// The 503 of a dry run that did not finish in time.
-fn still_checking() -> Problem {
+pub(crate) fn still_checking() -> Problem {
     Problem::new(
         StatusCode::SERVICE_UNAVAILABLE,
         "still-checking",
@@ -289,7 +289,7 @@ fn answer(
 
 /// `problem` with the member `"results_owed": true`, the extension of a refusal that the try of
 /// the save can change (RFC 9457 section 3.2).
-fn owing(problem: Problem) -> axum::response::Response {
+pub(crate) fn owing(problem: Problem) -> axum::response::Response {
     let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut document = serde_json::to_value(&problem).unwrap_or_default();
     if let Some(members) = document.as_object_mut() {
