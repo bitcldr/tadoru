@@ -57,7 +57,7 @@ const PRODUCTION: &[(&str, usize)] = &[
     ("crates/query-log/src/lib.rs", 7554),
     ("crates/resolver/src/iterate.rs", 4527),
     ("crates/state/src/backup.rs", 3297),
-    ("crates/zone/src/lib.rs", 4393),
+    ("crates/zone/src/lib.rs", 4389),
     ("tadoru/src/cli.rs", 6881),
     ("tadoru/src/main.rs", 4542),
 ];
@@ -108,11 +108,6 @@ const TESTS: &[(&str, usize)] = &[
     ("crates/state/src/control.rs", 2834),
     ("crates/state/src/control/record_changes/settle.rs", 1278),
     ("crates/state/src/control/record_changes/stored.rs", 1007),
-    ("crates/zone/src/document.rs", 1963),
-    ("crates/zone/src/journal.rs", 2971),
-    ("crates/zone/src/lib.rs", 4879),
-    ("crates/zone/src/master.rs", 2739),
-    ("crates/zone/src/update.rs", 2439),
 ];
 
 /// The repository root, one folder above the crate `tadoru`.
