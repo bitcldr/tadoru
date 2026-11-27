@@ -2332,7 +2332,7 @@ fn report_setting(blocking: &config::blocking::Blocking) {
 /// Publish the transactions of the journal of each zone past its base, every ten seconds, as
 /// `dns_journal_transactions`.
 ///
-/// The count comes from `ConfigManager::journal_transactions` on a blocking thread, because it can
+/// The count comes from `config::ZonesHandle::journal_transactions` on a blocking thread, because it can
 /// read a journal and the ledger. It reads a journal only where the file or the running revision
 /// moved since its last read, so an idle server reads none.
 fn report_journals(runtime: &tokio::runtime::Handle, manager: Arc<config::ConfigManager>) {
@@ -2346,7 +2346,7 @@ fn report_journals(runtime: &tokio::runtime::Handle, manager: Arc<config::Config
             every.tick().await;
             let reading = Arc::clone(&manager);
             let Ok(counts) =
-                tokio::task::spawn_blocking(move || reading.journal_transactions()).await
+                tokio::task::spawn_blocking(move || reading.zones().journal_transactions()).await
             else {
                 continue;
             };

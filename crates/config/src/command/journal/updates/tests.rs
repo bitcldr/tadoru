@@ -1921,7 +1921,11 @@ fn a_checkpoint_moves_the_base_to_the_head() {
             .submit_update(command(name, add(label, last)), 200)
             .unwrap();
     }
-    let applied = made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+    let applied = made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        300,
+    ));
     let (marks, listed) = marks_at(&manager, applied.revision);
     let marks = marks.expect("the checkpoint marks the zone");
     assert!(!listed);
@@ -1938,6 +1942,7 @@ fn a_checkpoint_moves_the_base_to_the_head() {
     let revisions = manager.control.revisions(None, 10).unwrap().len();
     assert_eq!(
         manager
+            .zones()
             .checkpoint(&example_test(), crate::command::tests::by_hand(), 310)
             .unwrap(),
         crate::command::Checkpointed::Already {
@@ -2063,7 +2068,11 @@ fn the_bound_of_a_zone_is_carried_from_update_to_update() {
         .zones()
         .submit_update(command("u4", add("h4", 1)), 220)
         .unwrap();
-    made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 230));
+    made(
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 230),
+    );
     manager
         .zones()
         .submit_update(command("u5", add("h5", 1)), 240)
@@ -2352,7 +2361,9 @@ fn the_tick_checkpoints_a_zone_noted_for_room_below_its_limits() {
         matches!(refused, Err(UpdateFailed::Refused { .. })),
         "{refused:?}"
     );
-    let ran = manager.run_one_due_checkpoint(300, std::time::Instant::now(), false);
+    let ran = manager
+        .zones()
+        .run_one_due_checkpoint(300, std::time::Instant::now(), false);
     assert!(
         matches!(&ran, Some((zone, Ok(crate::command::Checkpointed::Made(_)))) if *zone == other),
         "{ran:?}"
@@ -2632,6 +2643,7 @@ fn a_dry_run_says_what_the_save_says() {
     .unwrap();
     crate::command::zone_files::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
     manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
@@ -2959,7 +2971,7 @@ fn a_thaw_past_the_room_of_the_set_is_refused() {
         records_at(frozen.serial.plus(1).value(), &comment),
     )
     .unwrap();
-    let refused = manager.thaw(
+    let refused = manager.zones().thaw(
         &example_test(),
         id("thaw-1"),
         operator(),
@@ -3257,7 +3269,11 @@ fn a_checkpoint_is_never_refused_by_the_room_of_the_set() {
     manager.live = None;
     manager.set_room_for_tests(u64::MAX, 1);
     let warned = room_warnings();
-    made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+    made(
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
+    );
     assert_eq!(room_warnings(), warned, "not counted");
 }
 
@@ -3378,7 +3394,7 @@ fn the_room_of_the_set_counts_every_zone_with_updates() {
     };
     assert!(reason.contains("a whole configuration holds"), "{reason}");
 
-    made(manager.checkpoint(
+    made(manager.zones().checkpoint(
         &zone::ZoneId::new("other-test").unwrap(),
         crate::command::tests::by_hand(),
         230,
@@ -3417,8 +3433,11 @@ fn a_checkpoint_keeps_its_layout_where_it_fits_and_writes_the_export_past_the_se
         if let Some(set) = set {
             manager.set_room_for_tests(u64::MAX, set);
         }
-        let applied =
-            made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+        let applied = made(manager.zones().checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            300,
+        ));
         let files = manager.files_of(applied.revision).unwrap();
         let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
         assert!(serves(&live, "h1"));
@@ -3492,7 +3511,11 @@ fn a_checkpoint_of_a_zone_over_the_cap_writes_no_layout_past_it() {
         .submit_update(command("u1", removal), 200)
         .unwrap();
     assert!(!serves(&live, "old"));
-    let applied = made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+    let applied = made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        300,
+    ));
     let files = manager.files_of(applied.revision).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
     assert!(text.len() <= 2000, "{}", String::from_utf8_lossy(text));
@@ -3511,7 +3534,7 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
         .zones()
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
-    let applied = made(manager.checkpoint(&example_test(), by_hand(), 300));
+    let applied = made(manager.zones().checkpoint(&example_test(), by_hand(), 300));
     let row = manager.control.get(&applied.id).unwrap().unwrap();
     assert_eq!(row.origin, by_hand());
 
@@ -3534,6 +3557,7 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
         .with_live(Arc::new(Live::starting()));
     let before = manager.generations.current().unwrap();
     let error = manager
+        .zones()
         .checkpoint(&example_test(), by_hand(), 330)
         .unwrap_err();
     assert!(
@@ -3547,7 +3571,7 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
     assert_ne!(manager.generations.current().unwrap(), before, "activated");
 
     // The zone at its files, so the next checkpoint takes the fast path.
-    made(manager.checkpoint(&example_test(), by_hand(), 345));
+    made(manager.zones().checkpoint(&example_test(), by_hand(), 345));
     let revision = manager.generations.current().unwrap().unwrap();
     let file = manager
         .generations
@@ -3557,6 +3581,7 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
     text.push_str("# changed in place\n");
     std::fs::write(&file, text).unwrap();
     let error = manager
+        .zones()
         .checkpoint(&example_test(), by_hand(), 350)
         .unwrap_err()
         .to_string();
@@ -3583,6 +3608,7 @@ fn a_checkpoint_by_hand_names_the_state_of_the_zone_in_its_way() {
             .insert(example_test(), Arc::from("a test stops it"))
     });
     let error = manager
+        .zones()
         .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
         .unwrap_err();
     assert!(
@@ -3591,9 +3617,11 @@ fn a_checkpoint_by_hand_names_the_state_of_the_zone_in_its_way() {
     );
     manager.locked_for_tests(|locked| locked.zone_book().stopped.lock().unwrap().clear());
     manager
+        .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 310)
         .unwrap();
     let error = manager
+        .zones()
         .checkpoint(&example_test(), crate::command::tests::by_hand(), 320)
         .unwrap_err();
     assert!(matches!(error, crate::CommandError::Frozen(_)), "{error}");
@@ -3608,6 +3636,7 @@ fn a_checkpoint_by_hand_names_the_state_of_the_zone_in_its_way() {
 fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
     let refusal = |manager: &ConfigManager, words: &str| {
         let error = manager
+            .zones()
             .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
             .expect_err(words);
         assert!(error.to_string().contains(words), "{words}: {error}");
@@ -3657,7 +3686,9 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
     // Once a generation marks the empty journal at its base, the checkpoint is done already.
     generation(&manager, "note", note(), 250);
     assert!(matches!(
-        manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
         Ok(crate::command::Checkpointed::Already { .. })
     ));
 
@@ -3715,6 +3746,7 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
     std::fs::write(journal(&dir), &whole).unwrap();
     assert!(
         manager
+            .zones()
             .checkpoint(&example_test(), crate::command::tests::by_hand(), 310)
             .is_ok()
     );
@@ -3740,6 +3772,7 @@ fn a_checkpoint_that_failed_after_its_row_is_tried_again() {
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let error = manager
+        .zones()
         .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
         .unwrap_err();
     assert!(error.to_string().contains("fails once"), "{error}");
@@ -3747,7 +3780,11 @@ fn a_checkpoint_that_failed_after_its_row_is_tried_again() {
         !fail.load(std::sync::atomic::Ordering::SeqCst),
         "the row was written"
     );
-    made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 310));
+    made(
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 310),
+    );
 }
 
 /// A rollback to the generation before a checkpoint lists the zone again at the same head, and
@@ -3762,12 +3799,20 @@ fn a_checkpoint_after_a_rollback_binds_the_files_put_back() {
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     let before = manager.generations.current().unwrap().unwrap();
-    made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+    made(
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
+    );
     generation(&manager, "back", Payload::Rollback { to: before }, 310);
     let running = manager.generations.current().unwrap().unwrap();
     assert!(marks_at(&manager, running).1, "the rollback lists the zone");
 
-    let applied = made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 320));
+    let applied = made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        320,
+    ));
     let (marks, listed) = marks_at(&manager, applied.revision);
     assert!(!listed);
     assert_eq!(marks.expect("marked").base.sequence, 1);
@@ -3831,8 +3876,11 @@ fn a_checkpoint_finishes_a_journal_that_a_writer_left() {
             )
             .unwrap();
         }
-        let applied =
-            made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+        let applied = made(manager.zones().checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            300,
+        ));
         let marks = marks_at(&manager, applied.revision).0.expect("marked");
         let current = if step == "written" {
             old
@@ -3878,7 +3926,11 @@ fn a_checkpoint_binds_a_listed_zone() {
     let (manager, live, _replayed) = restarted(&dir);
     assert!(!manager.zones().zone_states(&live.snapshot()).is_empty());
 
-    let applied = made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+    let applied = made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        300,
+    ));
     assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
     let (marks, listed) = marks_at(&manager, applied.revision);
     assert!(!listed);
@@ -4006,7 +4058,9 @@ fn the_tick_refuses_an_owed_zone_before_it_reads_the_revision() {
     let kept = std::fs::read(&pointer).unwrap();
     std::fs::write(&pointer, b"not a revision").unwrap();
     assert!(manager.generations.current().is_err());
-    let ticked = manager.run_one_due_checkpoint(300, std::time::Instant::now(), false);
+    let ticked = manager
+        .zones()
+        .run_one_due_checkpoint(300, std::time::Instant::now(), false);
     assert!(
         matches!(&ticked, Some((zone, Err(error))) if zone == &example_test()
             && error.to_string().contains("owes the result")),
@@ -4014,7 +4068,12 @@ fn the_tick_refuses_an_owed_zone_before_it_reads_the_revision() {
     );
     std::fs::write(&pointer, kept).unwrap();
     let later = std::time::Instant::now() + std::time::Duration::from_secs(3600);
-    assert!(manager.run_one_due_checkpoint(400, later, false).is_none());
+    assert!(
+        manager
+            .zones()
+            .run_one_due_checkpoint(400, later, false)
+            .is_none()
+    );
     let checkpoints = manager.checkpoints.lock().unwrap();
     assert!(checkpoints.failed.contains_key(&example_test()));
     assert!(!checkpoints.due.contains_key(&example_test()));
@@ -4074,7 +4133,11 @@ fn a_checkpoint_with_the_server_stopped_keeps_its_layout_once_the_revision_serve
             assert!(done.layout_kept);
             made(Ok(done.checkpointed))
         } else {
-            made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300))
+            made(
+                manager
+                    .zones()
+                    .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
+            )
         };
         let row = manager.control.get(&applied.id).unwrap().unwrap();
         assert_eq!(row.origin, crate::command::tests::by_hand());
@@ -4119,6 +4182,7 @@ fn a_checkpoint_with_the_server_stopped_binds_a_listed_zone() {
     let running = manager.generations.current().unwrap().unwrap();
     assert!(marks_at(&manager, running).1, "the zone is listed");
     let frozen = manager
+        .zones()
         .freeze(&example_test(), id("freeze-listed"), operator(), 280)
         .unwrap_err()
         .to_string();
@@ -4204,6 +4268,7 @@ fn a_checkpoint_with_the_server_stopped_refuses_what_a_start_settles_first() {
     // The checkpoint by hand of a running server says no more than the reason: the way out
     // with the server stopped is not its way out.
     let online = manager
+        .zones()
         .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
         .unwrap_err()
         .to_string();
@@ -4318,7 +4383,11 @@ fn the_serve_with_the_server_stopped_counts_the_zones_that_the_start_serves_at_t
         .zones()
         .submit_update(other_command("o1", 1), 200)
         .unwrap();
-    made(manager.checkpoint(&other_test(), crate::command::tests::by_hand(), 210));
+    made(
+        manager
+            .zones()
+            .checkpoint(&other_test(), crate::command::tests::by_hand(), 210),
+    );
     manager
         .zones()
         .submit_update(command("u1", add("h1", 1)), 220)
@@ -4495,7 +4564,7 @@ fn the_gauge_counts_the_transactions_past_the_base() {
     let (_dir, manager, _live) = serving();
     manager.set_gauge_settle_for_tests(std::time::Duration::ZERO);
     let id = example_test();
-    let count = || manager.journal_transactions().get(&id).copied();
+    let count = || manager.zones().journal_transactions().get(&id).copied();
     let reads = || crate::command::zone_files::checkpoint::GAUGE_READS.with(std::cell::Cell::get);
     assert_eq!(count(), Some(Count(0)), "no journal yet");
     for n in 0..3 {
@@ -4506,6 +4575,7 @@ fn the_gauge_counts_the_transactions_past_the_base() {
     assert_eq!(count(), Some(Count(3)), "a sample with nothing moved");
     assert_eq!(reads(), before, "an idle sample reads no journal");
     manager
+        .zones()
         .checkpoint(&id, crate::command::tests::by_hand(), 300)
         .unwrap();
     assert_eq!(count(), Some(Count(0)), "a checkpoint moves the base");
@@ -4517,6 +4587,7 @@ fn the_gauge_counts_the_transactions_past_the_base() {
     update_n(&manager, 9, 310);
     assert_eq!(count(), Some(Count(1)));
     manager
+        .zones()
         .freeze(
             &id,
             crate::command::tests::id("freeze-count"),
@@ -4526,6 +4597,7 @@ fn the_gauge_counts_the_transactions_past_the_base() {
         .unwrap();
     assert_eq!(count(), Some(Count(1)), "the freeze after its checkpoint");
     manager
+        .zones()
         .thaw(
             &id,
             crate::command::tests::id("thaw-count"),
@@ -4547,7 +4619,7 @@ fn the_gauge_says_what_it_cannot_count() {
     use crate::command::JournalCount::{Count, Unknown};
     let (dir, manager, _live) = serving();
     let id = example_test();
-    let count = || manager.journal_transactions().get(&id).copied();
+    let count = || manager.zones().journal_transactions().get(&id).copied();
     for n in 0..3 {
         update_n(&manager, n, 200 + i64::try_from(n).unwrap());
     }
@@ -4625,7 +4697,7 @@ fn the_gauge_reads_a_journal_that_changed_a_moment_ago_again() {
     use crate::command::JournalCount::{Count, Unknown};
     let (dir, manager, _live) = serving();
     let id = example_test();
-    let count = || manager.journal_transactions().get(&id).copied();
+    let count = || manager.zones().journal_transactions().get(&id).copied();
     let reads = || crate::command::zone_files::checkpoint::GAUGE_READS.with(std::cell::Cell::get);
     update_n(&manager, 0, 200);
     let before = reads();
@@ -4671,7 +4743,7 @@ fn the_gauge_does_not_count_a_marked_journal_that_is_missing() {
     use crate::command::JournalCount::{Count, Unknown};
     let (dir, manager, _live) = serving();
     let id = example_test();
-    let count = || manager.journal_transactions().get(&id).copied();
+    let count = || manager.zones().journal_transactions().get(&id).copied();
     update_n(&manager, 0, 200);
     update_n(&manager, 1, 201);
     generation(&manager, "note", note(), 250);
@@ -4733,13 +4805,16 @@ fn a_zone_past_its_limit_of_transactions_is_checkpointed_once() {
     let (manager, live, _replayed) = restarted_with(&dir, |manager| {
         crate::set_checkpoint_limits_for_tests(manager, 3, u64::MAX)
     });
-    let ran = manager.run_one_due_checkpoint(300, at(t0, 300), false);
+    let ran = manager
+        .zones()
+        .run_one_due_checkpoint(300, at(t0, 300), false);
     assert!(
         matches!(&ran, Some((zone, Ok(_))) if *zone == example_test()),
         "{ran:?}"
     );
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(310, at(t0, 310), false)
             .is_none()
     );
@@ -4751,7 +4826,9 @@ fn a_zone_past_its_limit_of_transactions_is_checkpointed_once() {
     update_n(&manager, 7, 320);
     assert!(due(&manager));
     assert!(matches!(
-        manager.run_one_due_checkpoint(330, at(t0, 330), false),
+        manager
+            .zones()
+            .run_one_due_checkpoint(330, at(t0, 330), false),
         Some((_, Ok(_)))
     ));
 
@@ -4789,6 +4866,7 @@ fn a_zone_past_its_limit_of_bytes_is_due_and_counts_from_its_checkpoint() {
     assert!(due(&manager));
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(250, at(t0, 250), false)
             .is_some()
     );
@@ -4832,7 +4910,9 @@ fn a_zone_past_its_limit_of_replay_is_due() {
     assert!(due(&manager), "at the start");
     quiet_ran(
         &manager,
-        manager.run_one_due_checkpoint(300, std::time::Instant::now(), false),
+        manager
+            .zones()
+            .run_one_due_checkpoint(300, std::time::Instant::now(), false),
     );
 }
 
@@ -4847,6 +4927,7 @@ fn a_zone_past_twice_its_limit_of_replay_gives_way_no_longer() {
     }
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(300, at(t0, 60), true)
             .is_none(),
         "a work of 49 gives way"
@@ -4856,7 +4937,9 @@ fn a_zone_past_twice_its_limit_of_replay_gives_way_no_longer() {
     }
     quiet_ran(
         &manager,
-        manager.run_one_due_checkpoint(310, at(t0, 70), true),
+        manager
+            .zones()
+            .run_one_due_checkpoint(310, at(t0, 70), true),
     );
 }
 
@@ -4899,7 +4982,9 @@ fn a_pressing_zone_behind_one_that_gives_way_is_checkpointed() {
         };
         manager.zones().submit_update(change, 200).unwrap();
     }
-    let ran = manager.run_one_due_checkpoint(300, std::time::Instant::now(), true);
+    let ran = manager
+        .zones()
+        .run_one_due_checkpoint(300, std::time::Instant::now(), true);
     assert!(
         matches!(&ran, Some((zone, Ok(crate::command::Checkpointed::Made(_)))) if *zone == other),
         "{ran:?}"
@@ -4919,7 +5004,9 @@ fn a_failed_large_zone_is_tried_again_after_fewer_transactions() {
     }
     fail.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(matches!(
-        manager.run_one_due_checkpoint(300, at(t0, 60), false),
+        manager
+            .zones()
+            .run_one_due_checkpoint(300, at(t0, 60), false),
         Some((_, Err(_)))
     ));
     assert_eq!(
@@ -4990,11 +5077,12 @@ fn a_tick_runs_one_due_zone_and_gives_way_to_updates_for_a_bound() {
     assert_eq!(manager.checkpoints.lock().unwrap().due.len(), 2);
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(300, at(t0, 300), true)
             .is_none(),
         "updates wait"
     );
-    let first = manager.run_one_due_checkpoint(
+    let first = manager.zones().run_one_due_checkpoint(
         200 + i64::try_from(CHECKPOINT_WAIT_SECONDS).unwrap(),
         at(t0, 200 + i64::try_from(CHECKPOINT_WAIT_SECONDS).unwrap()),
         true,
@@ -5008,7 +5096,9 @@ fn a_tick_runs_one_due_zone_and_gives_way_to_updates_for_a_bound() {
         1,
         "one a tick"
     );
-    let second = manager.run_one_due_checkpoint(900, at(t0, 900), false);
+    let second = manager
+        .zones()
+        .run_one_due_checkpoint(900, at(t0, 900), false);
     assert!(
         matches!(&second, Some((zone, Ok(_))) if *zone == example_test()),
         "{second:?}"
@@ -5041,6 +5131,7 @@ fn a_tick_reads_the_zone_again_before_its_checkpoint() {
     let before = revisions(&manager);
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(300, at(t0, 300), false)
             .is_none()
     );
@@ -5056,7 +5147,9 @@ fn a_tick_reads_the_zone_again_before_its_checkpoint() {
     }
     fail.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(matches!(
-        manager.run_one_due_checkpoint(200, at(t0, 200), false),
+        manager
+            .zones()
+            .run_one_due_checkpoint(200, at(t0, 200), false),
         Some((_, Err(_)))
     ));
     fail.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -5064,6 +5157,7 @@ fn a_tick_reads_the_zone_again_before_its_checkpoint() {
     let before = revisions(&manager);
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(260, at(t0, 260), false)
             .is_none()
     );
@@ -5081,6 +5175,7 @@ fn a_tick_reads_the_zone_again_before_its_checkpoint() {
     crate::note_due_for_tests(&manager, &example_test());
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(300, at(t0, 300), false)
             .is_none()
     );
@@ -5106,13 +5201,16 @@ fn a_stopped_zone_fails_once_and_waits() {
             .insert(example_test(), Arc::from("a test"))
     });
     assert!(matches!(
-        manager.run_one_due_checkpoint(300, at(t0, 300), false),
+        manager
+            .zones()
+            .run_one_due_checkpoint(300, at(t0, 300), false),
         Some((_, Err(_)))
     ));
     let failed = manager.checkpoints.lock().unwrap().failed[&example_test()];
     assert_eq!(failed.revision, manager.generations.current().unwrap());
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(360, at(t0, 360), false)
             .is_none()
     );
@@ -5136,7 +5234,9 @@ fn a_tick_that_panics_leaves_its_zone_due() {
     }
     armed.store(true, std::sync::atomic::Ordering::SeqCst);
     let ticked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.run_one_due_checkpoint(300, at(t0, 300), false)
+        manager
+            .zones()
+            .run_one_due_checkpoint(300, at(t0, 300), false)
     }));
     assert!(ticked.is_err());
     assert!(due(&manager), "the zone is due again");
@@ -5165,12 +5265,15 @@ fn a_failed_checkpoint_is_tried_again_after_its_interval_a_revision_or_a_hundred
     }
     set(true);
     assert!(matches!(
-        manager.run_one_due_checkpoint(200, at(t0, 200), false),
+        manager
+            .zones()
+            .run_one_due_checkpoint(200, at(t0, 200), false),
         Some((_, Err(_)))
     ));
     assert_eq!(failed_checkpoints(&manager), 1);
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(260, at(t0, 260), false)
             .is_none(),
         "no try within the interval"
@@ -5179,6 +5282,7 @@ fn a_failed_checkpoint_is_tried_again_after_its_interval_a_revision_or_a_hundred
     let later = 200 + i64::try_from(CHECKPOINT_RETRY_SECONDS).unwrap();
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(later, at(t0, later), false)
             .is_some()
     );
@@ -5189,6 +5293,7 @@ fn a_failed_checkpoint_is_tried_again_after_its_interval_a_revision_or_a_hundred
     set(true);
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(later + 20, at(t0, later + 20), false)
             .is_some()
     );
@@ -5197,7 +5302,9 @@ fn a_failed_checkpoint_is_tried_again_after_its_interval_a_revision_or_a_hundred
     let then = later + 30;
     for n in 4..(4 + CHECKPOINT_RETRY_TRANSACTIONS as usize - 1) {
         update_n(&manager, n, then);
-        manager.run_one_due_checkpoint(then, at(t0, then), false);
+        manager
+            .zones()
+            .run_one_due_checkpoint(then, at(t0, then), false);
     }
     assert_eq!(
         failed_checkpoints(&manager),
@@ -5209,7 +5316,9 @@ fn a_failed_checkpoint_is_tried_again_after_its_interval_a_revision_or_a_hundred
         4 + CHECKPOINT_RETRY_TRANSACTIONS as usize - 1,
         then,
     );
-    manager.run_one_due_checkpoint(then, at(t0, then), false);
+    manager
+        .zones()
+        .run_one_due_checkpoint(then, at(t0, then), false);
     assert_eq!(failed_checkpoints(&manager), 4, "the hundredth adds one");
 }
 
@@ -5285,7 +5394,9 @@ fn a_checkpoint_at_the_head_takes_the_zone_served() {
     update_n(&manager, 1, 200);
     checkpoint_counts_from_zero();
     assert!(matches!(
-        manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
         Ok(crate::command::Checkpointed::Made(_))
     ));
     assert_eq!(checkpoint_replays(), 0, "no replay");
@@ -5304,7 +5415,9 @@ fn a_checkpoint_under_a_head_of_an_earlier_revision_replays() {
     generation_of_files(&manager, "note", note(), 210);
     checkpoint_counts_from_zero();
     assert!(matches!(
-        manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
         Ok(crate::command::Checkpointed::Made(_))
     ));
     assert_eq!(checkpoint_replays(), 1);
@@ -5344,6 +5457,7 @@ fn a_head_whose_history_differs_is_not_taken() {
     );
     checkpoint_counts_from_zero();
     let refused = manager
+        .zones()
         .checkpoint(&example_test(), crate::command::tests::by_hand(), 250)
         .unwrap_err()
         .to_string();
@@ -5407,6 +5521,7 @@ fn a_freeze_of_a_zone_whose_journal_differs_stops_it() {
     update_n(&manager, 1, 200);
     with_another_history(&manager);
     let refused = manager
+        .zones()
         .freeze(
             &example_test(),
             tadoru_core::CommandId::new("f1").unwrap(),
@@ -5428,7 +5543,7 @@ fn a_thaw_of_a_zone_whose_journal_differs_stops_it() {
     let (_dir, manager, live) = serving();
     update_n(&manager, 0, 200);
     assert!(matches!(
-        manager.freeze(
+        manager.zones().freeze(
             &example_test(),
             tadoru_core::CommandId::new("f1").unwrap(),
             crate::command::tests::by_hand(),
@@ -5438,6 +5553,7 @@ fn a_thaw_of_a_zone_whose_journal_differs_stops_it() {
     ));
     with_another_history(&manager);
     let refused = manager
+        .zones()
         .thaw(
             &example_test(),
             tadoru_core::CommandId::new("t1").unwrap(),
@@ -5460,7 +5576,9 @@ fn a_checkpoint_builds_its_files_once() {
     update_n(&manager, 0, 200);
     checkpoint_counts_from_zero();
     assert!(matches!(
-        manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
         Ok(crate::command::Checkpointed::Made(_))
     ));
     assert_eq!(
@@ -5477,7 +5595,9 @@ fn a_checkpoint_that_panics_keeps_no_build() {
     update_n(&manager, 0, 200);
     crate::command::zone_files::checkpoint::PANIC_BEFORE_STAGING.with(|panic| panic.set(true));
     let checkpointed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 250)
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 250)
     }));
     assert!(checkpointed.is_err());
     assert!(manager.checkpoints.lock().unwrap().prepared.is_none());
@@ -5491,7 +5611,9 @@ fn a_checkpoint_of_a_tick_takes_the_zone_served() {
     update_n(&manager, 0, 200);
     update_n(&manager, 1, 200);
     checkpoint_counts_from_zero();
-    let ran = manager.run_one_due_checkpoint(300, std::time::Instant::now(), false);
+    let ran = manager
+        .zones()
+        .run_one_due_checkpoint(300, std::time::Instant::now(), false);
     assert!(
         matches!(&ran, Some((_, Ok(crate::command::Checkpointed::Made(_))))),
         "{ran:?}"
@@ -5511,7 +5633,9 @@ fn a_head_from_a_generation_or_a_start_is_taken() {
     generation(&manager, "note", note(), 210);
     checkpoint_counts_from_zero();
     assert!(matches!(
-        manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
         Ok(crate::command::Checkpointed::Made(_))
     ));
     assert_eq!(checkpoint_replays(), 0, "after a generation");
@@ -5525,7 +5649,9 @@ fn a_head_from_a_generation_or_a_start_is_taken() {
     let (manager, _live, _replayed) = restarted(&dir);
     checkpoint_counts_from_zero();
     assert!(matches!(
-        manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
         Ok(crate::command::Checkpointed::Made(_))
     ));
     assert_eq!(checkpoint_replays(), 0, "after a start");
@@ -5545,7 +5671,9 @@ fn a_live_snapshot_of_another_revision_is_not_taken() {
     live.publish(other);
     checkpoint_counts_from_zero();
     assert!(matches!(
-        manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
         Ok(crate::command::Checkpointed::Made(_))
     ));
     assert_eq!(checkpoint_replays(), 1);
@@ -5959,7 +6087,11 @@ fn a_record_turned_off_in_the_journal_is_off_after_the_checkpoint() {
     let (manager, live, replayed) = restarted(&dir);
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
     assert!(!serves(&live, "h0"));
-    let applied = made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+    let applied = made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        300,
+    ));
     let files = manager.files_of(applied.revision).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
     let text = String::from_utf8_lossy(text);
@@ -5975,7 +6107,11 @@ fn a_record_turned_off_in_the_journal_is_off_after_the_checkpoint() {
     );
     assert!(serves(&live, "h0"));
     assert!(example_served(&live).turned_off().is_empty());
-    let applied = made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 320));
+    let applied = made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        320,
+    ));
     let files = manager.files_of(applied.revision).unwrap();
     let (text, _) = &files[&std::path::PathBuf::from("zones/example-test/records.zone")];
     let text = String::from_utf8_lossy(text);
@@ -6380,6 +6516,7 @@ fn a_frozen_zone_takes_no_checkpoint_from_a_trigger() {
     crate::note_due_for_tests(&manager, &example_test());
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(300, std::time::Instant::now(), false)
             .is_none()
     );
@@ -6397,7 +6534,9 @@ fn a_frozen_zone_takes_no_checkpoint_from_a_trigger() {
     });
     assert!(due(&manager), "the control is due at the start");
     assert!(matches!(
-        manager.run_one_due_checkpoint(300, std::time::Instant::now(), false),
+        manager
+            .zones()
+            .run_one_due_checkpoint(300, std::time::Instant::now(), false),
         Some((_, Ok(crate::command::Checkpointed::Made(_))))
     ));
 }
@@ -6446,6 +6585,7 @@ fn frozen_serving() -> (
     let (dir, manager, live) = serving();
     update_n(&manager, 0, 200);
     let crate::command::Freeze::Made(frozen) = manager
+        .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 300)
         .unwrap()
     else {
@@ -6472,6 +6612,7 @@ fn a_thaw_names_no_zone_of_a_tree_behind_a_link() {
     std::fs::rename(&zones, dir.path().join("moved")).unwrap();
     std::os::unix::fs::symlink(&outside, &zones).unwrap();
     let error = manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
@@ -6748,6 +6889,7 @@ fn a_record_turned_off_is_a_change_for_the_serial() {
         150,
     );
     let crate::command::Freeze::Made(frozen) = manager
+        .zones()
         .freeze(&example_test(), id("freeze-max"), operator(), 200)
         .unwrap()
     else {
@@ -6864,6 +7006,7 @@ fn a_thaw_with_a_new_record_and_a_larger_serial_serves_it() {
     )
     .unwrap();
     let crate::command::Thaw::Made(applied) = manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
@@ -6928,6 +7071,7 @@ fn a_thaw_holds_a_changed_zone_to_a_larger_serial() {
     let journal_bytes = std::fs::read(journal(&dir)).unwrap();
     let revision = manager.generations.current().unwrap();
     let error = manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
@@ -6954,6 +7098,7 @@ fn a_thaw_holds_a_changed_zone_to_a_larger_serial() {
     let text = std::fs::read_to_string(root_records(&dir)).unwrap();
     std::fs::write(root_records(&dir), format!("; laid out by hand\n{text}")).unwrap();
     manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-2"),
@@ -6977,6 +7122,7 @@ fn a_thaw_whose_append_fails_says_that_the_start_finishes_it() {
     .unwrap();
     crate::command::zone_files::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
     let crate::command::Thaw::Unfinished { applied, why } = manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
@@ -7021,7 +7167,7 @@ fn bump_edit(dir: &tempfile::TempDir, frozen: zone::journal::Frozen) -> (String,
 fn thaw_crashing(manager: ConfigManager, at: crate::command::CrashBefore) {
     crate::command::CRASH_BEFORE.with(|crash| crash.set(Some(at)));
     let thawed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.thaw(
+        manager.zones().thaw(
             &example_test(),
             id("thaw-1"),
             operator(),
@@ -7068,6 +7214,7 @@ fn a_bumped_thaw_keeps_no_copy_of_the_edit_that_it_took() {
     let (dir, manager, _live, frozen) = frozen_serving();
     let (edit, bumped) = bump_edit(&dir, frozen);
     let crate::command::Thaw::Made(applied) = manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
@@ -7098,6 +7245,7 @@ fn a_bumped_thaw_keeps_no_copy_of_the_edit_that_it_took() {
     )
     .unwrap();
     let crate::command::Thaw::Made(kept) = manager_kept
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
@@ -7174,6 +7322,7 @@ fn frozen_static() -> (
     static_zone(&manager);
     let id = zone::ZoneId::new("static-test").unwrap();
     let crate::command::Freeze::Made(frozen) = manager
+        .zones()
         .freeze(&id, id_of("freeze-static"), operator(), 320)
         .unwrap()
     else {
@@ -7246,7 +7395,7 @@ fn a_crash_past_the_flip_of_a_bumped_thaw_of_a_static_zone_keeps_the_bump() {
     crate::command::CRASH_BEFORE
         .with(|crash| crash.set(Some(crate::command::CrashBefore::Projection)));
     let thawed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.thaw(
+        manager.zones().thaw(
             &zone::ZoneId::new("static-test").unwrap(),
             id_of("thaw-static"),
             operator(),
@@ -7275,6 +7424,7 @@ fn a_bumped_thaw_whose_projection_fails_is_not_imported_back() {
     let path = dir.path().join("config/zones/static-test/records.zone");
     crate::command::FAIL_NEXT_PROJECTION.with(|fail| fail.set(true));
     let crate::command::Thaw::Made(_) = manager
+        .zones()
         .thaw(
             &zone::ZoneId::new("static-test").unwrap(),
             id_of("thaw-static"),
@@ -7301,6 +7451,7 @@ fn the_old_text_after_the_projection_of_a_bumped_thaw_is_an_edit() {
     let (dir, manager, _live, frozen) = frozen_serving();
     let (edit, _bumped) = bump_edit(&dir, frozen);
     let crate::command::Thaw::Made(applied) = manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
@@ -7536,6 +7687,7 @@ fn a_crash_before_the_record_of_a_bumped_thaw_writes_nothing() {
     assert_eq!(std::fs::read_to_string(root_records(&dir)).unwrap(), edit);
     assert_eq!(rescued(&dir), 0);
     let crate::command::Thaw::Made(_) = manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-2"),
@@ -7563,6 +7715,7 @@ fn a_serial_bump_moves_only_the_serial_of_the_file() {
     );
     std::fs::write(root_records(&dir), &edit).unwrap();
     let crate::command::Thaw::Made(applied) = manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
@@ -7605,6 +7758,7 @@ fn a_serial_bump_moves_only_the_serial_of_the_file() {
     )
     .unwrap();
     manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
@@ -7620,6 +7774,7 @@ fn a_serial_bump_moves_only_the_serial_of_the_file() {
     let text = std::fs::read_to_string(root_records(&dir)).unwrap();
     std::fs::write(root_records(&dir), format!("; laid out by hand\n{text}")).unwrap();
     manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
@@ -7640,6 +7795,7 @@ fn a_serial_bump_moves_only_the_serial_of_the_file() {
     )
     .unwrap();
     manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
@@ -7668,6 +7824,7 @@ fn an_aname_alone_is_a_change_of_the_records() {
     )
     .unwrap();
     let error = manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
@@ -7679,6 +7836,7 @@ fn an_aname_alone_is_a_change_of_the_records() {
     assert!(error.to_string().contains("serial did not move"), "{error}");
     assert!(example_served(&live).frozen().is_some());
     manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-2"),
@@ -7702,6 +7860,7 @@ fn a_serial_bump_follows_the_scheme_of_the_zone() {
         scheme(&manager, "table", table, 140);
         update_n(&manager, 0, 200);
         manager
+            .zones()
             .freeze(&example_test(), id("freeze-1"), operator(), 300)
             .unwrap();
         let serial = example_served(&live).soa().serial;
@@ -7711,6 +7870,7 @@ fn a_serial_bump_follows_the_scheme_of_the_zone() {
     };
     let bump = |manager: &ConfigManager| {
         manager
+            .zones()
             .thaw(
                 &example_test(),
                 id("thaw-1"),
@@ -7780,6 +7940,7 @@ fn a_serial_bump_of_a_split_file_is_refused() {
     );
     let inc = zone::ZoneId::new("inc-test").unwrap();
     manager
+        .zones()
         .freeze(&inc, id("freeze-inc"), operator(), 200)
         .unwrap();
     std::fs::write(
@@ -7788,6 +7949,7 @@ fn a_serial_bump_of_a_split_file_is_refused() {
     )
     .unwrap();
     let error = manager
+        .zones()
         .thaw(
             &inc,
             id("thaw-inc"),
@@ -7990,6 +8152,7 @@ fn a_hand_edit_in_the_quiet_minutes_is_refused() {
         "{text}"
     );
     manager
+        .zones()
         .checkpoint(&example_test(), crate::command::tests::by_hand(), 220)
         .unwrap();
     generation(&manager, "late", edit("late"), 230);
@@ -8077,6 +8240,7 @@ fn a_listed_zone_that_a_remake_anchored_takes_no_hand_edit_past_its_updates() {
     let text = refused_edit(&manager, "early", edit("early"));
     assert!(text.contains("five minutes"), "{text}");
     manager
+        .zones()
         .checkpoint(&example_test(), crate::command::tests::by_hand(), 620)
         .unwrap();
     generation(&manager, "late", edit("late"), 630);
@@ -8220,6 +8384,7 @@ fn a_cut_at_the_freeze_brings_a_damaged_frozen_zone_back() {
     )
     .unwrap();
     manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
@@ -8269,6 +8434,7 @@ fn a_cut_at_a_freeze_that_a_thaw_waits_for_is_refused() {
     .unwrap();
     crate::command::zone_files::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
     let crate::command::Thaw::Unfinished { .. } = manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
@@ -8337,6 +8503,7 @@ fn a_command_that_changes_a_file_of_a_frozen_zone_is_refused() {
     static_zone(&manager);
     let id = zone::ZoneId::new("static-test").unwrap();
     manager
+        .zones()
         .freeze(
             &id,
             crate::command::tests::id("freeze-static"),
@@ -8410,6 +8577,7 @@ fn a_change_of_a_frozen_zone_is_a_conflict_and_other_refusals_stay_invalid() {
     assert!(matches!(error, CommandError::Invalid(_)), "{error}");
     let id = zone::ZoneId::new("static-test").unwrap();
     manager
+        .zones()
         .freeze(
             &id,
             crate::command::tests::id("freeze-static"),
@@ -8462,6 +8630,7 @@ fn an_unset_of_a_frozen_zone_meets_the_freeze_as_a_set_does() {
     static_zone(&manager);
     let id = zone::ZoneId::new("static-test").unwrap();
     manager
+        .zones()
         .freeze(&id, crate::command::tests::id("freeze"), operator(), 320)
         .unwrap();
     let revision = manager.generations.current().unwrap();
@@ -8639,6 +8808,7 @@ fn a_freeze_waits_for_the_queue_of_its_zone() {
     let id = zone::ZoneId::new("example-test").unwrap();
     let started = std::time::Instant::now();
     let frozen = manager
+        .zones()
         .freeze(
             &id,
             crate::command::tests::id("freeze-waits"),
@@ -8657,6 +8827,7 @@ fn a_freeze_waits_for_the_queue_of_its_zone() {
     // A second freeze answers the freeze that stands, as its journal reads. A queue that says
     // none at the first look is not asked again.
     let again = manager
+        .zones()
         .freeze(
             &id,
             crate::command::tests::id("freeze-again"),
@@ -8680,6 +8851,7 @@ fn a_freeze_waits_for_the_queue_of_its_zone() {
             .insert(id.clone(), Arc::from("a damaged tail"))
     });
     let error = manager
+        .zones()
         .freeze(
             &id,
             crate::command::tests::id("freeze-stopped"),
@@ -8702,6 +8874,7 @@ fn a_freeze_waits_for_the_queue_of_its_zone() {
     });
     let started = std::time::Instant::now();
     let frozen = manager
+        .zones()
         .freeze(
             &id,
             crate::command::tests::id("freeze-bound"),
@@ -8734,6 +8907,7 @@ fn a_keyed_freeze_or_thaw_keeps_its_refusal() {
         row.problem.unwrap()
     };
     let thawed = manager
+        .zones()
         .thaw_keyed(
             &zone,
             id("thaw-k"),
@@ -8745,9 +8919,11 @@ fn a_keyed_freeze_or_thaw_keeps_its_refusal() {
     assert!(matches!(thawed, crate::Thaw::NotFrozen), "{thawed:?}");
     assert!(failed("thaw-k").contains("not frozen"));
     manager
+        .zones()
         .freeze(&zone, id("freeze-1"), operator(), 310)
         .unwrap();
     let again = manager
+        .zones()
         .freeze_keyed(&zone, id("freeze-k"), operator(), 320)
         .unwrap();
     assert!(
@@ -8756,6 +8932,7 @@ fn a_keyed_freeze_or_thaw_keeps_its_refusal() {
     );
     assert!(failed("freeze-k").contains("frozen already"));
     let plain = manager
+        .zones()
         .freeze(&zone, id("freeze-p"), operator(), 330)
         .unwrap();
     assert!(
@@ -8772,6 +8949,7 @@ fn a_keyed_freeze_or_thaw_keeps_its_refusal() {
             .insert(zone.clone(), Arc::from("a damaged tail"))
     });
     let error = manager
+        .zones()
         .thaw_keyed(
             &zone,
             id("thaw-s"),
@@ -8782,10 +8960,12 @@ fn a_keyed_freeze_or_thaw_keeps_its_refusal() {
         .expect_err("a stopped zone");
     assert!(failed("thaw-s").contains("stopped"), "{error}");
     manager
+        .zones()
         .freeze_keyed(&zone, id("freeze-s"), operator(), 350)
         .expect_err("a stopped zone");
     assert!(failed("freeze-s").contains("stopped"));
     manager
+        .zones()
         .freeze(&zone, id("freeze-q"), operator(), 360)
         .expect_err("a stopped zone");
     assert!(manager.control.get(&id("freeze-q")).unwrap().is_none());
@@ -8902,6 +9082,7 @@ fn a_rollback_past_an_edit_of_a_frozen_zone_is_refused() {
     let edited = manager.generations.current().unwrap().unwrap();
     let id = zone::ZoneId::new("static-test").unwrap();
     manager
+        .zones()
         .freeze(
             &id,
             crate::command::tests::id("freeze-static"),
@@ -8972,6 +9153,7 @@ fn a_rollback_leaves_a_frozen_zone_frozen() {
     let edited = manager.generations.current().unwrap().unwrap();
     let id = zone::ZoneId::new("static-test").unwrap();
     manager
+        .zones()
         .freeze(
             &id,
             crate::command::tests::id("freeze-static"),
@@ -9048,6 +9230,7 @@ fn a_blind_rollback_is_refused_where_the_running_zones_do_not_list() {
     static_zone(&manager);
     let id = zone::ZoneId::new("static-test").unwrap();
     manager
+        .zones()
         .freeze(
             &id,
             crate::command::tests::id("freeze-static"),
@@ -9088,6 +9271,7 @@ fn a_blind_rollback_passes_a_frozen_journal_of_no_zone_that_runs() {
     static_zone(&manager);
     let id = zone::ZoneId::new("static-test").unwrap();
     manager
+        .zones()
         .freeze(
             &id,
             crate::command::tests::id("freeze-static"),
@@ -9189,6 +9373,7 @@ fn a_restore_holds_only_a_frozen_zone_that_a_thaw_takes() {
     .unwrap();
     crate::command::zone_files::thaw::FAIL_THAW_APPEND.with(|fail| fail.set(true));
     manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
@@ -9238,6 +9423,7 @@ fn a_restore_holds_only_a_frozen_zone_that_a_thaw_takes() {
 fn a_thaw_of_a_zone_that_cannot_take_one_is_refused() {
     let (_dir, manager, _live) = serving();
     let thawed = manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
@@ -9271,6 +9457,7 @@ fn a_thaw_of_a_zone_that_cannot_take_one_is_refused() {
         }
         let revision = manager.generations.current().unwrap();
         let error = manager
+            .zones()
             .thaw(
                 &example_test(),
                 id("thaw-1"),
@@ -9290,6 +9477,7 @@ fn a_thaw_of_a_zone_that_cannot_take_one_is_refused() {
     )
     .unwrap();
     let error = manager
+        .zones()
         .thaw(
             &example_test(),
             id("freeze-1"),
@@ -9304,6 +9492,7 @@ fn a_thaw_of_a_zone_that_cannot_take_one_is_refused() {
     // did not settle, and an unfinished command that a start settles first.
     let refuses = |manager: &ConfigManager, says: &str| {
         let error = manager
+            .zones()
             .thaw(
                 &example_test(),
                 id("thaw-9"),
@@ -9416,6 +9605,7 @@ fn a_thaw_takes_a_new_apex_with_its_records() {
     )
     .unwrap();
     manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
@@ -9461,6 +9651,7 @@ fn a_static_zone_with_an_include_freezes_and_thaws() {
     );
     let inc = zone::ZoneId::new("inc-test").unwrap();
     manager
+        .zones()
         .freeze(&inc, id("freeze-inc"), operator(), 200)
         .unwrap();
     generation(&manager, "note", note(), 210);
@@ -9472,6 +9663,7 @@ fn a_static_zone_with_an_include_freezes_and_thaws() {
     )
     .unwrap();
     manager
+        .zones()
         .thaw(
             &inc,
             id("thaw-inc"),
@@ -9506,6 +9698,7 @@ fn each_mark_rebuilds_one_state() {
     )
     .unwrap();
     let crate::command::Thaw::Made(thawed) = manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
@@ -9524,6 +9717,7 @@ fn each_mark_rebuilds_one_state() {
         .unwrap();
     assert!(matches!(
         manager
+            .zones()
             .checkpoint(&example_test(), crate::command::tests::by_hand(), 420)
             .unwrap(),
         crate::command::Checkpointed::Made(_)
@@ -9596,10 +9790,12 @@ fn a_thaw_that_waits_holds_back_every_change_in_every_process() {
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
     held_back(&manager, 500);
     let error = manager
+        .zones()
         .freeze(&example_test(), id("freeze-2"), operator(), 510)
         .expect_err("a thaw waits");
     assert!(error.to_string().contains("waits for the start"), "{error}");
     let error = manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-2"),
@@ -9745,7 +9941,7 @@ fn a_cut_that_keeps_the_thaw_ends_the_wait() {
         "the cut keeps the thaw"
     );
     let manager = stopped(&dir);
-    assert_eq!(manager.waiting_thaw().unwrap(), None);
+    assert_eq!(manager.zones().waiting_thaw().unwrap(), None);
     manager
         .submit(crate::command::tests::command("later", note()), 600)
         .expect("the wait ends");
@@ -9782,7 +9978,7 @@ fn a_remake_of_a_swapped_journal_ends_the_wait() {
         now: 550,
     };
     manager.make_remake(remake, &command).unwrap();
-    assert_eq!(manager.waiting_thaw().unwrap(), None);
+    assert_eq!(manager.zones().waiting_thaw().unwrap(), None);
     manager
         .submit(crate::command::tests::command("later", note()), 600)
         .expect("the remake ends the wait");
@@ -9838,7 +10034,7 @@ fn a_link_that_only_the_header_claims_keeps_the_wait() {
         None,
     );
     let manager = stopped(&dir);
-    assert!(manager.waiting_thaw().unwrap().is_some());
+    assert!(manager.zones().waiting_thaw().unwrap().is_some());
     let error = manager
         .submit(crate::command::tests::command("later", note()), 600)
         .expect_err("a header alone keeps the wait");
@@ -9880,7 +10076,7 @@ fn a_replaced_journal_put_back_keeps_the_wait() {
         None,
     );
     assert!(
-        manager.waiting_thaw().unwrap().is_none(),
+        manager.zones().waiting_thaw().unwrap().is_none(),
         "the cut ends the wait"
     );
     manager
@@ -9896,7 +10092,7 @@ fn a_replaced_journal_put_back_keeps_the_wait() {
         )
         .unwrap();
     assert!(
-        manager.waiting_thaw().unwrap().is_some(),
+        manager.zones().waiting_thaw().unwrap().is_some(),
         "the cut put back is no current journal"
     );
 }
@@ -10069,6 +10265,7 @@ fn a_freeze_checkpoints_appends_and_publishes() {
     }
     let serial = last_serial(&dir);
     let crate::command::Freeze::Made(frozen) = manager
+        .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 300)
         .unwrap()
     else {
@@ -10114,6 +10311,7 @@ fn a_freeze_of_a_static_zone_makes_its_journal_and_a_second_answers_the_first() 
     let (dir, manager, _live) = serving();
     let revision = manager.generations.current().unwrap();
     let crate::command::Freeze::Made(frozen) = manager
+        .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 300)
         .unwrap()
     else {
@@ -10131,6 +10329,7 @@ fn a_freeze_of_a_static_zone_makes_its_journal_and_a_second_answers_the_first() 
     let bytes = std::fs::read(journal(&dir)).unwrap();
     assert_eq!(
         manager
+            .zones()
             .freeze(&example_test(), id("freeze-2"), operator(), 310)
             .unwrap(),
         crate::command::Freeze::Already(frozen)
@@ -10151,6 +10350,7 @@ fn a_freeze_of_a_zone_that_cannot_take_one_is_refused() {
     let refused =
         |manager: &ConfigManager, dir: &tempfile::TempDir, zone: &zone::ZoneId, why: &str| {
             let error = manager
+                .zones()
                 .freeze(zone, id("freeze"), operator(), 300)
                 .expect_err("the freeze is refused");
             assert!(error.to_string().contains("takes no freeze"), "{error}");
@@ -10254,6 +10454,7 @@ fn a_freeze_under_a_live_snapshot_of_another_revision_is_refused() {
     other.revision += 100;
     live.publish(other);
     let error = manager
+        .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 300)
         .expect_err("two revisions");
     assert!(error.to_string().contains("settles them first"), "{error}");
@@ -10274,6 +10475,7 @@ fn a_freeze_of_a_zone_at_its_files_is_refused() {
     let revision = manager.generations.current().unwrap();
     let journal_bytes = std::fs::read(journal(&dir)).unwrap();
     let error = manager
+        .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 300)
         .expect_err("a zone at its files takes no freeze");
     assert!(error.to_string().contains("serves its files"), "{error}");
@@ -10301,6 +10503,7 @@ fn a_freeze_of_a_zone_whose_journal_is_missing_names_the_first_update() {
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
 
     let refused = manager
+        .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 300)
         .expect_err("a zone at its files takes no freeze")
         .to_string();
@@ -10342,7 +10545,9 @@ fn a_freeze_of_a_zone_whose_journal_is_missing_names_the_first_update() {
         "the update makes the journal again as a remake"
     );
     assert!(matches!(
-        manager.freeze(&example_test(), id("freeze-2"), operator(), 320),
+        manager
+            .zones()
+            .freeze(&example_test(), id("freeze-2"), operator(), 320),
         Ok(crate::command::Freeze::Made(_))
     ));
 }
@@ -10371,6 +10576,7 @@ fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
     let (manager, _live, replayed) = restarted(&dir);
     assert!(replayed.at_files[0].1.contains("made while"), "control");
     let refused = manager
+        .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 300)
         .expect_err("a zone at its files takes no freeze")
         .to_string();
@@ -10406,7 +10612,9 @@ fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
     let (manager, _live, replayed) = restarted(&dir);
     assert!(replayed.at_files.is_empty(), "{:?}", replayed.at_files);
     assert!(matches!(
-        manager.freeze(&example_test(), id("freeze-2"), operator(), 330),
+        manager
+            .zones()
+            .freeze(&example_test(), id("freeze-2"), operator(), 330),
         Ok(crate::command::Freeze::Made(_))
     ));
 }
@@ -10434,6 +10642,7 @@ fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
     let (manager, _live, replayed) = restarted(&dir);
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
     let refused = manager
+        .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 300)
         .expect_err("a zone at its files takes no freeze")
         .to_string();
@@ -10447,6 +10656,7 @@ fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
     );
     assert!(!refused.contains("zone checkpoint"), "{refused}");
     let checkpoint = manager
+        .zones()
         .checkpoint(&example_test(), operator(), 305)
         .map(drop)
         .expect_err("control: a checkpoint refuses a zone with no journal")
@@ -10472,7 +10682,9 @@ fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
     let (manager, _live, replayed) = restarted(&dir);
     assert!(replayed.at_files.is_empty(), "{:?}", replayed.at_files);
     assert!(matches!(
-        manager.freeze(&example_test(), id("freeze-2"), operator(), 320),
+        manager
+            .zones()
+            .freeze(&example_test(), id("freeze-2"), operator(), 320),
         Ok(crate::command::Freeze::Made(_))
     ));
 }
@@ -10497,6 +10709,7 @@ fn append_freeze_by_hand(dir: &tempfile::TempDir) {
 /// `not_named`, the thaw lands, and then the freeze lands.
 fn thaw_then_freeze(manager: &ConfigManager, not_named: &str) {
     let refused = manager
+        .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 300)
         .expect_err("a zone at its files takes no freeze")
         .to_string();
@@ -10506,7 +10719,7 @@ fn thaw_then_freeze(manager: &ConfigManager, not_named: &str) {
     );
     assert!(!refused.contains(not_named), "{refused}");
     assert!(matches!(
-        manager.thaw(
+        manager.zones().thaw(
             &example_test(),
             id("thaw-1"),
             operator(),
@@ -10516,7 +10729,9 @@ fn thaw_then_freeze(manager: &ConfigManager, not_named: &str) {
         Ok(crate::command::Thaw::Made(_))
     ));
     assert!(matches!(
-        manager.freeze(&example_test(), id("freeze-2"), operator(), 320),
+        manager
+            .zones()
+            .freeze(&example_test(), id("freeze-2"), operator(), 320),
         Ok(crate::command::Freeze::Made(_))
     ));
 }
@@ -10542,6 +10757,7 @@ fn a_freeze_of_a_frozen_listed_zone_names_the_thaw() {
     let (manager, _live, replayed) = restarted(&dir);
     assert!(replayed.at_files[0].1.contains("unmarked"), "control");
     let checkpoint = manager
+        .zones()
         .checkpoint(&example_test(), operator(), 305)
         .map(drop)
         .expect_err("control: a frozen zone takes no checkpoint")
@@ -10631,12 +10847,14 @@ fn a_standing_freeze_is_answered_only_as_the_start_reads_it() {
         )],
     );
     let error = manager
+        .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 300)
         .expect_err("the freeze is at another serial");
     assert!(error.to_string().contains("stops it"), "{error}");
 
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 300)
         .unwrap();
     generation(
@@ -10649,6 +10867,7 @@ fn a_standing_freeze_is_answered_only_as_the_start_reads_it() {
         310,
     );
     let error = manager
+        .zones()
         .freeze(&example_test(), id("freeze-2"), operator(), 320)
         .expect_err("a zone turned off");
     assert!(error.to_string().contains("turns it off"), "{error}");
@@ -10667,6 +10886,7 @@ fn a_standing_freeze_is_answered_only_as_the_start_reads_it() {
     );
     assert!(journal(&dir).exists(), "the journal is kept");
     let error = manager
+        .zones()
         .freeze(&example_test(), id("freeze-3"), operator(), 340)
         .expect_err("a zone that is gone");
     assert!(error.to_string().contains("holds no such zone"), "{error}");
@@ -10680,12 +10900,14 @@ fn a_freeze_after_its_checkpoint_appends_and_a_repeated_id_writes_nothing() {
     update_n(&manager, 0, 200);
     assert!(matches!(
         manager
+            .zones()
             .checkpoint(&example_test(), crate::command::tests::by_hand(), 250)
             .unwrap(),
         crate::command::Checkpointed::Made(_)
     ));
     let revision = manager.generations.current().unwrap();
     let crate::command::Freeze::Made(frozen) = manager
+        .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 300)
         .unwrap()
     else {
@@ -10708,6 +10930,7 @@ fn a_freeze_after_its_checkpoint_appends_and_a_repeated_id_writes_nothing() {
         .set_state(&id("freeze-1"), CommandState::Activated, None, 290)
         .unwrap();
     let error = manager
+        .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 300)
         .expect_err("a repeated id");
     assert!(error.to_string().contains("recorded before"), "{error}");
@@ -10729,6 +10952,7 @@ fn a_freeze_after_its_checkpoint_appends_and_a_repeated_id_writes_nothing() {
     let revision = manager.generations.current().unwrap();
     let bytes = std::fs::read(journal(&dir3)).unwrap();
     let error = manager
+        .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 300)
         .expect_err("a repeated id");
     assert!(error.to_string().contains("recorded before"), "{error}");
@@ -10754,7 +10978,9 @@ fn a_freeze_whose_publish_panics_leaves_the_zone_unsettled() {
     }));
     armed.store(true, std::sync::atomic::Ordering::SeqCst);
     let froze = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        manager.freeze(&example_test(), id("freeze-1"), operator(), 300)
+        manager
+            .zones()
+            .freeze(&example_test(), id("freeze-1"), operator(), 300)
     }));
     assert!(froze.is_err());
     assert!(matches!(
@@ -10787,6 +11013,7 @@ fn a_freeze_whose_row_the_ledger_does_not_finish_is_witnessed_by_its_place() {
     let (dir, manager, live) = serving();
     refuse_inserts(&manager, "journal_places");
     let crate::command::Freeze::Made(frozen) = manager
+        .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 300)
         .unwrap()
     else {
@@ -10886,6 +11113,7 @@ fn a_frozen_journal_takes_no_remake_and_no_cut() {
     // A missing journal of a frozen zone is not made again by an update.
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 300)
         .unwrap();
     std::fs::remove_file(journal(&dir)).unwrap();
@@ -10904,6 +11132,7 @@ fn a_frozen_journal_takes_no_remake_and_no_cut() {
 fn a_lost_journal_of_a_frozen_zone_stops_it() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 300)
         .unwrap();
     drop(manager);
@@ -10927,6 +11156,7 @@ fn a_frozen_zone_refuses_an_update_and_a_checkpoint_by_hand() {
     let (dir, manager, _live) = serving();
     update_n(&manager, 0, 200);
     manager
+        .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 300)
         .unwrap();
     let bytes = std::fs::read(journal(&dir)).unwrap();
@@ -10944,6 +11174,7 @@ fn a_frozen_zone_refuses_an_update_and_a_checkpoint_by_hand() {
 
     let (_dir, manager, _live, _replayed, _serial) = frozen_start();
     let error = manager
+        .zones()
         .checkpoint(&example_test(), crate::command::tests::by_hand(), 400)
         .expect_err("a frozen zone takes no checkpoint by hand");
     assert!(error.to_string().contains("frozen"), "{error}");
@@ -11000,7 +11231,7 @@ fn a_listed_zone_takes_a_trigger_only_with_an_anchor() {
     });
     assert!(!due(&manager), "a listed zone with no anchor");
     assert_eq!(
-        manager.journal_transactions().get(&example_test()),
+        manager.zones().journal_transactions().get(&example_test()),
         Some(&crate::JournalCount::Unknown),
         "a listed zone with no anchor has no base to count from"
     );
@@ -11023,7 +11254,7 @@ fn a_listed_zone_takes_a_trigger_only_with_an_anchor() {
     }
     assert!(due(&manager), "a listed zone with the anchor of a remake");
     assert_eq!(
-        manager.journal_transactions().get(&example_test()),
+        manager.zones().journal_transactions().get(&example_test()),
         Some(&crate::JournalCount::Count(3)),
         "a listed zone with the anchor of a remake counts from it"
     );
@@ -11091,11 +11322,15 @@ fn a_zone_without_a_policy_is_checkpointed_five_minutes_after_its_last_change() 
     );
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(499, ready - second, false)
             .is_none(),
         "not sooner"
     );
-    quiet_ran(&manager, manager.run_one_due_checkpoint(500, ready, false));
+    quiet_ran(
+        &manager,
+        manager.zones().run_one_due_checkpoint(500, ready, false),
+    );
     assert!(serves(&live, "h1") && !due(&manager));
 
     let (_dir, manager, _live) = serving();
@@ -11108,7 +11343,7 @@ fn a_zone_without_a_policy_is_checkpointed_five_minutes_after_its_last_change() 
     assert!(before <= ready && ready <= after, "due at once");
     quiet_ran(
         &manager,
-        manager.run_one_due_checkpoint(1_210, after, false),
+        manager.zones().run_one_due_checkpoint(1_210, after, false),
     );
 }
 
@@ -11133,10 +11368,14 @@ fn a_quiet_checkpoint_survives_a_restart() {
     );
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(499, ready - std::time::Duration::from_secs(1), false)
             .is_none()
     );
-    quiet_ran(&manager, manager.run_one_due_checkpoint(500, ready, false));
+    quiet_ran(
+        &manager,
+        manager.zones().run_one_due_checkpoint(500, ready, false),
+    );
 }
 
 /// A zone that keeps its policy takes no quiet checkpoint, after a generation, at the start or
@@ -11159,6 +11398,7 @@ fn a_zone_with_a_policy_takes_no_quiet_checkpoint() {
     manager.note_quiet(&example_test(), place, at(t0, 0));
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(2_000, at(t0, 2_000), false)
             .is_none()
     );
@@ -11193,7 +11433,11 @@ fn a_newer_change_moves_the_quiet_moment_and_a_limit_stays() {
         at(t0, 100),
     );
     assert_eq!(ready_of(&manager), at(t0, 500), "an older change");
-    let tick = |seconds| manager.run_one_due_checkpoint(seconds, at(t0, seconds), false);
+    let tick = |seconds| {
+        manager
+            .zones()
+            .run_one_due_checkpoint(seconds, at(t0, seconds), false)
+    };
     assert!(tick(450).is_none());
     quiet_ran(&manager, tick(510));
 
@@ -11206,6 +11450,7 @@ fn a_newer_change_moves_the_quiet_moment_and_a_limit_stays() {
     manager.note_quiet(&example_test(), place, at(t0, 1_000));
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(300, at(t0, 100), false)
             .is_some(),
         "due past a limit"
@@ -11297,6 +11542,7 @@ fn a_quiet_zone_gives_way_and_fails_as_a_zone_past_a_limit() {
     without_policy(&manager, 1_200);
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(1_300, at(t0, 100), true)
             .is_none(),
         "updates wait"
@@ -11304,7 +11550,9 @@ fn a_quiet_zone_gives_way_and_fails_as_a_zone_past_a_limit() {
     fail.store(true, std::sync::atomic::Ordering::SeqCst);
     let bound = 100 + i64::try_from(CHECKPOINT_WAIT_SECONDS).unwrap();
     assert!(matches!(
-        manager.run_one_due_checkpoint(1_200 + bound, at(t0, bound), true),
+        manager
+            .zones()
+            .run_one_due_checkpoint(1_200 + bound, at(t0, bound), true),
         Some((_, Err(_)))
     ));
     assert_eq!(failed_checkpoints(&manager), 1);
@@ -11313,7 +11561,9 @@ fn a_quiet_zone_gives_way_and_fails_as_a_zone_past_a_limit() {
     assert!(!due(&manager), "the same place within the hour");
     let later = bound + i64::try_from(CHECKPOINT_RETRY_SECONDS).unwrap();
     assert!(matches!(
-        manager.run_one_due_checkpoint(1_200 + later, at(t0, later), false),
+        manager
+            .zones()
+            .run_one_due_checkpoint(1_200 + later, at(t0, later), false),
         Some((_, Err(_)))
     ));
     assert_eq!(
@@ -11338,7 +11588,10 @@ fn an_unrelated_generation_leaves_a_quiet_entry_as_it_is() {
     generation(&manager, "note", note(), 1_300);
     assert_eq!(ready_of(&manager), first);
     let bound = first + std::time::Duration::from_secs(CHECKPOINT_WAIT_SECONDS);
-    quiet_ran(&manager, manager.run_one_due_checkpoint(2_000, bound, true));
+    quiet_ran(
+        &manager,
+        manager.zones().run_one_due_checkpoint(2_000, bound, true),
+    );
 
     let (_dir, manager, _live) = serving();
     update_n(&manager, 0, 200);
@@ -11360,7 +11613,9 @@ fn a_quiet_zone_runs_five_minutes_after_a_change_past_a_checkpoint_by_hand() {
     update_n(&manager, 1, 200);
     assert!(due(&manager));
     assert!(matches!(
-        manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 250),
         Ok(crate::command::Checkpointed::Made(_))
     ));
     assert!(!due(&manager), "the checkpoint by hand drops its entry");
@@ -11377,6 +11632,7 @@ fn a_quiet_zone_runs_five_minutes_after_a_change_past_a_checkpoint_by_hand() {
     let second = std::time::Duration::from_secs(1);
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(599, ready - second, false)
             .is_none(),
         "one second before five minutes after the change"
@@ -11386,7 +11642,10 @@ fn a_quiet_zone_runs_five_minutes_after_a_change_past_a_checkpoint_by_hand() {
         crate::command::zone_files::checkpoint::Why::Quiet,
         "put back"
     );
-    quiet_ran(&manager, manager.run_one_due_checkpoint(600, ready, false));
+    quiet_ran(
+        &manager,
+        manager.zones().run_one_due_checkpoint(600, ready, false),
+    );
 }
 
 /// A scan that cannot read a journal that is there notes its zone due now. The tick that
@@ -11407,7 +11666,7 @@ fn a_journal_that_does_not_read_at_the_scan_is_read_again_at_the_tick() {
     assert!(due(&manager), "due now");
     let t0 = std::time::Instant::now();
     assert!(matches!(
-        manager.run_one_due_checkpoint(2_000, t0, false),
+        manager.zones().run_one_due_checkpoint(2_000, t0, false),
         Some((_, Err(_)))
     ));
     assert!(
@@ -11423,7 +11682,9 @@ fn a_journal_that_does_not_read_at_the_scan_is_read_again_at_the_tick() {
     let later = i64::try_from(CHECKPOINT_RETRY_SECONDS).unwrap();
     quiet_ran(
         &manager,
-        manager.run_one_due_checkpoint(2_000 + later, at(t0, later), false),
+        manager
+            .zones()
+            .run_one_due_checkpoint(2_000 + later, at(t0, later), false),
     );
 }
 
@@ -11449,7 +11710,10 @@ fn a_ripe_quiet_entry_runs_after_the_clock_steps_back() {
     update_n(&manager, 0, 200);
     without_policy(&manager, 1_200);
     let after = std::time::Instant::now();
-    quiet_ran(&manager, manager.run_one_due_checkpoint(100, after, false));
+    quiet_ran(
+        &manager,
+        manager.zones().run_one_due_checkpoint(100, after, false),
+    );
 }
 
 /// A scan whose journal and its metadata do not read, here because the directory of the
@@ -11485,7 +11749,7 @@ fn a_failed_tick_books_the_place_that_the_journal_holds() {
     fail.store(true, std::sync::atomic::Ordering::SeqCst);
     let t0 = std::time::Instant::now();
     assert!(matches!(
-        manager.run_one_due_checkpoint(1_300, t0, false),
+        manager.zones().run_one_due_checkpoint(1_300, t0, false),
         Some((_, Err(_)))
     ));
     let head = manager.journal_head(&example_test()).unwrap();
@@ -11547,7 +11811,9 @@ fn a_stale_entry_ahead_of_a_ripe_one_leaves_the_tick_to_it() {
     );
     quiet_ran(
         &manager,
-        manager.run_one_due_checkpoint(1_300, std::time::Instant::now(), false),
+        manager
+            .zones()
+            .run_one_due_checkpoint(1_300, std::time::Instant::now(), false),
     );
     assert!(!manager.checkpoints.lock().unwrap().due.contains_key(&other));
 }
@@ -11606,7 +11872,9 @@ fn a_remade_journal_past_a_real_checkpoint_is_lost_past_its_floor() {
     let (dir, manager, _live) = serving();
     update_n(&manager, 0, 200);
     assert!(matches!(
-        manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 210),
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 210),
         Ok(crate::command::Checkpointed::Made(_))
     ));
     update_n(&manager, 1, 220);
@@ -18080,6 +18348,7 @@ fn a_stub_at_a_cut_that_an_update_added_passes() {
     generation(&manager, "stub", stub_at_iot("example.test"), 260);
     assert!(matches!(
         manager
+            .zones()
             .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
             .unwrap(),
         crate::Checkpointed::Made(_)
@@ -20013,6 +20282,7 @@ fn only_marks_at_the_head_unlisted_leave_an_earlier_head_unnamed() {
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
     manager
+        .zones()
         .checkpoint(&example_test(), ChangeOrigin::Filesystem, 210)
         .unwrap();
     generation(&manager, "note", note(), 250);
@@ -20079,7 +20349,9 @@ fn a_checkpoint_then_another_zones_generation_leaves_the_zone_taking_updates() {
         .zones()
         .submit_update(command("u2", add("b", 2)), 201)
         .unwrap();
-    let ran = manager.run_one_due_checkpoint(210, std::time::Instant::now(), false);
+    let ran = manager
+        .zones()
+        .run_one_due_checkpoint(210, std::time::Instant::now(), false);
     assert!(
         matches!(&ran, Some((zone, Ok(crate::command::Checkpointed::Made(_)))) if *zone == example_test()),
         "{ran:?}"
@@ -23822,7 +24094,7 @@ fn measure_step_three() {
     println!("the whole measurement took {:?}", started.elapsed());
 }
 
-/// How long a checkpoint through `ConfigManager::checkpoint` takes on the zones of
+/// How long a checkpoint through `crate::ZonesHandle::checkpoint` takes on the zones of
 /// [`Million`], for the benchmarks. A checkpoint holds the lock of the
 /// applier while it writes the zone and makes a revision of the whole set, so an update waits
 /// behind it as long as it runs. Ignored, for the reason of [`Million`]:
@@ -23851,6 +24123,7 @@ fn measure_a_checkpoint() {
         let (took, done) = timed(|| {
             million
                 .manager
+                .zones()
                 .checkpoint(&id0, crate::command::tests::by_hand(), now)
         });
         let done = done.expect("the checkpoint");
@@ -23921,7 +24194,11 @@ fn pruned_before_the_ledger() -> (tempfile::TempDir, [u8; 16]) {
             .submit_update(command(name, add(label, last)), 200)
             .unwrap();
     }
-    made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+    made(
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
+    );
     manager
         .zones()
         .submit_update(command("u4", add("d", 4)), 310)
@@ -24004,7 +24281,11 @@ fn checkpointed_at_three() -> (tempfile::TempDir, [u8; 16]) {
             .submit_update(command(name, add(label, last)), 200)
             .unwrap();
     }
-    made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+    made(
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
+    );
     manager
         .zones()
         .submit_update(command("u4", add("d", 4)), 310)
@@ -24179,7 +24460,11 @@ fn a_raised_file_with_another_head_leaves_the_command_waiting() {
             .submit_update(command(name, add(label, last)), 200)
             .unwrap();
     }
-    made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+    made(
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
+    );
     manager
         .zones()
         .submit_update(command("u4", add("d", 4)), 310)
@@ -24451,7 +24736,11 @@ fn a_raised_file_whose_replay_breaks_a_check_across_files_keeps_the_base() {
         .zones()
         .submit_update(command("u0", add("a", 1)), 190)
         .unwrap();
-    made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 195));
+    made(
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 195),
+    );
     let delete = update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");
     manager
         .zones()
@@ -24551,7 +24840,11 @@ fn checkpointed_then(after: u64) -> (tempfile::TempDir, ConfigManager, Arc<Live>
             .submit_update(command(name, add(label, last)), 200)
             .unwrap();
     }
-    made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+    made(
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
+    );
     generation(&manager, "note-0", note(), 310);
     for turn in 1..after {
         generation(
@@ -24591,7 +24884,9 @@ fn journal_frames(dir: &tempfile::TempDir) -> (u64, Vec<u64>) {
 
 fn prune_with(manager: &ConfigManager, busy: bool) -> Option<crate::command::Pruned> {
     crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
-    let ran = manager.run_one_due_prune(std::time::Instant::now(), busy);
+    let ran = manager
+        .zones()
+        .run_one_due_prune(std::time::Instant::now(), busy);
     crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
     ran.map(|(zone, outcome)| {
         assert_eq!(zone, example_test());
@@ -24993,7 +25288,7 @@ fn a_damaged_journal_waits_behind_and_is_read_once_an_hour() {
     let at = std::time::Instant::now();
     let prune_at = |at: std::time::Instant| {
         crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
-        let ran = manager.run_one_due_prune(at, false);
+        let ran = manager.zones().run_one_due_prune(at, false);
         crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
         ran.map(|(_, outcome)| outcome.unwrap())
     };
@@ -25067,8 +25362,16 @@ fn two_zones_due_one_damaged() -> (tempfile::TempDir, ConfigManager) {
             )
             .unwrap();
     }
-    made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
-    made(manager.checkpoint(&other_test(), crate::command::tests::by_hand(), 301));
+    made(
+        manager
+            .zones()
+            .checkpoint(&example_test(), crate::command::tests::by_hand(), 300),
+    );
+    made(
+        manager
+            .zones()
+            .checkpoint(&other_test(), crate::command::tests::by_hand(), 301),
+    );
     generation(&manager, "note-0", note(), 310);
     for turn in 1..11_i64 {
         generation(
@@ -25113,7 +25416,7 @@ fn a_tick_takes_a_zone_that_gave_up_before_a_damaged_one() {
     let tick = |at: std::time::Instant, outrun: bool| {
         crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
         crate::command::prune::journal_prune::OUTRUN.with(|outruns| outruns.set(outrun));
-        let ran = manager.run_one_due_prune(at, false);
+        let ran = manager.zones().run_one_due_prune(at, false);
         crate::command::prune::journal_prune::OUTRUN.with(|outruns| outruns.set(false));
         crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
         ran.map(|(zone, outcome)| (zone, outcome.unwrap()))
@@ -25653,6 +25956,7 @@ fn a_zone_stopped_for_a_journal_that_differs_refuses_each_change_of_it() {
             );
         }
         let refused = manager
+            .zones()
             .checkpoint(&example_test(), crate::command::tests::by_hand(), 540)
             .unwrap_err()
             .to_string();
@@ -25785,7 +26089,9 @@ fn a_copy_that_does_not_read_back_gives_the_prune_up() {
         zone_store::journal::rewrite::BEFORE_CHECK
             .with(|hook| *hook.borrow_mut() = Some((at, change)));
         crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
-        let ran = manager.run_one_due_prune(std::time::Instant::now(), false);
+        let ran = manager
+            .zones()
+            .run_one_due_prune(std::time::Instant::now(), false);
         crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
         let Some((zone, Err(error))) = ran else {
             panic!("{at} {during}: a prune that fails: {ran:?}");
@@ -25936,7 +26242,9 @@ fn a_failure_at_the_rename_or_the_ledger_keeps_each_part_whole() {
     zone_store::journal::rewrite::FAIL_AT
         .with(|fail| fail.set(Some(zone_store::journal::rewrite::Fail::Rename)));
     crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
-    let ran = manager.run_one_due_prune(std::time::Instant::now(), false);
+    let ran = manager
+        .zones()
+        .run_one_due_prune(std::time::Instant::now(), false);
     crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
     let Some((_, Err(error))) = ran else {
         panic!("a rename that fails: {ran:?}");

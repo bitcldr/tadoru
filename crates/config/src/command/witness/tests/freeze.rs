@@ -30,6 +30,7 @@ fn started_without_witness(dir: &tempfile::TempDir, now: i64) -> (ConfigManager,
 /// a journal that goes is not lost by the rule of a lost journal.
 fn checkpointed(manager: &ConfigManager) {
     manager
+        .zones()
         .checkpoint(
             &super::waits::example(),
             crate::command::tests::by_hand(),

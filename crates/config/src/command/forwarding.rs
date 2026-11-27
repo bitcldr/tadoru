@@ -3,14 +3,15 @@
 
 use std::sync::Arc;
 
+use tadoru_core::{ChangeOrigin, CommandId};
 use zone::ZoneId;
 use zone_store::zone_clock::SharedClock;
 
 use super::record_change::RecordSubmission;
 use super::record_submit::RecordChangeOutcome;
 use super::{
-    Command, CommandError, ConfigManager, ExpiryOutcome, Replayed, UpdateDone, UpdateFailed,
-    ZoneState,
+    Checkpointed, Command, CommandError, ConfigManager, ExpiryOutcome, Freeze, Replayed, Thaw,
+    ThawSerial, UpdateDone, UpdateFailed, ZoneState,
 };
 use crate::live::Snapshot;
 
@@ -54,5 +55,43 @@ impl ConfigManager {
     /// The old path of [`super::ZonesHandle::zone_states`].
     pub fn zone_states(&self, snapshot: &Snapshot) -> Vec<(ZoneId, ZoneState, Arc<str>)> {
         self.zones().zone_states(snapshot)
+    }
+
+    /// The old path of [`super::ZonesHandle::checkpoint`].
+    pub fn checkpoint(
+        &self,
+        zone: &ZoneId,
+        origin: ChangeOrigin,
+        now: i64,
+    ) -> Result<Checkpointed, CommandError> {
+        self.zones().checkpoint(zone, origin, now)
+    }
+
+    /// The old path of [`super::ZonesHandle::freeze`].
+    pub fn freeze(
+        &self,
+        zone: &ZoneId,
+        id: CommandId,
+        origin: ChangeOrigin,
+        now: i64,
+    ) -> Result<Freeze, CommandError> {
+        self.zones().freeze(zone, id, origin, now)
+    }
+
+    /// The old path of [`super::ZonesHandle::thaw`].
+    pub fn thaw(
+        &self,
+        zone: &ZoneId,
+        id: CommandId,
+        origin: ChangeOrigin,
+        now: i64,
+        serial: ThawSerial,
+    ) -> Result<Thaw, CommandError> {
+        self.zones().thaw(zone, id, origin, now, serial)
+    }
+
+    /// The old path of [`super::ZonesHandle::waiting_thaw`].
+    pub fn waiting_thaw(&self) -> Result<Option<(ZoneId, String)>, CommandError> {
+        self.zones().waiting_thaw()
     }
 }

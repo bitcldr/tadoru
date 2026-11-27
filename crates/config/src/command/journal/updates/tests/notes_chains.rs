@@ -200,7 +200,11 @@ fn a_cut_keeps_the_notes_of_its_point() {
 fn a_checkpoint_and_a_prune_keep_the_notes_of_the_head() {
     let (dir, _) = noted_journal(false);
     let (manager, live, _) = restarted(&dir);
-    let applied = made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+    let applied = made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        300,
+    ));
     let text = checkpointed_text(&manager, &applied);
     let kept = NOTED
         .replace("( 1 3600", "( 3 3600")
@@ -228,7 +232,9 @@ fn a_checkpoint_and_a_prune_keep_the_notes_of_the_head() {
     assert_eq!(notes_in(&live), after(5), "restarted after the checkpoint");
     state::prune_lock::PruneLock::make(&dir.path().join("state")).unwrap();
     crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
-    let ran = manager.run_one_due_prune(std::time::Instant::now(), false);
+    let ran = manager
+        .zones()
+        .run_one_due_prune(std::time::Instant::now(), false);
     crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
     assert!(
         matches!(
@@ -312,6 +318,7 @@ fn a_checkpoint_that_would_lose_an_expiry_time_is_refused() {
     assert_eq!(expiry_in(&live), Some(1_800_000_000));
 
     let refused = manager
+        .zones()
         .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
         .unwrap_err();
     assert!(
@@ -326,7 +333,9 @@ fn a_checkpoint_that_would_lose_an_expiry_time_is_refused() {
     assert_eq!(String::from_utf8_lossy(text), NOTED);
     state::prune_lock::PruneLock::make(&dir.path().join("state")).unwrap();
     crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
-    let ran = manager.run_one_due_prune(std::time::Instant::now(), false);
+    let ran = manager
+        .zones()
+        .run_one_due_prune(std::time::Instant::now(), false);
     crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
     assert!(
         !matches!(ran, Some((_, Ok(crate::command::Pruned::Done { .. })))),

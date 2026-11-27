@@ -3,7 +3,7 @@
 //!
 //! It writes the updates of the journal of a zone into its `records.zone` as a revision of its own,
 //! and binds a zone that the configuration lists as unmarked to its files again
-//! ([`config::ConfigManager::checkpoint_named`]). The checkpoint runs at once under the lock of the
+//! ([`config::ZonesHandle::checkpoint_named`]). The checkpoint runs at once under the lock of the
 //! applier. It does not give way to the updates that wait, as the tick does.
 //!
 //! The caller needs the role `operator` or `admin`. On the socket, the kernel's word proves an
@@ -196,9 +196,13 @@ pub async fn checkpoint(
         Some((&command, is_keyed)),
         move |config| {
             if is_keyed {
-                config.checkpoint_keyed(&zone, named, origin, now_seconds())
+                config
+                    .zones()
+                    .checkpoint_keyed(&zone, named, origin, now_seconds())
             } else {
-                config.checkpoint_named(&zone, named, origin, now_seconds())
+                config
+                    .zones()
+                    .checkpoint_named(&zone, named, origin, now_seconds())
             }
         },
     )

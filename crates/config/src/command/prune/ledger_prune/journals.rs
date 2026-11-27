@@ -189,7 +189,7 @@ fn an_acme_add_retried_with_its_id_answers_from_its_row() {
     ] {
         let (dir, manager, live) = acme_serving();
         assert_eq!(batch(&manager, 200, start), Ok(0), "{label}");
-        let freeze = manager.freeze(
+        let freeze = manager.zones().freeze(
             &zone::ZoneId::new("example-test").unwrap(),
             id("freeze-1"),
             ChangeOrigin::Api {
@@ -225,7 +225,7 @@ fn an_acme_add_refused_under_a_clock_behind_answers_for_7_days() {
     let behind = 200 - 8 * DAY;
     let (_dir, manager, live) = acme_serving();
     assert_eq!(batch(&manager, behind, start), Ok(0));
-    let freeze = manager.freeze(
+    let freeze = manager.zones().freeze(
         &zone::ZoneId::new("example-test").unwrap(),
         id("freeze-1"),
         ChangeOrigin::Api {

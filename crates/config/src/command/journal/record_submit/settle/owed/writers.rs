@@ -177,12 +177,12 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
                 other => Err(format!("{other:?}")),
             }
         }
-        "checkpoint" => match manager.checkpoint(id, by_hand(), 130) {
+        "checkpoint" => match manager.zones().checkpoint(id, by_hand(), 130) {
             Ok(crate::command::zone_files::checkpoint::Checkpointed::Made(_)) => Ok(()),
             Ok(other) => Err(format!("{other:?}")),
             Err(error) => Err(words(&error)),
         },
-        "freeze" => match manager.freeze(
+        "freeze" => match manager.zones().freeze(
             id,
             tadoru_core::CommandId::new("f7").unwrap(),
             by_hand(),
@@ -194,6 +194,7 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
         },
         // The zone is not frozen, so a thaw that goes past its barrier answers so.
         "thaw" => manager
+            .zones()
             .thaw(
                 id,
                 tadoru_core::CommandId::new("t7").unwrap(),
@@ -207,7 +208,9 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
             // The lock file of the prune, which the start of a server makes. The journal of the
             // zone has nothing to drop, so the prune answers nothing either way.
             state::prune_lock::PruneLock::make(&owing._dir.path().join("state")).unwrap();
-            manager.run_one_due_prune(std::time::Instant::now(), false);
+            manager
+                .zones()
+                .run_one_due_prune(std::time::Instant::now(), false);
             Ok(())
         }
     }
@@ -361,7 +364,7 @@ fn a_freeze_tries_again_at_its_second_lock() {
                 LEDGER_CALLS.with(|calls| calls.set(0));
             }));
         });
-        let frozen = manager.freeze(
+        let frozen = manager.zones().freeze(
             &example(),
             tadoru_core::CommandId::new("f1").unwrap(),
             crate::command::tests::by_hand(),
@@ -440,18 +443,21 @@ fn a_stop_at_the_try_is_answered_as_a_stop() {
         ("cp-9", &|| {
             owing
                 .manager
+                .zones()
                 .checkpoint_keyed(&example(), id("cp-9"), by_hand(), 130)
                 .map(drop)
         }),
         ("f-9", &|| {
             owing
                 .manager
+                .zones()
                 .freeze_keyed(&example(), id("f-9"), by_hand(), 130)
                 .map(drop)
         }),
         ("t-9", &|| {
             owing
                 .manager
+                .zones()
                 .thaw_keyed(
                     &example(),
                     id("t-9"),
@@ -708,7 +714,9 @@ fn the_tick_tries_every_owed_result_right_after_its_lock() {
     let key = manager.owe_refused_change_for_tests(&other, "k1");
     due_for_room(&manager, &example());
     due_for_room(&manager, &other);
-    let ticked = manager.run_one_due_checkpoint(130, std::time::Instant::now(), false);
+    let ticked = manager
+        .zones()
+        .run_one_due_checkpoint(130, std::time::Instant::now(), false);
     assert!(
         matches!(&ticked, Some((zone, Ok(crate::command::zone_files::checkpoint::Checkpointed::Made(_)))) if *zone == example()),
         "{ticked:?}"
@@ -798,9 +806,11 @@ fn the_tick_reads_nothing_of_a_zone_that_its_try_stops() {
     let owing = owing(true);
     due_for_room(&owing.manager, &example());
     crate::command::zone_files::checkpoint::TRIGGER_READS.with(|reads| reads.set(0));
-    let ticked = owing
-        .manager
-        .run_one_due_checkpoint(130, std::time::Instant::now(), false);
+    let ticked =
+        owing
+            .manager
+            .zones()
+            .run_one_due_checkpoint(130, std::time::Instant::now(), false);
     let Some((zone, Err(error))) = &ticked else {
         panic!("{ticked:?}");
     };

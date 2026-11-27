@@ -226,7 +226,9 @@ fn a_zone_that_the_settlement_stops_joins_the_stops_of_the_replay() {
 fn a_zone_that_the_settlement_stops_keeps_the_base_of_the_ledger() {
     let (dir, manager, _live, journal) = crate::command::journal::updates::tests::due_for_a_prune();
     crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
-    let ran = manager.run_one_due_prune(std::time::Instant::now(), false);
+    let ran = manager
+        .zones()
+        .run_one_due_prune(std::time::Instant::now(), false);
     crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
     assert!(
         matches!(

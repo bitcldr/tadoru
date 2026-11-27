@@ -18,6 +18,7 @@ use std::time::Instant;
 use zone::journal::Header;
 
 use crate::command::ConfigManager;
+use crate::command::ZonesHandle;
 use crate::command::journal::updates::{Head, ZoneState, history_start};
 use zone_store::journal::FILE;
 use zone_store::journal::chain::{Standing, named_by, recorded};
@@ -202,17 +203,17 @@ pub(in crate::command) fn read_header(path: &std::path::Path) -> Option<Header> 
     Header::read(&head).ok().map(|(header, _)| header)
 }
 
-impl ConfigManager {
+impl ZonesHandle<'_> {
     /// Run at most one due prune of a journal, as the timer does after the checkpoint of its tick.
     /// `at` is the moment of the tick, and `busy` whether updates wait. `None` where nothing runs:
     /// a backup or a restore holds the lock of the prune, no zone is due, each due zone gives way,
     /// a kept record or the listing of the revisions does not read, or the applier is closed.
     pub fn run_one_due_prune(
-        &self,
+        self,
         at: Instant,
         busy: bool,
     ) -> Option<(zone::ZoneId, Result<Pruned, JournalFileError>)> {
-        let state_root = &self.roots.state.path;
+        let state_root = &self.manager.roots.state.path;
         let _prune = match state::prune_lock::PruneLock::try_take(state_root) {
             Ok(Some(held)) => held,
             Ok(None) => return None,
@@ -222,17 +223,19 @@ impl ConfigManager {
             }
         };
         let reads = {
-            let held = Held::take(self)?;
+            let held = Held::take(self.manager)?;
             // Where every zone owes the result of a change of records, nothing is read, not even
             // the list of the zones.
-            if self.owes_for_every_zone() {
+            if self.manager.owes_for_every_zone() {
                 return None;
             }
             // Each zone that owes a result tries it, from the map alone, before any read. A zone
             // that still owes it is left waiting by the plans. A zone that its try stops is held
             // stopped, and the plans leave it with no read.
-            for id in self.owed_zones() {
-                let _ = held.locked().tried_barrier(&id, &|| self.wall_now());
+            for id in self.manager.owed_zones() {
+                let _ = held
+                    .locked()
+                    .tried_barrier(&id, &|| self.manager.wall_now());
             }
             match held.locked().plans(None) {
                 Ok(reads) => reads,
@@ -250,7 +253,7 @@ impl ConfigManager {
             .map(|read| {
                 let (octets, due) = match read.plan {
                     Plan::Base { base, frames, .. } if frames > 0 => {
-                        let octets = self.octets_through(&read.id, read.file_base, base);
+                        let octets = self.manager.octets_through(&read.id, read.file_base, base);
                         (
                             octets,
                             frames > DUE_FRAMES || octets > DUE_OCTETS || due_at_one(),
@@ -262,7 +265,7 @@ impl ConfigManager {
             })
             .collect();
         let (id, journal, base, served, file_base, frames, octets) = {
-            let (read, octets) = self.choose(&reads, busy, at)?;
+            let (read, octets) = self.manager.choose(&reads, busy, at)?;
             let (
                 Plan::Base {
                     journal,
@@ -285,8 +288,9 @@ impl ConfigManager {
                 octets,
             )
         };
-        let path = self.journal_path(&id);
+        let path = self.manager.journal_path(&id);
         let left = self
+            .manager
             .prunes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -310,8 +314,9 @@ impl ConfigManager {
                 }),
             ));
         }
-        let outcome = self.prune_zone(&id, journal, base, served);
+        let outcome = self.manager.prune_zone(&id, journal, base, served);
         let mut prunes = self
+            .manager
             .prunes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -366,7 +371,9 @@ impl ConfigManager {
         });
         Some((id, outcome))
     }
+}
 
+impl ConfigManager {
     /// The octets of the frames of the journal of zone `id`, past its header base `file_base`, at
     /// or below `base`, read outside the lock of the applier a frame at a time. A file that does
     /// not read counts none, and a frame that does not read ends the count: the copy of the zone

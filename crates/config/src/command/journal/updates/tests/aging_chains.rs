@@ -588,8 +588,11 @@ fn a_checkpoint_after_a_time_dropped_by_frames_takes_the_mark_away() {
             std::slice::from_ref(&web),
             "{label}: the head"
         );
-        let applied =
-            made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+        let applied = made(manager.zones().checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            300,
+        ));
         let text = checkpointed_text(&manager, &applied);
         assert!(text.contains(line), "{label}: {text}");
         assert!(
@@ -617,7 +620,11 @@ fn a_checkpoint_after_frames_of_times_alone_gives_the_times_of_the_head() {
     let (dir, _) = timed_journal(false);
     let (manager, live, _) = restarted(&dir);
     assert_eq!(times_in(&live), after(5));
-    let applied = made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+    let applied = made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        300,
+    ));
     let text = checkpointed_text(&manager, &applied);
     assert!(!text.contains(";refreshed="), "{text}");
     assert!(text.contains("www 600 IN A 192.0.2.80\n"), "{text}");

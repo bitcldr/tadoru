@@ -586,7 +586,7 @@ pub struct ConfigManager {
     /// The zones due for a checkpoint, the checkpoints that failed, and the limits of the triggers
     /// (`command/zone_files/checkpoint.rs`).
     /// It stays out of the book of the zones: the sampler of the metrics writes its gauge with no
-    /// gate, through [`ConfigManager::journal_transactions`].
+    /// gate, through [`ZonesHandle::journal_transactions`].
     checkpoints: Mutex<zone_files::checkpoint::Checkpoints>,
     /// The zones due for the prune of their journal, with the moment each became due
     /// (`command/prune/journal_prune.rs`).
@@ -2437,7 +2437,7 @@ impl crate::command::Locked<'_> {
     /// The first step of a save: the file set that `command` makes from revision `current`, with
     /// what it deletes. A command written against a revision that is not `current` is refused
     /// first. It writes nothing. A checkpoint takes the build that
-    /// [`ConfigManager::checkpoint`] prepared under this lock, so a second call builds again.
+    /// [`ZonesHandle::checkpoint`] prepared under this lock, so a second call builds again.
     fn next_set(
         &self,
         command: &Command,

@@ -352,7 +352,11 @@ fn a_checkpoint_of_a_zone_with_the_key_writes_the_expiry_time_of_the_journal() {
     let plain = format!("{ZONE_RECORDS}www 60 IN A 192.0.2.80 ; the web\n");
     let dir = noted_zone(&plain, notes("the web", Some(1_900_000_000)), false);
     let (manager, live, _) = restarted(&dir);
-    let applied = made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+    let applied = made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        300,
+    ));
     assert_eq!(
         checkpointed_text(&manager, &applied),
         plain.replace("; the web", ";expires=2030-03-17T17:46:40Z the web")
@@ -375,7 +379,9 @@ fn a_checkpoint_of_a_zone_with_the_key_writes_the_expiry_time_of_the_journal() {
         .unwrap();
     state::prune_lock::PruneLock::make(&dir.path().join("state")).unwrap();
     crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
-    let ran = manager.run_one_due_prune(std::time::Instant::now(), false);
+    let ran = manager
+        .zones()
+        .run_one_due_prune(std::time::Instant::now(), false);
     crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
     assert!(
         matches!(ran, Some((_, Ok(crate::command::Pruned::Done { .. })))),

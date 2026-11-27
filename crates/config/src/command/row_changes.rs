@@ -519,6 +519,7 @@ mod tests {
             .unwrap();
         let zone = zone::ZoneId::new("example-test").unwrap();
         let made = manager
+            .zones()
             .checkpoint(&zone, super::super::tests::by_hand(), 300)
             .unwrap();
         let super::super::Checkpointed::Made(applied) = made else {

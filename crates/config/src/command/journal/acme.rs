@@ -902,6 +902,7 @@ mod tests {
         let add = added(&manager, &live, VALUE);
         let origin = ChangeOrigin::Filesystem;
         manager
+            .zones()
             .freeze(&example_test(), id("freeze"), origin, 300)
             .unwrap();
         let record = AcmeRecord::add(&live.load(), "example.test", OTHER).unwrap();
@@ -928,6 +929,7 @@ mod tests {
         // The thaw lets the removal in.
         let origin = ChangeOrigin::Filesystem;
         manager
+            .zones()
             .thaw(
                 &example_test(),
                 id("thaw"),
@@ -1148,6 +1150,7 @@ mod tests {
         let (_dir, manager, live) = serving();
         let add = added(&manager, &live, VALUE);
         manager
+            .zones()
             .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
             .unwrap();
         assert!(held(&manager, &add));
@@ -1299,6 +1302,7 @@ mod tests {
             let add = added(&manager, &live, VALUE);
             change(&manager, name, payload);
             manager
+                .zones()
                 .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
                 .unwrap();
             let snapshot = live.load();

@@ -65,7 +65,7 @@ pub enum Payload {
     /// Restore the content of an earlier revision, as a new revision.
     Rollback { to: u64 },
     /// Write the zone at `head` of its journal into its `records.zone`, and make `head` both the
-    /// base and the head of the zone. [`ConfigManager::checkpoint`] makes it, and the
+    /// base and the head of the zone. [`crate::ZonesHandle::checkpoint`] makes it, and the
     /// applier builds the file from the journal under its lock.
     Checkpoint {
         zone: zone::ZoneId,
@@ -74,7 +74,7 @@ pub enum Payload {
     /// Thaw frozen zone `zone` with the files of its directory in the config root:
     /// `files` changes them, each a `CreateFile`, a
     /// `ReplaceFile` or a `DeleteFile` under `zones/<zone>/`, and the generation commits `thaw`, which
-    /// the applier appends to the journal after the flip. [`ConfigManager::thaw`] makes it.
+    /// the applier appends to the journal after the flip. [`crate::ZonesHandle::thaw`] makes it.
     Thaw {
         zone: zone::ZoneId,
         files: Vec<Payload>,

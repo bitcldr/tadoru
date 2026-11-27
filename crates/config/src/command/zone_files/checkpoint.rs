@@ -14,13 +14,14 @@ pub use zone_store::journal::prune::{
 use tadoru_core::ChangeOrigin;
 
 use crate::command::UpdateFailed;
+use crate::command::ZonesHandle;
 use crate::command::journal::updates::{Head, ReadFor};
 use crate::command::{Applied, Command, CommandError, CommandId, ConfigManager, Payload};
 use crate::error::ConfigError;
 use crate::generation::{ConfigGeneration, FileSet, JournalMark};
 use zone_store::journal::FILE;
 
-/// What a checkpoint did ([`ConfigManager::checkpoint`]).
+/// What a checkpoint did ([`ZonesHandle::checkpoint`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Checkpointed {
     /// The checkpoint is this revision.
@@ -34,7 +35,7 @@ pub enum Checkpointed {
 /// revision that had it there, so a repeat of the key reads the revision back.
 const ALREADY_IN: &str = ", already at its files in revision ";
 
-/// What a checkpoint by hand of a running server did ([`ConfigManager::checkpoint_named`]).
+/// What a checkpoint by hand of a running server did ([`ZonesHandle::checkpoint_named`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandCheckpoint {
     /// The checkpoint, or that the zone was at its files already.
@@ -85,7 +86,7 @@ pub(in crate::command) struct CheckpointFiles {
     layout_kept: bool,
 }
 
-impl ConfigManager {
+impl ZonesHandle<'_> {
     /// Checkpoint zone `zone` at the last whole transaction of its journal, as a revision of its
     /// own, by hand: a person or a command asked for it, and `origin` names who, for the audit.
     ///
@@ -101,42 +102,47 @@ impl ConfigManager {
     /// a start settles first, as a freeze does: a revision before it would leave that command
     /// overtaken. It verifies the running revision against its record before anything else.
     pub fn checkpoint(
-        &self,
+        self,
         zone: &zone::ZoneId,
         origin: ChangeOrigin,
         now: i64,
     ) -> Result<Checkpointed, CommandError> {
-        self.checkpoint_by_hand(zone, None, false, origin, now)
+        self.manager
+            .checkpoint_by_hand(zone, None, false, origin, now)
             .map(|done| done.checkpointed)
     }
 
-    /// [`ConfigManager::checkpoint`] as command `id`, which the caller names, so the answer of a
+    /// [`ZonesHandle::checkpoint`] as command `id`, which the caller names, so the answer of a
     /// request that ran out of time can say which command it waits for.
     pub fn checkpoint_named(
-        &self,
+        self,
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,
         now: i64,
     ) -> Result<HandCheckpoint, CommandError> {
-        self.checkpoint_by_hand(zone, Some(id), false, origin, now)
+        self.manager
+            .checkpoint_by_hand(zone, Some(id), false, origin, now)
     }
 
-    /// [`ConfigManager::checkpoint_named`] of a request that carries a key, so `id` names every try
+    /// [`ZonesHandle::checkpoint_named`] of a request that carries a key, so `id` names every try
     /// of it. Where the ledger holds `id`, the try answers what the ledger says: the revision of
     /// the checkpoint, that the zone was at its files already in a revision, its refusal, or that
     /// it has not settled. A refusal and an answer of a zone at its files are recorded under `id`,
     /// with no revision, so a retry of the key gets them again though the zone moved on.
     pub fn checkpoint_keyed(
-        &self,
+        self,
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,
         now: i64,
     ) -> Result<HandCheckpoint, CommandError> {
-        self.checkpoint_by_hand(zone, Some(id), true, origin, now)
+        self.manager
+            .checkpoint_by_hand(zone, Some(id), true, origin, now)
     }
+}
 
+impl ConfigManager {
     /// The checkpoint by hand of a running server, as command `id` where one is named.
     fn checkpoint_by_hand(
         &self,
@@ -248,7 +254,7 @@ impl ConfigManager {
         }
     }
 
-    /// [`ConfigManager::checkpoint`] with the server stopped, for `tadoru zone checkpoint`. The
+    /// [`ZonesHandle::checkpoint`] with the server stopped, for `tadoru zone checkpoint`. The
     /// manager is one that the command line opened with a live pointer of its own, which nothing
     /// published into, and with no hook of a server.
     ///
@@ -395,7 +401,7 @@ impl ConfigManager {
         )
     }
 
-    /// [`ConfigManager::checkpoint`] with the lock of the applier held, under the running revision
+    /// [`ZonesHandle::checkpoint`] with the lock of the applier held, under the running revision
     /// `current` that the caller read before any check that can fail, for a trigger or a freeze.
     /// Its command has the origin of the zone.
     pub(in crate::command) fn checkpoint_locked(
@@ -744,7 +750,7 @@ impl crate::command::Locked<'_> {
     /// last update did not settle, whose journal moved since `head`, or that nothing places
     /// against its journal.
     ///
-    /// Where [`ConfigManager::checkpoint`] built these files under the same lock, for the same
+    /// Where [`ZonesHandle::checkpoint`] built these files under the same lock, for the same
     /// zone, head and revision, it takes that build rather than building it again.
     pub(in crate::command) fn checkpointed(
         &self,
@@ -1644,7 +1650,9 @@ impl ConfigManager {
         let base = base_of(chain.as_ref(), marks, reading.header.base);
         JournalPast::Read { reading, base }
     }
+}
 
+impl ZonesHandle<'_> {
     /// What the gauge `dns_journal_transactions` shows for each zone of an operator of the live
     /// snapshot: the transactions of its journal past its base, as the next start replays them and
     /// the limits of a checkpoint count them, or [`JournalCount::Unknown`].
@@ -1664,9 +1672,9 @@ impl ConfigManager {
     /// changed less than [`GAUGE_SETTLE`] before the read is read again at the next sample, because
     /// two writes in one tick of the clock of the file system leave the same times. It takes no
     /// lock of the applier.
-    pub fn journal_transactions(&self) -> std::collections::BTreeMap<zone::ZoneId, JournalCount> {
+    pub fn journal_transactions(self) -> std::collections::BTreeMap<zone::ZoneId, JournalCount> {
         let mut counts = std::collections::BTreeMap::new();
-        let Some(live) = self.live.as_ref() else {
+        let Some(live) = self.manager.live.as_ref() else {
             return counts;
         };
         let snapshot = live.snapshot();
@@ -1680,6 +1688,7 @@ impl ConfigManager {
         drop(snapshot);
         let (mut cached, settle) = {
             let mut checkpoints = self
+                .manager
                 .checkpoints
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1692,21 +1701,26 @@ impl ConfigManager {
         let mut record: Option<Option<ConfigGeneration>> = None;
         for zone in &zones {
             let entry = cached.remove(zone);
-            let (count, entry) = self.gauge_count(zone, revision, settle, entry, &mut record);
+            let (count, entry) =
+                self.manager
+                    .gauge_count(zone, revision, settle, entry, &mut record);
             counts.insert(zone.clone(), count);
             if let Some(entry) = entry {
                 kept.insert(zone.clone(), entry);
             }
         }
         // The zones that left the snapshot leave the cache with it.
-        self.checkpoints
+        self.manager
+            .checkpoints
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .gauge = kept;
         counts
     }
+}
 
-    /// The count of `zone` under `revision` for [`ConfigManager::journal_transactions`], from the
+impl ConfigManager {
+    /// The count of `zone` under `revision` for [`ZonesHandle::journal_transactions`], from the
     /// entry `cached` where its key still holds and it settled, and the entry to keep. A read
     /// settles where the inode of the file changed at least `settle` before it. `record` is the
     /// record of `revision`, read once for a sample where a zone needs it.
@@ -1826,7 +1840,9 @@ impl ConfigManager {
                 .is_none_or(|held| held.policy().is_some())
         })
     }
+}
 
+impl ZonesHandle<'_> {
     /// Run at most one due checkpoint, and give the zone and its outcome. The binary calls it once
     /// a minute from a timer of its own. `now` is the time that rows record, and `at` the moment of
     /// the tick, which the wait and the retry measure.
@@ -1849,7 +1865,7 @@ impl ConfigManager {
     /// and nothing of its state or its journal is read. A zone that waits for the serial witness
     /// is passed over: its entry goes back one retry wait ahead, and no failure is kept.
     pub fn run_one_due_checkpoint(
-        &self,
+        self,
         now: i64,
         at: Instant,
         busy: bool,
@@ -1857,24 +1873,25 @@ impl ConfigManager {
         // A closed applier takes no checkpoint. The next start finds the due zones again from the
         // journals. The tick makes a generation, so every owed result is tried with the lock and
         // before any read, as for every generation.
-        let Ok(mut tried) = self.hold_applying_tried() else {
+        let Ok(mut tried) = self.manager.hold_applying_tried() else {
             return None;
         };
         // A due zone that the try stopped is answered as stopped, and nothing of it is read. It
         // records no failure of a checkpoint: a stopped zone takes none until a start, which finds
         // the due zones again from the journals.
-        if let Some(stopped) = self.drop_stopped_due(tried.stopped(), at) {
+        if let Some(stopped) = self.manager.drop_stopped_due(tried.stopped(), at) {
             return Some(stopped);
         }
         // A due zone that still owes the result of a change of records is chosen from the queue
         // alone, the one due longest first, and refused before anything is read: the generation,
         // the policy, the snapshot or the journal.
-        if let Some(refused) = self.refuse_owed_due(at) {
+        if let Some(refused) = self.manager.refuse_owed_due(at) {
             return Some(refused);
         }
-        let running = self.generations.current().ok().flatten();
+        let running = self.manager.generations.current().ok().flatten();
         {
             let mut checkpoints = self
+                .manager
                 .checkpoints
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1883,7 +1900,7 @@ impl ConfigManager {
                 .failed
                 .iter()
                 .filter(|(zone, failed)| {
-                    self.owed_barrier(zone).is_none()
+                    self.manager.owed_barrier(zone).is_none()
                         && !checkpoints.due.contains_key(*zone)
                         && (at.saturating_duration_since(failed.at) >= retry_wait()
                             || failed.revision != running)
@@ -1908,6 +1925,7 @@ impl ConfigManager {
             let (zone, due) = {
                 // The zones whose moment came, the one due longest first.
                 let mut candidates: Vec<(zone::ZoneId, Due)> = self
+                    .manager
                     .checkpoints
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1923,9 +1941,12 @@ impl ConfigManager {
                 // A zone that owes a result is taken at once, before any read of it.
                 let (zone, due) = candidates.into_iter().find(|(zone, due)| {
                     let waits = busy && at.saturating_duration_since(due.since) < give_way();
-                    self.owed_barrier(zone).is_some() || !waits || self.pressing(zone, running)
+                    self.manager.owed_barrier(zone).is_some()
+                        || !waits
+                        || self.manager.pressing(zone, running)
                 })?;
-                self.checkpoints
+                self.manager
+                    .checkpoints
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .due
@@ -1933,19 +1954,20 @@ impl ConfigManager {
                 (zone, due)
             };
             // The barrier of a change of records, before any read of the zone.
-            if let Some((_, reason)) = self.owed_barrier(&zone) {
+            if let Some((_, reason)) = self.manager.owed_barrier(&zone) {
                 break (zone, due, Some(reason));
             }
             // A zone that waits for the serial witness takes no checkpoint: its head lies behind
             // its row until its move lands, and a checkpoint moves no serial. Its entry goes back
             // one retry wait ahead, with no failure kept, and the tick goes on to the next zone.
-            if self.witness_wait_of(&zone).is_some() {
+            if self.manager.witness_wait_of(&zone).is_some() {
                 tracing::debug!(
                     %zone,
                     "the zone waits for the serial witness, and takes its checkpoint after its move"
                 );
                 if let Some(since) = at.checked_add(retry_wait()) {
-                    self.checkpoints
+                    self.manager
+                        .checkpoints
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .due
@@ -1959,7 +1981,10 @@ impl ConfigManager {
             let Some(revision) = running else {
                 break (zone, due, None);
             };
-            match self.trigger_reading(&zone, revision, self.has_policy(&zone)) {
+            match self
+                .manager
+                .trigger_reading(&zone, revision, self.manager.has_policy(&zone))
+            {
                 // The room of the set is full, and this checkpoint gives back the room past the
                 // file of the zone, whatever its limits say. A listed zone takes no checkpoint of
                 // a trigger, as below.
@@ -1967,7 +1992,8 @@ impl ConfigManager {
                     break (zone, due, None);
                 }
                 Trigger::Listed | Trigger::Below => {
-                    self.checkpoints
+                    self.manager
+                        .checkpoints
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .failed
@@ -1984,7 +2010,8 @@ impl ConfigManager {
                     if ready <= at {
                         break (zone, due, None);
                     }
-                    self.checkpoints
+                    self.manager
+                        .checkpoints
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .due
@@ -2004,23 +2031,29 @@ impl ConfigManager {
         };
         let read = owed.is_none();
         let outcome = match owed {
-            Some(reason) => Err(in_the_way(self, &zone, &reason)),
+            Some(reason) => Err(in_the_way(self.manager, &zone, &reason)),
             None => {
                 let mut guard = PutBack {
-                    manager: self,
+                    manager: self.manager,
                     zone: Some((zone.clone(), due)),
                 };
-                let outcome =
-                    self.checkpoint_locked(tried.generation(), &zone, now, running, Asked::Trigger);
+                let outcome = self.manager.checkpoint_locked(
+                    tried.generation(),
+                    &zone,
+                    now,
+                    running,
+                    Asked::Trigger,
+                );
                 guard.zone = None;
                 outcome
             }
         };
         let head = (read && outcome.is_err())
-            .then(|| self.journal_head(&zone).ok())
+            .then(|| self.manager.journal_head(&zone).ok())
             .flatten();
-        let size = (read && outcome.is_err()).then(|| self.served_size(&zone));
+        let size = (read && outcome.is_err()).then(|| self.manager.served_size(&zone));
         let mut checkpoints = self
+            .manager
             .checkpoints
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2253,7 +2286,7 @@ enum JournalPast {
 }
 
 /// What the gauge `dns_journal_transactions` knows of the journal of a zone
-/// ([`ConfigManager::journal_transactions`]).
+/// ([`ZonesHandle::journal_transactions`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JournalCount {
     /// The transactions past the base, which the next start replays.

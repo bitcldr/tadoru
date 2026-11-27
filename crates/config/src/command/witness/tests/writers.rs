@@ -976,6 +976,7 @@ fn a_checkpoint_keeps_a_row_ahead_of_what_it_serves() {
         let row = if ahead { 3 } else { 2 };
         assert_eq!(row_serial(&manager), Some(row));
         manager
+            .zones()
             .checkpoint(&example_id(), crate::command::tests::by_hand(), NOW + 30)
             .unwrap();
         assert_eq!(served(&live, "example-test").0, 2);

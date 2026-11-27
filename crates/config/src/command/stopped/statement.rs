@@ -402,7 +402,10 @@ impl ConfigManager {
                 return next_start(format!("command {} is {}", command.id, command.state));
             }
         }
-        if let Some((zone, why)) = self.waiting_thaw().map_err(JournalCommandError::Failed)?
+        if let Some((zone, why)) = self
+            .zones()
+            .waiting_thaw()
+            .map_err(JournalCommandError::Failed)?
             && zone == *id
         {
             return next_start(format!("{why} of zone {zone}"));

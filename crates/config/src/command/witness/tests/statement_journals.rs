@@ -110,7 +110,7 @@ fn a_stated_gone_journal_takes_a_freeze_once_an_update_makes_it_again() {
     replayed.unwrap();
     assert_eq!(stop_in(&live, "example-test"), Some(None));
     let freeze = |name: &str, now: i64| {
-        manager.freeze(
+        manager.zones().freeze(
             &super::waits::example(),
             crate::command::tests::id(name),
             crate::command::tests::by_hand(),

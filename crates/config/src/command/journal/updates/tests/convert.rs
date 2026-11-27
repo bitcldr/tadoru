@@ -556,6 +556,7 @@ fn a_frozen_primary_is_refused_with_words_about_a_convert() {
     for to in [None, Some("example-two")] {
         let (dir, manager, _live) = serving();
         manager
+            .zones()
             .freeze(&example_test(), id("freeze"), operator(), 130)
             .unwrap();
         let before = written(&dir, &manager);
@@ -659,6 +660,7 @@ fn a_batch_of_the_same_files_meets_the_refusals_of_before() {
 
     let (_dir, manager, _live) = serving();
     manager
+        .zones()
         .freeze(&example_test(), id("freeze"), operator(), 130)
         .unwrap();
     let refused = submitted(&manager, "batch", primary_to_stub(), 200)

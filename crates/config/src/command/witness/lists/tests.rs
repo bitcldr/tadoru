@@ -901,6 +901,7 @@ fn a_thaw_adds_the_difference_of_what_it_changed() {
             110,
         );
         manager
+            .zones()
             .freeze(
                 &example(),
                 id("freeze-1"),
@@ -929,7 +930,7 @@ fn a_thaw_adds_the_difference_of_what_it_changed() {
             Thawed::Plain => crate::ThawSerial::AsWritten,
             Thawed::BumpedAlone => crate::ThawSerial::Bump,
         };
-        let thaw = manager.thaw(
+        let thaw = manager.zones().thaw(
             &example(),
             id("thaw-1"),
             crate::command::tests::by_hand(),
@@ -1026,7 +1027,9 @@ fn a_checkpoint_keeps_the_list() {
     let list = list_at(&live.load().zones, "example-test").expect("a list");
     let held = serials(&live, "example-test").unwrap().len();
     let logs = logged_debug(|| {
-        let done = manager.checkpoint(&example(), crate::command::tests::by_hand(), 300);
+        let done = manager
+            .zones()
+            .checkpoint(&example(), crate::command::tests::by_hand(), 300);
         assert!(matches!(done, Ok(crate::Checkpointed::Made(_))), "{done:?}");
     });
     assert_eq!(list_at(&live.load().zones, "example-test"), Some(list));
@@ -1061,6 +1064,7 @@ fn a_freeze_keeps_the_list() {
     );
     let list = list_at(&live.load().zones, "example-test").expect("a list");
     manager
+        .zones()
         .freeze(
             &example(),
             id("freeze-1"),

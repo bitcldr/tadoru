@@ -2260,6 +2260,7 @@ mod tests {
         write_zone(&dir, "lab-arpa", "lab.arpa");
         assert_eq!(reconciler.reconcile(200).unwrap().applied.len(), 1);
         manager
+            .zones()
             .freeze(
                 &ZoneId::new("home-arpa").unwrap(),
                 CommandId::new("freeze-home").unwrap(),
@@ -2567,6 +2568,7 @@ mod tests {
         std::fs::write(home.join("records.zone"), zone_records("home.arpa", 2)).unwrap();
         assert_eq!(reconciler.reconcile(210).unwrap().applied.len(), 1);
         manager
+            .zones()
             .freeze(
                 &home_arpa(),
                 CommandId::new("freeze-home").unwrap(),
@@ -2615,6 +2617,7 @@ mod tests {
         std::fs::write(home.join("extra.zone"), "extra IN A 192.168.1.9\n").unwrap();
         assert_eq!(reconciler.reconcile(210).unwrap().applied.len(), 1);
         manager
+            .zones()
             .freeze(
                 &home_arpa(),
                 CommandId::new("freeze-home").unwrap(),
@@ -2849,7 +2852,7 @@ mod tests {
             user: "test".into(),
         };
         let thaw = |name: &str, now: i64| {
-            manager.thaw(
+            manager.zones().thaw(
                 &home_arpa(),
                 CommandId::new(name).unwrap(),
                 origin(),
@@ -2894,6 +2897,7 @@ mod tests {
         write_zone(&dir, "lab-arpa", "lab.arpa");
         assert_eq!(reconciler.reconcile(210).unwrap().applied.len(), 1);
         manager
+            .zones()
             .freeze(
                 &home_arpa(),
                 CommandId::new("freeze-home").unwrap(),
@@ -3091,6 +3095,7 @@ mod tests {
     fn a_new_zone_is_named_again_for_a_second_vanished_directory() {
         let (dir, manager, reconciler, home) = frozen_beside_thawed();
         manager
+            .zones()
             .freeze(
                 &ZoneId::new("lab-arpa").unwrap(),
                 CommandId::new("freeze-lab").unwrap(),
@@ -3125,6 +3130,7 @@ mod tests {
         let (dir, manager, _reconciler, home) = frozen_beside_thawed();
         let thaw = |name: &str| {
             manager
+                .zones()
                 .thaw(
                     &home_arpa(),
                     CommandId::new(name).unwrap(),
@@ -3389,6 +3395,7 @@ mod tests {
             user: "test".into(),
         };
         manager
+            .zones()
             .freeze(
                 &home_arpa(),
                 CommandId::new("freeze").unwrap(),
@@ -3403,6 +3410,7 @@ mod tests {
         .unwrap();
         let thawed = logged(|| {
             manager
+                .zones()
                 .thaw(
                     &home_arpa(),
                     CommandId::new("thaw").unwrap(),
@@ -3589,6 +3597,7 @@ mod tests {
             }),
             ("another zone", &|journal, manager| {
                 manager
+                    .zones()
                     .freeze(
                         &ZoneId::new("lab-arpa").unwrap(),
                         CommandId::new("freeze-lab").unwrap(),

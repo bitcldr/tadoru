@@ -182,6 +182,7 @@ fn a_frozen_zone_behind_its_row_waits_for_the_bump() {
         if frozen {
             let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
             manager
+                .zones()
                 .freeze(
                     &zone::ZoneId::new("lab-test").unwrap(),
                     crate::command::tests::id("freeze-1"),
@@ -263,6 +264,7 @@ fn a_freeze_refuses_a_zone_that_waits() {
     replayed.unwrap();
     let id = zone::ZoneId::new("lab-test").unwrap();
     let refused = manager
+        .zones()
         .freeze(
             &id,
             crate::command::tests::id("freeze-2"),
@@ -278,6 +280,7 @@ fn a_freeze_refuses_a_zone_that_waits() {
     );
     assert!(manager.witness_wait_of(&id).is_some());
     manager
+        .zones()
         .freeze(
             &zone::ZoneId::new("example-test").unwrap(),
             crate::command::tests::id("freeze-3"),

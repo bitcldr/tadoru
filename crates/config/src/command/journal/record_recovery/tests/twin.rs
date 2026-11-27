@@ -59,7 +59,9 @@ fn root_before(before: Before) -> tempfile::TempDir {
         let (dir, manager, _live, _journal) =
             crate::command::journal::updates::tests::due_for_a_prune();
         crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(true));
-        let ran = manager.run_one_due_prune(std::time::Instant::now(), false);
+        let ran = manager
+            .zones()
+            .run_one_due_prune(std::time::Instant::now(), false);
         crate::command::prune::journal_prune::DUE_AT_ONE.with(|due| due.set(false));
         assert!(
             matches!(

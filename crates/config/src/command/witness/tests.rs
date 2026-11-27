@@ -299,6 +299,7 @@ fn the_seed_takes_the_serial_of_the_replayed_journal() {
 fn a_frozen_zone_gets_its_row_at_the_serial_that_it_serves() {
     let (dir, manager, _live) = serving();
     manager
+        .zones()
         .freeze(
             &zone::ZoneId::new("example-test").unwrap(),
             crate::command::tests::id("freeze-1"),

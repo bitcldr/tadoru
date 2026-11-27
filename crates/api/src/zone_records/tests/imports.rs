@@ -415,6 +415,7 @@ async fn a_settled_merge_answers_its_retry_whatever_the_apex_now() {
         user: "tester".into(),
     };
     manager
+        .zones()
         .checkpoint(&zone::ZoneId::new("static-zone").unwrap(), origin, 290)
         .unwrap();
     manager

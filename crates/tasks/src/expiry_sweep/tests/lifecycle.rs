@@ -13,6 +13,7 @@ use crate::aname::testing::Kept;
 /// Freeze `example-test`, so the sweep passes over it.
 fn freeze(manager: &config::ConfigManager) {
     manager
+        .zones()
         .freeze(
             &id("example-test"),
             tadoru_core::CommandId::new("freeze").unwrap(),

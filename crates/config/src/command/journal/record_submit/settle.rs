@@ -2121,6 +2121,7 @@ mod landing {
             );
             barred(&manager, &command);
             let freeze = manager
+                .zones()
                 .freeze(
                     &id(),
                     CommandId::new("freeze-1").unwrap(),
@@ -2133,6 +2134,7 @@ mod landing {
                 "{at}: {freeze}"
             );
             let checkpoint = manager
+                .zones()
                 .checkpoint(&id(), crate::command::tests::by_hand(), 410)
                 .expect_err("the zone owes a result");
             assert!(

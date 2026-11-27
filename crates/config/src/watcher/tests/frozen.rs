@@ -10,6 +10,7 @@ fn after_the_thaw_the_files_of_the_zone_take_changes_again() {
     let (dir, manager, reconciler, home) = frozen_beside_thawed();
     std::fs::write(home.join("records.zone"), zone_records("home.arpa", 2)).unwrap();
     manager
+        .zones()
         .thaw(
             &home_arpa(),
             CommandId::new("thaw-home").unwrap(),
@@ -42,6 +43,7 @@ fn after_the_thaw_the_files_of_the_zone_take_changes_again() {
 fn a_new_zone_with_the_apex_of_a_frozen_zone_waits_for_that_zone() {
     let (dir, manager, reconciler, home) = frozen_beside_thawed();
     manager
+        .zones()
         .freeze(
             &ZoneId::new("lab-arpa").unwrap(),
             CommandId::new("freeze-lab").unwrap(),

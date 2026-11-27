@@ -80,7 +80,7 @@ pub fn zone_at_head(
             command.id, command.state
         )));
     }
-    if let Some((zone, why)) = manager.waiting_thaw()? {
+    if let Some((zone, why)) = manager.zones().waiting_thaw()? {
         return Err(next_start(format!("{why} of zone {zone}")));
     }
     manager.verified_base(revision)?;
@@ -261,6 +261,7 @@ mod tests {
             user: "operator".into(),
         };
         let crate::command::Freeze::Made(frozen) = manager
+            .zones()
             .freeze(&ours(), crate::command::tests::id("freeze-1"), origin, 300)
             .unwrap()
         else {

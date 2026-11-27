@@ -11,11 +11,12 @@ use tadoru_core::{ChangeOrigin, CommandState};
 use zone::journal::Frozen;
 
 use super::checkpoint::Asked;
+use crate::command::ZonesHandle;
 use crate::command::journal::updates::{Append, Bound, Head};
 use crate::command::{CommandError, CommandId, ConfigManager, UpdateFailed};
 use crate::error::ConfigError;
 
-/// What a freeze did ([`ConfigManager::freeze`]).
+/// What a freeze did ([`ZonesHandle::freeze`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Freeze {
     /// The zone is frozen by this freeze.
@@ -35,7 +36,7 @@ thread_local! {
 #[cfg(test)]
 type BetweenLocks = Box<dyn FnOnce(&ConfigManager)>;
 
-impl ConfigManager {
+impl ZonesHandle<'_> {
     /// Freeze zone `zone` with the command `id` from `origin` at the time `now`.
     ///
     /// Under the lock of the applier, it first refuses a zone that this process holds stopped or
@@ -54,29 +55,31 @@ impl ConfigManager {
     /// unsettled until it is published frozen, and the ledger records the place of the freeze, as
     /// it records the place of an update, so a lost journal reads as lost.
     pub fn freeze(
-        &self,
+        self,
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,
         now: i64,
     ) -> Result<Freeze, CommandError> {
-        self.freeze_as(zone, id, origin, now, false)
+        self.manager.freeze_as(zone, id, origin, now, false)
     }
 
-    /// [`ConfigManager::freeze`] of a request that carries a key, so `id` names every try of it.
+    /// [`ZonesHandle::freeze`] of a request that carries a key, so `id` names every try of it.
     /// A refusal, and a freeze that stands, are recorded under `id` as a failed command, under the
     /// lock that decided them, so a retry of the key gets that answer and never freezes later.
     pub fn freeze_keyed(
-        &self,
+        self,
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,
         now: i64,
     ) -> Result<Freeze, CommandError> {
-        self.freeze_as(zone, id, origin, now, true)
+        self.manager.freeze_as(zone, id, origin, now, true)
     }
+}
 
-    /// [`ConfigManager::freeze`], keeping its refusal under `id` where `keyed`.
+impl ConfigManager {
+    /// [`ZonesHandle::freeze`], keeping its refusal under `id` where `keyed`.
     fn freeze_as(
         &self,
         zone: &zone::ZoneId,
@@ -200,7 +203,7 @@ impl crate::command::Locked<'_> {
     /// unfinished command, and a live snapshot of another revision.
     fn refused_at_once(&self, zone: &zone::ZoneId) -> Result<u64, CommandError> {
         // A freeze after a thaw that waits for the start would follow the freeze before it.
-        if let Some((waiting, _)) = self.waiting_thaw()?
+        if let Some((waiting, _)) = self.zones().waiting_thaw()?
             && waiting == *zone
         {
             return Err(refused(
@@ -261,7 +264,7 @@ impl crate::command::Locked<'_> {
 }
 
 impl ConfigManager {
-    /// The rest of [`ConfigManager::freeze`], under the lock of the applier, on `revision`.
+    /// The rest of [`ZonesHandle::freeze`], under the lock of the applier, on `revision`.
     fn freeze_locked(
         &self,
         tried: &mut crate::command::applying::AfterTry<'_>,

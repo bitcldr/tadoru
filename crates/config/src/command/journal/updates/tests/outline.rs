@@ -202,7 +202,11 @@ fn measure_a_start_and_an_update() {
         }
         assert_eq!(frames_in(&dir), 50, "{name}: a frame for each update");
         if checkpoint {
-            made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+            made(manager.zones().checkpoint(
+                &example_test(),
+                crate::command::tests::by_hand(),
+                300,
+            ));
             let running = manager.generations.current().unwrap().unwrap();
             let record = manager.recorded_generation(running).unwrap().unwrap();
             let marks = record

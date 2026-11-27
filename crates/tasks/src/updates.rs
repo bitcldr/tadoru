@@ -56,8 +56,8 @@ pub async fn answer(
 const CHECKPOINT_TICK: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Run the checkpoints that are due, at most one each [`CHECKPOINT_TICK`]
-/// ([`ConfigManager::run_one_due_checkpoint`]), and after it the prune of at most one journal
-/// ([`ConfigManager::run_one_due_prune`]), until `stop` says so. The first tick comes at once, for
+/// ([`config::ZonesHandle::run_one_due_checkpoint`]), and after it the prune of at most one journal
+/// ([`config::ZonesHandle::run_one_due_prune`]), until `stop` says so. The first tick comes at once, for
 /// the checkpoints that the start found due.
 ///
 /// A checkpoint gives way while an update holds a place in `queue`: from before the query path
@@ -116,14 +116,16 @@ async fn checkpoints_every(
         let busy_now = busy();
         let checkpointing = Arc::clone(&manager);
         let ran = tokio::task::spawn_blocking(move || {
-            checkpointing.run_one_due_checkpoint(
+            checkpointing.zones().run_one_due_checkpoint(
                 crate::unix_time(),
                 std::time::Instant::now(),
                 busy_now,
             );
             // The prune of a journal comes after the checkpoint of the tick, at most one, and logs
             // what it did.
-            checkpointing.run_one_due_prune(std::time::Instant::now(), busy_now);
+            checkpointing
+                .zones()
+                .run_one_due_prune(std::time::Instant::now(), busy_now);
             // Then each move of the serial witness that waits: one that a generation let go, or
             // that the settle of an owed result woke. Each holds the lock of the applier for one
             // zone alone, and a waiting update does not hold it back, because the zone answers
@@ -542,6 +544,7 @@ mod tests {
         let waiting = request(update(&[], &[("a", &address(1))]));
         let id = zone::ZoneId::new("home-arpa").unwrap();
         manager
+            .zones()
             .freeze(
                 &id,
                 config::CommandId::new("freeze").unwrap(),
@@ -613,7 +616,7 @@ mod tests {
         let freezing = tokio::task::spawn_blocking({
             let manager = Arc::clone(&manager);
             move || {
-                manager.freeze(
+                manager.zones().freeze(
                     &zone::ZoneId::new("home-arpa").unwrap(),
                     config::CommandId::new("freeze").unwrap(),
                     config::ChangeOrigin::Filesystem,

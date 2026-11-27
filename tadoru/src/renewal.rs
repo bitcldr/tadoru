@@ -559,6 +559,7 @@ mod tests {
         let zone = zone::ZoneId::new("example-test").unwrap();
         let freeze = CommandId::new("freeze").unwrap();
         manager
+            .zones()
             .freeze(&zone, freeze, ChangeOrigin::Filesystem, 300)
             .unwrap();
         let placed = place(Arc::clone(&live))
@@ -865,6 +866,7 @@ mod tests {
         let zone = zone::ZoneId::new("example-test").unwrap();
         let origin = ChangeOrigin::Filesystem;
         manager
+            .zones()
             .freeze(
                 &zone,
                 CommandId::new("freeze").unwrap(),
@@ -880,6 +882,7 @@ mod tests {
         );
         assert_eq!(values(&live), 1);
         manager
+            .zones()
             .thaw(
                 &zone,
                 CommandId::new("thaw").unwrap(),

@@ -184,7 +184,9 @@ fn a_freeze_keeps_every_row_and_writes_none() {
     let before = known(&manager).unwrap();
     ROWS_WRITTEN.with(|written| written.set(0));
     assert!(matches!(
-        manager.freeze(&example(), id("freeze-1"), by_hand(), 300),
+        manager
+            .zones()
+            .freeze(&example(), id("freeze-1"), by_hand(), 300),
         Ok(crate::command::Freeze::Made(_))
     ));
     let after = known(&manager).expect("the zone stays known");

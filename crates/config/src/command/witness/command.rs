@@ -575,6 +575,7 @@ impl ConfigManager {
             )));
         }
         if let Some((zone, why)) = self
+            .zones()
             .waiting_thaw()
             .map_err(|error| WitnessCommandError::Refused(error.to_string()))?
         {

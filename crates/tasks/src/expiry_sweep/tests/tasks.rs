@@ -208,6 +208,7 @@ async fn a_failed_sweep_tries_again_once_after_a_minute() {
 async fn a_frozen_zone_wakes_the_task_once_a_tick_and_its_record_goes_after_the_thaw() {
     let (_dir, manager, live) = serving(&format!("old 60 IN A 192.0.2.10 {}\n", mark(T - 5)));
     manager
+        .zones()
         .freeze(
             &id("example-test"),
             tadoru_core::CommandId::new("freeze").unwrap(),
@@ -234,6 +235,7 @@ async fn a_frozen_zone_wakes_the_task_once_a_tick_and_its_record_goes_after_the_
     assert_eq!(sweeps(&counts), 0);
     assert!(holds(&live, "old"));
     manager
+        .zones()
         .thaw(
             &id("example-test"),
             tadoru_core::CommandId::new("thaw").unwrap(),

@@ -123,6 +123,7 @@ pub(crate) fn four_zones_state(
         )
         .unwrap();
     manager
+        .zones()
         .freeze(
             &zone::ZoneId::new("frozen-zone").unwrap(),
             config::CommandId::new("freeze").unwrap(),

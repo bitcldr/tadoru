@@ -174,7 +174,7 @@ fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
             210,
         )
         .unwrap();
-    match manager.checkpoint(
+    match manager.zones().checkpoint(
         &zone::ZoneId::new("example-test").unwrap(),
         super::tests::by_hand(),
         220,

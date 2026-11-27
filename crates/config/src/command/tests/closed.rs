@@ -59,7 +59,7 @@ fn a_closed_manager_writes_nothing() {
     stopping("recover", manager.recover(200).map(drop));
     stopping(
         "checkpoint",
-        manager.checkpoint(&zone, by_hand(), 200).map(drop),
+        manager.zones().checkpoint(&zone, by_hand(), 200).map(drop),
     );
     stopping(
         "replay_and_publish",
@@ -84,6 +84,7 @@ fn a_closed_manager_writes_nothing() {
     crate::note_due_for_tests(&manager, &zone);
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(200, std::time::Instant::now(), false)
             .is_none()
     );

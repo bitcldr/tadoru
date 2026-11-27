@@ -789,6 +789,7 @@ fn a_zone_whose_journal_holds_nothing_past_its_base_moves_in_its_text() {
     let (dir, manager, live) = running(1);
     let id = super::waits::lab();
     manager
+        .zones()
         .freeze(
             &id,
             crate::command::tests::id("freeze"),
@@ -802,6 +803,7 @@ fn a_zone_whose_journal_holds_nothing_past_its_base_moves_in_its_text() {
     )
     .unwrap();
     manager
+        .zones()
         .thaw(
             &id,
             crate::command::tests::id("thaw"),
@@ -991,6 +993,7 @@ fn a_thaw_that_would_need_a_move_is_refused() {
         let (dir, manager, live) = running(1);
         let id = super::waits::lab();
         manager
+            .zones()
             .freeze(
                 &id,
                 crate::command::tests::id("freeze"),
@@ -1013,7 +1016,7 @@ fn a_thaw_that_would_need_a_move_is_refused() {
                 .unwrap();
             held.rows.insert(ahead.apex.clone(), ahead);
         }
-        let thawed = manager.thaw(
+        let thawed = manager.zones().thaw(
             &id,
             crate::command::tests::id("thaw"),
             crate::command::tests::by_hand(),
@@ -1557,6 +1560,7 @@ fn a_zone_served_frozen_before_is_not_checked_again() {
     let (_dir, manager, live) = running(1);
     let id = super::waits::lab();
     manager
+        .zones()
         .freeze(
             &id,
             crate::command::tests::id("freeze"),

@@ -30,6 +30,7 @@ pub(super) fn frames_of(dir: &tempfile::TempDir, id: &str) -> Vec<(zone::journal
 /// Freeze zone `id` with `manager` at `now`.
 pub(super) fn freeze(manager: &ConfigManager, id: &str, now: i64) {
     manager
+        .zones()
         .freeze(
             &zone::ZoneId::new(id).unwrap(),
             crate::command::tests::id(&format!("freeze-{now}")),
@@ -46,7 +47,7 @@ pub(super) fn thaw(
     now: i64,
     bump: bool,
 ) -> Result<crate::command::Thaw, CommandError> {
-    manager.thaw(
+    manager.zones().thaw(
         &zone::ZoneId::new(id).unwrap(),
         crate::command::tests::id(&format!("thaw-{now}")),
         crate::command::tests::by_hand(),
@@ -744,6 +745,7 @@ fn a_zone_that_waits_takes_no_checkpoint_until_its_move() {
     let id = super::waits::example();
     let running = manager.generations.current().unwrap();
     let refusal = manager
+        .zones()
         .checkpoint(&id, crate::command::tests::by_hand(), NOW + 110)
         .unwrap_err()
         .to_string();
@@ -771,7 +773,7 @@ fn a_zone_that_waits_takes_no_checkpoint_until_its_move() {
         std::time::Instant::now(),
     );
     let at = std::time::Instant::now();
-    let ticked = manager.run_one_due_checkpoint(NOW + 120, at, false);
+    let ticked = manager.zones().run_one_due_checkpoint(NOW + 120, at, false);
     assert!(
         matches!(&ticked, Some((zone, Ok(_))) if *zone == lab),
         "{ticked:?}"
@@ -793,11 +795,13 @@ fn a_zone_that_waits_takes_no_checkpoint_until_its_move() {
     let later = at + std::time::Duration::from_secs(3_600 * 24);
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(NOW + 140, later, false)
             .is_none()
     );
     assert!(!manager.checkpoints.lock().unwrap().due.contains_key(&id));
     let made = manager
+        .zones()
         .checkpoint(&id, crate::command::tests::by_hand(), NOW + 150)
         .unwrap();
     assert!(

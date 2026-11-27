@@ -123,7 +123,7 @@ where
 ///
 /// A freeze waits until the queue of its zone is empty, at most for that deadline, before it takes
 /// the lock of the applier, so an update that the query path let in before the freeze applies
-/// before it rather than meeting it ([`crate::ConfigManager::freeze`]). Without it, as for the
+/// before it rather than meeting it ([`crate::ZonesHandle::freeze`]). Without it, as for the
 /// command line offline, there is no queue and the freeze waits for nothing.
 pub trait UpdatesWaiting: Send + Sync {
     /// How many updates of `zone` wait for the command applier.

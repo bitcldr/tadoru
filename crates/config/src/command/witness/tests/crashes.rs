@@ -687,6 +687,7 @@ fn the_replays_of_a_woken_move_read_its_stop_as_their_own() {
     crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
     let lab = super::waits::lab();
     manager
+        .zones()
         .freeze(
             &lab,
             crate::command::tests::id("freeze"),

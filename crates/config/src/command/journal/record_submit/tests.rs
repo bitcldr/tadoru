@@ -342,6 +342,7 @@ fn each_refusal_of_the_gates_is_stored_under_the_key() {
     assert_eq!((off.status, rule_of(&off)), (409, String::from("zone-off")));
     generation(&manager, "on", meta(""), 220);
     manager
+        .zones()
         .freeze(
             &zone::ZoneId::new("example-test").unwrap(),
             tadoru_core::CommandId::new("freeze-1").unwrap(),
@@ -1654,6 +1655,7 @@ fn the_gates_answer_in_their_order() {
     assert_eq!(rule(&manager, "k1"), "zone-off");
     generation(&manager, "on", meta(""), 110);
     manager
+        .zones()
         .freeze(
             &zone::ZoneId::new("example-test").unwrap(),
             CommandId::new("freeze-1").unwrap(),
@@ -1763,7 +1765,7 @@ fn a_change_of_records_lets_a_zone_whose_journal_is_missing_freeze() {
     drop(manager);
     let (manager, _live, _replayed) = restarted(&dir);
     let freeze = |name: &str, now: i64| {
-        manager.freeze(
+        manager.zones().freeze(
             &zone::ZoneId::new("example-test").unwrap(),
             crate::command::tests::id(name),
             crate::command::tests::by_hand(),
@@ -2732,6 +2734,7 @@ fn a_set_past_the_room_notes_the_zones_with_updates_due() {
             .is_none()
     );
     manager
+        .zones()
         .checkpoint(&other, crate::command::tests::by_hand(), 210)
         .unwrap();
     let goes = answer(&manager, &sent, 220);
@@ -2993,6 +2996,7 @@ fn a_zone_that_owes_a_result_takes_no_change() {
     // The writers of the configuration of the zone, keyed or not, store no refusal.
     let keyed = CommandId::new("cp-1").unwrap();
     let checkpoint = manager
+        .zones()
         .checkpoint_keyed(&id, keyed.clone(), crate::command::tests::by_hand(), 320)
         .expect_err("the zone owes a result");
     assert!(
@@ -3002,12 +3006,14 @@ fn a_zone_that_owes_a_result_takes_no_change() {
     assert!(manager.control.get(&keyed).unwrap().is_none(), "no row");
     let frozen = CommandId::new("freeze-1").unwrap();
     let freeze = manager
+        .zones()
         .freeze_keyed(&id, frozen.clone(), crate::command::tests::by_hand(), 330)
         .expect_err("the zone owes a result");
     assert!(freeze.to_string().contains("owes the result"), "{freeze}");
     assert!(manager.control.get(&frozen).unwrap().is_none(), "no row");
     let thawed = CommandId::new("thaw-1").unwrap();
     let thaw = manager
+        .zones()
         .thaw(
             &id,
             thawed.clone(),
@@ -3020,7 +3026,9 @@ fn a_zone_that_owes_a_result_takes_no_change() {
     assert!(manager.control.get(&thawed).unwrap().is_none(), "no row");
     // The tick passes the zone over with the same refusal, and the prune leaves it.
     crate::note_due_for_tests(&manager, &id);
-    let ticked = manager.run_one_due_checkpoint(340, std::time::Instant::now(), false);
+    let ticked = manager
+        .zones()
+        .run_one_due_checkpoint(340, std::time::Instant::now(), false);
     assert!(
         matches!(&ticked, Some((zone, Err(error))) if zone == &id
             && error.to_string().contains("owes the result")),
@@ -3030,6 +3038,7 @@ fn a_zone_that_owes_a_result_takes_no_change() {
     // Once the result is settled, the same key decides again: its refusal was kept nowhere.
     manager.owed.lock().unwrap().clear();
     let again = manager
+        .zones()
         .checkpoint_keyed(&id, keyed, crate::command::tests::by_hand(), 350)
         .expect_err("the head is still held in this test");
     assert!(
@@ -3061,6 +3070,7 @@ fn the_tick_asks_the_barrier_before_it_reads_the_zone() {
     crate::note_due_for_tests(&manager, &id);
     assert!(
         manager
+            .zones()
             .run_one_due_checkpoint(300, std::time::Instant::now(), false)
             .is_none()
     );
@@ -3072,7 +3082,9 @@ fn the_tick_asks_the_barrier_before_it_reads_the_zone() {
         ),
     );
     crate::note_due_for_tests(&manager, &id);
-    let ticked = manager.run_one_due_checkpoint(310, std::time::Instant::now(), false);
+    let ticked = manager
+        .zones()
+        .run_one_due_checkpoint(310, std::time::Instant::now(), false);
     assert!(
         matches!(&ticked, Some((zone, Err(error))) if zone == &id
             && error.to_string().contains("owes the result")),
@@ -3913,6 +3925,7 @@ fn a_row_started_before_the_admission_is_held() {
             .expect_err("the zone owes a result");
         assert!(refused.to_string().contains("owes the result"), "{refused}");
         let freeze = manager
+            .zones()
             .freeze(
                 &id,
                 CommandId::new("freeze-1").unwrap(),

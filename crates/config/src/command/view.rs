@@ -967,6 +967,7 @@ mod tests {
             .unwrap();
         assert_eq!(note(&manager), start, "an update of another zone");
         manager
+            .zones()
             .checkpoint(
                 &zone::ZoneId::new("other-test").unwrap(),
                 crate::command::tests::by_hand(),
@@ -990,6 +991,7 @@ mod tests {
             "the revision that marks the first journal"
         );
         manager
+            .zones()
             .checkpoint(&example_test(), crate::command::tests::by_hand(), 250)
             .unwrap();
         let checkpointed = note(&manager);
@@ -1140,6 +1142,7 @@ mod tests {
             .submit_update(command("u1", add("h1", 1)), 200)
             .unwrap();
         manager
+            .zones()
             .checkpoint(&example_test(), crate::command::tests::by_hand(), 210)
             .unwrap();
         let checkpointed = read_now(&manager).expect("a version");
@@ -1153,9 +1156,11 @@ mod tests {
             .unwrap();
         let by_hand = crate::command::tests::by_hand();
         manager
+            .zones()
             .freeze(&example_test(), id("freeze-1"), by_hand.clone(), 310)
             .unwrap();
         manager
+            .zones()
             .thaw(
                 &example_test(),
                 id("thaw-1"),
@@ -1463,7 +1468,11 @@ mod tests {
                         done
                     }
                     4 => matches!(
-                        running.checkpoint(&example_test(), crate::command::tests::by_hand(), now),
+                        running.zones().checkpoint(
+                            &example_test(),
+                            crate::command::tests::by_hand(),
+                            now
+                        ),
                         Ok(crate::Checkpointed::Made(_))
                     ),
                     5 => {
@@ -1486,9 +1495,11 @@ mod tests {
                     6 => {
                         let by_hand = crate::command::tests::by_hand();
                         let frozen = running
+                            .zones()
                             .freeze(&example_test(), id(&name("f")), by_hand.clone(), now)
                             .is_ok();
                         let thawed = running
+                            .zones()
                             .thaw(
                                 &example_test(),
                                 id(&name("t")),

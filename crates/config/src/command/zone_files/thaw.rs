@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use dns_proto::Serial;
 use tadoru_core::ChangeOrigin;
 
+use crate::command::ZonesHandle;
 use crate::command::journal::updates::{Head, ZoneRecord};
 use crate::command::witness::{ThawCause, ThawJudged};
 use crate::command::{
@@ -19,7 +20,7 @@ use crate::command::{
 use crate::error::ConfigError;
 use crate::generation::ThawRecord;
 
-/// Whether a thaw moves the serial of the edited file ([`ConfigManager::thaw`]).
+/// Whether a thaw moves the serial of the edited file ([`ZonesHandle::thaw`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ThawSerial {
     /// The serial stays as the operator wrote it, and the serial rule refuses a change at the
@@ -30,7 +31,7 @@ pub enum ThawSerial {
     Bump,
 }
 
-/// What a thaw did ([`ConfigManager::thaw`]).
+/// What a thaw did ([`ZonesHandle::thaw`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Thaw {
     /// The zone is thawed by the generation of this revision, and its journal holds the thaw.
@@ -44,7 +45,7 @@ pub enum Thaw {
     NotFrozen,
 }
 
-impl ConfigManager {
+impl ZonesHandle<'_> {
     /// Thaw zone `zone` with the command `id` from `origin` at the time `now`.
     ///
     /// Under the lock of the applier, it refuses what the freeze refuses: a zone that this
@@ -58,31 +59,33 @@ impl ConfigManager {
     /// freeze, the serial of the file must be ahead of the serial of the freeze by RFC 1982, and a
     /// refusal names both. The generation then commits the thaw, and the applier appends it.
     pub fn thaw(
-        &self,
+        self,
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,
         now: i64,
         serial: ThawSerial,
     ) -> Result<Thaw, CommandError> {
-        self.thaw_as(zone, id, origin, now, serial, false)
+        self.manager.thaw_as(zone, id, origin, now, serial, false)
     }
 
-    /// [`ConfigManager::thaw`] of a request that carries a key, so `id` names every try of it. A
+    /// [`ZonesHandle::thaw`] of a request that carries a key, so `id` names every try of it. A
     /// refusal, and a zone that is not frozen, are recorded under `id` as a failed command, under
     /// the lock that decided them, so a retry of the key gets that answer and never thaws later.
     pub fn thaw_keyed(
-        &self,
+        self,
         zone: &zone::ZoneId,
         id: CommandId,
         origin: ChangeOrigin,
         now: i64,
         serial: ThawSerial,
     ) -> Result<Thaw, CommandError> {
-        self.thaw_as(zone, id, origin, now, serial, true)
+        self.manager.thaw_as(zone, id, origin, now, serial, true)
     }
+}
 
-    /// [`ConfigManager::thaw`], keeping its refusal under `id` where `keyed`.
+impl ConfigManager {
+    /// [`ZonesHandle::thaw`], keeping its refusal under `id` where `keyed`.
     fn thaw_as(
         &self,
         zone: &zone::ZoneId,
@@ -115,7 +118,7 @@ impl ConfigManager {
         }
     }
 
-    /// The rest of [`ConfigManager::thaw`], under the lock of the applier.
+    /// The rest of [`ZonesHandle::thaw`], under the lock of the applier.
     fn thaw_locked(
         &self,
         tried: crate::command::applying::Tried<'_>,
@@ -147,7 +150,7 @@ impl ConfigManager {
                  settles it",
             ));
         }
-        if let Some((waiting, _)) = self.waiting_thaw()?
+        if let Some((waiting, _)) = self.zones().waiting_thaw()?
             && waiting == *zone
         {
             return Err(refused(
@@ -388,7 +391,7 @@ impl ConfigManager {
             .take()
             .filter(|(failed, _)| failed == zone)
             .map(|(_, problem)| problem);
-        Ok(match self.waiting_thaw()? {
+        Ok(match self.zones().waiting_thaw()? {
             Some((waiting, why)) if waiting == *zone => Thaw::Unfinished {
                 applied,
                 why: problem.unwrap_or(why),
@@ -842,7 +845,7 @@ impl crate::command::Locked<'_> {
     /// generation `generation`. Where it cannot, the zone is stopped in this process, which the
     /// publish that follows keeps. The journal then does not hold the thaw that the running
     /// generation commits, so every later generation is refused until a start appends it
-    /// ([`ConfigManager::waiting_thaw`]).
+    /// ([`ZonesHandle::waiting_thaw`]).
     pub(in crate::command) fn finish_thaw(
         &self,
         zone: &zone::ZoneId,
@@ -1018,7 +1021,9 @@ impl ConfigManager {
         );
         Ok(Waits::Appended(place, history, reading.header.base))
     }
+}
 
+impl ZonesHandle<'_> {
     /// The thaw that the running generation commits and the journal of its zone does not hold
     /// yet, with the zone and why. While one waits, no generation comes after the one that
     /// records it, so the record that the start appends it from stays the one that runs. It is
@@ -1026,13 +1031,16 @@ impl ConfigManager {
     /// make the thaw, and a start whose append failed, hold to it too. A journal that does not
     /// read holds no thaw. A route reads it to answer a repeat of a thaw whose append failed as
     /// the thaw answered it the first time.
-    pub fn waiting_thaw(&self) -> Result<Option<(zone::ZoneId, String)>, CommandError> {
+    pub fn waiting_thaw(self) -> Result<Option<(zone::ZoneId, String)>, CommandError> {
         Ok(self
+            .manager
             .waiting_thaw_record()?
             .map(|(zone, _, why)| (zone, why)))
     }
+}
 
-    /// [`ConfigManager::waiting_thaw`], with the record of the thaw that waits.
+impl ConfigManager {
+    /// [`ZonesHandle::waiting_thaw`], with the record of the thaw that waits.
     pub(in crate::command) fn waiting_thaw_record(
         &self,
     ) -> Result<Option<(zone::ZoneId, ThawRecord, String)>, CommandError> {
@@ -1057,7 +1065,7 @@ impl ConfigManager {
     /// The thaws of the record of `revision` in the ledger of this manager that the journals of its
     /// state root do not hold, for a restore. After its files, the revision that a restore puts
     /// back is the running one, and a thaw of its record that its journal does not hold refuses the
-    /// revision of the restore ([`ConfigManager::waiting_thaw`]), so the restore checks before its
+    /// revision of the restore ([`ZonesHandle::waiting_thaw`]), so the restore checks before its
     /// mark with a manager over the journals here and the ledger that it puts in place.
     ///
     /// A thaw whose zone has no journal file here, as on a new machine, since an archive carries no
@@ -1266,9 +1274,9 @@ impl ConfigManager {
         Ok(!unheld.is_empty() && unheld.iter().all(|(zone, _, _)| !self.journal_here(zone)))
     }
 
-    /// Refuse a change while a thaw waits for the start ([`ConfigManager::waiting_thaw`]).
+    /// Refuse a change while a thaw waits for the start ([`ZonesHandle::waiting_thaw`]).
     pub(in crate::command) fn no_waiting_thaw(&self) -> Result<(), CommandError> {
-        match self.waiting_thaw()? {
+        match self.zones().waiting_thaw()? {
             Some((zone, why)) => Err(CommandError::Invalid(ConfigError::invalid(
                 &self.roots.config.path,
                 "configuration",

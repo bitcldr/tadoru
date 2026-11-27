@@ -134,9 +134,11 @@ async fn froze(
     let deadline = asked.deadline;
     let done = run(state, deadline, move |config| {
         if asked.keyed {
-            config.freeze_keyed(&zone, command, origin, now_seconds())
+            config
+                .zones()
+                .freeze_keyed(&zone, command, origin, now_seconds())
         } else {
-            config.freeze(&zone, command, origin, now_seconds())
+            config.zones().freeze(&zone, command, origin, now_seconds())
         }
     })
     .await;
@@ -244,9 +246,13 @@ async fn thawed(
     let deadline = asked.deadline;
     let done = run(state, deadline, move |config| {
         if asked.keyed {
-            config.thaw_keyed(&zone, command, origin, now_seconds(), serial)
+            config
+                .zones()
+                .thaw_keyed(&zone, command, origin, now_seconds(), serial)
         } else {
-            config.thaw(&zone, command, origin, now_seconds(), serial)
+            config
+                .zones()
+                .thaw(&zone, command, origin, now_seconds(), serial)
         }
     })
     .await;
@@ -494,7 +500,7 @@ async fn replayed(
         let row = config.command_of(&asked)?;
         let waiting = match &row {
             Some(row) if row.state == tadoru_core::CommandState::Activated => {
-                config.waiting_thaw()?
+                config.zones().waiting_thaw()?
             }
             _ => None,
         };
@@ -1110,6 +1116,7 @@ mod tests {
             deadline: tokio::time::Instant::now() + crate::WRITE_TIMEOUT,
         };
         let config::Freeze::Made(frozen) = manager
+            .zones()
             .freeze_keyed(&zone, asked("k-freeze").command, origin(), 400)
             .unwrap()
         else {
@@ -1124,6 +1131,7 @@ mod tests {
         assert_eq!(body["serial"], frozen.serial.value(), "{body}");
 
         let config::Thaw::Made(applied) = manager
+            .zones()
             .thaw_keyed(
                 &zone,
                 asked("k-thaw").command,
@@ -1167,6 +1175,7 @@ mod tests {
         // The hook fails the next append on this thread, so the first try runs here.
         config::fail_next_thaw_append_for_tests();
         let first = manager
+            .zones()
             .thaw_keyed(
                 &zone,
                 command.clone(),

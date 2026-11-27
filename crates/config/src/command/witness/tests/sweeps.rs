@@ -444,6 +444,7 @@ fn a_zone_passed_over_gets_no_row() {
         ExpiryOutcome::Passed(PassedOver::NotHeld)
     );
     manager
+        .zones()
         .freeze(
             &example_test(),
             crate::command::tests::id("freeze"),

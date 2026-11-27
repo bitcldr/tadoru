@@ -550,6 +550,7 @@ fn a_rollback_stop_leaves_a_wait_for_a_thaw_as_it_is() {
         add_zone(&manager, "lab", 1, NOW + 5);
         if frozen {
             manager
+                .zones()
                 .freeze(
                     &zone::ZoneId::new("new-test").unwrap(),
                     crate::command::tests::id("freeze-new"),

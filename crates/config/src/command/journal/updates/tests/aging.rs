@@ -195,8 +195,11 @@ fn a_checkpoint_after_a_carry_keeps_the_time_of_the_carry() {
         if whole {
             manager.set_room_for_tests(u64::MAX, 1);
         }
-        let applied =
-            made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+        let applied = made(manager.zones().checkpoint(
+            &example_test(),
+            crate::command::tests::by_hand(),
+            300,
+        ));
         let text = records_of(&manager, &applied);
         let line = |address: &str| {
             text.lines()
@@ -241,7 +244,11 @@ fn a_kept_checkpoint_takes_away_a_mark_whose_time_the_zone_dropped() {
     let web = format!("web.example.test. A 192.0.2.81 {DAY_2}");
     assert!(serves_as_written(&live, &host("www", 80, 60)));
     assert_eq!(times_of(&live), std::slice::from_ref(&web), "the head");
-    let applied = made(manager.checkpoint(&example_test(), crate::command::tests::by_hand(), 300));
+    let applied = made(manager.zones().checkpoint(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        300,
+    ));
     let text = records_of(&manager, &applied);
     // The layout of the file, its own spacing and its `( ... )` SOA, with the mark of `www` gone.
     assert!(text.contains("\nwww 60 IN A 192.0.2.80\n"), "{text}");
@@ -394,7 +401,9 @@ fn a_thaw_of_marks_alone_keeps_the_serial() {
         user: String::from("operator"),
     };
     assert!(matches!(
-        manager.freeze(&example_test(), id("freeze-1"), operator(), 200),
+        manager
+            .zones()
+            .freeze(&example_test(), id("freeze-1"), operator(), 200),
         Ok(crate::command::Freeze::Made(_))
     ));
     let edited = MARKED.replace(
@@ -407,6 +416,7 @@ fn a_thaw_of_marks_alone_keeps_the_serial() {
     )
     .unwrap();
     manager
+        .zones()
         .thaw(
             &example_test(),
             id("thaw-1"),
