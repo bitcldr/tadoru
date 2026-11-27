@@ -4758,9 +4758,6 @@ fn in_wire_order(extended: &mut Vec<ExtendedError<'static>>) {
     }
 }
 
-/// The answer where the chain of trust cannot be built: a chain question got no answer, or the
-/// chase spent its budget. SERVFAIL, costly for the question and not cached, because nothing was
-/// proved broken.
 /// `records` with `seconds` taken off each time to live, and none below zero.
 fn aged(mut records: Vec<Record<'static>>, seconds: u32) -> Vec<Record<'static>> {
     if seconds > 0 {
@@ -4832,6 +4829,9 @@ fn late_at(
     }
 }
 
+/// The answer where the chain of trust cannot be built: a chain question got no answer, or the
+/// chase spent its budget. SERVFAIL, costly for the question and not cached, because nothing was
+/// proved broken.
 fn unvalidated() -> Answer<'static> {
     let mut answer = Answer::code(Rcode::SERVFAIL);
     answer.costly = Some(Cost::Question);
@@ -4937,7 +4937,6 @@ fn refreshes(answer: &Answer<'_>) -> bool {
         && !matches!(answer.validation(), tadoru_core::Validation::Bogus(_))
 }
 
-/// What a query waiting with no bound is told, from what its resolution sent.
 /// The answer of a flight, read as a client's where a client asked. The coalescing counters count
 /// the reads of clients alone, so the server's own lookup moves neither.
 async fn heard(
@@ -4950,6 +4949,7 @@ async fn heard(
     }
 }
 
+/// What a query waiting with no bound is told, from what its resolution sent.
 fn received(answer: Option<Arc<Answer<'static>>>) -> Answer<'static> {
     match answer {
         Some(answer) => (*answer).clone(),
