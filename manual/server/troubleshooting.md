@@ -4146,6 +4146,37 @@ finish reading is a 400 one, such as a connection that closed halfway. One answe
 framework's own, with a bare status and no problem document: a request that outlives the timeout
 of 35 seconds answers 503.
 
+## A convert of a zone that the API refuses
+
+`POST /api/zones/{id}/convert` and its check, `POST /api/zones/{id}/convert/check`, answer these
+refusals. A refusal writes nothing. The convert records a refusal under its `Idempotency-Key`, so
+the same key again answers `409 already-refused`. The check records nothing, so its key stays free.
+The words of `already-refused` are those that the ledger kept. The applier can find that the zone
+is gone or that a zone holds the new id. Then those words differ from the words of the first answer. Send
+the fixed request with a new key, or with none. [Zones](zones.md#changing-the-kind-of-a-zone) says
+what a convert does.
+
+| `type`                  | Status | What it means                                                                                                  | What to do                                                                                     |
+| ----------------------- | ------ | -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `not-found`             | 404    | No zone and no stub zone has this id                                                                           | Read `GET /api/zones` for the id                                                               |
+| `invalid-zone`          | 422    | The body names no zone this server can make. `setting` names the key, and `detail` starts with the words of the table above | Fix that key                                                                          |
+| the same                | 422    | `detail` says `the request gives 17 addresses for the name server`, with `setting` `addresses`               | Send 16 addresses at most. `POST /api/zones` answers this with `new-zone`                      |
+| the same                | 422    | `detail` says `is not the id of a zone`, with `setting` `id`: the new `id` does not read                      | Send an id of lower-case letters, digits and hyphens, 40 at most                               |
+| `same-kind`             | 422    | The zone is of that kind and source already. A new `id` alone is no convert                                    | Name the other kind, or the other source of a stub                                             |
+| `zone-exists`           | 409    | A zone or a stub zone holds the new `id`                                                                       | Choose another id                                                                              |
+| `zone-frozen`           | 409    | The zone is a frozen primary                                                                                   | Thaw it with `tadoru zone thaw <zone-id>`, then convert it                                     |
+| `zone-journal`          | 422    | `detail` says `Name a new id`: the id holds a trace of a journal, and a new zone there takes it               | Send `id` with a new id. The journal stays under the old one                                   |
+| the same                | 422    | `detail` says `Choose another id`: the new id holds a trace of a journal                                      | Choose another id                                                                              |
+| the same                | 422    | `detail` says `Try again`: the look for a journal failed, such as a ledger that does not read                 | Make the ledger and the state root read, then send it again                                    |
+| the same                | 422    | `detail` says `counts under every id alike`: the ledger keeps history of a journal that no zone is tied to    | Put the journal file of that journal back in the state root, then convert again                |
+| `new-zone`              | 422    | The defaults write no `records.zone` for the new primary, such as with no name server                         | Send `name_server`, or set `zones.name_server` in `server.toml`                                |
+| `invalid-configuration` | 422    | The record of the running revision or the old `zone.toml` does not read, or the configuration with the new zone is not valid | Where the record does not read, roll back to a revision that verifies. Else fix what `setting` names |
+| the same                | 422    | `detail` says `takes no change of its kind`: the freeze state of the primary is in doubt, or the replay of the start has not read its journal yet | Do what `detail` says for its journal, as for [The freeze state of a zone is not certain](#the-freeze-state-of-a-zone-is-not-certain), then convert it |
+
+`PATCH /api/zones/{id}` with `kind` answers `422 zone-key`, with the title "PATCH does not change
+this setting". Convert the zone instead. `name` gets the same refusal: no route changes the apex of a
+zone, so delete the zone and make it again.
+
 ## The API answers accounts-busy
 
 A request that reads the accounts in `auth.sqlite` answers 503 `accounts-busy` where its reads do

@@ -79,7 +79,8 @@ This build has no way to delete that journal yet.
 refused as no kind of zone. A key of the other kind is refused too: `[[update.allow]]` and the
 defaults `default_ttl`, `ns_ttl`, `serial`, `query_from`, `notify` and `transfer` are keys of a
 primary. `primaries`, `dnssec` and `rebind_protection` are keys of a stub. `tadoru zone list` shows
-the kind of each zone that the server runs.
+the kind of each zone that the server runs. A zone changes its kind, and a stub its source, in one
+revision: [Changing the kind of a zone](#changing-the-kind-of-a-zone).
 
 ## A record line
 
@@ -1582,6 +1583,87 @@ a stub with no account, as they make and delete a primary. On a TCP [door](gloss
 account with the role `operator` or `admin` is needed. `tadoru zone create` makes primary zones
 alone. [API Reference](api.md) has the request, and [Troubleshooting](troubleshooting.md) has its
 refusals.
+
+## Changing the kind of a zone
+
+`POST /api/zones/{id}/convert` changes the kind of a zone in one revision, so the apex never stops
+answering. It turns a primary into a stub and a stub into a primary. It also turns a static stub
+into a stub that learns its servers, and back. The zone keeps its apex. It also keeps the row of its
+apex in the serial witness, so a secondary of the apex never sees the serial go back. `PATCH
+/api/zones/{id}` does not change `kind`.
+
+The body names the new kind and its keys, as `POST /api/zones` takes them, with no `name`:
+
+```json
+{"kind": "stub", "primaries": ["10.0.0.53"]}
+{"kind": "stub", "servers": [{"name": "dc1.corp.example", "addresses": ["10.0.0.53"]}]}
+{"kind": "primary", "name_server": "ns.home.arpa", "addresses": ["192.168.1.2"], "serial": "date"}
+```
+
+The server writes the new `zone.toml` from the old one, and nothing of the old file comes from the
+body. These keys go over:
+
+- `name` and `enabled`, for every change.
+- `dnssec` and `rebind_protection`, where a stub changes its source.
+
+Each key that the new kind does not take is dropped. A primary that becomes a stub loses `update`,
+`default_ttl`, `ns_ttl`, `record_expiry`, `serial`, `query_from`, `notify` and `transfer`. A stub
+that becomes a primary loses `primaries`, `dnssec` and `rebind_protection`. A stub made of a primary
+takes the defaults of `dnssec` and `rebind_protection`, and a `PATCH` sets them after. Every other
+line of the file stays as it was, its comments included. The answer names the keys of the old file
+that went over in `carried`, and those that were dropped in `dropped`:
+
+```json
+{"revision": 412, "command": "api:9f31c0a7de54b18e2b7ac641", "zone": "corp-example", "carried": ["enabled"], "dropped": ["update", "notify", "transfer"]}
+```
+
+The files follow the new kind. A new primary gets a `records.zone` from the defaults of `[zones]`,
+as `POST /api/zones` writes one. A static stub gets a `records.zone` of its servers. A stub that
+learns its servers holds no `records.zone`. A stub that stops learning its servers loses its
+`stub.zone` in the state root. Every other file of the old directory, such as a file of
+`$INCLUDE`, is deleted.
+
+A frozen primary takes no convert. Thaw it with `tadoru zone thaw <zone-id>` first, then convert
+it. Over the socket, the server's own uid and root convert a zone with no account. On a TCP
+[door](glossary.md#door), an account with the role `operator` or `admin` is needed.
+
+### A zone with a journal under its id
+
+A new zone at an id takes what a journal left under that id. A primary replays the journal, and a
+stub takes no change while it is there. So a convert that keeps the id is refused with `422
+zone-journal` where the id holds such a trace. Each of these is a trace:
+
+- a journal file
+- a row of the journal in the ledger
+- a statement of a freeze state
+- history of a journal tied to the id
+
+A primary that took updates leaves one. Name a new id in the body:
+
+```json
+{"kind": "stub", "primaries": ["10.0.0.53"], "id": "corp-example-2"}
+```
+
+The zone moves to the new id in the same revision, and `zone` in the answer is the new id. The
+journal, its rows in the ledger and the statements of its freeze state stay under the old id, as for
+a deleted zone. A zone made later under the old id meets them. A new id that holds a trace of its
+own is refused too.
+
+`GET /api/zones/{id}` says `"journal": true` where the id holds such a trace, so a client knows
+before the convert whether to ask for a new id. It also says `true` in three more cases: the look
+failed, it did not end within 2 seconds, or it found no free place. So `true` can mean that the
+server did not look. The convert always looks again. A primary that is frozen, or whose freeze
+state is in doubt or not read yet, takes no convert at any id, whatever `journal` says. History of a
+journal that no zone is tied to counts under every id, so then every id reads `true`.
+
+### Checking a convert
+
+`POST /api/zones/{id}/convert/check` takes the same body. It judges the convert as the convert
+itself does, and changes nothing. It answers the refusal that the convert gets. Or it answers the id
+after the change, with the keys that go over and the keys that are dropped. A key of a convert that
+landed gets `"unchanged": true`, with the command of that convert and its lists. This holds also
+where the convert moved the zone. [Troubleshooting](troubleshooting.md#a-convert-of-a-zone-that-the-api-refuses)
+says what each refusal means.
 
 ## What this build does not do
 
