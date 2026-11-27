@@ -1,0 +1,687 @@
+//! The change of the kind of a zone, or of the source of a stub: `POST /api/zones/{id}/convert`.
+//!
+//! A convert keeps the apex of the zone and the row of its serial witness, in one revision. It is
+//! the deletion of the old zone and the making of the new one at the same apex, so it takes the
+//! keys of `POST /api/zones` for the new kind, and an optional new `id`. Nothing of the old zone
+//! comes from the body: the applier writes the new `zone.toml` from the old one of the running
+//! revision, under its lock, and keeps the keys that went over and that were dropped in the record
+//! of the command.
+//!
+//! The route checks what it can against the view of the zones, in this order: no zone, the keys of
+//! the body, the same kind, a new id that a zone holds, and the files of the defaults. The applier
+//! decides last, under its lock, and refuses a frozen primary and the trace of a journal under
+//! either id, which the view does not hold. A request with a key is first looked up in the ledger,
+//! and a refusal with a key is recorded under its command, as for every change of a zone.
+//!
+//! The caller needs the role `operator` or `admin`. The kernel's word on the socket proves an
+//! operator here too, for the server's own uid and root, and a credential that arrives wins over
+//! it.
+
+use std::path::{Path as FilePath, PathBuf};
+use std::sync::Arc;
+
+use axum::Json;
+use axum::extract::rejection::PathRejection;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse as _;
+use serde::Serialize;
+use tadoru_core::Revision;
+
+use crate::guard::Charge;
+use crate::problem::Problem;
+use crate::routes::{Step, now_seconds};
+use crate::zone_changes::{
+    ATTEMPTS, KindKeys, Made, NewStubServer, NewZoneKind, SerialScheme, bound_of, name_of,
+    new_zone_refused, operator_zone, static_records, stub_zone, unpublished, zone_exists,
+};
+use crate::{ApiState, auth};
+
+/// A change of the kind of a zone, or of the source of a stub. The keys are those of
+/// `POST /api/zones` for the new kind, other than `name`: a convert keeps the apex.
+#[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ConvertZone {
+    /// The kind of the zone after the change: `primary` or `stub`. A static and a learned stub are
+    /// one kind with two sources, so a stub that changes its source names `stub` again.
+    pub kind: NewZoneKind,
+    /// The name server of the NS set of a primary, as `POST /api/zones` takes it.
+    #[serde(default)]
+    #[schema(example = "ns.home.arpa")]
+    pub name_server: Option<String>,
+    /// The addresses of the name server of a primary, as `POST /api/zones` takes them.
+    #[serde(default)]
+    #[schema(value_type = Option<Vec<String>>, example = json!(["192.168.1.2"]))]
+    pub addresses: Option<Vec<std::net::IpAddr>>,
+    /// The primaries of a stub that learns its servers from them, as `POST /api/zones` takes them.
+    #[serde(default)]
+    #[schema(example = json!(["10.0.0.53"]))]
+    pub primaries: Option<Vec<String>>,
+    /// The servers of a static stub, as `POST /api/zones` takes them.
+    #[serde(default)]
+    pub servers: Option<Vec<NewStubServer>>,
+    /// How the server moves the serial of a primary, as `POST /api/zones` takes it.
+    #[serde(default)]
+    pub serial: Option<SerialScheme>,
+    /// A new id for the zone, in the form of the `id` of `POST /api/zones`. Left out, or equal to
+    /// the id of the path, the zone keeps its id.
+    #[serde(default)]
+    #[schema(example = "corp-example-2")]
+    pub id: Option<String>,
+}
+
+/// What a convert answers.
+#[derive(Debug, Serialize, utoipa::ToSchema)]
+pub struct Converted {
+    /// The revision that the convert became.
+    #[schema(value_type = u64)]
+    pub revision: Revision,
+    /// The identifier that the convert was recorded under.
+    pub command: String,
+    /// The id of the zone after the change, so a client opens the right page.
+    pub zone: String,
+    /// The keys of the old `zone.toml` that went over to the new one, other than `name` and
+    /// `kind`, in the order of the old file. A table such as `[transfer]` counts as one key.
+    pub carried: Vec<String>,
+    /// The keys of the old `zone.toml` that the new kind does not take and that were dropped, in
+    /// the order of the old file.
+    pub dropped: Vec<String>,
+}
+
+/// How long the read of the lists of a convert from its record may take, after the change
+/// settled. It is a budget of its own, so a change that settles near its deadline still answers
+/// with its lists, and the request still answers inside `REQUEST_TIMEOUT`.
+const LISTS_READ: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The most bytes of an answer of the write path that a convert reads back.
+const ANSWER_BYTES: usize = 64 * 1024;
+
+/// Change the kind of a zone between a primary and a stub, or the source of a stub between its
+/// servers and its primaries, in one revision. The zone keeps its apex and the row of its serial
+/// witness. With `id`, the zone moves to that id in the same revision, and what a journal left
+/// under the old id stays there.
+///
+/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
+#[utoipa::path(
+    post,
+    path = "/api/zones/{id}/convert",
+    tag = "zones",
+    params(
+        ("id" = String, Path, description = "The id of the zone, the name of its directory under `zones/`"),
+        ("if-match" = Option<String>, Header, description = "The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409"),
+        ("idempotency-key" = Option<String>, Header, description = "Names this change, so sending it again answers with the first outcome rather than applying it twice"),
+        ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
+    ),
+    request_body(
+        content = ConvertZone,
+        description = "The kind after the change and its keys, as `POST /api/zones` takes them, with an optional new `id`. `name`, `dnssec`, `rebind_protection` and any other key this route does not know are refused. A stub made of a primary takes the defaults of `dnssec` and `rebind_protection`, which a `PATCH` sets after",
+        example = json!({"kind": "stub", "primaries": ["10.0.0.53"], "id": "corp-example-2"}),
+    ),
+    responses(
+        (status = 200, body = Converted, description = "Converted, with the revision it became, the id of the zone after the change, and the keys of the old `zone.toml` that went over and that were dropped. A repeat of a request with its key gets this answer of its first try, its lists from the record of the command", example = json!({"revision": 412, "command": "api:9f31c0a7de54b18e2b7ac641", "zone": "corp-example-2", "carried": ["enabled"], "dropped": ["update", "notify", "transfer"]})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not JSON, or a header this cannot read"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator and no stub zone with this id"),
+        (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
+        (status = 422, body = Problem, content_type = "application/problem+json", description = "The body names no zone this server can make (`invalid-zone`, with the key in `setting`): a key of another kind, an empty list, both lists of a stub or neither, a list past its bound, a name that does not read, or an `id` that is not an id. The zone is of that kind and source already (`same-kind`, with `setting` `kind`), with a new `id` too. A trace of a journal is in the way (`zone-journal`, with `setting` `id`): under the id with no new `id`, under the new `id`, or a look for one that failed. The defaults write no `records.zone` for a primary (`new-zone`). Or `invalid-configuration`: the record of the running revision or the old `zone.toml` does not read, the freeze state of a primary is in doubt, or the configuration with the new zone would not be valid"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Recording the change failed, reading the credential failed, the files of the zone could not be listed, in which case nothing was submitted, or the convert landed and its lists could not be read from its record, in which case the words name its revision and its command"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key"),
+    ),
+)]
+pub async fn convert(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    local: auth::FromSocket,
+    client: crate::guard::Client,
+    path: Result<Path<String>, PathRejection>,
+    charge: Option<axum::Extension<Arc<Charge>>>,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    // The payload is made of the body, so each task that holds it keeps its charge until it ends,
+    // also past the answer.
+    let charge = charge.map(|axum::Extension(charge)| charge);
+    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    let id = match crate::zones::zone_id(path) {
+        Ok(id) => id,
+        Err(problem) => return problem.into_response(),
+    };
+    let asked: ConvertZone = match crate::problem::json_of(&headers, &body) {
+        Ok(asked) => asked,
+        Err(problem) => return problem.into_response(),
+    };
+    let identity = convert_identity(&id, &asked);
+    let zone = arrives_at(&id, &asked);
+    let keyed = headers.contains_key("idempotency-key");
+    let deadline = tokio::time::Instant::now() + crate::WRITE_TIMEOUT;
+    for _ in 0..ATTEMPTS {
+        if let Some(answer) =
+            crate::zone_changes::repeated(&state, &headers, &identity, &caller, deadline).await
+        {
+            return converted(&state, &zone, keyed, answer).await;
+        }
+        let Some(view) = state.config.zone_view() else {
+            return unpublished();
+        };
+        let base = view.snapshot.revision;
+        let refusal = |problem: Problem| crate::routes::Refused {
+            identity: &identity,
+            summary: Some(summary(&id, &asked)),
+            caller: &caller,
+            problem,
+            base,
+            deadline,
+            keep: charge.clone(),
+        };
+        let step = match built_on(&state, &asked, &id, &view.snapshot, deadline).await {
+            Built::Payload(payload) => {
+                let change = crate::routes::Change {
+                    payload,
+                    identity: Some(&identity),
+                    caller: &caller,
+                    turned_off: Vec::new(),
+                    refine: convert_refined,
+                    base: Some(base),
+                    deadline: Some(deadline),
+                    keep: charge.clone(),
+                };
+                crate::routes::change_on(&state, &headers, change).await
+            }
+            Built::Refused(problem) => {
+                crate::routes::refuse_keyed_as(&state, &headers, refusal(problem)).await
+            }
+            Built::Answer(answer) => return answer,
+        };
+        if let Step::Answer(answer) = step {
+            return converted(&state, &zone, keyed, answer).await;
+        }
+    }
+    crate::routes::moving().into_response()
+}
+
+/// The id of the zone after the convert that `asked` names, as the request writes it.
+pub(crate) fn arrives_at(id: &zone::ZoneId, asked: &ConvertZone) -> String {
+    asked.id.clone().unwrap_or_else(|| id.as_str().to_owned())
+}
+
+/// What a convert of a zone makes, checked against the view: the kind and source after it, the new
+/// id where it moves, and the text of its new `records.zone`.
+struct Planned {
+    target: config::Target,
+    to: Option<zone::ZoneId>,
+    records: Option<String>,
+}
+
+/// The kind and source of a zone before a convert, as the view holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Before {
+    Primary,
+    StaticStub,
+    LearnedStub,
+}
+
+/// The payload of the convert that `asked` makes of zone `id`, against `snapshot`, the view of the
+/// revision that it is applied on, or why there is none. It refuses in the order of the applier: no
+/// zone, then a record of the revision that does not read, then the checks of [`planned`].
+pub(crate) async fn built_on(
+    state: &ApiState,
+    asked: &ConvertZone,
+    id: &zone::ZoneId,
+    snapshot: &config::Snapshot,
+    deadline: tokio::time::Instant,
+) -> Built {
+    let Some((before, apex)) = before_of(snapshot, id) else {
+        return Built::Refused(Problem::not_found(format!("no zone {id}")));
+    };
+    let files = match files_of(state, id, snapshot.revision, deadline).await {
+        Ok(files) => files,
+        Err(built) => return built,
+    };
+    let now = std::time::SystemTime::now();
+    match planned(asked, id, before, &apex, snapshot, now) {
+        Ok(Planned {
+            target,
+            to,
+            records,
+        }) => Built::Payload(config::Payload::ConvertZone(config::ConvertZone {
+            zone: id.clone(),
+            to,
+            target,
+            records,
+            files,
+        })),
+        Err(problem) => Built::Refused(problem),
+    }
+}
+
+/// The convert that `asked` makes of zone `id`, which `snapshot` holds as `before` at `apex`, or
+/// the refusal, in this order: the keys of the body, their bounds, their names and the new id; the
+/// same kind and source; a new id that a zone holds; and a refusal of the defaults. The first
+/// serial of a new primary is the step of its scheme from 0 at `now`.
+fn planned(
+    asked: &ConvertZone,
+    id: &zone::ZoneId,
+    before: Before,
+    apex: &dns_proto::Name<'static>,
+    snapshot: &config::Snapshot,
+    now: std::time::SystemTime,
+) -> Result<Planned, Problem> {
+    let unusable = |key: &str, detail: String| Problem {
+        setting: Some(key.to_owned()),
+        ..Problem::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid-zone",
+            "That is not a zone this server can make",
+            detail,
+        )
+    };
+    let keys = KindKeys {
+        kind: asked.kind,
+        name_server: asked.name_server.as_deref(),
+        addresses: asked.addresses.as_deref(),
+        primaries: asked.primaries.as_deref(),
+        servers: asked.servers.as_deref(),
+        serial: asked.serial,
+    };
+    let made = keys
+        .made()
+        .map_err(|refusal| unusable(refusal.key, refusal.words))?;
+    if let Some(bound) = bound_of(made) {
+        return Err(unusable(bound.key(), bound.words()));
+    }
+    let name_server = match asked.name_server.as_deref() {
+        None => None,
+        Some(text) => {
+            Some(name_of("the name server ", text).map_err(|why| unusable("name_server", why))?)
+        }
+    };
+    if let Made::Static(servers) = made {
+        for server in servers {
+            name_of("the server ", &server.name).map_err(|why| unusable("servers", why))?;
+        }
+    }
+    let to =
+        match asked.id.as_deref() {
+            None => None,
+            Some(text) => Some(zone::ZoneId::new(text).map_err(|why| {
+                unusable("id", format!("{text:?} is not the id of a zone: {why}"))
+            })?),
+        };
+    let (target, kind) = match made {
+        Made::Primary { .. } => (
+            config::Target::Primary {
+                serial: asked.serial.map(Into::into),
+            },
+            Before::Primary,
+        ),
+        Made::Static(_) => (config::Target::StaticStub, Before::StaticStub),
+        Made::Learned(primaries) => (
+            config::Target::LearnedStub {
+                primaries: primaries.to_vec(),
+            },
+            Before::LearnedStub,
+        ),
+    };
+    if kind == before {
+        let words = match before {
+            Before::Primary => "a primary",
+            Before::StaticStub => "a static stub",
+            Before::LearnedStub => "a learned stub",
+        };
+        return Err(Problem {
+            setting: Some(String::from("kind")),
+            ..Problem::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "same-kind",
+                "The zone is of that kind already",
+                format!(
+                    "zone {id} is {words} already. A convert changes the kind of a zone or the \
+                     source of a stub, and a move to a new id alone is no convert"
+                ),
+            )
+        });
+    }
+    // An id equal to the id of the path names no move. A race with another writer is decided
+    // under the lock.
+    if let Some(to) = to.as_ref().filter(|to| *to != id)
+        && (operator_zone(snapshot, to) || stub_zone(snapshot, to))
+    {
+        return Err(Problem {
+            setting: Some(String::from("id")),
+            ..zone_exists(to.as_str())
+        });
+    }
+    let records = match made {
+        Made::Primary { addresses } => Some(
+            snapshot
+                .server
+                .zone_defaults()
+                .new_zone_text(
+                    apex,
+                    name_server.as_ref(),
+                    addresses,
+                    asked.serial.map(Into::into),
+                    now,
+                )
+                .map_err(|error| new_zone_refused(&error))?,
+        ),
+        Made::Static(servers) => {
+            Some(static_records(snapshot, apex, servers).map_err(|why| unusable("servers", why))?)
+        }
+        Made::Learned(_) => None,
+    };
+    Ok(Planned {
+        target,
+        to,
+        records,
+    })
+}
+
+/// The kind and source of zone `id` in `snapshot`, with its apex, or `None` where it holds no
+/// zone of an operator and no stub of that id.
+fn before_of(
+    snapshot: &config::Snapshot,
+    id: &zone::ZoneId,
+) -> Option<(Before, dns_proto::Name<'static>)> {
+    if let Some(zone) = snapshot
+        .zones
+        .iter()
+        .find(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id)
+    {
+        return Some((Before::Primary, zone.apex().clone()));
+    }
+    let stub = snapshot.stubs.iter().find(|stub| stub.id() == id)?;
+    let before = match stub.source() {
+        zone::StubSource::Static(_) => Before::StaticStub,
+        zone::StubSource::Learned { .. } => Before::LearnedStub,
+    };
+    Some((before, stub.apex().clone()))
+}
+
+/// The payload of a convert, or why there is none: a refusal that a key records, or an answer that
+/// records nothing.
+pub(crate) enum Built {
+    Payload(config::Payload),
+    Refused(Problem),
+    Answer(axum::response::Response),
+}
+
+/// Each file of the directory of zone `id` that the record of revision `base` holds. A record of
+/// `base` that is not there, or that does not decode, is the refusal of a configuration that does
+/// not read, which a key records. A store that fails is the 500 `storage`, and one that does not
+/// answer by `deadline` is the 503 `out-of-time`. Neither records anything.
+async fn files_of(
+    state: &ApiState,
+    id: &zone::ZoneId,
+    base: u64,
+    deadline: tokio::time::Instant,
+) -> Result<Vec<PathBuf>, Built> {
+    let directory = FilePath::new(zone_store::zones::DIR).join(id.as_str());
+    match crate::zone_changes::recorded_files(state, base, deadline).await {
+        Ok(Ok(Some(paths))) => Ok(paths
+            .into_iter()
+            .filter(|path| path.starts_with(&directory))
+            .collect()),
+        Ok(Ok(None)) => Err(Built::Refused(unread_record(state, id, "has none"))),
+        Ok(Err(error @ config::CommandError::Storage(_))) => Err(Built::Answer(
+            crate::zone_changes::unlisted(&error.to_string()),
+        )),
+        Ok(Err(error)) => Err(Built::Refused(unread_record(
+            state,
+            id,
+            &format!("does not read ({error})"),
+        ))),
+        Err(answer) => Err(Built::Answer(answer)),
+    }
+}
+
+/// The refusal of a convert of zone `id` where the record of the running revision `why`: a
+/// configuration that does not read, as the applier refuses it, with its file, its setting and its
+/// words. It names no thaw.
+fn unread_record(state: &ApiState, id: &zone::ZoneId, why: &str) -> Problem {
+    let file = state
+        .config
+        .roots()
+        .config
+        .path
+        .join(zone_store::zones::DIR)
+        .join(id.as_str());
+    Problem {
+        file: Some(file.display().to_string()),
+        setting: Some(String::from("zones")),
+        ..Problem::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid-configuration",
+            "The configuration would not be valid",
+            format!(
+                "the record of the running revision {why}, so nothing says what the zone is. Roll \
+                 back to a revision that verifies, or restore from a backup"
+            ),
+        )
+    }
+}
+
+/// The answers of the applier that a convert gives in its own words: no zone of the id, and a new
+/// id that a zone holds. The file of each is the directory of the zone, so its last part is the id.
+pub(crate) fn convert_refined(error: &config::CommandError) -> Option<Problem> {
+    let id = |file: &FilePath| {
+        file.file_name()
+            .and_then(|name| name.to_str())
+            .map_or_else(|| file.display().to_string(), str::to_owned)
+    };
+    match error {
+        config::CommandError::Missing(inner) => {
+            Some(Problem::not_found(format!("no zone {}", id(&inner.file))))
+        }
+        config::CommandError::Exists(inner) => Some(Problem {
+            setting: Some(String::from("id")),
+            ..zone_exists(&id(&inner.file))
+        }),
+        _ => None,
+    }
+}
+
+/// The words of the audit row of a refused convert, as the applier writes them for one that runs.
+pub(crate) fn summary(id: &zone::ZoneId, asked: &ConvertZone) -> String {
+    let kind = match (asked.kind, &asked.primaries, &asked.servers) {
+        (NewZoneKind::Primary, ..) => "a primary",
+        (NewZoneKind::Stub, Some(_), None) => "a learned stub",
+        (NewZoneKind::Stub, None, Some(_)) => "a static stub",
+        (NewZoneKind::Stub, ..) => "a stub",
+    };
+    match asked.id.as_deref().filter(|to| *to != id.as_str()) {
+        Some(to) => format!("convert zone {id} into {kind} at the id {to}"),
+        None => format!("convert zone {id} into {kind}"),
+    }
+}
+
+/// What names the command of a convert: the request in a canonical text with a form number, each
+/// field on its own line with its length first, as for a new zone. It holds the id of the path, the
+/// kind, and each key that is there, an empty list and the new id included, so a valid and an
+/// invalid body under one key are never one command. The text of the defaults is not in it,
+/// because its serial can come from the clock. Each address is in its standard form.
+pub(crate) fn convert_identity(id: &zone::ZoneId, asked: &ConvertZone) -> config::Payload {
+    fn field(text: &mut String, key: &str, value: &str) {
+        text.push_str(&format!("{key} {} {value}\n", value.len()));
+    }
+    fn count(text: &mut String, key: &str, list: Option<usize>) {
+        match list {
+            Some(length) => text.push_str(&format!("{key} {length}\n")),
+            None => text.push_str(&format!("no {key}\n")),
+        }
+    }
+    let mut text = String::from("tadoru convert zone, form 1\n");
+    field(&mut text, "zone", id.as_str());
+    text.push_str(match asked.kind {
+        NewZoneKind::Primary => "kind primary\n",
+        NewZoneKind::Stub => "kind stub\n",
+    });
+    match asked.name_server.as_deref() {
+        Some(server) => field(&mut text, "name_server", server),
+        None => text.push_str("no name_server\n"),
+    }
+    count(
+        &mut text,
+        "addresses",
+        asked.addresses.as_ref().map(Vec::len),
+    );
+    for address in asked.addresses.iter().flatten() {
+        field(&mut text, "address", &address.to_string());
+    }
+    count(
+        &mut text,
+        "primaries",
+        asked.primaries.as_ref().map(Vec::len),
+    );
+    for primary in asked.primaries.iter().flatten() {
+        field(&mut text, "primary", primary);
+    }
+    count(&mut text, "servers", asked.servers.as_ref().map(Vec::len));
+    for server in asked.servers.iter().flatten() {
+        field(&mut text, "server", &server.name);
+        count(&mut text, "server_addresses", Some(server.addresses.len()));
+        for address in &server.addresses {
+            field(&mut text, "server_address", &address.to_string());
+        }
+    }
+    match asked.serial {
+        Some(scheme) => field(
+            &mut text,
+            "serial",
+            config::zone_defaults::serial_word(scheme.into()),
+        ),
+        None => text.push_str("no serial\n"),
+    }
+    match asked.id.as_deref() {
+        Some(to) => field(&mut text, "id", to),
+        None => text.push_str("no id\n"),
+    }
+    config::Payload::CreateFile {
+        path: PathBuf::from(zone_store::zones::DIR),
+        content: text,
+    }
+}
+
+/// What the write path answers for a change that landed: its revision and its command.
+#[derive(serde::Deserialize)]
+pub(crate) struct Landed {
+    revision: u64,
+    command: String,
+}
+
+/// `answer` as a convert gives it. The write path answers a change that landed, and the repeat of
+/// one, with its revision and its command. The convert adds the id of the zone after it, `zone`,
+/// and the lists from the record of the command, so its first answer and each repeat give the same
+/// lists. Every other answer goes out as it is.
+async fn converted(
+    state: &ApiState,
+    zone: &str,
+    keyed: bool,
+    answer: axum::response::Response,
+) -> axum::response::Response {
+    if answer.status() != StatusCode::OK {
+        return answer;
+    }
+    let landed = match landed_of(answer).await {
+        Ok(landed) => landed,
+        Err(problem) => return problem.into_response(),
+    };
+    match lists_of(state, &landed, zone, keyed).await {
+        Ok(lists) => (
+            StatusCode::OK,
+            Json(Converted {
+                revision: Revision::new(landed.revision),
+                command: landed.command,
+                zone: zone.to_owned(),
+                carried: lists.carried,
+                dropped: lists.dropped,
+            }),
+        )
+            .into_response(),
+        Err(problem) => problem.into_response(),
+    }
+}
+
+/// The revision and the command of `answer`, the answer of the write path to a change that landed.
+pub(crate) async fn landed_of(answer: axum::response::Response) -> Result<Landed, Problem> {
+    let unread = |why: String| {
+        Problem::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "The answer of the convert could not be read",
+            format!(
+                "the convert landed, and its answer does not say its revision and its command \
+                 ({why}). Read the zones and the revisions to see where it stands"
+            ),
+        )
+    };
+    let bytes = axum::body::to_bytes(answer.into_body(), ANSWER_BYTES)
+        .await
+        .map_err(|error| unread(error.to_string()))?;
+    serde_json::from_slice(&bytes).map_err(|error| unread(error.to_string()))
+}
+
+/// The lists of the convert `landed`, from the record of its command, read on a blocking thread in
+/// a budget of their own ([`LISTS_READ`]). A read that fails, or a record that keeps no lists, is a
+/// 500 that names the revision and the command, which landed. Where the request had a key,
+/// `keyed`, the same key again reads them. Without one, the words point at the zone and the
+/// revisions.
+pub(crate) async fn lists_of(
+    state: &ApiState,
+    landed: &Landed,
+    zone: &str,
+    keyed: bool,
+) -> Result<config::ConvertLists, Problem> {
+    let unrecorded = |why: &str| {
+        let way_out = match keyed {
+            true => String::from("Send it again with the same Idempotency-Key to read them"),
+            false => format!(
+                "Read GET /api/zones/{zone} for the zone, and /api/revisions for command {}",
+                landed.command
+            ),
+        };
+        Problem::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "internal",
+            "The lists of the convert could not be read",
+            format!(
+                "the convert of zone {zone} landed as revision {} under command {}, and the keys \
+                 that it carried and dropped could not be read from its record ({why}). {way_out}",
+                landed.revision, landed.command
+            ),
+        )
+    };
+    let Some(id) = config::CommandId::new(landed.command.clone()) else {
+        return Err(unrecorded("its command is no identifier"));
+    };
+    let config = Arc::clone(&state.config);
+    #[cfg(test)]
+    let gated = zone == tests::GATED;
+    let reading = tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _gate = gated.then(tests::lists_gate);
+        config.command_of(&id)
+    });
+    match tokio::time::timeout(LISTS_READ, reading).await {
+        Ok(Ok(Ok(Some(row)))) => {
+            config::convert_lists(&row).ok_or_else(|| unrecorded("the record keeps no lists"))
+        }
+        Ok(Ok(Ok(None))) => Err(unrecorded("the ledger holds no row of it")),
+        Ok(Ok(Err(error))) => Err(unrecorded(&error.to_string())),
+        Ok(Err(error)) => Err(unrecorded(&crate::problem::ended(&error).to_string())),
+        Err(_) => Err(unrecorded(&format!(
+            "the ledger did not answer within {} seconds",
+            LISTS_READ.as_secs()
+        ))),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "zone_convert/tests.rs"]
+mod tests;

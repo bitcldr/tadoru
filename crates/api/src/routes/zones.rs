@@ -18,6 +18,7 @@ pub(super) const PATHS: &[&str] = &[
     "/api/zones/{id}/freeze",
     "/api/zones/{id}/thaw",
     "/api/zones/{id}/checkpoint",
+    "/api/zones/{id}/convert",
 ];
 
 /// Mounts the routes of `/api/zones` on the router.
@@ -54,6 +55,7 @@ pub(super) fn mount(router: Router<ApiState>) -> Router<ApiState> {
             "/zones/{id}/checkpoint",
             post(crate::zone_checkpoint::checkpoint),
         )
+        .route("/zones/{id}/convert", post(crate::zone_convert::convert))
 }
 
 /// What the document says about the routes of `/api/zones`, and about the types that only they
@@ -74,10 +76,13 @@ pub(super) fn mount(router: Router<ApiState>) -> Router<ApiState> {
         crate::zone_freeze::freeze,
         crate::zone_freeze::thaw,
         crate::zone_checkpoint::checkpoint,
+        crate::zone_convert::convert,
     ),
     components(schemas(
         crate::zones::ZoneRow,
         crate::zone_changes::NewZone,
+        crate::zone_convert::ConvertZone,
+        crate::zone_convert::Converted,
         crate::zone_freeze::Frozen,
         crate::zone_freeze::Thawed,
         crate::zone_freeze::ThawAsked,

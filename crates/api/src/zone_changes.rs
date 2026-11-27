@@ -100,7 +100,7 @@ impl From<SerialScheme> for zone::SerialScheme {
     }
 }
 
-/// What kind of zone `POST /api/zones` makes.
+/// What kind of zone `POST /api/zones` makes, or a convert of a zone turns it into.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum NewZoneKind {
@@ -256,7 +256,9 @@ fn new_zone(
         )
     };
     // The kind first, from which keys are there, so each refusal speaks of the kind asked for.
-    let made = KindKeys::of_new(asked).made().map_err(unusable)?;
+    let made = KindKeys::of_new(asked)
+        .made()
+        .map_err(|refusal| unusable(refusal.words))?;
     // Then the bounds of the lists of that kind, before anything reads them. Too many addresses
     // of a primary are a refusal of the defaults here, as they were before the convert.
     match bound_of(made) {
@@ -409,45 +411,76 @@ impl<'a> KindKeys<'a> {
 
     /// The zone that these keys make, or why they make none. A key counts where it is there, an
     /// empty list included: a key of a stub on a primary, a key of a primary on a stub, a stub with
-    /// both `primaries` and `servers` or with neither, and an empty list of a stub.
-    pub(crate) fn made(&self) -> Result<Made<'a>, String> {
-        let stub_keys = self.primaries.is_some() || self.servers.is_some();
-        let primary_keys = self.name_server.is_some() || self.addresses.is_some();
-        match self.kind {
-            NewZoneKind::Primary if stub_keys => Err(String::from(
+    /// both `primaries` and `servers` or with neither, and an empty list of a stub. Each refusal
+    /// names its key: of keys of another kind, the first that is there in the order of the fields
+    /// of this struct; `primaries` where both lists are there, and `kind` where neither is.
+    pub(crate) fn made(&self) -> Result<Made<'a>, KindRefusal> {
+        let refused = |key: &'static str, words: &str| {
+            Err(KindRefusal {
+                key,
+                words: words.to_owned(),
+            })
+        };
+        let stub_key = match (self.primaries, self.servers) {
+            (Some(_), _) => Some("primaries"),
+            (None, Some(_)) => Some("servers"),
+            (None, None) => None,
+        };
+        let primary_key = match (self.name_server, self.addresses) {
+            (Some(_), _) => Some("name_server"),
+            (None, Some(_)) => Some("addresses"),
+            (None, None) => None,
+        };
+        match (self.kind, stub_key, primary_key) {
+            (NewZoneKind::Primary, Some(key), _) => refused(
+                key,
                 "it names primaries or servers, the keys of a stub, and the zone is a primary. \
                  Set \"kind\": \"stub\", or leave them out",
-            )),
-            NewZoneKind::Primary => Ok(Made::Primary {
+            ),
+            (NewZoneKind::Primary, None, _) => Ok(Made::Primary {
                 addresses: self.addresses.unwrap_or_default(),
             }),
-            NewZoneKind::Stub if primary_keys => Err(String::from(
+            (NewZoneKind::Stub, _, Some(key)) => refused(
+                key,
                 "it names name_server or addresses, the keys of a primary, and the zone is a \
                  stub. Write the servers of the stub in servers, or its primaries in primaries",
-            )),
-            NewZoneKind::Stub if self.serial.is_some() => Err(String::from(
+            ),
+            (NewZoneKind::Stub, _, None) if self.serial.is_some() => refused(
+                "serial",
                 "it names serial, a key of a primary, and a stub moves no serial. Leave it out",
-            )),
-            NewZoneKind::Stub => match (self.primaries, self.servers) {
-                (Some([]), None) => Err(String::from(
+            ),
+            (NewZoneKind::Stub, _, None) => match (self.primaries, self.servers) {
+                (Some([]), None) => refused(
+                    "primaries",
                     "its primaries hold no address, and a stub that learns its servers needs one",
-                )),
-                (None, Some([])) => Err(String::from(
+                ),
+                (None, Some([])) => refused(
+                    "servers",
                     "its servers hold no server, and a static stub needs one",
-                )),
+                ),
                 (Some(primaries), None) => Ok(Made::Learned(primaries)),
                 (None, Some(servers)) => Ok(Made::Static(servers)),
-                (Some(_), Some(_)) => Err(String::from(
+                (Some(_), Some(_)) => refused(
+                    "primaries",
                     "it names both primaries and servers, and a stub either learns its servers \
                      from its primaries or keeps them in records.zone",
-                )),
-                (None, None) => Err(String::from(
+                ),
+                (None, None) => refused(
+                    "kind",
                     "it names no primaries and no servers, and a stub needs one of them: the \
                      primaries to learn its servers from, or the servers to keep",
-                )),
+                ),
             },
         }
     }
+}
+
+/// Why the keys of a body make no zone of their kind: the key that the refusal is about, as
+/// `setting` of a convert names it, and the words. `POST /api/zones` answers the words alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct KindRefusal {
+    pub(crate) key: &'static str,
+    pub(crate) words: String,
 }
 
 /// A list of a zone that passes its bound.
@@ -465,6 +498,15 @@ pub(crate) enum Bound {
 }
 
 impl Bound {
+    /// The key of the list, as `setting` of a convert names it.
+    pub(crate) fn key(&self) -> &'static str {
+        match self {
+            Self::Addresses(_) => "addresses",
+            Self::Primaries(_) => "primaries",
+            Self::Servers(_) | Self::ServerAddresses { .. } => "servers",
+        }
+    }
+
     /// The words of the refusal.
     pub(crate) fn words(&self) -> String {
         match self {
@@ -614,7 +656,7 @@ fn new_zone_identity(asked: &NewZone) -> config::Payload {
 }
 
 /// The answer to a refusal of the defaults.
-fn new_zone_refused(error: &config::zone_defaults::NewZoneError) -> Problem {
+pub(crate) fn new_zone_refused(error: &config::zone_defaults::NewZoneError) -> Problem {
     Problem::new(
         StatusCode::UNPROCESSABLE_ENTITY,
         "new-zone",
@@ -777,7 +819,7 @@ pub async fn delete(
 }
 
 /// Whether `snapshot` holds `id` as a stub zone.
-fn stub_zone(snapshot: &config::Snapshot, id: &zone::ZoneId) -> bool {
+pub(crate) fn stub_zone(snapshot: &config::Snapshot, id: &zone::ZoneId) -> bool {
     snapshot.stubs.iter().any(|stub| stub.id() == id)
 }
 

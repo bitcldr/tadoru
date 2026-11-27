@@ -561,6 +561,13 @@ pub const ROUTES: &[Route] = &[
     ),
     change(
         Method::POST,
+        "/api/zones/{id}/convert",
+        Needs::Operator,
+        true,
+        SMALL_BODY,
+    ),
+    change(
+        Method::POST,
         "/api/zone-clock/resume",
         Needs::Operator,
         true,

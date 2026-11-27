@@ -55,6 +55,7 @@ mod unsigned;
 pub mod zone_changes;
 pub mod zone_checkpoint;
 pub mod zone_clock_resume;
+pub mod zone_convert;
 pub mod zone_freeze;
 pub mod zone_import;
 pub mod zone_records;
