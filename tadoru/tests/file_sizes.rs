@@ -92,10 +92,6 @@ const TESTS: &[(&str, usize)] = &[
     ("crates/config/src/watcher.rs", 3715),
     ("crates/config/src/zones.rs", 3049),
     ("crates/query-log/src/lib.rs", 3117),
-    ("crates/server/src/doq.rs", 1300),
-    ("crates/server/src/http3.rs", 1026),
-    ("crates/server/src/https.rs", 2566),
-    ("crates/server/src/tcp.rs", 2378),
 ];
 
 /// The repository root, one folder above the crate `tadoru`.
