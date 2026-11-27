@@ -2842,22 +2842,17 @@ impl Zone {
     pub(crate) fn served_as_written<'r>(
         &self,
         records: impl Iterator<Item = &'r Record<'static>>,
-    ) -> std::collections::HashSet<update::Identity> {
-        let mut asked: HashMap<
-            Vec<u8>,
-            (
-                &'r Name<'static>,
-                std::collections::HashSet<update::Identity>,
-            ),
-        > = HashMap::new();
+    ) -> HashSet<update::Identity> {
+        let mut asked: HashMap<Vec<u8>, (&'r Name<'static>, HashSet<update::Identity>)> =
+            HashMap::new();
         for record in records {
             asked
                 .entry(key_of(&record.name))
-                .or_insert_with(|| (&record.name, std::collections::HashSet::new()))
+                .or_insert_with(|| (&record.name, HashSet::new()))
                 .1
                 .insert(update::identity(record));
         }
-        let mut served = std::collections::HashSet::new();
+        let mut served = HashSet::new();
         for (name, wanted) in asked.into_values() {
             for held in self.held_at(name) {
                 let identity = update::identity(held);
