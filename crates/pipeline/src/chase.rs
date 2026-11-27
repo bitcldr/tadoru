@@ -7,12 +7,14 @@ use crate::route::{ChainRoute, Route, RouteKind, RouteWalk};
 use crate::row::chain_json;
 #[cfg(test)]
 mod holds_tests;
+use crate::answer::{Answer, Cost};
+use crate::cached::{bypassed, from_cache};
+use crate::reply::Asked;
 #[cfg(test)]
 use crate::tests;
 use crate::{
-    Answer, Asked, CUT_GRACE, Cost, Deciding, DnsService, Origin, Unjudged, bypassed, dnssec_ok,
-    flattened, from_cache, joined_verdict, late_at, outbound_subnet, telemetry, unvalidated,
-    walk_timed_out,
+    CUT_GRACE, Deciding, DnsService, Origin, Unjudged, dnssec_ok, flattened, joined_verdict,
+    late_at, outbound_subnet, telemetry, unvalidated, walk_timed_out,
 };
 use dns_proto::{Class, InfoCode, Message, Name, Question, RData, Rcode, Record, RecordType};
 use metrics::counter;

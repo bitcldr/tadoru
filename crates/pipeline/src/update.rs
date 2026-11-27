@@ -986,12 +986,12 @@ pub(crate) fn write(
         true => usize::from(asked.effective_payload_size(ctx.max_udp_payload())).min(query.len()),
         false => dns_proto::MAX_MESSAGE_LEN,
     };
-    if crate::write_answer(&response, &asked, ctx.transport(), out, budget).is_err() {
+    if crate::reply::write_answer(&response, &asked, ctx.transport(), out, budget).is_err() {
         // Without the zone section, and with the OPT record, which holds the upper bits of
         // BADVERS. The update held both, so the two fit where it fit. Review found BADVERS sent
         // as NOERROR by a header alone.
         response.questions.clear();
-        if crate::write_answer(&response, &asked, ctx.transport(), out, budget).is_err() {
+        if crate::reply::write_answer(&response, &asked, ctx.transport(), out, budget).is_err() {
             // Not reached: the header and the OPT record of the response fit where the update
             // fit. The header alone carries the code of the verdict, because it cannot carry
             // BADVERS.

@@ -1,13 +1,12 @@
 //! Blocking and the policy of one generation: the groups, the verdict of a block and the
 //! answer of a built-in name.
 
+use crate::answer::Answer;
 use crate::chase::{Cut, LeadsTo, MAX_CHAIN, chain_of};
 use crate::forward::Forwarder;
 use crate::route::{Route, StubRoute};
 use crate::row::{chain_json, origin_of};
-use crate::{
-    Answer, DnsService, QueryContext, Settings, designation, flattened, identity, telemetry,
-};
+use crate::{DnsService, QueryContext, Settings, designation, flattened, identity, telemetry};
 use dns_proto::{Class, Name, Question, RData, Rcode, Record, RecordType, Ttl, TxtData};
 use metrics::counter;
 use query_log::Source;

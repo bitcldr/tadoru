@@ -18,9 +18,10 @@ use dns_proto::{
 use metrics::counter;
 use query_log::Source;
 
+use crate::answer::Answer;
 use crate::{
-    Answer, Asker, ConnectionGate, DnsService, Entry, Outcome, Policy, QueryContext, Rcode,
-    Transport, row_for, telemetry, update,
+    Asker, ConnectionGate, DnsService, Entry, Outcome, Policy, QueryContext, Rcode, Transport,
+    row_for, telemetry, update,
 };
 
 #[cfg(any(test, fuzzing))]

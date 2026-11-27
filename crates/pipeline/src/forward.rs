@@ -1,5 +1,7 @@
 //! The forwarder: its build, its race, the judge of a forwarded answer and its probe.
 
+use crate::answer::{Answer, Cost};
+use crate::cached::{Trigger, refreshes};
 use crate::chase::{
     Cut, RebindRefusal, Rebound, Spend, alias_inside, chain_of, kept_before, traced_answer,
     upstream_of, upstream_of_walk, without_unread_bindings, without_volunteered,
@@ -7,8 +9,8 @@ use crate::chase::{
 use crate::policy::Policy;
 use crate::route::{RouteKind, RouteWalk};
 use crate::{
-    Answer, Cost, DnsService, QueryContext, Settings, Trigger, Unjudged, aged, bogus, on_budget,
-    refreshes, scoped, spent, spent_late, telemetry,
+    DnsService, QueryContext, Settings, Unjudged, aged, bogus, on_budget, scoped, spent,
+    spent_late, telemetry,
 };
 use cache::Cache;
 use dns_proto::{Message, Name, Question, Rcode, RecordType, Ttl};

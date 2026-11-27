@@ -76,19 +76,6 @@ pub use update::{
 };
 
 use answer::{Answer, Cost};
-use cached::{Trigger, bypassed, from_cache, refreshes};
-// The tests read these through the glob of the crate root.
-#[cfg(test)]
-use cached::read_answer;
-use reply::{
-    Asked, codes_received, limited_response, one_set_of_any, truncated_reply, write_answer, written,
-};
-// The tests read these through the glob of the crate root.
-#[cfg(test)]
-use reply::{in_wire_order, moment_text, refused_header};
-// Only the tests of the walk read it, which need the hooks of a build with debug assertions.
-#[cfg(all(test, debug_assertions))]
-use answer::UNWALKABLE_TEXT;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 use chase::upstream_of;
 use chase::{ChaseHolds, Spend, chain_exit_outside};
@@ -96,10 +83,10 @@ use forward::{Forwarder, build_ordinary, offer_of};
 use policy::{
     Blocked, BuiltIn, Hit, Judged, Policy, built_in, judged, without_blocked_additionals,
 };
-// The tests read these through the glob of the crate root.
-#[cfg(test)]
-use policy::{Report, report_of};
 use relayed::admit_under;
+use reply::{
+    Asked, codes_received, limited_response, one_set_of_any, truncated_reply, write_answer, written,
+};
 use route::{
     ChainRoute, Epochs, Route, RouteWalk, build_stub_routes, build_suffix_forwarders, renew_chains,
     route_stub_servers, stubs_in_force_of,
@@ -114,8 +101,6 @@ use cache::{Cache, TtlLimits};
 use metrics::{counter, gauge};
 use query_log::Source;
 use resolver::{InFlight, Request};
-#[cfg(all(test, debug_assertions))]
-use tadoru_core::NegativeAnswer;
 use tadoru_core::{Generation, RecordSet, Revision};
 
 // `with_upstreams` takes this type, so a caller that cannot name it cannot call
@@ -123,8 +108,6 @@ use tadoru_core::{Generation, RecordSet, Revision};
 // definition of an upstream in the workspace.
 pub use resolver::Upstream;
 
-#[cfg(test)]
-use dns_proto::ExtendedError;
 use dns_proto::{
     Class, ClientSubnet, Edns, InfoCode, MAX_MESSAGE_LEN, Message, MessageKind, Name, Opcode,
     Question, RData, Rcode, Record, RecordType, Ttl,

@@ -19,27 +19,32 @@ mod reflection;
 mod walk_groups;
 
 use super::*;
-// The crate root holds a module of this name, which an import of its own shadows here.
 use crate::chase::{
     Chain, ChaseHold, Cut, MAX_CHAIN, MAX_DNAME_PROBES, Rebound, Rewrites, dname_rewrites,
     ended_in_zone, held_to_stops, joined_chain, upstream_of_walk,
 };
 use std::net::SocketAddr;
-use tadoru_core::cached;
 // Only the tests that need debug assertions read these.
+#[cfg(debug_assertions)]
+use crate::answer::UNWALKABLE_TEXT;
+use crate::cached::{Trigger, from_cache, read_answer};
 #[cfg(debug_assertions)]
 use crate::chase::{ChaseState, alias_step, chain_failure, held_within, kept_before};
 use crate::forward::{Failure, ForwardJudged, Judging, aged_to, fallback, forwarder_of};
-use crate::policy::tests_nothing;
+use crate::policy::{Report, report_of, tests_nothing};
+use crate::reply::{in_wire_order, moment_text, refused_header};
 #[cfg(debug_assertions)]
 use crate::route::RouteKind;
 use crate::row::chain_json;
-use dns_proto::{Edns, TxtData};
+use dns_proto::{Edns, ExtendedError, TxtData};
 use resolver::Resolution;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tadoru_core::ClientName;
 #[cfg(debug_assertions)]
-use tadoru_core::Via;
+use tadoru_core::{NegativeAnswer, Via};
+
+// The crate root holds a module of this name, which an import of its own shadows here.
+use tadoru_core::cached;
 
 /// The socket address of `address`, for a test whose upstreams all have one.
 fn socket_at(address: &resolver::UpstreamAddress) -> std::net::SocketAddr {

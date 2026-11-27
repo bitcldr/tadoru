@@ -1,6 +1,7 @@
 //! Where a name goes: the routes of a policy, their build, and the answer of a zone, a stub or a
 //! route that reads the answer of another.
 
+use crate::answer::Answer;
 use crate::chase::{
     AliasExit, ChaseState, LeadsTo, Rewrites, alias_step, alias_target, chain_failure,
     dname_rewrites, held_within, joined_chain, joined_path, joined_upstream, kept_before,
@@ -8,8 +9,8 @@ use crate::chase::{
 use crate::forward::{Concurrency, Forwarder, Forwarding, forwarder_on};
 use crate::policy::Policy;
 use crate::{
-    Answer, Deciding, DnsService, Forbidden, LearnedStubs, Origin, RecursionList, Settings,
-    dnssec_ok, flattened, identity, joined_verdict, outbound_subnet, update,
+    Deciding, DnsService, Forbidden, LearnedStubs, Origin, RecursionList, Settings, dnssec_ok,
+    flattened, identity, joined_verdict, outbound_subnet, update,
 };
 use cache::Cache;
 use dns_proto::{
