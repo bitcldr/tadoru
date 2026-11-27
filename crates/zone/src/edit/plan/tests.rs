@@ -1165,6 +1165,173 @@ fn each_refusal_gives_its_rule_and_its_line() {
     assert_eq!((guard.rule(), guard.line()), (None, None));
 }
 
+/// Each of the twelve places where the planner refuses a request, reached through `Zone::edit`,
+/// with the rule token, the line and the text that an operator reads, each held by a literal. The
+/// ten kinds of refusal of the planner are all here: `absent` at its three places (the table of a
+/// list, a `set_ttl` item whose set ends empty, a note of a record that the request does not
+/// leave). The cases run in the order of the checks of the planner.
+#[test]
+fn each_refusal_of_the_planner_keeps_its_rule_its_line_and_its_text() {
+    const NOW: u64 = 1_900_000_000;
+    let keyed = || {
+        let files = crate::Files::one(ZONE).with_record_expiry(true);
+        Zone::read_files(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &files).unwrap()
+    };
+    let note = |item: Item, expires_at: crate::edit::NoteField<u64>| crate::edit::Note {
+        item,
+        comment: crate::edit::NoteField::Keep,
+        expires_at,
+    };
+    let notes = |notes: Vec<crate::edit::Note>| Lists {
+        notes,
+        ..Lists::default()
+    };
+    let outside = Lists {
+        add: vec![Sent {
+            item: Add {
+                item: Item::new(name("www.example.net"), RData::A([192, 0, 2, 1].into())),
+                lifetime: None,
+            },
+            text: String::from("a line"),
+        }],
+        ..Lists::default()
+    };
+    let cases: Vec<(Zone, Lists, &str, Option<EditLine>, &str)> = vec![
+        (
+            zone(),
+            outside,
+            "outside-zone",
+            Some(line(EditList::Add, 0)),
+            "the line names a record outside the zone",
+        ),
+        (
+            zone(),
+            Lists {
+                add: vec![add("nas", 5, None)],
+                ..Lists::default()
+            },
+            "turned-off",
+            Some(line(EditList::Add, 0)),
+            "the zone holds the record turned off, and only a turn on brings it back",
+        ),
+        // The table of a list.
+        (
+            zone(),
+            Lists {
+                turn_off: vec![sent(item("x", 1))],
+                ..Lists::default()
+            },
+            "absent",
+            Some(line(EditList::TurnOff, 0)),
+            "the zone holds no such record or set",
+        ),
+        // A set_ttl item whose set ends empty.
+        (
+            zone(),
+            Lists {
+                remove: vec![sent(item("nas", 6))],
+                set_ttl: vec![set_ttl("nas", 60)],
+                ..Lists::default()
+            },
+            "absent",
+            Some(line(EditList::SetTtl, 0)),
+            "the zone holds no such record or set",
+        ),
+        (
+            zone(),
+            Lists {
+                turn_on: vec![sent(item("m", 22)), sent(item("m", 21))],
+                ..Lists::default()
+            },
+            "two-lifetimes",
+            Some(line(EditList::TurnOn, 0)),
+            "the adds and the turns on of a new set state two lifetimes",
+        ),
+        (
+            zone(),
+            Lists {
+                add: vec![add("www", 14, Some(300))],
+                ..Lists::default()
+            },
+            "lifetime-differs",
+            Some(line(EditList::Add, 0)),
+            "the lifetime of the add is not the lifetime of its set",
+        ),
+        (
+            matrix(),
+            adding(vec![at_item("alias", RData::Cname(name("ns.home.arpa")))]),
+            "replaces-record",
+            Some(line(EditList::Add, 0)),
+            "the line replaces a record that the zone serves, and the request keeps it",
+        ),
+        // A note of a record that the request does not leave.
+        (
+            zone(),
+            Lists {
+                remove: vec![sent(item("nas", 6))],
+                notes: vec![note(item("nas", 6), crate::edit::NoteField::Clear)],
+                ..Lists::default()
+            },
+            "absent",
+            Some(line(EditList::Notes, 0)),
+            "the zone holds no such record or set",
+        ),
+        (
+            zone(),
+            notes(vec![note(
+                item("nas", 6),
+                crate::edit::NoteField::Set(NOW + 60),
+            )]),
+            "expiry-off",
+            Some(line(EditList::Notes, 0)),
+            "the zone has no record_expiry, so a record takes no expiry time",
+        ),
+        (
+            keyed(),
+            notes(vec![note(item("nas", 6), crate::edit::NoteField::Set(NOW))]),
+            "expiry-time",
+            Some(line(EditList::Notes, 0)),
+            "the expiry time is not after the time of the change",
+        ),
+        (
+            zone(),
+            Lists {
+                remove: vec![sent(ns_item("ns")), sent(ns_item("ns2"))],
+                ..Lists::default()
+            },
+            "last-apex-ns",
+            None,
+            "the apex keeps one NS record at least",
+        ),
+        (
+            keyed(),
+            notes(vec![
+                note(ns_item("ns"), crate::edit::NoteField::Set(NOW + 60)),
+                note(ns_item("ns2"), crate::edit::NoteField::Set(NOW + 60)),
+            ]),
+            "apex-ns-expiry",
+            Some(line(EditList::Notes, 0)),
+            "the apex keeps one NS record with no expiry time",
+        ),
+    ];
+    assert_eq!(cases.len(), 12);
+    for (zone, lists, rule, named, text) in cases {
+        let edited = zone.edit(
+            &Edit::new(lists).unwrap(),
+            SerialScheme::Increment,
+            AddLifetimes::new(ttl(300)),
+            SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(NOW),
+        );
+        let Err(EditError::Refused(refusal)) = edited else {
+            panic!("{rule}: {edited:?}");
+        };
+        assert_eq!(
+            (refusal.rule(), refusal.line(), refusal.to_string().as_str()),
+            (rule, named, text)
+        );
+    }
+}
+
 /// Records of `sizes` octets of data each, as adds of a type of private use, at names of their own.
 fn blobs(sizes: &[usize]) -> Lists {
     adding(
