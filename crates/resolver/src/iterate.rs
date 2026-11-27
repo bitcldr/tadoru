@@ -9,7 +9,7 @@ use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant as StdInstant};
 
 use cache::Cache;
 use dns_proto::{
@@ -318,7 +318,7 @@ pub struct Walked {
     pub verdict: Option<Verdict>,
     /// When the earliest reply arrived whose records the answer holds, taken before its chase. A
     /// time to live counts from then (RFC 1035 section 3.2.1). `None` where no reply gave records.
-    pub arrived: Option<std::time::Instant>,
+    pub arrived: Option<StdInstant>,
     /// Whether the reply is a denial that its server sent bare: no SOA of any kind, nothing in its
     /// answer section, and no referral (`step::Denial::bare`). `reply` drops an SOA that the reader
     /// refused, so it cannot say this itself.
@@ -382,7 +382,7 @@ impl Judging {
         let system_time = std::time::SystemTime::now();
         Self {
             seen,
-            wall: validator.wall(name, system_time, std::time::Instant::now()),
+            wall: validator.wall(name, system_time, StdInstant::now()),
             system_time,
             validator: Arc::clone(validator),
             sets: Vec::new(),
@@ -1057,7 +1057,7 @@ impl Iteration {
     /// The zone that holds `name` in the store, and the first address of each of its servers in
     /// the health order, [`PROBED_SERVERS`] at most. `None` where the store holds no zone for it.
     fn probed_servers(&self, name: &Name<'_>) -> Option<(Delegation, Vec<IpAddr>)> {
-        let now = std::time::Instant::now();
+        let now = StdInstant::now();
         let zone = self.delegations.closest(name, RecordType::SOA, now)?;
         let addresses = self
             .health
@@ -1164,7 +1164,7 @@ impl Iteration {
                 Query::Whole,
                 address,
                 socket,
-                std::time::Instant::now(),
+                StdInstant::now(),
             )
             .ok()??;
         Some((walk, step))
@@ -1191,7 +1191,7 @@ impl Iteration {
             let mut collected = Collected::default();
             let mut effective: Name<'static> = request.question.name.clone().into_owned();
             loop {
-                let now = std::time::Instant::now();
+                let now = StdInstant::now();
                 // A walk of a stub stops at a name outside the stub. Where an alias led there, the
                 // chain so far is the answer, and the caller chases the rest on the route of that
                 // name. The store of the stub has nothing to say about it.
@@ -1486,7 +1486,7 @@ impl Iteration {
         {
             // The cache gave its records the time left at this moment.
             if matches!(known, Short::Gone(_)) {
-                walk.note_arrived(std::time::Instant::now());
+                walk.note_arrived(StdInstant::now());
             }
             return Ok(known);
         }
@@ -1510,7 +1510,7 @@ impl Iteration {
         if self.minimiser.mode() == Mode::Relaxed
             && self
                 .disbelieved
-                .holds(zone.apex(), child, std::time::Instant::now())
+                .holds(zone.apex(), child, StdInstant::now())
             && fall_back(walk)
         {
             return Ok(Short::Whole);
@@ -1627,7 +1627,7 @@ impl Iteration {
                     // a hundred years.
                     if let Some(ttl) = negative_ttl(&denial) {
                         let seconds = u64::from(ttl.seconds()).min(MOST_DISBELIEF.as_secs());
-                        let until = std::time::Instant::now() + Duration::from_secs(seconds);
+                        let until = StdInstant::now() + Duration::from_secs(seconds);
                         self.disbelieved.note(zone.apex(), child, until);
                     }
                     return Ok(Short::Whole);
@@ -1657,7 +1657,7 @@ impl Iteration {
     fn cached_child(&self, child: &Name<'static>, qtype: RecordType) -> Option<Short> {
         let (cache, generation) = self.cache.as_ref()?;
         let key = CacheKey::new(child.clone(), Class::IN, *generation);
-        let now = std::time::Instant::now();
+        let now = StdInstant::now();
         if let Some(hit) = cache.denial(&key, now)
             && let Value::NameDoesNotExist(denied) = hit.value
         {
@@ -1686,7 +1686,7 @@ impl Iteration {
         rtype: Option<RecordType>,
         kept: Kept,
         verdict: Option<&Verdict>,
-        arrived: std::time::Instant,
+        arrived: StdInstant,
     ) {
         let (Some((cache, generation)), Some(ttl), Some(record)) =
             (&self.cache, negative_ttl(denial), soa_of(denial))
@@ -1761,7 +1761,7 @@ impl Iteration {
         effective: &Name<'_>,
         qtype: RecordType,
     ) -> Delegation {
-        let now = std::time::Instant::now();
+        let now = StdInstant::now();
         // Where a flush ran since the walk started, the referral is not stored, and the walk goes
         // on with it as it arrived.
         if !self.unflushed(walk) || self.pins(child.apex()) {
@@ -1854,11 +1854,10 @@ impl Iteration {
         // A zone another resolution found failing since this walk started is not asked either, and
         // neither is its parent about a name inside it. The name asked is the shortened one where
         // the query is shortened, which is the zone itself when it failed. Found by review.
-        if let Some(failed) = self.delegations.failing_zone(
-            &asking.question.name,
-            zone.apex(),
-            std::time::Instant::now(),
-        ) {
+        if let Some(failed) =
+            self.delegations
+                .failing_zone(&asking.question.name, zone.apex(), StdInstant::now())
+        {
             return Err(IterationError::Unresolvable { zone: failed });
         }
         // Whether every server was asked, and every one stayed silent for the whole of its timeout.
@@ -1867,7 +1866,7 @@ impl Iteration {
         let (mut servers, led) = self.health.order_led(
             zone,
             self.delegations.turn(zone.apex()),
-            std::time::Instant::now(),
+            StdInstant::now(),
             self.lame_interval,
             self.family,
         );
@@ -1970,7 +1969,7 @@ impl Iteration {
                     // A lookup can find an address marked lame for this zone, such as glue that
                     // expired, or one that is down, and the order never saw it. Found by review.
                     if !only_lookups {
-                        let now = std::time::Instant::now();
+                        let now = StdInstant::now();
                         found.retain(|address| {
                             !self
                                 .health
@@ -2048,7 +2047,7 @@ impl Iteration {
                 let mut no_sockets = None;
                 // Where a hedge ran: when its reply read arrived, and its place in the order the
                 // members ended, which the booking of the members that lost reads.
-                let mut hedged: Option<(std::time::Instant, Option<usize>)> = None;
+                let mut hedged: Option<(StdInstant, Option<usize>)> = None;
                 let raced = match plan.take() {
                     Some(Plan::Hedge(hedge))
                         if hedge.lead == address && walk.permits(2).is_ok() =>
@@ -2117,9 +2116,7 @@ impl Iteration {
                         // A server known not to support the option does not hear the address,
                         // and one with no record hears it once, which is the probe.
                         let carries = subnet_zone
-                            && !self
-                                .health
-                                .subnet_unsupported(address, std::time::Instant::now());
+                            && !self.health.subnet_unsupported(address, StdInstant::now());
                         let sent = match carries {
                             true => asking,
                             false => &plain,
@@ -2322,7 +2319,7 @@ impl Iteration {
                             (Told::Unreachable, _) => self.health.record_failure(
                                 address,
                                 self.client.timeout(),
-                                std::time::Instant::now(),
+                                StdInstant::now(),
                             ),
                             (Told::Nothing, _) => {}
                         }
@@ -2366,7 +2363,7 @@ impl Iteration {
                     }
                 };
                 // The end of the exchange of the reply, and not the end of a grace after it.
-                let arrived = hedged.map_or_else(std::time::Instant::now, |(arrived, _)| arrived);
+                let arrived = hedged.map_or_else(StdInstant::now, |(arrived, _)| arrived);
                 silence.heard();
                 let judged = match unwalkable_reply(&reply, asked, socket) {
                     true => {
@@ -2435,10 +2432,8 @@ impl Iteration {
                 // The same rule for the client subnet as the first exchange, and the same checks on
                 // its reply. The first version sent `asking` whatever the zone was, and read the
                 // reply unchecked. Found by review.
-                let carries = subnet_zone
-                    && !self
-                        .health
-                        .subnet_unsupported(address, std::time::Instant::now());
+                let carries =
+                    subnet_zone && !self.health.subnet_unsupported(address, StdInstant::now());
                 let sent = match carries {
                     true => asking,
                     false => &plain,
@@ -2508,7 +2503,7 @@ impl Iteration {
                     refused_limit = Some(*limit);
                 }
                 if let Ok(reply) = exchange.reply {
-                    let arrived = std::time::Instant::now();
+                    let arrived = StdInstant::now();
                     silence.heard();
                     let judged = match unwalkable_reply(&reply, asked, socket) {
                         true => {
@@ -2565,7 +2560,7 @@ impl Iteration {
         // Only the real question marks a zone. A zone silent for a shortened name can answer the
         // whole one, and the fallback of the `relaxed` mode asks exactly that. Found by review.
         if query == Query::Whole && silence.is_whole() && self.unflushed(walk) {
-            let now = std::time::Instant::now();
+            let now = StdInstant::now();
             self.delegations
                 .fail(zone.apex(), zone.servers().value(), now, self.failure);
         }
@@ -2582,7 +2577,7 @@ impl Iteration {
     /// Leave `address` alone for `zone`, because it answered for the zone as though it did not
     /// hold it. The first answer per server and zone in each interval gets a line, because the
     /// owner of the zone is the one who can fix it.
-    fn note_lame(&self, zone: &Name<'static>, address: IpAddr, now: std::time::Instant) {
+    fn note_lame(&self, zone: &Name<'static>, address: IpAddr, now: StdInstant) {
         counter!(LAME_ANSWERS).increment(1);
         if self
             .health
@@ -2625,7 +2620,7 @@ impl Iteration {
         let Ok(reply) = &exchange.reply else {
             return Ok(exchange);
         };
-        let now = std::time::Instant::now();
+        let now = StdInstant::now();
         let unsupported = |walk: &mut Walk| {
             walk.note_subnet_scope(0);
             if self.health.mark_subnet(address, false, now) {
@@ -3176,7 +3171,7 @@ impl Iteration {
                 && used.total() > 0
             {
                 self.health
-                    .record_failure(address, waited, std::time::Instant::now());
+                    .record_failure(address, waited, StdInstant::now());
             }
             return lost;
         };
@@ -3221,7 +3216,7 @@ impl Iteration {
                     (Told::Unreachable, _) => self.health.record_failure(
                         address,
                         self.client.timeout(),
-                        std::time::Instant::now(),
+                        StdInstant::now(),
                     ),
                     (Told::Nothing, _) => {}
                 }
@@ -3232,12 +3227,12 @@ impl Iteration {
 
     /// Record that `address` replied after `rtt`, into the table that orders the servers.
     fn sample(&self, address: IpAddr, rtt: Duration) {
-        self.health.record(address, rtt, std::time::Instant::now());
+        self.health.record(address, rtt, StdInstant::now());
     }
 
     /// Record that `address` sent nothing back. The third time in a row rests it for a minute.
     fn silent(&self, address: IpAddr) {
-        let now = std::time::Instant::now();
+        let now = StdInstant::now();
         if self
             .health
             .record_silence(address, self.client.timeout(), now)
@@ -3260,7 +3255,7 @@ impl Iteration {
         query: Query,
         address: IpAddr,
         socket: SocketAddr,
-        arrived: std::time::Instant,
+        arrived: StdInstant,
     ) -> Result<Option<Step>, IterationError> {
         let Reading { step, followed } = Step::read_with(reply, asked, arrived, self.stray);
         // A zone that answered can name its own servers beside the answer. That set outranks the
@@ -3368,7 +3363,7 @@ impl Iteration {
             found => found,
         };
         if let Ok(addresses) = &found {
-            let now = std::time::Instant::now();
+            let now = StdInstant::now();
             match addresses.is_empty() {
                 true => self.health.mark_unfound(server, now),
                 false => self.health.mark_found(server),
@@ -3463,7 +3458,7 @@ impl Iteration {
                     // as every other write of it is.
                     seen: seen.zip(flushes.as_deref()),
                 };
-                chase.next(&trust, std::time::Instant::now())
+                chase.next(&trust, StdInstant::now())
             })
         };
         // The count of flushes that guards the writes of this walk, which a chain reply carries, so
@@ -3537,7 +3532,7 @@ impl Iteration {
         let shared = |message, epoch| {
             Arc::new(crate::chain::ChainReply::new(
                 message,
-                std::time::Instant::now(),
+                StdInstant::now(),
                 seen,
                 epoch,
             ))
@@ -3552,7 +3547,7 @@ impl Iteration {
                 crate::inflight::Joined::Waiter(mut waiting) => {
                     match tokio::time::timeout_at(deadline, waiting.recv()).await {
                         Ok(Some(Some(reply)))
-                            if reply.for_chase(seen, std::time::Instant::now()).is_none() =>
+                            if reply.for_chase(seen, StdInstant::now()).is_none() =>
                         {
                             break;
                         }
@@ -3618,7 +3613,7 @@ impl Iteration {
         let mut all = Vec::new();
         // The sets found, each with the time it arrived, kept in the store once every family asked
         // agrees that the name exists, or once a later question fails, which denies nothing.
-        let mut sets: Vec<(Name<'static>, RecordSet, std::time::Instant)> = Vec::new();
+        let mut sets: Vec<(Name<'static>, RecordSet, StdInstant)> = Vec::new();
         for rtype in families.iter().copied() {
             let request = Request::new(Question {
                 name: server.clone(),
@@ -3634,7 +3629,7 @@ impl Iteration {
             let asking = walk.replace_purpose(Purpose::Lookup);
             let resolved = self.walk(walk, &request, deadline, None).await;
             walk.replace_purpose(asking);
-            let arrived = std::time::Instant::now();
+            let arrived = StdInstant::now();
             walk.restore_arrived(held);
             // A later question that fails denies nothing, so the sets an earlier one found are
             // kept. Review found an AAAA set dropped where the A question timed out, which left a
@@ -3703,7 +3698,7 @@ impl Iteration {
         &self,
         walk: &Walk,
         keep: Option<&Name<'static>>,
-        sets: Vec<(Name<'static>, RecordSet, std::time::Instant)>,
+        sets: Vec<(Name<'static>, RecordSet, StdInstant)>,
     ) {
         let Some(apex) = keep else {
             return;
@@ -3711,7 +3706,7 @@ impl Iteration {
         if !self.unflushed(walk) || self.pins(apex) {
             return;
         }
-        let now = std::time::Instant::now();
+        let now = StdInstant::now();
         for (answered_by, set, arrived) in sets {
             let known = Known::arrived(set, arrived, Source::Answer);
             self.delegations
@@ -4025,7 +4020,7 @@ struct Hedge {
 struct Heard {
     step: Step,
     from: IpAddr,
-    arrived: std::time::Instant,
+    arrived: StdInstant,
 }
 
 /// The steps of one exchange of `ask` that wait for its reply to be read: the exchange, and each
@@ -4160,7 +4155,7 @@ fn leads_nowhere(reply: &Message<'_>, asked: Asked<'_>) -> bool {
             .iter()
             .any(|record| matches!(record.record_type(), RecordType::CNAME | RecordType::DNAME))
         && matches!(
-            Step::read(reply, asked, std::time::Instant::now()).step,
+            Step::read(reply, asked, StdInstant::now()).step,
             Step::Useless(Useless::Unrelated)
         )
 }
@@ -4172,7 +4167,7 @@ struct Raced {
     exchange: Exchange,
     took: Duration,
     /// When the reply read arrived: the end of its exchange, stamped before any grace.
-    arrived: std::time::Instant,
+    arrived: StdInstant,
     /// The member read.
     read_at: Member,
     /// The place of the member read in the order the members ended.
@@ -4252,7 +4247,7 @@ fn useful(
     if unwalkable(reply, sent.asked).is_some() {
         return false;
     }
-    match Step::read_with(reply, sent.asked, std::time::Instant::now(), stray).step {
+    match Step::read_with(reply, sent.asked, StdInstant::now(), stray).step {
         Step::Useless(_) => false,
         Step::Referred(child) => follows(&child, &sent.asking.question),
         Step::StopShortening(_) => sent.query == Query::Shortened,
