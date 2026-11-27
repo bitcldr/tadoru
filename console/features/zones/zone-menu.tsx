@@ -16,6 +16,7 @@ type ZoneMenuProps = {
   onThaw: () => void
   onReplace: () => void
   onImportRecords: () => void
+  onConvert: () => void
 }
 
 // The menu of the page of one zone. The items come from zoneMenu. A frozen
@@ -31,6 +32,7 @@ export function ZoneMenu({
   onThaw,
   onReplace,
   onImportRecords,
+  onConvert,
 }: ZoneMenuProps) {
   const { t } = useTranslation()
   if (items.length === 0) return null
@@ -86,6 +88,12 @@ export function ZoneMenu({
               return (
                 <DropdownMenuItem key={item} variant="destructive" onClick={onReplace}>
                   {t("zones.replace")}
+                </DropdownMenuItem>
+              )
+            case "convert":
+              return (
+                <DropdownMenuItem key={item} onClick={onConvert}>
+                  {t("zones.convert.menu")}
                 </DropdownMenuItem>
               )
             case "updatesOnServer":

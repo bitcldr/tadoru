@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useParams } from "@tanstack/react-router"
 import { RiAddLine, RiDownloadLine, RiRefreshLine } from "@remixicon/react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import { Ask } from "@/components/feedback/ask"
@@ -21,6 +21,8 @@ import { TransfersPanel } from "@/features/zones/transfers/transfers-panel"
 import { ReplaceDialog } from "@/features/zones/import/replace-dialog"
 import { RecordsImportDrawer } from "@/features/zones/import/records-import-form"
 import { ThawDialog } from "@/features/zones/thaw-dialog"
+import { ConvertPanel } from "@/features/zones/convert/convert-panel"
+import { useConvert } from "@/features/zones/convert/use-convert"
 import { canRefresh } from "@/features/zones/stub/refresh"
 import { useStubRefresh } from "@/features/zones/stub/use-stub-refresh"
 import { ZoneMenu } from "@/features/zones/zone-menu"
@@ -43,7 +45,7 @@ import {
 } from "@/features/zones/reads"
 import { keys as cacheKeys } from "@/lib/api/keys"
 import type { Problem } from "@/lib/api/problem"
-import type { RecordLine } from "@/lib/api/zones"
+import { type RecordLine, zonesQuery } from "@/lib/api/zones"
 import { downloadText } from "@/lib/download"
 import { failed } from "@/lib/feedback/toast"
 import { type Phrase, textOf } from "@/lib/phrase"
@@ -111,6 +113,19 @@ function ZoneBody({ id }: { id: string }) {
   // "Refresh now" of a learned stub, whose line stays until "Read again" or
   // a change of the zone.
   const refresh = useStubRefresh({ id, name: withoutFinalDot(zone?.data.name ?? id) })
+  // "Change kind". A convert that landed drops the lines of the page.
+  const convert = useConvert({
+    id,
+    name: withoutFinalDot(zone?.data.name ?? id),
+    onLanded: () => {
+      setRecordsNotice(null)
+      refresh.clear()
+    },
+  })
+  // The ids of the list, for a free id in "Change kind". The list reads
+  // while the panel is open.
+  const list = useQuery({ ...zonesQuery(), enabled: convert.open })
+  const ids = list.data?.data.map((row) => row.id) ?? null
   // "Read again" also reads the DNS settings, where the transfers panel shows
   // them. An invalidation reads only a query that a component uses.
   const readAll = () => {
@@ -180,10 +195,22 @@ function ZoneBody({ id }: { id: string }) {
     [zone, i18n.language, t],
   )
 
+  // A convert to a new id whose outcome is not known can have landed. Then
+  // the old id holds no zone. The page keeps what it read, and the panel
+  // stays, while the check of that convert asks whether it landed: the hook
+  // then opens the page of the new id, or the list where the zone is gone.
+  // The check runs once as the old id goes. Its answer can leave the old id
+  // with no zone, and then the page links the new id.
+  const resolving = gone && convert.moveTo !== null
+  const [resolved, setResolved] = useState(false)
+  const resolveMove = useEffectEvent(() => void convert.resolve(zone?.etag).then(() => setResolved(true)))
+  useEffect(() => {
+    if (resolving) resolveMove()
+  }, [resolving])
   // The problem comes first: a zone that is gone shows no old data.
   // The top bar names the zone as the title does.
   useCrumb(gone ? null : (header?.name ?? null))
-  if (gone) return <NotFound id={id} />
+  if (gone && !resolving) return <NotFound id={id} />
   if (zone === null || header === null) {
     return (
       <Shell>
@@ -260,18 +287,31 @@ function ZoneBody({ id }: { id: string }) {
           </Button>
           <ZoneMenu
             items={menu}
-            disabled={change.busy || reading || imports.sending}
+            disabled={change.busy || reading || imports.sending || convert.sending}
             name={header.name}
             onAsk={change.ask}
             onTurnOn={change.turnOn}
             onThaw={() => change.thaw.setOpen(true)}
             onReplace={() => change.replace.setOpen(true)}
             onImportRecords={() => imports.setOpen(true)}
+            onConvert={() => convert.setOpen(true)}
           />
         </div>
       </header>
       {header.reason ? <p className="text-muted-foreground text-sm">{header.reason}</p> : null}
       <StaleProblem problem={error} />
+      {resolving && resolved && convert.moveTo !== null ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="text-ochre text-sm">{t("zones.convert.moveUnknown", { id: convert.moveTo })}</p>
+          <NavLink
+            to="/zones/$id/"
+            params={{ id: convert.moveTo }}
+            className={buttonVariants({ variant: "outline", size: "sm" })}
+          >
+            {t("zones.convert.openMoved", { id: convert.moveTo })}
+          </NavLink>
+        </div>
+      ) : null}
       {stub && stubRow ? (
         <StubPanel
           panel={stubPanel(stubRow, i18n.language, { enabled: zone.data.enabled, at: zone.at })}
@@ -422,6 +462,18 @@ function ZoneBody({ id }: { id: string }) {
             action={t(keys.action)}
             onConfirm={change.confirm}
           />
+          {menu.includes("convert") || convert.open ? (
+            <ConvertPanel
+              convert={convert}
+              zone={zone.data}
+              tag={zone.etag}
+              ids={ids}
+              blocked={
+                count > 0 || save.saving || imports.sending ? { key: "zones.convert.waitsRecords", values: {} } : null
+              }
+              download={<Download id={id} name={zone.data.name} variant="outline" />}
+            />
+          ) : null}
           <ReplaceDialog
             open={change.replace.open}
             onOpenChange={change.replace.setOpen}

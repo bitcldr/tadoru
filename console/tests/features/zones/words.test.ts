@@ -115,7 +115,7 @@ test("each key of the page of a zone in the table of zone replication has the te
 
 test("each key of the table of the kinds of a zone has the text of the table", () => {
   const rows = ZONE_KINDS_WORDS
-  assert.ok(rows.length >= 15, `the table gave only ${rows.length} rows`)
+  assert.ok(rows.length >= 90, `the table gave only ${rows.length} rows`)
   for (const [key, text] of rows) {
     assert.equal(english(key), text, key)
   }

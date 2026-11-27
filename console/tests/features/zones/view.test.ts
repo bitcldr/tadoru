@@ -248,20 +248,33 @@ test("the menu of a row follows the role, the kind and the freeze", () => {
   assert.equal(rowMenu(frozen, "viewer"), "none")
 })
 
-test("zoneMenu offers turn, freeze, import, replace and remove to a writer on a static primary zone", () => {
+test("zoneMenu offers turn, freeze, import, replace, change of kind and remove to a writer on a static primary zone", () => {
   const on = { kind: "primary", state: "static", enabled: true } as const
   const off = { ...on, enabled: false } as const
-  assert.deepEqual(zoneMenu(on, "operator"), ["turnOff", "freeze", "importRecords", "replace", "remove"])
-  assert.deepEqual(zoneMenu(on, "admin"), ["turnOff", "freeze", "importRecords", "replace", "remove"])
-  // A zone that is off refuses a change of its records, so it has no import.
-  assert.deepEqual(zoneMenu(off, "admin"), ["turnOn", "freeze", "replace", "remove"])
+  assert.deepEqual(zoneMenu(on, "operator"), ["turnOff", "freeze", "importRecords", "replace", "convert", "remove"])
+  assert.deepEqual(zoneMenu(on, "admin"), ["turnOff", "freeze", "importRecords", "replace", "convert", "remove"])
+  // A zone that is off refuses a change of its records, so it has no import. It can change its kind.
+  assert.deepEqual(zoneMenu(off, "admin"), ["turnOn", "freeze", "replace", "convert", "remove"])
 })
 
 test("zoneMenu gives the line to replace on the server for a dynamic zone, on or off", () => {
   const on = { kind: "primary", state: "dynamic", enabled: true } as const
   // The import goes through the journal, so a zone that takes updates has it.
-  assert.deepEqual(zoneMenu(on, "operator"), ["turnOff", "freeze", "importRecords", "updatesOnServer", "remove"])
-  assert.deepEqual(zoneMenu({ ...on, enabled: false }, "admin"), ["turnOn", "freeze", "updatesOnServer", "remove"])
+  assert.deepEqual(zoneMenu(on, "operator"), [
+    "turnOff",
+    "freeze",
+    "importRecords",
+    "updatesOnServer",
+    "convert",
+    "remove",
+  ])
+  assert.deepEqual(zoneMenu({ ...on, enabled: false }, "admin"), [
+    "turnOn",
+    "freeze",
+    "updatesOnServer",
+    "convert",
+    "remove",
+  ])
 })
 
 test("zoneMenu of a frozen zone offers thaw and the line to thaw first", () => {
@@ -269,12 +282,25 @@ test("zoneMenu of a frozen zone offers thaw and the line to thaw first", () => {
   assert.deepEqual(zoneMenu(frozen, "operator"), ["thaw", "thawFirst"])
 })
 
-test("zoneMenu is empty for a viewer, no role and a stub", () => {
+test("zoneMenu is empty for a viewer, no role, a stub with no source and a kind it does not know", () => {
   const live = { kind: "primary", state: "static", enabled: true } as const
   assert.deepEqual(zoneMenu(live, "viewer"), [])
   assert.deepEqual(zoneMenu(live, null), [])
   assert.deepEqual(zoneMenu({ kind: "stub", state: "static", enabled: true }, "admin"), [])
-  assert.deepEqual(zoneMenu({ kind: "stub", state: "frozen", enabled: true }, "admin"), [])
+  const later = { kind: "secondary", state: "static", enabled: true } as unknown as ZoneRow
+  assert.deepEqual(zoneMenu(later, "admin"), [])
+  assert.deepEqual(zoneMenu({ ...STUB, kind: "stub", state: "static", enabled: true }, "viewer"), [])
+})
+
+const STUB = {
+  stub: { source: "learned", servers: [], dnssec: "validate", rebind_protection: true },
+} as const satisfies Partial<ZoneRow>
+
+test("zoneMenu of a stub, learned or static, on or off, offers the change of kind alone", () => {
+  assert.deepEqual(zoneMenu({ ...STUB, kind: "stub", state: "static", enabled: true }, "operator"), ["convert"])
+  assert.deepEqual(zoneMenu({ ...STUB, kind: "stub", state: "frozen", enabled: false }, "admin"), ["convert"])
+  const listed = { stub: { ...STUB.stub, source: "static" } } as const
+  assert.deepEqual(zoneMenu({ ...listed, kind: "stub", state: "static", enabled: true }, "admin"), ["convert"])
 })
 
 test("insideZone takes the apex and the names below it, on a label boundary", () => {

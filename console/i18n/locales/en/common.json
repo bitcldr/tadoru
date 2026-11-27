@@ -3523,6 +3523,109 @@
       "editBothTitle": "Edit the comment and expiry time of a record",
       "expiryUnread": "This time does not exist on the clock of this computer, such as an hour that a clock change skips. Pick another time.",
       "expiryIncomplete": "Give the whole date and time, or clear the field."
+    },
+    "convert": {
+      "menu": "Change kind",
+      "title": "Change the kind of {{name}}",
+      "nowLabel": "Kind now",
+      "now": {
+        "primary": "Primary",
+        "learned": "Stub, learned from its primaries",
+        "static": "Stub, with its servers in its files"
+      },
+      "newKind": "New kind",
+      "target": {
+        "primary": "Primary",
+        "primaryHelp": "The zone holds its own records, and this server answers from them.",
+        "learned": "Stub, learned from its primaries",
+        "learnedHelp": "This server asks the primaries for the servers of the zone, and asks again at each refresh.",
+        "listed": "Stub, servers that you list",
+        "listedHelp": "This server keeps the servers in the files of the zone. The page of the zone then says \"{{word}}\"."
+      },
+      "primaryRecords": "The server writes an SOA and an NS record from the DNS settings, as for a new zone.",
+      "primaryRecordsStatic": "The server writes an SOA and an NS record from the DNS settings, as for a new zone. The records of the servers go.",
+      "idHelp": "Keep it, or type a new id to move the zone. Lower-case letters, digits and hyphens, 40 at most.",
+      "journal": "{{id}} may hold a journal, or the server could not look. So the form offers a new id. A journal stays under {{id}}.",
+      "journalTitle": "A journal under the id",
+      "journalAbout": "About the journal under the id",
+      "journalHelp": "A new zone at an id takes what a journal left there. So the server refuses a change of kind that keeps an id with a journal. A primary that took dynamic updates or changes of its records keeps a journal under its id. So do the rows of that journal in the ledger of the server, and a freeze state that the server keeps. History of a journal that no zone is tied to counts under every id. The server also says this where it could not look, or did not finish in 2 seconds. You can type {{id}} back: the check of the review then says whether the server takes it. A new id can hold a journal too, and then the server asks for another id.",
+      "recordsGo_one": "The {{count, number}} record of the zone goes. Download the zone file first to keep a copy.",
+      "recordsGo": "The {{count, number}} records of the zone go. Download the zone file first to keep a copy.",
+      "waitsRecords": "Save or discard your changes to the records first.",
+      "changedUnder": "{{name}} is now {{kind}}: another change came after the panel opened. Choose the new kind again.",
+      "action": "Change kind",
+      "keepsSettings": "The DNSSEC setting and the rebinding protection setting stay as they are.",
+      "journalStays": "What a journal left under {{id}} stays there.",
+      "unknown": "The server did not say whether it changed the kind. Click \"Read again\" to ask, or \"Change kind\" to send the same request again. It cannot apply twice.",
+      "stale": "{{name}} changed after the page read it, and the page read it again. Look at the review, then click \"Change kind\" again.",
+      "check": {
+        "checking": "Checking the change with the server",
+        "accepted": "The server checked the change.",
+        "already": "This change landed already, as revision {{revision}}.",
+        "refused": "The server refuses this change.",
+        "provisional": "A change of records still settles, so the answer can change.",
+        "stale": "The zone changed after the page read it. The check runs again on the new read.",
+        "unsettled": "The server did not finish the check. You can still change the kind."
+      },
+      "fact": {
+        "id": "Id after",
+        "primary": "Primary",
+        "server": "Server",
+        "nameServer": "Name server",
+        "nameServerDefault": "The name server of the DNS settings",
+        "address": "Address",
+        "serial": "Serial number scheme",
+        "serialDefault": "The scheme of the DNS settings",
+        "records": "Records",
+        "carried": "Goes over",
+        "dropped": "Dropped",
+        "none": "None"
+      },
+      "records": {
+        "toPrimary": "The server writes an SOA and an NS record from the DNS settings.",
+        "toPrimaryFromStatic": "The records of the servers go. The server writes an SOA and an NS record from the DNS settings.",
+        "fromPrimary_one": "The {{count, number}} record of the zone goes.",
+        "fromPrimary": "The {{count, number}} records of the zone go.",
+        "toListed": "The server writes the records of the servers that you list.",
+        "toLearned": "The records of the servers go. The stub learns its servers from its primaries."
+      },
+      "setting": {
+        "enabled": "enabled: on or off",
+        "update": "update: the rules of dynamic updates",
+        "default_ttl": "default_ttl: the TTL of a record that names none",
+        "ns_ttl": "ns_ttl: the lifetime of new NS records",
+        "record_expiry": "record_expiry: the expiry times of records",
+        "serial": "serial: the serial number scheme",
+        "query_from": "query_from: the address of the queries to other servers",
+        "notify": "notify: the servers to notify",
+        "transfer": "transfer: who can transfer the zone",
+        "primaries": "primaries: the primaries of a stub",
+        "dnssec": "dnssec: the DNSSEC setting",
+        "rebind_protection": "rebind_protection: the rebinding protection setting"
+      },
+      "line": {
+        "primary": {
+          "learned": "Change {{name}} from a primary zone to a stub that learns its servers from its primaries",
+          "listed": "Change {{name}} from a primary zone to a stub with the servers that you list"
+        },
+        "static": {
+          "primary": "Change {{name}} from a stub with its servers in its files to a primary zone",
+          "learned": "Change {{name}} from a stub with its servers in its files to a stub that learns its servers from its primaries"
+        },
+        "learned": {
+          "primary": "Change {{name}} from a stub that learns its servers to a primary zone",
+          "listed": "Change {{name}} from a stub that learns its servers to a stub with the servers that you list"
+        }
+      },
+      "saved": {
+        "primary": "{{name}} is now a primary zone, as revision {{revision}}",
+        "learned": "{{name}} is now a stub that learns its servers from its primaries, as revision {{revision}}",
+        "listed": "{{name}} is now a stub with the servers that you listed, as revision {{revision}}"
+      },
+      "savedMoved": "Its id is now {{id}}.",
+      "savedDropped": "Dropped: {{keys}}.",
+      "moveUnknown": "A change of kind to the id {{id}} did not say whether it landed. Open {{id}} to see whether the zone is there.",
+      "openMoved": "Open {{id}}"
     }
   },
   "settingsTableMembers": {

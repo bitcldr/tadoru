@@ -240,22 +240,38 @@ export function rowMenu(row: Pick<ZoneRow, "kind" | "state">, role: Role | null)
 
 // One item of the menu of the page of a zone, in the order it shows.
 export type ZoneMenuItem =
-  "turnOff" | "turnOn" | "freeze" | "importRecords" | "replace" | "updatesOnServer" | "thaw" | "remove" | "thawFirst"
+  | "turnOff"
+  | "turnOn"
+  | "freeze"
+  | "importRecords"
+  | "replace"
+  | "updatesOnServer"
+  | "convert"
+  | "thaw"
+  | "remove"
+  | "thawFirst"
 
-// What the menu of the page offers. A stub and a viewer get none. A zone that
-// is not frozen gets "Turn off" or "Turn on", "Freeze", "Import records from
-// a file" where it is on, "Replace records from a file", and "Remove zone".
-// The import is a change of the records, which a zone that is off refuses. A zone that takes dynamic updates gets the line
-// "Takes updates: replace its records on the server." in place of the replace,
-// because the server refuses an import into it. A frozen zone gets "Thaw", and
-// the line "Thaw the zone first." in place of the turn and the removal, which
-// the server refuses for a frozen zone.
-export function zoneMenu(zone: Pick<ZoneRow, "kind" | "state" | "enabled">, role: Role | null): ZoneMenuItem[] {
-  if (role === null || !canWrite(role) || zone.kind !== "primary") return []
+// What the menu of the page offers. A viewer gets none. A stub gets "Change
+// kind" alone, where the read names its source. A primary zone that is not
+// frozen gets "Turn off" or "Turn on", "Freeze", "Import records from a file"
+// where it is on, "Replace records from a file", "Change kind", and "Remove
+// zone". The import is a change of the records, which a zone that is off
+// refuses. A zone that takes dynamic updates gets the line "Takes updates:
+// replace its records on the server." in place of the replace, because the
+// server refuses an import into it. A frozen zone gets "Thaw", and the line
+// "Thaw the zone first." in place of the turn, the change of kind and the
+// removal, which the server refuses for a frozen zone.
+export function zoneMenu(
+  zone: Pick<ZoneRow, "kind" | "state" | "enabled" | "stub">,
+  role: Role | null,
+): ZoneMenuItem[] {
+  if (role === null || !canWrite(role)) return []
+  if (zone.kind === "stub") return zone.stub === undefined ? [] : ["convert"]
+  if (zone.kind !== "primary") return []
   if (!canChangeZone(zone, role)) return ["thaw", "thawFirst"]
   const replace = zone.state === "dynamic" ? "updatesOnServer" : "replace"
-  if (!zone.enabled) return ["turnOn", "freeze", replace, "remove"]
-  return ["turnOff", "freeze", "importRecords", replace, "remove"]
+  if (!zone.enabled) return ["turnOn", "freeze", replace, "convert", "remove"]
+  return ["turnOff", "freeze", "importRecords", replace, "convert", "remove"]
 }
 
 // The link target of the page of one zone, /zones/<id>/. The id of a zone

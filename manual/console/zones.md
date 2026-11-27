@@ -233,7 +233,8 @@ The header has these buttons:
   [Change the records](#change-the-records) and [Change a zone](#change-a-zone) describe them.
 
 A stub zone has the header, such as "Stub, learned from its primaries.", and the panel below. It
-has no records and no download. A primary zone has the panels "Transfers and NOTIFY" and "NS
+has no records and no download. An operator and an admin see the menu button with one item,
+"Change kind" ([Change the kind of a zone](#change-the-kind-of-a-zone)). A primary zone has the panels "Transfers and NOTIFY" and "NS
 records" under the header.
 
 ## A stub zone
@@ -873,8 +874,9 @@ the server and "Try again".
 
 ## Change a zone
 
-An operator and an admin see a menu button after "Read again" on the page of a primary zone. Its
-name for a screen reader is "More actions for home.arpa". A viewer and a stub zone have no menu.
+An operator and an admin see a menu button after "Read again" on the page of a zone. Its name for a
+screen reader is "More actions for home.arpa". A viewer has no menu. The menu of a stub zone has
+"Change kind" alone.
 After each change that works, the page reads the zone and its records again. The menu button is
 off while a change or a read is in progress, so you cannot send two changes at once.
 
@@ -958,11 +960,14 @@ off while a change or a read is in progress, so you cannot send two changes at o
 - "Takes updates: replace its records on the server." is a disabled line. A zone with an update
   rule takes changes from other programs, so the console cannot replace its records. To replace
   them, freeze the zone, copy the file to its `records.zone` on the server, and thaw the zone.
+- "Change kind" changes a primary zone into a stub, or a stub into a primary zone or into a stub
+  with the other source of its servers. [Change the kind of a zone](#change-the-kind-of-a-zone)
+  says how.
 - "Remove zone" asks the same question as the list. After the removal, the page goes back to the
   list.
 
 A frozen zone shows "Thaw" and the disabled line "Thaw the zone first." It has no "Turn off",
-"Turn on" or "Remove zone". The server refuses them for a frozen zone.
+"Turn on", "Change kind" or "Remove zone". The server refuses them for a frozen zone.
 
 Somebody else can change the zone at the same time. Then the page says so and reads the zone again:
 
@@ -982,3 +987,72 @@ the same item again to send the same request. It cannot apply twice. The Thaw di
 its own lines and stays open. The Replace panel does the same, with its own line: The server did
 not say whether it replaced the records. Click "Replace records" to ask again. The same request
 cannot apply twice.
+
+## Change the kind of a zone
+
+"Change kind" in the menu of the page of a zone changes the kind of the zone in one step. The zone
+keeps its name, and it does not stop answering in between. A secondary server of the zone never sees
+its serial go back. A zone that is off stays off. A frozen zone has no "Change kind": thaw it first.
+
+The item opens a panel at the right side of the page, or from the bottom on a phone. "Kind now"
+names what the zone is. Under "New kind", choose one of the two other kinds:
+
+| Kind now                            | New kind                                                             |
+| ----------------------------------- | -------------------------------------------------------------------- |
+| Primary                             | "Stub, learned from its primaries", or "Stub, servers that you list" |
+| Stub, learned from its primaries    | "Primary", or "Stub, servers that you list"                          |
+| Stub, with its servers in its files | "Primary", or "Stub, learned from its primaries"                     |
+
+Each new kind has the fields of "Add zone":
+
+- "Primary": "Name server", "Addresses of the name server" where the server needs them, and "Serial
+  number scheme". The server writes an SOA and an NS record from the DNS settings, as for a new zone.
+  A stub with its servers in its files loses the records of its servers.
+- "Stub, learned from its primaries": "Primaries", one address on each line.
+- "Stub, servers that you list": the rows of the servers. For a stub that learned its servers, the
+  rows start with those servers, so you can keep them as they are.
+
+A primary zone that becomes a stub loses its records. The panel says how many, and offers "Download
+zone file" first, so you can keep a copy. A new stub made of a primary tests its answers with DNSSEC
+and refuses private addresses, as a new stub of "Add zone" does. A stub that changes the source of
+its servers keeps its DNSSEC setting and its rebinding protection setting.
+
+"Id" holds the id of the zone. Type a new id to move the zone to it. Some ids hold a journal: the
+changes that a primary zone took, the rows of that journal in the server, or a freeze state that the
+server keeps. A new zone at such an id takes what the journal holds, so the server refuses a
+change of kind that keeps it. Where the server says that the id can hold a journal, the panel says
+so in yellow-brown under "Id", and offers a free id such as `home-arpa-2`. The button beside the line
+gives the details. The server also says this where it did not finish its look. You can type the old id back:
+the review then tells you whether the server takes it. After a move, the journal stays under the old
+id, and the page of the new id opens.
+
+Click "Review and save". The panel shows "Review your changes", and asks the server to check the change
+first, which changes nothing. Its line says "Checking the change with the server", then "The server
+checked the change." The review names the change, "Id after", the fields of the new kind, and what
+happens to "Records". After the check, it lists each setting of the `zone.toml` of the zone that
+goes over to the new kind, under "Goes over", and each one that the new kind does not take, under
+"Dropped", such as `update` for the rules of dynamic updates or `transfer` for who can transfer the
+zone. If the server refuses the change, the review says "The server refuses this change." with its
+words. Click "Back", and the words show under the field that they name, such as "Id" or
+"Primaries".
+
+Click "Change kind". The button is red where the zone loses its records. The toast says, for example,
+"home.arpa is now a stub that learns its servers from its primaries, as revision 413", with "Show in
+History" and the settings that were dropped. The page reads the zone again and shows the new kind.
+
+If the server refuses the change, the panel goes back to the form, with the words of the server under
+the field, or above the fields. Fix it, and click "Review and save" again. Other answers:
+
+- "Thaw the zone first.": another change froze the zone. The panel closes.
+- The zone changed after the page read it: the review says so. The page reads the zone again, and
+  the server checks the change again. Look at the review, then click "Change kind" again.
+- The server did not say whether it changed the kind: the review says so. Click "Read again" to ask
+  the server, or "Change kind" to send the same request again. It cannot apply twice. If the change
+  moved the zone, the page of the new id opens as soon as the server says that the change landed.
+- Another change came first and changed the kind while the panel was open: the panel goes back to the
+  form with a line that says so, and offers the kinds of the zone as it is now.
+- The panel waits while the page holds your changes to the records, or saves them. A line says so.
+  Save or discard those changes first.
+
+[Troubleshooting](../server/troubleshooting.md#a-convert-of-a-zone-that-the-api-refuses) explains
+each refusal of the server.
