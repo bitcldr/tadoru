@@ -291,6 +291,47 @@ pub struct StubRow {
     /// stub before its first refresh, for a stub whose route is not in force, and for a stub that
     /// is off.
     pub servers: Vec<StubServerRow>,
+    /// The last try of a learned stub that is on and that the refresh task follows, from its
+    /// report. Absent before the first try of this run of the server, and for a static stub.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub last_try: Option<LastTryRow>,
+    /// Whether a try of the stub runs. Absent where the refresh task does not follow the stub,
+    /// and for a static stub.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub running: Option<bool>,
+    /// The first time, in seconds since 1970, from which `POST /api/zones/{id}/refresh` can start
+    /// a try: a minute after the start of the last try, whatever started it. After the wall clock
+    /// moved back past that start, it reads the time of this read, while an ask can still meet
+    /// the minute for up to a minute. Absent where `last_try` and `running` are, and before the
+    /// first try starts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<u64>, nullable = false)]
+    pub next_refresh_at: Option<UnixSeconds>,
+}
+
+/// The last try of a learned stub that ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct LastTryRow {
+    /// When the try ended, in seconds since 1970.
+    #[schema(value_type = u64)]
+    pub at: UnixSeconds,
+    /// How it ended.
+    pub outcome: TryOutcome,
+    /// The words of the server, at most 512 bytes: the primary that answered and the servers that
+    /// it taught, or each primary and why it failed, such as a refusal or a timeout.
+    pub detail: String,
+}
+
+/// How a try of a learned stub ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TryOutcome {
+    /// A primary answered, and the stub keeps what it learned.
+    Succeeded,
+    /// No primary taught the stub anything, or what it learned was not kept.
+    Failed,
 }
 
 /// Where the servers of a stub zone come from.
@@ -470,7 +511,12 @@ pub async fn one(
                         let route = (in_force.revision == revision)
                             .then(|| in_force.stubs.get(&id))
                             .flatten();
-                        stub_row(stub, rule, route, std::time::SystemTime::now())
+                        let now = std::time::SystemTime::now();
+                        let mut row = stub_row(stub, rule, route, now);
+                        let tries = state.stub_refresh.as_ref().map(|refresh| refresh.tries());
+                        let tried = tries.as_ref().and_then(|tries| tries.stubs.get(&id));
+                        with_tries(&mut row, stub, tried, now);
+                        row
                     });
                 let zone = view
                     .snapshot
@@ -554,6 +600,32 @@ async fn journal_of(state: &ApiState, id: &zone::ZoneId) -> bool {
 fn rows(state: &ApiState, only: Option<&zone::ZoneId>) -> Result<(u64, Vec<ZoneRow>), Problem> {
     let view = view_of(state)?;
     Ok((view.snapshot.revision, rows_in(&view, only)?))
+}
+
+/// The tries of the learned stub `stub` that is on, from `tried`, the report of the refresh task,
+/// into `row`, with the time of the next refresh judged at `now`.
+fn with_tries(
+    row: &mut StubRow,
+    stub: &zone::StubZone,
+    tried: Option<&zone::StubTry>,
+    now: std::time::SystemTime,
+) {
+    let learned = matches!(stub.source(), zone::StubSource::Learned { .. });
+    let Some(tried) = tried.filter(|_| learned && stub.enabled()) else {
+        return;
+    };
+    row.last_try = tried.last_try.as_ref().map(|last| LastTryRow {
+        at: UnixSeconds::of(last.at()),
+        outcome: match last.outcome() {
+            zone::TryOutcome::Succeeded => TryOutcome::Succeeded,
+            zone::TryOutcome::Failed => TryOutcome::Failed,
+        },
+        detail: last.detail().to_owned(),
+    });
+    row.running = Some(tried.running);
+    row.next_refresh_at = tried
+        .next_refresh_at(now)
+        .map(crate::zone_refresh::seconds_up);
 }
 
 /// The rows of [`rows`], from `view`: the zones of an operator, and the stub zones, by id.
@@ -724,6 +796,9 @@ fn stub_row(
         refreshed: None,
         timers: None,
         servers: Vec::new(),
+        last_try: None,
+        running: None,
+        next_refresh_at: None,
     };
     if !stub.enabled() {
         return row(None);

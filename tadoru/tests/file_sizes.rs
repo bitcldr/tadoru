@@ -59,7 +59,7 @@ const PRODUCTION: &[(&str, usize)] = &[
     ("crates/state/src/backup.rs", 3297),
     ("crates/zone/src/lib.rs", 4393),
     ("tadoru/src/cli.rs", 6881),
-    ("tadoru/src/main.rs", 4566),
+    ("tadoru/src/main.rs", 4542),
 ];
 
 /// The files of library crates with an inline test module over the test bar, each with the lines

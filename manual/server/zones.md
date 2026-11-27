@@ -1568,6 +1568,29 @@ A stub with `enabled = false` keeps its `stub.zone` and its servers. It is not r
 answers no name, until it is turned on again. Then it serves those servers at once, and asks its
 primaries.
 
+`POST /api/zones/{id}/refresh` asks the primaries of a learned stub now, without waiting for the
+timers, such as after the servers of the other domain changed. It makes no revision. The body is
+empty, or `{}`. An ask starts a refresh at most once a minute. The minute counts from the start of
+the last try, whatever started it: the timers, a change of the configuration, or an ask. Inside that
+minute, and while a refresh runs, an ask starts nothing, and the answer gives the time from which
+an ask can start one. Where four refreshes already run, the ask waits, and the stub starts at the
+next free place. The answer is `202`, with `started`, `running`, `queued` and `next_refresh_at`. A
+refresh that runs past its minute answers `next_refresh_at` as now. So does a refresh that started
+before a change of the configuration changed the stub, because the stub as it is now has not
+started yet. Read the zone again for the result.
+
+`GET /api/zones/{id}` gives the tries of a learned stub that is on in `stub`: `last_try`, with when
+it ended, `succeeded` or `failed`, and the words of the server, at most 512 bytes; `running`; and
+`next_refresh_at`. The words name the primary that answered and the servers that it gave, or each
+primary and why it failed, such as a refusal or a timeout. The server keeps the tries in memory, so
+after a start they are absent until the first try. Where the wall clock moved back past the start
+of the last try, `next_refresh_at` reads the time of the read, while an ask can still meet the
+minute for up to a minute: the answer of that ask gives the true time, because the server measures
+the minute on a clock that does not move back. The same route answers on the socket for the
+server's own uid and root, and on a TCP [door](glossary.md#door) for the role `operator` or
+`admin`. A primary or a static stub has nothing to refresh, and
+[Troubleshooting](troubleshooting.md#a-refresh-of-a-stub-that-is-refused) has the refusals.
+
 `POST /api/zones` with `"kind": "stub"` makes a stub zone in one revision. With `servers`, each a
 name and its addresses where it is inside the zone, it writes `zone.toml` and a `records.zone` of
 those servers. That makes a static stub. With `primaries`, it writes `zone.toml` alone, and the stub

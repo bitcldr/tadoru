@@ -59,6 +59,7 @@ pub mod zone_convert;
 pub mod zone_freeze;
 pub mod zone_import;
 pub mod zone_records;
+pub mod zone_refresh;
 pub mod zones;
 
 use std::sync::Arc;
@@ -68,6 +69,7 @@ use config::{ConfigManager, Live};
 
 pub use guard::{Door, FromDoor};
 pub use problem::Problem;
+pub use zone_refresh::StubRefresh;
 
 /// Everything a handler needs. Cheap to clone: four pointers.
 #[derive(Clone)]
@@ -210,6 +212,11 @@ pub struct ApiState {
     /// Empty where nothing flattens, as in a state built
     /// by hand.
     pub anames: Published<tadoru_core::AnameReport>,
+    /// The asks to the refresh task of the stub zones that learn their servers, and the report of
+    /// their tries, for `POST /api/zones/{id}/refresh` and `GET /api/zones/{id}`. `None` where
+    /// nothing refreshes, as in a state built by hand: the refresh then answers 503, and the read
+    /// shows no try.
+    pub stub_refresh: Option<StubRefresh>,
     /// What the binary knows about itself, for `GET /api/info`.
     /// `None` where the state is built by hand, and then
     /// the route answers 503.
@@ -1188,6 +1195,7 @@ pub(crate) mod testing {
             listener_devices: None,
             node_secrets: None,
             stubs_in_force: Published::default(),
+            stub_refresh: None,
             anames: Published::default(),
             info: None,
             serving: None,
@@ -1476,6 +1484,7 @@ pub(crate) mod testing {
             listener_devices: None,
             node_secrets: None,
             stubs_in_force: Published::default(),
+            stub_refresh: None,
             anames: Published::default(),
             info: None,
             serving: None,

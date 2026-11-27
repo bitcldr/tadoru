@@ -64,7 +64,7 @@ use resolver::{Resolution, RetryPolicy, Upstream, UpstreamClient};
 use tasks::{ended, unix_time};
 
 use host_name::read_host_name;
-use zone_handles::{ZoneHandles, aname_handles, zone_handles};
+use zone_handles::{ZoneHandles, aname_handles, refresh_handles, zone_handles};
 
 /// The cap of a UDP answer that each listener passes, the largest datagram that a socket of this
 /// server reads. Each query lowers it to `edns_answer_payload` of the revision that answers it.
@@ -799,7 +799,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     if let Some(signal) = stops.pending() {
         return stopped_early(&signal, &stops, opened.runtime, path.telemetry);
     }
-    watch_learned(&opened.runtime, &path, &reloading);
+    let stub_refresh = watch_learned(&opened.runtime, &path, &reloading);
 
     if reloading.listeners.serving() == 0 {
         return Err("no listener was started".into());
@@ -813,6 +813,7 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
         manager,
         loaded,
         prune_warnings,
+        stub_refresh,
         &roots,
         &logged.pipe,
         &mut stops,
@@ -1615,8 +1616,12 @@ fn settle_zones(manager: &config::ConfigManager) {
 /// The refresh of the stub zones that learn their servers, once the start published its revision.
 /// Each commit of the start loaded what the stubs kept in `stub.zone`, so a restart does not wait
 /// for a primary, and the task follows from the last of them. It gets the client of the walk, with
-/// the case marks and the sockets of the run.
-fn watch_learned(runtime: &tokio::runtime::Runtime, path: &QueryPath, reloading: &Reloading) {
+/// the case marks and the sockets of the run. Gives the API's ends of its asks and its report.
+fn watch_learned(
+    runtime: &tokio::runtime::Runtime,
+    path: &QueryPath,
+    reloading: &Reloading,
+) -> api::StubRefresh {
     let (marks, sockets) = {
         let walking = reloading
             .reload
@@ -1626,17 +1631,17 @@ fn watch_learned(runtime: &tokio::runtime::Runtime, path: &QueryPath, reloading:
         (Arc::clone(&walking.case_marks), walking.sockets.clone())
     };
     let _runtime = runtime.enter();
-    // No route asks yet, so the sender goes, and the arm of the asks never runs.
-    let (_, asks) = tokio::sync::mpsc::channel(learned::ASKS);
+    let (stub_refresh, asks) = refresh_handles();
     learned::watch(
         path.service.clone(),
         &reloading.live,
         &reloading.reload.learned,
-        learned::Asks::new(asks, Arc::default()),
+        asks,
         move |snapshot: &config::Snapshot| {
             outbound_client(&snapshot.server, &snapshot.node, &sockets, &marks)
         },
     );
+    stub_refresh
 }
 
 /// The rest of the start once nothing can return early, `run`, and the stop.
@@ -1653,6 +1658,7 @@ fn serve_and_stop(
     manager: Arc<config::ConfigManager>,
     loaded: blocklist_sources::ArrivedAt,
     prune_warnings: record_prune::Warnings,
+    stub_refresh: api::StubRefresh,
     roots: &Roots,
     pipe: &logging::Pipe,
     stops: &mut Stops,
@@ -1747,7 +1753,7 @@ fn serve_and_stop(
                 secrets: secret_tasks.secret_health,
                 node_secrets: secret_tasks.secret_control,
                 listeners: &reloading.listeners,
-                zones: zone_handles(&path.service, reloading.aname_read),
+                zones: zone_handles(&path.service, reloading.aname_read, stub_refresh),
                 started,
                 update_check: reloading.reload.release_check.as_ref(),
                 serving: Arc::clone(&reloading.reload.serving),
@@ -3700,7 +3706,7 @@ async fn run(
         secrets,
         node_secrets,
         listeners,
-        zones: (stubs_in_force, anames),
+        zones: (stubs_in_force, anames, stub_refresh),
         started,
         update_check,
         serving,
@@ -3803,6 +3809,7 @@ async fn run(
         node_secrets: Some(node_secrets),
         stubs_in_force,
         anames,
+        stub_refresh: Some(stub_refresh),
         info: Some(Arc::new(process(
             started,
             update_check.map(release_check::ReleaseCheck::slot),

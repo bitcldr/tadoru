@@ -94,6 +94,7 @@ fn admin_state(dir: &Path, control: SecretControl) -> (api::ApiState, String) {
         listener_devices: None,
         node_secrets: Some(control),
         stubs_in_force: api::Published::default(),
+        stub_refresh: None,
         anames: api::Published::default(),
         info: None,
         serving: None,

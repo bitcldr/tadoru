@@ -638,6 +638,27 @@ A stub turned off still counts against a zone, so turning the stub off does not 
 the zone`. A dynamic update that deletes the cut over a stub is refused with `inside the zone`, and
 the zone keeps the cut. Delete the stub first, and then send the update.
 
+## A refresh of a stub that is refused
+
+`POST /api/zones/{id}/refresh` asks the primaries of a learned stub now. It starts nothing where it
+is refused, and the `type` in the answer says why:
+
+| Status | `type`                | Means                                                                                            | Do                                                                                                                           |
+| ------ | --------------------- | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| 400    | `bad-request`         | The path does not name the id of a zone                                                          | Use the id of `GET /api/zones`                                                                                               |
+| 400    | `unreadable-body`     | The body is not JSON                                                                             | Send no body, or `{}`                                                                                                        |
+| 404    | `not-found`           | No zone and no stub has this id                                                                  | Use the id of `GET /api/zones`                                                                                               |
+| 409    | `zone-kind`           | A primary zone, which holds its own records and needs no refresh, or a static stub               | A static stub takes a refresh once `zone.toml` gives it `primaries`                                                          |
+| 409    | `zone-off`            | `zone.toml` turns the stub off, so it has no route and no refresh                                | Turn it on. It then asks its primaries at once                                                                               |
+| 409    | `zone-pending`        | The server does not follow the stub yet, as for a moment after a change                          | Ask again. Where it stays, the log line `the stub.zone of a stub zone that changed stays, and the task tries again` says why |
+| 415    | `wrong-content-type`  | A body without `content-type: application/json`                                                  | Send the header with the body, or send no body                                                                               |
+| 422    | `unreadable-body`     | The body holds a key, such as `full`, which this build does not take, or it is not a JSON object | Send no body, or `{}`                                                                                                        |
+| 503    | `refresh-not-running` | No task refreshes the stubs                                                                      | Read the log for why that task ended. A restart starts it again                                                              |
+| 503    | `refresh-busy`        | The queue of asks is full, or the task did not answer within 2 seconds                           | Ask again. Nothing started                                                                                                   |
+
+An ask inside the minute after the start of the last try, or while a refresh runs, is no refusal.
+It answers `202` with `started` false, and `next_refresh_at` says when an ask can start one.
+
 ## A zone of yours at `localhost`
 
 `localhost` is the one name your own zone cannot take over. A zone whose name is `localhost`, or any

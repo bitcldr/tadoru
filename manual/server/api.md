@@ -2646,6 +2646,55 @@ curl -s -X POST --unix-socket $S -H "$A" \
 }
 ```
 
+### POST /api/zones/{id}/refresh
+
+Refresh a stub zone that learns its servers now: ask its primaries the questions of its timers
+before the timers say, at most once a minute.
+
+The minute counts from the start of the last try, whatever started it: the timers, a revision
+or an ask. Inside it, and while a refresh of the zone runs, an ask starts nothing. The answer
+says what the ask did. Read the zone again for the result.
+
+Role: `operator` or `admin`, or the server's own uid or root on the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `application/json` | [`RefreshBody`](#schema-refreshbody) | no | Optional: empty, or the JSON object `{}`. Any key is refused |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 202 | [`RefreshAsked`](#schema-refreshasked) as `application/json` | The refresh task took the ask. `started` says whether it started a refresh, `running` whether one runs, and `queued` whether the zone waits for a free place |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone (`bad-request`), or the body is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator and no stub zone with this id |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A primary zone or a static stub, which has nothing to refresh (`zone-kind`). Or `zone.toml` turns the stub off, so it has no route and no refresh (`zone-off`). Or the refresh task does not follow the zone yet, as for a moment after a revision, or waits to forget it (`zone-pending`): ask again |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | A body without the JSON content type |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body holds a key, such as `full`, which this build does not take, or it is not a JSON object (`unreadable-body`) |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet. Or no refresh task runs (`refresh-not-running`). Or the queue of asks is full, or the task did not answer within 2 seconds (`refresh-busy`): nothing started, so ask again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{}' \
+  http://localhost/api/zones/{id}/refresh
+```
+
+```json
+{
+  "next_refresh_at": 1795680060,
+  "queued": false,
+  "running": true,
+  "started": true,
+  "zone": "corp-example"
+}
+```
+
 ### POST /api/zones/{id}/thaw
 
 Thaw a zone: read its files from the configuration root, check them, and serve them as a new
@@ -5944,6 +5993,18 @@ What the last pass over one source did.
 | `succeeded_at` | integer | no | When the source itself last answered, in seconds since the epoch. A 304 counts, because the origin answered. A recompile of the stored body does not: nothing was asked of the source, and counting it would report a host that has been down for a week as fresh. |
 | `unreached` | [`UnreachedKind`](#schema-unreachedkind) | no | Why that pass reached no body, by kind, for every role: `inside` (an address inside this network, which a source reaches only with `private = true`), `redirected_inside`, `forbidden` (an address no source reaches), `unresolved`, `unconnected`, `proxy`, `status`, `redirects`, `answer`, `file` or `defect`. Absent where the pass kept a body, where a gate refused it, and for a record of a build before the kinds. The set of words is closed. |
 
+<a id="schema-lasttryrow"></a>
+
+### LastTryRow
+
+The last try of a learned stub that ended.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `at` | integer | yes | When the try ended, in seconds since 1970. |
+| `detail` | string | yes | The words of the server, at most 512 bytes: the primary that answered and the servers that it taught, or each primary and why it failed, such as a refusal or a timeout. |
+| `outcome` | [`TryOutcome`](#schema-tryoutcome) | yes | How it ended. |
+
 <a id="schema-latency"></a>
 
 ### Latency
@@ -6985,6 +7046,29 @@ What a refresh of every source did, source by source, in the order of `blocking.
 | --- | --- | --- | --- |
 | `sources` | array of [`SourceRun`](#schema-sourcerun) | yes | One entry for each source that the running configuration named when the run started. A source that the configuration gained during the run is not here: the pass on the timer reads it after the run. |
 
+<a id="schema-refreshasked"></a>
+
+### RefreshAsked
+
+What an ask to refresh a stub zone did.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `next_refresh_at` | integer | no | The first time, in seconds since 1970, from which an ask can start a refresh: a minute after the start of the last try, whatever started it. Inside that minute it is ahead of now. A refresh that runs past the minute gives now, and so does a refresh that started before a revision changed the stub, whose new start has not come yet. Absent where `queued` is true, because the try has not started. |
+| `queued` | boolean | yes | Whether the ask waits for a free place, because all four refreshes that run at once run. The refresh starts at the next free place. |
+| `running` | boolean | yes | Whether a refresh of the zone runs as the task answers. |
+| `started` | boolean | yes | Whether this ask started a refresh. |
+| `zone` | string | yes | The id of the zone. |
+
+<a id="schema-refreshbody"></a>
+
+### RefreshBody
+
+The body of an ask: empty, or the JSON object `{}`. It takes no key yet. The route reads a JSON
+object, so another JSON value, such as `[]`, is refused as a key is.
+
+No fields.
+
 <a id="schema-replaceitem"></a>
 
 ### ReplaceItem
@@ -7576,10 +7660,13 @@ The servers of a stub zone, and where its last refresh stands.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `dnssec` | [`StubDnssec`](#schema-stubdnssec) | yes | The `dnssec` setting of this stub in `zone.toml`: `validate` where the file has no such key. It is a setting, not the whole effect: an insecure `[[forward]]` or stub above this one turns validation off for the names below it, whatever this says. |
+| `last_try` | [`LastTryRow`](#schema-lasttryrow) | no | The last try of a learned stub that is on and that the refresh task follows, from its report. Absent before the first try of this run of the server, and for a static stub. |
 | `learned_from` | array of string | no | The primaries that the servers below were learned from. They differ from `primaries` for a moment after a revision changes them, until the refresh task forgets the old servers. Empty where `refreshed` is absent. |
+| `next_refresh_at` | integer | no | The first time, in seconds since 1970, from which `POST /api/zones/{id}/refresh` can start a try: a minute after the start of the last try, whatever started it. After the wall clock moved back past that start, it reads the time of this read, while an ask can still meet the minute for up to a minute. Absent where `last_try` and `running` are, and before the first try starts. |
 | `primaries` | array of string | no | The primaries that a learned stub asks, as `zone.toml` names them. Empty for a static stub. |
 | `rebind_protection` | boolean | yes | The `rebind_protection` setting of this stub in `zone.toml`: `true` where the file has no such key. It has effect only while the rebinding check of `server.toml` is on. |
 | `refreshed` | integer | no | When the last refresh that worked was, in seconds since 1970. Absent before the first, and for a static stub. |
+| `running` | boolean | no | Whether a try of the stub runs. Absent where the refresh task does not follow the stub, and for a static stub. |
 | `servers` | array of [`StubServerRow`](#schema-stubserverrow) | yes | The servers that the walk starts at: the NS set and the addresses. Empty for a learned stub before its first refresh, for a stub whose route is not in force, and for a stub that is off. |
 | `source` | [`StubKind`](#schema-stubkind) | yes | Where the servers come from. |
 | `state` | [`StubState`](#schema-stubstate) | no | Where the last refresh of the route in force stands now, read from the clock at each request, or `pending` for a stub whose route is not in force yet. Absent for a static stub whose route is in force, and for a stub that `zone.toml` turns off, which has no route and no refresh. |
@@ -7818,6 +7905,14 @@ transfer the zone.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `from` | array of string | yes | The networks that a client comes from, in the order of the file: 1 to 64, each an address alone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`. |
+
+<a id="schema-tryoutcome"></a>
+
+### TryOutcome
+
+How a try of a learned stub ended.
+
+One of `succeeded`, `failed`.
 
 <a id="schema-unfithealth"></a>
 
