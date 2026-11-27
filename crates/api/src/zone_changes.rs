@@ -256,44 +256,17 @@ fn new_zone(
         )
     };
     // The kind first, from which keys are there, so each refusal speaks of the kind asked for.
-    let made = kind_of(asked).map_err(unusable)?;
-    // Then the bounds of the lists of that kind, before anything reads them.
-    match made {
-        Made::Primary { addresses } if addresses.len() > config::zone_defaults::MAX_ADDRESSES => {
+    let made = KindKeys::of_new(asked).made().map_err(unusable)?;
+    // Then the bounds of the lists of that kind, before anything reads them. Too many addresses
+    // of a primary are a refusal of the defaults here, as they were before the convert.
+    match bound_of(made) {
+        Some(Bound::Addresses(count)) => {
             return Err(new_zone_refused(
-                &config::zone_defaults::NewZoneError::TooManyAddresses {
-                    count: addresses.len(),
-                },
+                &config::zone_defaults::NewZoneError::TooManyAddresses { count },
             ));
         }
-        Made::Learned(primaries) if primaries.len() > config::Server::MAX_DESTINATIONS => {
-            return Err(unusable(format!(
-                "it names {} primaries, and a stub holds {}",
-                primaries.len(),
-                config::Server::MAX_DESTINATIONS
-            )));
-        }
-        Made::Static(servers) => {
-            if servers.len() > zone::MAX_STUB_SERVERS {
-                return Err(unusable(format!(
-                    "it names {} servers, and a stub holds {}",
-                    servers.len(),
-                    zone::MAX_STUB_SERVERS
-                )));
-            }
-            if let Some(server) = servers
-                .iter()
-                .find(|server| server.addresses.len() > zone::MAX_STUB_ADDRESSES)
-            {
-                return Err(unusable(format!(
-                    "the server {:?} has {} addresses, and a server of a stub has {}",
-                    server.name,
-                    server.addresses.len(),
-                    zone::MAX_STUB_ADDRESSES
-                )));
-            }
-        }
-        Made::Primary { .. } | Made::Learned(_) => {}
+        Some(bound) => return Err(unusable(bound.words())),
+        None => {}
     }
     let id = zone::ZoneId::new(&asked.id)
         .map_err(|why| unusable(format!("{:?} is not the id of a zone: {why}", asked.id)))?;
@@ -347,36 +320,47 @@ fn new_zone(
                 toml_edit::Value::from(toml_edit::Array::from_iter(primaries.iter()))
             ),
         )],
-        Made::Static(servers) => {
-            let defaults = snapshot.server.zone_defaults();
-            let ttl = defaults.default_ttl();
-            // The NS set at `ns_ttl` where `[zones]` names one, and else at `$TTL`, as before the
-            // key. The addresses keep `default_ttl`.
-            let ns = defaults
-                .ns_ttl()
-                .map_or_else(String::new, |ttl| format!(" {ttl}"));
-            let mut records = format!("$TTL {ttl}\n");
-            for server in servers {
-                let name = name_of("the server ", &server.name).map_err(unusable)?;
-                records.push_str(&format!("{apex}{ns} IN NS {name}\n"));
-                for address in &server.addresses {
-                    let rtype = if address.is_ipv4() { "A" } else { "AAAA" };
-                    records.push_str(&format!("{name} IN {rtype} {address}\n"));
-                }
-            }
-            vec![
-                file(config::zones::META, meta_text(&asked.name, "stub", None)),
-                file(config::zones::RECORDS, records),
-            ]
-        }
+        Made::Static(servers) => vec![
+            file(config::zones::META, meta_text(&asked.name, "stub", None)),
+            file(
+                config::zones::RECORDS,
+                static_records(snapshot, &apex, servers).map_err(unusable)?,
+            ),
+        ],
     };
     Ok(config::Payload::Batch(files))
+}
+
+/// The `records.zone` of a static stub of `apex` with `servers`, from the defaults of `snapshot`:
+/// the NS set of the apex, and the addresses of each server. Or why a server is no name.
+pub(crate) fn static_records(
+    snapshot: &config::Snapshot,
+    apex: &dns_proto::Name<'_>,
+    servers: &[NewStubServer],
+) -> Result<String, String> {
+    let defaults = snapshot.server.zone_defaults();
+    let ttl = defaults.default_ttl();
+    // The NS set at `ns_ttl` where `[zones]` names one, and else at `$TTL`, as before the key. The
+    // addresses keep `default_ttl`.
+    let ns = defaults
+        .ns_ttl()
+        .map_or_else(String::new, |ttl| format!(" {ttl}"));
+    let mut records = format!("$TTL {ttl}\n");
+    for server in servers {
+        let name = name_of("the server ", &server.name)?;
+        records.push_str(&format!("{apex}{ns} IN NS {name}\n"));
+        for address in &server.addresses {
+            let rtype = if address.is_ipv4() { "A" } else { "AAAA" };
+            records.push_str(&format!("{name} IN {rtype} {address}\n"));
+        }
+    }
+    Ok(records)
 }
 
 /// The name of `text`, absolute, or why it is none, its words after `what`. A name outside ASCII
 /// is refused rather than written as its octets: a label outside ASCII is an A-label in the DNS,
 /// and this server does not convert one.
-fn name_of(what: &str, text: &str) -> Result<dns_proto::Name<'static>, String> {
+pub(crate) fn name_of(what: &str, text: &str) -> Result<dns_proto::Name<'static>, String> {
     if !text.is_ascii() {
         return Err(format!(
             "{what}{text:?} holds a character outside ASCII. Write each label outside ASCII as \
@@ -388,7 +372,7 @@ fn name_of(what: &str, text: &str) -> Result<dns_proto::Name<'static>, String> {
 
 /// Which zone a request makes, from the keys it holds, with the lists of its kind.
 #[derive(Debug, Clone, Copy)]
-enum Made<'a> {
+pub(crate) enum Made<'a> {
     /// A primary, from the defaults, with the addresses of its name server.
     Primary { addresses: &'a [std::net::IpAddr] },
     /// A stub that learns its servers from these primaries.
@@ -397,45 +381,133 @@ enum Made<'a> {
     Static(&'a [NewStubServer]),
 }
 
-/// The zone that `asked` makes, or why its keys make none. A key counts where it is there, an
-/// empty list included: a key of a stub on a primary, a key of a primary on a stub, a stub with
-/// both `primaries` and `servers` or with neither, and an empty list of a stub.
-fn kind_of(asked: &NewZone) -> Result<Made<'_>, String> {
-    let stub_keys = asked.primaries.is_some() || asked.servers.is_some();
-    let primary_keys = asked.name_server.is_some() || asked.addresses.is_some();
-    match asked.kind {
-        NewZoneKind::Primary if stub_keys => Err(String::from(
-            "it names primaries or servers, the keys of a stub, and the zone is a primary. Set \
-             \"kind\": \"stub\", or leave them out",
-        )),
-        NewZoneKind::Primary => Ok(Made::Primary {
-            addresses: asked.addresses.as_deref().unwrap_or_default(),
-        }),
-        NewZoneKind::Stub if primary_keys => Err(String::from(
-            "it names name_server or addresses, the keys of a primary, and the zone is a stub. \
-             Write the servers of the stub in servers, or its primaries in primaries",
-        )),
-        NewZoneKind::Stub if asked.serial.is_some() => Err(String::from(
-            "it names serial, a key of a primary, and a stub moves no serial. Leave it out",
-        )),
-        NewZoneKind::Stub => match (asked.primaries.as_deref(), asked.servers.as_deref()) {
-            (Some([]), None) => Err(String::from(
-                "its primaries hold no address, and a stub that learns its servers needs one",
+/// The keys of a body that say what kind of zone it makes, for `POST /api/zones` and for a
+/// convert. Each body fills it by hand: `#[serde(flatten)]` does not work with
+/// `deny_unknown_fields`. A key is `Some` where the body holds it, an empty list included.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct KindKeys<'a> {
+    pub(crate) kind: NewZoneKind,
+    pub(crate) name_server: Option<&'a str>,
+    pub(crate) addresses: Option<&'a [std::net::IpAddr]>,
+    pub(crate) primaries: Option<&'a [String]>,
+    pub(crate) servers: Option<&'a [NewStubServer]>,
+    pub(crate) serial: Option<SerialScheme>,
+}
+
+impl<'a> KindKeys<'a> {
+    /// The keys of `asked`.
+    fn of_new(asked: &'a NewZone) -> Self {
+        Self {
+            kind: asked.kind,
+            name_server: asked.name_server.as_deref(),
+            addresses: asked.addresses.as_deref(),
+            primaries: asked.primaries.as_deref(),
+            servers: asked.servers.as_deref(),
+            serial: asked.serial,
+        }
+    }
+
+    /// The zone that these keys make, or why they make none. A key counts where it is there, an
+    /// empty list included: a key of a stub on a primary, a key of a primary on a stub, a stub with
+    /// both `primaries` and `servers` or with neither, and an empty list of a stub.
+    pub(crate) fn made(&self) -> Result<Made<'a>, String> {
+        let stub_keys = self.primaries.is_some() || self.servers.is_some();
+        let primary_keys = self.name_server.is_some() || self.addresses.is_some();
+        match self.kind {
+            NewZoneKind::Primary if stub_keys => Err(String::from(
+                "it names primaries or servers, the keys of a stub, and the zone is a primary. \
+                 Set \"kind\": \"stub\", or leave them out",
             )),
-            (None, Some([])) => Err(String::from(
-                "its servers hold no server, and a static stub needs one",
+            NewZoneKind::Primary => Ok(Made::Primary {
+                addresses: self.addresses.unwrap_or_default(),
+            }),
+            NewZoneKind::Stub if primary_keys => Err(String::from(
+                "it names name_server or addresses, the keys of a primary, and the zone is a \
+                 stub. Write the servers of the stub in servers, or its primaries in primaries",
             )),
-            (Some(primaries), None) => Ok(Made::Learned(primaries)),
-            (None, Some(servers)) => Ok(Made::Static(servers)),
-            (Some(_), Some(_)) => Err(String::from(
-                "it names both primaries and servers, and a stub either learns its servers from \
-                 its primaries or keeps them in records.zone",
+            NewZoneKind::Stub if self.serial.is_some() => Err(String::from(
+                "it names serial, a key of a primary, and a stub moves no serial. Leave it out",
             )),
-            (None, None) => Err(String::from(
-                "it names no primaries and no servers, and a stub needs one of them: the \
-                 primaries to learn its servers from, or the servers to keep",
-            )),
-        },
+            NewZoneKind::Stub => match (self.primaries, self.servers) {
+                (Some([]), None) => Err(String::from(
+                    "its primaries hold no address, and a stub that learns its servers needs one",
+                )),
+                (None, Some([])) => Err(String::from(
+                    "its servers hold no server, and a static stub needs one",
+                )),
+                (Some(primaries), None) => Ok(Made::Learned(primaries)),
+                (None, Some(servers)) => Ok(Made::Static(servers)),
+                (Some(_), Some(_)) => Err(String::from(
+                    "it names both primaries and servers, and a stub either learns its servers \
+                     from its primaries or keeps them in records.zone",
+                )),
+                (None, None) => Err(String::from(
+                    "it names no primaries and no servers, and a stub needs one of them: the \
+                     primaries to learn its servers from, or the servers to keep",
+                )),
+            },
+        }
+    }
+}
+
+/// A list of a zone that passes its bound.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Bound {
+    /// This many addresses of the name server of a primary, past
+    /// [`config::zone_defaults::MAX_ADDRESSES`].
+    Addresses(usize),
+    /// This many primaries of a stub, past [`config::Server::MAX_DESTINATIONS`].
+    Primaries(usize),
+    /// This many servers of a stub, past [`zone::MAX_STUB_SERVERS`].
+    Servers(usize),
+    /// The server `name` of a stub with `count` addresses, past [`zone::MAX_STUB_ADDRESSES`].
+    ServerAddresses { name: String, count: usize },
+}
+
+impl Bound {
+    /// The words of the refusal.
+    pub(crate) fn words(&self) -> String {
+        match self {
+            Self::Addresses(count) => {
+                config::zone_defaults::NewZoneError::TooManyAddresses { count: *count }.to_string()
+            }
+            Self::Primaries(count) => format!(
+                "it names {count} primaries, and a stub holds {}",
+                config::Server::MAX_DESTINATIONS
+            ),
+            Self::Servers(count) => format!(
+                "it names {count} servers, and a stub holds {}",
+                zone::MAX_STUB_SERVERS
+            ),
+            Self::ServerAddresses { name, count } => format!(
+                "the server {name:?} has {count} addresses, and a server of a stub has {}",
+                zone::MAX_STUB_ADDRESSES
+            ),
+        }
+    }
+}
+
+/// The first list of `made` that passes its bound, or `None`. It runs before anything reads the
+/// lists, the text of the defaults included.
+pub(crate) fn bound_of(made: Made<'_>) -> Option<Bound> {
+    match made {
+        Made::Primary { addresses } if addresses.len() > config::zone_defaults::MAX_ADDRESSES => {
+            Some(Bound::Addresses(addresses.len()))
+        }
+        Made::Learned(primaries) if primaries.len() > config::Server::MAX_DESTINATIONS => {
+            Some(Bound::Primaries(primaries.len()))
+        }
+        Made::Static(servers) if servers.len() > zone::MAX_STUB_SERVERS => {
+            Some(Bound::Servers(servers.len()))
+        }
+        Made::Static(servers) => servers
+            .iter()
+            .find(|server| server.addresses.len() > zone::MAX_STUB_ADDRESSES)
+            .map(|server| Bound::ServerAddresses {
+                name: server.name.clone(),
+                count: server.addresses.len(),
+            }),
+        Made::Primary { .. } | Made::Learned(_) => None,
     }
 }
 
@@ -664,12 +736,7 @@ pub async fn delete(
         }
         // The files that the revision of the check holds, which the applier deletes only where
         // that revision still runs.
-        let config = std::sync::Arc::clone(&state.config);
-        let listing = tokio::task::spawn_blocking(move || config.recorded_files(base));
-        let Ok(listed) = tokio::time::timeout_at(deadline, listing).await else {
-            return crate::routes::out_of_time().into_response();
-        };
-        let files: Vec<PathBuf> = match listed {
+        let files: Vec<PathBuf> = match recorded_files(&state, base, deadline).await {
             Ok(Ok(Some(paths))) => paths
                 .into_iter()
                 .filter(|path| path.parent() == Some(directory.as_path()))
@@ -678,7 +745,7 @@ pub async fn delete(
                 return unlisted(&format!("revision {base} has no record that reads"));
             }
             Ok(Err(error)) => return unlisted(&error.to_string()),
-            Err(error) => return unlisted(&crate::problem::ended(&error).to_string()),
+            Err(answer) => return answer,
         };
         let payload = config::Payload::Batch(
             files
@@ -722,9 +789,26 @@ pub(crate) fn operator_zone(snapshot: &config::Snapshot, id: &zone::ZoneId) -> b
         .any(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id)
 }
 
+/// Every file that the record of revision `base` holds, read on a blocking thread by `deadline`,
+/// as the ledger answers: `None` where no record of `base` reads. A read that runs out of time, or
+/// whose task ends without an answer, is its own answer.
+pub(crate) async fn recorded_files(
+    state: &ApiState,
+    base: u64,
+    deadline: tokio::time::Instant,
+) -> Result<Result<Option<Vec<PathBuf>>, config::CommandError>, axum::response::Response> {
+    let config = std::sync::Arc::clone(&state.config);
+    let listing = tokio::task::spawn_blocking(move || config.recorded_files(base));
+    match tokio::time::timeout_at(deadline, listing).await {
+        Ok(Ok(listed)) => Ok(listed),
+        Ok(Err(error)) => Err(unlisted(&crate::problem::ended(&error).to_string())),
+        Err(_) => Err(crate::routes::out_of_time().into_response()),
+    }
+}
+
 /// The answer where the files of a zone cannot be listed: a 500, and nothing is submitted. A
 /// guess at the files could delete less than the zone.
-fn unlisted(why: &str) -> axum::response::Response {
+pub(crate) fn unlisted(why: &str) -> axum::response::Response {
     Problem::new(
         StatusCode::INTERNAL_SERVER_ERROR,
         "storage",
@@ -936,6 +1020,11 @@ mod stub_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "zone_changes/serial_tests.rs"]
 mod serial_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "zone_changes/kind_keys_tests.rs"]
+mod kind_keys_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
