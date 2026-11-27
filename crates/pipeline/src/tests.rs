@@ -19,11 +19,13 @@ mod reflection;
 mod walk_groups;
 
 use super::*;
+// The crate root holds a module of this name, which an import of its own shadows here.
 use crate::chase::{
     Chain, ChaseHold, Cut, MAX_CHAIN, MAX_DNAME_PROBES, Rebound, Rewrites, dname_rewrites,
     ended_in_zone, held_to_stops, joined_chain, upstream_of_walk,
 };
 use std::net::SocketAddr;
+use tadoru_core::cached;
 // Only the tests that need debug assertions read these.
 #[cfg(debug_assertions)]
 use crate::chase::{ChaseState, alias_step, chain_failure, held_within, kept_before};
