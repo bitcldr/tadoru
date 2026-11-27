@@ -108,14 +108,17 @@ impl Preview {
     /// the ledger: it could not write its copies, or the dry run of the witness refused before it
     /// made them. No line where `retry`, since a run of the same archive takes every stub as a
     /// warning, and none where the running revision holds no stub zone. Gives back `false`, the
-    /// answer to whether a stub refuses the run, since it judges none.
+    /// answer to whether a stub refuses the run, since it judges none. Whether the revision holds a
+    /// stub is read from its directory alone ([`config::StubAtRestore::possible`]), as no database
+    /// of the node opens here: a zone that the record of the revision holds and its directory lost,
+    /// which the run with `--yes` still judges, gets no line.
     pub(super) fn stubs_unjudged(
         &self,
         roots: &Roots,
         retry: bool,
         report: &mut dyn std::io::Write,
     ) -> Result<bool, String> {
-        if retry || !runs_a_stub(&roots.state.path) {
+        if retry || !config::StubAtRestore::possible(&roots.state.path) {
             return Ok(false);
         }
         let line = match self.ledger {
@@ -134,57 +137,6 @@ impl Preview {
             .map(|()| false)
             .map_err(|error| format!("the preview failed: {error}"))
     }
-}
-
-/// Whether the running revision of `state_root` can hold a stub zone, read from the files of its
-/// generation alone, so it opens no database. As the check of the stubs of a restore, a zone whose
-/// `zone.toml` is missing or does not read can be a stub, and so can each zone where a folder or
-/// an entry does not read. Only a pointer that names no revision, a generation with no `zones`
-/// folder, and zones whose kind reads as another are no stub.
-fn runs_a_stub(state_root: &Path) -> bool {
-    let generations = config::Generations::new(state_root);
-    let revision = match generations.current() {
-        Ok(Some(revision)) => revision,
-        Ok(None) => return false,
-        Err(_) => return true,
-    };
-    let generation = generations.directory(revision);
-    if !std::fs::symlink_metadata(&generation).is_ok_and(|found| found.is_dir()) {
-        return true;
-    }
-    let zones = generation.join(zone_store::zones::DIR);
-    let entries = match std::fs::read_dir(&zones) {
-        Ok(entries) => entries,
-        Err(_) => {
-            return !matches!(
-                std::fs::symlink_metadata(&zones),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound
-            );
-        }
-    };
-    for entry in entries {
-        let Ok(entry) = entry else {
-            return true;
-        };
-        // As the check lists them: a name that is no zone id is no zone.
-        let named = entry.file_name();
-        if named
-            .to_str()
-            .and_then(|name| zone::ZoneId::new(name).ok())
-            .is_none()
-        {
-            continue;
-        }
-        let stub = match std::fs::read_to_string(entry.path().join(config::zones::META)) {
-            Ok(text) => toml::from_str::<config::raw::Zone>(&text)
-                .map_or(true, |zone| zone.kind.as_deref() == Some("stub")),
-            Err(_) => true,
-        };
-        if stub {
-            return true;
-        }
-    }
-    false
 }
 
 /// The scratch copy of the ledger of this node, for the judgment of the frozen journals.

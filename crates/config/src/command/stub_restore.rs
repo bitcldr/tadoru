@@ -22,6 +22,41 @@ pub enum StubAtRestore {
     Changed { trace: String, primary: bool },
 }
 
+impl StubAtRestore {
+    /// Whether the running revision of the state root `state_root` can hold a stub zone, read as
+    /// [`StoppedHandle::stubs_at_restore`] reads a revision whose record it cannot read: from the
+    /// zones of its directory, each through held directories with no link followed, and from a
+    /// `zone.toml` that is a regular file within its bound. A zone whose `zone.toml` does not read
+    /// can be a stub, and so can each zone where the directory of the revision or of its zones does
+    /// not read. It opens no database, so the dry run of a restore asks it where it holds no copy of
+    /// the ledger to judge the stubs over. `false` where no revision runs, or its directory holds
+    /// no `zones`.
+    ///
+    /// It reads the directory alone. Where the ledger reads, the check takes the zones of the record
+    /// of the revision instead, with the digest of each file. So a zone that the record holds and
+    /// the directory lost, or a `zone.toml` of a stub that was written over to read as another kind,
+    /// is no stub here and one there. Without a database, nothing here can know it.
+    pub fn possible(state_root: &Path) -> bool {
+        use super::hand_edit::{Running, kind_in_directory};
+        let generations = crate::generation::Generations::new(state_root);
+        let revision = match generations.current() {
+            Ok(Some(revision)) => revision,
+            Ok(None) => return false,
+            Err(_) => return true,
+        };
+        let directory = generations.directory(revision);
+        let Ok(ids) = zones_in(&directory) else {
+            return true;
+        };
+        ids.iter().any(|id| {
+            !matches!(
+                kind_in_directory(&directory, id),
+                None | Some(Running::Primary)
+            )
+        })
+    }
+}
+
 impl StoppedHandle<'_> {
     /// Each stub zone of the running revision that the restore of the generation in the directory
     /// `restored` drops, leaves as it is, or changes while a trace of a journal stands under its id

@@ -341,15 +341,37 @@ fn a_dry_run_says_where_it_did_not_judge_the_stubs() {
 }
 
 /// A dry run that judged no stub zone says nothing of the stubs where the running revision holds
-/// none, and where the mark of the same archive is here, since that run takes each stub as a
-/// warning. The control is the case "no room" of the test above, which names the stubs it did not
-/// judge. Breaks run: drop the look for a stub zone, and the node with none gets the line; drop the
-/// look at the mark, and the run again gets it.
+/// none, where the mark of the same archive is here, since that run takes each stub as a warning,
+/// where the generation holds no `zones` folder, and where the only stub is under a name that is no
+/// zone id, which the check skips too. The missing folder pins a choice: the dry run reads the
+/// directory alone, as it opens no database of the node, so a zone that the record of the revision
+/// holds and its directory lost gets no line. The control is the case "no room" of the test above,
+/// which names the stubs it did not judge. Breaks run: drop the look for a stub zone, and the node
+/// with none gets the line; drop the look at the mark, and the run again gets it.
 #[cfg(debug_assertions)]
 #[test]
 fn a_dry_run_names_no_unjudged_stub_where_none_can_refuse() {
-    for case in ["no stub", "a run again"] {
+    for case in [
+        "no stub",
+        "a run again",
+        "no zones folder",
+        "a name that is no zone id",
+    ] {
         let (_dir, roots, archive) = frozen_damaged(case == "a run again");
+        let generations = config::Generations::new(&roots.state.path);
+        let running = generations.current().unwrap().unwrap();
+        let zones = generations.directory(running).join(zone_store::zones::DIR);
+        match case {
+            // The record of the revision still holds the zone, which the run with `--yes` reads
+            // with the ledger; the dry run reads the directory alone, by choice, and finds none.
+            "no zones folder" => std::fs::remove_dir_all(&zones).unwrap(),
+            "a name that is no zone id" => {
+                let folder = zones.join("Not A Zone");
+                std::fs::create_dir(&folder).unwrap();
+                std::fs::write(folder.join(config::zones::META), STUB).unwrap();
+            }
+            _ => {}
+        }
         if case == "a run again" {
             super::super::RESTORE_STOPS_AT.with(|at| at.set(Some("after the mark")));
             let stopped = restore(&roots, &archive, None, true, "0.1.0");
@@ -371,33 +393,81 @@ fn a_dry_run_names_no_unjudged_stub_where_none_can_refuse() {
 
 /// Where the files of the running revision cannot say that it holds no stub zone, the dry run that
 /// judged none names the stubs it did not judge, as the check of the stubs of a run with `--yes`
-/// takes such a zone for a stub: a zone folder whose `zone.toml` is gone, and a generation folder
-/// that is gone. The control is the case "no stub" of the test above, which names none. Break: take
-/// a missing `zone.toml` or a missing generation for no stub, as before.
+/// takes such a zone for a stub: a zone folder whose `zone.toml` is gone, a generation folder that
+/// is gone, a zone folder that is a link to a copy of itself, a `zone.toml` that is a FIFO, which the
+/// look must not wait on, one that does not parse, and one past the bound of a file. Each case runs
+/// the dry run, then the run with `--yes`, which refuses, on a thread of its own with a deadline.
+/// The control is the case "no stub" of the test above, which names none. Breaks run: read a
+/// missing `zone.toml` or a missing generation as no stub; follow the link, wait on the FIFO, or
+/// read past the bound, as a plain read does.
 #[cfg(debug_assertions)]
 #[test]
 fn a_dry_run_names_the_unjudged_stubs_where_the_files_do_not_say() {
-    for case in ["no zone.toml", "no generation"] {
-        let (_dir, roots, archive) = frozen_damaged(false);
+    use std::sync::mpsc::RecvTimeoutError;
+    for case in [
+        "no zone.toml",
+        "no generation",
+        "a linked zone folder",
+        "a fifo zone.toml",
+        "a zone.toml that does not parse",
+        "a zone.toml past its bound",
+    ] {
+        let (dir, roots, archive) = frozen_damaged(false);
         let generations = config::Generations::new(&roots.state.path);
         let running = generations.current().unwrap().unwrap();
         let generation = generations.directory(running);
+        let zone = generation.join(zone_store::zones::DIR).join("home-arpa");
+        let meta = zone.join(config::zones::META);
         match case {
-            "no zone.toml" => std::fs::remove_file(
-                generation
-                    .join(zone_store::zones::DIR)
-                    .join("home-arpa")
-                    .join(config::zones::META),
-            )
-            .unwrap(),
-            _ => std::fs::remove_dir_all(&generation).unwrap(),
+            "no zone.toml" => std::fs::remove_file(&meta).unwrap(),
+            "no generation" => std::fs::remove_dir_all(&generation).unwrap(),
+            "a linked zone folder" => {
+                let copy = dir.path().join("home-arpa-copy");
+                std::fs::create_dir(&copy).unwrap();
+                for entry in std::fs::read_dir(&zone).unwrap() {
+                    let entry = entry.unwrap();
+                    std::fs::copy(entry.path(), copy.join(entry.file_name())).unwrap();
+                }
+                std::fs::remove_dir_all(&zone).unwrap();
+                std::os::unix::fs::symlink(&copy, &zone).unwrap();
+            }
+            "a fifo zone.toml" => {
+                std::fs::remove_file(&meta).unwrap();
+                let made = std::process::Command::new("mkfifo")
+                    .arg(&meta)
+                    .status()
+                    .unwrap();
+                assert!(made.success(), "mkfifo");
+            }
+            "a zone.toml that does not parse" => std::fs::write(&meta, "kind = [\n").unwrap(),
+            _ => {
+                let mut text = String::from("name = \"home.arpa\"\nkind = \"primary\"\n");
+                let past = usize::try_from(config::MAX_FILE_BYTES).unwrap() + 1;
+                text.push_str(&"#".repeat(past));
+                std::fs::write(&meta, text).unwrap();
+            }
         }
-        super::super::restore_witness::NO_ROOM.with(|no| no.set(Some("here")));
-        let said = previewed(&roots, &archive);
+        let (told, said) = std::sync::mpsc::channel();
+        let run = std::thread::spawn(move || {
+            super::super::restore_witness::NO_ROOM.with(|no| no.set(Some("here")));
+            let previewed = previewed(&roots, &archive);
+            let refused = restore(&roots, &archive, None, true, "0.1.0");
+            let _ = told.send((previewed, refused));
+            drop(dir);
+        });
+        let (said, refused) = match said.recv_timeout(std::time::Duration::from_secs(60)) {
+            Ok(both) => both,
+            Err(RecvTimeoutError::Timeout) => panic!("{case}: the restore did not end"),
+            Err(RecvTimeoutError::Disconnected) => match run.join() {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(()) => panic!("{case}: the thread ended with no answer"),
+            },
+        };
         assert!(
             said.contains("could not write its scratch copies"),
             "{case}: {said}"
         );
         assert!(said.contains(STUBS_UNWRITTEN), "{case}: {said}");
+        assert!(refused.is_err(), "{case}: the run with --yes went on");
     }
 }

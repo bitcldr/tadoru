@@ -196,10 +196,13 @@ fn test_only(files: &[(PathBuf, String)]) -> TestOnly {
         .map(|(path, text)| (normalize(&path.to_string_lossy()), text.as_str()))
         .collect();
     let known: BTreeSet<&str> = keyed.iter().map(|(key, _)| key.as_str()).collect();
-    // The files that a `#[path]` loads, read twice, since an inline module of a loaded file reads
-    // its `#[path]` from the folder of that module.
+    // The files that a `#[path]` loads, read until they stop changing, since an inline module of
+    // a loaded file reads its `#[path]` from the folder of that module. Each round can only follow
+    // one more file, so as many rounds as files are enough, and a set that still changes after them
+    // fails the scan rather than reading a file it cannot place.
     let mut loaded: BTreeSet<String> = BTreeSet::new();
-    for _ in 0..2 {
+    let mut settled = false;
+    for _ in 0..=keyed.len() {
         let mut next = BTreeSet::new();
         for (key, text) in &keyed {
             for declaration in declarations(key, text, &loaded).0 {
@@ -208,8 +211,17 @@ fn test_only(files: &[(PathBuf, String)]) -> TestOnly {
                 }
             }
         }
+        if next == loaded {
+            settled = true;
+            break;
+        }
         loaded = next;
     }
+    assert!(
+        settled,
+        "the files that a #[path] loads did not settle in {} rounds",
+        keyed.len() + 1
+    );
     // Each declaration that names a known file: (parent, child, gated).
     let mut edges: Vec<(String, String, bool)> = Vec::new();
     let mut found: BTreeSet<String> = BTreeSet::new();
@@ -496,4 +508,38 @@ fn the_scan_leaves_out_the_files_that_only_a_test_builds() {
             "c/src/tests/parse_fixture.rs",
         ]
     );
+}
+
+/// A chain of three `#[path]` modules, each inside an inline module of the file before it, ends
+/// in a test module behind `#[cfg(test)]`: each `#[path]` is read from the folder of its inline
+/// module, beside the file that loaded it, which the scan knows only once it followed the file
+/// before. So the set of the loaded files settles after four rounds, and the test module at the
+/// end of the chain is test-only. Break: stop after two rounds, and it is read.
+#[test]
+fn the_scan_follows_a_chain_of_paths_inside_inline_modules() {
+    let files: Vec<(PathBuf, String)> = [
+        ("c/src/lib.rs", "#[path = \"a/x.rs\"]\nmod x;\n"),
+        (
+            "c/src/a/x.rs",
+            "mod m {\n    #[path = \"y.rs\"]\n    mod y;\n}\n",
+        ),
+        (
+            "c/src/a/m/y.rs",
+            "mod n {\n    #[path = \"w.rs\"]\n    mod w;\n}\n",
+        ),
+        (
+            "c/src/a/m/n/w.rs",
+            "mod k {\n    #[cfg(test)]\n    #[path = \"tests.rs\"]\n    mod t;\n}\n",
+        ),
+        ("c/src/a/m/n/k/tests.rs", ""),
+    ]
+    .iter()
+    .map(|(path, text)| (PathBuf::from(path), (*text).to_owned()))
+    .collect();
+    let skipped = test_only(&files);
+    assert_eq!(
+        skipped.files.iter().collect::<Vec<_>>(),
+        ["c/src/a/m/n/k/tests.rs"]
+    );
+    assert!(skipped.unreached.is_empty(), "{:?}", skipped.unreached);
 }
