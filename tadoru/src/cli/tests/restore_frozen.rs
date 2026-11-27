@@ -656,8 +656,8 @@ fn started(roots: &Roots) -> (ConfigManager, std::sync::Arc<config::Live>) {
     let manager = ConfigManager::open(roots)
         .unwrap()
         .with_live(std::sync::Arc::clone(&live));
-    manager.witness().open_witness(now).unwrap();
-    manager.recover(now).unwrap();
+    manager.witness().open_witness(now.value()).unwrap();
+    manager.recover(now.value()).unwrap();
     let running = manager.generations().current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager
@@ -700,7 +700,10 @@ fn an_update_of(id: &str, label: u8) -> config::Command {
 
 /// The revision that `archive` puts back.
 fn revision_of(archive: &Path) -> u64 {
-    state::backup::manifest_of(archive).unwrap().revision
+    state::backup::manifest_of(archive)
+        .unwrap()
+        .revision
+        .value()
 }
 
 /// Whether the state root of `roots` holds the mark of an unfinished restore.

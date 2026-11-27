@@ -16,6 +16,7 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use tadoru_core::{Revision, UnixSeconds};
 
 use crate::error::StoreError;
 pub use crate::open::online_backup;
@@ -33,9 +34,9 @@ pub struct Manifest {
     /// reason a newer schema is refused.
     pub version: String,
     /// The configuration revision that was running.
-    pub revision: u64,
+    pub revision: Revision,
     /// When it was written, in seconds since the Unix epoch.
-    pub created: i64,
+    pub created: UnixSeconds,
     /// Whether the secrets in it are encrypted, and how the key was made.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encryption: Option<Encryption>,
@@ -83,7 +84,7 @@ pub struct Backed {
     /// A caller cannot work this out from what it asked for. Pruning can take a
     /// revision while the copy runs, so the archive holds fewer than the list said,
     /// and the count an operator reads has to be this one. Found by review.
-    pub carried: Option<Vec<u64>>,
+    pub carried: Option<Vec<Revision>>,
     /// Why the archive carries no copy of the serial witness where one was asked for and the file
     /// stands: the file is no witness that a restore can read, such as a database with no witness
     /// schema. A restore refuses a copy that it cannot read, so none goes in.
@@ -115,7 +116,7 @@ pub struct What {
     /// The passphrase for the secrets, when there are any to encrypt.
     pub passphrase: Option<tadoru_core::Secret>,
     /// The revision that was running, for the manifest.
-    pub revision: u64,
+    pub revision: Revision,
     /// The version writing it.
     pub version: String,
     /// Carry the copy of the serial witness, `witness-copy/serials.sqlite`, made with the online
@@ -162,9 +163,21 @@ pub enum Carry {
 /// the directory holds when a reader looks. Pruning deletes a directory file by file, so
 /// two reads of one that is going away can agree on a subset. The caller has the record,
 /// and this crate has the files. Found by review.
+///
+/// The revision is a [`Revision`], so a bare number is refused:
+///
+/// ```compile_fail,E0308
+/// let _ = state::backup::Wanted { revision: 3_u64, files: Vec::new() };
+/// ```
+///
+/// The same value with a revision builds:
+///
+/// ```
+/// let _ = state::backup::Wanted { revision: tadoru_core::Revision::new(3), files: Vec::new() };
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wanted {
-    pub revision: u64,
+    pub revision: Revision,
     /// Relative to the generation's own directory, as the manifest spells it.
     pub files: Vec<PathBuf>,
 }
@@ -356,7 +369,7 @@ pub fn write_reporting(
     let mut entries = Vec::new();
     let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
     // The revisions this archive holds, which is not always the ones the caller named.
-    let mut carried: Vec<u64> = Vec::new();
+    let mut carried: Vec<Revision> = Vec::new();
 
     // The query log only where `telemetry.place` names the state root, or is missing. Where it
     // names the runtime root, the file of the state root is an old copy of a change, and no archive
@@ -419,7 +432,7 @@ pub fn write_reporting(
                         // directory, which goes away with it. Nothing outside `files`
                         // reaches the archive.
                         None => tracing::warn!(
-                            revision = wanted.revision,
+                            revision = wanted.revision.value(),
                             "the server changed a generation while the backup ran, so the \
                              archive does not carry that revision"
                         ),
@@ -635,7 +648,7 @@ pub fn write_reporting(
     let manifest = Manifest {
         version: what.version.clone(),
         revision: what.revision,
-        created: now_seconds(),
+        created: now(),
         encryption: sealing.as_ref().map(|(encryption, _)| encryption.clone()),
         entries,
     };
@@ -3023,53 +3036,12 @@ fn open_sealed(path: &Path, key: &[u8; 32], name: &Path) -> Result<(), StoreErro
     Ok(())
 }
 
-/// A moment as the date and time in an archive's name.
-///
-/// `YYYYMMDD-HHMMSS` in UTC, worked out here rather than with a date library: a
-/// name for a file is the only thing this server formats a date for, and a
-/// dependency for it would be a dependency for one string.
-pub fn stamp(seconds: i64) -> String {
-    // Days since the epoch, and the time inside the day.
-    let days = seconds.div_euclid(86_400);
-    let rest = seconds.rem_euclid(86_400);
-    let (hour, minute, second) = (rest / 3600, (rest % 3600) / 60, rest % 60);
-
-    // The civil date from the day count, by Howard Hinnant's algorithm, which is
-    // the one every date library uses.
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let year = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if month <= 2 { year + 1 } else { year };
-
-    format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}")
-}
-
-/// Seconds since the Unix epoch.
-fn now_seconds() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| {
-            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
-        })
-}
-
 /// Flush one file or directory, so a rename survives a power cut.
 fn flush(path: &Path) -> Result<(), StoreError> {
     let file = std::fs::File::open(path)
         .map_err(|error| StoreError::failed("opening a restored file to flush it", &error))?;
     file.sync_all()
         .map_err(|error| StoreError::failed("flushing a restored file", &error))
-}
-
-/// Seconds since the Unix epoch, for a caller that has no clock of its own.
-pub fn now() -> i64 {
-    now_seconds()
 }
 
 /// The start of the line of the mark that names the files a run left sealed, as a JSON list.
@@ -3327,7 +3299,9 @@ mod self_signed_tests;
 mod acme_tests;
 
 pub mod acme;
+mod clock;
 mod mac;
+pub use clock::{now, stamp};
 pub use mac::{
     Checked, HEAD_LIMIT, Head, Keys, MANIFEST_MAC, MOST_MEMORY_KIB, MOST_PASSES, WithoutMac,
 };

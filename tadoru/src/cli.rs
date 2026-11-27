@@ -40,6 +40,7 @@ mod blocklist_import;
 mod dig;
 mod restore_query_log;
 mod restore_witness;
+use restore_witness::restored_directory;
 mod rewrite;
 mod secret;
 mod witness;
@@ -505,6 +506,7 @@ fn backup_reporting(
                 .recorded_files(revision)
                 .map_err(|error| error.to_string())?;
             if let Some(files) = files {
+                let revision = tadoru_core::Revision::new(revision);
                 wanted.push(state::backup::Wanted { revision, files });
             }
         }
@@ -523,7 +525,7 @@ fn backup_reporting(
         carry,
         telemetry,
         passphrase,
-        revision,
+        revision: tadoru_core::Revision::new(revision),
         version: version.to_string(),
         // The copy of the serial witness, `witness-copy/serials.sqlite`, after the generations,
         // which a restore merges into the witness of its node.
@@ -1001,12 +1003,6 @@ fn stub_lines(
         .collect()
 }
 
-/// The directory of the revision that `staged` puts back, as the restore stages it.
-fn restored_directory(staged: &state::backup::Staged) -> PathBuf {
-    config::Generations::new(&staged.directory.path().join("state"))
-        .directory(staged.manifest.revision)
-}
-
 /// What a restore with `--yes` says of the stub zones of the running revision ([`stub_lines`]):
 /// the first refusal is the one it gives back, and where none is, each warning goes on `report`.
 /// It opens the state root beside its owner, as [`frozen_at_restore`] does.
@@ -1374,7 +1370,7 @@ fn restore_checking(
     // The copy of the serial witness, which the restore merges and puts in no place. It opens once,
     // from its manifest entry alone, and before anything else opens it.
     let copy = restore_witness::copy_of(&staged)?;
-    let at = state::backup::now();
+    let at = state::backup::now().value();
 
     let replacing = state::backup::would_replace(&staged, &roots.state.path);
     print_lines(&listing("this replaces", &replacing, ("file", "files")));
@@ -1702,7 +1698,7 @@ fn restore_checking(
         revision: None,
         payload: Payload::Adopt,
     };
-    let revision = match manager.submit(command, now) {
+    let revision = match manager.submit(command, now.value()) {
         Ok(applied) => {
             println!(
                 "the restored configuration is revision {}, recorded as {id}",
@@ -1730,7 +1726,7 @@ fn restore_checking(
                     "the files are restored and the revision could not be recorded: {}",
                     restore_witness::thaw_refusal(
                         &zone,
-                        staged.manifest.revision,
+                        staged.manifest.revision.value(),
                         false,
                         true,
                         &roots.state.path,
@@ -11248,7 +11244,7 @@ mod tests {
             state_root: roots.state.path.clone(),
             telemetry: false,
             passphrase: None,
-            revision: 1,
+            revision: Revision::new(1),
             version: String::from("0.1.0"),
             witness: false,
         };
@@ -11288,7 +11284,7 @@ mod tests {
             state_root: roots.state.path.clone(),
             telemetry: false,
             passphrase: None,
-            revision: 1,
+            revision: Revision::new(1),
             version: String::from("0.1.0"),
             witness: false,
         };
@@ -11359,7 +11355,7 @@ mod tests {
             state_root: roots.state.path.clone(),
             telemetry: false,
             passphrase: None,
-            revision: 1,
+            revision: Revision::new(1),
             version: String::from("0.1.0"),
             witness: false,
         };
@@ -11417,7 +11413,7 @@ mod tests {
             state_root: roots.state.path.clone(),
             telemetry: false,
             passphrase: None,
-            revision: 1,
+            revision: Revision::new(1),
             version: String::from("0.1.0"),
             witness: false,
         };
@@ -11579,7 +11575,7 @@ mod tests {
             state_root: roots.state.path.clone(),
             telemetry: false,
             passphrase: None,
-            revision: 1,
+            revision: Revision::new(1),
             version: String::from("0.1.0"),
             witness: false,
         };
@@ -13426,7 +13422,7 @@ mod tests {
             state_root: carried.clone(),
             telemetry: false,
             passphrase: None,
-            revision,
+            revision: Revision::new(revision),
             version: String::from("0.1.0"),
             witness: false,
         };
@@ -13715,7 +13711,7 @@ mod tests {
             state_root: carried.clone(),
             telemetry: false,
             passphrase: None,
-            revision: second,
+            revision: Revision::new(second),
             version: String::from("0.1.0"),
             witness: false,
         };

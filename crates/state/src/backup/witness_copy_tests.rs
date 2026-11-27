@@ -53,7 +53,7 @@ fn a_root(witness: bool, copy: bool) -> (tempfile::TempDir, What) {
         state_root,
         telemetry: false,
         passphrase: None,
-        revision: 1,
+        revision: Revision::new(1),
         version: String::from("0.1.0"),
         witness: copy,
     };

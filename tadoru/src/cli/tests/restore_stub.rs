@@ -30,7 +30,7 @@ fn submit(roots: &Roots, name: &str, payload: config::Payload) {
                 revision: None,
                 payload,
             },
-            state::backup::now(),
+            state::backup::now().value(),
         )
         .unwrap_or_else(|error| panic!("{name}: {error}"));
 }

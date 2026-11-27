@@ -1283,7 +1283,13 @@ pub(super) fn thaw_zone(
     let origin = config::ChangeOrigin::Api { user: whoami() };
     let thawed = manager
         .zones()
-        .thaw(&id, command_id_of("thaw", &id, now)?, origin, now, serial)
+        .thaw(
+            &id,
+            command_id_of("thaw", &id, now.value())?,
+            origin,
+            now.value(),
+            serial,
+        )
         .map_err(|error| error.to_string())?;
     thaw_said(&id, thawed)
 }
@@ -1448,7 +1454,7 @@ pub(super) fn checkpoint_zone(roots: &Roots, zone: &str) -> Result<(), String> {
     let origin = config::ChangeOrigin::Api { user: whoami() };
     let done = manager
         .stopped()
-        .checkpoint_with_server_stopped(&id, origin, state::backup::now())
+        .checkpoint_with_server_stopped(&id, origin, state::backup::now().value())
         .map_err(|error| error.to_string())?;
     for line in checkpoint_said(&id, &done) {
         println!("{line}");
@@ -1497,7 +1503,12 @@ pub(super) fn freeze_zone(roots: &Roots, zone: &str) -> Result<(), String> {
     let origin = config::ChangeOrigin::Api { user: whoami() };
     match manager
         .zones()
-        .freeze(&id, command_id_of("freeze", &id, now)?, origin, now)
+        .freeze(
+            &id,
+            command_id_of("freeze", &id, now.value())?,
+            origin,
+            now.value(),
+        )
         .map_err(|error| error.to_string())?
     {
         config::Freeze::Made(frozen) => println!(
@@ -2174,7 +2185,7 @@ pub(super) fn remake_journal(roots: &Roots, zone: &str) -> Result<String, String
         id: &command_id,
         origin: &origin,
         summary: &summary,
-        now: UnixSeconds::new(now),
+        now: UnixSeconds::new(now.value()),
     };
     let mut said = vec![match gone {
         config::Gone::PastTheFloor { count } => {
@@ -2254,7 +2265,7 @@ pub(super) fn cut_journal(roots: &Roots, zone: &str, at: Option<u64>) -> Result<
         id: &command_id,
         origin: &origin,
         summary: &summary,
-        now: UnixSeconds::new(now),
+        now: UnixSeconds::new(now.value()),
     };
     let mut said = vec![format!(
         "{gone} updates of zone {id} past update {point} are gone"

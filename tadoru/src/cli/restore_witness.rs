@@ -180,7 +180,7 @@ pub(super) fn preview(
         roots,
         &put_back_copy,
         &scratch.join("here"),
-        staged.manifest.revision,
+        staged.manifest.revision.value(),
         rerun,
     );
     if !unheld.is_empty() {
@@ -271,7 +271,7 @@ pub(super) fn preflight(
         roots,
         &ledger_put_back(roots, staged),
         state_root,
-        staged.manifest.revision,
+        staged.manifest.revision.value(),
         rerun,
     );
     if let Some(ledger) = put_back_ledger {
@@ -473,4 +473,10 @@ pub(super) fn merge(
     }
     let lines = restored.lines();
     Ok((restored, lines))
+}
+
+/// The directory of the revision that `staged` puts back, as the restore stages it.
+pub(super) fn restored_directory(staged: &state::backup::Staged) -> PathBuf {
+    config::Generations::new(&staged.directory.path().join("state"))
+        .directory(staged.manifest.revision.value())
 }

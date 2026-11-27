@@ -25,8 +25,8 @@ fn started(roots: &Roots) -> (ConfigManager, Arc<config::Live>) {
     let manager = ConfigManager::open(roots)
         .unwrap()
         .with_live(Arc::clone(&live));
-    manager.witness().open_witness(now).unwrap();
-    manager.recover(now).unwrap();
+    manager.witness().open_witness(now.value()).unwrap();
+    manager.recover(now.value()).unwrap();
     let running = manager.generations().current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager
@@ -58,7 +58,7 @@ fn noted_node() -> (tempfile::TempDir, Roots) {
                     value: "true".into(),
                 },
             },
-            state::backup::now(),
+            state::backup::now().value(),
         )
         .unwrap();
     (dir, roots)
@@ -194,7 +194,7 @@ fn an_archive_holds_the_notes_of_the_files_alone() {
             .checkpoint(
                 &zone::ZoneId::new("home").unwrap(),
                 tadoru_core::ChangeOrigin::Filesystem,
-                state::backup::now(),
+                state::backup::now().value(),
             )
             .unwrap();
     }
@@ -318,7 +318,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
             .checkpoint(
                 &zone::ZoneId::new("home").unwrap(),
                 tadoru_core::ChangeOrigin::Filesystem,
-                state::backup::now(),
+                state::backup::now().value(),
             )
             .unwrap();
     }
@@ -347,7 +347,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
     let checkpoint = manager.zones().checkpoint(
         &id,
         tadoru_core::ChangeOrigin::Filesystem,
-        state::backup::now(),
+        state::backup::now().value(),
     );
     assert!(
         checkpoint

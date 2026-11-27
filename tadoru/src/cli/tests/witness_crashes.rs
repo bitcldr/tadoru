@@ -368,7 +368,11 @@ fn fill_applied(roots: &Roots, entries: usize) {
              INSERT INTO applied (command, lineage, fingerprint, at, settled, settled_at)
              SELECT CAST(printf('%016d', i) AS BLOB), ?2, zeroblob(32), ?3 + i, 'applied', ?3 + i
              FROM n",
-            (missing, lineage.as_slice(), state::backup::now() - 86_400),
+            (
+                missing,
+                lineage.as_slice(),
+                state::backup::now().value() - 86_400,
+            ),
         )
         .unwrap();
 }

@@ -67,7 +67,7 @@ fn restores_with_its_warning(witnessed: bool) {
             let _claim = Owner::take(&roots.state.path).unwrap();
             manager
                 .witness()
-                .open_witness(state::backup::now())
+                .open_witness(state::backup::now().value())
                 .unwrap();
         }
         config::take_onion_as_an_older_build_for_tests(true);

@@ -4,6 +4,7 @@
 //! of its copy need a build with debug assertions, which alone has the points.
 
 use super::*;
+use tadoru_core::Revision;
 
 /// The passphrase of the backups of these tests.
 fn passphrase() -> tadoru_core::Secret {
@@ -18,7 +19,7 @@ fn back_up(root: &Path, archive: &Path) -> Result<state::backup::Backed, state::
         carry: state::backup::Carry::These(Vec::new()),
         telemetry: false,
         passphrase: Some(passphrase()),
-        revision: 1,
+        revision: Revision::new(1),
         version: String::from("0.1.0"),
         witness: false,
     };

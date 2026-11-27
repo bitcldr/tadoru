@@ -38,7 +38,7 @@ pub(super) fn a_server() -> (tempfile::TempDir, What) {
         state_root,
         telemetry: false,
         passphrase: Some(tadoru_core::Secret::new(PASSPHRASE)),
-        revision: 1,
+        revision: Revision::new(1),
         version: String::from("0.1.0"),
         witness: false,
     };
@@ -57,7 +57,7 @@ fn a_generation_that_is_not_what_was_recorded_is_not_carried() {
     let directory = what.state_root.join("generations/1");
     std::fs::write(directory.join("node.toml"), "listen = []\n").unwrap();
     let whole = Wanted {
-        revision: 1,
+        revision: Revision::new(1),
         files: vec![PathBuf::from("node.toml"), PathBuf::from("server.toml")],
     };
     let staging = dir.path().join("staging");
@@ -106,11 +106,11 @@ fn a_revision_that_is_gone_is_not_reported_as_carried() {
     let (dir, mut what) = a_server();
     what.carry = Carry::These(vec![
         Wanted {
-            revision: 1,
+            revision: Revision::new(1),
             files: vec![PathBuf::from("server.toml")],
         },
         Wanted {
-            revision: 7,
+            revision: Revision::new(7),
             files: vec![PathBuf::from("server.toml")],
         },
     ]);
@@ -120,7 +120,7 @@ fn a_revision_that_is_gone_is_not_reported_as_carried() {
 
     assert_eq!(
         backed.carried,
-        Some(vec![1]),
+        Some(vec![Revision::new(1)]),
         "it reported a revision the archive does not hold"
     );
     assert!(
@@ -2106,7 +2106,7 @@ fn the_mark_a_restore_leaves_says_it_is_unfinished() {
     // finishing one restore with a different archive leaves a mixture of both.
     mark_allows(&pinned, &manifest, &[]).unwrap();
     let other = Manifest {
-        created: manifest.created + 1,
+        created: UnixSeconds::new(manifest.created.value() + 1),
         ..manifest.clone()
     };
     let refused = mark_allows(&pinned, &other, &[]).expect_err("another archive");
@@ -2370,8 +2370,8 @@ fn two_archives_in_one_second_have_two_fingerprints() {
     let (_dir, what) = a_server();
     let manifest = Manifest {
         version: what.version.clone(),
-        revision: 3,
-        created: 1_000,
+        revision: Revision::new(3),
+        created: UnixSeconds::new(1_000),
         encryption: None,
         entries: vec![],
     };

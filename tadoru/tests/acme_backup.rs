@@ -10,6 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use tadoru_core::Revision;
 
 mod common;
 
@@ -54,7 +55,7 @@ fn what(root: &Path) -> state::backup::What {
         carry: state::backup::Carry::These(Vec::new()),
         telemetry: false,
         passphrase: Some(tadoru_core::Secret::new(PASSPHRASE)),
-        revision: 1,
+        revision: Revision::new(1),
         version: String::from("0.1.0"),
         witness: false,
     }

@@ -164,7 +164,7 @@ fn a_command_after_step_one(roots: &Roots) {
                 stated_expire: None,
                 stated_old: None,
             }],
-            now,
+            now.value(),
         )
         .unwrap();
     let control = state::ControlStore::open(&roots.state.path).unwrap();
@@ -174,7 +174,7 @@ fn a_command_after_step_one(roots: &Roots) {
             &intent,
             "uid:0",
             &store.file().unwrap(),
-            now,
+            now.value(),
         )
         .unwrap();
 }

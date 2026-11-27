@@ -6,6 +6,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use tadoru_core::Revision;
 
 use state::backup::{Carry, PinnedRoot, What, put_in_place, stage, write};
 
@@ -52,7 +53,7 @@ fn server(files: &[(&str, &str)]) -> (tempfile::TempDir, What) {
         state_root: root,
         telemetry: false,
         passphrase: Some(tadoru_core::Secret::new("a long enough passphrase")),
-        revision: 1,
+        revision: Revision::new(1),
         version: String::from("0.1.0"),
         witness: false,
     };

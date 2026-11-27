@@ -158,7 +158,7 @@ fn archive_at(
         state_root: carried.clone(),
         telemetry: false,
         passphrase: None,
-        revision: 1,
+        revision: Revision::new(1),
         version: String::from("0.1.0"),
         witness: false,
     };

@@ -5,6 +5,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use tadoru_core::Revision;
 
 use state::backup::{
     Carry, PinnedRoot, What, mark_allows, mark_unfinished, put_in_place, stage, unfinished, write,
@@ -35,7 +36,7 @@ fn a_restore_under_a_narrow_umask_gives_the_modes_that_the_server_writes() {
             state_root: root.clone(),
             telemetry: false,
             passphrase: Some(tadoru_core::Secret::new("a long enough passphrase")),
-            revision: 1,
+            revision: Revision::new(1),
             version: String::from("0.1.0"),
             witness: false,
         };

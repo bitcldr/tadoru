@@ -298,7 +298,7 @@ pub(super) fn archive_with_no_ledger(roots: &Roots, archive: &Path) {
         state_root: carried.clone(),
         telemetry: false,
         passphrase: None,
-        revision: 1,
+        revision: Revision::new(1),
         version: String::from("0.1.0"),
         witness: false,
     };
@@ -802,7 +802,7 @@ fn an_archive_whose_ledger_is_from_before_migrations_11_and_12_is_closed() {
             state_root: carried.clone(),
             telemetry: false,
             passphrase: None,
-            revision: 1,
+            revision: Revision::new(1),
             version: String::from("0.1.0"),
             witness: false,
         };

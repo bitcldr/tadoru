@@ -252,7 +252,7 @@ fn the_mac_comes_before_any_entry() {
     assert!(error.contains(MAC_REFUSAL), "{error}");
 
     let mut manifest = backed.manifest.clone();
-    manifest.revision += 1;
+    manifest.revision = Revision::new(manifest.revision.value() + 1);
     let changed_head = dir.path().join("changed.tar.gz");
     changed(&head, &changed_head, |name, bytes| match name {
         MANIFEST => Some(text_of(&manifest)),
@@ -398,8 +398,8 @@ fn the_head_is_read_within_its_limit() {
     let record = format!("{} comment={}\n", large + 20, "x".repeat(large));
     let manifest = Manifest {
         version: String::from("0.1.0"),
-        revision: 1,
-        created: 0,
+        revision: Revision::new(1),
+        created: UnixSeconds::new(0),
         encryption: None,
         entries: Vec::new(),
     };
@@ -677,7 +677,7 @@ fn a_removed_mac_is_refused() {
 fn accepting_no_mac_still_checks_a_mac_that_is_there() {
     let (dir, _what, archive, backed) = written_at(CHEAP);
     let mut manifest = backed.manifest.clone();
-    manifest.revision += 1;
+    manifest.revision = Revision::new(manifest.revision.value() + 1);
     let crafted = dir.path().join("crafted.tar.gz");
     changed(&archive, &crafted, |name, bytes| match name {
         MANIFEST => Some(text_of(&manifest)),
@@ -700,8 +700,8 @@ fn an_archive_with_no_mac_is_refused_before_it_is_staged() {
     let dir = tempfile::tempdir().unwrap();
     let manifest = Manifest {
         version: String::from("0.1.0"),
-        revision: 1,
-        created: 0,
+        revision: Revision::new(1),
+        created: UnixSeconds::new(0),
         encryption: None,
         entries: (0..3)
             .map(|at| Entry {
@@ -1146,7 +1146,7 @@ fn the_mac_is_checked_before_anything_past_the_head() {
     assert!(error.contains(MAC_REFUSAL), "{error}");
 
     let mut manifest = backed.manifest.clone();
-    manifest.revision += 1;
+    manifest.revision = Revision::new(manifest.revision.value() + 1);
     let mac = entries_of(&archive)[1].2.clone();
     let head = [
         raw_entry(MANIFEST, tar::EntryType::Regular, &text_of(&manifest)),

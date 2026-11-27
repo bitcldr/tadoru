@@ -16,7 +16,7 @@ pub(super) fn actor() -> String {
 
 /// The time of a command: seconds since 1970.
 fn now() -> i64 {
-    state::backup::now()
+    state::backup::now().value()
 }
 
 /// Run one command of `tadoru zone witness`, and print its lines. `accept` gives an error where
