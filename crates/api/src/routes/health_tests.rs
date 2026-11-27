@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::path::PathBuf;
+
 use super::*;
 use crate::routes::*;
 use axum::body::Body;

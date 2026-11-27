@@ -20,7 +20,9 @@ const FILES: &[&str] = &[
     "routes.rs",
     "routes/blocking_sources.rs",
     "routes/blocking_state.rs",
+    "routes/files.rs",
     "routes/health.rs",
+    "routes/revisions.rs",
 ];
 
 /// The levels of an event of `tracing`.
