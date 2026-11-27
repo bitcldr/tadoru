@@ -167,3 +167,236 @@ fn a_dry_run_judges_no_frozen_journal_past_a_stub_that_refuses() {
         }
     }
 }
+
+/// Leave a trace of a journal under the id `corp`: a file in the place of its journal.
+fn corp_trace(roots: &Roots) {
+    let journal = roots
+        .state
+        .path
+        .join("zones/corp")
+        .join(zone_store::journal::FILE);
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    std::fs::write(&journal, b"not a journal").unwrap();
+}
+
+/// The row of `home.arpa` in the witness here at `serial`.
+#[cfg(debug_assertions)]
+fn row_at(roots: &Roots, serial: u32) {
+    let (store, _) = state::SerialWitness::open(&roots.state.path).unwrap();
+    let mut row = store
+        .read_all()
+        .unwrap()
+        .rows
+        .into_iter()
+        .find(|row| row.apex == b"\x04home\x04arpa\x00")
+        .unwrap();
+    row.serial = dns_proto::Serial::new(serial);
+    store.write_row_as_is(&row).unwrap();
+}
+
+/// The words of a dry run that judged no stub zone, because the dry run of the witness refused
+/// before it made its copy of the ledger.
+const STUBS_UNJUDGED: &str = "the dry run of the serial witness was refused before it made its copy \
+                              of the ledger, so it did not judge the stub zones";
+
+/// The words of a dry run that judged no stub zone, because it could not write its copies.
+const STUBS_UNWRITTEN: &str = "the dry run could not write its scratch copies, so it judged no \
+                               stub zone of the running revision";
+
+/// The run with `--yes` judges the stub zones before the serial witness, so the dry run names a stub
+/// that refuses before every line of the dry run of the witness. The control: with no trace, no
+/// line names the stub, and the lines of the witness are there all the same. Break: print the lines
+/// of the witness before the stubs, as before.
+#[cfg(debug_assertions)]
+#[test]
+fn a_dry_run_names_a_stub_that_refuses_before_the_serial_witness() {
+    for trace in [true, false] {
+        let (_dir, roots, archive) = frozen_damaged(true);
+        if trace {
+            corp_trace(&roots);
+        }
+        let said = previewed(&roots, &archive);
+        let lines: Vec<&str> = said.lines().collect();
+        let stub = lines.iter().position(|line| line.starts_with(STUB_REFUSED));
+        let witness = lines
+            .iter()
+            .position(|line| line.contains("of the rows of the copy"));
+        assert_eq!(stub.is_some(), trace, "{trace}: {said}");
+        assert!(witness.is_some(), "{trace}: {said}");
+        if let (Some(stub), Some(witness)) = (stub, witness) {
+            assert!(stub < witness, "{said}");
+        }
+    }
+}
+
+/// A node that runs the stub `corp`, turned off in its archive and on after it, and whose archive
+/// records a thaw of `home-arpa` that the journal here does not hold: the append of the thaw failed,
+/// the archive was taken, a start appended the thaw so that the stub could be turned on again, and
+/// the journal of before that start was put back. So the dry run of the witness settles its copy of
+/// the ledger, then refuses the restore for that thaw.
+#[cfg(debug_assertions)]
+fn stub_over_an_unheld_thaw() -> (tempfile::TempDir, Roots, PathBuf) {
+    let (dir, roots) = adopted();
+    let file = zone_file(&dir, "home.zone", ZONE);
+    import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+    super::witness_commands::a_start(&roots);
+    let made = config::Payload::CreateFile {
+        path: PathBuf::from("zones/corp/zone.toml"),
+        content: STUB.to_owned(),
+    };
+    submitted_as(&roots, "stub", made);
+    stub_enabled(&roots, "off", false);
+    freeze_zone(&roots, "home-arpa").unwrap();
+    let records = roots.config.path.join("zones/home-arpa/records.zone");
+    let edited = format!("{}new IN A 192.0.2.9\n", ZONE.replace("( 1 ", "( 2 "));
+    std::fs::write(records, edited).unwrap();
+    config::fail_next_thaw_append_for_tests();
+    let waits = thaw_zone(&roots, "home-arpa", config::ThawSerial::AsWritten).unwrap_err();
+    assert!(
+        waits.contains("the next start, which writes the thaw"),
+        "{waits}"
+    );
+    let archive = dir.path().join("node.tar.gz");
+    backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+    let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
+    let frozen = std::fs::read(&journal).unwrap();
+    super::witness_commands::a_start(&roots);
+    stub_enabled(&roots, "on", true);
+    std::fs::write(&journal, frozen).unwrap();
+    (dir, roots, archive)
+}
+
+/// Where the dry run of the witness settled its copy of the ledger and then refused, for a thaw
+/// that no journal here holds, the dry run still judges the stub zones over that copy, since the
+/// run with `--yes` judges them first. The control: with no trace, no line names the stub, and the
+/// refusal of the thaw stands. Break: judge the stubs only where the frozen journals are judged.
+#[cfg(debug_assertions)]
+#[test]
+fn a_dry_run_judges_the_stubs_past_a_thaw_that_no_journal_holds() {
+    for trace in [true, false] {
+        let (_dir, roots, archive) = stub_over_an_unheld_thaw();
+        if trace {
+            corp_trace(&roots);
+        }
+        let said = previewed(&roots, &archive);
+        assert!(
+            said.contains("with --yes, this restore is refused: zone home-arpa: revision"),
+            "{trace}: {said}"
+        );
+        assert_eq!(said.contains(STUB_REFUSED), trace, "{trace}: {said}");
+        assert!(!said.contains(STUBS_UNJUDGED), "{trace}: {said}");
+        let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+        assert_eq!(
+            refused.starts_with("zone corp is a stub zone"),
+            trace,
+            "{trace}: {refused}"
+        );
+    }
+}
+
+/// Where the dry run of the witness refuses before it makes its copy of the ledger, here for a link
+/// at the name of the witness, the dry run judges no stub zone and says so, and where it could not
+/// write its copies, it says that too. Where it refuses after it made the copy, here for a row of the
+/// witness past the bound, it judges the stubs over that copy, and names the stub that refuses, as
+/// with no refusal at all. Breaks run: judge nothing past a refusal of the preflight, and the row past
+/// the bound names no stub; judge nothing and say nothing where no copy was made, and the link and
+/// the full disk say nothing.
+#[cfg(debug_assertions)]
+#[test]
+fn a_dry_run_says_where_it_did_not_judge_the_stubs() {
+    for case in ["past the bound", "a linked witness", "no room", "control"] {
+        let (dir, roots, archive) = frozen_damaged(true);
+        corp_trace(&roots);
+        match case {
+            "past the bound" => row_at(&roots, 1 + (1 << 31)),
+            "a linked witness" => {
+                let store = roots.state.path.join(state::witness::FILE);
+                let aside = dir.path().join("elsewhere.sqlite");
+                std::fs::rename(&store, &aside).unwrap();
+                std::os::unix::fs::symlink(&aside, &store).unwrap();
+            }
+            "no room" => super::super::restore_witness::NO_ROOM.with(|no| no.set(Some("here"))),
+            _ => {}
+        }
+        let said = previewed(&roots, &archive);
+        let judged = matches!(case, "past the bound" | "control");
+        assert_eq!(
+            said.contains(STUBS_UNJUDGED),
+            case == "a linked witness",
+            "{case}: {said}"
+        );
+        assert_eq!(
+            said.contains(STUBS_UNWRITTEN),
+            case == "no room",
+            "{case}: {said}"
+        );
+        assert_eq!(said.contains(STUB_REFUSED), judged, "{case}: {said}");
+        let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+        assert!(
+            refused.starts_with("zone corp is a stub zone"),
+            "{case}: {refused}"
+        );
+    }
+}
+
+/// A dry run that judged no stub zone says nothing of the stubs where the running revision holds
+/// none, and where the mark of the same archive is here, since that run takes each stub as a
+/// warning. The control is the case "no room" of the test above, which names the stubs it did not
+/// judge. Breaks run: drop the look for a stub zone, and the node with none gets the line; drop the
+/// look at the mark, and the run again gets it.
+#[cfg(debug_assertions)]
+#[test]
+fn a_dry_run_names_no_unjudged_stub_where_none_can_refuse() {
+    for case in ["no stub", "a run again"] {
+        let (_dir, roots, archive) = frozen_damaged(case == "a run again");
+        if case == "a run again" {
+            super::super::RESTORE_STOPS_AT.with(|at| at.set(Some("after the mark")));
+            let stopped = restore(&roots, &archive, None, true, "0.1.0");
+            super::super::RESTORE_STOPS_AT.with(|at| at.set(None));
+            assert!(stopped.unwrap_err().contains("after the mark"));
+            assert!(state::backup::unfinished(&roots.state.path));
+            corp_trace(&roots);
+        }
+        super::super::restore_witness::NO_ROOM.with(|no| no.set(Some("here")));
+        let said = previewed(&roots, &archive);
+        assert!(
+            said.contains("could not write its scratch copies"),
+            "{case}: {said}"
+        );
+        assert!(!said.contains(STUBS_UNWRITTEN), "{case}: {said}");
+        assert!(!said.contains(STUB_REFUSED), "{case}: {said}");
+    }
+}
+
+/// Where the files of the running revision cannot say that it holds no stub zone, the dry run that
+/// judged none names the stubs it did not judge, as the check of the stubs of a run with `--yes`
+/// takes such a zone for a stub: a zone folder whose `zone.toml` is gone, and a generation folder
+/// that is gone. The control is the case "no stub" of the test above, which names none. Break: take
+/// a missing `zone.toml` or a missing generation for no stub, as before.
+#[cfg(debug_assertions)]
+#[test]
+fn a_dry_run_names_the_unjudged_stubs_where_the_files_do_not_say() {
+    for case in ["no zone.toml", "no generation"] {
+        let (_dir, roots, archive) = frozen_damaged(false);
+        let generations = config::Generations::new(&roots.state.path);
+        let running = generations.current().unwrap().unwrap();
+        let generation = generations.directory(running);
+        match case {
+            "no zone.toml" => std::fs::remove_file(
+                generation
+                    .join(zone_store::zones::DIR)
+                    .join("home-arpa")
+                    .join(config::zones::META),
+            )
+            .unwrap(),
+            _ => std::fs::remove_dir_all(&generation).unwrap(),
+        }
+        super::super::restore_witness::NO_ROOM.with(|no| no.set(Some("here")));
+        let said = previewed(&roots, &archive);
+        assert!(
+            said.contains("could not write its scratch copies"),
+            "{case}: {said}"
+        );
+        assert!(said.contains(STUBS_UNWRITTEN), "{case}: {said}");
+    }
+}

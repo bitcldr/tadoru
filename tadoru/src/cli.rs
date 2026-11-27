@@ -1029,18 +1029,15 @@ fn stubs_at_restore(
 
 /// What the dry run of a restore says of the stub zones of the running revision, judged over the
 /// scratch copy of the ledger in `ledger` as the run judges them over the ledger here, so it opens
-/// no database of the node. A dry run with no settled copy says nothing of them. It gives back
-/// whether a stub refuses the run with `--yes`, which then judges no frozen journal.
+/// no database of the node. It gives back whether a stub refuses the run with `--yes`, which then
+/// judges no frozen journal.
 fn stubs_preview(
     roots: &Roots,
     staged: &state::backup::Staged,
-    ledger: Option<&Path>,
+    ledger: &Path,
     retry: bool,
     report: &mut dyn std::io::Write,
 ) -> Result<bool, String> {
-    let Some(ledger) = ledger else {
-        return Ok(false);
-    };
     let here = |why: String| {
         why.replace(
             &ledger.display().to_string(),
@@ -1475,16 +1472,15 @@ fn restore_checking(
         // the state root holds every writer of them off.
         restore_step("before the dry run")?;
         let preview = restore_witness::preview(roots, &staged, copy.as_ref(), at)?;
+        // The stub zones first, as the run with `--yes` judges them before the serial witness and
+        // the frozen journals: over the copy of the ledger that the dry run settled, or not at all.
+        let stub_refuses = match &preview.settled {
+            Some(ledger) => stubs_preview(roots, &staged, ledger, retry, report)?,
+            None => preview.stubs_unjudged(roots, retry, report)?,
+        };
         for line in &preview.lines {
             reported(report, line)?;
         }
-        // The stub zones before the frozen journals, as the run with `--yes` judges them: a stub
-        // that refuses stops the run before its check of the frozen journals.
-        let settled = match &preview.ledger {
-            restore_witness::DryLedger::Settled(ledger) => Some(ledger.as_path()),
-            restore_witness::DryLedger::Refused | restore_witness::DryLedger::Unwritten => None,
-        };
-        let stub_refuses = stubs_preview(roots, &staged, settled, retry, report)?;
         // The run with `--yes` reaches the check of the frozen journals only where nothing above
         // refuses it: no entry stops the sweep or the deletes before the mark, the ledger here is
         // taken, the dry run of the witness settled its copy of the ledger, no stub zone refuses,

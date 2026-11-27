@@ -140,6 +140,11 @@ pub struct WitnessRestoreRefused {
     /// Whether the dry run refused ([`WitnessRestore::dry_run`]): its settles were written on the
     /// scratch copies alone, so they are what the run would settle.
     pub dry_run: bool,
+    /// Whether the dry run had made and opened its copy of the ledger of this node, in `here` of
+    /// its scratch directory, when its preflight refused. A check that reads that ledger, such as
+    /// the one of the stub zones, can then read the copy. A refusal of the names of the witness,
+    /// of a copy and of the scratch directory comes before it, and leaves this `false`.
+    pub copied: bool,
 }
 
 impl WitnessRestoreRefused {
@@ -287,6 +292,7 @@ impl WitnessRestore<'_> {
                 settled,
                 error,
                 dry_run: false,
+                copied: false,
             }),
         }
     }
@@ -448,6 +454,7 @@ impl WitnessRestore<'_> {
             settled: Vec::new(),
             error: error.shown_at(&places),
             dry_run: true,
+            copied: false,
         };
         // A write on a copy that finds no room is the dry run's alone.
         let store_error = |error: StoreError| refused(on_copies(WitnessRestoreError::Store(error)));
@@ -486,6 +493,7 @@ impl WitnessRestore<'_> {
             }
             Err(error) => Err(WitnessRestoreRefused {
                 settled: error.settled,
+                copied: true,
                 ..refused(on_copies(error.error))
             }),
         }
@@ -512,6 +520,7 @@ impl WitnessRestore<'_> {
                 settled,
                 error,
                 dry_run: false,
+                copied: false,
             }),
         }
     }
