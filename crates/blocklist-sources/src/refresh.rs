@@ -28,6 +28,8 @@ use crate::arrived::ArrivedAt;
 use crate::fetch::{Asking, Fetched, Fetcher, Password, Problem, Way};
 use crate::store;
 
+mod sweep;
+
 /// How long to wait before trying a source that did not arrive.
 ///
 /// A boot often runs before the network is up, so a source that did not arrive is tried again after
@@ -1497,11 +1499,7 @@ pub async fn keep_current(refresher: Arc<Refresher>, loaded: ArrivedAt) {
     // A source with no entry here is due now, which is every
     // source of a first pass and every source somebody just named.
     // Each change of it is published to `next_reads`, so a route says when the next read is.
-    let mut due: std::collections::BTreeMap<blocklist::SourceId, NextRead> =
-        std::collections::BTreeMap::new();
-    let publish = |due: &std::collections::BTreeMap<blocklist::SourceId, NextRead>| {
-        next_reads.store(Arc::new(NextReads(due.clone())));
-    };
+    let mut due = sweep::Due::new();
     // Whether this is the first sweep of the run, which is the only one whose records come from
     // another run of this server.
     let mut first_sweep = true;
@@ -1535,31 +1533,8 @@ pub async fn keep_current(refresher: Arc<Refresher>, loaded: ArrivedAt) {
             tracing::warn!("nothing will pass over the blocklist sources again");
             return;
         };
-        // One snapshot for the whole sweep. A source and the numbers it is held to have to come
-        // from the same revision: reading the sources here and the file's numbers again later
-        // combined a source from one revision with a threshold from another. Found by review.
-        let snapshot = live.snapshot();
-        // The revision this pass is for, read before the pass rather than after it. Reading it
-        // afterwards marked a revision that landed while the pass ran as one this had already
-        // done, and its change then waited a day. Found by review. It is the revision of the
-        // snapshot, whose generation each list file is read from.
-        let running = snapshot.revision;
-        let blocking = snapshot.blocking.clone();
-        // How the fetches of the sweep leave this machine: the routes of the same revision, with
-        // the password of now, which each hop reads again.
-        let way = Way::new(snapshot.node.routes().clone(), password.clone())
-            .with_rebinding(snapshot.server.rebinding().clone());
-        drop(snapshot);
-        let sources: Vec<Source> = blocking.sources().to_vec();
-        // A deadline set after a list file that did not read stands for its revision alone, so
-        // under another one the route no longer shows it, and the loop below reads the source.
-        if due
-            .values()
-            .any(|next| next.unread_in.is_some_and(|unread| unread != running))
-        {
-            due.retain(|_, next| next.unread_in.is_none_or(|unread| unread == running));
-            publish(&due);
-        }
+        let (running, blocking, way, sources) = sweep::read_revision(live, password);
+        sweep::drop_unread_elsewhere(&mut due, running, next_reads);
         if sources.is_empty() {
             tracing::debug!("no blocklist source is configured, so there is nothing to fetch");
         }
@@ -1579,32 +1554,7 @@ pub async fn keep_current(refresher: Arc<Refresher>, loaded: ArrivedAt) {
                     record::Records::new()
                 }
             };
-        // What is on disk, with anything newer this process already knows kept. A write that failed
-        // leaves the file behind what memory holds, and a version of this that took the file over
-        // memory reported the older pass for as long as the write kept failing. Found by review.
-        let mut records = reported.load().as_ref().clone();
-        for (id, attempt) in stored {
-            if records
-                .get(&id)
-                .is_none_or(|held| held.checked_at < attempt.checked_at)
-            {
-                records.insert(id, attempt);
-            }
-        }
-        // The age of the content a source serves comes from the artifact that loaded rather than
-        // from whatever the last pass recorded, for the sources this run served from disk. A pass
-        // whose artifact write failed recorded a body that never reached the disk, so a restart
-        // serves the older one and the record's number is about neither. Found by review. Only on
-        // the first sweep: after that, every record in here was written by this run.
-        if first_sweep {
-            for (id, attempt) in &mut records {
-                attempt.content_at = loaded.get(id).map(|at| at.value());
-            }
-            first_sweep = false;
-        }
-        // Published before the first pass of this run, so the health line and the gauges carry what
-        // the run before it found rather than nothing until a source finishes. Found by review.
-        reported.store(Arc::new(records.clone()));
+        let mut records = sweep::merged_records(reported, stored, &loaded, &mut first_sweep);
 
         // One list under two names counts its names twice in every report an operator reads. It is
         // a mistake rather than a hazard, so it is a warning and the pass carries on.
@@ -1613,21 +1563,8 @@ pub async fn keep_current(refresher: Arc<Refresher>, loaded: ArrivedAt) {
         let mut bodies = Bodies::new();
         let mut restart = false;
         for source in &sources {
-            // A source that is not due yet is left alone. The comparison is against the clock now
-            // rather than against the time this sweep started: an earlier source's fetch can take
-            // longer than a later source's interval, and reading the old instant skipped that
-            // later source for a whole round. Found by review.
-            //
-            // A deadline belongs to the settings it was set under. Where the URL or the compile
-            // settings changed, the source is due now, because the old deadline was for the old
-            // address. Waiting a day to fetch a URL somebody just fixed is the bug review found
-            // here.
             let limits = blocking.limits_for(source);
-            if let Some(deadline) = due.get(source.id())
-                && deadline.at > tokio::time::Instant::now()
-                && deadline.stands_for(source, limits)
-                && deadline.unread_in.is_none_or(|unread| unread == running)
-            {
+            if sweep::not_due(&due, source, limits, running) {
                 continue;
             }
 
@@ -1670,213 +1607,35 @@ pub async fn keep_current(refresher: Arc<Refresher>, loaded: ArrivedAt) {
                 None,
             )
             .await;
-            // A pass that a revision overtook at the admission of its fetch fetched nothing. The
-            // source waits the delay of a retry, as one that did not arrive does, and is not read
-            // again at once: revisions that keep coming would otherwise read its artifact again at
-            // each one, and never let its download start.
-            if matches!(
-                &passed,
-                Err(Unread {
-                    why: NotTheFile::Overtaken { .. },
-                    ..
-                })
-            ) {
-                tracing::debug!(
-                    source = source.id().as_str(),
-                    "a revision went in force before the download of a list started, so it is \
-                     read again after the delay of a retry"
-                );
-                due.insert(
-                    source.id().clone(),
-                    NextRead {
-                        at: tokio::time::Instant::now() + next(RETRY),
-                        inputs: source.inputs(),
-                        origin: source.origin().clone(),
-                        limits,
-                        private: source.private(),
-                        list_digest: source.list_digest(),
-                        unread_in: None,
-                    },
-                );
-                publish(&due);
-                continue;
-            }
-            // A list file that did not read under a revision that no longer runs. The source keeps
-            // no deadline, so the sweep of the revision that runs reads it again.
-            let Some((outcome, mut compiled)) = kept(live, running, passed) else {
-                tracing::debug!(
-                    source = source.id().as_str(),
-                    "a list file of a revision that no longer runs did not read, so it is read \
-                     again under the one that runs"
-                );
-                // The deadline this removes is behind the clock, or no longer stands for the
-                // source, so no route showed it. The publish keeps the map the same as `due`.
-                due.remove(source.id());
-                publish(&due);
+            let Some((outcome, mut compiled)) =
+                sweep::settled(live, running, passed, source, limits, &mut due, next_reads)
+            else {
                 continue;
             };
-            // When this source is next due, and how long that leaves before the next wake-up. A
-            // source that did not arrive is tried again soon rather than tomorrow: the first pass
-            // of a boot often runs before the network is up, and waiting a day for that is a
-            // server that blocks nothing all day.
-            // The half minute is for a host that did not answer, and for that only. A body that
-            // arrived and was refused is a body the publisher has to change, and asking them for it
-            // twice a minute for ever is a bill they pay for this server's opinion: a refused
-            // source waits its ordinary interval, which is also what `min_refresh_minutes` is for.
-            // The first version gave every failure the half minute, so a publisher shipping one
-            // refused body could hold this server at 30-second requests. Found by review. A list
-            // file that the revision lacks or holds damaged waits the interval too: the revision
-            // does not change in half a minute.
-            // A hop that the classifier refused is a rule of the configuration rather than a host
-            // that is down, so it waits the interval too, and a change of `private` makes the
-            // source due at once.
-            let every = match matches!(outcome, Outcome::Unreachable(kind, _) if !lasting_kind(kind))
-            {
-                true => RETRY,
-                false => interval_for(source, &blocking, declared_expiry(&outcome)),
-            };
-            let wait = next(every);
-            due.insert(
-                source.id().clone(),
-                NextRead {
-                    at: tokio::time::Instant::now() + wait,
-                    inputs: source.inputs(),
-                    origin: source.origin().clone(),
-                    limits,
-                    private: source.private(),
-                    list_digest: source.list_digest(),
-                    unread_in: matches!(outcome, Outcome::NoFile(_)).then_some(running),
-                },
+            let every = sweep::scheduled(
+                source, &blocking, &outcome, limits, running, &mut due, next_reads,
             );
-            publish(&due);
-            tracing::debug!(
-                source = source.id().as_str(),
-                minutes = every.as_secs() / 60,
-                declared = ?declared_expiry(&outcome),
-                "when this blocklist source is read again"
-            );
-
-            // Whether the configuration still names this source, with this fingerprint, this
-            // address and these numbers, and the publish that follows from it. Both inside
-            // `while_current`, so no revision lands between the answer and the store: one that did
-            // made a set current under a revision that never asked for it, and the next pass over
-            // that source was a day away.
-            //
-            // A pass that started before a change publishes nothing, and it writes no record
-            // either: a record saying a source was read is a record about the settings that read it.
-            // Found by review of a check the publish had and the record did not.
-            //
-            // One source at a time becomes current, in one swap: until it happens, a request
-            // answers from the set that was there. Copying the map is what lets a request read it
-            // without a lock.
-            //
-            // A pass that read a body, and a pass whose origin said the body here is current, both
-            // publish. The second one publishes what is already on disk, which matters where the map
-            // has no entry for this source yet. Found by review.
-            let publishing = matches!(&outcome, Outcome::Read { .. } | Outcome::Unchanged { .. });
-            // The map a publish replaced comes back out of the lock and is dropped after it. A
-            // store drops the old pointer where it goes, and the last reference to a map of
-            // compiled sets is tens of megabytes of free: work that has nothing to do with
-            // publishing, done while a revision waits for the lock. Found by review.
-            let (still_wanted, replaced) = live.while_current(|snapshot| {
-                let wanted = names_as_read(snapshot, source, limits);
-                let mut replaced = None;
-                if wanted
-                    && publishing
-                    && let Some(compiled) = compiled.take()
-                {
-                    replaced = Some(held.swap(Arc::new(held.load().with(Arc::new(compiled)))));
-                }
-                (wanted, replaced)
-            });
-            drop(replaced);
-            if !still_wanted {
-                tracing::debug!(
-                    source = source.id().as_str(),
-                    "a source finished after the configuration moved on, so nothing was kept for it"
-                );
-                say(source, &outcome, warned);
+            if !sweep::made_current(live, held, source, limits, &outcome, &mut compiled, warned) {
                 continue;
             }
-            let duplicate_of = same_body(&mut bodies, source, &outcome);
-
-            // One record per source per pass, whatever happened. It is what an operator reads when
-            // a list stops working: when this server last asked, what happened, and which body it
-            // refused.
-            let attempt = attempt_of(
+            sweep::record_pass(
+                &mut records,
+                &mut bodies,
+                &sources,
                 source,
                 &outcome,
-                records.get(source.id()),
                 every,
-                duplicate_of,
+                reported,
             );
-            metrics::counter!(
-                blocklist::telemetry::PASSES,
-                "source" => String::from(source.id().as_str()),
-                "outcome" => attempt.state.label(),
-            )
-            .increment(1);
-            records.insert(source.id().clone(), attempt);
-
-            // Written as soon as this source is done rather than at the end of the sweep. The
-            // content of a source becomes current the moment its pass finishes, so a crash later in
-            // the sweep would otherwise leave new content beside a record of the pass before it, and
-            // the success and the refused body it names would both be lost. The file is a few
-            // hundred bytes per source. Found by review.
-            //
-            // Narrowed to the sources this revision names, the same way the content map is. A
-            // record for a source nobody configured is a file somebody has to explain later.
-            // Nothing here is disabled: this build has no switch for that, and the task that adds
-            // one keeps a disabled source's files.
-            records.retain(|id, _| sources.iter().any(|source| source.id() == id));
-            // And in memory, for the health line and the gauges. Reading the file per request would
-            // put a file read on an endpoint anybody can call.
-            reported.store(Arc::new(records.clone()));
             let state = roots.state.path.clone();
             let writing = records.clone();
             let written =
                 tokio::task::spawn_blocking(move || store::write_attempts(&state, &writing)).await;
-            match written {
-                Ok(Ok(())) => {}
-                Ok(Err(problem)) => tracing::warn!(
-                    reason = %problem,
-                    "the record of blocklist attempts was not written"
-                ),
-                Err(error) => tracing::warn!(
-                    reason = %ended(&error),
-                    "writing the record of blocklist attempts did not finish"
-                ),
-            }
+            sweep::said_written(written);
 
             say(source, &outcome, warned);
         }
-        // Now that the pass is done, a set nobody asks for any more stops answering: a source
-        // the configuration dropped, and a set compiled under settings a revision moved away
-        // from.
-        //
-        // At the end rather than at the start. Narrowing first took the old set away before the
-        // new one existed, so a request under the revision that named the old one found nothing
-        // and forwarded a name it was told to block. Found by review.
-        // Under the same lock as a publish, so a revision cannot land between reading which keys it
-        // names and narrowing the map to them. One that did dropped the set of a source the new
-        // revision names, and the next pass fetched it again.
-        // The ids come out of the same closure, so the narrowing of the map and the list of what to
-        // keep on disk are the same revision's answer.
-        let (named, replaced): (Vec<blocklist::SourceId>, _) = live.while_current(|snapshot| {
-            let replaced = held.swap(Arc::new(
-                held.load().only(&keys(snapshot.blocking.sources())),
-            ));
-            let named = snapshot
-                .blocking
-                .sources()
-                .iter()
-                .map(|source| source.id().clone())
-                .collect();
-            (named, replaced)
-        });
-        // Outside the lock, for the same reason as the publish above: dropping the map this
-        // replaced can free every set that left the configuration.
-        drop(replaced);
+        let named = sweep::narrowed_sets(live, held);
         // What is on disk decides which files are left over, not what this process has seen. A
         // source removed while the server was stopped is in no pass's memory, and the first version
         // of this asked memory and left those files for ever. Found by running it.
@@ -1887,46 +1646,10 @@ pub async fn keep_current(refresher: Arc<Refresher>, loaded: ArrivedAt) {
         // unlink. Found by review.
         let state = roots.state.path.clone();
         let reading = Arc::clone(live);
-        let gone = tokio::task::spawn_blocking(move || {
-            let snapshot = reading.snapshot();
-            let keeping: Vec<blocklist::SourceId> = snapshot
-                .blocking
-                .sources()
-                .iter()
-                .map(|source| source.id().clone())
-                .collect();
-            drop(snapshot);
-            store::forget_unnamed(&state, &keeping)
-        })
-        .await;
-        match gone {
-            Ok(gone) => {
-                for id in gone {
-                    tracing::info!(
-                        source = id.as_str(),
-                        "a blocklist source left the configuration, so its files went with it"
-                    );
-                    due.remove(&id);
-                }
-            }
-            Err(error) => tracing::warn!(
-                reason = %ended(&error),
-                "deleting the files of sources that left did not finish"
-            ),
-        }
-        due.retain(|id, _| named.contains(id));
-        publish(&due);
-        // Here, beside the deadlines, so a source that left is forgotten also in a sweep where no
-        // source was due.
-        warned.retain(&named);
+        let gone = tokio::task::spawn_blocking(move || sweep::forget_left(&reading, &state)).await;
+        sweep::forgotten(gone, &named, &mut due, next_reads, warned);
 
-        // The record of a source that left goes with its files. Narrowing happens inside the loop
-        // as well, beside each write, and a sweep where no source was due never enters that loop.
-        // So a source removed while nothing else was due would keep its record until the next
-        // source came due.
-        if records.keys().any(|id| !named.contains(id)) {
-            records.retain(|id, _| named.contains(id));
-            reported.store(Arc::new(records.clone()));
+        if sweep::narrowed_records(&mut records, &named, reported) {
             let state = roots.state.path.clone();
             let writing = records.clone();
             let written =
@@ -1948,19 +1671,7 @@ pub async fn keep_current(refresher: Arc<Refresher>, loaded: ArrivedAt) {
             continue;
         }
 
-        // How long until the first source is due. From the deadlines themselves rather than from a
-        // number this sweep carried, so the work the sweep did comes off the wait: a 70-minute pass
-        // over a source read hourly used to start again 130 minutes later. Found by review.
-        //
-        // No jitter here. Every deadline already carries its own, and jittering the sleep as well
-        // added a second helping of up to a tenth. A configuration with no source at all has no
-        // deadline to wait for, and a revision wakes this task anyway, so it waits the whole day.
-        let now = tokio::time::Instant::now();
-        let waiting = due
-            .values()
-            .map(|deadline| deadline.at.saturating_duration_since(now))
-            .min()
-            .unwrap_or(INTERVAL);
+        let waiting = sweep::until_due(&due);
 
         // Whichever comes first: the interval, or a revision this has not read yet. The
         // channel can skip values, so the revision number is what decides rather than the
