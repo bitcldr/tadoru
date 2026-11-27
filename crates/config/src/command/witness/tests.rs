@@ -75,7 +75,7 @@ fn started(dir: &tempfile::TempDir, now: i64, before: impl FnOnce(&ConfigManager
     let manager = ConfigManager::open(&roots_of(dir))
         .unwrap()
         .with_live(Arc::clone(&live));
-    let witness = manager.open_witness(now).unwrap();
+    let witness = manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
     before(&manager);
     let replayed = replay(&manager, &live, true);
@@ -362,7 +362,7 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
         let manager = ConfigManager::open(&roots_of(&dir))
             .unwrap()
             .with_live(Arc::clone(&live));
-        manager.open_witness(NOW).unwrap();
+        manager.witness().open_witness(NOW).unwrap();
         manager.recover(NOW).unwrap();
         match fault {
             Fault::AfterTheOpen => {}
@@ -422,7 +422,11 @@ fn a_fault_at_each_step_of_the_first_start_leaves_a_store_that_the_next_start_re
         // its serial in its text to serial 2, the next of the row, before it serves. A zone with no
         // row is seeded, and serves at 0.
         assert_eq!(stop_in(&live, "lab-test"), Some(None), "{fault:?}");
-        assert_eq!(manager.run_serial_moves(NOW + 100), [], "{fault:?}");
+        assert_eq!(
+            manager.witness().run_serial_moves(NOW + 100),
+            [],
+            "{fault:?}"
+        );
         assert_eq!(stop_in(&live, "lab-test"), Some(None), "{fault:?}");
         let (serial, digest) = served(&live, "lab-test");
         drop(manager);
@@ -903,7 +907,7 @@ fn a_settle_that_fails_halfway_names_the_settles_that_stand() {
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
     // The audit row settles, and the settle of its entry fails.
     state::witness::fail_next_settle_for_tests();
-    let error = manager.open_witness(NOW + 100).unwrap_err();
+    let error = manager.witness().open_witness(NOW + 100).unwrap_err();
     let WitnessStartError::Settle { settled, .. } = &error else {
         panic!("{error}");
     };
@@ -966,7 +970,7 @@ fn a_remake_that_fails_names_what_it_moved() {
     std::fs::create_dir(&blocker).unwrap();
     let aside = state_root(&dir).join(state::witness::DAMAGED_FILE);
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
-    let error = manager.open_witness(NOW + 100).unwrap_err();
+    let error = manager.witness().open_witness(NOW + 100).unwrap_err();
     drop(manager);
     assert!(
         matches!(&error, WitnessStartError::Remake(state::StoreError::WitnessRemake { moved, .. })
@@ -978,7 +982,7 @@ fn a_remake_that_fails_names_what_it_moved() {
     assert!(!text.contains("nothing was moved"), "{text}");
     std::fs::remove_dir(&blocker).unwrap();
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
-    let ended = manager.open_witness(NOW + 200).unwrap();
+    let ended = manager.witness().open_witness(NOW + 200).unwrap();
     assert_eq!(ended.found, WitnessFound::Lost { moved: vec![aside] });
     assert!(ended.history_lost);
 }

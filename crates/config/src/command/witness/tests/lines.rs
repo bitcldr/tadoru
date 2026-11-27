@@ -229,6 +229,7 @@ fn a_raise_prints_its_row_and_list_gives_it_after() {
     replayed.unwrap();
     drop(manager);
     let done = stopped(&dir)
+        .witness()
         .raise_witness(
             "example.test",
             Serial::new(9),
@@ -313,6 +314,7 @@ fn a_reset_prints_what_a_secondary_needs_with_a_zone_and_without() {
         )
     };
     let kept = stopped(&dir)
+        .witness()
         .reset_witness("example.test", "uid:1000", NOW + 10)
         .unwrap()
         .lines();
@@ -322,6 +324,7 @@ fn a_reset_prints_what_a_secondary_needs_with_a_zone_and_without() {
     );
     assert!(kept.contains(&secondary("example.test.")), "{kept:?}");
     let gone = stopped(&dir)
+        .witness()
         .reset_witness("gone.test", "uid:1000", NOW + 10)
         .unwrap()
         .lines();
@@ -349,6 +352,7 @@ fn a_command_that_made_the_witness_again_says_so_first() {
             std::fs::remove_file(state_root(&dir).join("serials.sqlite")).unwrap();
         }
         let lines = stopped(&dir)
+            .witness()
             .raise_witness(
                 "example.test",
                 Serial::new(9),
@@ -404,6 +408,7 @@ fn accept_exits_1_where_it_left_a_zone_out_and_0_otherwise() {
         store.write_row_as_is(&held).unwrap();
     }
     let accepted = stopped(&dir)
+        .witness()
         .accept_witness(None, "uid:1000", NOW + 20)
         .unwrap();
     assert_eq!(accepted.exit(), 1);
@@ -416,6 +421,7 @@ fn accept_exits_1_where_it_left_a_zone_out_and_0_otherwise() {
     );
     // The raise lifts it, and an accept then finds none stopped.
     stopped(&dir)
+        .witness()
         .raise_witness(
             "example.test",
             Serial::new(5),
@@ -427,6 +433,7 @@ fn accept_exits_1_where_it_left_a_zone_out_and_0_otherwise() {
         .unwrap();
     let before = audit_rows(&dir);
     let none = stopped(&dir)
+        .witness()
         .accept_witness(None, "uid:1000", NOW + 40)
         .unwrap();
     assert_eq!(none.exit(), 0);
@@ -442,6 +449,7 @@ fn accept_exits_1_where_it_left_a_zone_out_and_0_otherwise() {
     // Every zone written after a lost witness.
     let dir = lost_pair();
     let all = stopped(&dir)
+        .witness()
         .accept_witness(None, "uid:1000", NOW + 20)
         .unwrap();
     assert_eq!(all.exit(), 0);
@@ -513,6 +521,7 @@ fn no_line_holds_only_while_transfers_are_open() {
     replayed.unwrap();
     drop(manager);
     let mut lines = stopped(&dir)
+        .witness()
         .raise_witness(
             "example.test",
             Serial::new(9),
@@ -525,6 +534,7 @@ fn no_line_holds_only_while_transfers_are_open() {
         .lines();
     lines.extend(
         stopped(&dir)
+            .witness()
             .reset_witness("example.test", "uid:1000", NOW + 20)
             .unwrap()
             .lines(),

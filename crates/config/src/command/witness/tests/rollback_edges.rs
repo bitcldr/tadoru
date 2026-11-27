@@ -75,7 +75,7 @@ fn a_rollback_with_no_witness_held_leaves_the_judgment_to_the_next_start() {
     let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
     replayed.unwrap();
     assert!(lab_stop(&live).starts_with("witness: "));
-    manager.run_serial_moves(NOW + 150);
+    manager.witness().run_serial_moves(NOW + 150);
     assert_eq!(stop_in(&live, "lab-test"), Some(None));
     assert_eq!(served(&live, "lab-test").0, 4);
     drop(manager);
@@ -197,7 +197,7 @@ fn a_crash_of_a_rollback_after_its_stage_ends_with_one_move() {
         let (serial, digest) = served(&live, "lab-test");
         assert_eq!(serial, 4, "{at:?}");
         assert!(running_serial(&manager).contains("(4 3600"), "{at:?}");
-        assert_eq!(manager.run_serial_moves(NOW + 150), [], "{at:?}");
+        assert_eq!(manager.witness().run_serial_moves(NOW + 150), [], "{at:?}");
         drop(manager);
         let rows = rows_of(&dir);
         let lab = row(&rows, "lab.test").unwrap();
@@ -232,7 +232,7 @@ fn a_crash_of_a_rollback_that_the_start_cannot_finish_moves_once_more() {
     replayed.unwrap();
     assert!(running_serial(&manager).contains("(3 3600"));
     assert!(lab_stop(&live).starts_with("witness: "));
-    manager.run_serial_moves(NOW + 150);
+    manager.witness().run_serial_moves(NOW + 150);
     assert_eq!(stop_in(&live, "lab-test"), Some(None));
     assert_eq!(served(&live, "lab-test").0, 5);
     drop(manager);
@@ -279,6 +279,10 @@ fn a_failed_write_of_the_rows_of_a_rollback_refuses_it_and_stops_nothing() {
             NOW + 30,
         );
         assert_eq!(served(&live, "lab-test").0, left + 1, "{after_commit}");
-        assert_eq!(manager.run_serial_moves(NOW + 40), [], "{after_commit}");
+        assert_eq!(
+            manager.witness().run_serial_moves(NOW + 40),
+            [],
+            "{after_commit}"
+        );
     }
 }

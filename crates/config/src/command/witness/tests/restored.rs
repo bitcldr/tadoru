@@ -130,7 +130,7 @@ fn restored(
     let put_back = manager.generations.current().unwrap().unwrap();
     let judged = restore_judgments(&manager.snapshot_of(put_back).unwrap(), &preflight, now);
     if state_root(dir).join(state::witness::FILE).exists() {
-        manager.open_witness(now).unwrap();
+        manager.witness().open_witness(now).unwrap();
     }
     let command = Command {
         id: CommandId::new(format!("restore:{now}")).unwrap(),
@@ -338,6 +338,7 @@ fn a_newer_archive_before_accept_leaves_each_zone_stopped() {
 
     ConfigManager::open(&roots_of(&dir))
         .unwrap()
+        .witness()
         .accept_witness(None, "uid:1000", NOW + 30)
         .unwrap();
     let (serial, stop) = lab_after_a_start(&dir, NOW + 31);
@@ -368,6 +369,7 @@ fn a_lost_witness_fences_a_served_row_of_an_archive() {
                 assert!(stop.unwrap().starts_with("witness-fenced: "));
                 ConfigManager::open(&roots_of(&dir))
                     .unwrap()
+                    .witness()
                     .accept_witness(None, "uid:1000", NOW + 40)
                     .unwrap();
                 assert_eq!(lab_after_a_start(&dir, NOW + 41).1, None);
@@ -526,6 +528,7 @@ fn a_zone_made_again_at_a_fenced_apex_stays_stopped_until_accept() {
         assert!(stop.unwrap().starts_with("witness-fenced: "));
         ConfigManager::open(&roots_of(&dir))
             .unwrap()
+            .witness()
             .accept_witness(None, "uid:1000", NOW + 30)
             .unwrap();
         let (manager, live, _witness, replayed) = started(&dir, NOW + 40, |_| {});
@@ -551,6 +554,7 @@ fn a_restore_keeps_the_later_whole_zone_time_of_each_apex() {
     edited(&dir, 105, "192.0.2.8", NOW + 5);
     ConfigManager::open(&roots_of(&dir))
         .unwrap()
+        .witness()
         .reset_witness("lab.test", "uid:1000", NOW + 10)
         .unwrap();
     let archived = until(&dir).unwrap();
@@ -558,6 +562,7 @@ fn a_restore_keeps_the_later_whole_zone_time_of_each_apex() {
     edited(&dir, 110, "192.0.2.9", NOW + 400);
     ConfigManager::open(&roots_of(&dir))
         .unwrap()
+        .witness()
         .reset_witness("lab.test", "uid:1000", NOW + 500)
         .unwrap();
     let later = until(&dir).unwrap();

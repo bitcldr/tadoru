@@ -829,7 +829,7 @@ fn a_crash_between_the_row_and_the_append_costs_one_serial() {
         match step {
             WriterCrash::Row => {
                 assert!(stop_in(&live, "example-test").unwrap().is_some());
-                let moved = manager.run_serial_moves(NOW + 110);
+                let moved = manager.witness().run_serial_moves(NOW + 110);
                 assert!(
                     matches!(
                         moved.as_slice(),
@@ -844,7 +844,7 @@ fn a_crash_between_the_row_and_the_append_costs_one_serial() {
             }
             WriterCrash::Append => {
                 assert_eq!(stop_in(&live, "example-test"), Some(None));
-                assert_eq!(manager.run_serial_moves(NOW + 110), []);
+                assert_eq!(manager.witness().run_serial_moves(NOW + 110), []);
                 assert_eq!(served(&live, "example-test").0, 2);
                 assert_eq!(row_serial(&manager), Some(2));
                 assert_eq!(state(&manager), tadoru_core::CommandState::Activated);
@@ -872,7 +872,7 @@ fn a_crash_of_a_change_between_its_row_and_its_append_costs_one_serial() {
         replayed.unwrap();
         match step {
             LandStep::SerialWitness => {
-                let moved = manager.run_serial_moves(NOW + 110);
+                let moved = manager.witness().run_serial_moves(NOW + 110);
                 assert!(
                     matches!(
                         moved.as_slice(),
@@ -886,7 +886,7 @@ fn a_crash_of_a_change_between_its_row_and_its_append_costs_one_serial() {
                 assert_eq!(row_serial(&manager), Some(4));
             }
             _ => {
-                assert_eq!(manager.run_serial_moves(NOW + 110), []);
+                assert_eq!(manager.witness().run_serial_moves(NOW + 110), []);
                 assert_eq!(served(&live, "example-test").0, 2);
                 assert_eq!(row_serial(&manager), Some(2));
             }

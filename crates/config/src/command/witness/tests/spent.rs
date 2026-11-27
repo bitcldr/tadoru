@@ -146,6 +146,7 @@ fn a_reset_with_the_server_stopped_lifts_the_spent_history() {
     drop((manager, live));
     ConfigManager::open(&roots_of(&dir))
         .unwrap()
+        .witness()
         .reset_witness("example.test", "uid:1000", NOW + 50)
         .unwrap();
     assert_eq!(mark_in(&dir), None);

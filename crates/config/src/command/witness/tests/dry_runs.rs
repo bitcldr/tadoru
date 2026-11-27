@@ -507,14 +507,14 @@ fn start_serves(dir: &tempfile::TempDir, now: i64, wall: fn() -> i64) -> u32 {
             .with_live(Arc::clone(&live)),
     );
     manager.set_wall_clock_for_tests(wall);
-    manager.open_witness(now).unwrap();
+    manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
     manager.adopt(now).unwrap();
     crate::watcher::Reconciler::new(Arc::clone(&manager))
         .reconcile_at_start(now)
         .unwrap();
     replay(&manager, &live, true).unwrap();
-    manager.run_serial_moves(now);
+    manager.witness().run_serial_moves(now);
     assert_eq!(stop_in(&live, "example-test"), Some(None), "{now}");
     let (serial, _) = served(&live, "example-test");
     serial
@@ -579,11 +579,13 @@ fn the_way_out_of_a_copy_past_the_bound_serves_the_zone_for_each_scheme() {
                 "{case}: {lines:?}"
             );
             stopped(&dir)
+                .witness()
                 .reset_witness("example.test.", "uid:1000", NOW + 20)
                 .unwrap();
             let mut serial = None;
             if two {
                 stopped(&dir)
+                    .witness()
                     .raise_witness(
                         "example.test.",
                         Serial::new(middle),
@@ -604,6 +606,7 @@ fn the_way_out_of_a_copy_past_the_bound_serves_the_zone_for_each_scheme() {
                     serial = Some(first);
                 } else {
                     stopped(&dir)
+                        .witness()
                         .reset_witness("example.test.", "uid:1000", NOW + 40)
                         .unwrap();
                 }
@@ -612,6 +615,7 @@ fn the_way_out_of_a_copy_past_the_bound_serves_the_zone_for_each_scheme() {
                 Some(serial) => serial,
                 None => {
                     stopped(&dir)
+                        .witness()
                         .raise_witness(
                             "example.test.",
                             Serial::new(past),

@@ -1,7 +1,7 @@
 //! The serial witness at a start.
 //!
 //! The start opens `serials.sqlite` before it recovers anything
-//! ([`ConfigManager::open_witness`]): it makes the store at the first start of this build, makes
+//! ([`WitnessHandle::open_witness`]): it makes the store at the first start of this build, makes
 //! it again with the mark of a lost history where it was lost, settles each audited command that
 //! the last run did not finish, and prunes `applied`. The manager then holds the store and every
 //! row in memory.
@@ -38,6 +38,7 @@ mod serial_move;
 mod thaw;
 pub(super) mod writer;
 
+use crate::command::WitnessHandle;
 pub use command::{
     OpenedWitness, WitnessAccepted, WitnessCommandDone, WitnessCommandError, WitnessListing,
     witness_list,
@@ -98,7 +99,7 @@ pub(super) struct Held {
     /// the process runs, and not a zone id, which can serve another apex later.
     spent: BTreeMap<Vec<u8>, String>,
     /// The copy of the first and the last serial of every row, past the bound included, that a
-    /// reader takes with no lock of the witness ([`ConfigManager::witness_serials`]). Each change
+    /// reader takes with no lock of the witness ([`WitnessHandle::witness_serials`]). Each change
     /// of the rows held stores it again whole, once for the change.
     serials: Arc<arc_swap::ArcSwapOption<Serials>>,
     /// Stop the seed before the mark, as a crash there leaves it.
@@ -440,7 +441,7 @@ impl Held {
     }
 }
 
-impl ConfigManager {
+impl WitnessHandle<'_> {
     /// Open the serial witness for the start of the server, at `now`, before the recovery: make
     /// it at the first start of this build, or again with the mark of a lost history where it was
     /// lost, settle each audited command that the last run did not finish, and prune `applied`.
@@ -451,19 +452,27 @@ impl ConfigManager {
     ///
     /// [`WitnessStartError`], by the stage that failed: the open, the remake of a lost store, the
     /// settle, or the prune. The start refuses then, and serves nothing.
-    pub fn open_witness(&self, now: i64) -> Result<WitnessStarted, WitnessStartError> {
-        let path = self.roots.state.path.join(state::witness::FILE);
-        let start = SerialWitness::open_at_start(&self.roots.state.path, &self.control, now)
-            .map_err(|error| match error {
-                state::StoreError::WitnessRemake { .. } => WitnessStartError::Remake(error),
-                error => WitnessStartError::Open {
-                    path: path.clone(),
-                    error,
-                },
-            })?;
+    pub fn open_witness(self, now: i64) -> Result<WitnessStarted, WitnessStartError> {
+        let path = self.manager.roots.state.path.join(state::witness::FILE);
+        let start = SerialWitness::open_at_start(
+            &self.manager.roots.state.path,
+            &self.manager.control,
+            now,
+        )
+        .map_err(|error| match error {
+            state::StoreError::WitnessRemake { .. } => WitnessStartError::Remake(error),
+            error => WitnessStartError::Open {
+                path: path.clone(),
+                error,
+            },
+        })?;
         let mut settled = Vec::new();
-        let settling =
-            state::settle_witness_commands_into(&self.control, &start.store, now, &mut settled);
+        let settling = state::settle_witness_commands_into(
+            &self.manager.control,
+            &start.store,
+            now,
+            &mut settled,
+        );
         for one in &settled {
             log_settle(one);
         }
@@ -563,18 +572,21 @@ impl ConfigManager {
             waits_published: false,
             waits: BTreeMap::new(),
             spent: BTreeMap::new(),
-            serials: Arc::clone(&self.witness_serials),
+            serials: Arc::clone(&self.manager.witness_serials),
             #[cfg(test)]
             crash_before_mark: false,
         };
         held.publish_serials();
-        self.hold_plain()
+        self.manager
+            .hold_plain()
             .locked()
             .hold_whole_zone_times(&quarantine);
-        *self.witness_lock() = Some(held);
+        *self.manager.witness_lock() = Some(held);
         Ok(started)
     }
+}
 
+impl ConfigManager {
     /// The stop of each zone of `zones` that the witness covers and that its row stops, with the
     /// reason: a row past the bound, a fenced row, and an apex with no row in a store whose
     /// history is lost. Each lasts until the process ends. Nothing where the process holds no
@@ -836,17 +848,26 @@ impl ConfigManager {
                 .or_else(|| held.past_bound.get(&key).map(|row| (row.first, row.serial))),
         )
     }
+}
 
+impl WitnessHandle<'_> {
     /// The first serial and the last served serial of the row of the apex `apex`, for
     /// `GET /api/zones/{id}`: `None` where this process holds no witness or the apex has no row. A
     /// fenced row and a row past the bound give theirs too. It reads the copy that each change of
     /// the rows stores, and takes no lock: a writer holds the lock of the witness through its
     /// sync, which a reader must not wait for.
-    pub fn witness_serials(&self, apex: &dns_proto::Name<'_>) -> Option<(Serial, Serial)> {
+    pub fn witness_serials(self, apex: &dns_proto::Name<'_>) -> Option<(Serial, Serial)> {
         let key = apex.wire().to_ascii_lowercase();
-        self.witness_serials.load().as_ref()?.get(&key).copied()
+        self.manager
+            .witness_serials
+            .load()
+            .as_ref()?
+            .get(&key)
+            .copied()
     }
+}
 
+impl ConfigManager {
     /// Set the gauges of the witness that a publish of the view of `zones` sets: the zones that
     /// it stops ([`crate::telemetry::WITNESS_STOPS`]), and, where this process holds a witness,
     /// its rows (`state::witness::names::WITNESS_ROWS`) from the copy of their serials.
@@ -858,20 +879,7 @@ impl ConfigManager {
         }
     }
 
-    /// Hold the lock of the witness until the value goes, as a writer holds it through its sync,
-    /// for a test of a reader that must not wait for it.
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    pub fn hold_witness_for_tests(&self) -> impl Sized + '_ {
-        self.witness_lock()
-    }
-
-    /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-    /// fail to compile where the gate is lost.
-    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-    #[allow(dead_code)]
-    fn hold_witness_for_tests(&self) {}
-
-    fn witness_lock(&self) -> std::sync::MutexGuard<'_, Option<Held>> {
+    pub(in crate::command) fn witness_lock(&self) -> std::sync::MutexGuard<'_, Option<Held>> {
         self.witness
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

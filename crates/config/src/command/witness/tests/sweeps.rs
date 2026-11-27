@@ -560,7 +560,7 @@ fn a_crash_at_each_step_of_a_sweep_is_settled_by_the_next_start() {
                 // The zone waits for the move of its serial past the row, and then serves its
                 // records again.
                 assert!(stop_in(&live, "example-test").flatten().is_some());
-                for (id, outcome) in manager.run_serial_moves(NOW + 105) {
+                for (id, outcome) in manager.witness().run_serial_moves(NOW + 105) {
                     assert!(
                         matches!(outcome, crate::command::MoveOutcome::Moved { .. }),
                         "{id}: {outcome:?}"
@@ -798,7 +798,7 @@ fn an_append_that_fails_waits_for_the_next_start() {
                 );
                 // The zone is behind the row of the witness, waits for the move of its serial,
                 // and then serves the record that the sweep did not remove.
-                for (id, moved) in manager.run_serial_moves(NOW + 105) {
+                for (id, moved) in manager.witness().run_serial_moves(NOW + 105) {
                     assert!(
                         matches!(moved, crate::command::MoveOutcome::Moved { .. }),
                         "{id}: {moved:?}"
@@ -991,7 +991,7 @@ fn a_panic_inside_a_sweep_leaves_the_clock_whole() {
                 panic!("a zones hook that fails once");
             }
         }));
-    manager.open_witness(NOW).unwrap();
+    manager.witness().open_witness(NOW).unwrap();
     manager.recover(NOW).unwrap();
     replay(&manager, &live, true).unwrap();
     let (_clock_dir, clock) = clock_at(CLOCK);

@@ -297,7 +297,7 @@ fn a_rollback_of_a_zone_with_a_kept_journal_counts_from_its_row_alone() {
             "{}",
             running_text(&manager, "example-test")
         );
-        assert_eq!(manager.run_serial_moves(NOW + 40), []);
+        assert_eq!(manager.witness().run_serial_moves(NOW + 40), []);
     }
 }
 
@@ -687,6 +687,6 @@ fn a_rollback_counts_past_the_update_of_a_zone_deleted_since() {
             "{}",
             running_text(&manager, "a-test")
         );
-        assert_eq!(manager.run_serial_moves(NOW + 60), []);
+        assert_eq!(manager.witness().run_serial_moves(NOW + 60), []);
     }
 }

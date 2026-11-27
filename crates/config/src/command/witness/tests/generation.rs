@@ -148,7 +148,7 @@ fn a_zone_made_again_under_another_id_counts_past_its_old_row() {
         row(&manager_rows(&manager), "lab.test").map(|row| (row.first, row.serial)),
         Some((Serial::new(40), Serial::new(41)))
     );
-    assert_eq!(manager.run_serial_moves(NOW + 30), []);
+    assert_eq!(manager.witness().run_serial_moves(NOW + 30), []);
     let root = dir.path().join("config/zones/again-test/records.zone");
     assert!(
         std::fs::read_to_string(root).unwrap().contains("(41 3600"),
@@ -388,7 +388,7 @@ fn a_crash_before_the_flip_that_the_start_cannot_finish_moves_once_more() {
     let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
     replayed.unwrap();
     assert!(stop_in(&live, "lab-test").unwrap().is_some());
-    manager.run_serial_moves(NOW + 150);
+    manager.witness().run_serial_moves(NOW + 150);
     assert_eq!(stop_in(&live, "lab-test"), Some(None));
     assert_eq!(served(&live, "lab-test").0, 6);
     drop(manager);
@@ -824,7 +824,7 @@ fn a_zone_whose_journal_holds_nothing_past_its_base_moves_in_its_text() {
     assert_eq!(stop_in(&live, "lab-test"), Some(None));
     assert_eq!(served(&live, "lab-test").0, 3);
     assert_eq!(super::waits::lab_transactions(&dir), frames, "no frame");
-    assert_eq!(manager.run_serial_moves(NOW + 40), []);
+    assert_eq!(manager.witness().run_serial_moves(NOW + 40), []);
 }
 
 /// A hand edit of a zone that waits for the witness, which a wait for a restart keeps, gives no
@@ -926,7 +926,7 @@ fn an_adoption_writes_a_text_whole_where_it_cannot_take_its_serial() {
         )
         .unwrap();
         std::fs::write(zone.join("hosts.zone"), "host IN A 192.0.2.99\n").unwrap();
-        manager.open_witness(NOW).unwrap();
+        manager.witness().open_witness(NOW).unwrap();
         {
             let mut witness = manager.witness_lock();
             let held = witness.as_mut().unwrap();
@@ -1255,7 +1255,7 @@ fn a_zone_that_serves_its_journal_waits_for_a_serial_move() {
                         .is_some_and(|reason| reason.contains("past the serial 10")),
                     "{stop:?}"
                 );
-                manager.run_serial_moves(NOW + 30);
+                manager.witness().run_serial_moves(NOW + 30);
                 assert_eq!(stop_in(&live, "example-test"), Some(None));
                 assert_eq!(served(&live, "example-test").0, served_serial.plus(1));
             }

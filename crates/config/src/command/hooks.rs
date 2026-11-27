@@ -71,3 +71,16 @@ pub fn set_checkpoint_limits_for_tests(manager: &ConfigManager, transactions: u6
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 #[allow(dead_code)]
 fn set_checkpoint_limits_for_tests() {}
+
+/// Hold the lock of the witness of `manager` until the value goes, as a writer holds it through
+/// its sync, for a test of a reader that must not wait for it.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn hold_witness_for_tests(manager: &ConfigManager) -> impl Sized + '_ {
+    manager.witness_lock()
+}
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn hold_witness_for_tests() {}

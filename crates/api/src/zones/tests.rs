@@ -747,7 +747,7 @@ async fn one_zone_gives_the_serials_of_its_row_in_the_witness() {
     absent(&body);
 
     // Held, and the seed of the first start not yet written: no row for the apex.
-    manager.open_witness(400).unwrap();
+    manager.witness().open_witness(400).unwrap();
     let (status, _, body) = call(&router, get("/api/zones/static-zone")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     absent(&body);
@@ -806,7 +806,7 @@ async fn one_zone_reads_its_serials_while_a_writer_holds_the_witness() {
     let (_dir, state, manager) = four_zones_state(Role::Viewer);
     let live = Arc::clone(&state.live);
     let router = crate::testing::router(state, crate::Door::Socket);
-    manager.open_witness(400).unwrap();
+    manager.witness().open_witness(400).unwrap();
     let snapshot = manager.snapshot_of(live.revision()).unwrap();
     manager
         .zones()
@@ -820,7 +820,7 @@ async fn one_zone_reads_its_serials_while_a_writer_holds_the_witness() {
     let holder = {
         let manager = Arc::clone(&manager);
         std::thread::spawn(move || {
-            let guard = manager.hold_witness_for_tests();
+            let guard = config::hold_witness_for_tests(&manager);
             holding.send(()).unwrap();
             let _ = released.recv();
             drop(guard);
@@ -922,7 +922,7 @@ async fn a_fenced_row_and_a_row_past_the_bound_give_their_serials_and_a_stub_non
         store.write_row_as_is(&written).unwrap();
     }
     drop(store);
-    manager.open_witness(400).unwrap();
+    manager.witness().open_witness(400).unwrap();
     let router = crate::testing::router(state, crate::Door::Socket);
     for (id, serials) in [
         ("static-zone", Some((3, 5))),

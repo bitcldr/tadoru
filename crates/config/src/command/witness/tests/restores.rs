@@ -253,6 +253,7 @@ fn a_copy_with_a_lost_history_stops_each_apex_with_no_row_until_accept() {
                 drop(manager);
                 ConfigManager::open(&roots_of(&dir))
                     .unwrap()
+                    .witness()
                     .accept_witness(None, "uid:1000", NOW + 20)
                     .unwrap();
                 let (manager, live, _witness, replayed) = started(&dir, NOW + 30, |_| {});
@@ -312,6 +313,7 @@ fn a_node_with_no_witness_of_its_own_stops_each_restored_zone_until_accept() {
         assert!(stop.starts_with("witness-fenced: "), "{stop}");
         ConfigManager::open(&roots_of(&dir))
             .unwrap()
+            .witness()
             .accept_witness(None, "uid:1000", NOW + 20)
             .unwrap();
         let (manager, live, _witness, replayed) = started(&dir, NOW + 30, |_| {});

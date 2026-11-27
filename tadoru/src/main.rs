@@ -1317,7 +1317,7 @@ fn open_serial_witness(manager: &config::ConfigManager) -> Result<(), Box<dyn st
     // A file that cannot be read for
     // another cause than damage refuses the start, and nothing moves. The error names the stage
     // that failed and what the start left.
-    let witness = manager.open_witness(unix_time())?;
+    let witness = manager.witness().open_witness(unix_time())?;
     tracing::info!(
         found = ?witness.found,
         rows = witness.rows,
@@ -1593,7 +1593,7 @@ fn settle_zones(manager: &config::ConfigManager) {
     // stopped, and serves once its move lands. The adoption of the edits that wait came first, so a
     // hand edit moves in its own text and gets no journal frame. Each move logs its own line.
     // Nothing waits where the start holds no serial witness.
-    let moved = manager.run_serial_moves(unix_time());
+    let moved = manager.witness().run_serial_moves(unix_time());
     if !moved.is_empty() {
         let served = moved
             .iter()

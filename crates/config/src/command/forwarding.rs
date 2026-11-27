@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use dns_proto::Serial;
 use tadoru_core::{ChangeOrigin, CommandId};
 use zone::ZoneId;
 use zone_store::zone_clock::SharedClock;
@@ -11,7 +12,8 @@ use super::record_change::RecordSubmission;
 use super::record_submit::RecordChangeOutcome;
 use super::{
     Checkpointed, Command, CommandError, ConfigManager, ExpiryOutcome, Freeze, Replayed, Thaw,
-    ThawSerial, UpdateDone, UpdateFailed, ZoneState,
+    ThawSerial, UpdateDone, UpdateFailed, WitnessAccepted, WitnessCommandDone, WitnessCommandError,
+    WitnessStartError, WitnessStarted, ZoneState,
 };
 use crate::live::Snapshot;
 
@@ -93,5 +95,44 @@ impl ConfigManager {
     /// The old path of [`super::ZonesHandle::waiting_thaw`].
     pub fn waiting_thaw(&self) -> Result<Option<(ZoneId, String)>, CommandError> {
         self.zones().waiting_thaw()
+    }
+
+    /// The old path of [`super::WitnessHandle::open_witness`].
+    pub fn open_witness(&self, now: i64) -> Result<WitnessStarted, WitnessStartError> {
+        self.witness().open_witness(now)
+    }
+
+    /// The old path of [`super::WitnessHandle::reset_witness`].
+    pub fn reset_witness(
+        &self,
+        apex: &str,
+        actor: &str,
+        now: i64,
+    ) -> Result<WitnessCommandDone, WitnessCommandError> {
+        self.witness().reset_witness(apex, actor, now)
+    }
+
+    /// The old path of [`super::WitnessHandle::raise_witness`].
+    pub fn raise_witness(
+        &self,
+        apex: &str,
+        serial: Serial,
+        max_expire: Option<u32>,
+        old_serials: Option<state::OldSerials>,
+        actor: &str,
+        now: i64,
+    ) -> Result<WitnessCommandDone, WitnessCommandError> {
+        self.witness()
+            .raise_witness(apex, serial, max_expire, old_serials, actor, now)
+    }
+
+    /// The old path of [`super::WitnessHandle::accept_witness`].
+    pub fn accept_witness(
+        &self,
+        max_expire: Option<u32>,
+        actor: &str,
+        now: i64,
+    ) -> Result<WitnessAccepted, WitnessCommandError> {
+        self.witness().accept_witness(max_expire, actor, now)
     }
 }

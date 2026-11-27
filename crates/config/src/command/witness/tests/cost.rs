@@ -182,7 +182,7 @@ fn timed_start(dir: &tempfile::TempDir, now: i64) -> [Duration; 5] {
         .unwrap()
         .with_live(Arc::clone(&live));
     let opened = began.elapsed();
-    let witness = manager.open_witness(now).unwrap();
+    let witness = manager.witness().open_witness(now).unwrap();
     let witnessed = began.elapsed();
     manager.recover(now).unwrap();
     let recovered = began.elapsed();

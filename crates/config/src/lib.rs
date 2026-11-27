@@ -83,7 +83,7 @@ pub use command::{
     Overwrite, Payload, Projected, RecordTag, Remake, RemakeDecision, Replayed, SkippedFiles,
     Stated, StatedFlagsError, Statement, StatementDecision, StatementMade, StoppedCheckpoint,
     StubAtRestore, Thaw, ThawSerial, UpdateDone, UpdateFailed, UpdatesWaiting, WitnessAccepted,
-    WitnessCommandDone, WitnessCommandError, WitnessListing, ZoneState, ZonesHandle,
+    WitnessCommandDone, WitnessCommandError, WitnessHandle, WitnessListing, ZoneState, ZonesHandle,
     check_set_names, command_id, command_id_against, command_id_for_key, command_settle_line,
     edit_text, holds_record, record_tag_of, skipped_record_refusal, snapshot_in, stated_from_flags,
     statement_finished_line, witness_list,
@@ -92,7 +92,10 @@ pub use command::{
     ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepFinished, SweepRecorded,
 };
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub use command::{note_due_for_tests, publish_view_for_tests, set_checkpoint_limits_for_tests};
+pub use command::{
+    hold_witness_for_tests, note_due_for_tests, publish_view_for_tests,
+    set_checkpoint_limits_for_tests,
+};
 // The change of the kind of a zone, which the routes of the API send.
 pub use command::convert::{ConvertLists, ConvertZone, Target, convert_lists};
 pub use command::{

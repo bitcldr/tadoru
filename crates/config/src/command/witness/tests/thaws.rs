@@ -788,7 +788,7 @@ fn a_zone_that_waits_takes_no_checkpoint_until_its_move() {
         assert!(checkpoints.due.get(&id).is_some_and(|due| due.since > at));
     }
 
-    let moved = manager.run_serial_moves(NOW + 130);
+    let moved = manager.witness().run_serial_moves(NOW + 130);
     assert!(matches!(moved[0].1, MoveOutcome::Moved { .. }), "{moved:?}");
     let after = manager_rows(&manager);
     // After the move, the tick reads the zone again: below its limits, it takes its entry away.

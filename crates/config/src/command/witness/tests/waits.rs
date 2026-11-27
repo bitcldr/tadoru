@@ -198,7 +198,7 @@ fn a_move_whose_zone_is_at_its_row_lifts_its_wait() {
             row.serial = serial;
             row.digest = Some(digest);
         }
-        let moved = manager.run_serial_moves(NOW + 150);
+        let moved = manager.witness().run_serial_moves(NOW + 150);
         assert_eq!(moved[0].1 == MoveOutcome::Lifted, at_row, "{moved:?}");
         if at_row {
             assert_eq!(stop_in(&live, "lab-test"), Some(None));
@@ -215,12 +215,16 @@ fn a_waiting_zone_turned_off_takes_no_work_of_the_queue() {
     let (_dir, manager, live) = waiting();
     switch_lab(&manager, false, NOW + 120);
     for at in 0..3 {
-        assert_eq!(manager.run_serial_moves(NOW + 130 + at), [], "tick {at}");
+        assert_eq!(
+            manager.witness().run_serial_moves(NOW + 130 + at),
+            [],
+            "tick {at}"
+        );
     }
     assert!(manager.witness_wait_of(&lab()).is_some());
     switch_lab(&manager, true, NOW + 140);
     assert!(manager.witness_wait_of(&lab()).is_none());
-    assert_eq!(manager.run_serial_moves(NOW + 150), []);
+    assert_eq!(manager.witness().run_serial_moves(NOW + 150), []);
     assert_eq!(stop_in(&live, "lab-test"), Some(None));
     assert_eq!(served(&live, "lab-test").0, 2);
 }
@@ -234,7 +238,7 @@ fn a_waiting_zone_turned_off_takes_no_work_of_the_queue() {
 fn a_bump_of_a_stopped_frozen_zone_with_no_edit_serves_again() {
     for bump in [true, false] {
         let (dir, manager, live) = example_waiting(true);
-        assert_eq!(manager.run_serial_moves(NOW + 110), []);
+        assert_eq!(manager.witness().run_serial_moves(NOW + 110), []);
         let witness = super::generation::manager_rows(&manager)
             .rows
             .iter()
@@ -248,7 +252,7 @@ fn a_bump_of_a_stopped_frozen_zone_with_no_edit_serves_again() {
                 assert_eq!(stop_in(&live, "example-test"), Some(None));
                 assert_eq!(served(&live, "example-test").0, witness.plus(1));
                 assert!(manager.witness_wait_of(&example()).is_none());
-                assert_eq!(manager.run_serial_moves(NOW + 150), []);
+                assert_eq!(manager.witness().run_serial_moves(NOW + 150), []);
                 let frames = super::thaws::frames_of(&dir, "example-test");
                 assert_eq!(
                     frames[frames.len() - 2..],
@@ -299,7 +303,7 @@ fn a_stopped_waiting_zone_gets_no_journal_made_again() {
         }
         let path = journal(&dir);
         std::fs::remove_file(&path).unwrap();
-        let moved = manager.run_serial_moves(NOW + 150);
+        let moved = manager.witness().run_serial_moves(NOW + 150);
         assert_eq!(
             matches!(moved[0].1, MoveOutcome::Stopped(_)),
             stopped,
@@ -325,7 +329,7 @@ fn a_row_left_for_a_later_build_stops_the_waiting_zone() {
                 ),
             );
         }
-        let moved = manager.run_serial_moves(NOW + 150);
+        let moved = manager.witness().run_serial_moves(NOW + 150);
         let stop = stop_in(&live, "example-test").unwrap();
         match held {
             true => {

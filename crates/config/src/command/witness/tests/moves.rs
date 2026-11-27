@@ -22,7 +22,7 @@ const CLOCK: i64 = 2_000_000_000;
 fn a_static_zone_gets_its_first_journal_from_its_move() {
     let (dir, manager, live) = waiting();
     assert_eq!(lab_transactions(&dir), []);
-    let moved = manager.run_serial_moves(NOW + 150);
+    let moved = manager.witness().run_serial_moves(NOW + 150);
     assert_eq!(
         moved,
         [(
@@ -37,7 +37,7 @@ fn a_static_zone_gets_its_first_journal_from_its_move() {
     assert_eq!(stop_in(&live, "lab-test"), Some(None));
     assert_eq!(served(&live, "lab-test").0, 2);
     assert_eq!(lab_transactions(&dir), [(1, 2)]);
-    assert_eq!(manager.run_serial_moves(NOW + 160), []);
+    assert_eq!(manager.witness().run_serial_moves(NOW + 160), []);
     let audit = manager.control.audit(0, 20).unwrap();
     let rows: Vec<_> = audit
         .iter()
@@ -74,7 +74,7 @@ fn a_move_of_three_steps_serves_its_target_alone() {
         manager.set_wall_clock_for_tests(|| CLOCK);
     });
     replayed.unwrap();
-    let moved = manager.run_serial_moves(NOW + 150);
+    let moved = manager.witness().run_serial_moves(NOW + 150);
     assert_eq!(
         moved[0].1,
         MoveOutcome::Moved {
@@ -100,7 +100,7 @@ fn a_move_of_three_steps_serves_its_target_alone() {
     replayed.unwrap();
     assert_eq!(stop_in(&live, "lab-test"), Some(None));
     assert_eq!(served(&live, "lab-test").0, 2_000_000_000);
-    assert_eq!(manager.run_serial_moves(NOW + 250), []);
+    assert_eq!(manager.witness().run_serial_moves(NOW + 250), []);
     drop(manager);
     assert_eq!(rows_of(&dir), before);
     assert_eq!(lab_transactions(&dir).len(), 3);
@@ -132,7 +132,7 @@ fn a_move_of_three_steps_times_its_soa_alone() {
     manager.zones().start_record_times();
     let lab = zone::ZoneId::new("lab-test").unwrap();
     assert!(matches!(
-        manager.run_serial_moves(NOW + 150)[0].1,
+        manager.witness().run_serial_moves(NOW + 150)[0].1,
         MoveOutcome::Moved { steps: 3, .. }
     ));
     let times =
@@ -223,14 +223,14 @@ fn a_failed_write_of_the_row_after_the_append_stops_the_zone_until_a_start() {
         .unwrap()
         .store
         .fail_next_write();
-    let moved = manager.run_serial_moves(NOW + 150);
+    let moved = manager.witness().run_serial_moves(NOW + 150);
     assert!(
         matches!(&moved[0].1, MoveOutcome::Stopped(reason) if reason.contains("after the append")),
         "{moved:?}"
     );
     assert_eq!(lab_transactions(&dir), [(1, 2)]);
     assert!(stop_in(&live, "lab-test").unwrap().is_some());
-    assert_eq!(manager.run_serial_moves(NOW + 160), [], "no loop");
+    assert_eq!(manager.witness().run_serial_moves(NOW + 160), [], "no loop");
     drop(manager);
     assert_eq!(
         row(&rows_of(&dir), "lab.test").map(|row| row.serial),
@@ -239,7 +239,7 @@ fn a_failed_write_of_the_row_after_the_append_stops_the_zone_until_a_start() {
 
     let (manager, live, _witness, replayed) = started(&dir, NOW + 200, |_| {});
     replayed.unwrap();
-    assert_eq!(manager.run_serial_moves(NOW + 250), []);
+    assert_eq!(manager.witness().run_serial_moves(NOW + 250), []);
     assert_eq!(stop_in(&live, "lab-test"), Some(None));
     assert_eq!(served(&live, "lab-test").0, 2);
     drop(manager);
@@ -291,7 +291,7 @@ fn a_move_whose_serial_grows_is_held_to_the_room_of_its_change() {
         let bound = lab_bound(&manager);
         let file = if tight { bound + 1 } else { u64::MAX / 4 };
         manager.set_room_for_tests(file, u64::MAX / 4);
-        let moved = manager.run_serial_moves(NOW + 150);
+        let moved = manager.witness().run_serial_moves(NOW + 150);
         match tight {
             true => {
                 assert!(
@@ -326,13 +326,13 @@ fn a_refused_move_moves_after_a_change_of_the_configuration() {
     let bound = lab_bound(&manager);
     manager.set_room_for_tests(bound + 1, u64::MAX / 4);
     assert!(matches!(
-        manager.run_serial_moves(NOW + 150)[0].1,
+        manager.witness().run_serial_moves(NOW + 150)[0].1,
         MoveOutcome::Refused(_)
     ));
     manager.set_room_for_tests(u64::MAX / 4, u64::MAX / 4);
-    assert_eq!(manager.run_serial_moves(NOW + 160), []);
+    assert_eq!(manager.witness().run_serial_moves(NOW + 160), []);
     super::waits::add_zone_for_tests(&manager, "other", 4, NOW + 170);
-    let moved = manager.run_serial_moves(NOW + 180);
+    let moved = manager.witness().run_serial_moves(NOW + 180);
     assert!(
         matches!(moved[0].1, MoveOutcome::Moved { steps: 2, .. }),
         "{moved:?}"
@@ -396,7 +396,7 @@ fn a_generation_that_serves_a_waiting_zone_ends_its_wait() {
         if between != "none" {
             edit_lab(&manager, 1, 11, NOW + 120);
         }
-        let moved = manager.run_serial_moves(NOW + 150);
+        let moved = manager.witness().run_serial_moves(NOW + 150);
         match between {
             "edit" => {
                 assert_eq!(moved, [], "{between}");
@@ -458,7 +458,7 @@ fn a_move_after_a_generation_reads_its_zone_again() {
             manager.head(&super::waits::example()) == wait.head
         };
         assert_eq!(kept, !between);
-        let moved = manager.run_serial_moves(NOW + 150);
+        let moved = manager.witness().run_serial_moves(NOW + 150);
         assert!(
             matches!(moved[0].1, MoveOutcome::Moved { steps: 1, .. }),
             "{moved:?}"
@@ -501,7 +501,7 @@ fn a_plain_thaw_with_an_edit_ahead_of_the_row_ends_the_wait() {
                 assert_eq!(stop_in(&live, "example-test"), Some(None));
                 assert_eq!(served(&live, "example-test").0, witness.plus(3));
                 assert!(manager.witness_wait_of(&super::waits::example()).is_none());
-                assert_eq!(manager.run_serial_moves(NOW + 150), []);
+                assert_eq!(manager.witness().run_serial_moves(NOW + 150), []);
             }
             false => {
                 let refusal = thawed.unwrap_err().to_string();

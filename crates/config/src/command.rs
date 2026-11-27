@@ -414,9 +414,12 @@ pub use crate::command::journal::updates::{
 };
 pub use crate::command::journal::{acme, record_answer, record_change, record_submit};
 pub(in crate::command) use applying::Locked;
-pub use handles::ZonesHandle;
+pub use handles::{WitnessHandle, ZonesHandle};
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-pub use hooks::{note_due_for_tests, publish_view_for_tests, set_checkpoint_limits_for_tests};
+pub use hooks::{
+    hold_witness_for_tests, note_due_for_tests, publish_view_for_tests,
+    set_checkpoint_limits_for_tests,
+};
 pub use payload::Payload;
 pub use prune::audit_prune::AUDIT_BATCH;
 pub use prune::journal_prune::Pruned;
@@ -601,15 +604,15 @@ pub struct ConfigManager {
     /// The frame of the ledger arm of the prunes for this process (`command/prune/ledger_prune.rs`), set
     /// at its first batch, under the lock of the applier.
     ledger_frame: Mutex<Option<state::LedgerFrame>>,
-    /// The serial witness and its rows, from [`ConfigManager::open_witness`] at the start of the
+    /// The serial witness and its rows, from [`WitnessHandle::open_witness`] at the start of the
     /// server (`command/witness.rs`). `None` for the command line, which never opens it. It stays
-    /// out of the book of the witness: [`ConfigManager::run_serial_moves`] reads its waits before it
+    /// out of the book of the witness: [`WitnessHandle::run_serial_moves`] reads its waits before it
     /// takes the gate for each move.
     witness: Mutex<Option<witness::Held>>,
     /// The copy of the first and the last serial of each row of the witness, which the witness
     /// stores again at each change of its rows, so a reader takes no lock of the witness. It stays
     /// out of the book of the witness, as the readers of the serials take no gate.
-    /// `None` until [`ConfigManager::open_witness`].
+    /// `None` until [`WitnessHandle::open_witness`].
     witness_serials: std::sync::Arc<arc_swap::ArcSwapOption<witness::Serials>>,
     /// What the start and the generations of this process found of the freeze state of each zone
     /// that they read (`command/witness/freeze.rs`). It stays out of the book: the trace of a

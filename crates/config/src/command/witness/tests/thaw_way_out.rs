@@ -132,6 +132,7 @@ fn a_thaw_with_a_spent_history_lands_after_a_reset() {
     );
     drop(manager);
     stopped(&dir)
+        .witness()
         .reset_witness("lab.test", "uid:1000", NOW + 30)
         .unwrap();
     let (manager, live, _witness, replayed) = started(&dir, NOW + 40, |_| {});
@@ -169,6 +170,7 @@ fn a_thaw_with_a_spent_history_out_of_reach_needs_the_reset_and_the_stopped_thaw
         );
         drop(manager);
         stopped(&dir)
+            .witness()
             .reset_witness("new.test", "uid:1000", NOW + 30)
             .unwrap();
         match whole {
@@ -258,6 +260,7 @@ fn a_thaw_behind_a_row_far_from_its_first_serial_takes_two_rounds() {
             "{first_round:?}"
         );
         stopped(&dir)
+            .witness()
             .reset_witness("new.test", "uid:1000", NOW + 40)
             .unwrap();
         let (_manager, live, _witness, replayed) = started(&dir, NOW + 50, |_| {});
@@ -318,10 +321,11 @@ fn a_frozen_zone_behind_a_fenced_row_gets_a_way_out_that_lands() {
         };
         row_by_hand(&dir, "lab.test", (0, witness), true);
         let accepted = stopped(&dir)
+            .witness()
             .accept_witness(None, "uid:1000", NOW + 10)
             .unwrap();
         let (_, why) = &accepted.left_out[0];
-        let raised = refused_with(stopped(&dir).raise_witness(
+        let raised = refused_with(stopped(&dir).witness().raise_witness(
             "lab.test",
             match spent {
                 true => Serial::new(5),
@@ -342,6 +346,7 @@ fn a_frozen_zone_behind_a_fenced_row_gets_a_way_out_that_lands() {
                     );
                 }
                 stopped(&dir)
+                    .witness()
                     .reset_witness("lab.test", "uid:1000", NOW + 20)
                     .unwrap();
                 thawed_stopped_then_started(&dir, "lab-test", witness, NOW + 30);
@@ -355,6 +360,7 @@ fn a_frozen_zone_behind_a_fenced_row_gets_a_way_out_that_lands() {
                     "{why}"
                 );
                 stopped(&dir)
+                    .witness()
                     .raise_witness(
                         "lab.test",
                         Serial::new(101),
@@ -388,7 +394,7 @@ fn a_raise_with_no_room_names_the_reset() {
             false => (1 << 31) - 2,
         };
         row_by_hand(&dir, "lab.test", (0, witness), false);
-        let done = stopped(&dir).raise_witness(
+        let done = stopped(&dir).witness().raise_witness(
             "lab.test",
             Serial::new(witness + 1),
             None,
@@ -406,9 +412,11 @@ fn a_raise_with_no_room_names_the_reset() {
             "{words}"
         );
         stopped(&dir)
+            .witness()
             .reset_witness("lab.test", "uid:1000", NOW + 10)
             .unwrap();
         stopped(&dir)
+            .witness()
             .raise_witness(
                 "lab.test",
                 Serial::new(witness + 1),
@@ -501,6 +509,7 @@ fn a_raise_past_a_row_behind_the_head_across_the_wrap_lands() {
         drop(manager);
         row_by_hand(&dir, "lab.test", (witness, witness), false);
         stopped(&dir)
+            .witness()
             .raise_witness("lab.test", Serial::new(4), None, None, "uid:1000", NOW + 10)
             .unwrap();
         let (manager, live, _witness, replayed) = started(&dir, NOW + 20, |_| {});
@@ -549,6 +558,7 @@ fn a_zone_made_over_a_frozen_journal_with_no_room_lands_by_its_way_out() {
         root_files(&dir);
         if first == H {
             stopped(&dir)
+                .witness()
                 .reset_witness("new.test", "uid:1000", NOW + 30)
                 .unwrap();
         }

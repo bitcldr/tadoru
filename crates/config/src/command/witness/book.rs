@@ -9,7 +9,7 @@ use std::sync::Mutex;
 #[derive(Default)]
 pub(in crate::command) struct WitnessBook {
     /// Each quarantine row, with its `until`, its arc of old serials and its command, by apex in
-    /// lowercased wire form, which [`ConfigManager::open_witness`](crate::command::ConfigManager::open_witness) reads at the start. A leaf lock
+    /// lowercased wire form, which [`crate::WitnessHandle::open_witness`](crate::WitnessHandle::open_witness) reads at the start. A leaf lock
     /// of its own, so a publish takes no lock of the witness (`command/witness/lists.rs`).
     pub(in crate::command) whole_zone_times:
         Mutex<std::collections::BTreeMap<Vec<u8>, state::QuarantineRow>>,

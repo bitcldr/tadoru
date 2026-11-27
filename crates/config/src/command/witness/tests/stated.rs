@@ -104,7 +104,7 @@ fn a_statement_that_binds_the_journal_lets_the_zone_serve_and_move() {
         stated(&dir, "settle", Some(bound), settle);
         let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
         replayed.unwrap();
-        let moved = manager.run_serial_moves(NOW + 110);
+        let moved = manager.witness().run_serial_moves(NOW + 110);
         let stop = stop_in(&live, "example-test").unwrap();
         let holds = settle == Settle::Activated && !other;
         match holds {

@@ -18,6 +18,7 @@ use zone::{Judgment, Witnessed};
 use super::super::{ConfigManager, Owed};
 use super::gate::{BoundLine, served_row, system_time, witnessed_of};
 use super::{STOP_WAITS, WaitKind, apex_of};
+use crate::command::WitnessHandle;
 use crate::command::journal::record_submit::Barrier;
 use crate::command::journal::updates::{Head, Writing};
 
@@ -55,13 +56,14 @@ pub enum MoveOutcome {
 /// The words that the reason of a wait for an owed result adds to the reason of its move.
 const OWED: &str = ", and it waits for the result of a change of records: ";
 
-impl ConfigManager {
+impl WitnessHandle<'_> {
     /// Run each move that waits, one zone after the other, each under its own hold of the lock of
     /// the applier, at `now`. The start runs it right after its replay, and the binary at each tick
     /// of the checkpoints, never from inside the lock. It gives the outcome of each. A wait of
     /// another kind than `Move` takes no work here.
-    pub fn run_serial_moves(&self, now: i64) -> Vec<(zone::ZoneId, MoveOutcome)> {
+    pub fn run_serial_moves(self, now: i64) -> Vec<(zone::ZoneId, MoveOutcome)> {
         let queued: Vec<zone::ZoneId> = self
+            .manager
             .witness_lock()
             .as_ref()
             .map(|held| {
@@ -75,15 +77,17 @@ impl ConfigManager {
         queued
             .into_iter()
             .map(|id| {
-                let outcome = self.submit_serial_move(&id, now);
+                let outcome = self.manager.submit_serial_move(&id, now);
                 (id, outcome)
             })
             .collect()
     }
+}
 
+impl ConfigManager {
     /// Move the serial of zone `id` past the serial that its apex served, where the zone waits
     /// for that move, at `now`.
-    pub fn submit_serial_move(&self, id: &zone::ZoneId, now: i64) -> MoveOutcome {
+    fn submit_serial_move(&self, id: &zone::ZoneId, now: i64) -> MoveOutcome {
         let applying = match self.hold_applying() {
             Ok(applying) => applying,
             Err(closed) => {

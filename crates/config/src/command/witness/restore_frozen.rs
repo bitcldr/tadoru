@@ -170,7 +170,7 @@ impl FrozenPastRestore {
 impl ConfigManager {
     /// Where zone `id` stands in the running revision: a primary, a stub, or no zone, where no
     /// revision runs too. `None` where the record of the running revision does not read.
-    pub fn running_kind(&self, id: &zone::ZoneId) -> Option<RunningKind> {
+    fn running_kind(&self, id: &zone::ZoneId) -> Option<RunningKind> {
         let Some(revision) = self.generations.current().ok()? else {
             return Some(RunningKind::Absent);
         };

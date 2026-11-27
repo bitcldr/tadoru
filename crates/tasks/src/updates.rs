@@ -85,7 +85,7 @@ pub async fn checkpoints(
 /// `every`, which a test makes short.
 ///
 /// After the checkpoint and the prune of a journal, and the moves of the serial witness that wait
-/// ([`ConfigManager::run_serial_moves`]), each tick runs the rounds of its prunes, of the record
+/// ([`config::WitnessHandle::run_serial_moves`]), each tick runs the rounds of its prunes, of the record
 /// changes and of the ledger ([`ConfigManager::prune_rounds`]), on a blocking thread of their own.
 /// They read `busy` before every batch, and a batch reads the clock under the lock of the applier.
 /// Their events go to the counters and the warning of [`crate::record_prune`]. A panic of the
@@ -130,7 +130,7 @@ async fn checkpoints_every(
             // that the settle of an owed result woke. Each holds the lock of the applier for one
             // zone alone, and a waiting update does not hold it back, because the zone answers
             // SERVFAIL until it moves.
-            checkpointing.run_serial_moves(crate::unix_time());
+            checkpointing.witness().run_serial_moves(crate::unix_time());
         })
         .await;
         if let Err(error) = ran {
@@ -914,7 +914,7 @@ mod tests {
         let manager = ConfigManager::open(&roots)
             .unwrap()
             .with_live(Arc::clone(&live));
-        manager.open_witness(now).unwrap();
+        manager.witness().open_witness(now).unwrap();
         manager.recover(now).unwrap();
         let running = manager.verified_current().unwrap().unwrap();
         let snapshot = manager.snapshot_of(running).unwrap();

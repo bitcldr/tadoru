@@ -550,7 +550,7 @@ pub async fn one(
                 // The row of the apex, from the copy that the witness stores at each change of
                 // its rows, so the read takes no lock that a writer holds through its sync.
                 if let Some((first, served)) =
-                    zone.and_then(|zone| state.config.witness_serials(zone.apex()))
+                    zone.and_then(|zone| state.config.witness().witness_serials(zone.apex()))
                 {
                     row.first_serial = Some(first);
                     row.served_serial = Some(served);

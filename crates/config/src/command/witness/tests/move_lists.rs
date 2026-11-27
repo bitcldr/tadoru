@@ -56,7 +56,7 @@ fn kept_start_armed(
                 }
             })),
     );
-    manager.open_witness(now).unwrap();
+    manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
     manager.adopt(now).unwrap();
     crate::watcher::Reconciler::new(Arc::clone(&manager))
@@ -136,7 +136,7 @@ fn a_serial_move_starts_the_list_empty_with_the_reason_move() {
     assert!(!serials(&live, "lab-test").unwrap().is_empty());
     let lab = list_at(&live.load().zones, "lab-test").unwrap();
     let mut moved = Vec::new();
-    let logs = logged_debug(|| moved = manager.run_serial_moves(NOW + 150));
+    let logs = logged_debug(|| moved = manager.witness().run_serial_moves(NOW + 150));
     assert_eq!(
         moved[0].1,
         MoveOutcome::Moved {
@@ -172,7 +172,7 @@ fn a_serial_move_through_a_served_serial_gives_no_difference_from_it() {
     example_row_at(&dir, 5, W);
     let (manager, live) = kept_start(&dir, NOW + 100);
     let mut moved = Vec::new();
-    let logs = logged_debug(|| moved = manager.run_serial_moves(NOW + 150));
+    let logs = logged_debug(|| moved = manager.witness().run_serial_moves(NOW + 150));
     assert_eq!(
         moved[0].1,
         MoveOutcome::Moved {
@@ -206,7 +206,7 @@ fn the_lift_after_a_settled_result_starts_the_list_empty() {
         let id = super::waits::example();
         manager.owe_refused_change_for_tests(&id, "k-owed");
         crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(2));
-        let held = manager.run_serial_moves(NOW + 150);
+        let held = manager.witness().run_serial_moves(NOW + 150);
         crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
         assert!(matches!(held[0].1, MoveOutcome::Waits(_)), "{held:?}");
         if at_row {
@@ -224,7 +224,7 @@ fn the_lift_after_a_settled_result_starts_the_list_empty() {
             held.locked().try_every_owed();
         }
         let mut moved = Vec::new();
-        let logs = logged_debug(|| moved = manager.run_serial_moves(NOW + 170));
+        let logs = logged_debug(|| moved = manager.witness().run_serial_moves(NOW + 170));
         assert_eq!(serials(&live, "example-test"), Some(vec![]), "{moved:?}");
         let head = served(&live, "example-test").0;
         match at_row {

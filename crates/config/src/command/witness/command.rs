@@ -18,6 +18,7 @@ use state::{
 
 use super::super::ConfigManager;
 use super::WitnessStartError;
+use crate::command::WitnessHandle;
 
 /// What `list` finds, beside the mark `witness_since`.
 #[derive(Debug)]
@@ -512,7 +513,7 @@ fn unknown_head(id: &str) -> WitnessCommandError {
     ))
 }
 
-impl ConfigManager {
+impl WitnessHandle<'_> {
     /// `reset <apex>` at `now` by `actor`: the history of the apex starts again on purpose. With a
     /// zone of the running revision at the apex, turned on or off and of any id, F becomes W. With
     /// none, the row goes, and its quarantine row stays.
@@ -520,16 +521,16 @@ impl ConfigManager {
     /// # Errors
     ///
     /// [`WitnessCommandError::Refused`] for a text that is no name and for an apex with no row,
-    /// before any audit row. The errors of [`ConfigManager::open_for_command`] and of the audit.
+    /// before any audit row. The errors of `ConfigManager::open_for_command` and of the audit.
     pub fn reset_witness(
-        &self,
+        self,
         apex: &str,
         actor: &str,
         now: i64,
     ) -> Result<WitnessCommandDone, WitnessCommandError> {
         let (wire, name) = apex_of_text(apex)?;
-        self.next_start_decides()?;
-        let opened = self.open_for_command("reset", now)?;
+        self.manager.next_start_decides()?;
+        let opened = self.manager.open_for_command("reset", now)?;
         let rows = opened.store.read_all()?;
         let held = rows.rows.iter().any(|row| row.apex == wire)
             || rows.past_bound.iter().any(|row| row.apex == wire);
@@ -546,13 +547,16 @@ impl ConfigManager {
                  again{raise}"
             )));
         }
-        let write = match self.zone_at_apex(&wire)? {
+        let write = match self.manager.zone_at_apex(&wire)? {
             true => WitnessWrite::Reset { apex: wire },
             false => WitnessWrite::Forget { apex: wire },
         };
-        self.audited(opened, WitnessCommandKind::Reset, &[write], actor, now)
+        self.manager
+            .audited(opened, WitnessCommandKind::Reset, &[write], actor, now)
     }
+}
 
+impl ConfigManager {
     /// The refusal of a command of the witness while the next start must decide what a zone serves
     /// first: a command of the last run that did not finish, which can stage a zone at an apex, or
     /// a thaw that waits for its append. The command writes nothing then.
@@ -583,7 +587,9 @@ impl ConfigManager {
         }
         Ok(())
     }
+}
 
+impl WitnessHandle<'_> {
     /// `raise <apex> <serial>` at `now` by `actor`, with the largest EXPIRE that a secondary can
     /// hold, `max_expire`, or the EXPIRE of the SOA of the zone at the apex where it is left out. A
     /// new row takes F and W at `serial`. A row that exists keeps F, and takes W at `serial`, with
@@ -600,7 +606,7 @@ impl ConfigManager {
     /// reset, a serial that is not ahead of W, a serial with no room after it, a head that does
     /// not read, and an apex that no zone serves with no `max_expire`.
     pub fn raise_witness(
-        &self,
+        self,
         apex: &str,
         serial: Serial,
         max_expire: Option<u32>,
@@ -609,9 +615,9 @@ impl ConfigManager {
         now: i64,
     ) -> Result<WitnessCommandDone, WitnessCommandError> {
         let (wire, name) = apex_of_text(apex)?;
-        self.next_start_decides()?;
-        let opened = self.open_for_command("raise", now)?;
-        let heads = self.zones_at_head()?;
+        self.manager.next_start_decides()?;
+        let opened = self.manager.open_for_command("raise", now)?;
+        let heads = self.manager.zones_at_head()?;
         let at_apex = heads
             .iter()
             .find(|held| super::witnessed(&held.zone) && super::apex_of(&held.zone) == wire);
@@ -714,9 +720,12 @@ impl ConfigManager {
             stated_expire: Some(stated),
             stated_old: old_serials,
         };
-        self.audited(opened, WitnessCommandKind::Raise, &[write], actor, now)
+        self.manager
+            .audited(opened, WitnessCommandKind::Raise, &[write], actor, now)
     }
+}
 
+impl ConfigManager {
     /// Each zone of the operator of the running revision as the next start serves it, read with the
     /// server stopped and nothing written, as `tadoru zone export` reads one, with its freeze for
     /// the bound from H. The freeze state of a zone in doubt comes from the reading of its journal.
@@ -770,7 +779,9 @@ impl ConfigManager {
             })
             .collect())
     }
+}
 
+impl WitnessHandle<'_> {
     /// `accept` at `now` by `actor`: the row of each zone of the running revision that the witness
     /// stops with `witness-fenced` or `witness-history-lost`, from its serial and its digest now,
     /// with `max_expire` as the largest EXPIRE that a secondary can hold, or the EXPIRE of its SOA.
@@ -780,18 +791,18 @@ impl ConfigManager {
     ///
     /// # Errors
     ///
-    /// The errors of [`ConfigManager::open_for_command`], of the reading of the zones at their head
+    /// The errors of `ConfigManager::open_for_command`, of the reading of the zones at their head
     /// and of the audit. A refusal of one zone is no error: it is in
     /// [`WitnessAccepted::left_out`].
     pub fn accept_witness(
-        &self,
+        self,
         max_expire: Option<u32>,
         actor: &str,
         now: i64,
     ) -> Result<WitnessAccepted, WitnessCommandError> {
-        self.next_start_decides()?;
-        let opened = self.open_for_command("accept", now)?;
-        let heads = self.zones_at_head()?;
+        self.manager.next_start_decides()?;
+        let opened = self.manager.open_for_command("accept", now)?;
+        let heads = self.manager.zones_at_head()?;
         let rows = opened.store.read_all()?;
         let lost = opened.store.file()?.history_lost.is_some();
         let mut writes: Vec<WitnessWrite> = Vec::new();
@@ -829,7 +840,13 @@ impl ConfigManager {
         let (found, settled) = (opened.found.clone(), opened.settled.clone());
         let written = match writes.is_empty() {
             true => None,
-            false => Some(self.audited(opened, WitnessCommandKind::Accept, &writes, actor, now)?),
+            false => Some(self.manager.audited(
+                opened,
+                WitnessCommandKind::Accept,
+                &writes,
+                actor,
+                now,
+            )?),
         };
         Ok(WitnessAccepted {
             found,
@@ -838,7 +855,9 @@ impl ConfigManager {
             left_out,
         })
     }
+}
 
+impl ConfigManager {
     /// Whether a zone of the operator in the running revision serves the apex `wire`, turned on or
     /// off, under any id.
     fn zone_at_apex(&self, wire: &[u8]) -> Result<bool, WitnessCommandError> {
@@ -959,7 +978,7 @@ impl ConfigManager {
     /// the command changes no file. A store that does not read with no mark beside it can hold a
     /// whole history whose mark alone was lost, so no command makes a new one.
     /// [`WitnessCommandError::Open`] by the stage of the open that failed.
-    pub fn open_for_command(
+    pub(super) fn open_for_command(
         &self,
         word: &'static str,
         now: i64,

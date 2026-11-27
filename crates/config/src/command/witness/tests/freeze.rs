@@ -88,7 +88,7 @@ fn a_journal_that_is_gone_stops_its_zone_freeze_uncertain() {
                         )
                     );
                     assert_eq!(manager.witness_wait_of(&super::waits::example()), None);
-                    assert_eq!(manager.run_serial_moves(now), Vec::new());
+                    assert_eq!(manager.witness().run_serial_moves(now), Vec::new());
                     assert_eq!(stop_in(&live, "lab-test"), Some(None));
                 }
             }
@@ -357,7 +357,7 @@ fn a_remade_journal_whose_old_journal_did_not_read_stops_freeze_uncertain() {
         let journal = remake.then(|| remade(&dir));
         let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
         replayed.unwrap();
-        let moved = manager.run_serial_moves(NOW + 110);
+        let moved = manager.witness().run_serial_moves(NOW + 110);
         let stop = stop_in(&live, "example-test").unwrap();
         drop(manager);
         let Some(journal) = journal else {
@@ -380,13 +380,13 @@ fn a_remade_journal_whose_old_journal_did_not_read_stops_freeze_uncertain() {
         );
         let (manager, live, _witness, replayed) = started(&dir, NOW + 200, |_| {});
         replayed.unwrap();
-        assert_eq!(manager.run_serial_moves(NOW + 210), Vec::new());
+        assert_eq!(manager.witness().run_serial_moves(NOW + 210), Vec::new());
         assert_eq!(stop_in(&live, "example-test"), Some(Some(stop)));
         drop(manager);
         cut_after_damage(&dir);
         let (manager, live, _witness, replayed) = started(&dir, NOW + 300, |_| {});
         replayed.unwrap();
-        assert_eq!(manager.run_serial_moves(NOW + 310), Vec::new());
+        assert_eq!(manager.witness().run_serial_moves(NOW + 310), Vec::new());
         let stop = stop_in(&live, "example-test").unwrap().unwrap();
         assert!(
             stop.starts_with(STOP_FREEZE_UNCERTAIN) && stop.contains("was made by a cut"),
