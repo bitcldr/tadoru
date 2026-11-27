@@ -48,15 +48,15 @@ const TEST_BAR: usize = 1_000;
 
 /// The files that pass the production bar, each with its production lines of today as its ceiling.
 const PRODUCTION: &[(&str, usize)] = &[
-    ("crates/api/src/routes.rs", 7869),
-    ("crates/config/src/command.rs", 8090),
-    ("crates/config/src/command/journal/updates.rs", 5481),
+    ("crates/api/src/routes.rs", 7868),
+    ("crates/config/src/command.rs", 7702),
+    ("crates/config/src/command/journal/updates.rs", 5291),
     ("crates/config/src/server.rs", 3055),
     ("crates/pipeline/src/lib.rs", 3069),
     ("crates/resolver/src/iterate.rs", 4527),
-    ("crates/state/src/backup.rs", 3293),
+    ("crates/state/src/backup.rs", 3267),
     ("crates/zone/src/lib.rs", 4389),
-    ("tadoru/src/cli.rs", 6881),
+    ("tadoru/src/cli.rs", 6877),
     ("tadoru/src/main.rs", 4542),
 ];
 
@@ -68,14 +68,14 @@ const TESTS: &[(&str, usize)] = &[
     ("crates/acme/src/task.rs", 1325),
     ("crates/api/src/dry_run.rs", 1208),
     ("crates/api/src/guard.rs", 1177),
-    ("crates/api/src/routes.rs", 8809),
+    ("crates/api/src/routes.rs", 8398),
     ("crates/api/src/setting_rules.rs", 1144),
     ("crates/api/src/tcp.rs", 1190),
     ("crates/api/src/zone_changes.rs", 2556),
     ("crates/api/src/zone_import.rs", 1052),
     ("crates/config/src/blocking.rs", 1467),
     ("crates/config/src/clients.rs", 1034),
-    ("crates/config/src/command.rs", 7093),
+    ("crates/config/src/command.rs", 6802),
     ("crates/config/src/command/view.rs", 1136),
     ("crates/config/src/cross_file.rs", 2809),
     ("crates/config/src/generation.rs", 1896),
