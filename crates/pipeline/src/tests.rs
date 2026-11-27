@@ -11522,6 +11522,55 @@ async fn a_forwarded_answer_is_judged() {
     );
 }
 
+/// The line of an answer that failed validation keeps the target `pipeline`, with the name and
+/// without it, and so does the trace line of a routed question. Breaks: drop `target: "pipeline"`
+/// from either arm in `judged_state`, or from the trace line in `message_refusal`, and the line
+/// reads `pipeline::steps`.
+#[tokio::test]
+async fn the_lines_of_a_bogus_answer_and_of_a_routed_question_have_the_target_pipeline() {
+    let (service, _) = signed_forwarding(|example| {
+        let mut signed = example.sign(vec![a_record("www.example")]);
+        signed[0] = Record {
+            rdata: RData::A([192, 0, 2, 99].into()),
+            ..signed[0].clone()
+        };
+        signed
+    })
+    .await;
+    let query = query_for(b"\x03www\x07example\x00", RecordType::A);
+    for store_names in [true, false] {
+        service.reload(
+            Revision::new(2),
+            Settings {
+                privacy: query_log::Privacy {
+                    store_names,
+                    ..query_log::Privacy::STORE_ALL
+                },
+                ..service.settings()
+            },
+        );
+        let (kept, guard) = crate::capture::logging(tracing::Level::TRACE);
+        let answer = answer_from(&service, &query).await;
+        drop(guard);
+        assert_eq!(answer.rcode(), Rcode::SERVFAIL, "store_names {store_names}");
+        let log = kept.text();
+        let bogus = log
+            .lines()
+            .find(|line| line.contains("an answer failed DNSSEC validation"))
+            .unwrap_or_else(|| panic!("no line of the bogus answer: {log}"));
+        assert!(
+            bogus.contains("DEBUG pipeline: an answer failed DNSSEC validation"),
+            "{bogus}"
+        );
+        assert_eq!(
+            bogus.contains("www.example"),
+            store_names,
+            "the name only where names stay: {bogus}"
+        );
+        assert!(log.contains("TRACE pipeline: routing"), "{log}");
+    }
+}
+
 /// The rank of the reply where no candidate of a race passed, against literals: each rank beats
 /// every rank after it in either order, two of one rank go to the earlier, a failure code goes
 /// to the route, and two SERVFAIL answers of different causes, `Spent` and `Unjudged`, rank
@@ -18137,6 +18186,24 @@ async fn a_response_that_will_not_serialize_becomes_servfail() {
     assert!(
         reply.flags.recursion_available(),
         "the failure reply dropped RA"
+    );
+}
+
+/// The warning of a response that does not serialize keeps the target `pipeline`, which a
+/// filter of the log and an operator read, wherever in the crate the write lives. Break: drop
+/// `target: "pipeline"` from the warning in `finalized`, and the line reads `pipeline::steps`.
+#[tokio::test]
+async fn the_warning_of_a_response_that_does_not_serialize_has_the_target_pipeline() {
+    let upstream = fake_upstream_with_code(Rcode::BADVERS).await;
+    let query = query_for(b"\x07example\x03com\x00", RecordType::A);
+    let (kept, guard) = crate::capture::logging(tracing::Level::WARN);
+    let (outcome, _) = answer_forwarding(&query, vec![upstream]).await;
+    drop(guard);
+    assert_eq!(outcome, Response::Answered);
+    let log = kept.text();
+    assert!(
+        log.contains("WARN pipeline: could not serialize a response"),
+        "{log}"
     );
 }
 
