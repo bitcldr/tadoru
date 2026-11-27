@@ -76,7 +76,6 @@ const TESTS: &[(&str, usize)] = &[
     ("crates/config/src/blocking.rs", 1467),
     ("crates/config/src/clients.rs", 1034),
     ("crates/config/src/command.rs", 6802),
-    ("crates/config/src/command/view.rs", 1136),
     ("crates/config/src/cross_file.rs", 2809),
     ("crates/config/src/node.rs", 3400),
     ("crates/config/src/rules.rs", 1095),
