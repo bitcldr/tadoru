@@ -1029,16 +1029,17 @@ fn stubs_at_restore(
 
 /// What the dry run of a restore says of the stub zones of the running revision, judged over the
 /// scratch copy of the ledger in `ledger` as the run judges them over the ledger here, so it opens
-/// no database of the node. A dry run with no settled copy says nothing of them.
+/// no database of the node. A dry run with no settled copy says nothing of them. It gives back
+/// whether a stub refuses the run with `--yes`, which then judges no frozen journal.
 fn stubs_preview(
     roots: &Roots,
     staged: &state::backup::Staged,
     ledger: Option<&Path>,
     retry: bool,
     report: &mut dyn std::io::Write,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let Some(ledger) = ledger else {
-        return Ok(());
+        return Ok(false);
     };
     let here = |why: String| {
         why.replace(
@@ -1049,14 +1050,16 @@ fn stubs_preview(
     let stubs = ConfigManager::open_beside_ledger_at(roots, ledger)
         .and_then(|mgr| mgr.stopped().stubs_at_restore(&restored_directory(staged)))
         .map_err(|error| here(error.to_string()));
+    let mut refuses = false;
     for line in stub_lines(stubs, retry) {
+        refuses |= line.refuses;
         let line = match line.refuses {
             true => format!("with --yes, this restore is refused: {}", line.line),
             false => line.line,
         };
         writeln!(report, "{line}").map_err(|error| format!("the preview failed: {error}"))?;
     }
-    Ok(())
+    Ok(refuses)
 }
 
 /// The warning of a restore over the journal of `zone`, which ends in the freeze at `serial` before
@@ -1475,15 +1478,24 @@ fn restore_checking(
         for line in &preview.lines {
             reported(report, line)?;
         }
+        // The stub zones before the frozen journals, as the run with `--yes` judges them: a stub
+        // that refuses stops the run before its check of the frozen journals.
+        let settled = match &preview.ledger {
+            restore_witness::DryLedger::Settled(ledger) => Some(ledger.as_path()),
+            restore_witness::DryLedger::Refused | restore_witness::DryLedger::Unwritten => None,
+        };
+        let stub_refuses = stubs_preview(roots, &staged, settled, retry, report)?;
         // The run with `--yes` reaches the check of the frozen journals only where nothing above
-        // refuses it: no entry stops the sweep, the ledger here is taken, the dry run of the
-        // witness settled its copy of the ledger, and no frozen journal is past the reach of a
-        // thaw.
+        // refuses it: no entry stops the sweep or the deletes before the mark, the ledger here is
+        // taken, the dry run of the witness settled its copy of the ledger, no stub zone refuses,
+        // and no frozen journal is past the reach of a thaw.
         let above = blocked_restore(&blockers).is_some()
             || query_log.is_none()
             || ledger_here.is_err()
             || !times_blockers.is_empty()
-            || !side_blockers.is_empty();
+            || !side_blockers.is_empty()
+            || !pending_blockers.is_empty()
+            || stub_refuses;
         let judged = match &preview.ledger {
             _ if above || !preview.refused.is_empty() => Judged::StoppedAbove,
             restore_witness::DryLedger::Settled(ledger) => Judged::Over(ledger),
@@ -1497,11 +1509,6 @@ fn restore_checking(
             &restored_of(&staged.manifest),
             report,
         )?;
-        let settled = match &preview.ledger {
-            restore_witness::DryLedger::Settled(ledger) => Some(ledger.as_path()),
-            restore_witness::DryLedger::Refused | restore_witness::DryLedger::Unwritten => None,
-        };
-        stubs_preview(roots, &staged, settled, retry, report)?;
         // Replaced, rather than written. The roots and the lock file are there by now,
         // which review was right to call a write. Nothing of the installation was
         // touched, and that is what an operator is reading this line for.
@@ -9481,6 +9488,8 @@ mod tests {
     mod restore_stub;
     /// The times of records that a restore deletes and a backup leaves out.
     mod restore_times;
+    /// The frozen journals that the dry run of a restore leaves unjudged past a refusal of the run.
+    mod restore_unjudged;
     /// The serial witness of a restore: the ledger that it puts in place, and the claim of its dry
     /// run.
     mod restore_witness;
