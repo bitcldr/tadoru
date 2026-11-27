@@ -31,6 +31,8 @@ use zone_command::{
     zone_server,
 };
 
+use crate::socket::{Answer, Running};
+
 pub use dig::{DigArgs, dig};
 pub use rewrite::{RewriteStore, rewrite};
 pub use secret::{SecretCommand, secret};
@@ -2691,10 +2693,7 @@ pub fn blocking(command: BlockingCommand, roots: &Roots) -> std::process::ExitCo
     }
 }
 
-fn blocking_online(
-    server: &crate::socket::Running,
-    command: BlockingCommand,
-) -> Result<(), String> {
+fn blocking_online(server: &Running, command: BlockingCommand) -> Result<(), String> {
     let body = match command {
         BlockingCommand::Disable { duration } => {
             let seconds = duration.as_deref().map(parse_duration).transpose()?;
@@ -3020,7 +3019,7 @@ fn cache_offline(roots: &Roots, command: &CacheCommand) -> Result<(), String> {
     }
 }
 
-fn cache_online(server: &crate::socket::Running, command: CacheCommand) -> Result<(), String> {
+fn cache_online(server: &Running, command: CacheCommand) -> Result<(), String> {
     match command {
         CacheCommand::Show {
             name,
@@ -4334,7 +4333,7 @@ fn chrono_ish(at: i64) -> Option<String> {
 }
 
 /// The rows a running server answers with.
-fn status_online(server: &crate::socket::Running) -> Result<Vec<Reported>, String> {
+fn status_online(server: &Running) -> Result<Vec<Reported>, String> {
     let answer = asking(server.read("/api/blocking/sources"))?;
     if !answer.ok() {
         return Err(answer.problem());
@@ -4649,7 +4648,7 @@ fn pass_over(roots: &Roots, source: &str, accept: Option<&str>) -> Result<(), St
 
 /// A pass a running server makes, asked for over its socket.
 fn pass_over_online(
-    server: &crate::socket::Running,
+    server: &Running,
     id: &blocklist::SourceId,
     accept: Option<&str>,
 ) -> Result<(), String> {
@@ -4920,7 +4919,7 @@ fn import_after(
     roots: &Roots,
     which: Place,
     from: &str,
-    probed: Result<Option<crate::socket::Running>, String>,
+    probed: Result<Option<Running>, String>,
 ) -> Result<(), String> {
     if let Some(server) = probed? {
         return blocklist_import::import_online(&server, roots, which, from);
@@ -5196,14 +5195,14 @@ fn rules_in(body: &[u8], from: &str) -> Result<Vec<Pattern>, String> {
 }
 
 /// The server on this runtime directory, when one is answering.
-fn answering(roots: &Roots) -> Result<Option<crate::socket::Running>, String> {
+fn answering(roots: &Roots) -> Result<Option<Running>, String> {
     // One thread and one connection. A command line has no runtime of its own, and
     // building one for a single request is cheaper than making every caller async.
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|error| format!("this needs a runtime to reach the socket: {error}"))?;
-    runtime.block_on(crate::socket::Running::on(&roots.runtime.path))
+    runtime.block_on(Running::on(&roots.runtime.path))
 }
 
 /// Run one request against a server, on a runtime of its own.
@@ -5220,21 +5219,13 @@ fn asking<T>(work: impl std::future::Future<Output = Result<T, String>>) -> Resu
 /// The same meaning as offline: make this file the configuration, whatever is current. So no
 /// `If-Match` goes with it, which makes a deployment script's rerun land rather than conflict with
 /// an unrelated change.
-fn apply_online(
-    server: &crate::socket::Running,
-    from: &str,
-    as_file: Option<&str>,
-) -> Result<(), String> {
+fn apply_online(server: &Running, from: &str, as_file: Option<&str>) -> Result<(), String> {
     println!("{}", applied_online(server, from, as_file)?);
     Ok(())
 }
 
 /// Everything `apply_online` does, with the line that it prints as the result, so a test reads it.
-fn applied_online(
-    server: &crate::socket::Running,
-    from: &str,
-    as_file: Option<&str>,
-) -> Result<String, String> {
+fn applied_online(server: &Running, from: &str, as_file: Option<&str>) -> Result<String, String> {
     let (name, text) = read_submission(from, as_file)?;
     config::check_file(Path::new(&name), &text).map_err(|error| error.to_string())?;
     let route = route_of(&name)?;
@@ -5265,7 +5256,7 @@ fn applied_online(
 ///
 /// The copy is never the file in the config root. An edit there is an edit the watcher
 /// turns into its own revision, and then two writers are racing over one file.
-fn edit_online(roots: &Roots, server: &crate::socket::Running, name: &str) -> Result<(), String> {
+fn edit_online(roots: &Roots, server: &Running, name: &str) -> Result<(), String> {
     let editor = std::env::var("EDITOR")
         .or_else(|_| std::env::var("VISUAL"))
         .map_err(|_| "set $EDITOR to the editor to open".to_string())?;
@@ -5279,7 +5270,7 @@ fn edit_online(roots: &Roots, server: &crate::socket::Running, name: &str) -> Re
 /// the file.
 fn edit_online_with(
     roots: &Roots,
-    server: &crate::socket::Running,
+    server: &Running,
     name: &str,
     editor: &str,
 ) -> Result<(), String> {
@@ -5425,7 +5416,7 @@ const ROLLBACK_TRIES: usize = 4;
 const ROLLBACK_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// `rollback`, against a server that is running.
-fn rollback_online(server: &crate::socket::Running, revision: u64) -> Result<(), String> {
+fn rollback_online(server: &Running, revision: u64) -> Result<(), String> {
     let key = random_key("config-rollback")?;
     println!(
         "{}",
@@ -5450,7 +5441,7 @@ fn rollback_online(server: &crate::socket::Running, revision: u64) -> Result<(),
 /// falls back to the path with no server: a rollback there
 /// is named by the revision that runs, which a send of this run can have moved.
 fn rolled_back_online(
-    server: &crate::socket::Running,
+    server: &Running,
     revision: u64,
     key: &str,
     pause: std::time::Duration,
@@ -5518,7 +5509,7 @@ fn not_known(revision: u64, why: &str, last: &str) -> String {
 ///
 /// A 200 with no revision in it is not a rollback this command can confirm. Printing the body and
 /// exiting zero said "done" about an answer nobody had read. Found by review.
-fn rolled_back(revision: u64, answer: &crate::socket::Answer) -> Result<String, String> {
+fn rolled_back(revision: u64, answer: &Answer) -> Result<String, String> {
     let Some(applied) = revision_of(&answer.body) else {
         return Err(format!(
             "the server answered {} and said nothing about a revision, so this cannot \
@@ -5541,17 +5532,13 @@ fn rolled_back(revision: u64, answer: &crate::socket::Answer) -> Result<String, 
 ///
 /// An answer with no revision in it is not a success this command can confirm, so it is
 /// a failure with the body in it. Found by review.
-fn said(name: &str, before: Option<&str>, answer: &crate::socket::Answer) -> Result<(), String> {
+fn said(name: &str, before: Option<&str>, answer: &Answer) -> Result<(), String> {
     println!("{}", said_line(name, before, answer)?);
     Ok(())
 }
 
 /// The line that [`said`] prints.
-fn said_line(
-    name: &str,
-    before: Option<&str>,
-    answer: &crate::socket::Answer,
-) -> Result<String, String> {
+fn said_line(name: &str, before: Option<&str>, answer: &Answer) -> Result<String, String> {
     if !answer.ok() {
         return Err(answer.problem());
     }
@@ -5905,13 +5892,13 @@ impl Alone {
 
 /// Whether `answer` says that the server has no dry run at all: the 404 `not-found` of a path
 /// it does not serve, or a 405 of a method that the path does not take.
-fn has_no_dry_run(answer: &crate::socket::Answer) -> bool {
+fn has_no_dry_run(answer: &Answer) -> bool {
     answer.status == 405
         || (answer.status == 404 && problem_type(answer).as_deref() == Some("/problems/not-found"))
 }
 
 /// Say what the dry run of a running server said about `file`.
-fn checked_by_server(file: &Path, json: bool, answer: &crate::socket::Answer) -> Outcome {
+fn checked_by_server(file: &Path, json: bool, answer: &Answer) -> Outcome {
     let said = server_said(file, answer);
     if json {
         println!("{}", said.document);
@@ -5944,7 +5931,7 @@ struct ServerSaid {
 /// or the check did not finish. Both fail, and only a refusal says `valid: false`, because a file
 /// that nothing checked is not invalid. Review found that. A 2xx without an answer this reads is
 /// a failure too: it says nothing about the file.
-fn server_said(file: &Path, answer: &crate::socket::Answer) -> ServerSaid {
+fn server_said(file: &Path, answer: &Answer) -> ServerSaid {
     let name = file.display().to_string();
     let document = serde_json::from_str::<serde_json::Value>(&answer.body).ok();
     let kind = problem_type(answer);
@@ -6697,7 +6684,7 @@ fn random_key(prefix: &str) -> Result<String, String> {
 }
 
 /// The type of the problem document that `answer` carries, such as `/problems/zone-exists`.
-fn problem_type(answer: &crate::socket::Answer) -> Option<String> {
+fn problem_type(answer: &Answer) -> Option<String> {
     serde_json::from_str::<serde_json::Value>(&answer.body)
         .ok()?
         .get("type")?
