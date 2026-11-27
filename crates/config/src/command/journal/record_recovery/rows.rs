@@ -41,7 +41,7 @@ struct Repair {
     command: CommandId,
 }
 
-impl ConfigManager {
+impl crate::command::Locked<'_> {
     /// The recovery of every row of a change of records with a place, at `now`, read once
     /// (`placed_record_changes`), by the zones of the rows:
     /// - The list does not read: every zone stops, and the commands that rows name are held, by
@@ -135,7 +135,9 @@ impl ConfigManager {
         }
         recovered
     }
+}
 
+impl crate::command::Locked<'_> {
     /// The recovery of the rows of `zone` at `now`. A settled row that agrees and whose command
     /// stayed at `received` goes to `repair`. The settled rows are checked first, and the pending
     /// rows of a zone that a check stops wait undecided.
@@ -237,7 +239,9 @@ impl ConfigManager {
             }
         }
     }
+}
 
+impl ConfigManager {
     /// Whether each journal of `rows` is a journal of zone `id`, read once per journal.
     pub(super) fn journals_of<'a>(
         &self,

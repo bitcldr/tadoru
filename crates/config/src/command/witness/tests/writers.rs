@@ -173,9 +173,11 @@ fn an_update_that_sends_a_serial_behind_the_row_gets_the_next_one() {
         let at = super::super::gate::system_time(NOW);
         let sent = before.update(&sends_soa(2), scheme, at).unwrap();
         assert_eq!(sent.zone.soa().serial, 2);
-        let (moved, written) = manager
-            .judge_writer(&before, sent, scheme, (NOW, NOW))
-            .unwrap();
+        let (moved, written) = manager.locked_for_tests(|locked| {
+            locked
+                .judge_writer(&before, sent, scheme, (NOW, NOW))
+                .unwrap()
+        });
         let expected = if ahead { 4 } else { 2 };
         assert_eq!(moved.zone.soa().serial, expected, "ahead: {ahead}");
         let moved_past = ahead.then(|| crate::command::witness::writer::Moved {
@@ -218,9 +220,11 @@ fn a_sent_serial_past_the_bound_gets_the_serial_after_the_row() {
         let at = super::super::gate::system_time(NOW);
         let change = before.update(&sends_soa(sent), scheme, at).unwrap();
         assert_eq!(change.zone.soa().serial, sent);
-        let (moved, written) = manager
-            .judge_writer(&before, change, scheme, (NOW, NOW))
-            .unwrap();
+        let (moved, written) = manager.locked_for_tests(|locked| {
+            locked
+                .judge_writer(&before, change, scheme, (NOW, NOW))
+                .unwrap()
+        });
         assert_eq!(moved.zone.soa().serial, expected, "sent {sent}");
         assert!(
             matches!(&written, Written::Row { row, moved: None } if row.serial == expected),
@@ -302,15 +306,19 @@ fn a_change_of_times_alone_judges_same() {
         .unwrap();
     assert_eq!(refreshed.zone.soa().serial, 2);
     assert!(!refreshed.change.is_empty());
-    let (kept, written) = manager
-        .judge_writer(&timed, refreshed, scheme, (later, later))
-        .unwrap();
+    let (kept, written) = manager.locked_for_tests(|locked| {
+        locked
+            .judge_writer(&timed, refreshed, scheme, (later, later))
+            .unwrap()
+    });
     assert_eq!(written, Written::Same);
     assert_eq!(kept.zone.soa().serial, 2);
     let changed = timed.update(&add("u", 7), scheme, at(later)).unwrap();
-    let (moved, written) = manager
-        .judge_writer(&timed, changed, scheme, (later, later))
-        .unwrap();
+    let (moved, written) = manager.locked_for_tests(|locked| {
+        locked
+            .judge_writer(&timed, changed, scheme, (later, later))
+            .unwrap()
+    });
     assert_eq!(moved.zone.soa().serial, 3);
     assert!(
         matches!(&written, Written::Row { row, moved: None } if row.serial == 3),
@@ -354,16 +362,20 @@ fn a_change_of_notes_alone_judges_same() {
         Some("the server")
     );
     let scheme = zone::SerialScheme::Increment;
-    let (kept, written) = manager
-        .judge_writer(&base, zone::Applied { zone, change }, scheme, (NOW, NOW))
-        .unwrap();
+    let (kept, written) = manager.locked_for_tests(|locked| {
+        locked
+            .judge_writer(&base, zone::Applied { zone, change }, scheme, (NOW, NOW))
+            .unwrap()
+    });
     assert_eq!(written, Written::Same);
     assert_eq!(kept.zone.soa().serial, 1);
     let at = super::super::gate::system_time(NOW);
     let changed = base.update(&add("u", 7), scheme, at).unwrap();
-    let (moved, written) = manager
-        .judge_writer(&base, changed, scheme, (NOW, NOW))
-        .unwrap();
+    let (moved, written) = manager.locked_for_tests(|locked| {
+        locked
+            .judge_writer(&base, changed, scheme, (NOW, NOW))
+            .unwrap()
+    });
     assert_eq!(moved.zone.soa().serial, 2);
     assert!(
         matches!(&written, Written::Row { row, moved: None } if row.serial == 2),
@@ -433,7 +445,9 @@ fn the_serial_of_a_writer_passes_its_row_in_one_frame() {
         };
         set_row(&manager, (first, serial), digest);
         let inside = |to: u32| to.wrapping_sub(first) < HALF;
-        match manager.judge_writer(&before, candidate(), scheme, (NOW, NOW)) {
+        match manager.locked_for_tests(|locked| {
+            locked.judge_writer(&before, candidate(), scheme, (NOW, NOW))
+        }) {
             Ok((moved, Written::Row { row, .. })) => {
                 let to = moved.zone.soa().serial;
                 assert!(to.is_ahead_of(Serial::new(c)), "{c} {first} {serial} {to}");
@@ -1056,9 +1070,11 @@ fn a_clock_past_the_bound_at_the_row_takes_the_serial_after_it() {
         let at = super::super::gate::system_time(clock);
         let change = before.update(&add("a", 1), scheme, at).unwrap();
         assert_eq!(i64::from(change.zone.soa().serial.value()), clock);
-        let (moved, written) = manager
-            .judge_writer(&before, change, scheme, (clock, NOW))
-            .unwrap();
+        let (moved, written) = manager.locked_for_tests(|locked| {
+            locked
+                .judge_writer(&before, change, scheme, (clock, NOW))
+                .unwrap()
+        });
         assert_eq!(moved.zone.soa().serial, expected, "clock {clock}");
         assert!(
             matches!(&written, Written::Row { row, moved: None } if row.serial == expected),

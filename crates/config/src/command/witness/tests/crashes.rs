@@ -271,7 +271,9 @@ fn a_stop_of_every_zone_holds_the_move() {
         });
         let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |manager| {
             if every {
-                manager.stop_every_zone_at_start("a test stops every zone");
+                manager.locked_for_tests(|locked| {
+                    locked.stop_every_zone_at_start("a test stops every zone")
+                });
             }
         });
         replayed.unwrap();
@@ -488,8 +490,8 @@ fn an_owed_result_holds_the_move_until_it_settles() {
                 assert!(stopped(&live), "the generation keeps the zone stopped");
             }
             {
-                let _held = manager.hold_applying().unwrap();
-                manager.try_every_owed();
+                let held = manager.hold_applying().unwrap();
+                held.locked().try_every_owed();
             }
             assert!(stopped(&live), "the wake moves nothing by itself");
         }
@@ -569,8 +571,8 @@ fn the_wake_of_an_owed_move_publishes_its_reason() {
     let before = stop_in(&live, "example-test").flatten().unwrap();
     assert!(before.contains("change of records"), "{before}");
     {
-        let _held = manager.hold_applying().unwrap();
-        manager.try_every_owed();
+        let held = manager.hold_applying().unwrap();
+        held.locked().try_every_owed();
     }
     let after = stop_in(&live, "example-test").flatten().unwrap();
     assert!(!after.contains("change of records"), "{after}");
@@ -659,8 +661,8 @@ fn a_stop_for_the_journal_outlives_the_owed_wake() {
     let read = stop_in(&live, "example-test").flatten().unwrap();
     assert!(!read.starts_with("witness"), "{read}");
     {
-        let _held = manager.hold_applying().unwrap();
-        manager.try_every_owed();
+        let held = manager.hold_applying().unwrap();
+        held.locked().try_every_owed();
     }
     assert_eq!(stop_in(&live, "example-test").flatten(), Some(read));
     assert!(manager.witness_wait_of(&super::waits::example()).is_none());
@@ -690,7 +692,7 @@ fn the_replays_of_a_woken_move_read_its_stop_as_their_own() {
             NOW + 153,
         )
         .unwrap();
-    manager.stop_zone(&lab, "a test holds the zone");
+    manager.locked_for_tests(|locked| locked.stop_zone(&lab, "a test holds the zone"));
     let example = super::waits::example();
     let held = |manager: &ConfigManager| {
         let applying = manager.hold_applying().unwrap();
@@ -709,8 +711,8 @@ fn the_replays_of_a_woken_move_read_its_stop_as_their_own() {
         "before the wake, the stop and the wait agree"
     );
     {
-        let _held = manager.hold_applying().unwrap();
-        manager.try_every_owed();
+        let held = manager.hold_applying().unwrap();
+        held.locked().try_every_owed();
     }
     assert_eq!(held(&manager), (1, 0), "the published stop is the wait's");
     let moved = manager.run_serial_moves(NOW + 170);
@@ -745,11 +747,13 @@ fn a_woken_move_makes_its_missing_journal_again() {
         manager.run_serial_moves(NOW + 150);
         crate::command::journal::record_submit::LEDGER_FAILS.with(|fails| fails.set(0));
         {
-            let _held = manager.hold_applying().unwrap();
-            manager.try_every_owed();
+            let held = manager.hold_applying().unwrap();
+            held.locked().try_every_owed();
         }
         if other {
-            manager.stop_zone(&super::waits::example(), "a test stops the zone");
+            manager.locked_for_tests(|locked| {
+                locked.stop_zone(&super::waits::example(), "a test stops the zone")
+            });
         }
         let path = example_journal(&dir);
         std::fs::remove_file(&path).unwrap();

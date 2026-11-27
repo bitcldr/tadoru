@@ -91,11 +91,11 @@ impl ConfigManager {
         // answered only as the journal reads, below. Its zone takes no update in the query path,
         // so its queue is empty and the wait returns at once.
         {
-            let _applying = self.hold_applying()?;
+            let applying = self.hold_applying()?;
             // A zone that owes the result of a change of records tries it first, and is in the
             // way where it stays owed, so the refusal is kept under no key.
-            self.tried_refusal(zone)?;
-            if let Err(error) = self.refused_at_once(zone) {
+            applying.locked().tried_refusal(zone)?;
+            if let Err(error) = applying.locked().refused_at_once(zone) {
                 return Err(self.kept_refusal(keyed, &id, &origin, &summary, error, now));
             }
         }
@@ -109,7 +109,7 @@ impl ConfigManager {
         // the zone came to owe between the two locks included.
         let mut tried = self.hold_applying_tried()?;
         self.owed_refusal(zone)?;
-        let answer = self.refused_at_once(zone).and_then(|revision| {
+        let answer = tried.locked().refused_at_once(zone).and_then(|revision| {
             self.freeze_locked(&mut tried, zone, id.clone(), origin.clone(), now, revision)
         });
         match answer {
@@ -192,7 +192,9 @@ impl ConfigManager {
             std::thread::sleep(UPDATES_POLL);
         }
     }
+}
 
+impl crate::command::Locked<'_> {
     /// The refusals of a freeze that read no journal, under the lock of the applier, and the
     /// revision that runs: a thaw that waits for the start, a stopped or unsettled zone, an
     /// unfinished command, and a live snapshot of another revision.
@@ -208,6 +210,7 @@ impl ConfigManager {
             ));
         }
         if let Some(reason) = self
+            .zone_book()
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -255,7 +258,9 @@ impl ConfigManager {
         }
         Ok(revision)
     }
+}
 
+impl ConfigManager {
     /// The rest of [`ConfigManager::freeze`], under the lock of the applier, on `revision`.
     fn freeze_locked(
         &self,
@@ -286,7 +291,7 @@ impl ConfigManager {
                 crate::command::journal::updates::ReadFor::Generation,
             )
             .map_err(|stop| {
-                self.stop_where_it_differs(zone, &stop);
+                tried.locked().stop_where_it_differs(zone, &stop);
                 refused(self, zone, &stop.refusal())
             })?;
         if let Some(reason) = reading.at_files {
@@ -379,7 +384,9 @@ impl ConfigManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(zone.clone(), frozen);
         // A freeze changes no record, and its point moves.
-        self.times_queue(crate::command::record_times::Pending::Kept(zone.clone()));
+        tried
+            .locked()
+            .times_queue(crate::command::record_times::Pending::Kept(zone.clone()));
         // The zone is unsettled until the publish returns, as after the append of an update: a
         // zones hook that panics leaves the freeze on the disk and the query path thawed, and the
         // next update meets the unsettled zone rather than the thawed one.

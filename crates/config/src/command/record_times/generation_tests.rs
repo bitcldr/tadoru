@@ -25,7 +25,7 @@ fn ready() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
 }
 
 fn known(manager: &ConfigManager) -> Option<Arc<KnownTimes>> {
-    manager.times_known(&example()).flatten()
+    manager.locked_for_tests(|locked| locked.times_known(&example()).flatten())
 }
 
 /// The digest of the A record at `label` of the zone that `live` serves, where it holds one.
@@ -211,7 +211,11 @@ fn a_deleted_zone_loses_its_rows() {
         ])
     };
     generation(&manager, "delete", delete(), 300);
-    assert_eq!(manager.times_known(&example()), None, "the zone went");
+    assert_eq!(
+        manager.locked_for_tests(|locked| locked.times_known(&example())),
+        None,
+        "the zone went"
+    );
     let start = RecordTimes::open_at_start(&dir.path().join("state")).unwrap();
     assert!(
         !start.zones.contains_key("example-test"),
@@ -240,7 +244,7 @@ fn a_deleted_zone_loses_its_rows() {
     generation(&manager, "delete-again", delete(), 320);
     FAIL_DELETES.with(|fail| fail.set(false));
     assert_eq!(
-        manager.times_known(&example()),
+        manager.locked_for_tests(|locked| locked.times_known(&example())),
         Some(None),
         "a failed deletion leaves it unrepaired"
     );
@@ -264,7 +268,11 @@ fn a_turn_to_a_stub_and_back() {
         ]),
         310,
     );
-    assert_eq!(manager.times_known(&example()), None, "a stub has no times");
+    assert_eq!(
+        manager.locked_for_tests(|locked| locked.times_known(&example())),
+        None,
+        "a stub has no times"
+    );
     generation(
         &manager,
         "primary",
@@ -356,7 +364,11 @@ fn a_zone_dropped_and_made_again_in_one_lock_is_one_write() {
     FAIL_WRITES.with(|fail| fail.set(true));
     both(&manager, 300);
     FAIL_WRITES.with(|fail| fail.set(false));
-    assert_eq!(manager.times_known(&example()), Some(None), "unrepaired");
+    assert_eq!(
+        manager.locked_for_tests(|locked| locked.times_known(&example())),
+        Some(None),
+        "unrepaired"
+    );
     drop(manager);
     assert_eq!(
         super::start_tests::stored(&dir).unwrap().point,

@@ -484,14 +484,16 @@ impl ConfigManager {
     pub fn zone_view(&self) -> Option<Arc<ZoneView>> {
         self.view.load_full()
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Put in place of the last view one whose states do not read. The applier calls it where a
     /// writer panics under the lock, so a reader never takes the view before as the zones served:
     /// what the writer changed is not known. It keeps the last read of the record of the revision,
     /// and it does not panic.
     pub(super) fn lose_view(&self) {
         // A view that a writer built and did not publish goes too, so no later writer takes it up.
-        self.view_prepared.store(None);
+        self.zone_book().view_prepared.store(None);
         let Some(last) = self.view.load_full() else {
             return;
         };
@@ -532,7 +534,7 @@ impl ConfigManager {
         }
         // The view of this lock is published, or none was built: the next writer starts from the
         // published one alone.
-        self.view_prepared.store(None);
+        self.zone_book().view_prepared.store(None);
     }
 
     /// The view of the zones as they stand now, built where something moved since the last one,
@@ -546,6 +548,7 @@ impl ConfigManager {
             heads: self.heads.changes(),
             at_files: self.at_files.changes(),
             times: self
+                .zone_book()
                 .times
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -565,7 +568,7 @@ impl ConfigManager {
         {
             return Some(Arc::clone(last));
         }
-        if let Some(prepared) = self.view_prepared.load_full()
+        if let Some(prepared) = self.zone_book().view_prepared.load_full()
             && fresh(&prepared)
         {
             return Some(prepared);
@@ -590,6 +593,7 @@ impl ConfigManager {
             Err(_) => BTreeMap::new(),
         };
         let times = self
+            .zone_book()
             .times
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -603,10 +607,14 @@ impl ConfigManager {
             heads,
             times,
         });
-        self.view_prepared.store(Some(Arc::clone(&view)));
+        self.zone_book()
+            .view_prepared
+            .store(Some(Arc::clone(&view)));
         Some(view)
     }
+}
 
+impl ConfigManager {
     /// The zones that the record of `revision` lists at their files, or why it does not read. The
     /// record is read once, for the listing, the marks at the heads, the identity and the inputs.
     fn read_listed(&self, revision: u64, at_files: u64) -> Result<Listed, ZonesUnread> {
@@ -890,7 +898,7 @@ mod tests {
     /// The version of the records of `example-test` in a view built again now.
     fn version_now(manager: &ConfigManager) -> String {
         manager.view.store(None);
-        manager.publish_view();
+        manager.locked_for_tests(|locked| locked.publish_view());
         manager
             .zone_view()
             .unwrap()
@@ -1018,7 +1026,7 @@ mod tests {
     /// one, with the records that its files and its journal give.
     fn read_now(manager: &ConfigManager) -> Option<(String, String)> {
         manager.view.store(None);
-        manager.publish_view();
+        manager.locked_for_tests(|locked| locked.publish_view());
         let version = manager.zone_view()?.records_version(&example_test())?;
         Some((version, served_text(manager)))
     }
@@ -1043,7 +1051,7 @@ mod tests {
         std::fs::write(&path, &bytes).unwrap();
         let (manager, _live, _) = restarted(&dir);
         manager.view.store(None);
-        manager.publish_view();
+        manager.locked_for_tests(|locked| locked.publish_view());
         let view = manager.zone_view().unwrap();
         let status = view.zones().unwrap().get(&example_test()).unwrap().clone();
         assert!(
@@ -1081,7 +1089,7 @@ mod tests {
         manager.submit(off, 300).unwrap();
         let state = |manager: &ConfigManager| {
             manager.view.store(None);
-            manager.publish_view();
+            manager.locked_for_tests(|locked| locked.publish_view());
             let view = manager.zone_view().unwrap();
             let status = view.zones().unwrap().get(&example_test()).unwrap().clone();
             (status, view.records_version(&example_test()))
@@ -1553,7 +1561,7 @@ mod tests {
         let (_dir, manager) = serving();
         let revision = manager.generations.current().unwrap().unwrap();
         manager.view.store(None);
-        manager.publish_view();
+        manager.locked_for_tests(|locked| locked.publish_view());
         let ledger = manager
             .recorded_identity(revision)
             .unwrap()
@@ -1574,7 +1582,7 @@ mod tests {
             Some(ledger),
             "with no view, the ledger answers"
         );
-        manager.publish_view();
+        manager.locked_for_tests(|locked| locked.publish_view());
         assert!(manager.zone_view().is_some());
         assert_eq!(
             manager.record_identity(revision + 1).unwrap(),
@@ -1616,7 +1624,7 @@ mod tests {
             set_record(&manager, revision, generation);
             // A view of a new revision reads the record again.
             manager.view.store(None);
-            manager.publish_view();
+            manager.locked_for_tests(|locked| locked.publish_view());
             let view = manager.zone_view().unwrap();
             let refused = view.zones().unwrap_err();
             match case {
@@ -1678,7 +1686,7 @@ mod tests {
         set_record(&manager, revision, None);
         // A first view of the revision reads the record.
         manager.view.store(None);
-        manager.publish_view();
+        manager.locked_for_tests(|locked| locked.publish_view());
         assert!(manager.zone_view().unwrap().zones().is_err());
         set_record(&manager, revision, Some(record.to_bytes().unwrap()));
         let refused = sent_by(

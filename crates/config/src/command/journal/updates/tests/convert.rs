@@ -816,11 +816,14 @@ fn each_refusal_of_a_convert_carries_its_rule_and_its_setting() {
 fn a_stopped_primary_with_no_journal_converts_at_its_id() {
     for target in [Target::StaticStub, learned()] {
         let (dir, manager, live) = made(Was::Primary);
-        manager
-            .stopped
-            .lock()
-            .unwrap()
-            .insert(example_test(), Arc::from("a test stops it"));
+        manager.locked_for_tests(|locked| {
+            locked
+                .zone_book()
+                .stopped
+                .lock()
+                .unwrap()
+                .insert(example_test(), Arc::from("a test stops it"))
+        });
         assert!(!journal(&dir).exists());
         submitted(
             &manager,

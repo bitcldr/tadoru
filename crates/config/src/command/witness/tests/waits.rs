@@ -291,7 +291,8 @@ fn a_stopped_waiting_zone_gets_no_journal_made_again() {
     for stopped in [true, false] {
         let (dir, manager, _live) = example_waiting_with(false, true);
         if stopped {
-            manager.stop_zone(&example(), "a test stops the zone");
+            manager
+                .locked_for_tests(|locked| locked.stop_zone(&example(), "a test stops the zone"));
         }
         let path = journal(&dir);
         std::fs::remove_file(&path).unwrap();

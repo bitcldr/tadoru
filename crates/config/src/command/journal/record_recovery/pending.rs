@@ -11,7 +11,7 @@ use super::settle::StartSettled;
 use crate::command::stopped::remake::hex;
 use crate::command::{ConfigManager, Owed, Until};
 
-impl ConfigManager {
+impl crate::command::Locked<'_> {
     /// The decision of the pending rows `rows` of zone `id` from `reading`, at `now`. One row is
     /// decided alone. Two or more are no state of this build, because a zone owes one result at
     /// most: they settle only where every one of them settles `unknown`, as after a cut below the
@@ -51,7 +51,9 @@ impl ConfigManager {
             recovered.held.push(row.command().clone());
         }
     }
+}
 
+impl ConfigManager {
     /// The reason that the decision of the pending rows `rows` of zone `id` from `reading` stops
     /// the zone for, where it does, with no write ([`ConfigManager::decide_pending`]).
     pub(super) fn pending_stop(
@@ -88,7 +90,9 @@ impl ConfigManager {
             &holder_of,
         )
     }
+}
 
+impl crate::command::Locked<'_> {
     /// The decision of the pending row `row` of zone `id` from `reading`, at `now`.
     fn decide_at_start(
         &self,
@@ -101,7 +105,9 @@ impl ConfigManager {
         let decision = self.decision_of(row, reading);
         self.settle_decided(now, id, row, decision, recovered);
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Do what `decision` says of the pending row `row` of zone `id`, at `now`: `failed` and
     /// `unknown` settle here. A row that stays pending holds the zone, until a later build where
     /// the running revision does not read its journal, and else until the next start. A candidate
@@ -162,7 +168,9 @@ impl ConfigManager {
             }
         }
     }
+}
 
+impl ConfigManager {
     /// Hold zone `id` as owing the pending row `row`, which waits for the replay of the start, as
     /// `waits` says. A zone that owes a result already keeps it.
     fn wait_for_the_replay(

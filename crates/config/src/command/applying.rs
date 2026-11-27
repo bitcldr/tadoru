@@ -3,6 +3,7 @@
 
 use zone::ZoneId;
 
+use crate::command::journal::book::ZoneBook;
 use crate::command::witness::book::WitnessBook;
 use crate::command::{Closed, CommandError, ConfigManager};
 use crate::gate::{GateGuard, Turn};
@@ -11,6 +12,7 @@ use crate::gate::{GateGuard, Turn};
 /// turn of the held gate reaches it.
 #[derive(Default)]
 pub(in crate::command) struct Books {
+    pub(in crate::command) zones: ZoneBook,
     pub(in crate::command) witness: WitnessBook,
 }
 
@@ -24,6 +26,10 @@ pub(crate) struct Locked<'a> {
     turn: Turn<'a, Books>,
 }
 
+/// What a test runs at a step of a writer, with the turn of the gate that the writer holds.
+#[cfg(test)]
+pub(in crate::command) type TurnHook = Box<dyn FnOnce(Locked<'_>)>;
+
 impl std::ops::Deref for Locked<'_> {
     type Target = ConfigManager;
 
@@ -33,6 +39,11 @@ impl std::ops::Deref for Locked<'_> {
 }
 
 impl<'a> Locked<'a> {
+    /// The book of the zones of this manager.
+    pub(in crate::command) fn zone_book(&self) -> &'a ZoneBook {
+        &self.turn.state().zones
+    }
+
     /// The book of the serial witness of this manager.
     pub(in crate::command) fn witness_book(&self) -> &'a WitnessBook {
         &self.turn.state().witness
@@ -101,7 +112,7 @@ impl<'a> Applying<'a> {
     /// that stays owed holds its zone through the generation, which goes on and does not wait.
     /// Private, so only the two ways to take the lock with the try call it.
     fn tried(self) -> AfterTry<'a> {
-        let stopped = self.manager.try_every_owed();
+        let stopped = self.locked().try_every_owed();
         AfterTry {
             applying: self,
             fresh: true,
@@ -111,11 +122,16 @@ impl<'a> Applying<'a> {
 }
 
 impl AfterTry<'_> {
+    /// The manager with the turn of this lock.
+    pub(in crate::command) fn locked(&self) -> Locked<'_> {
+        self.applying.locked()
+    }
+
     /// The try of the next generation under this lock: the try that came with the lock, where no
     /// generation took it yet, or else a try again now.
     pub(in crate::command) fn generation(&mut self) -> Tried<'_> {
         if !std::mem::replace(&mut self.fresh, false) {
-            let stopped = self.applying.manager.try_every_owed();
+            let stopped = self.applying.locked().try_every_owed();
             self.stopped.extend(stopped);
         }
         Tried {
@@ -152,12 +168,13 @@ impl Drop for Applying<'_> {
     /// changes that made them. A writer that panics stops the times of the
     /// process, because it can have committed a change that it did not queue.
     fn drop(&mut self) {
+        let locked = self.locked();
         if std::thread::panicking() {
-            self.manager.times_after_panic();
-            self.manager.lose_view();
+            locked.times_after_panic();
+            locked.lose_view();
         } else {
-            self.manager.times_drain();
-            self.manager.publish_view();
+            locked.times_drain();
+            locked.publish_view();
         }
     }
 }
@@ -240,7 +257,7 @@ impl ConfigManager {
     /// Run `f` with the turn of the gate of this manager, for a test that reads or sets a book. It
     /// checks nothing of open or closed, and publishes nothing and drains nothing. A thread that
     /// holds a gate already panics here, where it would wait for itself for ever.
-    #[cfg(all(test, debug_assertions))]
+    #[cfg(test)]
     pub(crate) fn locked_for_tests<R>(&self, f: impl FnOnce(Locked<'_>) -> R) -> R {
         let plain = self.hold_plain();
         f(plain.locked())

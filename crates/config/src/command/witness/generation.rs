@@ -253,7 +253,7 @@ fn refused(manager: &ConfigManager, id: &zone::ZoneId, problem: String) -> Comma
     ))
 }
 
-impl ConfigManager {
+impl crate::command::Locked<'_> {
     /// The serve gate of a generation of `payload`, on `snapshot` as the replay of its check
     /// built it, at the time `now` of the command. It judges each zone that the generation brings
     /// to serving with new content: a zone that `unchanged` does not count unchanged, or that the
@@ -277,6 +277,7 @@ impl ConfigManager {
         let class = class_of(payload);
         // Read before the lock of the witness, which no other lock is taken under.
         let mut held_back: Vec<zone::ZoneId> = self
+            .zone_book()
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -647,7 +648,9 @@ impl ConfigManager {
         }
         Ok(gate)
     }
+}
 
+impl ConfigManager {
     /// The `records.zone` of `zone` in `files` with its serial moved to `to` and nothing else
     /// changed (`thaw::serial_moved`), with the zone that it reads as. For a rollback and a
     /// restore, a text that cannot take the serial in place is the export of the zone with the
@@ -714,7 +717,9 @@ impl ConfigManager {
             whole,
         })))
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Write the rows of `gate` in one transaction and one sync, for a save, after its stage and
     /// before its flip. The rows in memory change once the write returns.
     ///
@@ -765,7 +770,9 @@ impl ConfigManager {
         }
         Err(refusal)
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Hold the waits and the stops of `gate` once its generation flipped, before the stops of
     /// the process are kept on its snapshot. Each gets its log line.
     pub(in crate::command) fn hold_generation_gate(&self, gate: GenerationGate) {
@@ -783,7 +790,8 @@ impl ConfigManager {
                 ),
             }
             // A stop that the process holds already keeps its reason, and its way out.
-            self.stopped
+            self.zone_book()
+                .stopped
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .entry(id.clone())

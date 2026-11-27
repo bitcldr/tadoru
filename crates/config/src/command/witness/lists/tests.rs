@@ -1123,7 +1123,7 @@ fn a_zone_that_a_stop_held_starts_empty_when_it_comes_back() {
         110,
     );
     assert_eq!(serials(&live, "example-test"), Some(vec![(2, 3)]));
-    manager.stop_zone(&example(), "a stop of a test");
+    manager.locked_for_tests(|locked| locked.stop_zone(&example(), "a stop of a test"));
     assert_eq!(serials(&live, "example-test"), None);
     let (meta, records) = (static_meta("other.test"), padded("other.test", 2));
     generation(

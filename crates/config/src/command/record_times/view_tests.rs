@@ -109,8 +109,8 @@ fn a_map_of_another_version_gives_no_times() {
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     {
-        let _applying = manager.hold_applying().unwrap();
-        let mut times = manager.times.lock().unwrap();
+        let applying = manager.hold_applying().unwrap();
+        let mut times = applying.locked().zone_book().times.lock().unwrap();
         let Some(Known::Rows(rows)) = times.zones.get(&example()).cloned() else {
             panic!("known");
         };
@@ -126,7 +126,7 @@ fn a_map_of_another_version_gives_no_times() {
         // Counted as a writer counts a change of the maps, so the next view is built again.
         times.maps_changed += 1;
         drop(times);
-        let view = manager.built_view().unwrap();
+        let view = applying.locked().built_view().unwrap();
         assert!(view.times_of(&example()).is_none());
     }
 }
@@ -150,7 +150,9 @@ fn measure_the_copy_of_a_large_map() {
     for with_times in [true, false] {
         let (_dir, manager, _live) = two_zones();
         if !with_times {
-            manager.times.lock().unwrap().mode = Mode::Unopened;
+            manager.locked_for_tests(|locked| {
+                locked.zone_book().times.lock().unwrap().mode = Mode::Unopened;
+            });
         }
         crate::command::hand_edit::uncheck_hand_edits();
         generation(
@@ -160,7 +162,8 @@ fn measure_the_copy_of_a_large_map() {
             300,
         );
         if with_times {
-            let rows = manager.times_known(&example()).flatten().unwrap();
+            let rows = manager
+                .locked_for_tests(|locked| locked.times_known(&example()).flatten().unwrap());
             let started = std::time::Instant::now();
             let copy = (*rows.rows).clone();
             took.push(format!("rows {} copy {:?}", copy.len(), started.elapsed()));

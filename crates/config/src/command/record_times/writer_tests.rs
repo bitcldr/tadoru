@@ -113,8 +113,10 @@ fn a_refresh_of_a_record_with_no_row_writes_no_row() {
     let frame =
         zone::journal::Transaction::change(1, (serial, serial), 300, [0; 16], &change).unwrap();
     {
-        let _applying = manager.hold_applying().unwrap();
-        manager.times_queue_frames(&example(), (before, &after), &[frame]);
+        let applying = manager.hold_applying().unwrap();
+        applying
+            .locked()
+            .times_queue_frames(&example(), (before, &after), &[frame]);
     }
     assert!(known(&manager).unwrap().rows.is_empty(), "no row");
 }
@@ -150,13 +152,14 @@ fn a_freeze_keeps_every_row_and_writes_none() {
     // it; its rows are put in by hand.
     let (_dir, manager, _live) = ready();
     {
-        let _applying = manager.hold_applying().unwrap();
-        let point = manager
+        let applying = manager.hold_applying().unwrap();
+        let point = applying
+            .locked()
             .built_view()
             .unwrap()
             .times_point(&example())
             .unwrap();
-        let mut times = manager.times.lock().unwrap();
+        let mut times = applying.locked().zone_book().times.lock().unwrap();
         let Mode::Ready(store) = &times.mode else {
             panic!("ready");
         };
@@ -208,19 +211,27 @@ fn a_write_that_fails_sends_the_zone_unrepaired() {
         .submit_update(command("u2", add("b", 8)), 210)
         .unwrap();
     FAIL_WRITES.with(|fail| fail.set(false));
-    assert_eq!(manager.times_known(&example()), Some(None), "unrepaired");
+    assert_eq!(
+        manager.locked_for_tests(|locked| locked.times_known(&example())),
+        Some(None),
+        "unrepaired"
+    );
     assert_ne!(digest_of(&live, "b"), [0; 32], "control: the change stands");
     manager
         .submit_update(command("u3", add("c", 7)), 220)
         .unwrap();
-    assert_eq!(manager.times_known(&example()), Some(None), "it stays so");
+    assert_eq!(
+        manager.locked_for_tests(|locked| locked.times_known(&example())),
+        Some(None),
+        "it stays so"
+    );
     drop(manager);
     let held = stored(&dir).unwrap();
     assert_eq!(held.rows.len(), rows, "nothing written after the failure");
     let (manager, _live, _replayed) = restarted(&dir);
     manager.start_record_times();
     assert_eq!(
-        manager.times_known(&example()),
+        manager.locked_for_tests(|locked| locked.times_known(&example())),
         Some(None),
         "behind its head at the start"
     );
@@ -236,9 +247,12 @@ fn a_panic_in_the_drain_stops_the_times_and_the_change_stands() {
     let answered = manager.submit_update(command("u1", add("a", 9)), 200);
     PANIC_IN_DRAIN.with(|at| at.set(None));
     assert!(answered.is_ok(), "{answered:?}");
-    assert!(!manager.times_ready(), "the times stop");
     assert!(
-        manager.times_known(&example()).is_none(),
+        !manager.locked_for_tests(|locked| locked.times_ready()),
+        "the times stop"
+    );
+    assert!(
+        manager.locked_for_tests(|locked| locked.times_known(&example()).is_none()),
         "no zone keeps its times"
     );
     assert!(
@@ -263,7 +277,10 @@ fn a_frame_that_queued_nothing_sends_the_zone_unrepaired() {
         .submit_update(command("u2", add("b", 8)), 210)
         .unwrap();
     SKIP_QUEUE.with(|skip| skip.set(false));
-    assert_eq!(manager.times_known(&example()), Some(None));
+    assert_eq!(
+        manager.locked_for_tests(|locked| locked.times_known(&example())),
+        Some(None)
+    );
 }
 
 /// A generation of the files of another zone keeps the times of this one: the point moves in its
@@ -316,10 +333,15 @@ fn frames_from_a_stopped_stand_in_give_no_rows() {
         zone::journal::Transaction::freeze(2, serial, 300, [0; 16]),
     ];
     {
-        let _applying = manager.hold_applying().unwrap();
-        manager.times_queue_frames(&example(), (&stand_in, zone), &frames);
+        let applying = manager.hold_applying().unwrap();
+        applying
+            .locked()
+            .times_queue_frames(&example(), (&stand_in, zone), &frames);
     }
-    assert_eq!(manager.times_known(&example()), Some(None));
+    assert_eq!(
+        manager.locked_for_tests(|locked| locked.times_known(&example())),
+        Some(None)
+    );
 }
 
 /// An update that writes its rows builds the view once: the drain builds it, and the publish takes

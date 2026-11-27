@@ -135,7 +135,8 @@ fn a_move_of_three_steps_times_its_soa_alone() {
         manager.run_serial_moves(NOW + 150)[0].1,
         MoveOutcome::Moved { steps: 3, .. }
     ));
-    let times = manager.times_known(&lab).flatten().expect("known");
+    let times =
+        manager.locked_for_tests(|locked| locked.times_known(&lab).flatten().expect("known"));
     let snapshot = live.load();
     let zone = snapshot
         .zones
@@ -159,12 +160,12 @@ fn a_move_of_three_steps_times_its_soa_alone() {
     replayed.unwrap();
     manager.start_record_times();
     assert_eq!(
-        manager
+        manager.locked_for_tests(|locked| locked
             .times_known(&lab)
             .flatten()
             .expect("kept")
             .rows
-            .len(),
+            .len()),
         1
     );
 }
@@ -184,7 +185,7 @@ fn a_generation_that_lifts_a_wait_times_no_record() {
         "control: the wait is lifted"
     );
     let lab = zone::ZoneId::new("lab-test").unwrap();
-    let rows = manager.times_known(&lab).flatten();
+    let rows = manager.locked_for_tests(|locked| locked.times_known(&lab).flatten());
     assert!(
         rows.as_ref().is_none_or(|rows| rows.rows.is_empty()),
         "{rows:?}"
@@ -355,7 +356,9 @@ fn the_checks_of_a_move_replay_each_held_zone() {
             NOW + 110,
         )
         .unwrap();
-    manager.stop_zone(&super::waits::example(), "a test holds the zone");
+    manager.locked_for_tests(|locked| {
+        locked.stop_zone(&super::waits::example(), "a test holds the zone")
+    });
     let applying = manager.hold_applying().unwrap();
     let move_held = manager
         .held_replays(

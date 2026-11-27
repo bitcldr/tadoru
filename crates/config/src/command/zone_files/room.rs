@@ -389,7 +389,9 @@ impl ConfigManager {
                 ))
             })
     }
+}
 
+impl crate::command::Locked<'_> {
     /// The room of the set without the zone `id`: every file of the running revision but the
     /// `records.zone` of `id`, and the room past its file of every other zone with a transaction
     /// past its base. With no `id`, the room of the whole set. Each such zone that the snapshot serves whole counts its bound. A zone held
@@ -420,6 +422,7 @@ impl ConfigManager {
             .map(|(zone, head)| (zone.clone(), *head))
             .collect();
         let mut held_back: std::collections::BTreeSet<zone::ZoneId> = self
+            .zone_book()
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -492,7 +495,9 @@ impl ConfigManager {
             parent_floor: None,
         })
     }
+}
 
+impl crate::command::Locked<'_> {
     /// The bound of the text of zone `id` after `change`, and why the change leaves no room for a
     /// checkpoint, where it does not. `before` is the zone that the snapshot `published` serves,
     /// and `after` the zone that the change gives.
@@ -584,7 +589,9 @@ impl ConfigManager {
         }
         Ok((carried, no_room))
     }
+}
 
+impl crate::command::Locked<'_> {
     /// The most octets that the checkpoint of `id` keeps as its text: one master file, and what
     /// the whole configuration leaves once every other zone with updates is checkpointed. Zero
     /// where the others leave nothing, so the checkpoint writes the export.
@@ -606,7 +613,7 @@ impl ConfigManager {
     }
 }
 
-impl ConfigManager {
+impl crate::command::Locked<'_> {
     /// The room of the set of a generation before it is staged, and the zones that a checkpoint
     /// can free in it. It is every file of `files`, and the room past its file of each zone that
     /// `marks` records with a transaction past its base, as the writers count it
@@ -707,6 +714,7 @@ impl ConfigManager {
             .map(|zone| (zone.id(), zone))
             .collect();
         let mut held_back: std::collections::BTreeSet<zone::ZoneId> = self
+            .zone_book()
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -745,6 +753,7 @@ impl ConfigManager {
         // The zones held back by this process, which hold back the running revision as much.
         let held_by_process: std::collections::BTreeSet<zone::ZoneId> = {
             let stopped = self
+                .zone_book()
                 .stopped
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -849,7 +858,9 @@ impl ConfigManager {
             parent_floor,
         }
     }
+}
 
+impl crate::command::Locked<'_> {
     /// The room of the whole set of the running revision `parent`, as the writers count it, where
     /// the live snapshot serves that revision. A bound counted here is kept only with `keep`.
     pub(in crate::command) fn running_set(
@@ -866,7 +877,9 @@ impl ConfigManager {
             .ok()
             .map(|count| count.total)
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Refuse a generation of an operator, or a thaw, that raises the room of the set past the
     /// whole configuration. A generation that does not raise it passes, even past the cap, so an
     /// operator can always make the configuration smaller. A refusal notes the zones with updates

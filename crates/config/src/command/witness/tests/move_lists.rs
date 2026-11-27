@@ -215,8 +215,8 @@ fn the_lift_after_a_settled_result_starts_the_list_empty() {
             witness.store.write_row_as_is(&row).unwrap();
         }
         {
-            let _held = manager.hold_applying().unwrap();
-            manager.try_every_owed();
+            let held = manager.hold_applying().unwrap();
+            held.locked().try_every_owed();
         }
         let mut moved = Vec::new();
         let logs = logged_debug(|| moved = manager.run_serial_moves(NOW + 170));

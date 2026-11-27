@@ -125,7 +125,9 @@ impl ConfigManager {
         now: i64,
         serial: ThawSerial,
     ) -> Result<Thaw, CommandError> {
-        if let Some(reason) = self
+        let locked = tried.locked();
+        if let Some(reason) = locked
+            .zone_book()
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -209,7 +211,7 @@ impl ConfigManager {
                 crate::command::journal::updates::ReadFor::Generation,
             )
             .map_err(|stop| {
-                self.stop_where_it_differs(zone, &stop);
+                tried.locked().stop_where_it_differs(zone, &stop);
                 refused(self, zone, &stop.refusal())
             })?;
         // A zone that is not frozen is an answer, as `Freeze::Already` is: a thaw that lost a race
@@ -378,7 +380,8 @@ impl ConfigManager {
         }
         // The generation commits the thaw. Where its append failed, the start finishes it, and
         // the answer says why the append failed.
-        let problem = self
+        let problem = locked
+            .zone_book()
             .thaw_problem
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -705,7 +708,9 @@ impl ConfigManager {
         }
         Ok(thawed)
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Hold a thaw of zone `zone` to its journal and its files, for the staging of its generation
     /// from the file set `files` under the running revision `current`, as the command `id`,
     /// whatever made it: the zone is neither stopped nor unsettled, no other unfinished command
@@ -724,6 +729,7 @@ impl ConfigManager {
         self.owed_refusal(zone)?;
         // What `thaw` refuses before its row, whoever made the command.
         if let Some(reason) = self
+            .zone_book()
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -776,7 +782,9 @@ impl ConfigManager {
         }
         Ok(())
     }
+}
 
+impl ConfigManager {
     /// The changes that make the files of `zone` in `files` the files of its directory in the
     /// config root: a whole file for each that differs or is new, and a deletion for each that is
     /// gone. Each is text, and a file that is not text is refused.
@@ -827,7 +835,9 @@ impl ConfigManager {
         }
         Ok(changes)
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Append the thaw `thaw` of zone `zone` to its journal, synced, after the flip of its
     /// generation `generation`. Where it cannot, the zone is stopped in this process, which the
     /// publish that follows keeps. The journal then does not hold the thaw that the running
@@ -858,6 +868,7 @@ impl ConfigManager {
             }
             Err(problem) => {
                 *self
+                    .zone_book()
                     .thaw_problem
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) =
@@ -869,14 +880,17 @@ impl ConfigManager {
                     .as_str(),
                 );
                 tracing::error!(%zone, %reason, "the zone is stopped");
-                self.stopped
+                self.zone_book()
+                    .stopped
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert(zone.clone(), std::sync::Arc::clone(&reason));
             }
         }
     }
+}
 
+impl ConfigManager {
     /// [`ConfigManager::finish_thaws`] of the running generation, for the recovery before it scans
     /// the journals. Empty where no generation runs, or where its pointer or its record does not
     /// read: the scan then reads the marks as not known, and keeps every waiting command. The

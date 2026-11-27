@@ -333,7 +333,8 @@ impl ConfigManager {
                 ),
             ));
         }
-        let unserved = self
+        let unserved = tried
+            .locked()
             .serve_without_writes(live, revision)
             .err()
             .map(|error| error.to_string());
@@ -425,7 +426,7 @@ impl ConfigManager {
         origin: ChangeOrigin,
         named: Option<CommandId>,
     ) -> Result<(Checkpointed, bool), CommandError> {
-        self.settled(zone)?;
+        tried.locked().settled(zone)?;
         // A trigger never checkpoints a frozen zone, whatever path brought it here: the scans
         // pass over it, and a reading that does not read reaches this.
         if asked == Asked::Trigger
@@ -488,7 +489,9 @@ impl ConfigManager {
             self.forget_checkpointed(zone, head);
             return Ok((Checkpointed::Already { revision }, true));
         }
-        let checked = self.checkpoint_files(zone, head, current, asked)?;
+        let checked = tried
+            .locked()
+            .checkpoint_files(zone, head, current, asked)?;
         let (layout_kept, history, header_base) =
             (checked.layout_kept, checked.history, checked.header_base);
         let id = match named {
@@ -592,7 +595,9 @@ impl ConfigManager {
             None => Ok(()),
         }
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Refuse a zone that this process holds stopped, whose last update did not settle, or that
     /// owes the result of a change of records.
     fn settled(&self, zone: &zone::ZoneId) -> Result<(), CommandError> {
@@ -600,6 +605,7 @@ impl ConfigManager {
             return Err(in_the_way(self, zone, &reason));
         }
         if let Some(reason) = self
+            .zone_book()
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -621,7 +627,9 @@ impl ConfigManager {
         }
         Ok(())
     }
+}
 
+impl ConfigManager {
     /// The last whole transaction of the journal of `zone`, or its header base where it holds none.
     /// A journal that is missing, does not read, is of another zone or does not end whole has no
     /// head to checkpoint. It reads the outline, with the refusals of the checkpoint.
@@ -718,7 +726,9 @@ impl ConfigManager {
             )),
         }
     }
+}
 
+impl crate::command::Locked<'_> {
     /// The file set of a checkpoint of `zone` at `head` over the running revision `current`.
     ///
     /// The zone at the head is the zone that this process serves, where its head proves it
@@ -761,7 +771,9 @@ impl ConfigManager {
         }
         self.checkpoint_files(zone, head, current, Asked::Hand)
     }
+}
 
+impl crate::command::Locked<'_> {
     /// [`ConfigManager::checkpointed`] for a checkpoint that `asked` for. A trigger never binds a
     /// listed zone to its files: that is the checkpoint by hand.
     fn checkpoint_files(
@@ -877,7 +889,9 @@ impl ConfigManager {
             layout_kept,
         })
     }
+}
 
+impl ConfigManager {
     /// The live snapshot, where it serves `zone` at `head`: the head of the zone in this process
     /// is at the place of `head` with the digest `history`, under the running revision `revision`,
     /// which is the revision of the snapshot too. While that revision is live, the zone served is
@@ -919,7 +933,9 @@ impl ConfigManager {
         let snapshot = self.live.as_ref()?.snapshot();
         (snapshot.revision == revision).then_some(snapshot)
     }
+}
 
+impl crate::command::Locked<'_> {
     /// The zone at the head of its journal, from the files of revision `revision`, whose record is
     /// `record`, with the journal replayed as the check of a generation reads it. A listed zone
     /// serves its files, and a checkpoint by hand binds its journal to them.

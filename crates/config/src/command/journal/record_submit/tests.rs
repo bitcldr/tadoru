@@ -44,10 +44,12 @@ fn a_record_change_writes_the_times_of_what_it_changes() {
         text: String::from("h0.example.test. IN A 192.0.2.9"),
     };
     let times = |manager: &ConfigManager| {
-        manager
-            .times_known(&zone::ZoneId::new("example-test").unwrap())
-            .flatten()
-            .expect("the zone is known")
+        manager.locked_for_tests(|locked| {
+            locked
+                .times_known(&zone::ZoneId::new("example-test").unwrap())
+                .flatten()
+                .expect("the zone is known")
+        })
     };
     assert!(landed(&answer(
         &manager,
@@ -437,7 +439,7 @@ fn an_empty_if_match_list_is_a_stored_version_moved() {
         "\"{}\"",
         manager.zone_view().unwrap().records_version(&id).unwrap()
     );
-    manager.lose_view();
+    manager.locked_for_tests(|locked| locked.lose_view());
     let unknown = answer(
         &manager,
         &submission("example-test", "k2", Some(&tag), "alice"),
@@ -448,7 +450,7 @@ fn an_empty_if_match_list_is_a_stored_version_moved() {
             if detail.contains("is not known now")),
         "{unknown:?}"
     );
-    manager.lose_view();
+    manager.locked_for_tests(|locked| locked.lose_view());
     let lost = submission("example-test", "k3", Some(","), "alice");
     let first = stored(answer(&manager, &lost, 230));
     assert_eq!(

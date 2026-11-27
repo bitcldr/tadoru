@@ -129,7 +129,7 @@ fn the_stops_of_a_start_hold_through_the_replay_and_every_generation() {
     drop(manager);
     let seen = std::cell::RefCell::new(None);
     let (manager, live, replayed) = restarted_with(&dir, |manager| {
-        manager.stop_at_start(&id(), "a test stops it");
+        manager.locked_for_tests(|locked| locked.stop_at_start(&id(), "a test stops it"));
         generation(manager, "note", note(), 150);
         *seen.borrow_mut() = Some(stop_of(manager.live.as_ref().unwrap(), &id()));
     });
@@ -149,7 +149,7 @@ fn the_stops_of_a_start_hold_through_the_replay_and_every_generation() {
         .unwrap();
     drop(manager);
     let (manager, live, _replayed) = restarted_with(&dir, |manager| {
-        manager.stop_every_zone_at_start("every zone, for a test")
+        manager.locked_for_tests(|locked| locked.stop_every_zone_at_start("every zone, for a test"))
     });
     let every = Some("every zone, for a test".to_owned());
     assert_eq!(stop_of(&live, &id()), every);
@@ -185,7 +185,7 @@ fn a_stop_of_the_start_holds_for_a_zone_made_again() {
     let (dir, manager, _live) = two_zones();
     drop(manager);
     let (manager, live, _replayed) = restarted_with(&dir, |manager| {
-        manager.stop_at_start(&other_id(), "a test stops it");
+        manager.locked_for_tests(|locked| locked.stop_at_start(&other_id(), "a test stops it"));
     });
     assert_eq!(
         stop_of(&live, &other_id()).as_deref(),
@@ -267,7 +267,7 @@ fn a_zone_that_the_start_and_the_replay_stop_names_both_reasons() {
     bytes[10] ^= 0xff;
     std::fs::write(journal(&dir), bytes).unwrap();
     let (manager, live, replayed) = restarted_with(&dir, |manager| {
-        manager.stop_at_start(&id(), "a test stops it");
+        manager.locked_for_tests(|locked| locked.stop_at_start(&id(), "a test stops it"));
     });
     let reason = stop_of(&live, &id()).expect("stopped");
     assert!(

@@ -82,7 +82,7 @@ impl ConfigManager {
             }
         };
         // The owed result first, as every writer of a journal.
-        match self.tried_barrier(id, &|| self.wall_now()) {
+        match applying.locked().tried_barrier(id, &|| self.wall_now()) {
             Barrier::Open => {}
             Barrier::Owed { .. } => return ExpiryOutcome::Passed(PassedOver::Received),
             Barrier::Stopped { .. } => return ExpiryOutcome::Passed(PassedOver::Stopped),

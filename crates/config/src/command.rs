@@ -354,6 +354,9 @@ mod applying;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod attempts;
 mod blocks;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod check_hook_tests;
 pub mod convert;
 mod escapes;
 #[cfg(test)]
@@ -376,6 +379,7 @@ mod held_rescue;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod held_walk;
 mod journal;
+mod judge;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod list_digests;
@@ -518,7 +522,9 @@ pub struct ConfigManager {
     updates_waiting: Option<Box<dyn UpdatesWaiting>>,
     /// Where the journal of each zone stood after the last transaction this process appended,
     /// or that an append did not settle. Under the lock of the applier
-    /// (`command/journal/updates.rs`).
+    /// (`command/journal/updates.rs`). It stays out of the book of the zones: the health report and
+    /// the expiry sweep read it with no gate, through [`ConfigManager::zone_states`] and
+    /// [`ConfigManager::expiry_states`].
     heads: view::Counted<
         std::collections::HashMap<zone::ZoneId, crate::command::journal::updates::Head>,
     >,
@@ -531,58 +537,55 @@ pub struct ConfigManager {
     /// and the alternative is a carefully argued interleaving that nobody will
     /// re-derive in two years.
     applier: crate::gate::Gate<applying::Books>,
-    /// The zones that the replay of the start stopped, with the reason, which every generation of
-    /// this process keeps stopped (`command/journal/updates.rs`).
-    stopped: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
-    /// The zones of [`ConfigManager::stopped`] that this process stopped because their journal
-    /// differs from what it wrote, with the reason. Each generation that changes and
-    /// marks one is refused with that reason, and each goes with its stop.
-    differing: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
     /// The zones that owe the result of a change of records, one each at most, which no writer of
     /// the zone's journal passes ([`ConfigManager::owed_barrier`]). `None` holds every zone: a
     /// command whose zone the ledger does not give.
+    /// It stays out of the book of the zones: the health report and the expiry sweep read it
+    /// with no gate, through [`ConfigManager::owed_barrier`].
     owed: Mutex<std::collections::BTreeMap<Option<zone::ZoneId>, Owed>>,
-    /// The zones that the recovery of the start stopped, and whether it stopped every zone, which
-    /// the replay of the start and every generation keep ([`crate::command::journal::record_recovery::StartStops`]).
-    start_stops: Mutex<crate::command::journal::record_recovery::StartStops>,
     /// The zones that the replay of the start left serving their files, or whose missing journal an
     /// update could not make again, with the reason: one source of the zones the health report
     /// names at their files. A zone leaves it when the check of a remake passes, when `bound`
     /// accepts it for an update, or when a generation deletes it (`command/journal/updates.rs`).
+    /// It stays out of the book of the zones: the health report and the expiry sweep read it
+    /// with no gate, through [`ConfigManager::zone_states`] and [`ConfigManager::expiry_states`].
     at_files: view::Counted<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
     /// The freeze that stands of each zone, read from its journal at the start and kept for each
     /// generation.
+    /// It stays out of the book of the zones: the read of a zone through the API reaches it with
+    /// no gate, through the trace of its journal.
     frozen: Mutex<std::collections::HashMap<zone::ZoneId, zone::journal::Frozen>>,
     /// The state of each zone with the live snapshot, which the applier publishes as it lets its
     /// lock go, so a reader of the zones takes no lock (`command/view.rs`).
+    /// It stays out of the book of the zones: its readers take no lock and no gate.
     view: arc_swap::ArcSwapOption<view::ZoneView>,
-    /// The view that a writer under the lock built last, published or not, so the next build of
-    /// the same state takes it up rather than build it again (`command/view.rs`).
-    view_prepared: arc_swap::ArcSwapOption<view::ZoneView>,
-    /// The store of the times of the records, what this process knows of each zone, and the queue
-    /// of the lock that runs (`command/record_times.rs`). Counted, so each change builds a new
-    /// view.
-    times: view::Counted<record_times::TimesState>,
     /// Whether a replay filled [`ConfigManager::frozen`]: the replay of the start, or the check of
     /// a generation. From then on the map is what a writer of the files of a zone reads, rather
     /// than the journal (`command/zone_files/freeze.rs`).
+    /// It stays out of the book of the zones: the read of a zone through the API reaches it with
+    /// no gate, through the trace of its journal.
     frozen_read: std::sync::atomic::AtomicBool,
     /// Each wait of the files of a zone that a pass of the watcher logged, by the zone and what
     /// they wait for: the sequence of a freeze, a journal that did not say, or a doubt of the
     /// freeze state. Shared by every reconciler of the process, so one wait is logged once
     /// (`watcher.rs`).
+    /// It stays out of the book of the zones: the pass of the watcher writes it after it lets the
+    /// gate go.
     logged_waiting: Mutex<std::collections::BTreeSet<(zone::ZoneId, zone_files::freeze::WaitKey)>>,
     /// Each new zone that a pass of the watcher logged as waiting for a vanished frozen directory,
     /// with that zone.
+    /// It stays out of the book of the zones: the pass of the watcher writes it after it lets the
+    /// gate go.
     logged_moves: Mutex<std::collections::BTreeSet<(zone::ZoneId, zone::ZoneId)>>,
-    /// Why the last append of a thaw failed, by its zone, for the answer of the thaw that made it
-    /// (`command/zone_files/thaw.rs`). The hold of the thaw comes from the journal, not from this.
-    thaw_problem: Mutex<Option<(zone::ZoneId, String)>>,
     /// The zones due for a checkpoint, the checkpoints that failed, and the limits of the triggers
     /// (`command/zone_files/checkpoint.rs`).
+    /// It stays out of the book of the zones: the sampler of the metrics writes its gauge with no
+    /// gate, through [`ConfigManager::journal_transactions`].
     checkpoints: Mutex<zone_files::checkpoint::Checkpoints>,
     /// The zones due for the prune of their journal, with the moment each became due
     /// (`command/prune/journal_prune.rs`).
+    /// It stays out of the book of the zones: the prune tick writes it after it lets the gate go,
+    /// around the copy of a journal.
     prunes: Mutex<prune::journal_prune::Prunes>,
     /// The clock gate of the process, for the write-path refusal of a negative trust anchor.
     ///
@@ -701,19 +704,13 @@ impl ConfigManager {
             updates_waiting: None,
             heads: view::Counted::default(),
             applier: crate::gate::Gate::new(applying::Books::default()),
-            stopped: Mutex::default(),
-            differing: Mutex::default(),
             owed: Mutex::default(),
-            start_stops: Mutex::default(),
             at_files: view::Counted::default(),
             frozen: Mutex::default(),
             view: arc_swap::ArcSwapOption::empty(),
-            view_prepared: arc_swap::ArcSwapOption::empty(),
-            times: view::Counted::default(),
             frozen_read: std::sync::atomic::AtomicBool::new(false),
             logged_waiting: Mutex::default(),
             logged_moves: Mutex::default(),
-            thaw_problem: Mutex::default(),
             checkpoints: Mutex::default(),
             prunes: Mutex::default(),
             clock: None,
@@ -1742,7 +1739,7 @@ impl ConfigManager {
                 "a dry run checks a change of the files, and this change is not one",
             )));
         }
-        let _applying = self.hold_applying()?;
+        let applying = self.hold_applying()?;
         if if_changed && let Some(applied) = self.already_running(command)? {
             return Ok(CheckedChange::Unchanged {
                 revision: applied.revision,
@@ -1756,11 +1753,14 @@ impl ConfigManager {
         }
         *results_owed = self.owes_a_try();
         let current = self.generations.current().map_err(CommandError::Invalid)?;
-        let mut next = self.next_set(command, current, now)?;
+        let mut next = applying.locked().next_set(command, current, now)?;
         // The number that the save of this change gets, which a refusal before it moved past the
         // number after the running revision.
         let revision = self.control.next_revision()?;
-        let judged = self.judge(command, revision, current, &mut next, now, Run::Dry)?;
+        let judged =
+            applying
+                .locked()
+                .judge(command, revision, current, &mut next, now, Run::Dry)?;
         self.check_judged(&judged)?;
         let grants = self.grants_between(current, &judged.snapshot.blocking, &judged.snapshot.node);
         Ok(CheckedChange::Passed {
@@ -1795,7 +1795,7 @@ impl ConfigManager {
             true => Again::Never,
             false => Again::Always,
         };
-        let _applying = self.hold_applying()?;
+        let applying = self.hold_applying()?;
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         let nothing = Granting {
             revision: current,
@@ -1815,11 +1815,15 @@ impl ConfigManager {
         // command, so a retry of the key answers `already-refused` and the row says `failed`.
         // The refusal is dropped here: the save gives
         // its own.
-        let Ok(mut next) = self.next_set(command, current, now) else {
+        let Ok(mut next) = applying.locked().next_set(command, current, now) else {
             return Ok(nothing);
         };
         let revision = self.control.next_revision()?;
-        let Ok(judged) = self.judge(command, revision, current, &mut next, now, Run::Dry) else {
+        let Ok(judged) =
+            applying
+                .locked()
+                .judge(command, revision, current, &mut next, now, Run::Dry)
+        else {
             return Ok(nothing);
         };
         Ok(Granting {
@@ -2030,7 +2034,7 @@ impl ConfigManager {
         // past it. The row stays at `staged`, which is exactly what recovery
         // knows how to finish, and finishing it writes the pointer the value it
         // already holds. Found by review.
-        match self.stage_and_flip(&command, revision, now) {
+        match tried.locked().stage_and_flip(&command, revision, now) {
             Err(error) => {
                 let written = self.control.set_state(
                     &command.id,
@@ -2081,18 +2085,22 @@ impl ConfigManager {
             }) => {
                 // The view before this generation, for the versions that say which zones it kept.
                 // Built only where the times are written.
-                let view_before = self.times_ready().then(|| self.built_view()).flatten();
+                let view_before = tried
+                    .locked()
+                    .times_ready()
+                    .then(|| tried.locked().built_view())
+                    .flatten();
                 // The waits and the stops of the serve gate, before the stops of the process are
                 // kept on the snapshot, which publishes them.
-                self.hold_generation_gate(gate);
+                tried.locked().hold_generation_gate(gate);
                 // The thaw goes into the journal after the flip and before the publish. A zone
                 // whose thaw could not be appended is stopped, which `keep_stops` below publishes.
                 if let Payload::Thaw { zone, thaw, .. } = &command.payload {
-                    self.finish_thaw(zone, thaw, &generation);
+                    tried.locked().finish_thaw(zone, thaw, &generation);
                 }
                 // A zone that this process stopped stays stopped, though the check of this
                 // generation read its journal.
-                self.keep_stops(&mut snapshot);
+                tried.locked().keep_stops(&mut snapshot);
                 // Served before the row is written, and before the config root
                 // is. The pointer has moved, so this generation is what the
                 // server runs, and a failure to write the audit row must not
@@ -2145,7 +2153,7 @@ impl ConfigManager {
                 // and the heads of its zones must stay. Review found the heads dropped before the
                 // publish, and a missing journal of a zone still served made again at zero. The
                 // stops and the reasons at the files go the same way.
-                self.forget_gone_zones(&snapshot);
+                tried.locked().forget_gone_zones(&snapshot);
                 self.note_quiet_zones(before.as_deref(), &snapshot);
                 self.heads
                     .lock()
@@ -2157,13 +2165,13 @@ impl ConfigManager {
                             .any(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id)
                     });
                 // The zones that the check replayed are served at the head of this generation.
-                self.settle_generation(&replay);
+                tried.locked().settle_generation(&replay);
                 // What the generation did to the times of the records, at `received_at` of its
                 // command, which `record_attempt` wrote from `now`. The pointer moved, so this is
                 // after the commit.
-                if self.times_ready() {
-                    let view_after = self.built_view();
-                    self.times_queue_generation(
+                if tried.locked().times_ready() {
+                    let view_after = tried.locked().built_view();
+                    tried.locked().times_queue_generation(
                         (before.as_deref(), &snapshot),
                         (view_before.as_deref(), view_after.as_deref()),
                         now,
@@ -2218,7 +2226,9 @@ impl ConfigManager {
             }
         }
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Steps 2 to 4, with the command already recorded.
     ///
     /// Everything here is undoable by not having happened: a failure leaves the
@@ -2348,7 +2358,9 @@ impl ConfigManager {
             gate,
         })
     }
+}
 
+impl ConfigManager {
     /// Run the hook of [`ConfigManager::with_check`] on the snapshot of a set that
     /// [`ConfigManager::judge`] passed, for a dry run. A refusal reads as a refusal of the
     /// preflight.
@@ -2413,7 +2425,9 @@ impl ConfigManager {
             problem.to_string(),
         ))
     }
+}
 
+impl crate::command::Locked<'_> {
     /// The first step of a save: the file set that `command` makes from revision `current`, with
     /// what it deletes. A command written against a revision that is not `current` is refused
     /// first. It writes nothing. A checkpoint takes the build that
@@ -2507,7 +2521,9 @@ impl ConfigManager {
             converted,
         })
     }
+}
 
+impl ConfigManager {
     /// Whether a command may stage the set `files` by its count ([`MAX_FILES`]). A set past it is
     /// admitted where it holds no more files than the generation `current` records in the ledger: a
     /// server that an older build left with more keeps its size or shrinks, so its checkpoints, its
@@ -2552,365 +2568,9 @@ impl ConfigManager {
             problem,
         )))
     }
+}
 
-    /// The second step of a save: whether the set `next`, made from revision `current`, is one
-    /// that this server can run as revision `revision`, and the snapshot that it serves. It runs
-    /// every refusal of the set: the freeze of a zone, `validate`, the rule of a new negative
-    /// trust anchor, the rule of a hand edit, the replay of the journals and the room of the set.
-    /// It writes nothing, and reads the journals as the next start does.
-    ///
-    /// For a save it keeps what the save keeps in memory: the room check notes each zone due for
-    /// room where it refuses or warns, and keeps the bound of each text that it counts. A dry run
-    /// keeps neither. The preflight is the save's, after this. A dry run runs
-    /// [`ConfigManager::check_judged`] in its place.
-    fn judge(
-        &self,
-        command: &Command,
-        revision: u64,
-        current: Option<u64>,
-        next: &mut NextSet,
-        now: i64,
-        run: Run,
-    ) -> Result<Judged, CommandError> {
-        let NextSet {
-            files,
-            deletions,
-            checkpoint,
-            put_back_stops,
-            base_node,
-            ..
-        } = next;
-        // Validating **is** building what the server will run. A generation that
-        // validated can therefore always be published, because the value was
-        // already made here. Building it after activation instead left the
-        // generation current with the previous snapshot serving, so the running
-        // revision and the reported one disagreed.
-        // A command that changes a file of a frozen zone, and a rollback over one, are refused
-        // before the files are checked, so a broken edit of a frozen zone meets the freeze first.
-        self.check_frozen(&command.payload, current, files)?;
-        // A backslash right before a line end, a CRLF or an LF, or at the very end, of a new text
-        // of a `.zone` file. Before the reader, which takes a CRLF case of an earlier line with a
-        // warning and refuses an LF case of a later one, so the first such line is the one named.
-        escapes::refuse_escapes(&command.payload, &self.roots.config.path)?;
-        // The count of a new set, before the checks that read it: lower than the count that a
-        // recorded set holds, which `validate` applies.
-        self.admit_files(&command.payload, current, files)?;
-        // An adoption over a generation that already runs takes that generation as it is: the
-        // record of a restore, which reads it as the generation that runs. Every
-        // other command, and the adoption of a first start, makes a new generation.
-        let judged = match (&command.payload, current) {
-            (Payload::Adopt, Some(_)) => crate::cross_file::Judged::Running,
-            _ => crate::cross_file::Judged::New,
-        };
-        #[cfg_attr(not(test), allow(unused_mut))]
-        let mut checked = validate(files, &self.roots, revision, judged)?;
-        #[cfg(test)]
-        if let Some(place) = self.places_for_tests.get()
-            && let Some((contents, _)) = files.get(Path::new(crate::node::FILE))
-            && let Some((storage, room)) = place(contents)
-        {
-            checked.node = checked.node.with_telemetry(storage, room);
-        }
-        // The refusals that read the clock. `Adopt`
-        // takes what a start or a restore finds, and a start that refused it takes DNS down. A
-        // rollback is the way out of a bad revision. The NTA task publishes no entry while the
-        // gate does not trust the clock. An entry this test took ends at most a week after its
-        // write, which is less than a week after now.
-        if !matches!(command.payload, Payload::Adopt | Payload::Rollback { .. }) {
-            // A time past what `SystemTime` holds reads as 1970, which refuses every new entry.
-            let wall = std::time::UNIX_EPOCH
-                .checked_add(std::time::Duration::from_secs(
-                    u64::try_from(now).unwrap_or(0),
-                ))
-                .unwrap_or(std::time::UNIX_EPOCH);
-            let clock = self
-                .clock
-                .as_ref()
-                .map(|gate| gate.clock(wall, std::time::Instant::now()));
-            crate::server::check_written_anchors(
-                &self.running_anchors(current),
-                checked.server.negative_anchors(),
-                wall,
-                clock,
-                &self.roots.config.path.join(crate::server::FILE),
-            )
-            .map_err(CommandError::Invalid)?;
-        }
-        // The counts of `stats_retention_days` in the room of a store in memory, judged on the node
-        // where the command changes the place that `node.toml` asks for. Not for
-        // `Adopt` and a rollback, for the reasons of the anchors above: the start will judge the
-        // place of such a revision, and turn telemetry off where it does not fit. A
-        // rollback builds no set on the running one (`BaseNode::NotBuilt`), so `running_place`
-        // passes it.
-        if !matches!(command.payload, Payload::Adopt)
-            && let Some(running) = self.running_place(base_node, files)
-        {
-            crate::cross_file::telemetry_counts_fit(
-                &self.roots.config.path,
-                running,
-                &checked.node,
-                &checked.server,
-            )
-            .map_err(CommandError::Invalid)?;
-        }
-        // The zones of an operator, whose journals the generation marks.
-        let zone_ids: Vec<zone::ZoneId> = checked
-            .zones
-            .iter()
-            .filter(|zone| zone.origin() == zone::Origin::Operator)
-            .map(|zone| zone.id().clone())
-            .collect();
-
-        // Where the journal of each zone stands, with the base of the parent generation where the
-        // journal is the same one.
-        // The marks of the parent, read through the guard that the record names its revision.
-        let parent = match current {
-            Some(current) => {
-                let parent = self.recorded_generation(current)?;
-                if parent.is_none() {
-                    tracing::warn!(
-                        revision = current,
-                        "the record of the running generation cannot be read, so the new one \
-                         marks no journal"
-                    );
-                }
-                parent
-            }
-            None => None,
-        };
-        // A hand edit of a dynamic zone is refused.
-        self.check_hand_edit(&command.payload, parent.as_ref(), files)?;
-        // Such a backslash in a file that the command makes its zone read for the first time;
-        // the files that it writes met the check before the reader. A file that
-        // runs keeps loading.
-        self.check_newly_read(&command.payload, &checked, parent.as_ref())?;
-        // The zones whose `record_expiry` the command turns on or off, judged at their heads once
-        // the journals replay below.
-        let expiry_turns = self.expiry_turns(&command.payload, &checked, parent.as_ref(), files)?;
-        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
-        // A rollback and a restore put back the files of another generation, so neither lets a
-        // journal with history be marked, the parent's lists still hold, and a zone whose journal
-        // is lost under the parent is listed too. A restore submits `Payload::Adopt`
-        // over the generation it put back. Review found both taking the marks of the files, and
-        // then both dropping the parent's lists.
-        let put_back = matches!(command.payload, Payload::Rollback { .. } | Payload::Adopt);
-        // Asked for each zone before the marks. Where the marks follow the parent, they read the
-        // answer, and a zone counted as changed loses its marks. So a parent that cannot answer
-        // refuses there. A rollback and a restore mark nothing from it. Their one reader refuses a
-        // marked zone that changes and whose journal stops, so a changed zone is the cautious
-        // side, and a rollback off a damaged generation still works.
-        let unchanged_zones = zone_ids
-            .iter()
-            .map(|zone| {
-                let unchanged = match self.zone_unchanged(parent.as_ref(), files, zone) {
-                    Ok(unchanged) => unchanged,
-                    Err(UnverifiedParent(error)) if !put_back => return Err(error),
-                    Err(UnverifiedParent(error)) => {
-                        tracing::warn!(
-                            zone = %zone,
-                            error = %error.logged(),
-                            "the zone.toml of the running generation does not verify, so the \
-                             zone counts as changed"
-                        );
-                        false
-                    }
-                };
-                Ok((zone.clone(), unchanged))
-            })
-            .collect::<Result<std::collections::BTreeMap<zone::ZoneId, bool>, CommandError>>()?;
-        let unchanged = |zone: &zone::ZoneId| unchanged_zones.get(zone).copied().unwrap_or(false);
-        // A hand edit of a static zone whose records changed and whose serial is not ahead is
-        // taken, with a warning once the generation is active: a secondary keeps the old records.
-        let unmoved = if is_hand_edit(&command.payload) {
-            self.unmoved_serials(&checked, parent.as_ref(), &unchanged)
-        } else {
-            Vec::new()
-        };
-        // A first revision that cannot be read is not known, so the journal is not marked.
-        let first_revision = |journal: [u8; 16]| {
-            self.control
-                .first_revision(journal)
-                .inspect_err(|error| {
-                    let journal: String =
-                        journal.iter().map(|octet| format!("{octet:02x}")).collect();
-                    tracing::warn!(
-                        %error,
-                        journal,
-                        "the first revision of a journal cannot be read"
-                    );
-                })
-                .ok()
-                .flatten()
-        };
-        // The chain of a zone under the parent, for `generation::marks::marks`: `None`
-        // where the zone has no anchor, and the reason where the ledger cannot answer.
-        let parent_revision = parent.as_ref().map(|parent| parent.revision);
-        let chain_of = |zone: &zone::ZoneId,
-                        marks: Option<&crate::generation::ZoneMarks>,
-                        listed: bool,
-                        header: Option<&zone::journal::Header>| {
-            use crate::generation::marks::ChainError;
-            let revision = parent_revision.ok_or(ChainError::NoGeneration)?;
-            let Some((chain, journals)) = self
-                .chain_of_zone(zone, revision, marks, listed, header)
-                .map_err(ChainError::Chain)?
-            else {
-                return Ok(None);
-            };
-            let pairs = self
-                .known_pairs(zone, &chain, &journals, marks)
-                .map_err(ChainError::Ends)?;
-            let in_place = journals
-                .iter()
-                .any(|journal| journal.journal == chain.current() && journal.row.in_place);
-            Ok(Some(crate::generation::marks::ChainReading {
-                chain,
-                pairs,
-                known: zone_store::journal::lost::Known {
-                    in_place,
-                    waiting: self.waiting_names(zone),
-                },
-            }))
-        };
-        let lineage = match &parent {
-            // No generation runs, or its record cannot be read. The second reaches here only
-            // through a rollback, because the check of the base refuses every other command first.
-            None => crate::generation::marks::Lineage::Unknown,
-            Some(parent) if put_back => crate::generation::marks::Lineage::PutBack {
-                parent,
-                chain_of: &chain_of,
-            },
-            Some(parent) => crate::generation::marks::Lineage::Follow {
-                parent,
-                unchanged: &unchanged,
-                first_revision: &first_revision,
-                chain_of: &chain_of,
-            },
-        };
-        let behind = |journal: [u8; 16], last: u64| self.knows_past(journal, last);
-        let mut marks = crate::generation::marks::marks(&zones_dir, &zone_ids, lineage, &behind);
-        // The file of a checkpoint holds the zone at its head, so the head is its base too, and
-        // the zone is no longer listed.
-        if let Some((zone, head)) = checkpoint {
-            marks.unmarked.retain(|listed| listed != zone.as_str());
-            let checkpointed = crate::generation::ZoneMarks {
-                zone: zone.as_str().to_string(),
-                base: *head,
-                head: *head,
-            };
-            match marks
-                .zones
-                .iter_mut()
-                .find(|marks| marks.zone == zone.as_str())
-            {
-                Some(marks) => *marks = checkpointed,
-                None => marks.zones.push(checkpointed),
-            }
-        }
-        // The thaw makes its own mark the base and the head of its zone, the zone is no longer
-        // listed, and the generation commits the thaw.
-        if let Payload::Thaw { zone, thaw, .. } = &command.payload {
-            self.check_thaw(zone, thaw, files, (current, &command.id))?;
-            let journal = self.journal_outline(zone)?.header.id.octets();
-            let mark = thaw.mark(journal).map_err(|error| {
-                CommandError::Invalid(ConfigError::invalid(
-                    &self.roots.config.path,
-                    "payload",
-                    format!("the thaw of zone {zone} does not write: {error}"),
-                ))
-            })?;
-            marks.unmarked.retain(|listed| listed != zone.as_str());
-            marks.zones.retain(|marks| marks.zone != zone.as_str());
-            marks.zones.push(crate::generation::ZoneMarks {
-                zone: zone.as_str().to_string(),
-                base: mark,
-                head: mark,
-            });
-            marks.thaws = vec![thaw.clone()];
-        }
-        // Each zone as its file with its journal replayed to the head that this generation
-        // records, checked as a set, before anything is staged. A check of the files alone lets
-        // through a `[[forward]]` at a cut that an update already removed.
-        // The rules of a set run here alone, on the set that this generation serves: a rule that
-        // the files break and a journal mends refuses nothing.
-        let (mut snapshot, replay) =
-            self.replay_for_generation(checked, &marks, &|zone| !unchanged(zone), run)?;
-        // The verdict of the clock gate, for a turn on that judges a time against `now`, as the
-        // check of the negative trust anchors above reads it.
-        let clock = self.clock.as_ref().map(|gate| {
-            let wall = std::time::UNIX_EPOCH
-                .checked_add(std::time::Duration::from_secs(
-                    u64::try_from(now).unwrap_or(0),
-                ))
-                .unwrap_or(std::time::UNIX_EPOCH);
-            gate.clock(wall, std::time::Instant::now())
-        });
-        let expiring =
-            self.judge_expiry_turns(expiry_turns, (&snapshot, &marks), revision, (now, clock))?;
-        // The serve gate of the generation: each zone that it brings to serving with new content,
-        // judged against the row of its apex, before anything is staged.
-        let gate = self.judge_generation(
-            &command.payload,
-            (&mut snapshot, &replay),
-            (files, &unchanged),
-            put_back_stops,
-            now,
-        )?;
-        // Each text that it moved goes with the record, so the projection writes over the edit that
-        // the move replaced (`MoveRecord`). So does each move of the running generation that no
-        // projection has landed yet, where this one stages the same text for it: a projection that
-        // failed leaves the edit in the root, and an unrelated generation must not drop the binding
-        // of it.
-        marks.moves = gate.moves.clone();
-        marks
-            .moves
-            .extend(self.unprojected_moves(parent.as_ref(), files, &gate.moves));
-        // The witness says what a judged zone serves, and moves a zone that waits for it, so the
-        // warning of a serial that stays is for a zone that it neither judged nor holds a wait of.
-        let unmoved: Vec<_> = unmoved
-            .into_iter()
-            .filter(|(zone, ..)| {
-                !gate.judged.contains(zone)
-                    && !gate.waits.iter().any(|(waiting, _)| waiting == zone)
-                    && self.witness_wait_of(zone).is_none()
-            })
-            .collect();
-        // The record that the stage writes, at its bound, with the marks it records: a dry run
-        // refuses what the save refuses, before anything is written.
-        let bound = crate::generation::record_bound(
-            revision,
-            current,
-            crate::generation::manifest_of(files),
-            deletions,
-            &marks,
-        )?;
-        crate::generation::admit_record(
-            &self.roots.state.path.join(crate::generation::DIRECTORY),
-            bound,
-        )?;
-        // The room of the set once each zone with updates is checkpointed, on the files and the
-        // zones that this generation serves.
-        let room = match run {
-            Run::Save => zone_files::room::Check::Write(&command.payload),
-            Run::Dry => zone_files::room::Check::Dry,
-        };
-        self.check_generation_room(
-            room,
-            (files, &marks),
-            (&snapshot, &replay),
-            (parent.as_ref(), &unchanged),
-        )?;
-
-        Ok(Judged {
-            snapshot,
-            replay,
-            marks,
-            unmoved,
-            expiring,
-            gate,
-        })
-    }
-
+impl ConfigManager {
     /// Each zone of `checked` with no update policy whose records differ from those of the
     /// generation `parent` that runs while its serial is not ahead of the serial there by RFC 1982,
     /// with the serial before and after. A secondary transfers a zone only where the serial is
@@ -6482,7 +6142,9 @@ impl ConfigManager {
             Some((_, reason)) => Err(self.refusal_in_the_way(id, reason)),
         }
     }
+}
 
+impl crate::command::Locked<'_> {
     /// [`ConfigManager::owed_refusal`] after the try of what zone `id` owes, at the wall clock of
     /// the checkpoints, for a writer of its journal right after it takes the lock of the applier.
     /// A zone that the try stopped goes on to the answer of the writer for a stopped
@@ -6496,7 +6158,9 @@ impl ConfigManager {
             }
         }
     }
+}
 
+impl ConfigManager {
     /// The refusal of a writer of zone `id` that a result owed is in the way of, as `reason` says.
     fn refusal_in_the_way(&self, id: &zone::ZoneId, reason: String) -> CommandError {
         CommandError::ZoneState(ConfigError::invalid(
@@ -6651,7 +6315,7 @@ impl ConfigManager {
     /// in a journal, the append was its commit, and it finishes `activated` with its places. Where
     /// no journal holds it, it is discarded.
     pub fn recover(&self, now: i64) -> Result<Recovered, CommandError> {
-        let _applying = self.hold_applying()?;
+        let applying = self.hold_applying()?;
 
         let mut recovered = Recovered::default();
         let unfinished = self.control.unfinished()?;
@@ -6712,10 +6376,10 @@ impl ConfigManager {
         )> = None;
         for command in unfinished {
             if command.revision.is_none() && between.is_none() {
-                between = Some(self.between_passes(now, decides));
+                between = Some(applying.locked().between_passes(now, decides));
             }
             match command.state {
-                CommandState::Staged => match self.finish(&command) {
+                CommandState::Staged => match applying.locked().finish(&command) {
                     Ok(Finished::Activated) => {
                         self.control
                             .set_state(&command.id, CommandState::Activated, None, now)?;
@@ -6872,7 +6536,7 @@ impl ConfigManager {
                                 &command.id,
                                 "it has no row, and the journal holds its frame",
                             );
-                            self.stop_at_start(&zone, &reason);
+                            applying.locked().stop_at_start(&zone, &reason);
                             recovered.stopped.push((zone, reason));
                         }
                         recovered.waiting.push(command.id);
@@ -6966,14 +6630,17 @@ impl ConfigManager {
 
         let (thawed, rows) = match between {
             Some(between) => between,
-            None => self.between_passes(now, decides),
+            None => applying.locked().between_passes(now, decides),
         };
         recovered.thawed = thawed;
         recovered.repaired = rows.repaired;
         recovered.settled = rows.settled;
         recovered.owed_records.extend(rows.held);
         recovered.stopped.extend(rows.stopped);
-        recovered.stopped_every = self.every_zone_stopped().map(|reason| reason.to_string());
+        recovered.stopped_every = applying
+            .locked()
+            .every_zone_stopped()
+            .map(|reason| reason.to_string());
 
         // Whatever the last run left, the config root now follows what is
         // running. A projection interrupted by the crash is finished here, and
@@ -7331,7 +6998,9 @@ impl ConfigManager {
             at = parent;
         }
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Activate what a command staged, unless something newer is running.
     ///
     /// Everything that can go wrong here is returned rather than logged, so
@@ -8715,91 +8384,6 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), vec![1, 2]);
     }
 
-    /// The hook of `with_check` sees the snapshot that `judge` gives, and a save never calls it.
-    /// The first two steps of a save write nothing: no row, no revision, no generation, and the
-    /// pointer stays. A refusal of the hook reads as a
-    /// refusal of the preflight.
-    #[test]
-    fn a_check_hook_sees_the_judged_set_and_a_save_never_calls_it() {
-        let (_dir, manager) = manager();
-        let checked: Arc<Mutex<Vec<(u64, usize)>>> = Arc::new(Mutex::new(Vec::new()));
-        let preflights = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let refuse = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let (recorder, counter, refusing) = (
-            Arc::clone(&checked),
-            Arc::clone(&preflights),
-            Arc::clone(&refuse),
-        );
-        let manager = manager
-            .with_preflight(Box::new(move |_snapshot: &crate::Snapshot| {
-                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Ok(())
-            }))
-            .with_check(Box::new(move |snapshot: &crate::Snapshot| {
-                if let Ok(mut checked) = recorder.lock() {
-                    checked.push((snapshot.revision, snapshot.server.max_retries()));
-                }
-                if refusing.load(std::sync::atomic::Ordering::SeqCst) {
-                    return Err(crate::MachineRefusal::Certificate(
-                        "the certificate does not read".to_string(),
-                    ));
-                }
-                Ok(())
-            }));
-        let set = |value: &str| Payload::Set {
-            path: PathBuf::from("server.toml"),
-            setting: "max_retries".into(),
-            value: value.into(),
-        };
-        manager.submit(command("c1", set("4")), 100).unwrap();
-        assert_eq!(
-            preflights.load(std::sync::atomic::Ordering::SeqCst),
-            1,
-            "the save ran no preflight"
-        );
-        assert!(checked.lock().unwrap().is_empty(), "the save ran the check");
-
-        let dry = command("c2", set("5"));
-        let judged = {
-            let _held = manager.hold_applying().unwrap();
-            let current = manager.generations.current().unwrap();
-            assert_eq!(current, Some(1));
-            let mut next = manager.next_set(&dry, current, 200).unwrap();
-            let judged = manager
-                .judge(&dry, 2, current, &mut next, 200, Run::Dry)
-                .unwrap();
-            manager.check_judged(&judged).unwrap();
-            judged
-        };
-        assert_eq!(*checked.lock().unwrap(), vec![(2, 5)]);
-        assert_eq!(judged.snapshot.revision, 2);
-        assert_eq!(judged.snapshot.server.max_retries(), 5);
-        assert_eq!(manager.generations.current().unwrap(), Some(1));
-        assert!(!manager.generations.directory(2).exists(), "it staged");
-        assert!(
-            manager.control.get(&id("c2")).unwrap().is_none(),
-            "it recorded"
-        );
-        assert!(running(&manager, "server.toml").contains("max_retries = 4"));
-        assert_eq!(preflights.load(std::sync::atomic::Ordering::SeqCst), 1);
-
-        refuse.store(true, std::sync::atomic::Ordering::SeqCst);
-        let error = manager
-            .check_judged(&judged)
-            .expect_err("the check refused");
-        match error {
-            CommandError::Invalid(error) => {
-                let text = error.to_string();
-                assert!(text.contains("configuration"), "{text}");
-                assert!(text.contains("the certificate does not read"), "{text}");
-            }
-            other => panic!("not a refusal of the configuration: {other:?}"),
-        }
-        // The next revision is still 2: the steps took no number.
-        let applied = manager.submit(command("c3", set("6")), 300).unwrap();
-        assert_eq!(applied.revision, 2);
-    }
-
     /// A setting changed through `Set` keeps the comments and the layout around
     /// it, which is the whole reason the write path has `Set` and not only
     /// `ReplaceFile`.
@@ -8987,7 +8571,7 @@ mod tests {
         assert!(text.contains("resolution_deadline_ms = 1000"), "{text}");
     }
 
-    fn running(manager: &ConfigManager, path: &str) -> String {
+    pub(super) fn running(manager: &ConfigManager, path: &str) -> String {
         let revision = manager.generations.current().unwrap().expect("a revision");
         let file = manager.generations.directory(revision).join(path);
         std::fs::read_to_string(file).unwrap()

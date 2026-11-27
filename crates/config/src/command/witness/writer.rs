@@ -75,7 +75,7 @@ pub(in crate::command) struct Moved {
     pub(in crate::command) reason: MoveReason,
 }
 
-impl ConfigManager {
+impl crate::command::Locked<'_> {
     /// The judgment of `applied`, the change of a journal writer of the zone `before`, by
     /// `scheme` at the time of the serial `serial_at`, with `now` for the row. Gives the change to
     /// write, moved past the row where the row needs it ([`zone::Applied::with_serial`]), and what
@@ -182,7 +182,9 @@ impl ConfigManager {
             }
         }
     }
+}
 
+impl ConfigManager {
     /// Hold the apex of `zone`, the zone `id` of a writer, as spent for `reason`, and publish the
     /// zone stopped. Each later publish stops whichever zone serves the apex
     /// ([`ConfigManager::witness_spent_of`]).
@@ -266,7 +268,9 @@ impl ConfigManager {
             ),
         }
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Write `row`, the row of the change of zone `id`, last before its append, and sync. A write
     /// that fails can be on the disk all the same, so the rows read back from the store, and the
     /// next writer counts from what the store holds. Where they do not read back, the zone stops

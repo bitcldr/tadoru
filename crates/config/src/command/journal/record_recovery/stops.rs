@@ -7,8 +7,6 @@ use std::sync::Arc;
 
 use zone::Origin;
 
-use crate::command::ConfigManager;
-
 /// The stops that the recovery of a start made, for the replay of the start.
 #[derive(Debug, Default)]
 pub(in crate::command) struct StartStops {
@@ -19,19 +17,21 @@ pub(in crate::command) struct StartStops {
     every: Option<Arc<str>>,
 }
 
-impl ConfigManager {
+impl crate::command::Locked<'_> {
     /// Stop zone `id` for `reason` at a start: it answers SERVFAIL and takes no change until the
     /// process ends, as a zone that the replay of the start stops. A zone stopped already keeps
     /// its first reason.
     pub(in crate::command) fn stop_at_start(&self, id: &zone::ZoneId, reason: &str) {
         let reason: Arc<str> = Arc::from(reason);
         tracing::error!(zone = %id, %reason, "the start stops the zone");
-        self.stopped
+        self.zone_book()
+            .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(id.clone())
             .or_insert_with(|| Arc::clone(&reason));
-        self.start_stops
+        self.zone_book()
+            .start_stops
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .zones
@@ -42,6 +42,7 @@ impl ConfigManager {
     /// process adds too, until the process ends. The first reason stays.
     pub(in crate::command) fn stop_every_zone_at_start(&self, reason: &str) {
         let mut stops = self
+            .zone_book()
             .start_stops
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -59,6 +60,7 @@ impl ConfigManager {
         zones: &zone::Zones,
     ) -> Vec<(zone::ZoneId, Arc<str>)> {
         let stops = self
+            .zone_book()
             .start_stops
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -87,7 +89,8 @@ impl ConfigManager {
 
     /// The reason that every zone stops, where the recovery of the start stopped every zone.
     pub(in crate::command) fn every_zone_stopped(&self) -> Option<Arc<str>> {
-        self.start_stops
+        self.zone_book()
+            .start_stops
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .every

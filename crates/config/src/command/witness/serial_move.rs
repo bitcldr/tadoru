@@ -94,7 +94,7 @@ impl ConfigManager {
             return MoveOutcome::Nothing;
         };
         // The owed result first, as every writer of a journal.
-        match self.tried_barrier(id, &|| self.wall_now()) {
+        match applying.locked().tried_barrier(id, &|| self.wall_now()) {
             Barrier::Open => {}
             // A result that a try of this process settles holds the move until it settles. A row
             // that a start left for a later start never settles in this process, so the zone stops
@@ -104,7 +104,7 @@ impl ConfigManager {
                 self.set_wait(id, WaitKind::Owed { command }, &reason);
                 return MoveOutcome::Waits(reason);
             }
-            Barrier::Owed { reason, .. } => return self.lasting(id, &reason),
+            Barrier::Owed { reason, .. } => return applying.locked().lasting(id, &reason),
             Barrier::Stopped { reason } => {
                 self.drop_wait(id);
                 return MoveOutcome::Stopped(reason);
@@ -115,16 +115,16 @@ impl ConfigManager {
         };
         // The checks before the repair, so a zone that another stop holds gets no journal made
         // again, and after it, since the repair can stop the zone.
-        if let Some(outcome) = self.held_otherwise(id, &live.snapshot()) {
+        if let Some(outcome) = applying.locked().held_otherwise(id, &live.snapshot()) {
             return outcome;
         }
         // A missing journal that is not lost is made again before the candidate is read, as every
         // writer makes it before its row.
         if let Err(failure) = self.remake_missing(&applying, Writing::SerialMove, id) {
-            return self.lasting(id, &failure.to_string());
+            return applying.locked().lasting(id, &failure.to_string());
         }
         let published = live.snapshot();
-        if let Some(outcome) = self.held_otherwise(id, &published) {
+        if let Some(outcome) = applying.locked().held_otherwise(id, &published) {
             return outcome;
         }
         // The candidate as the wait holds it, where the head and the revision are still its own.
@@ -137,11 +137,13 @@ impl ConfigManager {
             Some(zone) => zone,
             None => match self.zone_as_read(id, published.revision) {
                 Ok(zone) => zone,
-                Err(reason) => return self.lasting(id, &reason),
+                Err(reason) => return applying.locked().lasting(id, &reason),
             },
         };
         let Some((row, held)) = self.row_of(&candidate) else {
-            return self.lasting(id, "the serial witness is not open");
+            return applying
+                .locked()
+                .lasting(id, "the serial witness is not open");
         };
         let scheme = candidate
             .overrides()
@@ -174,7 +176,7 @@ impl ConfigManager {
                     .map(|held| held.stop_text(&candidate, row.as_ref(), stop))
                     .unwrap_or_default();
                 self.drop_wait(id);
-                self.stop_zone(id, &reason);
+                applying.locked().stop_zone(id, &reason);
                 if stop == zone::WitnessStop::Bound {
                     BoundLine::of(&candidate, row.as_ref()).log();
                 }
@@ -182,7 +184,9 @@ impl ConfigManager {
             }
         }
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Wake the move of zone `id` that waits for the owed result of `command`, which a try of the
     /// barrier settled. It wakes where the wait names that command, the zone is not `gone`, and the
     /// wait holds the revision that runs: the move then reads the zone again where its head moved,
@@ -214,6 +218,7 @@ impl ConfigManager {
         // A stop that holds the zone until the process ends, such as one for its journal that a
         // generation found, keeps its own reason: the wait goes, and that reason stays published.
         let lasting = self
+            .zone_book()
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -260,7 +265,9 @@ impl ConfigManager {
         }
         tracing::info!(zone = %id, %command, "the move of the serial of a zone wakes: the result that it waited for settled");
     }
+}
 
+impl ConfigManager {
     /// Keep, in the wait of each zone, the head that `replayed` gives it, where its head stays
     /// `Unsettled`, and nothing elsewhere: the evidence of the last generation's replay of a zone
     /// that owes a result.
@@ -370,7 +377,9 @@ impl ConfigManager {
             .filter(|wait| wait.kind == WaitKind::Move)
             .cloned()
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Why zone `id` is held by something other than its wait, where it is, with the wait
     /// dropped or turned: another stop of this process, of the start, a head that did not
     /// settle, a zone gone or turned off, or a freeze.
@@ -380,6 +389,7 @@ impl ConfigManager {
         published: &crate::live::Snapshot,
     ) -> Option<MoveOutcome> {
         let stopped = self
+            .zone_book()
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -436,7 +446,9 @@ impl ConfigManager {
         }
         None
     }
+}
 
+impl ConfigManager {
     /// The row of the apex of `zone`, and the row as the judgment reads it.
     fn row_of(&self, zone: &zone::Zone) -> Option<(Option<WitnessRow>, Option<Witnessed>)> {
         let held = self.witness_lock();
@@ -569,7 +581,9 @@ impl ConfigManager {
         self.set_wait(id, WaitKind::Failed, &text);
         MoveOutcome::Failed(text)
     }
+}
 
+impl crate::command::Locked<'_> {
     /// The move of zone `id` cannot be made for `reason`, which holds the zone until the process
     /// ends, as a stop of its journal: the wait goes, and a lasting stop takes its place, so no
     /// later publish serves the zone unjudged.

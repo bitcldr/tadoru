@@ -319,9 +319,11 @@ fn a_change_of_times_alone_that_grows_no_text_passes_a_zone_at_its_cap() {
         .unwrap();
     assert_eq!(same_length.zone.export().len(), before.export().len());
     let room = |change: &zone::Change, after: &zone::Zone| {
-        manager
-            .room_after(&example_test(), (&before, after), change, &live.load())
-            .unwrap()
+        manager.locked_for_tests(|locked| {
+            locked
+                .room_after(&example_test(), (&before, after), change, &live.load())
+                .unwrap()
+        })
     };
     let snapshot = live.load();
     let record = manager

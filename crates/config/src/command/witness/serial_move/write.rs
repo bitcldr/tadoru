@@ -85,7 +85,7 @@ impl ConfigManager {
         let revision = published.revision;
         let bound = match self.bound(id, revision) {
             Ok(bound) => bound,
-            Err(failure) => return self.lasting(id, &failure.to_string()),
+            Err(failure) => return applying.locked().lasting(id, &failure.to_string()),
         };
         // The held zones of the checks replay as for any writer: the stop of the wait of the zone
         // is the move's own.
@@ -142,7 +142,9 @@ impl ConfigManager {
             Ok(group) => group,
             Err(Append::Refused(reason) | Append::Io { reason, .. }) => {
                 settle(&reason);
-                return self.lasting(id, &format!("the journal does not take the move: {reason}"));
+                return applying
+                    .locked()
+                    .lasting(id, &format!("the journal does not take the move: {reason}"));
             }
         };
         let moved = match transactions
@@ -180,21 +182,27 @@ impl ConfigManager {
             .last()
             .map(|step| step.change.added.clone())
             .unwrap_or_default();
-        let carried = match self.room_after(id, (candidate, &moved), &change, &published) {
-            Ok((carried, None)) => carried,
-            Ok((_, Some(no_room))) => {
-                let reason = match no_room {
-                    super::super::super::zone_files::room::NoRoom::File(reason)
-                    | super::super::super::zone_files::room::NoRoom::Set { reason, .. } => reason,
-                };
-                settle(&reason);
-                return self.refused(id, &reason);
-            }
-            Err(failure) => {
-                settle(&failure.to_string());
-                return self.refused(id, &failure.to_string());
-            }
-        };
+        let carried =
+            match applying
+                .locked()
+                .room_after(id, (candidate, &moved), &change, &published)
+            {
+                Ok((carried, None)) => carried,
+                Ok((_, Some(no_room))) => {
+                    let reason = match no_room {
+                        super::super::super::zone_files::room::NoRoom::File(reason)
+                        | super::super::super::zone_files::room::NoRoom::Set { reason, .. } => {
+                            reason
+                        }
+                    };
+                    settle(&reason);
+                    return self.refused(id, &reason);
+                }
+                Err(failure) => {
+                    settle(&failure.to_string());
+                    return self.refused(id, &failure.to_string());
+                }
+            };
         // The source first, then the row of the witness, with the zone stopped through both.
         let (places, history) = match journal.append_steps(&transactions, encoded) {
             Ok(appended) => appended,
@@ -205,11 +213,15 @@ impl ConfigManager {
                 }) {
                     self.set_head(id, Head::Unsettled { known: place });
                 }
-                return self.lasting(id, &format!("the append of the move failed: {reason}"));
+                return applying
+                    .locked()
+                    .lasting(id, &format!("the append of the move failed: {reason}"));
             }
             Err(Append::Refused(reason)) => {
                 settle(&reason);
-                return self.lasting(id, &format!("the journal does not take the move: {reason}"));
+                return applying
+                    .locked()
+                    .lasting(id, &format!("the journal does not take the move: {reason}"));
             }
         };
         let Some(last) = places.last().copied() else {
@@ -226,7 +238,7 @@ impl ConfigManager {
         let written = served_row(&moved, row, at);
         if let Err(error) = self.write_row(&written) {
             self.set_head(id, Head::Unsettled { known: last });
-            return self.lasting(
+            return applying.locked().lasting(
                 id,
                 &format!(
                     "the write of the serial witness failed after the append of the move, and the \
@@ -239,7 +251,7 @@ impl ConfigManager {
             return crashed();
         }
         self.drop_wait(id);
-        self.serve_append(
+        applying.locked().serve_append(
             live,
             id,
             zones,

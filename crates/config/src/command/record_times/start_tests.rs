@@ -29,7 +29,7 @@ pub(super) fn ready() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
 /// The times that this process knows of `example-test`: `None` where the zone is unrepaired or
 /// not judged.
 pub(super) fn known(manager: &ConfigManager) -> Option<Arc<KnownTimes>> {
-    manager.times_known(&example()).flatten()
+    manager.locked_for_tests(|locked| locked.times_known(&example()).flatten())
 }
 
 /// The rows and the point of `example-test` that the store on the disk holds, read as a start
@@ -39,16 +39,35 @@ pub(super) fn stored(dir: &tempfile::TempDir) -> Option<state::record_times::Zon
     start.zones.get("example-test").cloned()
 }
 
+/// A store that does not open leaves the times of the process unavailable, which the start sets
+/// with the gate of the applier held. Here a directory stands at the place of the file. Break: the
+/// start leaves the mode as it found it where the open fails.
+#[test]
+fn a_store_that_does_not_open_leaves_the_times_unavailable() {
+    let (dir, manager, _live) = serving();
+    let file = dir.path().join("state").join(state::record_times::FILE);
+    std::fs::create_dir_all(file.join("inside")).unwrap();
+    manager.start_record_times();
+    let unavailable = manager.locked_for_tests(|locked| {
+        matches!(
+            locked.zone_book().times.lock().unwrap().mode,
+            Mode::Unavailable
+        )
+    });
+    assert!(unavailable, "the mode after an open that failed");
+}
+
 /// Give `example-test` the rows `rows` at the point of the view now, in the store and in memory,
 /// as a writer of an earlier change would have left them.
 fn seed(manager: &ConfigManager, rows: &[TimedRow]) {
-    let _applying = manager.hold_applying().unwrap();
-    let point = manager
+    let applying = manager.hold_applying().unwrap();
+    let point = applying
+        .locked()
         .built_view()
         .unwrap()
         .times_point(&example())
         .unwrap();
-    let mut times = manager.times.lock().unwrap();
+    let mut times = applying.locked().zone_book().times.lock().unwrap();
     let Mode::Ready(store) = &times.mode else {
         panic!("the store is ready");
     };
@@ -79,7 +98,7 @@ fn a_zone_with_no_point_starts_with_no_rows_and_no_start_writes_nothing() {
     manager
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
-    assert!(manager.times_known(&example()).is_none());
+    assert!(manager.locked_for_tests(|locked| locked.times_known(&example()).is_none()));
     assert!(
         !dir.path()
             .join("state")
@@ -113,7 +132,11 @@ fn the_start_keeps_a_point_at_the_zone_alone() {
     drop(manager);
     let (manager, _live, _replayed) = restarted(&dir);
     manager.start_record_times();
-    assert_eq!(manager.times_known(&example()), Some(None), "behind");
+    assert_eq!(
+        manager.locked_for_tests(|locked| locked.times_known(&example())),
+        Some(None),
+        "behind"
+    );
 
     // Ahead: the point at the last frame, and the frame then cut by the start.
     let (dir, manager, _live) = serving();
@@ -130,7 +153,11 @@ fn the_start_keeps_a_point_at_the_zone_alone() {
     std::fs::write(journal(&dir), &bytes[..bytes.len() - 1]).unwrap();
     let (manager, _live, _replayed) = restarted(&dir);
     manager.start_record_times();
-    assert_eq!(manager.times_known(&example()), Some(None), "ahead");
+    assert_eq!(
+        manager.locked_for_tests(|locked| locked.times_known(&example())),
+        Some(None),
+        "ahead"
+    );
 }
 
 /// A zone that the start stops gives no point: with rows in the store it is unrepaired, and with
@@ -154,7 +181,7 @@ fn a_zone_that_the_start_stops() {
     assert_eq!(replayed.stopped.len(), 1, "control: the zone is stopped");
     manager.start_record_times();
     assert_eq!(
-        manager.times_known(&example()),
+        manager.locked_for_tests(|locked| locked.times_known(&example())),
         Some(None),
         "rows and no point"
     );
@@ -184,12 +211,14 @@ fn a_zone_that_the_start_stops() {
         .find(|zone| zone.id() == &example())
         .unwrap();
     {
-        let _applying = manager.hold_applying().unwrap();
+        let applying = manager.hold_applying().unwrap();
         let frame = zone::journal::Transaction::freeze(9, Serial::new(1), 300, [0; 16]);
-        manager.times_queue_frames(&example(), (stand_in, whole), &[frame]);
+        applying
+            .locked()
+            .times_queue_frames(&example(), (stand_in, whole), &[frame]);
     }
     assert_eq!(
-        manager.times_known(&example()),
+        manager.locked_for_tests(|locked| locked.times_known(&example())),
         Some(None),
         "a stand-in gives no rows"
     );
@@ -245,7 +274,7 @@ fn a_start_judges_the_changes_made_with_the_server_stopped() {
     let (manager, _live, _replayed) = restarted(&dir);
     manager.start_record_times();
     assert_eq!(
-        manager.times_known(&example()),
+        manager.locked_for_tests(|locked| locked.times_known(&example())),
         Some(None),
         "a change of records"
     );
@@ -263,7 +292,7 @@ fn a_start_judges_the_changes_made_with_the_server_stopped() {
     let (manager, _live, _replayed) = restarted(&dir);
     manager.start_record_times();
     assert_eq!(
-        manager.times_known(&example()),
+        manager.locked_for_tests(|locked| locked.times_known(&example())),
         Some(None),
         "a change and its undo"
     );
@@ -281,16 +310,16 @@ fn a_writer_that_panics_stops_the_times() {
         panic!("a writer that fails, for a test");
     }));
     assert!(panicked.is_err());
-    assert!(manager.times_known(&example()).is_none());
+    assert!(manager.locked_for_tests(|locked| locked.times_known(&example()).is_none()));
     generation(&manager, "note", note(), 300);
     manager
         .submit_update(command("u1", add("a", 9)), 310)
         .unwrap();
     assert!(
-        manager.times_known(&example()).is_none(),
+        manager.locked_for_tests(|locked| locked.times_known(&example()).is_none()),
         "nothing comes back"
     );
-    assert!(!manager.times_ready());
+    assert!(!manager.locked_for_tests(|locked| locked.times_ready()));
 }
 
 /// The digest of the files of a point follows the files of the zone: a change of one of them moves
@@ -300,12 +329,14 @@ fn a_writer_that_panics_stops_the_times() {
 fn the_files_of_a_point_follow_the_files_of_the_zone() {
     let (_dir, manager, _live) = ready();
     let files = |manager: &ConfigManager| {
-        manager
-            .built_view()
-            .unwrap()
-            .times_point(&example())
-            .unwrap()
-            .files
+        manager.locked_for_tests(|locked| {
+            locked
+                .built_view()
+                .unwrap()
+                .times_point(&example())
+                .unwrap()
+                .files
+        })
     };
     let first = files(&manager);
     generation(&manager, "note", note(), 300);
@@ -332,7 +363,7 @@ fn a_change_that_changes_nothing_builds_no_view() {
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     let before = manager.view.load_full().unwrap();
-    let changes = manager.times.changes();
+    let changes = manager.locked_for_tests(|locked| locked.zone_book().times.changes());
     let again = manager
         .submit_update(command("u2", add("a", 9)), 210)
         .unwrap();
@@ -344,7 +375,10 @@ fn a_change_that_changes_nothing_builds_no_view() {
         "{again:?}"
     );
     assert!(Arc::ptr_eq(&before, &manager.view.load_full().unwrap()));
-    assert_eq!(manager.times.changes(), changes);
+    assert_eq!(
+        manager.locked_for_tests(|locked| locked.zone_book().times.changes()),
+        changes
+    );
 }
 
 /// A change that moves the points of the times builds the view once: the drain builds it, and the

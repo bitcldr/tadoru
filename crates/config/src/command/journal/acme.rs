@@ -497,6 +497,10 @@ fn outcome_of(result: Result<UpdateDone, UpdateFailed>, removal: bool) -> AcmeOu
 
 #[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod book_tests;
+#[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
+#[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
@@ -505,13 +509,13 @@ mod tests {
     use tadoru_core::acme::acme_id;
 
     /// A value of a challenge.
-    const VALUE: &str = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
+    pub(super) const VALUE: &str = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
     /// Another value of a challenge.
     const OTHER: &str = "AeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
 
     /// A manager that serves `example.test` with no update policy, and orders a certificate of
     /// `example.test` with dns-01.
-    fn serving() -> (tempfile::TempDir, ConfigManager, Arc<crate::live::Live>) {
+    pub(super) fn serving() -> (tempfile::TempDir, ConfigManager, Arc<crate::live::Live>) {
         serving_with(ZONE_RECORDS)
     }
 
@@ -568,7 +572,7 @@ mod tests {
     }
 
     /// The TXT set at the owner of the challenge in the zone served.
-    fn txt(live: &crate::live::Live) -> Vec<Record<'static>> {
+    pub(super) fn txt(live: &crate::live::Live) -> Vec<Record<'static>> {
         let snapshot = live.load();
         let zone = snapshot
             .zones
@@ -585,12 +589,12 @@ mod tests {
         Name::from_text("_acme-challenge.example.test").unwrap()
     }
 
-    fn example_test() -> zone::ZoneId {
+    pub(super) fn example_test() -> zone::ZoneId {
         zone::ZoneId::new("example-test").unwrap()
     }
 
     /// The removal of `value` that the add of `add` put at the owner of `example.test`.
-    fn removal(value: &str, add: &CommandId) -> AcmeRecord {
+    pub(super) fn removal(value: &str, add: &CommandId) -> AcmeRecord {
         AcmeRecord::remove(example_test(), owner(), value, add.clone()).unwrap()
     }
 
@@ -782,38 +786,6 @@ mod tests {
         assert_eq!((places(&second), serial(&live)), (0, before));
     }
 
-    /// The record of a challenge takes a row at the time of its add, and its removal deletes the
-    /// row. Break: skip the writer of an ACME record.
-    #[test]
-    fn a_challenge_record_takes_a_row_and_its_removal_deletes_it() {
-        let (_dir, manager, live) = serving();
-        manager.start_record_times();
-        let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
-        let add = acme_id();
-        assert_eq!(
-            manager.submit_acme_record(record, add.clone(), 200),
-            AcmeOutcome::Applied
-        );
-        let set = txt(&live);
-        let digest = zone::RecordIdentity::of(&set[0]).octets();
-        let row = |manager: &ConfigManager| {
-            manager
-                .times_known(&example_test())
-                .flatten()
-                .expect("the zone is known")
-                .rows
-                .get(&digest)
-                .map(|timed| timed.at())
-        };
-        assert_eq!(row(&manager), Some(200));
-        let removing = acme_id();
-        assert_eq!(
-            manager.submit_acme_record(removal(VALUE, &add), removing, 220),
-            AcmeOutcome::Applied
-        );
-        assert_eq!(row(&manager), None);
-    }
-
     /// An add past the room of its zone is refused for good, and holds nothing.
     #[test]
     fn an_add_past_the_room_of_its_zone_is_refused_for_good() {
@@ -853,40 +825,6 @@ mod tests {
         assert!(!reason.contains("noted due"), "{reason}");
         assert!(!reason.contains("checkpoint gives back"), "{reason}");
         assert!(manager.checkpoints.lock().unwrap().due.is_empty());
-    }
-
-    /// A zone held stopped counts one whole master file, and no checkpoint comes for it: the
-    /// refusal names it, with its way out, and promises it no checkpoint.
-    #[test]
-    fn an_add_past_a_held_zone_names_it_and_its_way_out() {
-        use super::super::updates::tests::add_room_zone;
-        let (_dir, manager, live) = serving();
-        add_room_zone(&manager);
-        let other = zone::ZoneId::new("other-test").unwrap();
-        manager
-            .stopped
-            .lock()
-            .unwrap()
-            .insert(other.clone(), std::sync::Arc::from("held for the test"));
-        let record = manager
-            .recorded_generation(live.load().revision)
-            .unwrap()
-            .unwrap();
-        let total: u64 = record.manifest.iter().map(|entry| entry.bytes).sum();
-        manager.set_room_for_tests(1 << 20, total + (1 << 19));
-        let add = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
-        let outcome = manager.submit_acme_record(add, acme_id(), 200);
-        let AcmeOutcome::RefusedRetry(reason) = outcome else {
-            panic!("an add past a held zone waits: {outcome:?}");
-        };
-        for words in [
-            "These zones count one whole master file, and no checkpoint comes for them on its own: \
-             other-test",
-            "`tadoru zone journal remake <zone-id>` binds a zone",
-        ] {
-            assert!(reason.contains(words), "{words}: {reason}");
-        }
-        assert!(!reason.contains("noted due"), "{reason}");
     }
 
     /// An add past the room of the set waits, the zones with updates are noted due, and once a

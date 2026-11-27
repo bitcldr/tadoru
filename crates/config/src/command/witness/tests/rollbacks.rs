@@ -321,18 +321,21 @@ fn lab_off_at(manager: &ConfigManager, serial: u32, now: i64) {
 fn dry_stop(manager: &ConfigManager, to: u64, now: i64) -> Option<String> {
     let current = manager.generations.current().unwrap();
     let rollback = crate::command::tests::command("dry-back", Payload::Rollback { to });
-    let mut next = manager.next_set(&rollback, current, now).unwrap();
+    let mut next =
+        manager.locked_for_tests(|locked| locked.next_set(&rollback, current, now).unwrap());
     let revision = manager.control.next_revision().unwrap();
-    let judged = manager
-        .judge(
-            &rollback,
-            revision,
-            current,
-            &mut next,
-            now,
-            crate::command::Run::Dry,
-        )
-        .unwrap();
+    let judged = manager.locked_for_tests(|locked| {
+        locked
+            .judge(
+                &rollback,
+                revision,
+                current,
+                &mut next,
+                now,
+                crate::command::Run::Dry,
+            )
+            .unwrap()
+    });
     judged
         .snapshot
         .zones

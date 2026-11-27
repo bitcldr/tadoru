@@ -152,19 +152,22 @@ thread_local! {
 
 /// The lock of the applier for a prune, which a test sees.
 struct Held<'a> {
-    _applying: crate::command::applying::Applying<'a>,
+    applying: crate::command::applying::Applying<'a>,
 }
 
 impl<'a> Held<'a> {
+    /// The manager with the turn of this lock.
+    fn locked(&self) -> crate::command::Locked<'_> {
+        self.applying.locked()
+    }
+
     fn take(manager: &'a ConfigManager) -> Option<Self> {
         let applying = manager.hold_applying().ok()?;
         #[cfg(test)]
         LOCKED.with(|locked| locked.set(true));
         #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
         zone_store::journal::rewrite::LOCKED.with(|locked| locked.set(true));
-        Some(Self {
-            _applying: applying,
-        })
+        Some(Self { applying })
     }
 }
 
@@ -219,7 +222,7 @@ impl ConfigManager {
             }
         };
         let reads = {
-            let _held = Held::take(self)?;
+            let held = Held::take(self)?;
             // Where every zone owes the result of a change of records, nothing is read, not even
             // the list of the zones.
             if self.owes_for_every_zone() {
@@ -229,9 +232,9 @@ impl ConfigManager {
             // that still owes it is left waiting by the plans. A zone that its try stops is held
             // stopped, and the plans leave it with no read.
             for id in self.owed_zones() {
-                let _ = self.tried_barrier(&id, &|| self.wall_now());
+                let _ = held.locked().tried_barrier(&id, &|| self.wall_now());
             }
-            match self.plans(None) {
+            match held.locked().plans(None) {
                 Ok(reads) => reads,
                 Err(why) => {
                     tracing::warn!(%why, "no journal is pruned at this tick");
@@ -448,12 +451,13 @@ impl ConfigManager {
     /// Whether the prune leaves zone `id` alone now, as its plan says, for a test.
     #[cfg(test)]
     pub(in crate::command) fn prune_leaves_for_tests(&self, id: &zone::ZoneId) -> bool {
-        let _held = Held::take(self);
-        self.plans(Some(id)).is_ok_and(|reads| {
-            reads
-                .iter()
-                .filter(|read| &read.id == id)
-                .all(|read| matches!(read.plan, Plan::Left(_)))
+        Held::take(self).is_some_and(|held| {
+            held.locked().plans(Some(id)).is_ok_and(|reads| {
+                reads
+                    .iter()
+                    .filter(|read| &read.id == id)
+                    .all(|read| matches!(read.plan, Plan::Left(_)))
+            })
         })
     }
 
@@ -477,7 +481,9 @@ impl ConfigManager {
             .and_then(|waiting| waiting.damaged)
             .map(|found| found.at)
     }
+}
 
+impl crate::command::Locked<'_> {
     /// The plan of each zone whose directory under `zones/` of the state root holds a journal, or
     /// of zone `only` alone, under the lock of the applier. It reads the header of each journal and
     /// no more. A zone that owes the result of a change of records waits, and nothing of it is
@@ -505,7 +511,8 @@ impl ConfigManager {
         // waits for its serial to move past its row is held so too, in each check of the plans, so
         // its head stays the head of the wait.
         let held_stopped = |id: &zone::ZoneId| {
-            self.stopped
+            self.zone_book()
+                .stopped
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .contains_key(id)
@@ -598,7 +605,9 @@ impl ConfigManager {
         }
         Ok(reads)
     }
+}
 
+impl ConfigManager {
     /// The plan of zone `id`, from the header of its journal, with that header base, and the octets
     /// of the plan left at 0 for the caller to count. A ledger or a header that does not read
     /// leaves the zone alone with [`Left::Unread`], and a file whose base breaks the rule of the
@@ -773,14 +782,19 @@ impl ConfigManager {
             };
             // A result that the zone came to owe during the copy is tried first, before any read,
             // and one that stays owed leaves the zone as it is.
-            if self.tried_barrier(id, &|| self.wall_now())
+            if held.locked().tried_barrier(id, &|| self.wall_now())
                 != crate::command::journal::record_submit::Barrier::Open
             {
                 return Ok(Pruned::Changed);
             }
             // The chosen zone again, under the lock, from its header: the same journal, the
             // gates open, and a base still at or past the base of the copy.
-            match self.plans(Some(id)).ok().and_then(|mut reads| reads.pop()) {
+            match held
+                .locked()
+                .plans(Some(id))
+                .ok()
+                .and_then(|mut reads| reads.pop())
+            {
                 Some(Read {
                     plan:
                         Plan::Base {
@@ -841,8 +855,10 @@ impl ConfigManager {
             // alone would let the next generation replay the file and serve it. Review found the
             // octets of another file served so after the check found it.
             match zone_store::journal::rewrite::check_renamed(&zones, id, &new_header, checked) {
-                Ok(()) => self.move_head(id, old, &new_header, (end, history)),
-                Err(error) => self.stop_for_difference(
+                Ok(()) => held
+                    .locked()
+                    .move_head(id, old, &new_header, (end, history)),
+                Err(error) => held.locked().stop_for_difference(
                     id,
                     &format!(
                         "the journal differs from what this process wrote: the pruned journal is \
@@ -874,7 +890,9 @@ impl ConfigManager {
         }
         self.control.record_pruned_base(journal, base, checksum)
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Move the head `old` of zone `id` to the history of its pruned journal, whose header is
     /// `header`, at the same place and revision, with the base of the new header and the key of
     /// its cached text bound. `end` is the last frame of the copy with the history up to it. It

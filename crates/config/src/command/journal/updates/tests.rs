@@ -2273,7 +2273,7 @@ fn running_room(manager: &ConfigManager, live: &Live) -> u64 {
         .recorded_generation(live.load().revision)
         .unwrap()
         .unwrap();
-    manager.running_set(&record, true).unwrap()
+    manager.locked_for_tests(|locked| locked.running_set(&record, true).unwrap())
 }
 
 /// A note file of `bytes` octets, for a generation of a known size.
@@ -2882,10 +2882,12 @@ fn a_zone_held_stopped_counts_a_whole_file_in_the_room_of_a_generation() {
     let other = zone::ZoneId::new("other-test").unwrap();
     let set = running_room(&manager, &live) + 200;
     manager.set_room_for_tests(4000, set);
-    manager.stopped.lock().unwrap().insert(
-        other.clone(),
-        std::sync::Arc::from("a test holds it stopped"),
-    );
+    manager.locked_for_tests(|locked| {
+        locked.zone_book().stopped.lock().unwrap().insert(
+            other.clone(),
+            std::sync::Arc::from("a test holds it stopped"),
+        )
+    });
     let refused = manager.submit(
         crate::command::tests::command("n1", sized_note("n1", 100)),
         200,
@@ -2894,7 +2896,7 @@ fn a_zone_held_stopped_counts_a_whole_file_in_the_room_of_a_generation() {
         matches!(refused, Err(CommandError::Invalid(_))),
         "{refused:?}"
     );
-    manager.stopped.lock().unwrap().remove(&other);
+    manager.locked_for_tests(|locked| locked.zone_book().stopped.lock().unwrap().remove(&other));
     generation(&manager, "n2", sized_note("n2", 100), 210);
 }
 
@@ -3188,16 +3190,18 @@ fn a_zone_held_stopped_counts_a_whole_file_in_the_room_of_the_set() {
     let set = total - size("example-test") + text_bound(&live) + 400;
     assert!(file_cap - size("other-test") > 400);
     manager.set_room_for_tests(file_cap, set);
-    manager.stopped.lock().unwrap().insert(
-        other.clone(),
-        std::sync::Arc::from("a test holds it stopped"),
-    );
+    manager.locked_for_tests(|locked| {
+        locked.zone_book().stopped.lock().unwrap().insert(
+            other.clone(),
+            std::sync::Arc::from("a test holds it stopped"),
+        )
+    });
     let refused = manager.submit_update(command("u1", add("h1", 1)), 200);
     let Err(UpdateFailed::Refused { reason, .. }) = refused else {
         panic!("the stopped zone takes its room: {refused:?}");
     };
     assert!(reason.contains("a whole configuration holds"), "{reason}");
-    manager.stopped.lock().unwrap().remove(&other);
+    manager.locked_for_tests(|locked| locked.zone_book().stopped.lock().unwrap().remove(&other));
     manager
         .submit_update(command("u2", add("h1", 1)), 210)
         .unwrap();
@@ -3439,11 +3443,14 @@ fn a_checkpoint_by_hand_names_the_state_of_the_zone_in_its_way() {
     manager
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
-    manager
-        .stopped
-        .lock()
-        .unwrap()
-        .insert(example_test(), Arc::from("a test stops it"));
+    manager.locked_for_tests(|locked| {
+        locked
+            .zone_book()
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(example_test(), Arc::from("a test stops it"))
+    });
     let error = manager
         .checkpoint(&example_test(), crate::command::tests::by_hand(), 300)
         .unwrap_err();
@@ -3451,7 +3458,7 @@ fn a_checkpoint_by_hand_names_the_state_of_the_zone_in_its_way() {
         matches!(error, crate::CommandError::ZoneState(_)),
         "{error}"
     );
-    manager.stopped.lock().unwrap().clear();
+    manager.locked_for_tests(|locked| locked.zone_book().stopped.lock().unwrap().clear());
     manager
         .freeze(&example_test(), id("freeze-1"), operator(), 310)
         .unwrap();
@@ -3527,11 +3534,14 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
     manager
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();
-    manager
-        .stopped
-        .lock()
-        .unwrap()
-        .insert(example_test(), Arc::from("a test"));
+    manager.locked_for_tests(|locked| {
+        locked
+            .zone_book()
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(example_test(), Arc::from("a test"))
+    });
     refusal(&manager, "the zone is stopped");
     // A checkpoint submitted as a command is refused the same way.
     let head = manager.journal_head(&example_test()).unwrap();
@@ -3546,7 +3556,7 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
     };
     let error = manager.submit(direct("direct", head), 300).unwrap_err();
     assert!(error.to_string().contains("the zone is stopped"), "{error}");
-    manager.stopped.lock().unwrap().clear();
+    manager.locked_for_tests(|locked| locked.zone_book().stopped.lock().unwrap().clear());
     let before = spent(&manager);
     let known = manager.control.places_of(&id("u1")).unwrap()[0];
     manager
@@ -4183,8 +4193,11 @@ fn the_serve_with_the_server_stopped_counts_the_zones_that_the_start_serves_at_t
     let state = tree(&dir.path().join("state"));
     let rows = ledger(&dir);
     {
-        let _applying = offline.hold_applying().unwrap();
-        offline.serve_without_writes(&live, revision).unwrap();
+        let applying = offline.hold_applying().unwrap();
+        applying
+            .locked()
+            .serve_without_writes(&live, revision)
+            .unwrap();
     }
     assert_eq!(
         tree(&dir.path().join("state")),
@@ -4193,17 +4206,25 @@ fn the_serve_with_the_server_stopped_counts_the_zones_that_the_start_serves_at_t
     );
     assert_eq!(ledger(&dir), rows, "nor in the ledger");
     assert!(offline.at_files.lock().unwrap().contains_key(&other_test()));
-    let room_offline = offline
-        .checkpoint_room(&example_test(), &live.snapshot())
-        .unwrap();
+    let room_offline = {
+        offline.locked_for_tests(|locked| {
+            locked
+                .checkpoint_room(&example_test(), &live.snapshot())
+                .unwrap()
+        })
+    };
     drop(offline);
 
     let (online, live, _replayed) = restarted(&dir);
     online.set_room_for_tests(caps.0, caps.1);
     assert!(online.at_files.lock().unwrap().contains_key(&other_test()));
-    let room_online = online
-        .checkpoint_room(&example_test(), &live.snapshot())
-        .unwrap();
+    let room_online = {
+        online.locked_for_tests(|locked| {
+            locked
+                .checkpoint_room(&example_test(), &live.snapshot())
+                .unwrap()
+        })
+    };
     assert!(room_online < caps.0, "the zone at its files takes room");
     assert_eq!(room_offline, room_online);
 }
@@ -4236,8 +4257,11 @@ fn the_serve_with_the_server_stopped_holds_back_a_zone_whose_journal_the_start_r
     offline.set_room_for_tests(caps.0, caps.1);
     let revision = offline.generations.current().unwrap().unwrap();
     {
-        let _applying = offline.hold_applying().unwrap();
-        offline.serve_without_writes(&live, revision).unwrap();
+        let applying = offline.hold_applying().unwrap();
+        applying
+            .locked()
+            .serve_without_writes(&live, revision)
+            .unwrap();
     }
     assert_eq!(
         std::fs::read(&other).unwrap(),
@@ -4251,16 +4275,24 @@ fn the_serve_with_the_server_stopped_holds_back_a_zone_whose_journal_the_start_r
             .is_some_and(|reason| reason.contains("cuts a torn append")),
         "{reason:?}"
     );
-    let room_offline = offline
-        .checkpoint_room(&example_test(), &live.snapshot())
-        .unwrap();
+    let room_offline = {
+        offline.locked_for_tests(|locked| {
+            locked
+                .checkpoint_room(&example_test(), &live.snapshot())
+                .unwrap()
+        })
+    };
     drop(offline);
 
     let (online, live, _replayed) = restarted(&dir);
     online.set_room_for_tests(caps.0, caps.1);
-    let room_online = online
-        .checkpoint_room(&example_test(), &live.snapshot())
-        .unwrap();
+    let room_online = {
+        online.locked_for_tests(|locked| {
+            locked
+                .checkpoint_room(&example_test(), &live.snapshot())
+                .unwrap()
+        })
+    };
     assert!(room_offline < room_online, "{room_offline} {room_online}");
 }
 
@@ -4912,11 +4944,14 @@ fn a_stopped_zone_fails_once_and_waits() {
     for n in 0..3 {
         update_n(&manager, n, 200);
     }
-    manager
-        .stopped
-        .lock()
-        .unwrap()
-        .insert(example_test(), Arc::from("a test"));
+    manager.locked_for_tests(|locked| {
+        locked
+            .zone_book()
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(example_test(), Arc::from("a test"))
+    });
     assert!(matches!(
         manager.run_one_due_checkpoint(300, at(t0, 300), false),
         Some((_, Err(_)))
@@ -5534,14 +5569,16 @@ fn a_thaw_that_its_journal_does_not_hold_yet_reads_thawed() {
 
     // The check of the generation serves it thawed, and keeps no freeze of it.
     let revision = manager.generations.current().unwrap().unwrap();
-    let (snapshot, out) = manager
-        .replay_for_generation(
-            manager.snapshot_of(revision).unwrap(),
-            &marks,
-            &|_| true,
-            crate::command::Run::Save,
-        )
-        .unwrap();
+    let (snapshot, out) = manager.locked_for_tests(|locked| {
+        locked
+            .replay_for_generation(
+                manager.snapshot_of(revision).unwrap(),
+                &marks,
+                &|_| true,
+                crate::command::Run::Save,
+            )
+            .unwrap()
+    });
     assert!(out.frozen.is_empty() && out.stopped.is_empty());
     let served = snapshot
         .zones
@@ -5926,11 +5963,14 @@ fn a_generation_that_stops_a_frozen_zone_forgets_its_freeze() {
     // A zone that this process holds stopped, whose journal replays and ends in a freeze, is
     // not kept frozen by a generation either.
     let (_dir, manager, live, _replayed, _serial) = frozen_start();
-    manager
-        .stopped
-        .lock()
-        .unwrap()
-        .insert(example_test(), Arc::from("a test"));
+    manager.locked_for_tests(|locked| {
+        locked
+            .zone_book()
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(example_test(), Arc::from("a test"))
+    });
     generation(&manager, "note", note(), 300);
     assert_eq!(example_served(&live).frozen(), None);
     assert!(manager.frozen.lock().unwrap().is_empty());
@@ -6582,11 +6622,14 @@ fn a_record_turned_off_is_a_change_for_the_serial() {
 #[test]
 fn the_applier_refuses_a_thaw_of_a_stopped_zone() {
     let (_dir, manager, _live, frozen) = frozen_serving();
-    manager
-        .stopped
-        .lock()
-        .unwrap()
-        .insert(example_test(), Arc::from("a test"));
+    manager.locked_for_tests(|locked| {
+        locked
+            .zone_book()
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(example_test(), Arc::from("a test"))
+    });
     let error = manager
         .submit(
             thaw_command(
@@ -7744,9 +7787,11 @@ fn a_hand_edit_over_a_zone_that_does_not_read_is_refused() {
     let scope = crate::command::scope_of(&path);
     files.insert(path.clone(), (content.clone().into_bytes(), scope));
     let payload = Payload::ReplaceFile { path, content };
-    let error = manager
-        .check_hand_edit(&payload, Some(&parent), &files)
-        .expect_err("nothing says what the edit changes");
+    let error = manager.locked_for_tests(|locked| {
+        locked
+            .check_hand_edit(&payload, Some(&parent), &files)
+            .expect_err("nothing says what the edit changes")
+    });
     assert!(
         error
             .to_string()
@@ -8326,9 +8371,11 @@ fn an_unset_of_a_dynamic_zone_meets_the_rule_of_a_hand_edit() {
         .digest = [0; 32];
     let files = manager.files_of(revision).unwrap();
     for payload in [set, unset] {
-        let error = manager
-            .check_hand_edit(&payload, Some(&parent), &files)
-            .expect_err("nothing says what the edit changes");
+        let error = manager.locked_for_tests(|locked| {
+            locked
+                .check_hand_edit(&payload, Some(&parent), &files)
+                .expect_err("nothing says what the edit changes")
+        });
         assert!(
             error
                 .to_string()
@@ -8465,11 +8512,14 @@ fn a_freeze_waits_for_the_queue_of_its_zone() {
     assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 5);
     assert_eq!(opened.load(std::sync::atomic::Ordering::SeqCst), 2);
     // A freeze that is refused at once, here of a stopped zone, closes no queue and asks none.
-    manager
-        .stopped
-        .lock()
-        .unwrap()
-        .insert(id.clone(), Arc::from("a damaged tail"));
+    manager.locked_for_tests(|locked| {
+        locked
+            .zone_book()
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(id.clone(), Arc::from("a damaged tail"))
+    });
     let error = manager
         .freeze(
             &id,
@@ -8554,11 +8604,14 @@ fn a_keyed_freeze_or_thaw_keeps_its_refusal() {
         "{plain:?}"
     );
     assert!(manager.control.get(&id("freeze-p")).unwrap().is_none());
-    manager
-        .stopped
-        .lock()
-        .unwrap()
-        .insert(zone.clone(), Arc::from("a damaged tail"));
+    manager.locked_for_tests(|locked| {
+        locked
+            .zone_book()
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(zone.clone(), Arc::from("a damaged tail"))
+    });
     let error = manager
         .thaw_keyed(
             &zone,
@@ -9103,11 +9156,14 @@ fn a_thaw_of_a_zone_that_cannot_take_one_is_refused() {
         assert!(error.to_string().contains(says), "{says}: {error}");
     };
     let (_dir, manager, _live, _frozen) = frozen_serving();
-    manager
-        .stopped
-        .lock()
-        .unwrap()
-        .insert(example_test(), Arc::from("a test"));
+    manager.locked_for_tests(|locked| {
+        locked
+            .zone_book()
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(example_test(), Arc::from("a test"))
+    });
     refuses(&manager, "is stopped");
     let (_dir, manager, _live, _frozen) = frozen_serving();
     manager.set_head(
@@ -9951,11 +10007,14 @@ fn a_freeze_of_a_zone_that_cannot_take_one_is_refused() {
             assert!(!journal.exists(), "no journal written");
         };
     let (dir, manager, _live) = serving();
-    manager
-        .stopped
-        .lock()
-        .unwrap()
-        .insert(example_test(), Arc::from("a test"));
+    manager.locked_for_tests(|locked| {
+        locked
+            .zone_book()
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(example_test(), Arc::from("a test"))
+    });
     refused(&manager, &dir, &example_test(), "stopped");
 
     let (dir, manager, _live) = serving();
@@ -11327,11 +11386,14 @@ fn a_stale_entry_ahead_of_a_ripe_one_leaves_the_tick_to_it() {
 fn a_stopped_zone_takes_no_quiet_entry() {
     let (_dir, manager, _live) = serving();
     update_n(&manager, 0, 200);
-    manager
-        .stopped
-        .lock()
-        .unwrap()
-        .insert(example_test(), Arc::from("a test"));
+    manager.locked_for_tests(|locked| {
+        locked
+            .zone_book()
+            .stopped
+            .lock()
+            .unwrap()
+            .insert(example_test(), Arc::from("a test"))
+    });
     without_policy(&manager, 1_200);
     assert!(!due(&manager));
 }
@@ -24670,13 +24732,14 @@ fn the_prune_leaves_a_zone_that_its_try_stops() {
             .with(|planned| !planned.borrow().contains(&example_test())),
         "the journal of the stopped zone is not read"
     );
-    assert!(
-        manager
+    assert!(manager.locked_for_tests(|locked| {
+        locked
+            .zone_book()
             .stopped
             .lock()
             .unwrap()
             .contains_key(&example_test())
-    );
+    }));
     assert!(manager.owed.lock().unwrap().is_empty());
     assert_eq!(journal_frames(&dir), frames);
 }
@@ -25100,7 +25163,10 @@ fn a_zone_made_again_after_a_stop_for_its_journal_is_another_zone() {
     );
     assert_eq!(stop_of(&live), None);
     assert_eq!(manager.head(&example_test()), None);
-    assert_eq!(manager.stopped_for_difference(&example_test()), None);
+    assert_eq!(
+        manager.locked_for_tests(|locked| locked.stopped_for_difference(&example_test())),
+        None
+    );
     generation(
         &manager,
         "again",

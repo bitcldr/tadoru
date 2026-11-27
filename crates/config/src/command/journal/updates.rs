@@ -1225,7 +1225,7 @@ impl ConfigManager {
                 true => UpdateFailed::Waits { reason },
                 false => UpdateFailed::failed(reason),
             };
-            match self.tried_barrier(zone, &|| self.wall_now()) {
+            match applying.locked().tried_barrier(zone, &|| self.wall_now()) {
                 super::record_submit::Barrier::Open => {}
                 super::record_submit::Barrier::Owed { reason, .. } => return Err(refusal(reason)),
                 // A zone that the try stopped answers as a stopped zone answers below.
@@ -1587,7 +1587,8 @@ impl ConfigManager {
         // Where the process holds the serial witness, the serial counts from the row of the apex,
         // and an SOA that the update sends is judged too. Before the room and
         // the checks, so both count the serial that the zone serves.
-        let (applied, written) = self
+        let (applied, written) = applying
+            .locked()
             .judge_writer(before, applied, scheme, (serial_at, now))
             .map_err(UpdateFailed::failed)?;
         let serial_before = before.soa().serial;
@@ -1596,8 +1597,12 @@ impl ConfigManager {
         // The room of the checkpoint, before the checks across files, which cost more: a change
         // that grows the zone past one master file, or the set past a whole configuration once
         // each zone with updates is checkpointed, is refused.
-        let (carried, no_room) =
-            self.room_after(id, (before, &applied.zone), &applied.change, &published)?;
+        let (carried, no_room) = applying.locked().room_after(
+            id,
+            (before, &applied.zone),
+            &applied.change,
+            &published,
+        )?;
         match no_room {
             None => {}
             Some(room::NoRoom::File(reason)) => {
@@ -1640,7 +1645,7 @@ impl ConfigManager {
         // The row of the witness is the last write before the append. A
         // failed row refuses the update, and nothing else is written for it.
         if let witness::Written::Row { row, .. } = &written {
-            self.write_writer_row(id, row).map_err(|error| {
+            applying.locked().write_writer_row(id, row).map_err(|error| {
                 UpdateFailed::failed(format!(
                     "the serial witness of zone {id} could not be written, so the update is not \
                      in the zone, and the zone keeps serial {serial_before}: {error}"
@@ -1675,7 +1680,7 @@ impl ConfigManager {
             return Err(UpdateFailed::Abandoned);
         }
 
-        self.serve_append(
+        applying.locked().serve_append(
             live,
             id,
             zones,
@@ -1793,7 +1798,9 @@ impl ConfigManager {
         {
             return Ok(Held::default());
         }
-        let mut held: std::collections::BTreeSet<ZoneId> = self
+        let mut held: std::collections::BTreeSet<ZoneId> = applying
+            .locked()
+            .zone_book()
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2162,7 +2169,9 @@ impl ConfigManager {
         }
         Ok((unserved.serve(Arc::new(set)), replayed))
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Replay the journal of each zone of `unserved` onto its files, for the check of a new
     /// generation, and give the snapshot that it serves. `marks` are the marks that the
     /// generation records. The write path publishes the snapshot, then settles what this gives
@@ -2209,6 +2218,7 @@ impl ConfigManager {
         };
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         let held_stopped: Vec<ZoneId> = self
+            .zone_book()
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2366,13 +2376,15 @@ impl ConfigManager {
             }
         }
         let mut stopped = self
+            .zone_book()
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for (id, reason) in &replay.stopped {
             stopped.insert(id.clone(), Arc::clone(reason));
         }
-        self.differing
+        self.zone_book()
+            .differing
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .extend(replay.differing.iter().cloned());
@@ -2428,6 +2440,7 @@ impl ConfigManager {
         self.refresh_waits(snapshot);
         waits.extend(self.witness_waits_now(&snapshot.zones));
         let mut stopped = self
+            .zone_book()
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2470,12 +2483,14 @@ impl ConfigManager {
                 .iter()
                 .any(|zone| zone.origin() == Origin::Operator && zone.id() == id)
         };
-        self.stopped
+        self.zone_book()
+            .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|id, _| held(id));
         // The cause of a stop goes with the stop.
-        self.differing
+        self.zone_book()
+            .differing
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|id, _| held(id));
@@ -2494,7 +2509,9 @@ impl ConfigManager {
         // A wait of the serial witness goes with its zone, as a stop does.
         self.forget_gone_waits(snapshot);
     }
+}
 
+impl ConfigManager {
     /// Each operator's zone of `snapshot` that takes no update as its journal says, with what it
     /// answers and why, in the order of the zone ids. The health report names them.
     ///
@@ -2720,7 +2737,9 @@ impl ConfigManager {
             .map(|(id, (state, reason))| (id, state, reason))
             .collect()
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Set the head of each zone that [`ConfigManager::replay_journals`] replayed, once the
     /// snapshot it gave is published, so the next update finds the zone served holding its
     /// journal. Without this the next update refuses the zone, which is the safe side.
@@ -2742,6 +2761,7 @@ impl ConfigManager {
             }
         }
         let mut stopped = self
+            .zone_book()
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2761,6 +2781,7 @@ impl ConfigManager {
         // this process. The map is a cache for the triggers, so a freeze that the reconcile of the
         // start cached goes where the replay stops its zone.
         let stopped = self
+            .zone_book()
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2791,7 +2812,9 @@ impl ConfigManager {
         // generation holds it, the health report names it, and it has no version.
         self.hold_owed_heads();
     }
+}
 
+impl ConfigManager {
     /// The start's replay of the journals, in the one order the binary and the tests share: the
     /// snapshot of the running revision with each journal replayed onto it
     /// (`ConfigManager::replay_journals`) and each zone of [`Replayed::stopped`] stopped
@@ -2834,7 +2857,7 @@ impl ConfigManager {
         // a change of records and journal disagree, and every zone where the recovery could not
         // tell which zone a row can change. Where the replay stops a zone too, its reason names the
         // reason of the start first, and then the replay's.
-        for (id, reason) in self.start_stops_of(&snapshot.zones) {
+        for (id, reason) in applying.locked().start_stops_of(&snapshot.zones) {
             match replayed.stopped.iter_mut().find(|(zone, _)| *zone == id) {
                 Some((_, replay)) => {
                     *replay = format!("{reason}. The replay of the start stops it too: {replay}");
@@ -2936,16 +2959,18 @@ impl ConfigManager {
             publish(snapshot)?;
             emptied.log(applying.locked());
         }
-        self.settle_replayed(&replayed);
+        applying.locked().settle_replayed(&replayed);
         // The rows of changes of records that the recovery of the start left for the replay,
         // against what this call published, with every head of a zone that owes held already.
-        let stopped = self.settle_recovering(&replayed, revision);
+        let stopped = applying.locked().settle_recovering(&replayed, revision);
         replayed.stopped.extend(stopped);
         self.record_raised(&replayed);
         self.note_due_at_start(revision, &operators);
         Ok(replayed)
     }
+}
 
+impl crate::command::Locked<'_> {
     /// The start's replay of revision `revision`, with no write, published into `live` and
     /// settled, for a command of the command line that counts against what the next start serves
     /// ([`ConfigManager::checkpoint_with_server_stopped`]). It reads each journal as the check of a
@@ -2996,7 +3021,9 @@ impl ConfigManager {
         }
         Ok(())
     }
+}
 
+impl ConfigManager {
     /// Whether the ledger records a journal of zone `id` in place, which a zone that nothing
     /// places against a journal had all the same: a zone made again over the journal of its id,
     /// which went. Where the ledger cannot say, it did, so the doubt stands.
@@ -3619,19 +3646,24 @@ impl ConfigManager {
             "the journal differs from what this process wrote: {what}"
         ))
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Stop zone `id` in this process for `reason`, because its journal differs from what this
     /// process wrote, and keep the cause beside the stop. So each later generation that
     /// changes and marks the zone is refused with that reason, though the head of the zone no
     /// longer says what the file holds. Under the lock of the applier.
     pub(in crate::command) fn stop_for_difference(&self, id: &ZoneId, reason: &str) {
-        self.differing
+        self.zone_book()
+            .differing
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id.clone(), Arc::from(reason));
         self.stop_zone(id, reason);
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Stop zone `id` where `stop`, a reading of a writer under the lock of the applier, found its
     /// journal unlike what this process wrote. A checkpoint, a freeze and a thaw call it as they
     /// refuse, so the first of them that finds the difference stops the zone, as a generation
@@ -3641,17 +3673,22 @@ impl ConfigManager {
             self.stop_for_difference(id, reason);
         }
     }
+}
 
+impl crate::command::Locked<'_> {
     /// The reason of the stop of zone `id`, where this process holds it stopped because its
     /// journal differs from what it wrote.
     fn stopped_for_difference(&self, id: &ZoneId) -> Option<Arc<str>> {
-        self.differing
+        self.zone_book()
+            .differing
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(id)
             .cloned()
     }
+}
 
+impl ConfigManager {
     /// Whether the ledger, or a head of this process, knows a sequence of `journal` past `last`:
     /// the place of an append that this process published or that the start replayed, or the
     /// furthest place that this process saw the journal hold where an append, its publish, or the
@@ -4081,7 +4118,9 @@ impl ConfigManager {
             appended: Vec::new(),
         })
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Serve the transaction that `journal` took at `place`, with the digest `history` after it,
     /// under the revision `revision`, as every writer of a change of a journal does after its
     /// append (step 16). The zone is unsettled until the publish returns: a zones hook that panics
@@ -4146,7 +4185,9 @@ impl ConfigManager {
         }
         served
     }
+}
 
+impl ConfigManager {
     /// Finish a journal of zone `id` that a crash left past step 2 of the order of a new journal,
     /// under the live revision `revision`. Where `updates.jnl.new` holds the current journal of the
     /// chain under that revision, and the ledger does not record it in place, the old file moves to

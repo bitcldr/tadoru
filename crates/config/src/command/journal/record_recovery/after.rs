@@ -71,7 +71,7 @@ impl Recovering {
     }
 }
 
-impl ConfigManager {
+impl crate::command::Locked<'_> {
     /// Settle each row that the recovery of this start left for the replay, against `replayed`,
     /// which the replay of `revision` just published, under its lock. Every head of a zone that
     /// owes is held already. Each check reads `revision` and its record, never the pointer again. A
@@ -90,7 +90,7 @@ impl ConfigManager {
     ) -> Vec<(zone::ZoneId, String)> {
         #[cfg(test)]
         if let Some(hook) = AFTER_HEADS.with(|hook| hook.borrow_mut().take()) {
-            hook(self);
+            hook(*self);
         }
         let rows: Vec<Recovering> = self
             .owed
@@ -146,7 +146,9 @@ impl ConfigManager {
         }
         stopped
     }
+}
 
+impl ConfigManager {
     /// The settlement of the torn row `row` at `now`, where the replay of `replayed` cut its short
     /// frame, or why it waits.
     fn settle_torn(
@@ -359,8 +361,8 @@ fn unproved(
 #[cfg(test)]
 thread_local! {
     /// What a test runs once at the start of the settlement after the replay, after the heads of
-    /// the replay are set and held.
-    pub(in crate::command) static AFTER_HEADS: std::cell::RefCell<Option<super::settle::Hook>> =
+    /// the replay are set and held, with the turn of the gate that the start holds.
+    pub(in crate::command) static AFTER_HEADS: std::cell::RefCell<Option<crate::command::applying::TurnHook>> =
         const { std::cell::RefCell::new(None) };
 }
 

@@ -121,11 +121,14 @@ impl Owing {
     }
 
     fn stopped(&self) -> bool {
-        self.manager
-            .stopped
-            .lock()
-            .unwrap()
-            .contains_key(&example())
+        self.manager.locked_for_tests(|locked| {
+            locked
+                .zone_book()
+                .stopped
+                .lock()
+                .unwrap()
+                .contains_key(&example())
+        })
     }
 }
 
@@ -394,8 +397,8 @@ type KeyedWriter<'a> = dyn Fn() -> Result<(), crate::CommandError> + 'a;
 fn a_stop_at_the_try_is_answered_as_a_stop() {
     let owing = owing(true);
     {
-        let _held = owing.manager.hold_applying().unwrap();
-        let barrier = owing.manager.tried_barrier(&example(), &|| WALL);
+        let held = owing.manager.hold_applying().unwrap();
+        let barrier = held.locked().tried_barrier(&example(), &|| WALL);
         assert!(
             matches!(barrier, super::Barrier::Stopped { .. }),
             "{barrier:?}"
@@ -767,7 +770,9 @@ fn a_checkpoint_with_the_server_stopped_tries_nothing_once_a_server_runs() {
     assert!(error.contains("serves a server"), "{error}");
     assert_eq!(owing.settled_at(), None, "the row stays pending");
     assert!(stopped.owed.lock().unwrap().contains_key(&Some(example())));
-    assert!(stopped.stopped.lock().unwrap().is_empty());
+    assert!(
+        stopped.locked_for_tests(|locked| locked.zone_book().stopped.lock().unwrap().is_empty())
+    );
     assert_eq!(stopped.generations.current().unwrap(), before);
 }
 

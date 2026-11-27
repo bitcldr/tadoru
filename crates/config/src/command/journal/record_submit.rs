@@ -654,7 +654,7 @@ impl ConfigManager {
         // Step 1, first under the lock: a zone that owes the result of a change of records tries
         // it, at the clock of the request, and takes no change where it stays owed. A
         // pending row that a start left waits for a start.
-        match self.tried_barrier(change.zone(), clock) {
+        match applying.locked().tried_barrier(change.zone(), clock) {
             Barrier::Open => {}
             Barrier::Owed { command, reason } => {
                 return answered(RecordChangeAnswer::Again {
@@ -966,13 +966,21 @@ impl ConfigManager {
         // Where the process holds the serial witness, the serial counts from the row of the apex,
         // before the outcomes, the room and the checks count it. A change
         // that no serial can take is a `503` that keeps nothing.
-        let (applied, written) = match self.judge_writer(zone, *applied, scheme, (serial_at, now)) {
-            Ok(judged) => judged,
-            Err(reason) => return answered(RecordChangeAnswer::again(reason)),
-        };
+        let (applied, written) =
+            match applying
+                .locked()
+                .judge_writer(zone, *applied, scheme, (serial_at, now))
+            {
+                Ok(judged) => judged,
+                Err(reason) => return answered(RecordChangeAnswer::again(reason)),
+            };
         // Step 10: the room for the checkpoint, then the checks across files.
-        let carried = match self.room_after(id, (zone, &applied.zone), &applied.change, &published)
-        {
+        let carried = match applying.locked().room_after(
+            id,
+            (zone, &applied.zone),
+            &applied.change,
+            &published,
+        ) {
             Err(failure) => return answered(RecordChangeAnswer::again(failure.to_string())),
             Ok((_, Some(crate::command::zone_files::room::NoRoom::File(reason)))) => {
                 return store(Refusal {

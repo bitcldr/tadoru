@@ -163,7 +163,7 @@ impl ConfigManager {
     /// zone. Review found such an import of a frozen zone, and of a zone that takes
     /// updates, answered 200 rather than refused.
     pub fn check_zone_edit_on(&self, payload: &Payload, base: u64) -> Result<(), CommandError> {
-        let _applying = self.hold_applying()?;
+        let applying = self.hold_applying()?;
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         if current != Some(base) {
             return Err(CommandError::Moved { base });
@@ -172,7 +172,9 @@ impl ConfigManager {
         super::apply_payload(payload, &mut files, &self.roots)?;
         self.check_frozen(payload, current, &files)?;
         let parent = self.recorded_generation(base)?;
-        self.check_hand_edit(payload, parent.as_ref(), &files)
+        applying
+            .locked()
+            .check_hand_edit(payload, parent.as_ref(), &files)
     }
 
     /// Refuse `payload` where it touches a file of a zone that the running revision `current`
@@ -730,7 +732,9 @@ impl ConfigManager {
         }
         Ok(())
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Refuse `payload` where it edits by hand a zone that cannot take the edit, against the
     /// running generation `parent` and the file set `files` that the command makes.
     ///
@@ -794,7 +798,9 @@ impl ConfigManager {
         }
         Ok(())
     }
+}
 
+impl crate::command::Locked<'_> {
     /// [`ConfigManager::check_hand_edit`] of zone `id`, where `records` says whether the payload
     /// holds a `*.zone` file of it. `converted` says that a convert leaves the zone: it passes a
     /// zone that takes updates and one whose journal holds changes past its files, because such a
@@ -858,6 +864,7 @@ impl ConfigManager {
         // refusal names the way back to a journal rather than the freeze.
         // The reason is taken out of the lock, which the check of the cut below must not hold.
         let stopped = self
+            .zone_book()
             .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -925,7 +932,9 @@ impl ConfigManager {
             )),
         }
     }
+}
 
+impl ConfigManager {
     /// What a cut does for the freeze in which the whole frames of the journal of zone `id` end. It
     /// keeps the freeze where every check of the cut passes ([`ConfigManager::cut_of`]) and its
     /// default point is that freeze. The server can run here, so the zone is read with no write

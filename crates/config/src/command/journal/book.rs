@@ -1,0 +1,34 @@
+//! The book of the zones: the state of the journals of the zones that a writer changes with the
+//! gate of the applier held.
+
+use std::sync::{Arc, Mutex};
+
+use crate::command::{record_times, view};
+
+/// The state of the journals of the zones behind the gate of the applier, which only a turn of the
+/// held gate reaches. The heads, the zones at their files, the results owed, the freeze of each
+/// zone, the published view, the logs of the watcher, the checkpoints and the prunes stay on the
+/// manager: a reader or a writer reaches each of them with no gate.
+#[derive(Default)]
+pub(in crate::command) struct ZoneBook {
+    /// The zones that the replay of the start stopped, with the reason, which every generation of
+    /// this process keeps stopped (`command/journal/updates.rs`).
+    pub(in crate::command) stopped: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
+    /// The zones of [`ZoneBook::stopped`] that this process stopped because their journal
+    /// differs from what it wrote, with the reason. Each generation that changes and
+    /// marks one is refused with that reason, and each goes with its stop.
+    pub(in crate::command) differing: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
+    /// The zones that the recovery of the start stopped, and whether it stopped every zone, which
+    /// the replay of the start and every generation keep ([`crate::command::journal::record_recovery::StartStops`]).
+    pub(in crate::command) start_stops: Mutex<crate::command::journal::record_recovery::StartStops>,
+    /// The view that a writer under the lock built last, published or not, so the next build of
+    /// the same state takes it up rather than build it again (`command/view.rs`).
+    pub(in crate::command) view_prepared: arc_swap::ArcSwapOption<view::ZoneView>,
+    /// The store of the times of the records, what this process knows of each zone, and the queue
+    /// of the lock that runs (`command/record_times.rs`). Counted, so each change builds a new
+    /// view.
+    pub(in crate::command) times: view::Counted<record_times::TimesState>,
+    /// Why the last append of a thaw failed, by its zone, for the answer of the thaw that made it
+    /// (`command/zone_files/thaw.rs`). The hold of the thaw comes from the journal, not from this.
+    pub(in crate::command) thaw_problem: Mutex<Option<(zone::ZoneId, String)>>,
+}

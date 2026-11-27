@@ -10,7 +10,7 @@ use super::reading::{FileOf, Reading};
 use super::rows::RecordsRecovered;
 use crate::command::ConfigManager;
 
-impl ConfigManager {
+impl crate::command::Locked<'_> {
     /// The steps between the commands with a revision and the rest, which `recover` runs once at
     /// `now`: the thaws that the running generation commits ([`ConfigManager::finish_running_thaws`]),
     /// the finish of each new journal of a zone of a row with a place
@@ -30,7 +30,9 @@ impl ConfigManager {
         let records = self.recover_records(now, &unfinished, decides);
         (thawed, records)
     }
+}
 
+impl ConfigManager {
     /// The running revision and its record, or `None` where the pointer or the record does not
     /// read, or nothing runs.
     pub(super) fn running_record(&self) -> Option<(u64, crate::ConfigGeneration)> {

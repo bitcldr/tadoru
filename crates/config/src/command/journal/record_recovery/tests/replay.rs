@@ -109,7 +109,7 @@ fn a_held_zone_has_no_head_while_the_start_settles() {
     let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
     let kept = std::rc::Rc::clone(&seen);
     AFTER_HEADS.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(move |manager: &ConfigManager| {
+        *hook.borrow_mut() = Some(Box::new(move |manager: crate::command::Locked<'_>| {
             let version = manager
                 .built_view()
                 .and_then(|view| view.records_version(&id()));
@@ -183,7 +183,7 @@ fn a_zone_that_the_settlement_stops_joins_the_stops_of_the_replay() {
     let journal = super::file_journal(&dir);
     drop(manager);
     AFTER_HEADS.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(move |manager: &ConfigManager| {
+        *hook.borrow_mut() = Some(Box::new(move |manager: crate::command::Locked<'_>| {
             let connection = manager.control.lock_for_tests();
             connection
                 .execute(
@@ -252,7 +252,7 @@ fn a_zone_that_the_settlement_stops_keeps_the_base_of_the_ledger() {
         .unwrap();
     drop(manager);
     AFTER_HEADS.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(move |manager: &ConfigManager| {
+        *hook.borrow_mut() = Some(Box::new(move |manager: crate::command::Locked<'_>| {
             let connection = manager.control.lock_for_tests();
             connection
                 .execute(
@@ -288,7 +288,7 @@ fn a_torn_row_of_a_zone_that_the_start_stops_settles_and_keeps_its_head_held() {
     let bytes = std::fs::read(&path).unwrap();
     std::fs::write(&path, &bytes[..bytes.len() - 3]).unwrap();
     let (manager, live, replayed) = restarted_with(&dir, |manager| {
-        manager.stop_at_start(&id(), "a test stops it");
+        manager.locked_for_tests(|locked| locked.stop_at_start(&id(), "a test stops it"));
     });
     assert_eq!(stop_of(&live, &id()).as_deref(), Some("a test stops it"));
     assert!(

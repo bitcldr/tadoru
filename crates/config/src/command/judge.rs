@@ -1,0 +1,368 @@
+//! The second step of a save: whether a set is one that this server can run, with every refusal
+//! of the set, and the snapshot that it serves.
+
+use crate::command::{
+    Command, CommandError, Judged, NextSet, Payload, Run, UnverifiedParent, escapes, is_hand_edit,
+    validate, zone_files,
+};
+use crate::error::ConfigError;
+
+impl crate::command::Locked<'_> {
+    /// The second step of a save: whether the set `next`, made from revision `current`, is one
+    /// that this server can run as revision `revision`, and the snapshot that it serves. It runs
+    /// every refusal of the set: the freeze of a zone, `validate`, the rule of a new negative
+    /// trust anchor, the rule of a hand edit, the replay of the journals and the room of the set.
+    /// It writes nothing, and reads the journals as the next start does.
+    ///
+    /// For a save it keeps what the save keeps in memory: the room check notes each zone due for
+    /// room where it refuses or warns, and keeps the bound of each text that it counts. A dry run
+    /// keeps neither. The preflight is the save's, after this. A dry run runs
+    /// [`ConfigManager::check_judged`] in its place.
+    pub(in crate::command) fn judge(
+        &self,
+        command: &Command,
+        revision: u64,
+        current: Option<u64>,
+        next: &mut NextSet,
+        now: i64,
+        run: Run,
+    ) -> Result<Judged, CommandError> {
+        let NextSet {
+            files,
+            deletions,
+            checkpoint,
+            put_back_stops,
+            base_node,
+            ..
+        } = next;
+        // Validating **is** building what the server will run. A generation that
+        // validated can therefore always be published, because the value was
+        // already made here. Building it after activation instead left the
+        // generation current with the previous snapshot serving, so the running
+        // revision and the reported one disagreed.
+        // A command that changes a file of a frozen zone, and a rollback over one, are refused
+        // before the files are checked, so a broken edit of a frozen zone meets the freeze first.
+        self.check_frozen(&command.payload, current, files)?;
+        // A backslash right before a line end, a CRLF or an LF, or at the very end, of a new text
+        // of a `.zone` file. Before the reader, which takes a CRLF case of an earlier line with a
+        // warning and refuses an LF case of a later one, so the first such line is the one named.
+        escapes::refuse_escapes(&command.payload, &self.roots.config.path)?;
+        // The count of a new set, before the checks that read it: lower than the count that a
+        // recorded set holds, which `validate` applies.
+        self.admit_files(&command.payload, current, files)?;
+        // An adoption over a generation that already runs takes that generation as it is: the
+        // record of a restore, which reads it as the generation that runs. Every
+        // other command, and the adoption of a first start, makes a new generation.
+        let judged = match (&command.payload, current) {
+            (Payload::Adopt, Some(_)) => crate::cross_file::Judged::Running,
+            _ => crate::cross_file::Judged::New,
+        };
+        #[cfg_attr(not(test), allow(unused_mut))]
+        let mut checked = validate(files, &self.roots, revision, judged)?;
+        #[cfg(test)]
+        if let Some(place) = self.places_for_tests.get()
+            && let Some((contents, _)) = files.get(std::path::Path::new(crate::node::FILE))
+            && let Some((storage, room)) = place(contents)
+        {
+            checked.node = checked.node.with_telemetry(storage, room);
+        }
+        // The refusals that read the clock. `Adopt`
+        // takes what a start or a restore finds, and a start that refused it takes DNS down. A
+        // rollback is the way out of a bad revision. The NTA task publishes no entry while the
+        // gate does not trust the clock. An entry this test took ends at most a week after its
+        // write, which is less than a week after now.
+        if !matches!(command.payload, Payload::Adopt | Payload::Rollback { .. }) {
+            // A time past what `SystemTime` holds reads as 1970, which refuses every new entry.
+            let wall = std::time::UNIX_EPOCH
+                .checked_add(std::time::Duration::from_secs(
+                    u64::try_from(now).unwrap_or(0),
+                ))
+                .unwrap_or(std::time::UNIX_EPOCH);
+            let clock = self
+                .clock
+                .as_ref()
+                .map(|gate| gate.clock(wall, std::time::Instant::now()));
+            crate::server::check_written_anchors(
+                &self.running_anchors(current),
+                checked.server.negative_anchors(),
+                wall,
+                clock,
+                &self.roots.config.path.join(crate::server::FILE),
+            )
+            .map_err(CommandError::Invalid)?;
+        }
+        // The counts of `stats_retention_days` in the room of a store in memory, judged on the node
+        // where the command changes the place that `node.toml` asks for. Not for
+        // `Adopt` and a rollback, for the reasons of the anchors above: the start will judge the
+        // place of such a revision, and turn telemetry off where it does not fit. A
+        // rollback builds no set on the running one (`BaseNode::NotBuilt`), so `running_place`
+        // passes it.
+        if !matches!(command.payload, Payload::Adopt)
+            && let Some(running) = self.running_place(base_node, files)
+        {
+            crate::cross_file::telemetry_counts_fit(
+                &self.roots.config.path,
+                running,
+                &checked.node,
+                &checked.server,
+            )
+            .map_err(CommandError::Invalid)?;
+        }
+        // The zones of an operator, whose journals the generation marks.
+        let zone_ids: Vec<zone::ZoneId> = checked
+            .zones
+            .iter()
+            .filter(|zone| zone.origin() == zone::Origin::Operator)
+            .map(|zone| zone.id().clone())
+            .collect();
+
+        // Where the journal of each zone stands, with the base of the parent generation where the
+        // journal is the same one.
+        // The marks of the parent, read through the guard that the record names its revision.
+        let parent = match current {
+            Some(current) => {
+                let parent = self.recorded_generation(current)?;
+                if parent.is_none() {
+                    tracing::warn!(
+                        revision = current,
+                        "the record of the running generation cannot be read, so the new one \
+                         marks no journal"
+                    );
+                }
+                parent
+            }
+            None => None,
+        };
+        // A hand edit of a dynamic zone is refused.
+        self.check_hand_edit(&command.payload, parent.as_ref(), files)?;
+        // Such a backslash in a file that the command makes its zone read for the first time;
+        // the files that it writes met the check before the reader. A file that
+        // runs keeps loading.
+        self.check_newly_read(&command.payload, &checked, parent.as_ref())?;
+        // The zones whose `record_expiry` the command turns on or off, judged at their heads once
+        // the journals replay below.
+        let expiry_turns = self.expiry_turns(&command.payload, &checked, parent.as_ref(), files)?;
+        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
+        // A rollback and a restore put back the files of another generation, so neither lets a
+        // journal with history be marked, the parent's lists still hold, and a zone whose journal
+        // is lost under the parent is listed too. A restore submits `Payload::Adopt`
+        // over the generation it put back. Review found both taking the marks of the files, and
+        // then both dropping the parent's lists.
+        let put_back = matches!(command.payload, Payload::Rollback { .. } | Payload::Adopt);
+        // Asked for each zone before the marks. Where the marks follow the parent, they read the
+        // answer, and a zone counted as changed loses its marks. So a parent that cannot answer
+        // refuses there. A rollback and a restore mark nothing from it. Their one reader refuses a
+        // marked zone that changes and whose journal stops, so a changed zone is the cautious
+        // side, and a rollback off a damaged generation still works.
+        let unchanged_zones = zone_ids
+            .iter()
+            .map(|zone| {
+                let unchanged = match self.zone_unchanged(parent.as_ref(), files, zone) {
+                    Ok(unchanged) => unchanged,
+                    Err(UnverifiedParent(error)) if !put_back => return Err(error),
+                    Err(UnverifiedParent(error)) => {
+                        tracing::warn!(
+                            zone = %zone,
+                            error = %error.logged(),
+                            "the zone.toml of the running generation does not verify, so the \
+                             zone counts as changed"
+                        );
+                        false
+                    }
+                };
+                Ok((zone.clone(), unchanged))
+            })
+            .collect::<Result<std::collections::BTreeMap<zone::ZoneId, bool>, CommandError>>()?;
+        let unchanged = |zone: &zone::ZoneId| unchanged_zones.get(zone).copied().unwrap_or(false);
+        // A hand edit of a static zone whose records changed and whose serial is not ahead is
+        // taken, with a warning once the generation is active: a secondary keeps the old records.
+        let unmoved = if is_hand_edit(&command.payload) {
+            self.unmoved_serials(&checked, parent.as_ref(), &unchanged)
+        } else {
+            Vec::new()
+        };
+        // A first revision that cannot be read is not known, so the journal is not marked.
+        let first_revision = |journal: [u8; 16]| {
+            self.control
+                .first_revision(journal)
+                .inspect_err(|error| {
+                    let journal: String =
+                        journal.iter().map(|octet| format!("{octet:02x}")).collect();
+                    tracing::warn!(
+                        %error,
+                        journal,
+                        "the first revision of a journal cannot be read"
+                    );
+                })
+                .ok()
+                .flatten()
+        };
+        // The chain of a zone under the parent, for `generation::marks::marks`: `None`
+        // where the zone has no anchor, and the reason where the ledger cannot answer.
+        let parent_revision = parent.as_ref().map(|parent| parent.revision);
+        let chain_of = |zone: &zone::ZoneId,
+                        marks: Option<&crate::generation::ZoneMarks>,
+                        listed: bool,
+                        header: Option<&zone::journal::Header>| {
+            use crate::generation::marks::ChainError;
+            let revision = parent_revision.ok_or(ChainError::NoGeneration)?;
+            let Some((chain, journals)) = self
+                .chain_of_zone(zone, revision, marks, listed, header)
+                .map_err(ChainError::Chain)?
+            else {
+                return Ok(None);
+            };
+            let pairs = self
+                .known_pairs(zone, &chain, &journals, marks)
+                .map_err(ChainError::Ends)?;
+            let in_place = journals
+                .iter()
+                .any(|journal| journal.journal == chain.current() && journal.row.in_place);
+            Ok(Some(crate::generation::marks::ChainReading {
+                chain,
+                pairs,
+                known: zone_store::journal::lost::Known {
+                    in_place,
+                    waiting: self.waiting_names(zone),
+                },
+            }))
+        };
+        let lineage = match &parent {
+            // No generation runs, or its record cannot be read. The second reaches here only
+            // through a rollback, because the check of the base refuses every other command first.
+            None => crate::generation::marks::Lineage::Unknown,
+            Some(parent) if put_back => crate::generation::marks::Lineage::PutBack {
+                parent,
+                chain_of: &chain_of,
+            },
+            Some(parent) => crate::generation::marks::Lineage::Follow {
+                parent,
+                unchanged: &unchanged,
+                first_revision: &first_revision,
+                chain_of: &chain_of,
+            },
+        };
+        let behind = |journal: [u8; 16], last: u64| self.knows_past(journal, last);
+        let mut marks = crate::generation::marks::marks(&zones_dir, &zone_ids, lineage, &behind);
+        // The file of a checkpoint holds the zone at its head, so the head is its base too, and
+        // the zone is no longer listed.
+        if let Some((zone, head)) = checkpoint {
+            marks.unmarked.retain(|listed| listed != zone.as_str());
+            let checkpointed = crate::generation::ZoneMarks {
+                zone: zone.as_str().to_string(),
+                base: *head,
+                head: *head,
+            };
+            match marks
+                .zones
+                .iter_mut()
+                .find(|marks| marks.zone == zone.as_str())
+            {
+                Some(marks) => *marks = checkpointed,
+                None => marks.zones.push(checkpointed),
+            }
+        }
+        // The thaw makes its own mark the base and the head of its zone, the zone is no longer
+        // listed, and the generation commits the thaw.
+        if let Payload::Thaw { zone, thaw, .. } = &command.payload {
+            self.check_thaw(zone, thaw, files, (current, &command.id))?;
+            let journal = self.journal_outline(zone)?.header.id.octets();
+            let mark = thaw.mark(journal).map_err(|error| {
+                CommandError::Invalid(ConfigError::invalid(
+                    &self.roots.config.path,
+                    "payload",
+                    format!("the thaw of zone {zone} does not write: {error}"),
+                ))
+            })?;
+            marks.unmarked.retain(|listed| listed != zone.as_str());
+            marks.zones.retain(|marks| marks.zone != zone.as_str());
+            marks.zones.push(crate::generation::ZoneMarks {
+                zone: zone.as_str().to_string(),
+                base: mark,
+                head: mark,
+            });
+            marks.thaws = vec![thaw.clone()];
+        }
+        // Each zone as its file with its journal replayed to the head that this generation
+        // records, checked as a set, before anything is staged. A check of the files alone lets
+        // through a `[[forward]]` at a cut that an update already removed.
+        // The rules of a set run here alone, on the set that this generation serves: a rule that
+        // the files break and a journal mends refuses nothing.
+        let (mut snapshot, replay) =
+            self.replay_for_generation(checked, &marks, &|zone| !unchanged(zone), run)?;
+        // The verdict of the clock gate, for a turn on that judges a time against `now`, as the
+        // check of the negative trust anchors above reads it.
+        let clock = self.clock.as_ref().map(|gate| {
+            let wall = std::time::UNIX_EPOCH
+                .checked_add(std::time::Duration::from_secs(
+                    u64::try_from(now).unwrap_or(0),
+                ))
+                .unwrap_or(std::time::UNIX_EPOCH);
+            gate.clock(wall, std::time::Instant::now())
+        });
+        let expiring =
+            self.judge_expiry_turns(expiry_turns, (&snapshot, &marks), revision, (now, clock))?;
+        // The serve gate of the generation: each zone that it brings to serving with new content,
+        // judged against the row of its apex, before anything is staged.
+        let gate = self.judge_generation(
+            &command.payload,
+            (&mut snapshot, &replay),
+            (files, &unchanged),
+            put_back_stops,
+            now,
+        )?;
+        // Each text that it moved goes with the record, so the projection writes over the edit that
+        // the move replaced (`MoveRecord`). So does each move of the running generation that no
+        // projection has landed yet, where this one stages the same text for it: a projection that
+        // failed leaves the edit in the root, and an unrelated generation must not drop the binding
+        // of it.
+        marks.moves = gate.moves.clone();
+        marks
+            .moves
+            .extend(self.unprojected_moves(parent.as_ref(), files, &gate.moves));
+        // The witness says what a judged zone serves, and moves a zone that waits for it, so the
+        // warning of a serial that stays is for a zone that it neither judged nor holds a wait of.
+        let unmoved: Vec<_> = unmoved
+            .into_iter()
+            .filter(|(zone, ..)| {
+                !gate.judged.contains(zone)
+                    && !gate.waits.iter().any(|(waiting, _)| waiting == zone)
+                    && self.witness_wait_of(zone).is_none()
+            })
+            .collect();
+        // The record that the stage writes, at its bound, with the marks it records: a dry run
+        // refuses what the save refuses, before anything is written.
+        let bound = crate::generation::record_bound(
+            revision,
+            current,
+            crate::generation::manifest_of(files),
+            deletions,
+            &marks,
+        )?;
+        crate::generation::admit_record(
+            &self.roots.state.path.join(crate::generation::DIRECTORY),
+            bound,
+        )?;
+        // The room of the set once each zone with updates is checkpointed, on the files and the
+        // zones that this generation serves.
+        let room = match run {
+            Run::Save => zone_files::room::Check::Write(&command.payload),
+            Run::Dry => zone_files::room::Check::Dry,
+        };
+        self.check_generation_room(
+            room,
+            (files, &marks),
+            (&snapshot, &replay),
+            (parent.as_ref(), &unchanged),
+        )?;
+
+        Ok(Judged {
+            snapshot,
+            replay,
+            marks,
+            unmoved,
+            expiring,
+            gate,
+        })
+    }
+}

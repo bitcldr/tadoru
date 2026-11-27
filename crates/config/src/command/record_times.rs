@@ -305,11 +305,12 @@ fn handled(handled: usize) {
     let _ = handled;
 }
 
-impl ConfigManager {
+impl crate::command::Locked<'_> {
     /// Queue `pending`, where the store is ready. Under the lock of the applier, right after the
     /// commit marker of the change.
     pub(super) fn times_queue(&self, pending: Pending) {
         let mut times = self
+            .zone_book()
             .times
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -317,7 +318,9 @@ impl ConfigManager {
             times.pending.push(pending);
         }
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Queue the rows of the frames that zone `id` took, from `before`, the zone before them, to
     /// `after`. One frame gives its own rows. A run of steps that share one time, as the serial
     /// move writes, gives the diff of its ends at that time: each step names the SOA alone, and its
@@ -355,7 +358,9 @@ impl ConfigManager {
         };
         self.times_queue(pending);
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Queue what a generation did to the times of each zone of an operator, from the snapshot
     /// `before` to `after`, with `v0` and `v1` the views before and after it and `at` its time, the
     /// `received_at` of its command. A zone whose version the generation kept keeps its rows;
@@ -412,11 +417,14 @@ impl ConfigManager {
             self.times_queue(Pending::Deleted(id.clone()));
         }
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Whether the store is ready, so that a writer queues.
     pub(super) fn times_ready(&self) -> bool {
         matches!(
-            self.times
+            self.zone_book()
+                .times
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .mode,
@@ -429,6 +437,7 @@ impl ConfigManager {
     #[cfg(test)]
     pub(super) fn times_known(&self, id: &zone::ZoneId) -> Option<Option<Arc<KnownTimes>>> {
         let times = self
+            .zone_book()
             .times
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -442,6 +451,7 @@ impl ConfigManager {
     /// after the commit of its change, so what it changed is not known.
     pub(super) fn times_after_panic(&self) {
         let mut times = self
+            .zone_book()
             .times
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -467,6 +477,7 @@ impl ConfigManager {
     pub(super) fn times_drain(&self) {
         let (store, queued, known) = {
             let times = self
+                .zone_book()
                 .times
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -498,6 +509,7 @@ impl ConfigManager {
         let pending = match queued {
             true => std::mem::take(
                 &mut self
+                    .zone_book()
                     .times
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -516,15 +528,17 @@ impl ConfigManager {
                 // The view of the drain, with the maps after it, which the publish takes up, so the
                 // change builds one view.
                 let times = self
+                    .zone_book()
                     .times
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(after) = view.with_times(times.maps(), times.maps_changed) {
-                    self.view_prepared.store(Some(Arc::new(after)));
+                    self.zone_book().view_prepared.store(Some(Arc::new(after)));
                 }
             }
             Err(_) => {
-                self.times
+                self.zone_book()
+                    .times
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .stop();
@@ -545,6 +559,7 @@ impl ConfigManager {
             return;
         }
         let mut times = self
+            .zone_book()
             .times
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -568,7 +583,9 @@ impl ConfigManager {
             }
         }
     }
+}
 
+impl ConfigManager {
     /// Open the store of the times of the records and judge each point against the zones that the
     /// start serves. The server calls it once, after the replay of the
     /// start published the zones, under the lock of the applier, so its judgment and the first
@@ -588,7 +605,10 @@ impl ConfigManager {
                     "the store of the change times of records does not open, so no record shows \
                      one. The zones answer as before"
                 );
-                self.times
+                self.hold_plain()
+                    .locked()
+                    .zone_book()
+                    .times
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .mode = Mode::Unavailable;
@@ -608,11 +628,13 @@ impl ConfigManager {
         };
         let TimesStart { store, zones, .. } = start;
         let store = Arc::new(store);
-        let judged = match self.built_view() {
+        let judged = match applying.locked().built_view() {
             Some(view) => self.times_judge(&store, &view, zones),
             None => BTreeMap::new(),
         };
-        let mut times = self
+        let mut times = applying
+            .locked()
+            .zone_book()
             .times
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

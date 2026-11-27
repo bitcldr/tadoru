@@ -231,7 +231,7 @@ impl ConfigManager {
     }
 }
 
-impl ConfigManager {
+impl crate::command::Locked<'_> {
     /// Stop zone `id` in this process for `reason`, as the start stops a zone whose journal does
     /// not read: it answers SERVFAIL, takes no change, and the health report names it, until the
     /// process ends. The zone goes to the query path stopped, through its hook. The other zones go
@@ -239,7 +239,8 @@ impl ConfigManager {
     pub(in crate::command) fn stop_zone(&self, id: &zone::ZoneId, reason: &str) {
         let reason: Arc<str> = Arc::from(reason);
         tracing::error!(zone = %id, %reason, "the zone is stopped");
-        self.stopped
+        self.zone_book()
+            .stopped
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id.clone(), Arc::clone(&reason));
@@ -765,7 +766,7 @@ impl crate::command::Locked<'_> {
     }
 }
 
-impl ConfigManager {
+impl crate::command::Locked<'_> {
     /// Settle the row of `of` as `settlement`, the one way every result of this process settles. An
     /// `applied` names the change as it is served, which must be the change of the row: at the
     /// place after the journal before it, under its revision, and the head that the zone serves
@@ -846,7 +847,9 @@ impl ConfigManager {
             }
         }
     }
+}
 
+impl ConfigManager {
     /// The settlement of `of` as owed: the witness of `applied`, then the entry.
     fn owe_settlement(&self, of: &Settling<'_>, settlement: Settlement) -> Settled {
         tracing::error!(command = %of.command, zone = %of.zone, "the ledger did not take the settlement of a change of records");
@@ -891,7 +894,9 @@ impl ConfigManager {
         self.owe(of.zone, OwedResult::new(of.key, of.command.clone(), kind));
         Settled::Owed
     }
+}
 
+impl crate::command::Locked<'_> {
     /// The ledger and this process disagree on the row of `of`, as `what` says: stop its zone,
     /// with its head `Unsettled` at `known`. The next start reads the zone again, and checks each
     /// row against its journal.
@@ -928,7 +933,7 @@ impl ConfigManager {
         id: &zone::ZoneId,
         key: &str,
     ) -> state::RecordKey {
-        let _held = self.hold_applying().unwrap();
+        let held = self.hold_applying().unwrap();
         let revision = self.live.as_ref().unwrap().snapshot().revision;
         let Ok(Bound::Journal(open)) =
             self.bound_reading(id, revision, &std::cell::Cell::new(false))
@@ -949,7 +954,10 @@ impl ConfigManager {
         let settlement = append_refused(&command, "a test refuses the append").unwrap();
         FAULT.with(|fault| fault.set(Some(Fault::BothFail)));
         let of = Settling::new(sent.key(), &command, id, before);
-        assert!(matches!(self.settle(&of, settlement, 120), Settled::Owed));
+        assert!(matches!(
+            held.locked().settle(&of, settlement, 120),
+            Settled::Owed
+        ));
         sent.key()
     }
 }
@@ -1063,8 +1071,8 @@ mod fixture {
                 .manager
                 .held_replays(&applying, Writing::RecordChange, &self.id)
                 .unwrap();
-            let (carried, None) = self
-                .manager
+            let (carried, None) = applying
+                .locked()
                 .room_after(&self.id, (zone, &applied.zone), &applied.change, &published)
                 .unwrap()
             else {
@@ -1086,7 +1094,7 @@ mod fixture {
                     &applied.change,
                 )
                 .unwrap();
-            let served = self.manager.serve_append(
+            let served = applying.locked().serve_append(
                 &self.live,
                 &self.id,
                 zones,
@@ -1228,8 +1236,8 @@ mod stop_tests {
         let row = pending_row(true);
         row.taken.lock().unwrap().clear();
         {
-            let _held = row.manager.hold_applying().unwrap();
-            row.manager.stop_zone(&row.id, "a reason of the test");
+            let held = row.manager.hold_applying().unwrap();
+            held.locked().stop_zone(&row.id, "a reason of the test");
         }
         let other = zone::ZoneId::new("other-test").unwrap();
         let taken = row
@@ -1309,9 +1317,9 @@ mod tests {
             fault: Option<Fault>,
             settlement: Settlement,
         ) -> Settled {
-            let _held = self.manager.hold_applying().unwrap();
+            let held = self.manager.hold_applying().unwrap();
             FAULT.with(|cell| cell.set(fault));
-            self.manager.settle(of, settlement, 120)
+            held.locked().settle(of, settlement, 120)
         }
 
         fn row(&self) -> state::RecordChange {
