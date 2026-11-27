@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use crate::routes::*;
 use axum::body::Body;
+use tadoru_core::Role;
 
 use crate::routes::tests::{
     LOG_OUTER, call, get, patch, served, signed, wait_for_rows, with_started_log,

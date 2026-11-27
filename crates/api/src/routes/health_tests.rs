@@ -7,6 +7,7 @@ use super::*;
 use crate::routes::*;
 use axum::body::Body;
 use axum::http::Request;
+use tadoru_core::Role;
 use tower::ServiceExt as _;
 
 use crate::routes::tests::{

@@ -1,0 +1,378 @@
+//! The routes of `/api/session`: a login, the read of the session, and a logout.
+
+use axum::Json;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::IntoResponse;
+use tadoru_core::UnixSeconds;
+
+use super::accounts::forgetting;
+use super::first_admin::Checked;
+use super::login::{ABSENT_VERIFIER, busy_hashing, failed_login, waiting_to_hash};
+use super::{AccountRole, Identity, now_seconds};
+use crate::problem::Problem;
+use crate::{ApiState, auth};
+
+/// What a login is asked for.
+// Its `Debug` shows neither the name nor the password.
+#[derive(serde::Deserialize, utoipa::ToSchema)]
+pub struct Login {
+    /// The name the account logs in with.
+    pub user: String,
+    /// The password. A wrong one costs the same time as a name that does not exist.
+    pub password: String,
+}
+
+impl std::fmt::Debug for Login {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Login")
+            .field("user", &"<redacted>")
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+/// Log in, and get a session cookie.
+///
+/// Open: no credentials, because this is where credentials are presented.
+#[utoipa::path(
+    post,
+    path = "/api/session",
+    tag = "session",
+    security(),
+    request_body(content = Login, example = json!({"user": "alice", "password": "a long enough passphrase"})),
+    responses(
+        (status = 200, body = Identity, description = "Logged in, with the cookie set. The answer carries `Cache-Control: no-store` and `Vary: Cookie`", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309", "expires_at": 1789166216})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
+        (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "Those are not credentials this server knows"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts for that name from this caller. The count is per caller, so one caller cannot lock a name out for another"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed. The answer names no cause, and the log of the server says why"),
+    ),
+)]
+pub(super) async fn log_in(
+    State(state): State<ApiState>,
+    crate::FromDoor(door): crate::FromDoor,
+    crate::auth::FromPeer(from): crate::auth::FromPeer,
+    crate::guard::Client(address): crate::guard::Client,
+    crate::problem::Body(asked): crate::problem::Body<Login>,
+) -> axum::response::Response {
+    let now = UnixSeconds::new(now_seconds());
+    let name = asked.user.trim().to_string();
+    // The caller and the name together, rather than the name alone. A limiter keyed on the
+    // name is a way to lock somebody out: ten wrong passwords for a name you do not own
+    // refuse that name to whoever does. The kernel says which uid asked and a caller cannot
+    // claim one, so a guess costs the guesser their own bucket. Found by review.
+    //
+    // The kernel's word rather than the decision `FromSocket` carries. That decision holds two
+    // uids, and the group an operator grants this socket to is larger, so keying on it left
+    // every other member of the group sharing one bucket per name. Review found that as well.
+    //
+    // A connection whose uid nothing could read shares one bucket per name, which is what every
+    // caller did before. On a TCP door the client of `Remote` takes the place of the uid, with
+    // the keys of its address as well.
+    let guessing = match (address, from) {
+        (Some(_), _) => format!("user {name}"),
+        (None, Some(local)) => format!("uid:{} {name}", local.uid),
+        (None, None) => format!("unknown {name}"),
+    };
+    // A check before the wait, so a stranger past a limit costs no hash, and the reservation
+    // after it, so the logins that wait hold no room of the tries in flight.
+    let keys = crate::auth::Key::of(crate::auth::Class::Login, address, &guessing);
+    if let Err(problem) = state.attempts.check(&keys) {
+        return problem.into_response();
+    }
+
+    // One read, of one row. The role and the verifier are the same object now,
+    // so a login cannot see one of them and miss the other. It goes through the
+    // places of the reads before the permit of the hash, so a stalled store answers 503 and
+    // holds no permit of the hash. Every name is read, so the time tells nothing.
+    let user = name.clone();
+    let account = match auth::read(&state, move |store| store.account_named(&user)).await {
+        Ok(Ok(account)) => account,
+        // A stranger reads these answers, so the cause goes to the log.
+        Ok(Err(error)) => {
+            tracing::error!(target: "api::routes", %error, "the account of a login could not be read");
+            return failed_login("The account could not be read").into_response();
+        }
+        Err(problem) if problem.status == StatusCode::SERVICE_UNAVAILABLE.as_u16() => {
+            return problem.into_response();
+        }
+        Err(problem) => {
+            tracing::error!(target: "api::routes", detail = %problem.detail, "the account of a login could not be read");
+            return failed_login("The account could not be read").into_response();
+        }
+    };
+    let password = tadoru_core::Secret::new(asked.password);
+    // A permit before the hash, because argon2id asks for 19 MiB each time and a
+    // caller can start as many logins as they like. Found by review.
+    let Some(permit) = waiting_to_hash(&state).await else {
+        return busy_hashing().into_response();
+    };
+    let attempt = match state.attempts.allow(&keys) {
+        Ok(attempt) => attempt,
+        Err(problem) => return problem.into_response(),
+    };
+    // The id and the name of the stored account, which the count of the account and the line of
+    // a failed login name. The typed name is text of the caller, so the line never holds it.
+    let stored = account
+        .as_ref()
+        .map(|found| (found.id.clone(), found.name.clone()));
+    let checked = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        // A name with no account, or an account with no password, is hashed against a
+        // verifier of our own, so the answer takes as long as a real one. Without
+        // this, a name that does not exist answers at once and a probe learns which
+        // names do.
+        let verifier = account
+            .as_ref()
+            .and_then(|account| account.verifier.clone())
+            .unwrap_or_else(|| ABSENT_VERIFIER.clone());
+        // A verifier this build cannot read is a damaged row, not a wrong password, and the
+        // operator must learn of it, so the cause goes to the log. The caller gets the answer
+        // of a wrong password, because a different one tells a stranger which names have an
+        // account. The password is then checked against the verifier of our own, so the
+        // damage costs a full hash and the time does not tell either.
+        let matched = match tadoru_core::verify_password(&password, &verifier) {
+            Ok(matched) => matched,
+            Err(problem) => {
+                let _ = tadoru_core::verify_password(&password, &ABSENT_VERIFIER);
+                return Err(Checked::Damaged {
+                    account: account.map(|account| account.name).unwrap_or_default(),
+                    problem: problem.to_string(),
+                });
+            }
+        };
+        Ok::<Option<state::Account>, Checked>(account.filter(|_| matched))
+    })
+    .await;
+
+    let account = match checked {
+        Ok(Ok(account)) => account,
+        // Logged here, answered below as a wrong password. The name is the stored row's, and the
+        // typed name is in no line.
+        Ok(Err(Checked::Damaged { account, problem })) => {
+            tracing::error!(
+                target: "api::routes",
+                %account,
+                %problem,
+                "a stored password verifier is not one this build can read"
+            );
+            None
+        }
+        Err(error) => {
+            tracing::error!(target: "api::routes", error = %crate::problem::ended(&error), "the account of a login could not be read");
+            return failed_login("The account could not be read").into_response();
+        }
+    };
+
+    let Some(account) = account.filter(|account| account.can_log_in()) else {
+        attempt.failed();
+        let stored = stored
+            .as_ref()
+            .map(|(id, name)| (id.as_str(), name.as_str()));
+        state.attempts.account_failed(stored);
+        // The client on a TCP door, and the uid on the socket. Never the password, and never
+        // the typed name: the name of the stored account where the login found one, and "an
+        // unknown name" where it found none.
+        let uid = from.map(|local| local.uid);
+        tracing::info!(
+            target: "api::routes",
+            ?door,
+            client = address.map(tracing::field::display),
+            uid,
+            user = stored.map_or("an unknown name", |(_, name)| name),
+            "a login failed"
+        );
+        return Problem::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+            "Those are not credentials this server knows",
+            "the name or the password is wrong",
+        )
+        .into_response();
+    };
+    attempt.succeeded();
+
+    let (presented, whole) = tadoru_core::Presented::generate();
+    let csrf = tadoru_core::Secret::generate(32);
+    let session = state::Session {
+        id: presented.id.clone(),
+        verifier: tadoru_core::hash_token(&presented.secret),
+        account: account.id.clone(),
+        csrf: csrf.expose().to_string(),
+        created_at: now,
+        expires_at: UnixSeconds::new(now.value().saturating_add(auth::SESSION_LIFETIME)),
+    };
+    // Only while the account's verifier is still the one this login checked. A
+    // password reset can land between the hash above and this write, and it deletes
+    // the sessions: without the check, this then writes one made with the password the
+    // reset replaced. Found by review.
+    let Some(expected) = account.verifier.as_deref() else {
+        return Problem::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+            "Those are not credentials this server knows",
+            "the name or the password is wrong",
+        )
+        .into_response();
+    };
+    let started = {
+        let auth = std::sync::Arc::clone(&state.auth);
+        let session = session.clone();
+        let expected = expected.to_string();
+        tokio::task::spawn_blocking(move || auth.start_session(&session, &expected)).await
+    };
+    match started {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => {
+            return Problem::new(
+                StatusCode::UNAUTHORIZED,
+                "unauthenticated",
+                "That password was changed while you were logging in",
+                "log in again with the password it was changed to",
+            )
+            .into_response();
+        }
+        Ok(Err(error)) => {
+            tracing::error!(target: "api::routes", %error, "the session of a login could not be started");
+            return failed_login("The session could not be started").into_response();
+        }
+        Err(error) => {
+            tracing::error!(target: "api::routes", error = %crate::problem::ended(&error), "the task that starts the session of a login did not finish");
+            return failed_login("The session could not be started").into_response();
+        }
+    }
+    // Housekeeping, not enforcement: the read refuses an expired session, and this
+    // keeps the table from growing for ever.
+    // The sessions that have run out, on the way past. Not worth its own request and
+    // not worth the request thread either.
+    {
+        let auth = std::sync::Arc::clone(&state.auth);
+        tokio::task::spawn_blocking(move || {
+            let _ = auth.prune_sessions(now);
+        });
+    }
+
+    let cookie = auth::session_cookie(door, whole.expose(), auth::SESSION_LIFETIME);
+    (
+        [
+            (header::SET_COOKIE, cookie),
+            (header::VARY, String::from("Cookie")),
+        ],
+        Json(Identity {
+            id: account.id,
+            user: account.name,
+            role: AccountRole::from(account.role),
+            csrf: Some(csrf.expose().to_string()),
+            expires_at: Some(session.expires_at),
+        }),
+    )
+        .into_response()
+}
+
+/// The session of the cookie, read back, so a page that reloads keeps its session.
+///
+/// Role: any role, with a session cookie. The read does not move the end of the session. A bearer
+/// token is refused, because it has no session, and the socket proves nobody here.
+#[utoipa::path(
+    get,
+    path = "/api/session",
+    tag = "session",
+    security(("session" = [])),
+    params(
+        ("cookie" = String, Header, description = "The session cookie, as `tadoru_session=<id>.<secret>`. This route is for a cookie only"),
+    ),
+    responses(
+        (status = 200, body = Identity, description = "The session of the cookie, with its forgery token and its end. The answer carries `Cache-Control: no-store` and `Vary: Cookie`", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309", "expires_at": 1789166216})),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A bearer token was sent, and this route reads a cookie's session"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No session: no cookie, a cookie this server does not know, or a session that ended"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the store failed"),
+    ),
+)]
+pub(super) async fn read_session(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    client: crate::guard::Client,
+) -> axum::response::Response {
+    let (caller, session) = match auth::current_session(&state, &headers, client, now_seconds).await
+    {
+        Ok(found) => found,
+        Err(problem) => return problem.into_response(),
+    };
+    (
+        [(header::VARY, "Cookie")],
+        Json(Identity {
+            id: caller.id,
+            user: caller.name,
+            role: AccountRole::from(caller.role),
+            csrf: Some(session.csrf),
+            expires_at: Some(session.expires_at),
+        }),
+    )
+        .into_response()
+}
+
+/// End this session.
+///
+/// Role: any role, and your own session only. For a cookie rather than a bearer
+/// token.
+#[utoipa::path(
+    delete,
+    path = "/api/session",
+    tag = "session",
+    security(("session" = [])),
+    params(
+        ("cookie" = String, Header, description = "The session cookie, as `tadoru_session=<id>.<secret>`. This route is for a cookie only"),
+        ("x-csrf-token" = String, Header, description = "The forgery token the login answered with. Required here, because another site must not be able to log somebody out"),
+    ),
+    responses(
+        (status = 204, description = "The session is over"),
+        (status = 400, body = Problem, content_type = "application/problem+json", description = "A bearer token was sent, and this route ends a cookie's session"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No session to end"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "The session's forgery token is missing or wrong"),
+        (status = 500, body = Problem, content_type = "application/problem+json", description = "Ending the session failed"),
+        (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+    ),
+)]
+pub(super) async fn log_out(
+    State(state): State<ApiState>,
+    crate::FromDoor(door): crate::FromDoor,
+    headers: HeaderMap,
+    client: crate::guard::Client,
+) -> axum::response::Response {
+    // Not `writer`: ending your own session is not a configuration change, and a
+    // viewer who could not log out would be a viewer who cannot stop being logged
+    // in. It still needs the forgery token, because another site must not be able
+    // to log somebody out. Found by review.
+    let caller = match auth::self_service(&state, &headers, client, now_seconds).await {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    if caller.how != auth::How::Session {
+        return auth::not_a_session().into_response();
+    }
+
+    if let Some(id) = auth::session_id(&headers)
+        && let Err(error) = forgetting(&state, &id).await
+    {
+        return Problem::storage("Ending the session failed", error).into_response();
+    }
+    // The cookie goes as well, or the browser keeps sending one that is dead.
+    (
+        StatusCode::NO_CONTENT,
+        [(header::SET_COOKIE, auth::session_cookie(door, "", 0))],
+    )
+        .into_response()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "account_failures_tests.rs"]
+mod account_failures_tests;
+
+#[cfg(test)]
+#[path = "session_tests.rs"]
+mod tests;

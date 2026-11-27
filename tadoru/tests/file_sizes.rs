@@ -48,7 +48,6 @@ const TEST_BAR: usize = 1_000;
 
 /// The files that pass the production bar, each with its production lines of today as its ceiling.
 const PRODUCTION: &[(&str, usize)] = &[
-    ("crates/api/src/routes.rs", 3981),
     ("crates/config/src/command.rs", 7702),
     ("crates/config/src/command/journal/updates.rs", 5291),
     ("crates/config/src/server.rs", 3055),

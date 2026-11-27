@@ -4,6 +4,7 @@ use super::*;
 use crate::routes::*;
 use axum::body::Body;
 use axum::http::Request;
+use tadoru_core::Role;
 
 use crate::Blocking;
 use crate::routes::tests::{call, get, served, signed};

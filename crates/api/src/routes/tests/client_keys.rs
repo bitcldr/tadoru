@@ -251,7 +251,7 @@ async fn a_tcp_request_with_no_peer_fails_closed() {
 }
 
 /// A login of `user` with `password` through the test peer, which names `client`.
-pub(super) fn log_in_through(client: &str, user: &str, password: &str) -> Request<Body> {
+pub(in crate::routes) fn log_in_through(client: &str, user: &str, password: &str) -> Request<Body> {
     Request::builder()
         .method("POST")
         .uri("/api/session")

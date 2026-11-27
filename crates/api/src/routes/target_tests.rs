@@ -14,15 +14,19 @@ use super::tests::{call, redeem_as, signed};
 /// The target that the events of these files keep.
 const TARGET: &str = "api::routes";
 
-/// The files under `src/` whose events keep [`TARGET`]: `routes.rs` and the files that its routes
+/// The files under `src/` whose events keep [`TARGET`]: the files that the routes of `routes.rs`
 /// moved into. Each one must be there and hold at least one event.
 const FILES: &[&str] = &[
-    "routes.rs",
+    "routes/accounts.rs",
     "routes/blocking_sources.rs",
     "routes/blocking_state.rs",
     "routes/files.rs",
+    "routes/first_admin.rs",
     "routes/health.rs",
+    "routes/queries.rs",
     "routes/revisions.rs",
+    "routes/session.rs",
+    "routes/tokens.rs",
 ];
 
 /// The levels of an event of `tracing`.

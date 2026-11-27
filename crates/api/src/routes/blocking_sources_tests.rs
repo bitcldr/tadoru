@@ -2,6 +2,7 @@
 
 use crate::routes::*;
 use axum::body::Body;
+use tadoru_core::Role;
 use tower::ServiceExt as _;
 
 use crate::Blocking;
