@@ -5,6 +5,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use tadoru_core::UnixMillis;
+
 use super::gate::{self, Gate, Point};
 use super::*;
 use crate::QueryFacts;

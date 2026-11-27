@@ -1,5 +1,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::sync::atomic::AtomicU64;
+
+use rusqlite::params;
+use tadoru_core::{ClientName, UnixMillis};
+
 use super::*;
 use crate::testing as t;
 use crate::writer::{Sink, Work, drain, write_and_clear};

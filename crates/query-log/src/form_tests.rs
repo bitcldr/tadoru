@@ -5,6 +5,7 @@
 
 use std::net::IpAddr;
 
+use rusqlite::params;
 use rusqlite::types::Value;
 
 use super::gate::{self, Gate, Point};

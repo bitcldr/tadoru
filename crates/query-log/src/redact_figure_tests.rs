@@ -3,6 +3,10 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::sync::atomic::AtomicU64;
+
+use rusqlite::params;
+
 use super::live_tests::{HOUR, Log, asked, log};
 use super::room::redaction::shape;
 use super::room::redaction::tests::{backlog_of, pages_of_a_list, quick_figure};

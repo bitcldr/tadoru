@@ -17,7 +17,8 @@ use crate::{recount_tests, stall_tests};
 /// out of it, so that the lines keep the target that `manual/server/observability.md` names.
 const TARGET: &str = "state::telemetry";
 
-/// [`prune`] beside the log that the snapshot of a fold holds, with no budget of time.
+/// The test helper `prune` of `lib.rs`, beside the log that the snapshot of a fold holds, with no
+/// budget of time.
 ///
 /// On the disk the size is the pages in use alone, and the write-ahead log does not count.
 /// A delete never makes a log that a reader holds smaller: it writes a frame for each page

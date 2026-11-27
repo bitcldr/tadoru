@@ -4,6 +4,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use rusqlite::params;
+
 use super::live::Live;
 use super::live_tests::{HOUR, Log, NOW, asked, log, log_with};
 use super::recount::Recount;

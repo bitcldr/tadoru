@@ -7,6 +7,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use rusqlite::params;
+
 use super::gate::{Reported, Room, TempApart};
 use super::live_tests::{HOUR, Log, NOW, log};
 use super::redact_figure_tests::{filled, questions};

@@ -6,6 +6,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use rusqlite::{OptionalExtension, params};
+
 use super::counted::{Counts, flush};
 use super::kept::{HourKept, RangeKept};
 use super::live::Live;

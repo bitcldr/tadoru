@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
+use rusqlite::{OptionalExtension, params};
 
 use super::live::Live;
 use super::live_tests::{HOUR, Log, asked, log, log_in};

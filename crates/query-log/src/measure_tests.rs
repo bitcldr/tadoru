@@ -8,6 +8,8 @@
 
 use std::time::Instant;
 
+use rusqlite::params;
+
 use super::live_tests::{HOUR, NOW, log};
 use super::recount::Recount;
 use super::share::{hold_lists, lists_bytes, measures};

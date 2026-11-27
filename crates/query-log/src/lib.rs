@@ -37,16 +37,12 @@ use std::time::{Duration, Instant};
 
 use dns_proto::InfoCode;
 use rusqlite::Connection;
-#[cfg(test)]
-use rusqlite::OptionalExtension;
-#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+#[cfg(all(debug_assertions, feature = "test-support"))]
 use rusqlite::params;
 use sqlite_base::error;
 #[cfg(test)]
 use std::sync::atomic::AtomicU64;
 use tadoru_core::Transport;
-#[cfg(test)]
-use tadoru_core::{ClientName, UnixMillis};
 
 pub use crate::error::StoreError;
 #[cfg(test)]

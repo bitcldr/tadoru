@@ -4,6 +4,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use rusqlite::params;
+
 use super::live_tests::{HOUR, log};
 use super::redact_figure_tests::{filled, header, questions};
 use super::room::redaction::Found;

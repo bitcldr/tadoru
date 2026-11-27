@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
+use rusqlite::params;
 
 use super::bands::{Band, Bands, EDGES_US, nearest_rank};
 use super::live_tests::{HOUR, NOW, asked, log, log_with};

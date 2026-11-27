@@ -7,6 +7,8 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use rusqlite::params;
+
 use super::gate::{Reported, Room, TempApart};
 use super::live_tests::{HOUR, Log, asked, log};
 use super::redact_figure_tests::filled;

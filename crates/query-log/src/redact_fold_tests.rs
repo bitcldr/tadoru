@@ -4,6 +4,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use rusqlite::params;
+
 use super::gate::{Reported, Room};
 use super::live_tests::{HOUR, Log, asked, log};
 use super::redact_room_tests::{long_named, redact, redact_redacting, redactions, root, sizes};

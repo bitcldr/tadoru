@@ -5,8 +5,11 @@
 
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
 
 use rand::{Rng as _, SeedableRng as _};
+use rusqlite::params;
+use tadoru_core::ClientName;
 
 use super::admit::{self, Admission, Budget, Kind, Measure, hook};
 use super::mount::{Figures, fake};

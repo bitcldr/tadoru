@@ -7,6 +7,8 @@
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
+use rusqlite::params;
+
 use super::admit::{self, hook};
 use super::gate::{Gate, Point};
 use super::mount::{Figures, fake};

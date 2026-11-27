@@ -21,6 +21,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use rusqlite::params;
+
 use super::live_tests::{HOUR, log};
 use super::*;
 use crate::fold::{Counted, HourFold, LARGEST_CODE, LARGEST_TYPE, Marks, write_folds};

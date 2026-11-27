@@ -3,6 +3,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use rusqlite::OptionalExtension;
+use tadoru_core::UnixMillis;
+
 use super::bands::*;
 use super::live_tests::{HOUR, asked, log};
 use super::*;

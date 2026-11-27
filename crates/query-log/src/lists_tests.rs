@@ -3,6 +3,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use rusqlite::params;
+use tadoru_core::UnixMillis;
+
 use super::*;
 use crate::QueryFacts;
 use crate::prune::buckets::prune_buckets_before;

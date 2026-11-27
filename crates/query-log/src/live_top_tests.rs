@@ -6,6 +6,8 @@
 
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
+use rusqlite::params;
+use tadoru_core::UnixMillis;
 
 use super::live::HourState;
 use super::live_tests::{EVERY, HOUR, Log, NOW, asked, log, log_with};

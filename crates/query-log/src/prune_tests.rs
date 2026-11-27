@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use rusqlite::params;
+
 use super::prune::{Known, Pruned, Pruning, in_a_pass, pass};
 use super::recount::Recount;
 use super::share::{Lists, hold_lists};

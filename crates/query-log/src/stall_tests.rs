@@ -9,6 +9,8 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
+use rusqlite::params;
+
 use super::folding_tests::prune_now;
 use super::prune::Pruning;
 use super::*;

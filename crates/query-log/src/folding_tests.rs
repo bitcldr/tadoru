@@ -8,6 +8,8 @@
 
 use std::time::Duration;
 
+use rusqlite::OptionalExtension;
+
 use super::folding::Folding;
 use super::live_tests::{HOUR, Log, asked, log};
 use super::*;

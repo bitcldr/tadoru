@@ -5,6 +5,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use rusqlite::{OptionalExtension, params};
+
 use super::live::Known;
 use super::*;
 use crate::QueryFacts;
