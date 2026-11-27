@@ -21,6 +21,7 @@ mod outline;
 mod prunes;
 mod recovery;
 mod remakes;
+mod replay_of_one;
 mod rollbacks;
 mod room_of_set;
 mod rules;
