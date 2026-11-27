@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use dns_proto::Serial;
 use tadoru_core::ChangeOrigin;
 
+use crate::command::StoppedHandle;
 use crate::command::ZonesHandle;
 use crate::command::journal::updates::{Head, ZoneRecord};
 use crate::command::witness::{ThawCause, ThawJudged};
@@ -1061,7 +1062,9 @@ impl ConfigManager {
                 (zone, thaw.clone(), why)
             }))
     }
+}
 
+impl StoppedHandle<'_> {
     /// The thaws of the record of `revision` in the ledger of this manager that the journals of its
     /// state root do not hold, for a restore. After its files, the revision that a restore puts
     /// back is the running one, and a thaw of its record that its journal does not hold refuses the
@@ -1081,17 +1084,18 @@ impl ConfigManager {
     ///
     /// A read of the ledger that fails.
     pub fn unheld_thaws_of(
-        &self,
+        self,
         revision: u64,
         here: &ConfigManager,
     ) -> Result<Vec<(zone::ZoneId, Option<u64>)>, CommandError> {
-        let Some(record) = self.recorded_generation(revision)? else {
+        let Some(record) = self.manager.recorded_generation(revision)? else {
             return Ok(Vec::new());
         };
         Ok(self
+            .manager
             .unheld_thaws(revision, &record)
             .into_iter()
-            .filter(|(zone, _, _)| self.journal_here(zone))
+            .filter(|(zone, _, _)| self.manager.journal_here(zone))
             .map(|(zone, thaw, reading)| {
                 let marks = record
                     .journals
@@ -1109,7 +1113,9 @@ impl ConfigManager {
             })
             .collect())
     }
+}
 
+impl ConfigManager {
     /// Whether a file stands at the journal of `zone` here, whatever it holds.
     fn journal_here(&self, zone: &zone::ZoneId) -> bool {
         std::fs::symlink_metadata(self.journal_path(zone)).is_ok()

@@ -7,7 +7,7 @@ use super::ConfigManager;
 
 /// The zones of a manager: their journals, with the checkpoints, the freezes and the thaws, the
 /// updates and the changes of records that the journals take, the view of the zones and the times
-/// of their records. What runs with the server stopped is not here.
+/// of their records. What runs with the server stopped is behind [`StoppedHandle`].
 #[derive(Clone, Copy)]
 pub struct ZonesHandle<'a> {
     pub(in crate::command) manager: &'a ConfigManager,
@@ -22,6 +22,14 @@ pub struct WitnessHandle<'a> {
     pub(in crate::command) manager: &'a ConfigManager,
 }
 
+/// What runs with the server stopped, under the lock of the state root: the cut, the remake and the
+/// statement of a zone, a checkpoint, and the reads of a restore. A method that runs with the server
+/// stopped is filed here, except the commands of the witness, which are behind [`WitnessHandle`].
+#[derive(Clone, Copy)]
+pub struct StoppedHandle<'a> {
+    pub(in crate::command) manager: &'a ConfigManager,
+}
+
 impl ConfigManager {
     /// The zones of this manager.
     pub const fn zones(&self) -> ZonesHandle<'_> {
@@ -32,8 +40,14 @@ impl ConfigManager {
     pub const fn witness(&self) -> WitnessHandle<'_> {
         WitnessHandle { manager: self }
     }
+
+    /// What runs on this manager with the server stopped.
+    pub const fn stopped(&self) -> StoppedHandle<'_> {
+        StoppedHandle { manager: self }
+    }
 }
 
 // Each handle is one borrow, so a call through it costs what a call on the manager costs.
 const _: () = assert!(size_of::<ZonesHandle<'static>>() == size_of::<&ConfigManager>());
 const _: () = assert!(size_of::<WitnessHandle<'static>>() == size_of::<&ConfigManager>());
+const _: () = assert!(size_of::<StoppedHandle<'static>>() == size_of::<&ConfigManager>());

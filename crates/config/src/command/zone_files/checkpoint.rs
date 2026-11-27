@@ -13,6 +13,7 @@ pub use zone_store::journal::prune::{
 
 use tadoru_core::ChangeOrigin;
 
+use crate::command::StoppedHandle;
 use crate::command::UpdateFailed;
 use crate::command::ZonesHandle;
 use crate::command::journal::updates::{Head, ReadFor};
@@ -46,7 +47,7 @@ pub struct HandCheckpoint {
     pub layout_kept: Option<bool>,
 }
 
-/// What [`ConfigManager::checkpoint_with_server_stopped`] did, and what the person who asked is
+/// What [`StoppedHandle::checkpoint_with_server_stopped`] did, and what the person who asked is
 /// told.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoppedCheckpoint {
@@ -253,7 +254,9 @@ impl ConfigManager {
             },
         }
     }
+}
 
+impl StoppedHandle<'_> {
     /// [`ZonesHandle::checkpoint`] with the server stopped, for `tadoru zone checkpoint`. The
     /// manager is one that the command line opened with a live pointer of its own, which nothing
     /// published into, and with no hook of a server.
@@ -271,24 +274,24 @@ impl ConfigManager {
     /// fits. Where that serve fails, the live pointer stays empty, the room is none,
     /// and a checkpoint that is made writes the export. The answer says so.
     pub fn checkpoint_with_server_stopped(
-        &self,
+        self,
         zone: &zone::ZoneId,
         origin: ChangeOrigin,
         now: i64,
     ) -> Result<StoppedCheckpoint, CommandError> {
         let stopped = |reason: &str| {
             CommandError::Invalid(ConfigError::invalid(
-                &self.roots.config.path,
+                &self.manager.roots.config.path,
                 "configuration",
                 reason,
             ))
         };
-        let Some(live) = &self.live else {
+        let Some(live) = &self.manager.live else {
             return Err(stopped(
                 "this manager has no live pointer to serve the running revision into",
             ));
         };
-        if let Some(refused) = self.serving_refusal(live) {
+        if let Some(refused) = self.manager.serving_refusal(live) {
             return Err(refused);
         }
         #[cfg(test)]
@@ -298,19 +301,21 @@ impl ConfigManager {
         // Right after the lock: the same check again, so a writer that published while this waited
         // for the lock is seen before anything is tried, then a zone that owes the result of a
         // change of records, and then the try of every other result.
-        let mut tried = self.hold_applying_tried_for(zone, live)?;
-        self.nothing_unfinished(zone, ". Start the server once, stop it, and run this again")?;
-        let current = self.verified_current()?;
+        let mut tried = self.manager.hold_applying_tried_for(zone, live)?;
+        self.manager
+            .nothing_unfinished(zone, ". Start the server once, stop it, and run this again")?;
+        let current = self.manager.verified_current()?;
         let Some(revision) = current else {
-            return Err(refused(self, zone, "no revision runs"));
+            return Err(refused(self.manager, zone, "no revision runs"));
         };
         let record = self
+            .manager
             .recorded_generation(revision)?
-            .ok_or_else(|| refused(self, zone, "the running revision has no record"))?;
-        let edits = self.edits_in_root(&record)?;
+            .ok_or_else(|| refused(self.manager, zone, "the running revision has no record"))?;
+        let edits = self.manager.edits_in_root(&record)?;
         if let Some(first) = edits.first() {
             return Err(refused(
-                self,
+                self.manager,
                 zone,
                 &format!(
                     "the config root holds an edit that revision {revision} does not hold, in {} \
@@ -322,6 +327,7 @@ impl ConfigManager {
             ));
         }
         let new = self
+            .manager
             .roots
             .state
             .path
@@ -330,7 +336,7 @@ impl ConfigManager {
             .join(format!("{FILE}.new"));
         if std::fs::symlink_metadata(&new).is_ok() {
             return Err(refused(
-                self,
+                self.manager,
                 zone,
                 &format!(
                     "a writer of its journal left {}, which the next start finishes or moves \
@@ -348,17 +354,18 @@ impl ConfigManager {
         // refusal there would spend a revision. It runs here on the running revision first, which
         // the checkpoint changes in one `records.zone` alone. Review found the refusal after a
         // write.
-        if let Some(preflight) = &self.preflight {
+        if let Some(preflight) = &self.manager.preflight {
             let snapshot = match unserved {
                 None => live.snapshot(),
                 Some(_) => std::sync::Arc::new(
-                    self.snapshot_of(revision)?
+                    self.manager
+                        .snapshot_of(revision)?
                         .serve(std::sync::Arc::new(zone::Zones::default())),
                 ),
             };
             if let Err(problem) = preflight.preflight(&snapshot) {
                 return Err(refused(
-                    self,
+                    self.manager,
                     zone,
                     &format!(
                         "revision {revision} does not pass the checks of this machine, and the \
@@ -367,7 +374,7 @@ impl ConfigManager {
                 ));
             }
         }
-        let (checkpointed, layout_kept) = self.checkpoint_kept(
+        let (checkpointed, layout_kept) = self.manager.checkpoint_kept(
             tried.generation(),
             zone,
             now,
@@ -382,7 +389,9 @@ impl ConfigManager {
             unserved,
         })
     }
+}
 
+impl ConfigManager {
     /// The refusal of the checkpoint with the server stopped on a manager that serves a server: one
     /// with a hook of a server, or whose live pointer holds a published revision.
     pub(in crate::command) fn serving_refusal(

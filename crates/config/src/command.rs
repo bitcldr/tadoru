@@ -414,7 +414,7 @@ pub use crate::command::journal::updates::{
 };
 pub use crate::command::journal::{acme, record_answer, record_change, record_submit};
 pub(in crate::command) use applying::Locked;
-pub use handles::{WitnessHandle, ZonesHandle};
+pub use handles::{StoppedHandle, WitnessHandle, ZonesHandle};
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use hooks::{
     hold_witness_for_tests, note_due_for_tests, publish_view_for_tests,
@@ -562,7 +562,7 @@ pub struct ConfigManager {
     /// The freeze that stands of each zone, read from its journal at the start and kept for each
     /// generation.
     /// It stays out of the book of the zones: the trace of a journal reaches it with no gate, in
-    /// [`ConfigManager::stubs_at_restore`] and in the read of a zone (`holds_journal_trace`).
+    /// [`StoppedHandle::stubs_at_restore`] and in the read of a zone (`holds_journal_trace`).
     frozen: Mutex<std::collections::HashMap<zone::ZoneId, zone::journal::Frozen>>,
     /// The state of each zone with the live snapshot, which the applier publishes as it lets its
     /// lock go, so a reader of the zones takes no lock (`command/view.rs`).
@@ -572,7 +572,7 @@ pub struct ConfigManager {
     /// a generation. From then on the map is what a writer of the files of a zone reads, rather
     /// than the journal (`command/zone_files/freeze.rs`).
     /// It stays out of the book of the zones: the trace of a journal reaches it with no gate, in
-    /// [`ConfigManager::stubs_at_restore`] and in the read of a zone (`holds_journal_trace`).
+    /// [`StoppedHandle::stubs_at_restore`] and in the read of a zone (`holds_journal_trace`).
     frozen_read: std::sync::atomic::AtomicBool,
     /// Each wait of the files of a zone that a pass of the watcher logged, by the zone and what
     /// they wait for: the sequence of a freeze, a journal that did not say, or a doubt of the

@@ -16,6 +16,7 @@ pub(super) fn decide(
 ) -> Result<StatementDecision, JournalCommandError> {
     ConfigManager::open(&roots_of(dir))
         .unwrap()
+        .stopped()
         .decide_statement(&super::waits::example(), stated, AT)
 }
 

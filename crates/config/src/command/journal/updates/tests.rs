@@ -3998,13 +3998,17 @@ fn stopped_manager(dir: &tempfile::TempDir) -> (ConfigManager, Arc<Live>) {
     (manager, live)
 }
 
-/// The checkpoint with the server stopped, as [`ConfigManager::checkpoint_with_server_stopped`]
+/// The checkpoint with the server stopped, as [`crate::StoppedHandle::checkpoint_with_server_stopped`]
 /// makes it for `example-test`.
 fn stopped_checkpoint(
     manager: &ConfigManager,
     now: i64,
 ) -> Result<crate::StoppedCheckpoint, crate::CommandError> {
-    manager.checkpoint_with_server_stopped(&example_test(), crate::command::tests::by_hand(), now)
+    manager.stopped().checkpoint_with_server_stopped(
+        &example_test(),
+        crate::command::tests::by_hand(),
+        now,
+    )
 }
 
 /// A checkpoint with the server stopped asks the barrier of a change of records before any
@@ -4882,7 +4886,10 @@ fn a_zone_past_its_limit_of_bytes_is_due_and_counts_from_its_checkpoint() {
         1,
         "the journal is lost past the checkpoint"
     );
-    let RemakeDecision::Remake(remake) = stopped(&dir).decide_remake(&example_test()).unwrap()
+    let RemakeDecision::Remake(remake) = stopped(&dir)
+        .stopped()
+        .decide_remake(&example_test())
+        .unwrap()
     else {
         panic!("a remake is decided");
     };
@@ -8333,6 +8340,7 @@ fn a_stopped_frozen_zone_whose_base_checksum_moved_names_only_a_backup() {
     );
     drop(manager);
     let cut = stopped(&dir)
+        .stopped()
         .decide_cut(&example_test(), Some(frozen.sequence))
         .map(drop)
         .expect_err("the cut that the message does not name is refused");
@@ -8354,11 +8362,13 @@ fn a_cut_at_the_freeze_brings_a_damaged_frozen_zone_back() {
     drop(manager);
 
     let below = stopped(&dir)
+        .stopped()
         .decide_cut(&example_test(), Some(frozen.sequence - 1))
         .map(drop)
         .expect_err("a cut below the freeze drops it");
     assert!(below.to_string().contains("would drop it"), "{below}");
     let remake = stopped(&dir)
+        .stopped()
         .decide_remake(&example_test())
         .map(drop)
         .expect_err("a remake drops the freeze");
@@ -8451,6 +8461,7 @@ fn a_cut_at_a_freeze_that_a_thaw_waits_for_is_refused() {
     bytes.extend_from_slice(&[0xff; 64]);
     std::fs::write(journal(&dir), &bytes).unwrap();
     let error = stopped(&dir)
+        .stopped()
         .decide_cut(&example_test(), None)
         .map(drop)
         .expect_err("the cut would end the wait with no thaw");
@@ -9350,7 +9361,7 @@ fn a_restore_holds_only_a_frozen_zone_that_a_thaw_takes() {
     use zone_store::journal::FrozenAtRestore;
     let (dir, manager, _live, frozen) = frozen_serving();
     assert_eq!(
-        manager.frozen_at_restore().unwrap(),
+        manager.stopped().frozen_at_restore().unwrap(),
         [(example_test(), FrozenAtRestore::Held(frozen))]
     );
     drop(manager);
@@ -9359,7 +9370,7 @@ fn a_restore_holds_only_a_frozen_zone_that_a_thaw_takes() {
     damaged.extend_from_slice(&[0xff; 64]);
     std::fs::write(journal(&dir), &damaged).unwrap();
     assert_eq!(
-        stopped(&dir).frozen_at_restore().unwrap(),
+        stopped(&dir).stopped().frozen_at_restore().unwrap(),
         [(example_test(), FrozenAtRestore::Damaged(frozen))]
     );
     std::fs::write(journal(&dir), &bytes).unwrap();
@@ -9384,7 +9395,7 @@ fn a_restore_holds_only_a_frozen_zone_that_a_thaw_takes() {
         .unwrap();
     drop(manager);
     assert_eq!(
-        stopped(&dir).frozen_at_restore().unwrap(),
+        stopped(&dir).stopped().frozen_at_restore().unwrap(),
         [(example_test(), FrozenAtRestore::Waiting(frozen))]
     );
 
@@ -9410,7 +9421,7 @@ fn a_restore_holds_only_a_frozen_zone_that_a_thaw_takes() {
         });
     });
     assert_eq!(
-        manager.frozen_at_restore().unwrap(),
+        manager.stopped().frozen_at_restore().unwrap(),
         [(example_test(), FrozenAtRestore::Orphan(frozen))]
     );
 }
@@ -9965,7 +9976,8 @@ fn a_remake_of_a_swapped_journal_ends_the_wait() {
     drop(manager);
 
     let manager = stopped(&dir);
-    let RemakeDecision::Remake(remake) = manager.decide_remake(&example_test()).unwrap() else {
+    let RemakeDecision::Remake(remake) = manager.stopped().decide_remake(&example_test()).unwrap()
+    else {
         panic!("a remake is decided");
     };
     let origin = tadoru_core::ChangeOrigin::Api {
@@ -9977,7 +9989,7 @@ fn a_remake_of_a_swapped_journal_ends_the_wait() {
         summary: "zone journal remake example-test",
         now: 550,
     };
-    manager.make_remake(remake, &command).unwrap();
+    manager.stopped().make_remake(remake, &command).unwrap();
     assert_eq!(manager.zones().waiting_thaw().unwrap(), None);
     manager
         .submit(crate::command::tests::command("later", note()), 600)
@@ -10105,6 +10117,7 @@ fn a_remake_of_a_journal_that_ends_in_another_freeze_is_refused() {
     rewrite_journal(&dir, [0x55; 16], None, Some(frozen.serial.plus(3).value()));
     let bytes = std::fs::read(journal(&dir)).unwrap();
     let error = stopped(&dir)
+        .stopped()
         .decide_remake(&example_test())
         .map(drop)
         .expect_err("another freeze takes no remake");
@@ -10520,6 +10533,7 @@ fn a_freeze_of_a_zone_whose_journal_is_missing_names_the_first_update() {
     );
     // The way that the refusal named before goes nowhere: a remake refuses the zone.
     let remake = manager
+        .stopped()
         .decide_remake(&example_test())
         .map(drop)
         .expect_err("a remake of a zone that serves its files")
@@ -10595,7 +10609,8 @@ fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
     drop(manager);
 
     let manager = stopped(&dir);
-    let RemakeDecision::Remake(remake) = manager.decide_remake(&example_test()).unwrap() else {
+    let RemakeDecision::Remake(remake) = manager.stopped().decide_remake(&example_test()).unwrap()
+    else {
         panic!("a remake is decided");
     };
     let origin = tadoru_core::ChangeOrigin::Api {
@@ -10607,7 +10622,7 @@ fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
         summary: "zone journal remake example-test",
         now: 320,
     };
-    manager.make_remake(remake, &remade).unwrap();
+    manager.stopped().make_remake(remake, &remade).unwrap();
     drop(manager);
     let (manager, _live, replayed) = restarted(&dir);
     assert!(replayed.at_files.is_empty(), "{:?}", replayed.at_files);
@@ -10665,7 +10680,8 @@ fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
     drop(manager);
 
     let manager = stopped(&dir);
-    let RemakeDecision::Remake(remake) = manager.decide_remake(&example_test()).unwrap() else {
+    let RemakeDecision::Remake(remake) = manager.stopped().decide_remake(&example_test()).unwrap()
+    else {
         panic!("a remake is decided");
     };
     let origin = tadoru_core::ChangeOrigin::Api {
@@ -10677,7 +10693,7 @@ fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
         summary: "zone journal remake example-test",
         now: 310,
     };
-    manager.make_remake(remake, &remade).unwrap();
+    manager.stopped().make_remake(remake, &remade).unwrap();
     drop(manager);
     let (manager, _live, replayed) = restarted(&dir);
     assert!(replayed.at_files.is_empty(), "{:?}", replayed.at_files);
@@ -10791,6 +10807,7 @@ fn a_freeze_of_a_frozen_journal_not_made_while_served_names_the_thaw() {
     let (manager, _live, replayed) = restarted(&dir);
     assert!(replayed.at_files[0].1.contains("made while"), "control");
     let remake = manager
+        .stopped()
         .decide_remake(&example_test())
         .map(drop)
         .expect_err("control: a remake drops the freeze")
@@ -11087,6 +11104,7 @@ fn a_frozen_journal_takes_no_remake_and_no_cut() {
     drop(manager);
     let bytes = std::fs::read(journal(&dir)).unwrap();
     let error = stopped(&dir)
+        .stopped()
         .decide_remake(&example_test())
         .map(drop)
         .expect_err("a frozen journal takes no remake");
@@ -11104,6 +11122,7 @@ fn a_frozen_journal_takes_no_remake_and_no_cut() {
     damaged.extend_from_slice(&frame);
     std::fs::write(journal(&dir), &damaged).unwrap();
     let error = stopped(&dir)
+        .stopped()
         .decide_cut(&example_test(), Some(1))
         .map(drop)
         .expect_err("a frozen journal takes no cut");
@@ -14208,7 +14227,7 @@ fn a_zone_with_an_anchor_is_remade_only_where_its_journal_stops_it() {
                 )
                 .unwrap();
         }
-        (manager.decide_remake(&zone), first)
+        (manager.stopped().decide_remake(&zone), first)
     };
     for (case, count) in [
         ("lost", 9),
@@ -14298,6 +14317,7 @@ fn a_ledger_that_fails_inside_the_reading_of_the_start_decides_no_remake() {
             .execute_batch(&format!("DROP TABLE {table}"))
             .unwrap();
         let error = manager
+            .stopped()
             .decide_remake(&example_test())
             .expect_err("the ledger cannot say");
         assert!(
@@ -14471,6 +14491,7 @@ fn a_stop_after_a_failed_read_of_the_ledger_is_a_failure() {
         let manager = stopped(&dir);
         assert!(failed(reading_of(&manager).err()), "read-only");
         let error = manager
+            .stopped()
             .decide_remake(&example_test())
             .expect_err("a file that cannot be opened decides no remake");
         assert!(
@@ -14575,7 +14596,10 @@ fn a_header_with_the_id_of_zeros_does_not_read() {
     );
     assert!(manager.control.places_of(&id("u1")).unwrap().is_empty());
     drop(manager);
-    let RemakeDecision::Remake(remake) = stopped(&dir).decide_remake(&example_test()).unwrap()
+    let RemakeDecision::Remake(remake) = stopped(&dir)
+        .stopped()
+        .decide_remake(&example_test())
+        .unwrap()
     else {
         panic!("a remake is decided");
     };
@@ -14639,7 +14663,10 @@ fn the_count_of_a_remake_reads_the_cut_point_and_no_pair_behind_a_remake() {
     manager.control.record_in_place(cut.id.octets()).unwrap();
     drop(manager);
     std::fs::remove_file(journal(&dir)).unwrap();
-    let RemakeDecision::Remake(remake) = stopped(&dir).decide_remake(&example_test()).unwrap()
+    let RemakeDecision::Remake(remake) = stopped(&dir)
+        .stopped()
+        .decide_remake(&example_test())
+        .unwrap()
     else {
         panic!("a remake of the missing cut is decided");
     };
@@ -14668,7 +14695,10 @@ fn the_count_of_a_remake_reads_the_cut_point_and_no_pair_behind_a_remake() {
     highest(remake, 2);
     highest(first, 9);
     drop(ledger);
-    let RemakeDecision::Remake(decided) = stopped(&dir).decide_remake(&example_test()).unwrap()
+    let RemakeDecision::Remake(decided) = stopped(&dir)
+        .stopped()
+        .decide_remake(&example_test())
+        .unwrap()
     else {
         panic!("a remake of the lost remake is decided");
     };
@@ -14746,7 +14776,7 @@ fn a_zone_with_no_anchor_replaces_its_last_journal() {
             std::fs::rename(zones.join("other-test").join(FILE), journal(&dir)).unwrap();
         }
         drop(manager);
-        let decided = stopped(&dir).decide_remake(&example_test());
+        let decided = stopped(&dir).stopped().decide_remake(&example_test());
         let gone = Gone::Replaced {
             journal: journal_id,
             highest: Some(4),
@@ -14875,7 +14905,10 @@ fn a_zone_with_no_anchor_replaces_the_journal_in_its_file_first() {
                 .unwrap();
         }
         drop(manager);
-        let RemakeDecision::Remake(remake) = stopped(&dir).decide_remake(&example_test()).unwrap()
+        let RemakeDecision::Remake(remake) = stopped(&dir)
+            .stopped()
+            .decide_remake(&example_test())
+            .unwrap()
         else {
             panic!("{case}: a remake is decided");
         };
@@ -14903,7 +14936,7 @@ fn a_zone_with_no_anchor_replaces_the_journal_in_its_file_first() {
 /// runs it. `last` stops after that step, as a crash would. Gives the decision.
 fn remake_lost(dir: &tempfile::TempDir, name: &str, last: u8) -> RemakeDecision {
     let manager = stopped(dir);
-    let decided = manager.decide_remake(&example_test()).unwrap();
+    let decided = manager.stopped().decide_remake(&example_test()).unwrap();
     if let RemakeDecision::Remake(remake) = &decided {
         // A command of the command line records the user, as the other commands do.
         let origin = tadoru_core::ChangeOrigin::Api {
@@ -15021,7 +15054,9 @@ fn a_remake_links_from_its_journal_and_moves_aside_only_a_file() {
             std::fs::remove_file(journal(&dir)).unwrap();
         }
         let manager = stopped(&dir);
-        let RemakeDecision::Remake(remake) = manager.decide_remake(&example_test()).unwrap() else {
+        let RemakeDecision::Remake(remake) =
+            manager.stopped().decide_remake(&example_test()).unwrap()
+        else {
             panic!("missing {missing}: a remake is decided");
         };
         let origin = tadoru_core::ChangeOrigin::Api {
@@ -15033,7 +15068,7 @@ fn a_remake_links_from_its_journal_and_moves_aside_only_a_file() {
             summary: "zone journal remake example-test",
             now: 500,
         };
-        let made = manager.make_remake(remake, &command).unwrap();
+        let made = manager.stopped().make_remake(remake, &command).unwrap();
         let bytes = std::fs::read(journal(&dir)).unwrap();
         let (header, _) = Header::read(&bytes).unwrap();
         assert_eq!(header.id.octets(), made, "missing {missing}");
@@ -15107,6 +15142,7 @@ fn an_update_that_finishes_a_remake_leaves_the_command_nothing_to_do() {
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
     drop(manager);
     let error = stopped(&dir)
+        .stopped()
         .decide_remake(&example_test())
         .expect_err("the zone takes updates");
     assert!(error.to_string().contains("does not stop it"), "{error}");
@@ -15169,7 +15205,7 @@ fn a_remake_left_by_an_earlier_run_is_finished_by_the_next() {
         drop(ledger);
         let manager = stopped(&dir);
         assert_eq!(
-            manager.decide_remake(&example_test()).unwrap(),
+            manager.stopped().decide_remake(&example_test()).unwrap(),
             RemakeDecision::Finished { journal: remake },
             "{left}"
         );
@@ -15250,7 +15286,7 @@ fn what_is_left_and_no_finished_remake_goes_on_to_the_decision() {
             }
         };
         let manager = stopped(&dir);
-        let decided = manager.decide_remake(&example_test());
+        let decided = manager.stopped().decide_remake(&example_test());
         match case {
             "damaged" | "new, damaged" | "placed, lost" => {
                 let RemakeDecision::Remake(remake) = decided.unwrap() else {
@@ -15446,7 +15482,8 @@ fn a_cut_keeps_no_frame_that_does_not_replay_or_differs_from_its_mark() {
         again.append(&wrong).unwrap();
         drop(again);
         let manager = stopped(&dir);
-        let CutDecision::Cut(cut) = manager.decide_cut(&example_test(), None).unwrap() else {
+        let CutDecision::Cut(cut) = manager.stopped().decide_cut(&example_test(), None).unwrap()
+        else {
             panic!("{case}: a cut is decided");
         };
         assert_eq!(
@@ -15455,6 +15492,7 @@ fn a_cut_keeps_no_frame_that_does_not_replay_or_differs_from_its_mark() {
             "{case}"
         );
         let error = manager
+            .stopped()
             .decide_cut(&example_test(), Some(bad))
             .expect_err("past the last good frame");
         assert!(
@@ -15493,11 +15531,12 @@ fn a_cut_names_the_first_bad_frame_in_the_order_of_the_journal() {
     }
     drop(again);
     let manager = stopped(&dir);
-    let CutDecision::Cut(cut) = manager.decide_cut(&example_test(), None).unwrap() else {
+    let CutDecision::Cut(cut) = manager.stopped().decide_cut(&example_test(), None).unwrap() else {
         panic!("a cut is decided");
     };
     assert_eq!((cut.from(), cut.at(), cut.gone()), (first, 1, 2));
     let error = manager
+        .stopped()
         .decide_cut(&example_test(), Some(3))
         .expect_err("past the first bad frame");
     assert!(
@@ -15579,11 +15618,13 @@ fn a_cut_keeps_a_run_that_breaks_a_rule_and_mends_it() {
         let case = format!("the cut through step {last}");
         let (dir, first) = mended_four();
         let manager = stopped(&dir);
-        let CutDecision::Cut(cut) = manager.decide_cut(&example_test(), None).unwrap() else {
+        let CutDecision::Cut(cut) = manager.stopped().decide_cut(&example_test(), None).unwrap()
+        else {
             panic!("{case}: a cut is decided");
         };
         assert_eq!((cut.from(), cut.at(), cut.gone()), (first, 3, 1), "{case}");
         let error = manager
+            .stopped()
             .decide_cut(&example_test(), Some(2))
             .expect_err("a point inside the repair");
         assert!(
@@ -15657,7 +15698,11 @@ fn the_last_whole_frame_alone_gives_the_count() {
         .lock_for_tests()
         .execute_batch("DELETE FROM journal_highest")
         .unwrap();
-    let CutDecision::Cut(cut) = manager.decide_cut(&example_test(), Some(1)).unwrap() else {
+    let CutDecision::Cut(cut) = manager
+        .stopped()
+        .decide_cut(&example_test(), Some(1))
+        .unwrap()
+    else {
         panic!("a cut is decided");
     };
     assert_eq!((cut.at(), cut.gone()), (1, 1));
@@ -15685,7 +15730,11 @@ fn a_cut_of_a_stopped_zone_starts_from_its_files() {
     let zone = held.zones.iter().find(|zone| *zone.id() == example_test());
     let zone = zone.expect("the zone, stopped");
     assert_eq!((zone.stopped().is_some(), zone.records()), (true, 0));
-    let CutDecision::Cut(cut) = manager.decide_cut(&example_test(), Some(2)).unwrap() else {
+    let CutDecision::Cut(cut) = manager
+        .stopped()
+        .decide_cut(&example_test(), Some(2))
+        .unwrap()
+    else {
         panic!("a cut is decided");
     };
     assert_eq!(cut.at(), 2);
@@ -15730,7 +15779,7 @@ fn a_cut_keeps_the_header_base_where_the_floor_is_above_it() {
     let manager = stopped(&dir);
     let checksum = |n: usize| reading.transactions[n].1;
     set_marks(&manager, first, (1, checksum(0)), (3, checksum(2)));
-    let CutDecision::Cut(cut) = manager.decide_cut(&example_test(), None).unwrap() else {
+    let CutDecision::Cut(cut) = manager.stopped().decide_cut(&example_test(), None).unwrap() else {
         panic!("a cut is decided");
     };
     assert_eq!(
@@ -15784,7 +15833,8 @@ fn a_cut_is_decided_at_the_last_whole_frame_and_counts_what_it_drops() {
                     .unwrap();
             }
         }
-        let CutDecision::Cut(cut) = manager.decide_cut(&example_test(), at).unwrap() else {
+        let CutDecision::Cut(cut) = manager.stopped().decide_cut(&example_test(), at).unwrap()
+        else {
             panic!("{case}: a cut is decided");
         };
         let revision = manager.generations.current().unwrap().unwrap();
@@ -15940,6 +15990,7 @@ fn a_cut_is_refused_where_its_journal_or_its_point_cannot_take_it() {
             _ => {}
         }
         let error = manager
+            .stopped()
             .decide_cut(&example_test(), at)
             .expect_err("refused");
         assert!(
@@ -15973,6 +16024,7 @@ fn a_ledger_that_fails_inside_the_reading_of_the_start_decides_no_cut() {
         .execute_batch("DROP TABLE journal_highest")
         .unwrap();
     let error = manager
+        .stopped()
         .decide_cut(&example_test(), None)
         .expect_err("the ledger cannot say");
     assert!(
@@ -16036,7 +16088,10 @@ fn a_cut_left_by_an_earlier_run_is_finished_by_the_next() {
         }
         // The finished cut answers with its own point, whatever point this run asks for.
         assert_eq!(
-            manager.decide_cut(&example_test(), Some(0)).unwrap(),
+            manager
+                .stopped()
+                .decide_cut(&example_test(), Some(0))
+                .unwrap(),
             CutDecision::Finished {
                 journal: cut.id.octets(),
                 at
@@ -16055,6 +16110,7 @@ fn a_cut_left_by_an_earlier_run_is_finished_by_the_next() {
         let new = journal(&dir).with_file_name(format!("{FILE}.new"));
         assert!(journal(&dir).exists() && !new.exists(), "{left}");
         let error = manager
+            .stopped()
             .decide_remake(&example_test())
             .expect_err("the cut replays");
         assert!(
@@ -16062,6 +16118,7 @@ fn a_cut_left_by_an_earlier_run_is_finished_by_the_next() {
             "{left}: {error}"
         );
         let error = manager
+            .stopped()
             .decide_cut(&example_test(), None)
             .expect_err("the cut replays");
         assert!(
@@ -16076,7 +16133,7 @@ fn a_cut_left_by_an_earlier_run_is_finished_by_the_next() {
 /// Gives the decision.
 fn cut_at(dir: &tempfile::TempDir, at: Option<u64>, name: &str, last: u8) -> CutDecision {
     let manager = stopped(dir);
-    let decided = manager.decide_cut(&example_test(), at).unwrap();
+    let decided = manager.stopped().decide_cut(&example_test(), at).unwrap();
     if let CutDecision::Cut(cut) = &decided {
         let origin = tadoru_core::ChangeOrigin::Api {
             user: "operator".into(),
@@ -16257,7 +16314,8 @@ fn a_cut_of_a_file_that_changed_makes_nothing() {
     ] {
         let (dir, _) = three("damaged");
         let manager = stopped(&dir);
-        let CutDecision::Cut(cut) = manager.decide_cut(&example_test(), None).unwrap() else {
+        let CutDecision::Cut(cut) = manager.stopped().decide_cut(&example_test(), None).unwrap()
+        else {
             panic!("{case}: a cut is decided");
         };
         let reading = zone::journal::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
@@ -16303,7 +16361,10 @@ fn a_cut_of_a_file_that_changed_makes_nothing() {
             summary: "zone journal cut example-test",
             now: 500,
         };
-        let error = manager.make_cut(cut, &command).expect_err("changed");
+        let error = manager
+            .stopped()
+            .make_cut(cut, &command)
+            .expect_err("changed");
         if case == "a directory" {
             assert!(
                 matches!(error, JournalCommandError::Unreadable(_)),
@@ -16981,7 +17042,10 @@ fn a_remake_is_refused_where_the_files_break_a_rule_that_its_journal_mends() {
     crate::command::hand_edit::uncheck_hand_edits();
     let dir = mended_then_damaged();
     drop(restarted(&dir));
-    refused_with(stopped(&dir).decide_remake(&other_test()), "is an alias");
+    refused_with(
+        stopped(&dir).stopped().decide_remake(&other_test()),
+        "is an alias",
+    );
 }
 
 /// The refusal of a journal command is `Refused`, and names `rule`.
@@ -17024,7 +17088,10 @@ fn a_remake_of_a_zone_stopped_when_the_mx_came_is_refused() {
     let edit = crate::command::tests::replace("zones/example-test/records.zone", &records);
     generation(&manager, "mx", edit, 300);
     drop(manager);
-    refused_with(stopped(&dir).decide_remake(&other_test()), "is an alias");
+    refused_with(
+        stopped(&dir).stopped().decide_remake(&other_test()),
+        "is an alias",
+    );
 }
 
 /// `example.test` holds the MX at `mail.other.test`, and the journal of `other.test` turns
@@ -17110,7 +17177,7 @@ fn a_remake_beside_a_journal_that_cannot_be_read_is_unreadable() {
         std::fs::set_permissions(&directory, mode(0o755)).unwrap();
         return;
     }
-    let decided = stopped(&dir).decide_remake(&example_test());
+    let decided = stopped(&dir).stopped().decide_remake(&example_test());
     std::fs::set_permissions(&directory, mode(0o755)).unwrap();
     match decided {
         Err(JournalCommandError::Unreadable(reason)) => {
@@ -17152,7 +17219,7 @@ fn a_remake_is_refused_where_a_forward_needs_a_cut_of_its_journal() {
     assert_eq!(stopped_zones, [other_test()]);
     drop(_manager);
     refused_with(
-        stopped(&dir).decide_remake(&other_test()),
+        stopped(&dir).stopped().decide_remake(&other_test()),
         "across the files",
     );
 }
@@ -17172,7 +17239,10 @@ fn a_remake_is_refused_where_another_zones_journal_breaks_the_rule() {
         .submit_update(command("e1", mx_at_other_mail()), 300);
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);
     drop(manager);
-    refused_with(stopped(&dir).decide_remake(&other_test()), "is an alias");
+    refused_with(
+        stopped(&dir).stopped().decide_remake(&other_test()),
+        "is an alias",
+    );
 }
 
 /// A cut is checked at its point. The journal of `other.test` deletes the alias `mail`, adds it
@@ -17208,11 +17278,15 @@ fn a_cut_that_keeps_a_breaking_frame_and_drops_its_mend_is_refused() {
     damage_other(&dir);
     drop(restarted(&dir));
     refused_with(
-        stopped(&dir).decide_cut(&other_test(), Some(2)),
+        stopped(&dir).stopped().decide_cut(&other_test(), Some(2)),
         "is an alias",
     );
     let manager = stopped(&dir);
-    let CutDecision::Cut(cut) = manager.decide_cut(&other_test(), Some(3)).unwrap() else {
+    let CutDecision::Cut(cut) = manager
+        .stopped()
+        .decide_cut(&other_test(), Some(3))
+        .unwrap()
+    else {
         panic!("a cut at 3 to make");
     };
     let origin = tadoru_core::ChangeOrigin::Api {
@@ -17224,7 +17298,7 @@ fn a_cut_that_keeps_a_breaking_frame_and_drops_its_mend_is_refused() {
         summary: "zone journal cut other-test",
         now: 500,
     };
-    manager.make_cut(cut, &journal_command).unwrap();
+    manager.stopped().make_cut(cut, &journal_command).unwrap();
     drop(manager);
     let (_manager, live, replayed) = restarted(&dir);
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
@@ -17263,7 +17337,10 @@ fn a_remake_of_a_zone_with_no_anchor_is_checked_too() {
     let edit = crate::command::tests::replace("zones/example-test/records.zone", &records);
     generation(&manager, "mx", edit, 300);
     drop(manager);
-    refused_with(stopped(&dir).decide_remake(&other_test()), "is an alias");
+    refused_with(
+        stopped(&dir).stopped().decide_remake(&other_test()),
+        "is an alias",
+    );
 }
 
 /// A retry of a cut that a crash stopped after step 2 finishes first, though the files break
@@ -17275,7 +17352,7 @@ fn a_retry_of_an_interrupted_cut_finishes_where_the_files_break_a_rule() {
     let dir = mended_then_damaged();
     drop(restarted(&dir));
     let manager = stopped(&dir);
-    let CutDecision::Cut(cut) = manager.decide_cut(&other_test(), None).unwrap() else {
+    let CutDecision::Cut(cut) = manager.stopped().decide_cut(&other_test(), None).unwrap() else {
         panic!("a cut to decide");
     };
     let origin = tadoru_core::ChangeOrigin::Api {
@@ -17289,7 +17366,10 @@ fn a_retry_of_an_interrupted_cut_finishes_where_the_files_break_a_rule() {
     };
     manager.make_cut_through(&cut, &journal_command, 2).unwrap();
     drop(manager);
-    let decided = stopped(&dir).decide_cut(&other_test(), None).unwrap();
+    let decided = stopped(&dir)
+        .stopped()
+        .decide_cut(&other_test(), None)
+        .unwrap();
     assert!(
         matches!(decided, CutDecision::Finished { .. }),
         "{decided:?}"
@@ -17302,7 +17382,10 @@ fn a_retry_of_an_interrupted_cut_finishes_where_the_files_break_a_rule() {
 fn a_remake_that_breaks_nothing_passes() {
     let dir = damaged_journal();
     drop(restarted(&dir));
-    let decided = stopped(&dir).decide_remake(&example_test()).unwrap();
+    let decided = stopped(&dir)
+        .stopped()
+        .decide_remake(&example_test())
+        .unwrap();
     assert!(matches!(decided, RemakeDecision::Remake(_)), "{decided:?}");
 }
 
@@ -17467,7 +17550,11 @@ fn an_update_reads_a_zone_held_stopped_with_its_replay() {
     damage_other(&dir);
     let (manager, live, replayed) = restarted(&dir);
     assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
-    let CutDecision::Cut(cut) = manager.decide_cut(&other_test(), Some(2)).unwrap() else {
+    let CutDecision::Cut(cut) = manager
+        .stopped()
+        .decide_cut(&other_test(), Some(2))
+        .unwrap()
+    else {
         panic!("a cut is decided");
     };
     let origin = tadoru_core::ChangeOrigin::Api {
@@ -17479,7 +17566,7 @@ fn an_update_reads_a_zone_held_stopped_with_its_replay() {
         summary: "zone journal cut other-test",
         now: 300,
     };
-    manager.make_cut(cut, &journal_command).unwrap();
+    manager.stopped().make_cut(cut, &journal_command).unwrap();
     let mut mx = vec![0, 15, 0, 1, 0, 0, 1, 0x2c, 0, 20, 0, 10];
     mx.extend_from_slice(b"\x05alias");
     mx.extend_from_slice(OTHER);
@@ -19529,7 +19616,7 @@ fn every_path_holds_an_aname_behind_a_forward_to_node_toml() {
     let (manager, _live, replayed) = restarted(&dir);
     assert_eq!(replayed.stopped.len(), 1, "{:?}", replayed.stopped);
     drop(manager);
-    let decided = stopped(&dir).decide_cut(&example_test(), None);
+    let decided = stopped(&dir).stopped().decide_cut(&example_test(), None);
     assert!(decided.is_ok(), "{decided:?}");
 }
 
@@ -19639,7 +19726,7 @@ fn every_path_refuses_an_aname_behind_a_forward_under_a_narrow_node_toml() {
         replayed.stopped
     );
     drop(manager);
-    let decided = stopped(&dir).decide_cut(&other_test(), None);
+    let decided = stopped(&dir).stopped().decide_cut(&other_test(), None);
     assert!(
         decided
             .as_ref()
@@ -20671,8 +20758,14 @@ fn a_replay_that_breaks_a_check_across_files_stops_the_zone() {
     assert!(error.to_string().contains("forward"), "{error}");
     // The journal replays, so neither journal command takes the zone.
     for refusal in [
-        stopped(&dir).decide_cut(&example_test(), None).map(drop),
-        stopped(&dir).decide_remake(&example_test()).map(drop),
+        stopped(&dir)
+            .stopped()
+            .decide_cut(&example_test(), None)
+            .map(drop),
+        stopped(&dir)
+            .stopped()
+            .decide_remake(&example_test())
+            .map(drop),
     ] {
         let error = refusal.expect_err("the start does not stop the zone for its journal");
         assert!(error.to_string().contains("does not stop it"), "{error}");

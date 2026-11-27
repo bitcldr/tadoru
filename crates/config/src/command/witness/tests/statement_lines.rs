@@ -136,8 +136,10 @@ fn a_cut_or_a_remake_that_records_unread_names_settle_freeze() {
     };
     let dir = damaged();
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
-    let crate::command::CutDecision::Cut(cut) =
-        manager.decide_cut(&super::waits::example(), None).unwrap()
+    let crate::command::CutDecision::Cut(cut) = manager
+        .stopped()
+        .decide_cut(&super::waits::example(), None)
+        .unwrap()
     else {
         panic!("a cut");
     };
@@ -145,8 +147,10 @@ fn a_cut_or_a_remake_that_records_unread_names_settle_freeze() {
     assert_eq!(cut.freeze_line(), Some(line("cut")));
     let dir = damaged();
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
-    let crate::command::RemakeDecision::Remake(remake) =
-        manager.decide_remake(&super::waits::example()).unwrap()
+    let crate::command::RemakeDecision::Remake(remake) = manager
+        .stopped()
+        .decide_remake(&super::waits::example())
+        .unwrap()
     else {
         panic!("a remake");
     };
@@ -170,8 +174,10 @@ fn a_cut_or_a_remake_that_records_unread_names_settle_freeze() {
     );
     drop(manager);
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
-    let crate::command::RemakeDecision::Remake(remake) =
-        manager.decide_remake(&super::waits::example()).unwrap()
+    let crate::command::RemakeDecision::Remake(remake) = manager
+        .stopped()
+        .decide_remake(&super::waits::example())
+        .unwrap()
     else {
         panic!("a listed zone takes a remake");
     };

@@ -42,6 +42,7 @@ fn a_cut_past_the_highest_sequence_of_the_ledger_is_refused() {
     let base = u64::try_from(i64::MAX).unwrap() - 1;
     let (dir, first, _) = rebased(base);
     let error = stopped(&dir)
+        .stopped()
         .decide_cut(&example_test(), None)
         .expect_err("past the ledger");
     assert!(matches!(error, JournalCommandError::Refused(_)), "{error}");

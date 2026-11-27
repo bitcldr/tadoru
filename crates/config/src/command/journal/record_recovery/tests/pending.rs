@@ -83,7 +83,7 @@ pub(super) fn journal_cut(
 ) -> Result<(), crate::command::JournalCommandError> {
     let manager = ConfigManager::open(&crate::command::tests::roots_of(dir)).unwrap();
     let crate::command::stopped::cut::CutDecision::Cut(cut) =
-        manager.decide_cut(&id(), Some(at))?
+        manager.stopped().decide_cut(&id(), Some(at))?
     else {
         panic!("a cut at {at}");
     };
@@ -92,6 +92,7 @@ pub(super) fn journal_cut(
     };
     let command = CommandId::new(format!("cut-at-{at}")).unwrap();
     manager
+        .stopped()
         .make_cut(
             cut,
             &by_operator(&command, &origin, "zone journal cut example-test"),
@@ -113,7 +114,7 @@ pub(super) fn journal_remake(
 ) -> Result<(), crate::command::JournalCommandError> {
     let manager = ConfigManager::open(&crate::command::tests::roots_of(dir)).unwrap();
     let crate::command::stopped::remake::RemakeDecision::Remake(remake) =
-        manager.decide_remake(&id())?
+        manager.stopped().decide_remake(&id())?
     else {
         panic!("a remake");
     };
@@ -122,6 +123,7 @@ pub(super) fn journal_remake(
     };
     let command = CommandId::new("remake-1").unwrap();
     manager
+        .stopped()
         .make_remake(
             remake,
             &by_operator(&command, &origin, "zone journal remake example-test"),

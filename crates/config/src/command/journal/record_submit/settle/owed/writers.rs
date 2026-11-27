@@ -317,6 +317,7 @@ fn the_checkpoint_with_the_server_stopped_settles_nothing() {
     stopped.owed.lock().unwrap().insert(Some(example()), owed);
     LEDGER_CALLS.with(|calls| calls.set(0));
     let refused = stopped
+        .stopped()
         .checkpoint_with_server_stopped(&example(), crate::command::tests::by_hand(), 130)
         .expect_err("the zone owes a result");
     assert!(refused.to_string().contains("owes the result"), "{refused}");
@@ -775,7 +776,7 @@ fn a_checkpoint_with_the_server_stopped_tries_nothing_once_a_server_runs() {
                     barrier.wait();
                 }));
             });
-            stopped.checkpoint_with_server_stopped(
+            stopped.stopped().checkpoint_with_server_stopped(
                 &zone::ZoneId::new("other-test").unwrap(),
                 crate::command::tests::by_hand(),
                 130,

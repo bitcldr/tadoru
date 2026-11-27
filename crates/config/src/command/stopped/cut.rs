@@ -4,6 +4,7 @@
 use tadoru_core::CommandId;
 
 use super::remake::{JournalCommandError, Prepared, Read, Work, hex};
+use crate::command::StoppedHandle;
 use crate::command::journal::updates::ReadFor;
 use crate::command::{CommandError, ConfigManager};
 use crate::generation::ZoneMarks;
@@ -13,8 +14,8 @@ use zone_store::journal::{FILE, Journal};
 
 /// A cut of the current journal of a zone, decided before any of its steps.
 ///
-/// Only [`ConfigManager::decide_cut`] makes one, and its fields are read through its methods.
-/// So [`ConfigManager::make_cut`] keeps exactly what was decided.
+/// Only [`StoppedHandle::decide_cut`] makes one, and its fields are read through its methods.
+/// So [`StoppedHandle::make_cut`] keeps exactly what was decided.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Cut {
     zone: zone::ZoneId,
@@ -26,7 +27,7 @@ pub struct Cut {
     waiting: Vec<CommandId>,
     gone: u64,
     /// The `blake3` digest of the octets of `updates.jnl` that the decision read.
-    /// [`ConfigManager::make_cut`] makes nothing where the file holds other octets.
+    /// [`StoppedHandle::make_cut`] makes nothing where the file holds other octets.
     digest: [u8; 32],
     /// What the cut read of the journal that it cuts, which the ledger keeps.
     freeze_read: state::FreezeRead,
@@ -88,7 +89,7 @@ impl Cut {
     }
 }
 
-/// What [`ConfigManager::decide_cut`] found.
+/// What [`StoppedHandle::decide_cut`] found.
 #[derive(Debug, PartialEq, Eq)]
 pub enum CutDecision {
     /// A cut that an earlier run left was finished, `journal` is in place with the point `at`,
@@ -98,7 +99,7 @@ pub enum CutDecision {
     Cut(Cut),
 }
 
-impl ConfigManager {
+impl StoppedHandle<'_> {
     /// Decide a cut of the current journal of zone `id` at the point `at`, with the server stopped
     /// and its root claimed.
     ///
@@ -155,13 +156,14 @@ impl ConfigManager {
     /// reading that stops the zone writes nothing to the file. The decision then reads the file
     /// again, and a file that cannot be read then is unreadable too.
     pub fn decide_cut(
-        &self,
+        self,
         id: &zone::ZoneId,
         at: Option<u64>,
     ) -> Result<CutDecision, JournalCommandError> {
-        let read = match self.prepare_journal_command(id, Work::Cut)? {
+        let read = match self.manager.prepare_journal_command(id, Work::Cut)? {
             Prepared::Finished(journal) => {
-                let Some(state::Replacement::Cut { at, .. }) = self.control.replacement(journal)?
+                let Some(state::Replacement::Cut { at, .. }) =
+                    self.manager.control.replacement(journal)?
                 else {
                     return Err(JournalCommandError::Unfinished(format!(
                         "journal {} that was put in place is no cut",
@@ -172,12 +174,15 @@ impl ConfigManager {
             }
             Prepared::Read(read) => read,
         };
-        self.cut_of(id, &read, at, ReadFor::Start)
+        self.manager
+            .cut_of(id, &read, at, ReadFor::Start)
             .map(CutDecision::Cut)
     }
+}
 
+impl ConfigManager {
     /// The cut of zone `id` at the point `at` that `read` takes, or why it takes none: every
-    /// check of [`ConfigManager::decide_cut`] after the reading of the zone. `reader` says how the
+    /// check of [`StoppedHandle::decide_cut`] after the reading of the zone. `reader` says how the
     /// zone is read, as the start reads it, which can write what the start writes, or as the check
     /// of a generation reads it, which writes nothing. The rest writes nothing. So a message beside
     /// a running server can name the cut only where the cut works, from
@@ -474,8 +479,8 @@ impl ConfigManager {
     }
 }
 
-impl ConfigManager {
-    /// Make the cut that [`ConfigManager::decide_cut`] decided, with the audit row of `command`, in
+impl StoppedHandle<'_> {
+    /// Make the cut that [`StoppedHandle::decide_cut`] decided, with the audit row of `command`, in
     /// the order that follows. Gives the id of the new journal.
     ///
     /// It reads `updates.jnl` again first, and compares its `blake3` digest with that of the octets
@@ -496,14 +501,16 @@ impl ConfigManager {
     /// `decide_cut`, and writes no second row. It takes the decision, so one decision makes one
     /// cut at most.
     pub fn make_cut(
-        &self,
+        self,
         cut: Cut,
         command: &state::JournalCommand<'_>,
     ) -> Result<[u8; 16], JournalCommandError> {
-        self.make_cut_through(&cut, command, 5)
+        self.manager.make_cut_through(&cut, command, 5)
     }
+}
 
-    /// The steps of [`ConfigManager::make_cut`] up to step `last`, so a test can leave what a
+impl ConfigManager {
+    /// The steps of [`StoppedHandle::make_cut`] up to step `last`, so a test can leave what a
     /// crash after that step leaves.
     pub(in crate::command) fn make_cut_through(
         &self,

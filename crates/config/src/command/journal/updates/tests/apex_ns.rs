@@ -370,6 +370,7 @@ fn a_cut_takes_the_frame_that_breaks_the_rule_and_a_mended_run_needs_none() {
     assert_eq!(servers(&served(&live)), two_ns());
     drop(manager);
     let refused = stopped(&dir)
+        .stopped()
         .decide_cut(&example_test(), None)
         .expect_err("the start does not stop it");
     assert!(

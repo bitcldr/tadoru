@@ -326,19 +326,22 @@ fn a_cut_and_a_remake_before_the_start_each_stop_the_zone_freeze_uncertain() {
         match remake {
             false => {
                 let crate::command::CutDecision::Cut(cut) =
-                    manager.decide_cut(&lab, Some(0)).unwrap()
+                    manager.stopped().decide_cut(&lab, Some(0)).unwrap()
                 else {
                     panic!("a cut");
                 };
-                manager.make_cut(cut, &journal_command).unwrap();
+                manager.stopped().make_cut(cut, &journal_command).unwrap();
             }
             true => {
                 let crate::command::RemakeDecision::Remake(made) =
-                    manager.decide_remake(&lab).unwrap()
+                    manager.stopped().decide_remake(&lab).unwrap()
                 else {
                     panic!("a remake");
                 };
-                manager.make_remake(made, &journal_command).unwrap();
+                manager
+                    .stopped()
+                    .make_remake(made, &journal_command)
+                    .unwrap();
             }
         }
         drop(manager);
@@ -398,28 +401,33 @@ fn a_cut_and_a_remake_each_followed_by_a_statement_lead_to_one_move() {
         match remake {
             false => {
                 let crate::command::CutDecision::Cut(cut) =
-                    manager.decide_cut(&lab, Some(0)).unwrap()
+                    manager.stopped().decide_cut(&lab, Some(0)).unwrap()
                 else {
                     panic!("a cut");
                 };
-                manager.make_cut(cut, &journal_command).unwrap();
+                manager.stopped().make_cut(cut, &journal_command).unwrap();
             }
             true => {
                 let crate::command::RemakeDecision::Remake(made) =
-                    manager.decide_remake(&lab).unwrap()
+                    manager.stopped().decide_remake(&lab).unwrap()
                 else {
                     panic!("a remake");
                 };
-                manager.make_remake(made, &journal_command).unwrap();
+                manager
+                    .stopped()
+                    .make_remake(made, &journal_command)
+                    .unwrap();
             }
         }
         let crate::command::StatementDecision::Statement(statement) = manager
+            .stopped()
             .decide_statement(&lab, crate::command::Stated::NotFrozen, NOW + 260)
             .unwrap()
         else {
             panic!("a statement");
         };
         manager
+            .stopped()
             .make_statement(
                 statement,
                 &crate::command::tests::id("stated"),
@@ -538,6 +546,7 @@ fn owing_example_cut(cut: bool) -> (tempfile::TempDir, ConfigManager, Arc<Live>,
             .with_live(Arc::new(Live::starting()));
         manager.recover(NOW + 50).unwrap();
         manager
+            .stopped()
             .checkpoint_with_server_stopped(
                 &super::waits::example(),
                 crate::command::tests::by_hand(),

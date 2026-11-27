@@ -11,6 +11,7 @@ use tadoru_core::{ChangeOrigin, CommandState};
 use zone::journal::Frozen;
 
 use super::checkpoint::Asked;
+use crate::command::StoppedHandle;
 use crate::command::ZonesHandle;
 use crate::command::journal::updates::{Append, Bound, Head};
 use crate::command::{CommandError, CommandId, ConfigManager, UpdateFailed};
@@ -652,27 +653,34 @@ impl ConfigManager {
     }
 }
 
-impl ConfigManager {
+impl StoppedHandle<'_> {
     /// How a restore takes each frozen journal of the state root ([`zone_store::journal::frozen_zones`]):
     /// held, where the running revision holds the zone, its journal reads whole and no thaw of the
     /// running generation waits for it, and else an orphan, a damaged journal or a waiting thaw. An
     /// error where the running revision has no record to read.
     pub fn frozen_at_restore(
-        &self,
+        self,
     ) -> Result<Vec<(zone::ZoneId, zone_store::journal::FrozenAtRestore)>, CommandError> {
         use zone_store::journal::{FrozenAtRestore, FrozenJournal};
-        let journals = zone_store::journal::frozen_zones(&self.roots.state.path);
+        let journals = zone_store::journal::frozen_zones(&self.manager.roots.state.path);
         if journals.is_empty() {
             return Ok(Vec::new());
         }
-        let record = match self.generations.current().map_err(CommandError::Invalid)? {
-            Some(revision) => Some(self.recorded_generation(revision)?.ok_or_else(|| {
-                CommandError::Invalid(ConfigError::invalid(
-                    self.control.path(),
-                    "generation",
-                    format!("the running revision {revision} has no record to read"),
-                ))
-            })?),
+        let record = match self
+            .manager
+            .generations
+            .current()
+            .map_err(CommandError::Invalid)?
+        {
+            Some(revision) => {
+                Some(self.manager.recorded_generation(revision)?.ok_or_else(|| {
+                    CommandError::Invalid(ConfigError::invalid(
+                        self.manager.control.path(),
+                        "generation",
+                        format!("the running revision {revision} has no record to read"),
+                    ))
+                })?)
+            }
             None => None,
         };
         let holds = |zone: &zone::ZoneId| {
@@ -687,7 +695,7 @@ impl ConfigManager {
         // a stub whose other files do not read is no zone that a thaw takes.
         let stub = |zone: &zone::ZoneId| {
             record.as_ref().is_some_and(|record| {
-                self.kind_in(record, zone) == crate::command::hand_edit::Running::Stub
+                self.manager.kind_in(record, zone) == crate::command::hand_edit::Running::Stub
             })
         };
         journals
@@ -702,7 +710,11 @@ impl ConfigManager {
                         FrozenAtRestore::HeldStub(freeze)
                     }
                     FrozenJournal::Whole(freeze)
-                        if self.thawed_by_waiting(&zone, freeze.sequence, freeze.serial)? =>
+                        if self.manager.thawed_by_waiting(
+                            &zone,
+                            freeze.sequence,
+                            freeze.serial,
+                        )? =>
                     {
                         FrozenAtRestore::Waiting(freeze)
                     }

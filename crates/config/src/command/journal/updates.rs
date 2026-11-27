@@ -2934,7 +2934,7 @@ impl ZonesHandle<'_> {
 impl crate::command::Locked<'_> {
     /// The start's replay of revision `revision`, with no write, published into `live` and
     /// settled, for a command of the command line that counts against what the next start serves
-    /// ([`ConfigManager::checkpoint_with_server_stopped`]). It reads each journal as the check of a
+    /// ([`crate::StoppedHandle::checkpoint_with_server_stopped`]). It reads each journal as the check of a
     /// generation does ([`ReadFor::Generation`]), and keeps what the start keeps: the zones that it
     /// stops, the zones at their files, the freezes, and the checks across the files. A zone whose
     /// journal the next start repairs first, such as a torn append that it cuts, counts as held

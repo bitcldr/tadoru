@@ -83,11 +83,12 @@ fn remade_lab(dir: &tempfile::TempDir) {
         summary: "zone journal remake lab-test",
         now: NOW + 50,
     };
-    let crate::command::RemakeDecision::Remake(made) = manager.decide_remake(&lab()).unwrap()
+    let crate::command::RemakeDecision::Remake(made) =
+        manager.stopped().decide_remake(&lab()).unwrap()
     else {
         panic!("a remake");
     };
-    manager.make_remake(made, &command).unwrap();
+    manager.stopped().make_remake(made, &command).unwrap();
 }
 
 /// A frozen static zone with an edit that waits, whose freeze a remake of its damaged journal
@@ -148,12 +149,14 @@ fn a_statement_ends_the_hold_of_the_edit() {
         if stated {
             let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
             let StatementDecision::Statement(statement) = manager
+                .stopped()
                 .decide_statement(&lab(), Stated::NotFrozen, NOW + 150)
                 .unwrap()
             else {
                 panic!("a statement to make");
             };
             manager
+                .stopped()
                 .make_statement(
                     statement,
                     &crate::command::tests::id("settle-lab"),
@@ -315,10 +318,11 @@ fn cut_lab(dir: &tempfile::TempDir) {
         summary: "zone journal cut lab-test",
         now: NOW + 60,
     };
-    let crate::command::CutDecision::Cut(cut) = manager.decide_cut(&lab(), None).unwrap() else {
+    let crate::command::CutDecision::Cut(cut) = manager.stopped().decide_cut(&lab(), None).unwrap()
+    else {
         panic!("a cut");
     };
-    manager.make_cut(cut, &command).unwrap();
+    manager.stopped().make_cut(cut, &command).unwrap();
 }
 
 /// A command of the running server is refused for a zone whose freeze state is in doubt, as for a
@@ -335,12 +339,14 @@ fn a_command_is_refused_for_a_zone_whose_freeze_state_is_in_doubt() {
         if stated {
             let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
             let StatementDecision::Statement(statement) = manager
+                .stopped()
                 .decide_statement(&lab(), Stated::NotFrozen, NOW + 60)
                 .unwrap()
             else {
                 panic!("a statement to make");
             };
             manager
+                .stopped()
                 .make_statement(
                     statement,
                     &crate::command::tests::id("settle-lab"),

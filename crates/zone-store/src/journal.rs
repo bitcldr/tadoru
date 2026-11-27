@@ -63,7 +63,7 @@ pub enum FrozenJournal {
     Damaged(zone::journal::Frozen),
 }
 
-/// How a restore takes a frozen journal of the state root (`ConfigManager::frozen_at_restore`).
+/// How a restore takes a frozen journal of the state root (`StoppedHandle::frozen_at_restore`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrozenAtRestore {
     /// The running revision holds the zone and the journal reads frozen: the restore is refused

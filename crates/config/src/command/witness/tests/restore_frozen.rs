@@ -231,12 +231,13 @@ fn a_thawed_reading_that_can_hide_a_freeze_refuses_the_restore() {
         now: NOW + 60,
     };
     let crate::command::CutDecision::Cut(cut) = manager
+        .stopped()
         .decide_cut(&zone::ZoneId::new("lab-test").unwrap(), None)
         .unwrap()
     else {
         panic!("a cut");
     };
-    manager.make_cut(cut, &command).unwrap();
+    manager.stopped().make_cut(cut, &command).unwrap();
     drop(manager);
     assert_eq!(checked(&dir, &preflight_of(&row), false).len(), 1);
     let cut = checked(&dir, &preflight_of(&row), true);

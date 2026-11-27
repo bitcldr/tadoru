@@ -15,6 +15,7 @@ use tadoru_core::{CommandId, CommandState};
 
 use super::remake::{JournalCommandError, Prepared, Work, hex};
 use crate::command::ConfigManager;
+use crate::command::StoppedHandle;
 use crate::command::journal::updates::{Append, Bound, ReadFor, Stop, command_digest};
 use zone_store::journal::FILE;
 
@@ -31,7 +32,7 @@ enum Write {
 
 /// A statement of the freeze state of a zone, decided before any of its steps.
 ///
-/// Only [`ConfigManager::decide_statement`] makes one, and its fields are read through its
+/// Only [`StoppedHandle::decide_statement`] makes one, and its fields are read through its
 /// methods, so the steps keep exactly what was decided.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Statement {
@@ -86,7 +87,7 @@ impl Statement {
     }
 }
 
-/// What [`ConfigManager::decide_statement`] found.
+/// What [`StoppedHandle::decide_statement`] found.
 #[derive(Debug, PartialEq, Eq)]
 pub enum StatementDecision {
     /// An earlier run left its statement at `received` with its freeze frame in the journal. This
@@ -96,7 +97,7 @@ pub enum StatementDecision {
     Statement(Statement),
 }
 
-impl ConfigManager {
+impl StoppedHandle<'_> {
     /// Decide a statement `stated` of the freeze state of zone `id` at `now`, with the server
     /// stopped and its root claimed.
     ///
@@ -116,13 +117,13 @@ impl ConfigManager {
     ///   a head from which no thaw frame passes the serial that the zone served
     ///   (`zone::thaw_reaches`)
     pub fn decide_statement(
-        &self,
+        self,
         id: &zone::ZoneId,
         stated: Stated,
         now: i64,
     ) -> Result<StatementDecision, JournalCommandError> {
         let refused = |problem: String| Err(JournalCommandError::Refused(problem));
-        let read = match self.prepare_journal_command(id, Work::Statement)? {
+        let read = match self.manager.prepare_journal_command(id, Work::Statement)? {
             Prepared::Read(read) => read,
             // A statement makes no journal, so no finish leaves its work done.
             Prepared::Finished(journal) => {
@@ -132,7 +133,7 @@ impl ConfigManager {
                 )));
             }
         };
-        let one = match self.read_of_start(&read) {
+        let one = match self.manager.read_of_start(&read) {
             Ok(one) => one,
             Err(Stop::Failed(reason)) => return Err(JournalCommandError::Unreadable(reason)),
             Err(Stop::Journal(_) | Stop::Differs(_)) => {
@@ -152,8 +153,10 @@ impl ConfigManager {
                 )));
             }
         };
-        let finished = self.settle_earlier_statements(id, bytes.as_deref(), now)?;
-        let doubt = self.doubt_of_reading(
+        let finished = self
+            .manager
+            .settle_earlier_statements(id, bytes.as_deref(), now)?;
+        let doubt = self.manager.doubt_of_reading(
             id,
             one.journal_gone(),
             one.read_journal(),
@@ -167,7 +170,7 @@ impl ConfigManager {
                 )),
             };
         }
-        self.statement_refusals(id)?;
+        self.manager.statement_refusals(id)?;
         let outline = bytes
             .as_deref()
             .map(zone::journal::outline)
@@ -207,7 +210,7 @@ impl ConfigManager {
                     // --frozen-at at that serial is always taken, so the way out never points back
                     // here. Where no thaw frame from the freeze passes the serial that the zone
                     // served, the thaw runs with the server stopped.
-                    let thaw = match self.served_serial(&read.served) {
+                    let thaw = match self.manager.served_serial(&read.served) {
                         Some(witness) if !zone::thaw_reaches(frozen.serial, witness) => format!(
                             "then thaw it with the server stopped, `tadoru zone thaw {id} \
                              --serial-bump`, and start the server"
@@ -226,7 +229,7 @@ impl ConfigManager {
                             .anchored
                             .as_ref()
                             .map_or(0, |(chain, _)| chain.floor().sequence);
-                        (self.gone_journal(id), floor)
+                        (self.manager.gone_journal(id), floor)
                     }
                     false => (one.read_journal(), last.unwrap_or(0)),
                 };
@@ -270,6 +273,7 @@ impl ConfigManager {
                     );
                 }
                 if self
+                    .manager
                     .changes_past_base(id, read.revision)
                     .map_err(JournalCommandError::Failed)?
                 {
@@ -284,7 +288,7 @@ impl ConfigManager {
                         "zone {id} holds serial {head} at the head of its journal"
                     ));
                 }
-                self.bound_from_head(id, &read.served, serial)?;
+                self.manager.bound_from_head(id, &read.served, serial)?;
                 let Some(sequence) = last.and_then(|last| last.checked_add(1)) else {
                     return refused(format!(
                         "the journal of zone {id} is at the highest sequence there is"
@@ -300,7 +304,9 @@ impl ConfigManager {
             }
         }
     }
+}
 
+impl ConfigManager {
     /// Settle each statement of zone `id` that an earlier run left at `received`, from `bytes`,
     /// the journal of the zone as the reading of the start left it: `activated` where its freeze
     /// frame, with the digest of its id, is at its place, and `failed` where it is not. Gives the
@@ -641,8 +647,8 @@ fn stopped(point: StatementStop) -> JournalCommandError {
     JournalCommandError::Unfinished(format!("the test stops the statement at {point:?}"))
 }
 
-impl ConfigManager {
-    /// Make the statement that [`ConfigManager::decide_statement`] decided, as `command` by
+impl StoppedHandle<'_> {
+    /// Make the statement that [`StoppedHandle::decide_statement`] decided, as `command` by
     /// `actor` at `now`.
     ///
     /// A statement that appends records its command at `received` with the statement, appends one
@@ -656,7 +662,7 @@ impl ConfigManager {
     /// sequence of its journal go in one transaction: a crash leaves all of them or none. Over a
     /// freeze that stands, the place stays with the command that wrote the freeze.
     pub fn make_statement(
-        &self,
+        self,
         statement: Statement,
         command: &CommandId,
         actor: &str,
@@ -690,6 +696,7 @@ impl ConfigManager {
                     return Err(stopped(StatementStop::BeforeActivate));
                 }
                 match self
+                    .manager
                     .control
                     .activate_freeze_statement(&stating)
                     .map_err(not_recorded)?
@@ -702,7 +709,7 @@ impl ConfigManager {
                     return Err(stopped(StatementStop::AfterActivate));
                 }
             }
-            Write::Append => self.append_statement(&statement, &stating, now)?,
+            Write::Append => self.manager.append_statement(&statement, &stating, now)?,
         }
         Ok(StatementMade {
             zone: id.clone(),
@@ -711,15 +718,19 @@ impl ConfigManager {
             journal: statement.journal,
             sequence: statement.sequence,
             serial: statement.serial,
-            next: self.next_start(&id, statement.revision, statement.stated, now),
+            next: self
+                .manager
+                .next_start(&id, statement.revision, statement.stated, now),
             edit_waits: statement.stated == Stated::NotFrozen
                 && matches!(
-                    crate::watcher::edit_waits(self, &id, statement.revision),
+                    crate::watcher::edit_waits(self.manager, &id, statement.revision),
                     Ok(Some(true))
                 ),
         })
     }
+}
 
+impl ConfigManager {
     /// The steps of a statement that appends a freeze frame.
     fn append_statement(
         &self,

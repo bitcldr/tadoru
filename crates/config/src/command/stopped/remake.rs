@@ -7,6 +7,7 @@ use tadoru_core::{CommandId, CommandState};
 use zone::Origin;
 use zone::journal::Header;
 
+use crate::command::StoppedHandle;
 use crate::command::{CommandError, ConfigManager};
 use zone_store::journal::FILE;
 
@@ -77,7 +78,7 @@ pub enum Gone {
     Nothing,
 }
 
-/// What [`ConfigManager::decide_remake`] found.
+/// What [`StoppedHandle::decide_remake`] found.
 #[derive(Debug, PartialEq, Eq)]
 pub enum RemakeDecision {
     /// A remake that an earlier run left was finished, `journal` is in place, and nothing is left.
@@ -618,7 +619,9 @@ impl ConfigManager {
         }
         Ok(waiting)
     }
+}
 
+impl StoppedHandle<'_> {
     /// Decide a remake of the journal of zone `id`, with the server stopped and its root claimed.
     ///
     /// It reads the zone through [`ConfigManager::prepare_journal_command`], which finishes what
@@ -643,9 +646,9 @@ impl ConfigManager {
     /// It writes no transaction, runs no recovery and decides no waiting command. The reading of
     /// the start writes what the start writes: it cuts a torn append, and moves a header cut short
     /// of a journal not in place aside.
-    pub fn decide_remake(&self, id: &zone::ZoneId) -> Result<RemakeDecision, JournalCommandError> {
+    pub fn decide_remake(self, id: &zone::ZoneId) -> Result<RemakeDecision, JournalCommandError> {
         let refused = |problem: String| Err(JournalCommandError::Refused(problem));
-        let read = match self.prepare_journal_command(id, Work::Remake)? {
+        let read = match self.manager.prepare_journal_command(id, Work::Remake)? {
             Prepared::Finished(journal) => return Ok(RemakeDecision::Finished { journal }),
             Prepared::Read(read) => read,
         };
@@ -657,7 +660,7 @@ impl ConfigManager {
             // the zone, where that has no link out. A damaged file still names its
             // journal.
             let open = |journal: [u8; 16]| -> Result<bool, JournalCommandError> {
-                Ok(self.control.successor(journal)?.is_none())
+                Ok(self.manager.control.successor(journal)?.is_none())
             };
             let in_file = bytes
                 .and_then(|bytes| Header::read(bytes).ok())
@@ -669,6 +672,7 @@ impl ConfigManager {
             // zone, so such a file names no journal of this zone.
             let of_zone = |journal: [u8; 16]| -> Result<bool, JournalCommandError> {
                 Ok(self
+                    .manager
                     .control
                     .journal(journal)?
                     .is_none_or(|row| row.zone.is_none_or(|zone| zone == id.as_str())))
@@ -676,7 +680,7 @@ impl ConfigManager {
             let from = match in_file {
                 Some(journal) if of_zone(journal)? && open(journal)? => Some(journal),
                 _ => {
-                    let journals = self.control.journals_of(id.as_str(), &[])?;
+                    let journals = self.manager.control.journals_of(id.as_str(), &[])?;
                     match journals
                         .iter()
                         .rev()
@@ -690,26 +694,27 @@ impl ConfigManager {
             let gone = match from {
                 Some(journal) => Gone::Replaced {
                     journal,
-                    highest: self.control.highest_sequence(journal)?,
+                    highest: self.manager.control.highest_sequence(journal)?,
                 },
                 None => Gone::Nothing,
             };
             // A remake that replaces no journal of the zone loses nothing of it.
             let freeze_read = match from {
-                Some(journal) => self.remake_read(id, journal, bytes),
+                Some(journal) => self.manager.remake_read(id, journal, bytes),
                 None => state::FreezeRead::Read,
             };
-            self.check_after(&read, read.served.clone(), Work::Remake)?;
+            self.manager
+                .check_after(&read, read.served.clone(), Work::Remake)?;
             return Ok(RemakeDecision::Remake(Remake {
                 zone: id.clone(),
                 revision,
                 from,
-                waiting: self.waiting_for(id, &read)?,
+                waiting: self.manager.waiting_for(id, &read)?,
                 gone,
                 freeze_read,
             }));
         };
-        let reading = self.read_of_start(&read);
+        let reading = self.manager.read_of_start(&read);
         if let Err(crate::command::journal::updates::Stop::Failed(reason)) = reading {
             return Err(JournalCommandError::Unreadable(reason));
         }
@@ -718,7 +723,7 @@ impl ConfigManager {
         // The recovery of the start stops the zone for a change of records, and a remake is a way
         // out.
         if let Ok(one) = reading
-            && self.records_stop_of(id, &read.unfinished).is_none()
+            && self.manager.records_stop_of(id, &read.unfinished).is_none()
         {
             let reason = one.at_files.map_or_else(String::new, |reason| {
                 format!(". The start serves its files: {reason}")
@@ -731,6 +736,7 @@ impl ConfigManager {
         // made the current journal.
         let floor = chain.floor().sequence;
         let known = self
+            .manager
             .known_pairs(id, chain, journals, read.marks.as_ref())
             .map_err(CommandError::from)?
             .into_iter()
@@ -755,16 +761,17 @@ impl ConfigManager {
                 hex(&from)
             ));
         }
-        self.check_after(&read, read.served.clone(), Work::Remake)?;
+        self.manager
+            .check_after(&read, read.served.clone(), Work::Remake)?;
         let freeze_read = match journal_read {
-            true => self.remake_read(id, from, bytes),
+            true => self.manager.remake_read(id, from, bytes),
             false => state::FreezeRead::Unread,
         };
         Ok(RemakeDecision::Remake(Remake {
             zone: id.clone(),
             revision,
             from: Some(from),
-            waiting: self.waiting_for(id, &read)?,
+            waiting: self.manager.waiting_for(id, &read)?,
             gone: Gone::PastTheFloor {
                 count: known.saturating_sub(floor),
             },
@@ -799,8 +806,10 @@ impl ConfigManager {
             kept,
         )
     }
+}
 
-    /// Make the remake that [`ConfigManager::decide_remake`] decided, with the audit row of
+impl StoppedHandle<'_> {
+    /// Make the remake that [`StoppedHandle::decide_remake`] decided, with the audit row of
     /// `command`, in the order of a new journal: the new journal in `updates.jnl.new`; the journal,
     /// its link and the row in one transaction of the ledger; the old file, where there is one, to
     /// `updates.jnl.replaced`; the new journal in place; and its record in place. A step that fails
@@ -809,14 +818,16 @@ impl ConfigManager {
     ///
     /// It takes the decision, so one decision makes one remake at most.
     pub fn make_remake(
-        &self,
+        self,
         remake: Remake,
         command: &state::JournalCommand<'_>,
     ) -> Result<[u8; 16], JournalCommandError> {
-        self.make_remake_through(&remake, command, 5)
+        self.manager.make_remake_through(&remake, command, 5)
     }
+}
 
-    /// The steps of [`ConfigManager::make_remake`] up to step `last`, so a test can leave what a
+impl ConfigManager {
+    /// The steps of [`StoppedHandle::make_remake`] up to step `last`, so a test can leave what a
     /// crash after that step leaves.
     pub(in crate::command) fn make_remake_through(
         &self,

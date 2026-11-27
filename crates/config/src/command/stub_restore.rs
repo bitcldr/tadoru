@@ -5,7 +5,8 @@
 
 use std::path::Path;
 
-use super::{CommandError, ConfigManager};
+use super::CommandError;
+use crate::command::StoppedHandle;
 use crate::error::ConfigError;
 use crate::generation::FileSet;
 
@@ -21,25 +22,30 @@ pub enum StubAtRestore {
     Changed { trace: String, primary: bool },
 }
 
-impl ConfigManager {
+impl StoppedHandle<'_> {
     /// Each stub zone of the running revision that the restore of the generation in the directory
     /// `restored` drops, leaves as it is, or changes while a trace of a journal stands under its id
-    /// ([`ConfigManager::journal_trace`]). A stub with no trace that the restore changes is left
+    /// ([`crate::ConfigManager::journal_trace`]). A stub with no trace that the restore changes is left
     /// out: nothing holds it. The kind of a zone is read from its `zone.toml` alone, so a stub
     /// whose other files do not read is still one, and a zone whose `zone.toml` does not read
     /// counts as one. Where the record of the running revision does not read, the zones of its
     /// directory are read one at a time. An error says that nothing judged the stubs, which a first
     /// run of a restore refuses. Nothing where no revision runs.
     pub fn stubs_at_restore(
-        &self,
+        self,
         restored: &Path,
     ) -> Result<Vec<(zone::ZoneId, StubAtRestore)>, CommandError> {
         use super::hand_edit::Running;
-        let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
+        let Some(revision) = self
+            .manager
+            .generations
+            .current()
+            .map_err(CommandError::Invalid)?
+        else {
             return Ok(Vec::new());
         };
-        let record = self.recorded_generation(revision).ok().flatten();
-        let directory = self.generations.directory(revision);
+        let record = self.manager.recorded_generation(revision).ok().flatten();
+        let directory = self.manager.generations.directory(revision);
         let ids: std::collections::BTreeSet<zone::ZoneId> = match &record {
             Some(record) => record
                 .manifest
@@ -53,7 +59,7 @@ impl ConfigManager {
         let mut after: Option<FileSet> = None;
         for id in ids {
             let kind = match &record {
-                Some(record) => self.kind_in(record, &id),
+                Some(record) => self.manager.kind_in(record, &id),
                 None => match super::hand_edit::kind_in_directory(&directory, &id) {
                     Some(kind) => kind,
                     None => continue,
@@ -70,7 +76,7 @@ impl ConfigManager {
             // not read is never equal to what the restore puts back.
             let running = record
                 .as_ref()
-                .and_then(|record| self.zone_files_in(record, &id).ok())
+                .and_then(|record| self.manager.zone_files_in(record, &id).ok())
                 .map(|files| of_zone(&files, &id));
             let there = of_zone(after, &id);
             let meta = Path::new(crate::zones::DIR)
@@ -81,7 +87,7 @@ impl ConfigManager {
             } else if running.as_ref() == Some(&there) {
                 StubAtRestore::Equal
             } else {
-                match self.journal_trace(&id) {
+                match self.manager.journal_trace(&id) {
                     Some(trace) => StubAtRestore::Changed {
                         trace: match kind {
                             Running::Unread(why) => format!(
@@ -91,7 +97,7 @@ impl ConfigManager {
                             ),
                             _ => trace.words().to_string(),
                         },
-                        primary: !self.reads_as_stub(after, &id),
+                        primary: !self.manager.reads_as_stub(after, &id),
                     },
                     None => continue,
                 }

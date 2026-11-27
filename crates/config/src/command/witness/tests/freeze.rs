@@ -301,12 +301,14 @@ pub(super) fn remade(dir: &tempfile::TempDir) -> [u8; 16] {
         summary: "zone journal remake example-test",
         now: NOW + 50,
     };
-    let crate::command::RemakeDecision::Remake(made) =
-        manager.decide_remake(&super::waits::example()).unwrap()
+    let crate::command::RemakeDecision::Remake(made) = manager
+        .stopped()
+        .decide_remake(&super::waits::example())
+        .unwrap()
     else {
         panic!("a remake");
     };
-    manager.make_remake(made, &command).unwrap()
+    manager.stopped().make_remake(made, &command).unwrap()
 }
 
 /// Cut the journal of `example.test` at its last good frame with the server stopped, after a
@@ -325,12 +327,14 @@ pub(super) fn cut_after_damage(dir: &tempfile::TempDir) {
         summary: "zone journal cut example-test",
         now: NOW + 60,
     };
-    let crate::command::CutDecision::Cut(cut) =
-        manager.decide_cut(&super::waits::example(), None).unwrap()
+    let crate::command::CutDecision::Cut(cut) = manager
+        .stopped()
+        .decide_cut(&super::waits::example(), None)
+        .unwrap()
     else {
         panic!("a cut");
     };
-    manager.make_cut(cut, &command).unwrap();
+    manager.stopped().make_cut(cut, &command).unwrap();
 }
 
 /// Raise the row of `example.test` by five serials with the server stopped, as a crash between
@@ -745,8 +749,10 @@ fn a_remake_records_what_it_read() {
     );
     drop(manager);
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
-    let crate::command::RemakeDecision::Remake(made) =
-        manager.decide_remake(&super::waits::example()).unwrap()
+    let crate::command::RemakeDecision::Remake(made) = manager
+        .stopped()
+        .decide_remake(&super::waits::example())
+        .unwrap()
     else {
         panic!("a listed zone takes a remake");
     };
@@ -762,7 +768,7 @@ fn a_remake_records_what_it_read() {
         summary: "zone journal remake example-test",
         now: 250,
     };
-    let journal = manager.make_remake(made, &command).unwrap();
+    let journal = manager.stopped().make_remake(made, &command).unwrap();
     drop(manager);
     assert_eq!(reading_of(&dir, journal), Some(state::FreezeRead::Read));
     let (_manager, live, _witness, replayed) = started(&dir, NOW, |_| {});
@@ -813,8 +819,10 @@ fn remade_twice(doubt: bool) -> state::FreezeRead {
     drop(manager);
     let remake = |name: &str, now: i64| {
         let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
-        let crate::command::RemakeDecision::Remake(made) =
-            manager.decide_remake(&super::waits::example()).unwrap()
+        let crate::command::RemakeDecision::Remake(made) = manager
+            .stopped()
+            .decide_remake(&super::waits::example())
+            .unwrap()
         else {
             panic!("a listed zone takes a remake");
         };
@@ -826,7 +834,7 @@ fn remade_twice(doubt: bool) -> state::FreezeRead {
             summary: "zone journal remake example-test",
             now,
         };
-        manager.make_remake(made, &command).unwrap()
+        manager.stopped().make_remake(made, &command).unwrap()
     };
     let first = remake("remake-1", 250);
     if doubt {

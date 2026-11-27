@@ -89,12 +89,14 @@ fn remade_again(dir: &tempfile::TempDir) {
         summary: "zone journal remake example-test",
         now: NOW + 150,
     };
-    let crate::command::RemakeDecision::Remake(made) =
-        manager.decide_remake(&super::waits::example()).unwrap()
+    let crate::command::RemakeDecision::Remake(made) = manager
+        .stopped()
+        .decide_remake(&super::waits::example())
+        .unwrap()
     else {
         panic!("a remake");
     };
-    manager.make_remake(made, &command).unwrap();
+    manager.stopped().make_remake(made, &command).unwrap();
 }
 
 /// A gone journal stated not frozen serves its files, and a freeze of it is refused until an update

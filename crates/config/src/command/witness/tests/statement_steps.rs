@@ -24,12 +24,10 @@ pub(super) fn make(
     let StatementDecision::Statement(statement) = decide(dir, stated)? else {
         panic!("a statement to make");
     };
-    ConfigManager::open(&roots_of(dir)).unwrap().make_statement(
-        statement,
-        &crate::command::tests::id(name),
-        "uid:1000",
-        AT,
-    )
+    ConfigManager::open(&roots_of(dir))
+        .unwrap()
+        .stopped()
+        .make_statement(statement, &crate::command::tests::id(name), "uid:1000", AT)
 }
 
 /// The statements of `example-test` in the ledger of `dir`.

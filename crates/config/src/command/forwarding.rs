@@ -1,6 +1,7 @@
 //! The old paths of the methods that moved behind the handles, for the callers of the command line
 //! until they move. Each calls the handle and does nothing else.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use dns_proto::Serial;
@@ -11,9 +12,11 @@ use zone_store::zone_clock::SharedClock;
 use super::record_change::RecordSubmission;
 use super::record_submit::RecordChangeOutcome;
 use super::{
-    Checkpointed, Command, CommandError, ConfigManager, ExpiryOutcome, Freeze, Replayed, Thaw,
-    ThawSerial, UpdateDone, UpdateFailed, WitnessAccepted, WitnessCommandDone, WitnessCommandError,
-    WitnessStartError, WitnessStarted, ZoneState,
+    Checkpointed, Command, CommandError, ConfigManager, Cut, CutDecision, ExpiryOutcome, Freeze,
+    JournalCommandError, Remake, RemakeDecision, Replayed, Stated, Statement, StatementDecision,
+    StatementMade, StoppedCheckpoint, StubAtRestore, Thaw, ThawSerial, UpdateDone, UpdateFailed,
+    WitnessAccepted, WitnessCommandDone, WitnessCommandError, WitnessStartError, WitnessStarted,
+    ZoneState,
 };
 use crate::live::Snapshot;
 
@@ -134,5 +137,94 @@ impl ConfigManager {
         now: i64,
     ) -> Result<WitnessAccepted, WitnessCommandError> {
         self.witness().accept_witness(max_expire, actor, now)
+    }
+
+    /// The old path of [`super::StoppedHandle::decide_cut`].
+    pub fn decide_cut(
+        &self,
+        id: &ZoneId,
+        at: Option<u64>,
+    ) -> Result<CutDecision, JournalCommandError> {
+        self.stopped().decide_cut(id, at)
+    }
+
+    /// The old path of [`super::StoppedHandle::make_cut`].
+    pub fn make_cut(
+        &self,
+        cut: Cut,
+        command: &state::JournalCommand<'_>,
+    ) -> Result<[u8; 16], JournalCommandError> {
+        self.stopped().make_cut(cut, command)
+    }
+
+    /// The old path of [`super::StoppedHandle::decide_remake`].
+    pub fn decide_remake(&self, id: &ZoneId) -> Result<RemakeDecision, JournalCommandError> {
+        self.stopped().decide_remake(id)
+    }
+
+    /// The old path of [`super::StoppedHandle::make_remake`].
+    pub fn make_remake(
+        &self,
+        remake: Remake,
+        command: &state::JournalCommand<'_>,
+    ) -> Result<[u8; 16], JournalCommandError> {
+        self.stopped().make_remake(remake, command)
+    }
+
+    /// The old path of [`super::StoppedHandle::decide_statement`].
+    pub fn decide_statement(
+        &self,
+        id: &ZoneId,
+        stated: Stated,
+        now: i64,
+    ) -> Result<StatementDecision, JournalCommandError> {
+        self.stopped().decide_statement(id, stated, now)
+    }
+
+    /// The old path of [`super::StoppedHandle::make_statement`].
+    pub fn make_statement(
+        &self,
+        statement: Statement,
+        command: &CommandId,
+        actor: &str,
+        now: i64,
+    ) -> Result<StatementMade, JournalCommandError> {
+        self.stopped()
+            .make_statement(statement, command, actor, now)
+    }
+
+    /// The old path of [`super::StoppedHandle::checkpoint_with_server_stopped`].
+    pub fn checkpoint_with_server_stopped(
+        &self,
+        zone: &ZoneId,
+        origin: ChangeOrigin,
+        now: i64,
+    ) -> Result<StoppedCheckpoint, CommandError> {
+        self.stopped()
+            .checkpoint_with_server_stopped(zone, origin, now)
+    }
+
+    /// The old path of [`super::StoppedHandle::stubs_at_restore`].
+    pub fn stubs_at_restore(
+        &self,
+        restored: &Path,
+    ) -> Result<Vec<(ZoneId, StubAtRestore)>, CommandError> {
+        self.stopped().stubs_at_restore(restored)
+    }
+
+    /// The old path of [`super::StoppedHandle::frozen_at_restore`].
+    pub fn frozen_at_restore(
+        &self,
+    ) -> Result<Vec<(ZoneId, zone_store::journal::FrozenAtRestore)>, CommandError> {
+        self.stopped().frozen_at_restore()
+    }
+
+    /// The old path of [`super::StoppedHandle::unheld_thaws_of`].
+    pub fn unheld_thaws_of(
+        &self,
+        revision: u64,
+        here: &ConfigManager,
+    ) -> Result<Vec<(ZoneId, Option<u64>)>, CommandError> {
+        self.stopped().unheld_thaws_of(revision, here)
     }
 }

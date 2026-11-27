@@ -1524,19 +1524,19 @@ mod tests {
                             *bytes.last_mut().unwrap() ^= 1;
                             std::fs::write(&path, &bytes).unwrap();
                             if let Ok(crate::CutDecision::Cut(cut)) =
-                                stopped.decide_cut(&example_test(), None)
+                                stopped.stopped().decide_cut(&example_test(), None)
                             {
                                 let command = journal_command(&command_id, &origin, "cut");
-                                done = stopped.make_cut(cut, &command).is_ok();
+                                done = stopped.stopped().make_cut(cut, &command).is_ok();
                             }
                         }
                         if kind == 10 && path.exists() {
                             std::fs::remove_file(&path).unwrap();
                             if let Ok(crate::RemakeDecision::Remake(remake)) =
-                                stopped.decide_remake(&example_test())
+                                stopped.stopped().decide_remake(&example_test())
                             {
                                 let command = journal_command(&command_id, &origin, "remake");
-                                done = stopped.make_remake(remake, &command).is_ok();
+                                done = stopped.stopped().make_remake(remake, &command).is_ok();
                             }
                         }
                         drop(stopped);
