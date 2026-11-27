@@ -21,10 +21,11 @@ const STUB_REFUSED: &str = "with --yes, this restore is refused: zone corp is a 
                             holds the journal of a primary zone";
 
 /// A stub of `corp.example` that learns its servers from one primary.
-const STUB: &str = "name = \"corp.example\"\nkind = \"stub\"\nprimaries = [\"192.0.2.9\"]\n";
+pub(super) const STUB: &str =
+    "name = \"corp.example\"\nkind = \"stub\"\nprimaries = [\"192.0.2.9\"]\n";
 
 /// `payload` as the command `name`, with the server stopped.
-fn submitted_as(roots: &Roots, name: &str, payload: config::Payload) {
+pub(super) fn submitted_as(roots: &Roots, name: &str, payload: config::Payload) {
     let _claim = claim(roots, CONFIG_WAY_OUT).unwrap();
     let manager = open(roots).unwrap();
     manager
@@ -41,7 +42,7 @@ fn submitted_as(roots: &Roots, name: &str, payload: config::Payload) {
 }
 
 /// The setting `enabled` of the stub `corp`: `false`, or unset where `on`.
-fn stub_enabled(roots: &Roots, name: &str, on: bool) {
+pub(super) fn stub_enabled(roots: &Roots, name: &str, on: bool) {
     let path = PathBuf::from("zones/corp/zone.toml");
     let payload = match on {
         true => config::Payload::Unset {
@@ -169,7 +170,7 @@ fn a_dry_run_judges_no_frozen_journal_past_a_stub_that_refuses() {
 }
 
 /// Leave a trace of a journal under the id `corp`: a file in the place of its journal.
-fn corp_trace(roots: &Roots) {
+pub(super) fn corp_trace(roots: &Roots) {
     let journal = roots
         .state
         .path

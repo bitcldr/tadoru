@@ -1,0 +1,345 @@
+//! The order of what a restore writes to its report, against the steps at which a test can stop
+//! it, and the order of its refusals before the mark where more than one holds. The tests of each
+//! step and of each refusal alone are in the other files of the restore. These hold the order of
+//! all of them, so a change of structure of the restore keeps it.
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use super::*;
+
+/// A report that the test reads while the restore still writes it.
+#[derive(Clone, Default)]
+struct Shared(Rc<RefCell<Vec<u8>>>);
+
+impl std::io::Write for Shared {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Shared {
+    /// The lines written so far.
+    fn lines(&self) -> usize {
+        self.0
+            .borrow()
+            .iter()
+            .filter(|byte| **byte == b'\n')
+            .count()
+    }
+
+    /// The text written so far, with the directory of the test named `<dir>`.
+    fn text(&self, dir: &Path) -> String {
+        String::from_utf8(self.0.borrow().clone())
+            .unwrap()
+            .replace(&dir.display().to_string(), "<dir>")
+    }
+}
+
+/// A node that imported `home-arpa` and served it through one start, with a query log and
+/// blocking turned off by `blocking.toml`, and an archive of it with its query log. After the
+/// backup `telemetry.place` is damaged, so the plan of the query log leaves the log of the archive
+/// out and says so. Where `stub` says, the node runs the stub `corp` too, turned off in the archive
+/// and on after it, over a trace of a journal, so a restore with `--yes` refuses for it before its
+/// mark. So a restore writes lines to its report at several of its steps.
+fn archived_with(stub: bool) -> (tempfile::TempDir, Roots, PathBuf) {
+    use super::restore_unjudged::{STUB, corp_trace, stub_enabled, submitted_as};
+    let (dir, roots) = adopted();
+    let file = zone_file(&dir, "home.zone", ZONE);
+    import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+    applied(&roots, "enabled = false\n");
+    super::witness_commands::a_start(&roots);
+    drop(
+        query_log::TelemetryStore::open(&roots.state.path, query_log::Retention::default())
+            .unwrap(),
+    );
+    if stub {
+        let made = config::Payload::CreateFile {
+            path: PathBuf::from("zones/corp/zone.toml"),
+            content: STUB.to_owned(),
+        };
+        submitted_as(&roots, "stub", made);
+        stub_enabled(&roots, "off", false);
+    }
+    let archive = dir.path().join("node.tar.gz");
+    backup(&roots, Some(archive.clone()), true, None, "0.1.0").unwrap();
+    if stub {
+        stub_enabled(&roots, "on", true);
+        corp_trace(&roots);
+    }
+    std::fs::write(roots.state.path.join("telemetry.place"), b"damaged\n").unwrap();
+    (dir, roots, archive)
+}
+
+/// [`archived_with`] with no stub.
+fn archived() -> (tempfile::TempDir, Roots, PathBuf) {
+    archived_with(false)
+}
+
+/// A restore of a fresh [`archived`], a dry run or with `--yes`, that copies the number of lines of
+/// its report when it reaches `step`. Gives that number, where it reached the step, and the whole
+/// report.
+fn reached(step: &'static str, yes: bool) -> (Option<usize>, String) {
+    let (dir, roots, archive) = archived();
+    let report = Shared::default();
+    let seen = Rc::new(RefCell::new(None));
+    let (at, copy) = (Rc::clone(&seen), report.clone());
+    let run: Box<dyn FnMut()> = Box::new(move || *at.borrow_mut() = Some(copy.lines()));
+    super::super::RESTORE_RUNS_AT.with(|runs| *runs.borrow_mut() = Some((step, run)));
+    let done = restore_reporting(&roots, &archive, None, yes, "0.1.0", &mut report.clone());
+    super::super::RESTORE_RUNS_AT.with(|runs| *runs.borrow_mut() = None);
+    done.unwrap_or_else(|error| panic!("{step}: {error}"));
+    let lines = *seen.borrow();
+    (lines, report.text(dir.path()))
+}
+
+/// The line of the plan of the query log of [`archived`], whose `telemetry.place` does not read.
+const QUERY_LOG_LEFT_OUT: &str = "telemetry.place is damaged: a line is not a key and a value, so \
+                                  where the query log is cannot be known, and the restore leaves \
+                                  the query log here as it is, and the query log of the archive is \
+                                  left out";
+
+/// The report of a dry run of [`archived`], word for word.
+const DRY_RUN: &[&str] = &[
+    "this archive carries no MAC, so nothing checked that its files are as they were written",
+    QUERY_LOG_LEFT_OUT,
+    "and it writes <dir>/config from the restored configuration",
+    "1 of the rows of the copy change nothing here",
+    "nothing was replaced. Run it again with --yes to do it",
+];
+
+/// The report of a restore of [`archived`] with `--yes`, word for word.
+const RUN: &[&str] = &[
+    "this archive carries no MAC, so nothing checked that its files are as they were written",
+    "and it writes <dir>/config from the restored configuration",
+    QUERY_LOG_LEFT_OUT,
+    "1 of the rows of the copy change nothing here",
+    "warning: this revision turns blocking off for every client with the setting enabled = false of \
+     blocking.toml, and the server warns of it again at its next start",
+];
+
+/// Each step of a dry run and of a run with `--yes` comes after the same lines of the report: the
+/// table holds, for each step, how many lines the report holds when the restore reaches it, and
+/// the whole report after the restore. So a line that moves to the other side of a step, or a step
+/// that moves past a line, fails it. The line of the query log comes before the step "before the
+/// dry run" in the dry run, and after the mark with `--yes`. Breaks run: print the lines of the
+/// query log before the preflight with `--yes`, and the step "after the preflight" sees one line
+/// more; move the line of the setting off in front of the
+/// step "after the adoption", and the step "after the reconcile" sees one line fewer; move the
+/// lines of the merge of the witness after the step "after the merge", and it sees one line fewer.
+#[test]
+fn each_step_of_a_restore_comes_after_the_same_lines_of_its_report() {
+    let dry: [(&str, usize); 2] = [("after the claim", 0), ("before the dry run", 3)];
+    let run: [(&str, usize); 12] = [
+        ("after the claim", 0),
+        ("after the preflight", 2),
+        ("after the mark", 3),
+        ("before the owed lists", 3),
+        ("before the files", 3),
+        ("after the era", 3),
+        ("after the merge", 4),
+        ("after the sessions", 4),
+        ("after the manager", 4),
+        ("after the witness", 4),
+        ("after the adoption", 4),
+        ("after the reconcile", 5),
+    ];
+    for (yes, table, whole) in [(false, &dry[..], DRY_RUN), (true, &run[..], RUN)] {
+        let mut seen = Vec::new();
+        for (step, _) in table {
+            let (lines, report) = reached(step, yes);
+            assert_eq!(report.lines().collect::<Vec<_>>(), whole, "{yes} {step}");
+            seen.push((*step, lines));
+        }
+        let expected: Vec<(&str, Option<usize>)> = table
+            .iter()
+            .map(|(step, lines)| (*step, Some(*lines)))
+            .collect();
+        assert_eq!(seen, expected, "{yes}");
+    }
+}
+
+/// A restore with `--yes` that a stub zone refuses before its mark, and one whose mark cannot be
+/// written, write the report up to the line of the config root, and no line of the plan of the
+/// query log, which a run prints only once its mark stands. The control is the run of the test
+/// above, whose report holds that line. Breaks run: print the lines of the query log before the
+/// preflight, and the run that the stub refuses holds the line; print them before the mark is
+/// written, and the run whose mark fails holds it.
+#[test]
+fn a_restore_refused_before_its_mark_prints_no_line_of_the_query_log() {
+    let before_the_mark = [
+        "this archive carries no MAC, so nothing checked that its files are as they were written",
+        "and it writes <dir>/config from the restored configuration",
+    ];
+    for case in ["a stub", "no mark"] {
+        let (dir, roots, archive) = archived_with(case == "a stub");
+        if case == "no mark" {
+            let partial = Path::new(state::backup::UNFINISHED).with_extension("partial");
+            std::fs::create_dir(roots.state.path.join(partial)).unwrap();
+        }
+        let report = Shared::default();
+        let refused = restore_reporting(&roots, &archive, None, true, "0.1.0", &mut report.clone())
+            .unwrap_err();
+        let said = report.text(dir.path());
+        assert_eq!(
+            said.lines().collect::<Vec<_>>(),
+            before_the_mark,
+            "{case}: {refused}"
+        );
+        match case {
+            "a stub" => assert!(refused.starts_with("zone corp is a stub zone"), "{refused}"),
+            _ => assert!(refused.contains("leftover mark"), "{refused}"),
+        }
+    }
+}
+
+/// One obstacle in the state root that refuses a restore before its mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Obstacle {
+    /// A directory at `telemetry.place.new`, which the plan of the query log refuses.
+    QueryLogPlace,
+    /// A link in a directory of the generations that the sweep removes.
+    Sweep,
+    /// `control.sqlite` here a link.
+    LedgerLink,
+    /// A directory at `record_times.sqlite-journal`.
+    Times,
+    /// A directory at `auth.sqlite-journal`, a side file of a database that the restore puts in
+    /// place.
+    Side,
+    /// A directory at `pending-lists.toml`.
+    Pending,
+}
+
+/// The obstacles, in the order in which a restore with `--yes` refuses them.
+const OBSTACLES: [Obstacle; 6] = [
+    Obstacle::QueryLogPlace,
+    Obstacle::Sweep,
+    Obstacle::LedgerLink,
+    Obstacle::Times,
+    Obstacle::Side,
+    Obstacle::Pending,
+];
+
+impl Obstacle {
+    /// The path that the obstacle stands at, which its refusal names.
+    fn path(self, roots: &Roots) -> PathBuf {
+        let root = &roots.state.path;
+        match self {
+            Self::QueryLogPlace => root.join("telemetry.place.new"),
+            Self::Sweep => root.join("generations/999/link"),
+            Self::LedgerLink => root.join(state::control::FILE),
+            Self::Times => root.join(format!("{}-journal", state::record_times::FILE)),
+            Self::Side => root.join(format!("{}-journal", state::auth::FILE)),
+            Self::Pending => root.join(state::backup::PENDING_LISTS),
+        }
+    }
+
+    /// Put the obstacle in place, with the ledger set aside in `aside` for a link.
+    fn place(self, roots: &Roots, aside: &Path) {
+        let path = self.path(roots);
+        match self {
+            Self::Sweep => {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink("/nowhere", &path).unwrap();
+            }
+            Self::LedgerLink => {
+                std::fs::create_dir_all(aside).unwrap();
+                for side in ["", "-wal", "-shm"] {
+                    let name = format!("{}{side}", state::control::FILE);
+                    let _ = std::fs::rename(roots.state.path.join(&name), aside.join(&name));
+                }
+                std::os::unix::fs::symlink(aside.join(state::control::FILE), &path).unwrap();
+            }
+            Self::QueryLogPlace | Self::Times | Self::Side | Self::Pending => {
+                let _ = std::fs::remove_file(&path);
+                std::fs::create_dir(&path).unwrap();
+            }
+        }
+    }
+
+    /// Take the obstacle away, with the ledger put back from `aside`.
+    fn remove(self, roots: &Roots, aside: &Path) {
+        let path = self.path(roots);
+        match self {
+            Self::Sweep => std::fs::remove_dir_all(path.parent().unwrap()).unwrap(),
+            Self::LedgerLink => {
+                std::fs::remove_file(&path).unwrap();
+                for side in ["", "-wal", "-shm"] {
+                    let name = format!("{}{side}", state::control::FILE);
+                    let _ = std::fs::rename(aside.join(&name), roots.state.path.join(&name));
+                }
+            }
+            Self::QueryLogPlace | Self::Times | Self::Side | Self::Pending => {
+                std::fs::remove_dir(&path).unwrap();
+            }
+        }
+    }
+}
+
+/// With all six obstacles in the state root, a restore with `--yes` refuses with the first of
+/// them, before its mark. With that one taken away, it refuses with the next, and so on, and with
+/// none left the same archive restores. The dry run over all six names each refusal that goes to
+/// its report, in the same order, and the line of the config root after them. So the order of the
+/// checks before the mark holds. Breaks run: swap the checks of the times and of the side files,
+/// and the run with `--yes` refuses with the side file while the times stand; move the line of the
+/// config root above the check of the owed lists, and the dry run names it before that refusal.
+#[test]
+fn a_restore_names_its_refusals_in_their_order() {
+    let (dir, roots) = adopted();
+    drop(state::AuthStore::open(&roots.state.path).unwrap());
+    drop(
+        query_log::TelemetryStore::open(&roots.state.path, query_log::Retention::default())
+            .unwrap(),
+    );
+    let archive = dir.path().join("node.tar.gz");
+    backup(&roots, Some(archive.clone()), true, None, "0.1.0").unwrap();
+    let _ = std::fs::remove_file(roots.state.path.join("telemetry.place"));
+    let aside = dir.path().join("aside");
+    for obstacle in OBSTACLES {
+        obstacle.place(&roots, &aside);
+    }
+
+    let mut report = Vec::new();
+    restore_reporting(&roots, &archive, None, false, "0.1.0", &mut report).unwrap();
+    let said = String::from_utf8(report).unwrap();
+    // The refusals that go to the report come before the line of the config root, and the dry run
+    // of the witness after it.
+    let lines: Vec<&str> = said.lines().collect();
+    let config = lines
+        .iter()
+        .position(|line| line.starts_with("and it writes "))
+        .unwrap();
+    let refusals: Vec<&str> = lines[..config]
+        .iter()
+        .copied()
+        .filter(|line| line.starts_with("with --yes, "))
+        .collect();
+    let named: Vec<Obstacle> = OBSTACLES
+        .into_iter()
+        .filter(|obstacle| *obstacle != Obstacle::Sweep)
+        .collect();
+    assert_eq!(refusals.len(), named.len(), "{said}");
+    for (line, obstacle) in refusals.iter().zip(&named) {
+        let path = obstacle.path(&roots).display().to_string();
+        assert!(line.contains(&path), "{obstacle:?}: {line}\n{said}");
+    }
+
+    for (at, obstacle) in OBSTACLES.into_iter().enumerate() {
+        let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+        let path = obstacle.path(&roots).display().to_string();
+        assert!(refused.contains(&path), "{at} {obstacle:?}: {refused}");
+        assert!(
+            !state::backup::unfinished(&roots.state.path),
+            "{obstacle:?}"
+        );
+        obstacle.remove(&roots, &aside);
+    }
+    restore(&roots, &archive, None, true, "0.1.0").unwrap();
+}

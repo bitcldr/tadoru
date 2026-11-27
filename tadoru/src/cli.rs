@@ -9469,6 +9469,8 @@ mod tests {
     mod restore_notes;
     /// The restore of an archive with a forwarder under onion that an older build took.
     mod restore_onion;
+    /// The order of the report of a restore against its steps, and of its refusals before the mark.
+    mod restore_order;
     /// The record of the lists that a pass owes, which a restore deletes, and its way out.
     mod restore_pending;
     /// Its hooks exist only with debug assertions, so a release build of the tests leaves it out.
