@@ -1281,6 +1281,7 @@ pub(super) fn thaw_zone(
     let now = state::backup::now();
     let origin = config::ChangeOrigin::Api { user: whoami() };
     let thawed = manager
+        .zones()
         .thaw(&id, command_id_of("thaw", &id, now)?, origin, now, serial)
         .map_err(|error| error.to_string())?;
     thaw_said(&id, thawed)
@@ -1433,7 +1434,7 @@ fn checkpoint_answered(id: &zone::ZoneId, answer: &crate::socket::Answer) -> Res
 /// the server stopped.
 ///
 /// It refuses a state root that a restore did not finish, and every state that
-/// [`config::ConfigManager::checkpoint_with_server_stopped`] refuses. That serves the running
+/// [`config::StoppedHandle::checkpoint_with_server_stopped`] refuses. That serves the running
 /// revision first, as the next start serves it and with nothing written, so the checkpoint counts
 /// the room that the other zones with updates leave, and keeps the layout of the file where it
 /// fits. The audit records the user who ran it.
@@ -1445,6 +1446,7 @@ pub(super) fn checkpoint_zone(roots: &Roots, zone: &str) -> Result<(), String> {
     let manager = open(roots)?.with_live(live);
     let origin = config::ChangeOrigin::Api { user: whoami() };
     let done = manager
+        .stopped()
         .checkpoint_with_server_stopped(&id, origin, state::backup::now())
         .map_err(|error| error.to_string())?;
     for line in checkpoint_said(&id, &done) {
@@ -1493,6 +1495,7 @@ pub(super) fn freeze_zone(roots: &Roots, zone: &str) -> Result<(), String> {
     let now = state::backup::now();
     let origin = config::ChangeOrigin::Api { user: whoami() };
     match manager
+        .zones()
         .freeze(&id, command_id_of("freeze", &id, now)?, origin, now)
         .map_err(|error| error.to_string())?
     {
@@ -2139,6 +2142,7 @@ pub(super) fn remake_journal(roots: &Roots, zone: &str) -> Result<String, String
         journal.iter().map(|octet| format!("{octet:02x}")).collect()
     };
     let remake = match manager
+        .stopped()
         .decide_remake(&id)
         .map_err(|error| error.to_string())?
     {
@@ -2198,6 +2202,7 @@ pub(super) fn remake_journal(roots: &Roots, zone: &str) -> Result<String, String
         )
     }));
     let journal = manager
+        .stopped()
         .make_remake(remake, &command)
         .map_err(|error| made_error(error, &said))?;
     said.push(format!(
@@ -2219,6 +2224,7 @@ pub(super) fn cut_journal(roots: &Roots, zone: &str, at: Option<u64>) -> Result<
         journal.iter().map(|octet| format!("{octet:02x}")).collect()
     };
     let cut = match manager
+        .stopped()
         .decide_cut(&id, at)
         .map_err(|error| error.to_string())?
     {
@@ -2259,6 +2265,7 @@ pub(super) fn cut_journal(roots: &Roots, zone: &str, at: Option<u64>) -> Result<
         )
     }));
     let journal = manager
+        .stopped()
         .make_cut(cut, &command)
         .map_err(|error| made_error(error, &said))?;
     said.push(format!(

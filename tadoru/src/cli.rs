@@ -722,7 +722,7 @@ struct FrozenLine {
 }
 
 /// The lines of a restore with `--yes` about the frozen journals that `classified` judges
-/// ([`ConfigManager::frozen_at_restore`]), or about why the manager did not judge them: one
+/// ([`config::StoppedHandle::frozen_at_restore`]), or about why the manager did not judge them: one
 /// warning, and the restore goes on. The run and its dry run take their lines from here, so the dry
 /// run says what `--yes` does with each journal. `classified` holds the running revision too.
 /// `restored` is the revision that the restore puts back, which the start after it serves.
@@ -781,13 +781,13 @@ fn frozen_lines(classified: Result<Classified, String>, restored: &Restored) -> 
 }
 
 /// The running revision of `manager`, and how a restore takes each frozen journal of its state
-/// root ([`ConfigManager::frozen_at_restore`]).
+/// root ([`config::StoppedHandle::frozen_at_restore`]).
 fn classify(manager: &ConfigManager) -> Result<Classified, config::CommandError> {
     let running = manager
         .generations()
         .current()
         .map_err(config::CommandError::Invalid)?;
-    Ok((running, manager.frozen_at_restore()?))
+    Ok((running, manager.stopped().frozen_at_restore()?))
 }
 
 /// How the dry run of a restore judges the frozen journals of the state root.
@@ -932,7 +932,7 @@ fn held_stub(zone: &zone::ZoneId, serial: Serial, restored: bool) -> String {
 }
 
 /// The lines of a restore about the stub zones of the running revision that `stubs` judges
-/// ([`ConfigManager::stubs_at_restore`]): a refusal for each stub that holds the journal of a
+/// ([`config::StoppedHandle::stubs_at_restore`]): a refusal for each stub that holds the journal of a
 /// primary zone and that the restore changes, or why the manager could not judge them, as one
 /// warning, after which the restore goes on. Where `retry` says that the mark of this archive is
 /// here, each refusal is a warning: the first run passed the check before its mark, or a build
@@ -1017,7 +1017,7 @@ fn stubs_at_restore(
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     let stubs = ConfigManager::open_beside(roots)
-        .and_then(|manager| manager.stubs_at_restore(&restored_directory(staged)))
+        .and_then(|mgr| mgr.stopped().stubs_at_restore(&restored_directory(staged)))
         .map_err(|error| error.to_string());
     let lines = stub_lines(stubs, retry);
     if let Some(refusal) = lines.iter().find(|line| line.refuses) {
@@ -1049,7 +1049,7 @@ fn stubs_preview(
         )
     };
     let stubs = ConfigManager::open_beside_ledger_at(roots, ledger)
-        .and_then(|manager| manager.stubs_at_restore(&restored_directory(staged)))
+        .and_then(|mgr| mgr.stopped().stubs_at_restore(&restored_directory(staged)))
         .map_err(|error| here(error.to_string()));
     for line in stub_lines(stubs, retry) {
         let line = match line.refuses {
@@ -1669,7 +1669,7 @@ fn restore_checking(
     // lost history stops. Only where a store stands after the merge: where the node has no witness
     // and the archive no copy, the next start is a first start.
     if config::restore_holds_witness(&restored_witness, &roots.state.path) {
-        manager.open_witness(at).map_err(|error| {
+        manager.witness().open_witness(at).map_err(|error| {
             format!(
                 "the files are restored and the serial witness could not be opened: {error}. Run \
                  the same archive again"
@@ -1725,7 +1725,7 @@ fn restore_checking(
         // before the mark keeps a run of this build from it. A build before it could
         // reach it, and a run of the same archive meets it again.
         Err(error) => {
-            if let Ok(Some((zone, _))) = manager.waiting_thaw() {
+            if let Ok(Some((zone, _))) = manager.zones().waiting_thaw() {
                 return Err(format!(
                     "the files are restored and the revision could not be recorded: {}",
                     restore_witness::thaw_refusal(
@@ -12800,7 +12800,7 @@ mod tests {
         let (dir, roots) = adopted();
         {
             let manager = open(&roots).unwrap();
-            manager.older_build_for_tests(true);
+            config::older_build_for_tests(&manager, true);
             let created = config::Command {
                 id: config::CommandId::new("older-build").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
@@ -12860,7 +12860,7 @@ mod tests {
         let (dir, roots) = adopted();
         {
             let manager = open(&roots).unwrap();
-            manager.older_build_for_tests(true);
+            config::older_build_for_tests(&manager, true);
             let created = config::Command {
                 id: config::CommandId::new("older-build").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
@@ -12871,7 +12871,7 @@ mod tests {
                 },
             };
             assert_eq!(manager.submit(created, 100).unwrap().revision, 2);
-            manager.older_build_for_tests(false);
+            config::older_build_for_tests(&manager, false);
             let next = config::Command {
                 id: config::CommandId::new("next").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
@@ -13946,6 +13946,7 @@ mod tests {
             bytes.extend_from_slice(b"\x02ns\x07example\x03org\x00");
             let update = dns_proto::Update::parse(&bytes).unwrap().into_owned();
             manager
+                .zones()
                 .submit_update(
                     config::Command {
                         id: config::CommandId::new("cut").unwrap(),
@@ -13979,6 +13980,7 @@ mod tests {
                 300,
             );
             manager
+                .zones()
                 .checkpoint(
                     &zone::ZoneId::new("example-test").unwrap(),
                     config::ChangeOrigin::Api {
@@ -14001,6 +14003,7 @@ mod tests {
         let revision = manager.verified_current().unwrap().unwrap();
         let held = manager.snapshot_of(revision).unwrap();
         manager
+            .zones()
             .replay_and_publish(held, |snapshot| {
                 live.publish(snapshot);
                 Ok::<(), config::CommandError>(())
@@ -14917,6 +14920,7 @@ mod tests {
             bytes.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last]);
             let update = dns_proto::Update::parse(&bytes).unwrap().into_owned();
             manager
+                .zones()
                 .submit_update(
                     config::Command {
                         id: config::CommandId::new(format!("{id}-{text}")).unwrap(),

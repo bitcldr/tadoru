@@ -41,6 +41,7 @@ pub(super) fn run(roots: &Roots, command: ZoneWitnessCommand) -> Result<(), Stri
         ZoneWitnessCommand::List => Vec::new(),
         ZoneWitnessCommand::Accept { max_expire } => {
             let accepted = manager
+                .witness()
                 .accept_witness(max_expire, &actor, at)
                 .map_err(said)?;
             super::print_lines(&accepted.lines());
@@ -59,6 +60,7 @@ pub(super) fn run(roots: &Roots, command: ZoneWitnessCommand) -> Result<(), Stri
             max_expire,
             old_serials,
         } => manager
+            .witness()
             .raise_witness(
                 &apex,
                 Serial::new(serial),
@@ -70,6 +72,7 @@ pub(super) fn run(roots: &Roots, command: ZoneWitnessCommand) -> Result<(), Stri
             .map_err(said)?
             .lines(),
         ZoneWitnessCommand::Reset { apex } => manager
+            .witness()
             .reset_witness(&apex, &actor, at)
             .map_err(said)?
             .lines(),
@@ -130,6 +133,7 @@ pub(super) fn settle_freeze(
     })?;
     let at = now();
     let statement = match manager
+        .stopped()
         .decide_statement(&id, stated, at)
         .map_err(|error| error.to_string())?
     {
@@ -145,6 +149,7 @@ pub(super) fn settle_freeze(
         config::CommandId::new(format!("zone-journal-settle-freeze:{id}:{at}.{nanos:09}"))
             .ok_or_else(|| String::from("could not name the command that records the statement"))?;
     let made = manager
+        .stopped()
         .make_statement(statement, &command, &actor(), at)
         .map_err(|error| error.to_string())?;
     Ok(made.lines())

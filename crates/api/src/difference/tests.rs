@@ -685,9 +685,9 @@ async fn a_revision_with_a_skipped_name_is_refused_alike_by_the_list_the_differe
  {
     let (_dir, _state, router, manager) = served();
     let before = submit(&manager, "before", replace("server.toml", "# before\n"));
-    manager.older_build_for_tests(true);
+    config::older_build_for_tests(&manager, true);
     let legacy = submit(&manager, "legacy", create(".notes", "# a note\n"));
-    manager.older_build_for_tests(false);
+    config::older_build_for_tests(&manager, false);
     submit(&manager, "next", replace("server.toml", "# next\n"));
 
     let (status, _, body) = call(&router, get("/api/revisions")).await;

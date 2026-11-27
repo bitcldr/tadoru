@@ -25,11 +25,12 @@ fn started(roots: &Roots) -> (ConfigManager, Arc<config::Live>) {
     let manager = ConfigManager::open(roots)
         .unwrap()
         .with_live(Arc::clone(&live));
-    manager.open_witness(now).unwrap();
+    manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
     let running = manager.generations().current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager
+        .zones()
         .replay_and_publish(snapshot, |snapshot| {
             live.publish(snapshot);
             Ok::<(), config::CommandError>(())
@@ -103,7 +104,9 @@ fn note_www(manager: &ConfigManager, key: &str, comment: &str, expires_at: u64) 
     )
     .unwrap();
     let now = || i64::try_from(seconds()).unwrap();
-    let answered = manager.submit_record_change(&sent, &now, &|| true, &now);
+    let answered = manager
+        .zones()
+        .submit_record_change(&sent, &now, &|| true, &now);
     assert!(
         matches!(&answered, config::command::record_submit::RecordChangeOutcome::Answered(
             config::command::record_submit::RecordChangeAnswer::Stored(stored)) if stored.status == 200),
@@ -187,6 +190,7 @@ fn an_archive_holds_the_notes_of_the_files_alone() {
     {
         let (manager, _live) = started(&roots);
         manager
+            .zones()
             .checkpoint(
                 &zone::ZoneId::new("home").unwrap(),
                 tadoru_core::ChangeOrigin::Filesystem,
@@ -310,6 +314,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
         let (manager, _live) = started(&roots);
         note_www(&manager, "k1", "short lived", due);
         manager
+            .zones()
             .checkpoint(
                 &zone::ZoneId::new("home").unwrap(),
                 tadoru_core::ChangeOrigin::Filesystem,
@@ -329,7 +334,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
 
     let id = zone::ZoneId::new("home").unwrap();
     let (manager, live) = started(&other);
-    let states = manager.zone_states(&live.snapshot());
+    let states = manager.zones().zone_states(&live.snapshot());
     assert_eq!(
         states,
         [(
@@ -339,7 +344,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
         )],
         "the reason names the missing journal"
     );
-    let checkpoint = manager.checkpoint(
+    let checkpoint = manager.zones().checkpoint(
         &id,
         tadoru_core::ChangeOrigin::Filesystem,
         state::backup::now(),
@@ -374,7 +379,9 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
         )
         .unwrap();
         let now = || i64::try_from(seconds()).unwrap();
-        manager.submit_record_change(&sent, &now, &|| true, &now)
+        manager
+            .zones()
+            .submit_record_change(&sent, &now, &|| true, &now)
     };
     let config::command::record_submit::RecordChangeOutcome::Answered(
         config::command::record_submit::RecordChangeAnswer::Stored(stored),
@@ -404,7 +411,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
     );
     let clock = SharedClock::new(clock, sample, |_| tadoru_core::Clock::Synchronized);
     let now = i64::try_from(seconds()).unwrap() + 7200;
-    let swept = manager.submit_record_expiry(&id, &clock, now);
+    let swept = manager.zones().submit_record_expiry(&id, &clock, now);
     assert!(
         matches!(
             swept,
@@ -428,14 +435,14 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
     witness::settle_freeze(&other, "home", config::Stated::NotFrozen).unwrap();
     let (manager, live) = started(&other);
     assert_eq!(
-        manager.zone_states(&live.snapshot()),
+        manager.zones().zone_states(&live.snapshot()),
         [],
         "the zone serves its journal"
     );
     // The time between the file of the clock and the start ahead is the outage of a stopped
     // server, inside which a record waits for the resume.
     clock.resume().unwrap();
-    let swept = manager.submit_record_expiry(&id, &clock, now + 1);
+    let swept = manager.zones().submit_record_expiry(&id, &clock, now + 1);
     assert!(
         matches!(swept, config::ExpiryOutcome::Removed { removed: 1, .. }),
         "{swept:?}"

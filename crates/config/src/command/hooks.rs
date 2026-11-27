@@ -84,3 +84,21 @@ pub fn hold_witness_for_tests(manager: &ConfigManager) -> impl Sized + '_ {
 #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
 #[allow(dead_code)]
 fn hold_witness_for_tests() {}
+
+/// Make `manager` write a file under a name the walk skips, or a new name outside ASCII or in
+/// another case, while `on`, as a build before those refusals did, so a test can make the revision
+/// such a build left behind. Only in a test build with debug assertions: `cargo build --release
+/// --all-targets` turns `test-support` on for the binary as well, and the release binary must not
+/// hold a way past the refusal.
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub fn older_build_for_tests(manager: &ConfigManager, on: bool) {
+    manager
+        .older_build
+        .store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn older_build_for_tests() {}

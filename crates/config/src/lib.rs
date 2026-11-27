@@ -76,6 +76,8 @@ pub use command::crash_next_stage_for_tests;
 pub use command::fail_journal_step_for_tests;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use command::fail_next_thaw_append_for_tests;
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub use command::older_build_for_tests;
 pub use command::{
     Against, Applied, CheckedChange, Checkpointed, Command, CommandError, CommandOutcome,
     ConfigManager, Cut, CutDecision, DifferenceLists, DryRun, Freeze, Gone, Granting,

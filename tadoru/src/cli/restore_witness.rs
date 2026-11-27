@@ -313,7 +313,7 @@ pub(super) fn preflight(
 /// node, or their scratch copies in the dry run. The journals are those of the state root.
 ///
 /// After the files, the restored revision runs, and a thaw of its record that its journal does not
-/// hold refuses the revision of the restore ([`ConfigManager::unheld_thaws_of`]). A zone with no
+/// hold refuses the revision of the restore ([`config::StoppedHandle::unheld_thaws_of`]). A zone with no
 /// journal here, as on a new machine, passes. Where a start here appends this very thaw,
 /// the way out is a start first. Else the journal here cannot take it, and the way out is an
 /// archive of another revision, or a machine with no journal of the zone. While the mark of an
@@ -349,7 +349,7 @@ pub(super) fn unheld_thaws(
     }
     let unheld = match ConfigManager::open_beside_ledger_at(roots, here).and_then(|here| {
         ConfigManager::open_beside_ledger_at(roots, put_back)
-            .and_then(|manager| manager.unheld_thaws_of(revision, &here))
+            .and_then(|manager| manager.stopped().unheld_thaws_of(revision, &here))
     }) {
         Ok(unheld) => unheld,
         Err(error) => return unread(error),

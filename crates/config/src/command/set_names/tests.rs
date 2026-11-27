@@ -216,14 +216,14 @@ fn the_write_path_refuses_a_new_name_outside_ascii() {
 #[test]
 fn the_write_path_keeps_the_names_of_the_running_revision() {
     let (_dir, manager) = adopted();
-    manager.older_build_for_tests(true);
+    crate::older_build_for_tests(&manager, true);
     let older = Payload::Batch(vec![
         create("notes-é.md"),
         create("notes-é/a.md"),
         create("ſ.md"),
     ]);
     let held = lands(&manager, "older", older);
-    manager.older_build_for_tests(false);
+    crate::older_build_for_tests(&manager, false);
     lands(&manager, "server", replace("server.toml", "# a change\n"));
     lands(&manager, "edit", replace("notes-é.md", "# edited\n"));
     lands(&manager, "below", create("notes-é/new.md"));
@@ -255,7 +255,7 @@ fn the_write_path_refuses_two_names_that_differ_in_case_alone() {
 #[test]
 fn the_write_path_keeps_a_held_pair_in_another_case() {
     let (_dir, manager) = adopted();
-    manager.older_build_for_tests(true);
+    crate::older_build_for_tests(&manager, true);
     let older = Payload::Batch(vec![
         create("Notes.md"),
         create("notes.md"),
@@ -263,7 +263,7 @@ fn the_write_path_keeps_a_held_pair_in_another_case() {
         create("notes/b.md"),
     ]);
     lands(&manager, "older", older);
-    manager.older_build_for_tests(false);
+    crate::older_build_for_tests(&manager, false);
     lands(&manager, "server", replace("server.toml", "# a change\n"));
     lands(&manager, "below", create("notes/c.md"));
     let error = refusal(&manager, "upper", create("NOTES.md"));
@@ -332,9 +332,9 @@ fn a_refused_rename_by_hand_holds_up_no_other() {
         std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
         std::fs::write(root.join(name), "# a note\n").unwrap();
     }
-    manager.older_build_for_tests(true);
+    crate::older_build_for_tests(&manager, true);
     let passed = reconciler.reconcile(300).unwrap();
-    manager.older_build_for_tests(false);
+    crate::older_build_for_tests(&manager, false);
     assert!(passed.refused.is_empty(), "{passed:?}");
     for (from, to) in [
         ("notes.md", "NOTES.md"),
@@ -424,10 +424,10 @@ fn a_first_boot_refuses_a_name_outside_ascii() {
 #[test]
 fn a_generation_whose_two_names_land_on_one_file_fails_its_check() {
     let (_dir, manager) = adopted();
-    manager.older_build_for_tests(true);
+    crate::older_build_for_tests(&manager, true);
     let pair = Payload::Batch(vec![create("s.md"), create("ſ.md")]);
     let revision = lands(&manager, "pair", pair);
-    manager.older_build_for_tests(false);
+    crate::older_build_for_tests(&manager, false);
     let generation = manager.recorded_generation(revision).unwrap().unwrap();
     manager.generations.verify(&generation).unwrap();
     std::fs::remove_file(manager.generations.directory(revision).join("ſ.md")).unwrap();

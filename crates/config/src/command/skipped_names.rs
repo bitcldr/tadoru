@@ -228,7 +228,7 @@ fn a_batch_names_its_first_skipped_member() {
 #[test]
 fn a_revision_an_older_build_wrote_with_such_a_file() {
     let (_dir, manager) = manager();
-    manager.older_build_for_tests(true);
+    crate::older_build_for_tests(&manager, true);
     assert_eq!(manager.adopt(100).unwrap(), Some(1));
     let legacy = manager
         .submit(command("legacy", create(".notes")), 200)

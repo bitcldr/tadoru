@@ -615,6 +615,7 @@ fn an_orphan_or_a_waiting_thaw_says_what_the_restored_revision_does() {
             .find(|zone| zone.id().as_str() == "home-arpa")
             .unwrap_or_else(|| panic!("{case}: the zone is served"));
         let refused = manager
+            .zones()
             .submit_update(an_update(&format!("{kind:?}-{at:?}-update")), 300)
             .unwrap_err();
         match at {
@@ -655,11 +656,12 @@ fn started(roots: &Roots) -> (ConfigManager, std::sync::Arc<config::Live>) {
     let manager = ConfigManager::open(roots)
         .unwrap()
         .with_live(std::sync::Arc::clone(&live));
-    manager.open_witness(now).unwrap();
+    manager.witness().open_witness(now).unwrap();
     manager.recover(now).unwrap();
     let running = manager.generations().current().unwrap().unwrap();
     let snapshot = manager.snapshot_of(running).unwrap();
     manager
+        .zones()
         .replay_and_publish(snapshot, |snapshot| {
             live.publish(snapshot);
             Ok::<(), config::CommandError>(())
@@ -795,7 +797,12 @@ fn restores_on_a_new_machine(archive: &Path) {
     restore(&fresh, archive, None, true, "0.1.0").unwrap_or_else(|error| panic!("{error}"));
     assert!(!marked(&fresh));
     assert!(
-        open(&fresh).unwrap().waiting_thaw().unwrap().is_none(),
+        open(&fresh)
+            .unwrap()
+            .zones()
+            .waiting_thaw()
+            .unwrap()
+            .is_none(),
         "a thaw waits after the restore"
     );
     a_change(&fresh, "after-the-restore");
@@ -990,7 +997,10 @@ fn a_thaw_after_marks_out_of_order_still_says_to_start_first() {
     {
         let (manager, _live) = started(&roots);
         for (id, label) in [("first", b'a'), ("second", b'b')] {
-            manager.submit_update(an_update_of(id, label), 300).unwrap();
+            manager
+                .zones()
+                .submit_update(an_update_of(id, label), 300)
+                .unwrap();
         }
     }
     freeze_zone(&roots, "home-arpa").unwrap();
@@ -1046,7 +1056,14 @@ fn a_thaw_after_marks_out_of_order_still_says_to_start_first() {
     // One start appends the thaw. The marks out of order are a cause of their own, which the check
     // of the frozen journals then names with its way out, and no refusal names the thaw again.
     super::witness_commands::a_start(&roots);
-    assert!(open(&roots).unwrap().waiting_thaw().unwrap().is_none());
+    assert!(
+        open(&roots)
+            .unwrap()
+            .zones()
+            .waiting_thaw()
+            .unwrap()
+            .is_none()
+    );
     let error = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
     assert!(!error.contains("thaws the zone"), "{error}");
     assert!(

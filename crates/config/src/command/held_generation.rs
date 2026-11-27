@@ -199,7 +199,7 @@ fn the_files_of_a_zone_whose_directory_is_replaced_after_its_open_are_refused() 
 fn a_generation_changed_before_its_skipped_names_are_read_does_not_verify() {
     let (dir, manager) = manager();
     assert_eq!(manager.adopt(100).unwrap(), Some(1));
-    manager.older_build_for_tests(true);
+    crate::older_build_for_tests(&manager, true);
     let applied = manager
         .submit(
             command(
@@ -212,7 +212,7 @@ fn a_generation_changed_before_its_skipped_names_are_read_does_not_verify() {
             200,
         )
         .unwrap();
-    manager.older_build_for_tests(false);
+    crate::older_build_for_tests(&manager, false);
     let generation = manager
         .recorded_generation(applied.revision)
         .unwrap()

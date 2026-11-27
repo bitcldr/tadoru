@@ -42,7 +42,7 @@ fn a_start_says_once_that_the_running_revision_records_a_skipped_name() {
     {
         let manager = config::ConfigManager::open(&roots).expect("the manager opens");
         assert_eq!(manager.adopt(100).expect("the adoption"), Some(1));
-        manager.older_build_for_tests(true);
+        config::older_build_for_tests(&manager, true);
         let created = config::Command {
             id: config::CommandId::new("older-build").expect("an id"),
             origin: config::ChangeOrigin::Filesystem,

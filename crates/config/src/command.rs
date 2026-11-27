@@ -362,7 +362,6 @@ mod escapes;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod file_limit;
-mod forwarding;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod grants_tests;
@@ -415,6 +414,8 @@ pub use crate::command::journal::updates::{
 pub use crate::command::journal::{acme, record_answer, record_change, record_submit};
 pub(in crate::command) use applying::Locked;
 pub use handles::{StoppedHandle, WitnessHandle, ZonesHandle};
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub use hooks::older_build_for_tests;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use hooks::{
     hold_witness_for_tests, note_due_for_tests, publish_view_for_tests,
@@ -498,7 +499,7 @@ pub struct ConfigManager {
     check: Option<Box<dyn Check>>,
     /// Write a file under a name the walk skips, or a new name outside ASCII, as a build before
     /// those refusals did, so a test can make the revision such a build left behind
-    /// ([`ConfigManager::older_build_for_tests`]).
+    /// ([`crate::older_build_for_tests`]).
     #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     older_build: std::sync::atomic::AtomicBool,
     /// The place of the telemetry store that a `node.toml` asks for, in the tests of the write
@@ -755,23 +756,6 @@ impl ConfigManager {
         self.check = Some(check);
         self
     }
-
-    /// Write a file under a name the walk skips, or a new name outside ASCII or in another case,
-    /// while `on`, as a build before those refusals did, so a test can make the revision such a
-    /// build left behind. Only in a test build with debug
-    /// assertions: `cargo build --release --all-targets` turns `test-support` on for the binary as
-    /// well, and the release binary must not hold a way past the refusal.
-    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-    pub fn older_build_for_tests(&self, on: bool) {
-        self.older_build
-            .store(on, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-    /// fail to compile where the gate is lost.
-    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-    #[allow(dead_code)]
-    fn older_build_for_tests(&self) {}
 
     /// Read the place of the telemetry store that a `node.toml` asks for through `place`, in the
     /// running revision and in the revision that a command makes, as the keys of `node.toml` are.
@@ -1121,7 +1105,8 @@ impl ConfigManager {
 
     /// What a directory holds, as a file set, with the same bounds and the same
     /// refusals the rest of this crate applies.
-    pub fn files_in(&self, directory: &std::path::Path) -> Result<FileSet, CommandError> {
+    #[cfg(test)]
+    pub(crate) fn files_in(&self, directory: &std::path::Path) -> Result<FileSet, CommandError> {
         read_set(directory).map_err(CommandError::Invalid)
     }
 
@@ -1320,7 +1305,8 @@ impl ConfigManager {
     /// what its own decision found, and a closure cannot return it any other
     /// way: passing values out through a `Mutex` per finding is what this
     /// replaced, and a third finding was one mutex too many.
-    pub fn apply_all<F, T>(
+    #[cfg(test)]
+    pub(crate) fn apply_all<F, T>(
         &self,
         decide: F,
         now: i64,
@@ -1332,10 +1318,10 @@ impl ConfigManager {
         self.apply_all_with(decide, Again::Never, now)
     }
 
-    /// [`ConfigManager::apply_all`], where `again` says what a command whose newest attempt was
-    /// refused gets: the reconcile at a start judges such an edit again. A refusal that
+    /// `apply_all`, which only the tests build, where `again` says what a command whose newest
+    /// attempt was refused gets: the reconcile at a start judges such an edit again. A refusal that
     /// the ledger answers again is [`CommandOutcome::RefusedBefore`].
-    pub fn apply_all_with<F, T>(
+    pub(crate) fn apply_all_with<F, T>(
         &self,
         decide: F,
         again: Again,
@@ -1417,7 +1403,7 @@ impl ConfigManager {
     /// For the reconcile, which finds files this server wrote and did not
     /// finish writing. It takes the lock, because a projection and a command
     /// must not run at once.
-    pub fn reproject(&self) -> Result<Projected, CommandError> {
+    pub(crate) fn reproject(&self) -> Result<Projected, CommandError> {
         let _applying = self.hold_applying()?;
 
         let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
@@ -1460,7 +1446,7 @@ impl ConfigManager {
     /// Each file is read once from the generation and held to the digest that was recorded for it
     /// ([`read_recorded`]). A damaged one is put back nowhere, and `damaged` names it. Review found a
     /// deleted file put back from a damaged generation.
-    pub fn restore_missing(&self, wanted: &[PathBuf]) -> Result<Projected, CommandError> {
+    pub(crate) fn restore_missing(&self, wanted: &[PathBuf]) -> Result<Projected, CommandError> {
         let mut projected = Projected::default();
         if wanted.is_empty() {
             return Ok(projected);
