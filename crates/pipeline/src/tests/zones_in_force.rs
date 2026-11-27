@@ -994,7 +994,7 @@ async fn a_stale_cname_made_by_a_dname_meets_the_zones_in_force() {
     for (stopped, expected) in [(false, (Rcode::NOERROR, 1)), (true, (Rcode::SERVFAIL, 0))] {
         let dir = tempfile::tempdir().expect("a directory");
         let telemetry = query_log(dir.path());
-        let service = stale::serving_stale(answering_once(records.clone()).await, true)
+        let service = stale::serving_stale(answering_once_then_silent(records.clone()).await, true)
             .with_query_log(telemetry.log.clone());
         let settings = service.settings();
         service.reload(
