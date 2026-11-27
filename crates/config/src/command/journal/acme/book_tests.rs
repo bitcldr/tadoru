@@ -2,6 +2,7 @@
 
 use super::tests::*;
 use super::*;
+use tadoru_core::UnixSeconds;
 use tadoru_core::acme::acme_id;
 
 /// The record of a challenge takes a row at the time of its add, and its removal deletes the
@@ -29,7 +30,7 @@ fn a_challenge_record_takes_a_row_and_its_removal_deletes_it() {
                 .map(|timed| timed.at())
         })
     };
-    assert_eq!(row(&manager), Some(200));
+    assert_eq!(row(&manager), Some(UnixSeconds::new(200)));
     let removing = acme_id();
     assert_eq!(
         manager

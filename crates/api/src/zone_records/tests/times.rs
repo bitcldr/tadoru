@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use axum::http::StatusCode;
 use tadoru_core::Role;
@@ -149,7 +150,14 @@ async fn a_time_shows_only_for_its_version_and_its_record() {
         ),
         (
             "a later time",
-            drifted(|timed| Timed::new(timed.ttl(), timed.switch(), timed.at() + 60).unwrap()),
+            drifted(|timed| {
+                Timed::new(
+                    timed.ttl(),
+                    timed.switch(),
+                    UnixSeconds::new(timed.at().value() + 60),
+                )
+                .unwrap()
+            }),
             Some(60),
         ),
         ("no map", None, None),

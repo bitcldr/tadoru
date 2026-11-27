@@ -24,12 +24,18 @@ fn seeded(root: &Path) {
     let [_, wal, shm, journal] = names(root);
     let store = RecordTimes::open_at_start(root).unwrap().store;
     let rows = [
-        ([1; 32], Timed::new(300, Switch::On, 1_700_000_000).unwrap()),
-        ([2; 32], Timed::new(60, Switch::Off, 1_700_000_100).unwrap()),
+        (
+            [1; 32],
+            Timed::new(300, Switch::On, UnixSeconds::new(1_700_000_000)).unwrap(),
+        ),
+        (
+            [2; 32],
+            Timed::new(60, Switch::Off, UnixSeconds::new(1_700_000_100)).unwrap(),
+        ),
     ];
     let point = TimesPoint {
         version: [7; 16],
-        revision: 1,
+        revision: Revision::new(1),
         record: [8; 32],
         files: [9; 32],
         head: TimesHead::Files,

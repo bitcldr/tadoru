@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::{Connection, OpenFlags, params};
+use tadoru_core::{Revision, UnixSeconds};
 
 use crate::error::StoreError;
 use crate::open::{Durability, Freed, Migration, flags, open_as, resolved};
@@ -30,7 +31,7 @@ pub const NEW_FILE: &str = "record_times.sqlite.new";
 /// A second one is `record_times.sqlite.damaged.2`, and on. The server never reads it.
 pub const DAMAGED_FILE: &str = "record_times.sqlite.damaged";
 /// The last second that a time holds, 9999-12-31T23:59:59Z: the range of `zone::Refreshed`.
-pub const MAX_TIME: u64 = 253_402_300_799;
+pub const MAX_TIME: UnixSeconds = UnixSeconds::new(253_402_300_799);
 /// The largest lifetime of a record (RFC 2181 section 8).
 pub const MAX_TTL: u32 = 2_147_483_647;
 /// The application id in the header of the store, "TDRT", so a file of another store is damage.
@@ -90,13 +91,28 @@ impl Switch {
 pub struct Timed {
     ttl: u32,
     off: bool,
-    at: u64,
+    at: UnixSeconds,
 }
 
 impl Timed {
     /// `None` for a lifetime past [`MAX_TTL`], and for a time of 0 or past [`MAX_TIME`].
-    pub fn new(ttl: u32, switch: Switch, at: u64) -> Option<Self> {
-        (ttl <= MAX_TTL && (1..=MAX_TIME).contains(&at)).then_some(Self {
+    ///
+    /// The time is a [`UnixSeconds`], so a bare number is refused:
+    ///
+    /// ```compile_fail,E0308
+    /// use state::record_times::{Switch, Timed};
+    /// let _ = Timed::new(300, Switch::On, 1_000_i64);
+    /// ```
+    ///
+    /// The same call with a time builds:
+    ///
+    /// ```
+    /// use state::record_times::{Switch, Timed};
+    /// let timed = Timed::new(300, Switch::On, tadoru_core::UnixSeconds::new(1_000));
+    /// assert!(timed.is_some());
+    /// ```
+    pub fn new(ttl: u32, switch: Switch, at: UnixSeconds) -> Option<Self> {
+        (ttl <= MAX_TTL && (1..=MAX_TIME.value()).contains(&at.value())).then_some(Self {
             ttl,
             off: switch == Switch::Off,
             at,
@@ -115,7 +131,7 @@ impl Timed {
         self.off
     }
 
-    pub fn at(self) -> u64 {
+    pub fn at(self) -> UnixSeconds {
         self.at
     }
 }
@@ -135,7 +151,7 @@ pub enum TimesHead {
 pub struct TimesPoint {
     /// The records version: the version of the inputs of a zone.
     pub version: [u8; 16],
-    pub revision: u64,
+    pub revision: Revision,
     /// The identity of the record of the revision.
     pub record: [u8; 32],
     /// The digest of the files of the zone in the revision.
@@ -339,7 +355,13 @@ impl RecordTimes {
                 .execute(
                     "INSERT OR REPLACE INTO times (zone, digest, ttl, off, at)
                      VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![zone, digest.as_slice(), timed.ttl, timed.off, timed.at],
+                    params![
+                        zone,
+                        digest.as_slice(),
+                        timed.ttl,
+                        timed.off,
+                        timed.at.value()
+                    ],
                 )
                 .map_err(failed)?;
         }
@@ -348,13 +370,30 @@ impl RecordTimes {
 
     /// Move the point of each zone of `zones` to `revision` and its record, in one statement: the
     /// zones that a generation leaves. A zone with no point is passed over.
+    ///
+    /// The revision is a [`Revision`], so a bare number is refused:
+    ///
+    /// ```compile_fail,E0308
+    /// fn takes(times: &state::record_times::RecordTimes) {
+    ///     let _ = times.move_points(&["example.test"], 7_u64, [0; 32]);
+    /// }
+    /// ```
+    ///
+    /// The same call with a revision builds:
+    ///
+    /// ```
+    /// fn takes(times: &state::record_times::RecordTimes) {
+    ///     let revision = tadoru_core::Revision::new(7);
+    ///     let _ = times.move_points(&["example.test"], revision, [0; 32]);
+    /// }
+    /// ```
     pub fn move_points(
         &self,
         zones: &[&str],
-        revision: u64,
+        revision: Revision,
         record: [u8; 32],
     ) -> Result<(), StoreError> {
-        let revision = stored_number("revision", revision)?;
+        let revision = stored_number("revision", revision.value())?;
         let names = serde_json::to_string(zones)
             .map_err(|error| StoreError::failed("listing the zones", &error))?;
         self.lock()
@@ -429,7 +468,7 @@ fn stored_point(zone: &str, point: &TimesPoint) -> Result<StoredPoint, StoreErro
     };
     Ok((
         point.version.to_vec(),
-        stored_number("revision", point.revision)?,
+        stored_number("revision", point.revision.value())?,
         point.record.to_vec(),
         point.files.to_vec(),
         journal,
@@ -496,7 +535,7 @@ fn point_of(row: &rusqlite::Row<'_>) -> Result<(String, TimesPoint), String> {
     };
     let point = TimesPoint {
         version: octets(row, 1, "the version")?,
-        revision: number(row, 2, "revision")?,
+        revision: Revision::new(number(row, 2, "revision")?),
         record: octets(row, 3, "the record")?,
         files: octets(row, 4, "the digest of the files")?,
         head,
@@ -514,8 +553,12 @@ fn row_of(row: &rusqlite::Row<'_>) -> Result<(String, [u8; 32], Timed), String> 
         other => return Err(format!("of zone {zone} holds the off flag {other}")),
     };
     let at = number(row, 4, "time")?;
-    let timed = Timed::new(ttl, Switch::from_off(off), at)
-        .ok_or_else(|| format!("of zone {zone} holds the lifetime {ttl} and the time {at}"))?;
+    let timed = Timed::new(
+        ttl,
+        Switch::from_off(off),
+        UnixSeconds::new(i64::try_from(at).unwrap_or(i64::MAX)),
+    )
+    .ok_or_else(|| format!("of zone {zone} holds the lifetime {ttl} and the time {at}"))?;
     Ok((zone, digest, timed))
 }
 

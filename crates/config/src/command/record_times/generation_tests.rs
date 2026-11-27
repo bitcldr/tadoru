@@ -39,9 +39,12 @@ fn digest_at(live: &Live, label: &str) -> Option<[u8; 32]> {
         .map(|record| zone::RecordIdentity::of(record).octets())
 }
 
-fn time_at(manager: &ConfigManager, live: &Live, label: &str) -> Option<u64> {
+fn time_at(manager: &ConfigManager, live: &Live, label: &str) -> Option<i64> {
     let digest = digest_at(live, label)?;
-    known(manager)?.rows.get(&digest).map(|timed| timed.at())
+    known(manager)?
+        .rows
+        .get(&digest)
+        .map(|timed| timed.at().value())
 }
 
 /// A generation that writes `records.zone` with `extra` after the records of the fixture.
@@ -248,7 +251,13 @@ fn a_deleted_zone_loses_its_rows() {
     );
     let rows = known(&manager).unwrap();
     assert!(!rows.rows.contains_key(&a), "no row of the zone before");
-    assert!(!rows.rows.is_empty() && rows.rows.values().all(|timed| timed.at() == 310));
+    assert!(
+        !rows.rows.is_empty()
+            && rows
+                .rows
+                .values()
+                .all(|timed| timed.at() == UnixSeconds::new(310))
+    );
 
     FAIL_DELETES.with(|fail| fail.set(true));
     generation(&manager, "delete-again", delete(), 320);
@@ -362,7 +371,11 @@ fn a_zone_dropped_and_made_again_in_one_lock_is_one_write() {
     );
     let rows = known(&manager).unwrap();
     assert!(!rows.rows.contains_key(&a), "no row of the zone before");
-    assert!(rows.rows.values().all(|timed| timed.at() == 300));
+    assert!(
+        rows.rows
+            .values()
+            .all(|timed| timed.at() == UnixSeconds::new(300))
+    );
     drop(manager);
     let held = super::start_tests::stored(&dir).unwrap();
     assert!(!held.rows.contains_key(&a) && held.rows.len() == rows.rows.len());

@@ -1,13 +1,13 @@
 use super::*;
 
-fn timed(ttl: u32, off: bool, at: u64) -> Timed {
-    Timed::new(ttl, Switch::from_off(off), at).unwrap()
+fn timed(ttl: u32, off: bool, at: i64) -> Timed {
+    Timed::new(ttl, Switch::from_off(off), UnixSeconds::new(at)).unwrap()
 }
 
 fn point(n: u8) -> TimesPoint {
     TimesPoint {
         version: [n; 16],
-        revision: u64::from(n),
+        revision: Revision::new(u64::from(n)),
         record: [n; 32],
         files: [n.wrapping_add(1); 32],
         head: match n % 2 {
@@ -34,7 +34,7 @@ fn written(root: &Path) -> BTreeMap<String, ZoneTimes> {
     store
         .write("a", TimesWrite::Whole { rows: &a }, &point(1))
         .unwrap();
-    let b = [([3; 32], timed(MAX_TTL, false, MAX_TIME))];
+    let b = [([3; 32], timed(MAX_TTL, false, MAX_TIME.value()))];
     store
         .write("b", TimesWrite::Whole { rows: &b }, &point(2))
         .unwrap();
@@ -170,14 +170,16 @@ fn a_write_reads_back_at_the_next_start() {
             &point(3),
         )
         .unwrap();
-    store.move_points(&["a", "c"], 9, [9; 32]).unwrap();
+    store
+        .move_points(&["a", "c"], Revision::new(9), [9; 32])
+        .unwrap();
     store.delete_zone("b").unwrap();
     drop(store);
     let a = expected.get_mut("a").unwrap();
     a.rows.remove(&[2; 32]);
     a.rows.insert([4; 32], timed(60, false, 30));
     a.point = TimesPoint {
-        revision: 9,
+        revision: Revision::new(9),
         record: [9; 32],
         ..point(3)
     };
@@ -196,14 +198,20 @@ fn a_write_out_of_range_is_refused() {
     let write = TimesWrite::Whole { rows: &rows };
     assert!(store.write("Not-A-Zone", write, &point(1)).is_err());
     let far = TimesPoint {
-        revision: u64::MAX,
+        revision: Revision::new(u64::MAX),
         ..point(1)
     };
     assert!(store.write("a", write, &far).is_err());
     assert!(store.read_all().unwrap().is_empty());
-    assert_eq!(Timed::new(MAX_TTL + 1, Switch::On, 1), None);
-    assert_eq!(Timed::new(1, Switch::On, 0), None);
-    assert_eq!(Timed::new(1, Switch::On, MAX_TIME + 1), None);
+    assert_eq!(
+        Timed::new(MAX_TTL + 1, Switch::On, UnixSeconds::new(1)),
+        None
+    );
+    assert_eq!(Timed::new(1, Switch::On, UnixSeconds::new(0)), None);
+    assert_eq!(
+        Timed::new(1, Switch::On, UnixSeconds::new(MAX_TIME.value() + 1)),
+        None
+    );
 }
 
 /// Each value that the checks refuse makes the whole store damaged: it moves aside, the start
@@ -276,7 +284,7 @@ fn a_file_that_does_not_read_is_damage() {
         .map(|n| {
             (
                 blake3::hash(&n.to_le_bytes()).into(),
-                timed(n, false, 1 + u64::from(n)),
+                timed(n, false, 1 + i64::from(n)),
             )
         })
         .collect();
@@ -424,7 +432,11 @@ fn a_run_of_writes_gives_the_rows_of_the_final_set() {
                 let digest = [u8::try_from(next(8)).unwrap(); 32];
                 (
                     digest,
-                    timed(u32::try_from(next(3)).unwrap(), next(2) == 1, 1 + next(9)),
+                    timed(
+                        u32::try_from(next(3)).unwrap(),
+                        next(2) == 1,
+                        1 + i64::try_from(next(9)).unwrap(),
+                    ),
                 )
             })
             .collect();
@@ -438,9 +450,11 @@ fn a_run_of_writes_gives_the_rows_of_the_final_set() {
             }
             2 => {
                 // A zone with no point stays with none.
-                store.move_points(&[zone], 4, [4; 32]).unwrap();
+                store
+                    .move_points(&[zone], Revision::new(4), [4; 32])
+                    .unwrap();
                 if let Some(times) = model.get_mut(zone) {
-                    times.point.revision = 4;
+                    times.point.revision = Revision::new(4);
                     times.point.record = [4; 32];
                 }
             }
@@ -523,8 +537,8 @@ fn a_start_over_damaged_bytes_never_panics() {
 
 #[test]
 fn the_switch_of_a_row_is_the_off_flag_that_it_reads_back() {
-    let on = Timed::new(300, Switch::On, 5).unwrap();
-    let off = Timed::new(300, Switch::Off, 5).unwrap();
+    let on = Timed::new(300, Switch::On, UnixSeconds::new(5)).unwrap();
+    let off = Timed::new(300, Switch::Off, UnixSeconds::new(5)).unwrap();
     assert!(!on.off() && off.off());
     assert_eq!((on.switch(), off.switch()), (Switch::On, Switch::Off));
     assert_eq!(Switch::from_off(false), Switch::On);

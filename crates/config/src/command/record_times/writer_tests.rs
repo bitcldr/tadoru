@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use super::super::Payload;
 use super::super::tests::{by_hand, id};
@@ -31,8 +32,11 @@ fn digest_of(live: &Live, label: &str) -> [u8; 32] {
 }
 
 /// The time of the row of `digest`, where the zone is known and holds it.
-fn time_of(manager: &ConfigManager, digest: &[u8; 32]) -> Option<u64> {
-    known(manager)?.rows.get(digest).map(|timed| timed.at())
+fn time_of(manager: &ConfigManager, digest: &[u8; 32]) -> Option<i64> {
+    known(manager)?
+        .rows
+        .get(digest)
+        .map(|timed| timed.at().value())
 }
 
 /// An update sets the row of the record it adds at the time of its frame, and the store holds it;
@@ -59,7 +63,7 @@ fn an_update_sets_the_row_of_its_record_at_the_time_of_its_frame() {
             .rows
             .get(&digest)
             .map(|timed| timed.at()),
-        Some(200)
+        Some(UnixSeconds::new(200))
     );
     let (manager, _live, _replayed) = restarted(&dir);
     manager.zones().start_record_times();
@@ -92,7 +96,10 @@ fn a_frame_that_deletes_a_record_deletes_its_row() {
         .unwrap();
     let rows = known(&manager).unwrap();
     assert!(!rows.rows.contains_key(&a), "the deleted record has no row");
-    assert_eq!(rows.rows.get(&b).map(|timed| timed.at()), Some(210));
+    assert_eq!(
+        rows.rows.get(&b).map(|timed| timed.at()),
+        Some(UnixSeconds::new(210))
+    );
 }
 
 /// A frame of times alone, a refresh, of a record with no row writes no row: the time of a refresh
@@ -135,12 +142,21 @@ fn the_fold_of_one_lock_takes_each_change_in_order() {
     let row = |ttl, at| ([7; 32], Timed::new(ttl, Switch::On, at).unwrap());
     let rows = |set: Vec<TimedRow>, deleted: Vec<[u8; 32]>| TimedRows { set, deleted };
     let mut folded = Folded::default();
-    folded.add(Pending::Rows(example(), rows(vec![row(300, 10)], vec![])));
-    folded.add(Pending::Rows(example(), rows(vec![row(600, 20)], vec![])));
-    folded.add(Pending::Rows(example(), rows(vec![row(300, 30)], vec![])));
+    folded.add(Pending::Rows(
+        example(),
+        rows(vec![row(300, UnixSeconds::new(10))], vec![]),
+    ));
+    folded.add(Pending::Rows(
+        example(),
+        rows(vec![row(600, UnixSeconds::new(20))], vec![]),
+    ));
+    folded.add(Pending::Rows(
+        example(),
+        rows(vec![row(300, UnixSeconds::new(30))], vec![]),
+    ));
     assert_eq!(
         folded.rows.get(&[7; 32]).copied().flatten().map(Timed::at),
-        Some(30)
+        Some(UnixSeconds::new(30))
     );
     folded.add(Pending::Rows(example(), rows(vec![], vec![[7; 32]])));
     assert_eq!(
@@ -169,7 +185,10 @@ fn a_freeze_keeps_every_row_and_writes_none() {
         let Mode::Ready(store) = &times.mode else {
             panic!("ready");
         };
-        let rows = [([7; 32], Timed::new(300, Switch::On, 150).unwrap())];
+        let rows = [(
+            [7; 32],
+            Timed::new(300, Switch::On, UnixSeconds::new(150)).unwrap(),
+        )];
         store
             .write("example-test", TimesWrite::Whole { rows: &rows }, &point)
             .unwrap();

@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use tadoru_core::{Revision, UnixSeconds};
 
 use state::record_times::{
     RecordTimes, Switch, Timed, TimedRow, TimesPoint, TimesStart, TimesWrite,
@@ -39,6 +40,7 @@ impl TimedRows {
                 .map(|identity| identity.octets())
                 .collect(),
         };
+        let at = UnixSeconds::new(i64::try_from(at).unwrap_or(i64::MAX));
         for set in change.set() {
             match Timed::new(set.ttl.seconds(), Switch::from_off(set.off), at) {
                 Some(timed) => rows.set.push((set.identity.octets(), timed)),
@@ -88,7 +90,9 @@ impl KnownTimes {
         off: bool,
     ) -> Option<u64> {
         let timed = self.rows.get(&identity.octets())?;
-        (timed.ttl() == ttl.seconds() && timed.off() == off).then_some(timed.at())
+        (timed.ttl() == ttl.seconds() && timed.off() == off)
+            .then(|| u64::try_from(timed.at().value()).ok())
+            .flatten()
     }
 }
 
@@ -683,7 +687,7 @@ impl ConfigManager {
                 }
                 (Some(held), Some(point))
                     if moved_alone(&held.point, &point)
-                        && records.kept(self, id, &held.point, point.revision) =>
+                        && records.kept(self, id, &held.point, point.revision.value()) =>
                 {
                     moved.push(id.clone());
                     Known::Rows(Arc::new(KnownTimes {
@@ -702,7 +706,7 @@ impl ConfigManager {
             && !moved.is_empty()
         {
             let names: Vec<&str> = moved.iter().map(zone::ZoneId::as_str).collect();
-            if let Err(error) = store.move_points(&names, revision, record) {
+            if let Err(error) = store.move_points(&names, Revision::new(revision), record) {
                 for id in &moved {
                     warn_unrepaired(id, &error.to_string());
                     judged.insert(id.clone(), Known::Unrepaired);
@@ -751,13 +755,14 @@ impl RecordsRead {
         stored: &TimesPoint,
         current: u64,
     ) -> bool {
-        if stored.revision >= current {
+        let stored_revision = stored.revision.value();
+        if stored_revision >= current {
             return false;
         }
-        if self.of(manager, stored.revision).map(|read| read.identity) != Some(stored.record) {
+        if self.of(manager, stored_revision).map(|read| read.identity) != Some(stored.record) {
             return false;
         }
-        (stored.revision + 1..=current).all(|revision| {
+        (stored_revision + 1..=current).all(|revision| {
             self.of(manager, revision)
                 .and_then(|read| read.files.get(id))
                 .is_some_and(|files| files_digest(id, files) == stored.files)
@@ -1028,7 +1033,7 @@ fn move_points(
         return;
     };
     let names: Vec<&str> = moves.iter().map(|(id, _)| id.as_str()).collect();
-    match store.move_points(&names, view.snapshot.revision, record) {
+    match store.move_points(&names, Revision::new(view.snapshot.revision), record) {
         Ok(()) => decided.extend(
             moves
                 .into_iter()
@@ -1046,6 +1051,7 @@ fn move_points(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use dns_proto::{Name, Ttl};
+    use tadoru_core::UnixSeconds;
     use zone::{RecordIdentity, RecordTimesSet};
 
     use super::*;
@@ -1082,7 +1088,12 @@ mod tests {
                 TimedRows {
                     set: vec![(
                         identity("set.example").octets(),
-                        Timed::new(300, Switch::Off, at).unwrap()
+                        Timed::new(
+                            300,
+                            Switch::Off,
+                            UnixSeconds::new(i64::try_from(at).unwrap())
+                        )
+                        .unwrap()
                     )],
                     deleted: vec![identity("gone.example").octets()],
                 },

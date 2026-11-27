@@ -23,6 +23,7 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LockResult, Mutex, MutexGuard, PoisonError};
+use tadoru_core::Revision;
 
 use sha2::Digest as _;
 use state::JournalPlace;
@@ -362,7 +363,7 @@ impl ZoneView {
         let files = &self.listed.as_ref()?.inputs.get(id)?.files;
         Some(state::record_times::TimesPoint {
             version: version_octets(id, files, head),
-            revision: self.snapshot.revision,
+            revision: Revision::new(self.snapshot.revision),
             record: self.identity?,
             files: super::record_times::files_digest(id, files),
             head: match head {

@@ -6,6 +6,7 @@ use crate::command::journal::updates::tests::{
 };
 use dns_proto::{Name, RData};
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 /// `count` adds of `h<n>.example.test.`, each a line of its own.
 pub(in crate::command) fn adds(count: usize) -> zone::Lists {
@@ -71,7 +72,7 @@ fn a_record_change_writes_the_times_of_what_it_changes() {
     let row = |manager: &ConfigManager| times(manager).rows.get(&digest).copied();
     assert_eq!(
         row(&manager).map(|timed| (timed.at(), timed.off())),
-        Some((110, false))
+        Some((UnixSeconds::new(110), false))
     );
 
     let off = zone::Lists {
@@ -86,7 +87,7 @@ fn a_record_change_writes_the_times_of_what_it_changes() {
     assert!(landed(&answered), "{answered:?}");
     assert_eq!(
         row(&manager).map(|timed| (timed.at(), timed.off())),
-        Some((120, true))
+        Some((UnixSeconds::new(120), true))
     );
 
     let remove = zone::Lists {
