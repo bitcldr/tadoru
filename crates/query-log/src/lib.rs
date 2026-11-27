@@ -14,6 +14,18 @@
 //! One writer, on a thread of its own, with a connection that never leaves it. A
 //! `spawn_blocking` per row would spend more on scheduling than on writing.
 //! Readers get a second connection, opened read-only.
+//!
+//! Where each part lives:
+//!
+//! - `writer`: the handle that the query path holds, and the turns of the writer thread. Its
+//!   children are `writer::opening`, how the thread gets its connection, and `writer::redaction`,
+//!   the redaction of a column.
+//! - `reader`: the reads of the rows and of the hours.
+//! - `fold`: the fold of the rows into the hours. `folding` runs it off the writer thread.
+//! - `prune`: one pass of the prune. Its steps over the hours and over the rows are
+//!   `prune::buckets` and `prune::rows`.
+//! - This file: the types that the parts share, the schema and its migrations, the start and the
+//!   reports of the store, and the measures of its file.
 
 use std::net::IpAddr;
 use std::path::Path;
