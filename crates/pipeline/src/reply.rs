@@ -540,7 +540,7 @@ pub(crate) fn codes_received(
 /// and 4, 15, 18 or 20 last. The sort is stable, so the codes 33 keep the order they came in. A
 /// code 33 names one negative trust anchor in its text, so a second 33 is the same one only where
 /// its text is the same. Every other code goes out once, with the text it came with first.
-pub(crate) fn in_wire_order(extended: &mut Vec<ExtendedError<'static>>) {
+fn in_wire_order(extended: &mut Vec<ExtendedError<'static>>) {
     if extended.len() < 2 {
         return;
     }
@@ -693,3 +693,6 @@ pub(crate) fn refused_header(query: &[u8]) -> [u8; 12] {
     header[3] = 0x05;
     header
 }
+
+#[cfg(test)]
+mod tests;

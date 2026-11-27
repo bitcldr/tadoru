@@ -33,8 +33,7 @@ use crate::chase::{ChaseState, alias_step, chain_failure, held_within, kept_befo
 use crate::forward::{Failure, ForwardJudged, Judging, aged_to, fallback, forwarder_of};
 use crate::policy::{Report, report_of, tests_nothing};
 use crate::reply::{
-    codes_received, in_wire_order, moment_text, one_set_of_any, refused_header, write_answer,
-    written,
+    codes_received, moment_text, one_set_of_any, refused_header, write_answer, written,
 };
 #[cfg(debug_assertions)]
 use crate::route::RouteKind;
