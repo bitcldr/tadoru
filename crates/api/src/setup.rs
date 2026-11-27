@@ -129,7 +129,7 @@ pub fn usable(state_root: &Path, auth: &AuthStore, now: UnixSeconds) -> Result<b
     };
     let matches = auth.token(&presented.id)?.is_some_and(|token| {
         token.kind == TokenKind::Setup
-            && token.usable_at(now.value())
+            && token.usable_at(UnixSeconds::new(now.value()))
             && tadoru_core::token_matches(&presented.secret, &token.verifier)
     });
     // The mode as well. A file that somebody widened is a secret anybody on the machine could
@@ -207,14 +207,14 @@ fn write_new(state_root: &Path, auth: &AuthStore, now: i64) -> Result<Secret, Se
             // Nobody. A setup token acts as no account and can do one thing, which is
             // make the first account that can administer.
             account: None,
-            created_at: now,
-            expires_at: Some(now.saturating_add(LIFETIME)),
+            created_at: UnixSeconds::new(now),
+            expires_at: Some(UnixSeconds::new(now.saturating_add(LIFETIME))),
             spent_at: None,
         },
         // Nobody asked for it and it belongs to no account, so there is no account's
         // history to record it in. The log says a token was written.
         None,
-        now,
+        UnixSeconds::new(now),
     )?;
     write(&path(state_root), &whole)?;
     Ok(whole)
@@ -370,7 +370,7 @@ pub fn forget(state_root: &Path, auth: &AuthStore) -> Result<(), StoreError> {
             // No actor and no moment: a setup token belongs to no account, so there is
             // no account history to write a row into, and the clock is only read when
             // there is.
-            auth.forget_token(&token.id, None, 0)?;
+            auth.forget_token(&token.id, None, UnixSeconds::new(0))?;
         }
     }
     Ok(())
@@ -420,7 +420,7 @@ mod tests {
         let row = auth.token(&presented.id).unwrap().expect("a row");
         assert_eq!(row.kind, TokenKind::Setup);
         assert_eq!(row.account, None);
-        assert_eq!(row.expires_at, Some(1000 + LIFETIME));
+        assert_eq!(row.expires_at, Some(UnixSeconds::new(1000 + LIFETIME)));
         assert!(!row.verifier.contains(presented.secret.expose()));
     }
 
@@ -559,7 +559,7 @@ mod tests {
             None,
             Some(crate::testing::verifier()),
             &state::Actor::nobody("test"),
-            1000,
+            UnixSeconds::new(1000),
         )
         .unwrap();
         assert!(matches!(
@@ -575,7 +575,7 @@ mod tests {
                 None,
                 None,
                 &state::Actor::nobody("test"),
-                1000,
+                UnixSeconds::new(1000),
             )
             .unwrap();
         assert!(matches!(
@@ -589,7 +589,7 @@ mod tests {
             crate::testing::verifier(),
             None,
             &state::Actor::nobody("test"),
-            2000,
+            UnixSeconds::new(2000),
         )
         .unwrap();
         assert!(matches!(
@@ -668,7 +668,8 @@ mod tests {
             ("a row of the kind api", |root, auth, _| {
                 let by = state::Actor::nobody("test");
                 let viewer = tadoru_core::Role::Viewer;
-                let bob = auth.create_account("bob", viewer, None, None, &by, 1000);
+                let bob =
+                    auth.create_account("bob", viewer, None, None, &by, UnixSeconds::new(1000));
                 let (presented, whole) = Presented::generate();
                 let row = Token {
                     id: presented.id,
@@ -676,11 +677,11 @@ mod tests {
                     kind: TokenKind::Api,
                     label: None,
                     account: Some(bob.unwrap().id),
-                    created_at: 1000,
+                    created_at: UnixSeconds::new(1000),
                     expires_at: None,
                     spent_at: None,
                 };
-                auth.put_token(&row, None, 1000).unwrap();
+                auth.put_token(&row, None, UnixSeconds::new(1000)).unwrap();
                 std::fs::write(path(root), format!("{}\n", whole.expose())).unwrap();
                 1000
             }),
@@ -750,14 +751,28 @@ mod tests {
         );
         let by = state::Actor::nobody("test");
         let verifier = Some(crate::testing::verifier());
-        auth.create_account("op", tadoru_core::Role::Operator, None, verifier, &by, 1000)
-            .unwrap();
+        auth.create_account(
+            "op",
+            tadoru_core::Role::Operator,
+            None,
+            verifier,
+            &by,
+            UnixSeconds::new(1000),
+        )
+        .unwrap();
         assert_eq!(
             answer(UnixSeconds::new(1000)),
             serde_json::json!({"needed": true, "token_usable": true})
         );
-        auth.create_account("alice", tadoru_core::Role::Admin, None, verifier, &by, 1000)
-            .unwrap();
+        auth.create_account(
+            "alice",
+            tadoru_core::Role::Admin,
+            None,
+            verifier,
+            &by,
+            UnixSeconds::new(1000),
+        )
+        .unwrap();
         assert_eq!(
             answer(UnixSeconds::new(1000)),
             serde_json::json!({"needed": false})
@@ -823,15 +838,22 @@ mod tests {
             None,
             Some(crate::testing::verifier()),
             &by,
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
         after_a_change(dir.path(), &auth, UnixSeconds::new(200));
         assert!(!path(dir.path()).exists());
 
         // An administrator with no password is not one who can log in.
-        auth.create_account("bob", tadoru_core::Role::Admin, None, None, &by, 250)
-            .unwrap();
+        auth.create_account(
+            "bob",
+            tadoru_core::Role::Admin,
+            None,
+            None,
+            &by,
+            UnixSeconds::new(250),
+        )
+        .unwrap();
         after_a_change(dir.path(), &auth, UnixSeconds::new(250));
         assert!(!path(dir.path()).exists(), "alice can still administer");
     }
@@ -849,7 +871,7 @@ mod tests {
                 None,
                 Some(crate::testing::verifier()),
                 &by,
-                100,
+                UnixSeconds::new(100),
             )
             .unwrap();
         // A second one, so the guard lets the first go.
@@ -859,7 +881,7 @@ mod tests {
             None,
             Some(crate::testing::verifier()),
             &by,
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
         auth.put_token(
@@ -869,17 +891,18 @@ mod tests {
                 kind: TokenKind::Api,
                 label: None,
                 account: Some(alice.id.clone()),
-                created_at: 100,
+                created_at: UnixSeconds::new(100),
                 expires_at: None,
                 spent_at: None,
             },
             None,
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
 
         assert!(matches!(
-            auth.remove_account(&alice.id, &by, 200).unwrap(),
+            auth.remove_account(&alice.id, &by, UnixSeconds::new(200))
+                .unwrap(),
             state::Removed::Applied(_)
         ));
         assert!(auth.token("t1").unwrap().is_none(), "the token outlived it");

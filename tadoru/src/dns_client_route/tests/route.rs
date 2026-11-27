@@ -3,6 +3,7 @@
 //! refused target. Each wait has a bound that fails rather than hangs.
 
 use std::path::Path;
+use tadoru_core::UnixSeconds;
 
 use http_body_util::BodyExt as _;
 
@@ -42,7 +43,7 @@ fn operator_state(dir: &Path, control: DnsClientControl) -> api::ApiState {
             None,
             None,
             &by,
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
     let presented = tadoru_core::Presented::parse(TOKEN).unwrap();
@@ -52,11 +53,11 @@ fn operator_state(dir: &Path, control: DnsClientControl) -> api::ApiState {
         kind: state::TokenKind::Api,
         label: None,
         account: Some(account.id),
-        created_at: 100,
+        created_at: UnixSeconds::new(100),
         expires_at: None,
         spent_at: None,
     };
-    auth.put_token(&token, None, 100).unwrap();
+    auth.put_token(&token, None, UnixSeconds::new(100)).unwrap();
     api::ApiState {
         config: manager,
         live,

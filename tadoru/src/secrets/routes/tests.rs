@@ -46,7 +46,14 @@ fn admin_state(dir: &Path, control: SecretControl) -> (api::ApiState, String) {
     let auth = state::AuthStore::open(&roots.state.path).unwrap();
     let by = state::Actor::nobody("test");
     let account = auth
-        .create_account("tester", tadoru_core::Role::Admin, None, None, &by, 100)
+        .create_account(
+            "tester",
+            tadoru_core::Role::Admin,
+            None,
+            None,
+            &by,
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let presented = tadoru_core::Presented::parse(TOKEN).unwrap();
     let token = state::Token {
@@ -55,11 +62,11 @@ fn admin_state(dir: &Path, control: SecretControl) -> (api::ApiState, String) {
         kind: state::TokenKind::Api,
         label: None,
         account: Some(account.id.clone()),
-        created_at: 100,
+        created_at: UnixSeconds::new(100),
         expires_at: None,
         spent_at: None,
     };
-    auth.put_token(&token, None, 100).unwrap();
+    auth.put_token(&token, None, UnixSeconds::new(100)).unwrap();
     let state = api::ApiState {
         config: manager,
         live,

@@ -2923,7 +2923,7 @@ async fn create_account(
         return Problem::invalid_account(error.to_string()).into_response();
     }
 
-    let now = now_seconds();
+    let now = UnixSeconds::new(now_seconds());
     // Off the request thread, like every write to this store. A write takes the
     // database's write lock and waits for another writer up to
     // `state::open::BUSY_TIMEOUT`, and the command line is a second writer now.
@@ -3035,7 +3035,7 @@ async fn patch_account(
         Ok(account) => account,
         Err(problem) => return problem.into_response(),
     };
-    let now = now_seconds();
+    let now = UnixSeconds::new(now_seconds());
     let auth = std::sync::Arc::clone(&state.auth);
     let root = state.config.roots().state.path.clone();
     let changed = {
@@ -3123,7 +3123,7 @@ async fn delete_account(
     // removed a name from a configuration file and a credential from the store in two
     // writes that could not share a transaction, and a failure between them left a
     // credential that came back to life when the name was reused.
-    let now = now_seconds();
+    let now = UnixSeconds::new(now_seconds());
     let auth = std::sync::Arc::clone(&state.auth);
     let root = state.config.roots().state.path.clone();
     let removed = {
@@ -3434,8 +3434,8 @@ impl From<&state::Account> for AccountRow {
             role: AccountRole::from(account.role),
             display: account.display.clone(),
             can_log_in: account.can_log_in(),
-            created_at: UnixSeconds::new(account.created_at),
-            updated_at: UnixSeconds::new(account.updated_at),
+            created_at: account.created_at,
+            updated_at: account.updated_at,
         }
     }
 }
@@ -3475,7 +3475,7 @@ impl AccountChangeRow {
     fn new(seq: u64, change: &state::AccountChange) -> Self {
         Self {
             seq,
-            at: UnixSeconds::new(change.at),
+            at: change.at,
             actor: change.actor.clone(),
             actor_name: change.actor_name.clone(),
             action: change.action.clone(),
@@ -3939,7 +3939,7 @@ async fn setup(
     charge: Option<axum::Extension<Arc<Charge>>>,
     crate::problem::Body(asked): crate::problem::Body<Setup>,
 ) -> axum::response::Response {
-    let now = now_seconds();
+    let now = UnixSeconds::new(now_seconds());
     let presented = tadoru_core::Secret::new(asked.token);
     let Some(token) = tadoru_core::Presented::parse(presented.expose()) else {
         return Problem::bad_request("that is not a setup token").into_response();
@@ -4157,12 +4157,8 @@ fn failed_setup(title: &str) -> Problem {
 )]
 async fn setup_state(State(state): State<ApiState>) -> axum::response::Response {
     let root = state.config.roots().state.path.clone();
-    let now = now_seconds();
-    match auth::read(&state, move |store| {
-        setup_token::status(&root, store, UnixSeconds::new(now))
-    })
-    .await
-    {
+    let now = UnixSeconds::new(now_seconds());
+    match auth::read(&state, move |store| setup_token::status(&root, store, now)).await {
         Ok(Ok(answer)) => Json(answer).into_response(),
         // A stranger reads this answer, so the cause goes to the log and not to the detail.
         Ok(Err(error)) => {
@@ -4288,7 +4284,7 @@ async fn log_in(
     crate::guard::Client(address): crate::guard::Client,
     crate::problem::Body(asked): crate::problem::Body<Login>,
 ) -> axum::response::Response {
-    let now = now_seconds();
+    let now = UnixSeconds::new(now_seconds());
     let name = asked.user.trim().to_string();
     // The caller and the name together, rather than the name alone. A limiter keyed on the
     // name is a way to lock somebody out: ten wrong passwords for a name you do not own
@@ -4431,7 +4427,7 @@ async fn log_in(
         account: account.id.clone(),
         csrf: csrf.expose().to_string(),
         created_at: now,
-        expires_at: now.saturating_add(auth::SESSION_LIFETIME),
+        expires_at: UnixSeconds::new(now.value().saturating_add(auth::SESSION_LIFETIME)),
     };
     // Only while the account's verifier is still the one this login checked. A
     // password reset can land between the hash above and this write, and it deletes
@@ -4494,7 +4490,7 @@ async fn log_in(
             user: account.name,
             role: AccountRole::from(account.role),
             csrf: Some(csrf.expose().to_string()),
-            expires_at: Some(UnixSeconds::new(session.expires_at)),
+            expires_at: Some(session.expires_at),
         }),
     )
         .into_response()
@@ -4537,7 +4533,7 @@ async fn read_session(
             user: caller.name,
             role: AccountRole::from(caller.role),
             csrf: Some(session.csrf),
-            expires_at: Some(UnixSeconds::new(session.expires_at)),
+            expires_at: Some(session.expires_at),
         }),
     )
         .into_response()
@@ -5786,7 +5782,7 @@ async fn set_password(
     let current = asked.current.map(tadoru_core::Secret::new);
     let target = account.clone();
     let by = actor(&caller);
-    let now = now_seconds();
+    let now = UnixSeconds::new(now_seconds());
     let Some(permit) = waiting_to_hash(&state).await else {
         return busy_hashing().into_response();
     };
@@ -5954,7 +5950,7 @@ async fn list_tokens(
                     id: token.id,
                     label: token.label,
                     account: token.account.unwrap_or_default(),
-                    created_at: UnixSeconds::new(token.created_at),
+                    created_at: token.created_at,
                 })
                 .collect();
             Json(rows).into_response()
@@ -6037,7 +6033,7 @@ async fn create_token(
         kind: state::TokenKind::Api,
         label,
         account: Some(caller.id.clone()),
-        created_at: now_seconds(),
+        created_at: UnixSeconds::new(now_seconds()),
         // Deliberately none. A token that expires breaks an automation at a moment
         // nobody chose, so rotation is an operator's decision.
         expires_at: None,
@@ -6050,7 +6046,7 @@ async fn create_token(
         let held = Held::of(charge);
         tokio::task::spawn_blocking(move || {
             let _held = held.begin();
-            auth.put_token(&token, Some(&by), now_seconds())
+            auth.put_token(&token, Some(&by), UnixSeconds::new(now_seconds()))
         })
         .await
     };
@@ -6129,7 +6125,10 @@ async fn revoke_token(
         let auth = std::sync::Arc::clone(&state.auth);
         let id = id.clone();
         let by = actor(&caller);
-        tokio::task::spawn_blocking(move || auth.forget_token(&id, Some(&by), now_seconds())).await
+        tokio::task::spawn_blocking(move || {
+            auth.forget_token(&id, Some(&by), UnixSeconds::new(now_seconds()))
+        })
+        .await
     };
     match revoked {
         Ok(Ok(_)) => {
@@ -10120,13 +10119,13 @@ mod tests {
             kind: state::TokenKind::Api,
             label: None,
             account: Some(account.id.clone()),
-            created_at: 100,
+            created_at: UnixSeconds::new(100),
             expires_at: None,
             spent_at: None,
         };
         let (_, first) = seqs_of(&router, "?limit=1000").await;
         for n in first.len()..250 {
-            auth.put_token(&token(format!("t{n}")), Some(&actor), 100)
+            auth.put_token(&token(format!("t{n}")), Some(&actor), UnixSeconds::new(100))
                 .unwrap();
         }
 
@@ -10154,8 +10153,12 @@ mod tests {
         assert_eq!(seen, (1..=newest).rev().collect::<Vec<u64>>());
 
         let (_, top) = seqs_of(&router, "?limit=100").await;
-        auth.put_token(&token("late".to_owned()), Some(&actor), 100)
-            .unwrap();
+        auth.put_token(
+            &token("late".to_owned()),
+            Some(&actor),
+            UnixSeconds::new(100),
+        )
+        .unwrap();
         let next = format!("?limit=100&before={}", top.last().unwrap());
         let (_, next) = seqs_of(&router, &next).await;
         assert_eq!(
@@ -12054,7 +12057,7 @@ mod tests {
                 None,
                 Some(&verifier),
                 &state::Actor::nobody("test"),
-                1000,
+                UnixSeconds::new(1000),
             )
             .unwrap();
 
@@ -12085,7 +12088,7 @@ mod tests {
                 None,
                 None,
                 &state::Actor::nobody("test"),
-                1000,
+                UnixSeconds::new(1000),
             )
             .unwrap();
         assert!(!alice.can_log_in());
@@ -12888,8 +12891,8 @@ mod tests {
             verifier: tadoru_core::hash_token(&presented.secret),
             account: tester.id.clone(),
             csrf: String::from("the-forgery-token"),
-            created_at: now - auth::SESSION_LIFETIME,
-            expires_at: now,
+            created_at: UnixSeconds::new(now - auth::SESSION_LIFETIME),
+            expires_at: UnixSeconds::new(now),
         };
         let verifier = tester.verifier.clone().unwrap();
         assert!(state.auth.start_session(&row, &verifier).unwrap());
@@ -13173,7 +13176,7 @@ mod tests {
                 foreign,
                 alice.verifier.as_deref(),
                 &state::Actor::nobody("test"),
-                100,
+                UnixSeconds::new(100),
             )
             .unwrap();
 
@@ -13725,8 +13728,8 @@ mod tests {
                     verifier: tadoru_core::hash_token(&presented.secret),
                     account: tester.id.clone(),
                     csrf: String::from("the-right-one"),
-                    created_at: now,
-                    expires_at: now + 60,
+                    created_at: UnixSeconds::new(now),
+                    expires_at: UnixSeconds::new(now + 60),
                 },
                 &verifier,
             )
@@ -13768,8 +13771,8 @@ mod tests {
                     verifier: tadoru_core::hash_token(&presented.secret),
                     account: tester.id.clone(),
                     csrf: String::from("the-right-one"),
-                    created_at: now - 120,
-                    expires_at: now - 1,
+                    created_at: UnixSeconds::new(now - 120),
+                    expires_at: UnixSeconds::new(now - 1),
                 },
                 &verifier,
             )
@@ -13812,7 +13815,7 @@ mod tests {
             "verifier",
             None,
             &state::Actor::nobody("test"),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
 
@@ -13824,12 +13827,12 @@ mod tests {
                 kind: state::TokenKind::Api,
                 label: None,
                 account: Some(bob.id.clone()),
-                created_at: 100,
+                created_at: UnixSeconds::new(100),
                 expires_at: None,
                 spent_at: None,
             },
             None,
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
         let as_bob = || {
@@ -14010,7 +14013,7 @@ mod tests {
             &tadoru_core::hash_password(&tadoru_core::Secret::new("the first passphrase")).unwrap(),
             None,
             &state::Actor::nobody("test"),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
         let router = crate::testing::router(state, crate::Door::Socket);
@@ -14073,8 +14076,8 @@ mod tests {
                     verifier: tadoru_core::hash_token(&presented.secret),
                     account: tester.id.clone(),
                     csrf: String::from("the-forgery-token"),
-                    created_at: now,
-                    expires_at: now + 600,
+                    created_at: UnixSeconds::new(now),
+                    expires_at: UnixSeconds::new(now + 600),
                 },
                 &verifier,
             )

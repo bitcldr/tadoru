@@ -4,6 +4,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use tadoru_core::UnixSeconds;
 use tower::ServiceExt as _;
 
 /// What the line of the threshold says.
@@ -54,7 +55,7 @@ fn door() -> (tempfile::TempDir, axum::Router, crate::ApiState, String) {
     let by = state::Actor::nobody("test");
     state
         .auth
-        .set_password(&tester.id, &verifier, None, &by, 100)
+        .set_password(&tester.id, &verifier, None, &by, UnixSeconds::new(100))
         .unwrap();
     let router = crate::testing::router(state.clone(), crate::Door::Api);
     (dir, router, state, tester.id)
@@ -119,9 +120,14 @@ async fn failures_at_many_accounts_from_one_network_do_not_log() {
     for n in 1..=6 {
         let name = format!("user{n}");
         let role = tadoru_core::Role::Viewer;
-        let made = state
-            .auth
-            .create_account(&name, role, None, Some(&verifier), &by, 100);
+        let made = state.auth.create_account(
+            &name,
+            role,
+            None,
+            Some(&verifier),
+            &by,
+            UnixSeconds::new(100),
+        );
         made.unwrap();
         guess(&router, &format!("2001:db8:1:{n}::1"), &name, 9).await;
     }

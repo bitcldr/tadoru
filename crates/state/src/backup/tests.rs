@@ -1919,7 +1919,7 @@ fn an_archive_holds_the_credentials_as_their_copy_ended() {
             None,
             Some(held),
             &by,
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
     let csrf = |when: &str, n: usize| format!("csrf-{when}-{n:03}-0123456789abcdef0123456789");
@@ -1931,17 +1931,17 @@ fn an_archive_holds_the_credentials_as_their_copy_ended() {
                 verifier: format!("verifier-{when}-{n:03}"),
                 account: bob.id.clone(),
                 csrf: csrf(when, n),
-                created_at: 100,
-                expires_at,
+                created_at: UnixSeconds::new(100),
+                expires_at: UnixSeconds::new(expires_at),
             };
             assert!(store.start_session(&session, held).unwrap());
         }
     }
-    assert_eq!(store.prune_sessions(200).unwrap(), 300);
+    assert_eq!(store.prune_sessions(UnixSeconds::new(200)).unwrap(), 300);
     let after = std::sync::Arc::clone(&store);
     AFTER_DATABASES.with(|hook| {
         *hook.borrow_mut() = Some(Box::new(move || {
-            assert_eq!(after.prune_sessions(300).unwrap(), 3);
+            assert_eq!(after.prune_sessions(UnixSeconds::new(300)).unwrap(), 3);
         }));
     });
     let archive = dir.path().join("backup.tar.gz");
@@ -2400,7 +2400,7 @@ fn the_credentials_are_encrypted_when_there_is_a_passphrase() {
             None,
             Some(crate::auth::tests::verifier()),
             &crate::Actor::nobody("test"),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
     drop(store);

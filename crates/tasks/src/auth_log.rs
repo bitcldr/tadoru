@@ -44,6 +44,7 @@ pub async fn watch(auth: Weak<state::AuthStore>, every: Duration) {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use std::sync::Arc;
+    use tadoru_core::UnixSeconds;
 
     use super::*;
 
@@ -58,7 +59,7 @@ mod tests {
                 None,
                 None,
                 &state::Actor::nobody("test"),
-                100,
+                UnixSeconds::new(100),
             )
             .unwrap();
         (dir, store)

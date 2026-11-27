@@ -21,7 +21,7 @@ fn a_restore_leaves_no_session_of_its_archive_in_the_file() {
                 None,
                 Some(held),
                 &state::Actor::nobody("test"),
-                100,
+                UnixSeconds::new(100),
             )
             .unwrap();
         for n in 0..300 {
@@ -30,8 +30,8 @@ fn a_restore_leaves_no_session_of_its_archive_in_the_file() {
                 verifier: format!("verifier-{n:03}"),
                 account: bob.id.clone(),
                 csrf: csrf(n),
-                created_at: 100,
-                expires_at: i64::MAX,
+                created_at: UnixSeconds::new(100),
+                expires_at: UnixSeconds::new(i64::MAX),
             };
             assert!(store.start_session(&session, held).unwrap());
         }
@@ -87,7 +87,7 @@ fn a_restore_whose_cut_a_reader_holds_says_so() {
                 None,
                 Some(held),
                 &state::Actor::nobody("test"),
-                100,
+                UnixSeconds::new(100),
             )
             .unwrap();
         let session = state::Session {
@@ -95,8 +95,8 @@ fn a_restore_whose_cut_a_reader_holds_says_so() {
             verifier: String::from("verifier"),
             account: bob.id.clone(),
             csrf: String::from("csrf"),
-            created_at: 100,
-            expires_at: i64::MAX,
+            created_at: UnixSeconds::new(100),
+            expires_at: UnixSeconds::new(i64::MAX),
         };
         assert!(store.start_session(&session, held).unwrap());
     }

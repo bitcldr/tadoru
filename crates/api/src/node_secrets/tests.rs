@@ -213,8 +213,8 @@ fn session(state: &ApiState) -> String {
                     verifier: tadoru_core::hash_token(&presented.secret),
                     account: tester.id.clone(),
                     csrf: String::from("the-forgery-token"),
-                    created_at: now,
-                    expires_at: now + 600,
+                    created_at: UnixSeconds::new(now),
+                    expires_at: UnixSeconds::new(now + 600),
                 },
                 &verifier,
             )

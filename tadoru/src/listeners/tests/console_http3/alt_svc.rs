@@ -4,6 +4,7 @@
 //! that turns `console_http3` on and off.
 
 use super::*;
+use tadoru_core::UnixSeconds;
 
 /// A snapshot of `revision`: `listen` on `listen`, the doors of the console on `console`, the
 /// doors of the API on `api`, `console_http3` as `http3` says, the text `extra`, and the two
@@ -438,7 +439,14 @@ async fn the_patch_of_console_http3_answers_with_no_alt_svc() {
     let by = state::Actor::nobody("test");
     let account = state
         .auth
-        .create_account("operator", tadoru_core::Role::Admin, None, None, &by, 100)
+        .create_account(
+            "operator",
+            tadoru_core::Role::Admin,
+            None,
+            None,
+            &by,
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let presented = tadoru_core::Presented::parse(ADMIN).unwrap();
     state
@@ -450,12 +458,12 @@ async fn the_patch_of_console_http3_answers_with_no_alt_svc() {
                 kind: state::TokenKind::Api,
                 label: None,
                 account: Some(account.id),
-                created_at: 100,
+                created_at: UnixSeconds::new(100),
                 expires_at: None,
                 spent_at: None,
             },
             None,
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
     state.config = manager;

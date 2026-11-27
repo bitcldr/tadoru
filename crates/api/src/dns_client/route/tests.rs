@@ -8,6 +8,7 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tadoru_core::UnixSeconds;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -183,8 +184,8 @@ fn session(state: &ApiState) -> String {
                     verifier: tadoru_core::hash_token(&presented.secret),
                     account: tester.id.clone(),
                     csrf: String::from("the-forgery-token"),
-                    created_at: now,
-                    expires_at: now + 600,
+                    created_at: UnixSeconds::new(now),
+                    expires_at: UnixSeconds::new(now + 600),
                 },
                 &verifier,
             )
@@ -467,7 +468,7 @@ async fn the_handler_proves_the_caller_after_the_body() {
                 display: None,
             },
             &by,
-            now,
+            UnixSeconds::new(now),
         )
         .unwrap();
     send.send(axum::body::Bytes::from(
@@ -491,7 +492,7 @@ async fn the_handler_proves_the_caller_after_the_body() {
                 display: None,
             },
             &by,
-            now,
+            UnixSeconds::new(now),
         )
         .unwrap();
     let (body, read, send) = held();
@@ -504,7 +505,12 @@ async fn the_handler_proves_the_caller_after_the_body() {
         .expect("the guard reads the body")
         .unwrap();
     let id = tadoru_core::Presented::parse(&token).unwrap().id;
-    assert!(state.auth.forget_token(&id, None, now).unwrap());
+    assert!(
+        state
+            .auth
+            .forget_token(&id, None, UnixSeconds::new(now))
+            .unwrap()
+    );
     send.send(axum::body::Bytes::from(
         r#"{"server": "192.0.2.53", "name": "a.test"}"#,
     ))

@@ -26,11 +26,11 @@ fn two_threads_cannot_remove_the_last_administrator_at_once() {
     let (first, second) = std::thread::scope(|scope| {
         let left = scope.spawn(|| {
             start.wait();
-            one.remove_account(&alice.id, &by(), 200)
+            one.remove_account(&alice.id, &by(), UnixSeconds::new(200))
         });
         let right = scope.spawn(|| {
             start.wait();
-            two.remove_account(&bob.id, &by(), 201)
+            two.remove_account(&bob.id, &by(), UnixSeconds::new(201))
         });
         (
             left.join().unwrap().unwrap(),
@@ -84,8 +84,12 @@ fn two_writers_cannot_remove_the_last_administrator_between_them() {
     let bob = made(&two, "bob", Role::Admin, Some(verifier()));
 
     // Each store removes the other's account. One of them is the last one left.
-    let first = one.remove_account(&alice.id, &by(), 102).unwrap();
-    let second = two.remove_account(&bob.id, &by(), 103).unwrap();
+    let first = one
+        .remove_account(&alice.id, &by(), UnixSeconds::new(102))
+        .unwrap();
+    let second = two
+        .remove_account(&bob.id, &by(), UnixSeconds::new(103))
+        .unwrap();
     assert!(
         matches!(first, Removed::Applied(_)),
         "the first removal was refused: {first:?}"
@@ -127,7 +131,7 @@ pub(crate) fn verifier() -> &'static str {
 /// An account, with whatever this test needs about it.
 fn made(store: &AuthStore, name: &str, role: Role, verifier: Option<&str>) -> Account {
     store
-        .create_account(name, role, None, verifier, &by(), 100)
+        .create_account(name, role, None, verifier, &by(), UnixSeconds::new(100))
         .expect(name)
 }
 
@@ -142,7 +146,9 @@ fn rename(store: &AuthStore, id: &str, to: &str, now: i64) -> Changed {
         name: Some(to.to_string()),
         ..Change::default()
     };
-    store.change_account(id, &change, &by(), now).expect(to)
+    store
+        .change_account(id, &change, &by(), UnixSeconds::new(now))
+        .expect(to)
 }
 
 /// A role change, for a test that is about what a role decides.
@@ -152,13 +158,15 @@ fn set_role(store: &AuthStore, id: &str, role: Role, now: i64) -> Changed {
         ..Change::default()
     };
     store
-        .change_account(id, &change, &by(), now)
+        .change_account(id, &change, &by(), UnixSeconds::new(now))
         .expect("a role change")
 }
 
 /// Removing one, for a test that is about what goes with it.
 fn forget(store: &AuthStore, id: &str, now: i64) -> Removed {
-    store.remove_account(id, &by(), now).expect("a removal")
+    store
+        .remove_account(id, &by(), UnixSeconds::new(now))
+        .expect("a removal")
 }
 
 fn api_token(id: &str, account: &Account) -> Token {
@@ -168,7 +176,7 @@ fn api_token(id: &str, account: &Account) -> Token {
         kind: TokenKind::Api,
         label: None,
         account: Some(account.id.clone()),
-        created_at: 100,
+        created_at: UnixSeconds::new(100),
         expires_at: None,
         spent_at: None,
     }
@@ -181,8 +189,8 @@ fn setup_token(id: &str, expires_at: i64) -> Token {
         kind: TokenKind::Setup,
         label: None,
         account: None,
-        created_at: 100,
-        expires_at: Some(expires_at),
+        created_at: UnixSeconds::new(100),
+        expires_at: Some(UnixSeconds::new(expires_at)),
         spent_at: None,
     }
 }
@@ -208,8 +216,8 @@ fn session(id: &str, account: &Account, expires_at: i64) -> Session {
         verifier: String::from("hashed"),
         account: account.id.clone(),
         csrf: String::from("forgery-token"),
-        created_at: 100,
-        expires_at,
+        created_at: UnixSeconds::new(100),
+        expires_at: UnixSeconds::new(expires_at),
     }
 }
 
@@ -225,7 +233,7 @@ fn an_account_is_written_and_read_back() {
             Some("D Fisenko"),
             None,
             &by(),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
 
@@ -239,13 +247,13 @@ fn an_account_is_written_and_read_back() {
 
     assert!(matches!(
         store
-            .set_password(&made.id, verifier(), None, &by(), 200)
+            .set_password(&made.id, verifier(), None, &by(), UnixSeconds::new(200))
             .unwrap(),
         Replaced::Applied
     ));
     let with_password = store.account(&made.id).unwrap().unwrap();
     assert!(with_password.can_log_in());
-    assert_eq!(with_password.updated_at, 200);
+    assert_eq!(with_password.updated_at, UnixSeconds::new(200));
 }
 
 /// One name, one account. Two accounts with one name is the state where a
@@ -255,7 +263,14 @@ fn two_accounts_cannot_share_a_name() {
     let (_dir, store) = store();
     made(&store, "alice", Role::Admin, None);
     let refused = store
-        .create_account("alice", Role::Viewer, None, None, &by(), 200)
+        .create_account(
+            "alice",
+            Role::Viewer,
+            None,
+            None,
+            &by(),
+            UnixSeconds::new(200),
+        )
         .expect_err("that name is taken");
     // A refusal about the name, not a database failure. The API answers 409 for
     // this one and 500 for the other, so which it is decides what an operator goes
@@ -272,7 +287,7 @@ fn a_second_verifier_replaces_the_first() {
     let made = account(&store, "dfisenko");
     assert!(matches!(
         store
-            .set_password(&made.id, "second", None, &by(), 200)
+            .set_password(&made.id, "second", None, &by(), UnixSeconds::new(200))
             .unwrap(),
         Replaced::Applied
     ));
@@ -281,7 +296,7 @@ fn a_second_verifier_replaces_the_first() {
     assert_eq!(read.verifier.as_deref(), Some("second"));
     assert_eq!(
         store
-            .set_password("no-such-account", "x", None, &by(), 300)
+            .set_password("no-such-account", "x", None, &by(), UnixSeconds::new(300))
             .unwrap(),
         Replaced::Missing
     );
@@ -295,7 +310,7 @@ fn a_rename_keeps_what_proves_the_account() {
     let (_dir, store) = store();
     let made = account(&store, "alice");
     store
-        .put_token(&api_token("t1", &made), Some(&by()), 100)
+        .put_token(&api_token("t1", &made), Some(&by()), UnixSeconds::new(100))
         .unwrap();
     open_session(&store, "s1", &made, 500);
 
@@ -322,7 +337,7 @@ fn a_name_that_comes_back_inherits_nothing() {
     let (_dir, store) = store();
     let first = account(&store, "alice");
     store
-        .put_token(&api_token("t1", &first), Some(&by()), 100)
+        .put_token(&api_token("t1", &first), Some(&by()), UnixSeconds::new(100))
         .unwrap();
     open_session(&store, "s1", &first, 500);
 
@@ -345,7 +360,7 @@ fn removing_an_account_takes_its_tokens_and_sessions() {
     let (_dir, store) = store();
     let made = account(&store, "dfisenko");
     store
-        .put_token(&api_token("t1", &made), Some(&by()), 100)
+        .put_token(&api_token("t1", &made), Some(&by()), UnixSeconds::new(100))
         .unwrap();
     open_session(&store, "s1", &made, 500);
 
@@ -367,7 +382,7 @@ fn deleting_an_account_cascades_to_its_tokens() {
     let (_dir, store) = store();
     let made = account(&store, "dfisenko");
     store
-        .put_token(&api_token("api", &made), Some(&by()), 100)
+        .put_token(&api_token("api", &made), Some(&by()), UnixSeconds::new(100))
         .unwrap();
 
     // Straight at the parent row, so what removes the token is the cascade.
@@ -387,12 +402,12 @@ fn changing_a_verifier_keeps_the_tokens() {
     let (_dir, store) = store();
     let made = account(&store, "dfisenko");
     store
-        .put_token(&api_token("api", &made), Some(&by()), 100)
+        .put_token(&api_token("api", &made), Some(&by()), UnixSeconds::new(100))
         .unwrap();
 
     assert!(matches!(
         store
-            .set_password(&made.id, "second", None, &by(), 200)
+            .set_password(&made.id, "second", None, &by(), UnixSeconds::new(200))
             .unwrap(),
         Replaced::Applied
     ));
@@ -441,7 +456,9 @@ fn a_display_name_is_set_and_cleared() {
             display: Some(display.map(ToString::to_string)),
             ..Change::default()
         };
-        store.change_account(&made.id, &change, &by(), now).unwrap()
+        store
+            .change_account(&made.id, &change, &by(), UnixSeconds::new(now))
+            .unwrap()
     };
 
     assert!(matches!(shown(Some("Alice"), 200), Changed::Applied(_)));
@@ -475,17 +492,20 @@ fn the_accounts_are_listed_by_name() {
 #[test]
 fn a_token_is_usable_until_it_expires() {
     let token = Token {
-        expires_at: Some(500),
+        expires_at: Some(UnixSeconds::new(500)),
         ..setup_token("api", 500)
     };
-    assert!(token.usable_at(499));
-    assert!(!token.usable_at(500), "it is over at its expiry");
+    assert!(token.usable_at(UnixSeconds::new(499)));
+    assert!(
+        !token.usable_at(UnixSeconds::new(500)),
+        "it is over at its expiry"
+    );
     assert!(
         !Token {
-            spent_at: Some(200),
+            spent_at: Some(UnixSeconds::new(200)),
             ..token
         }
-        .usable_at(300)
+        .usable_at(UnixSeconds::new(300))
     );
 }
 
@@ -517,11 +537,11 @@ fn tokens_are_listed_newest_first() {
         store
             .put_token(
                 &Token {
-                    created_at,
+                    created_at: UnixSeconds::new(created_at),
                     ..api_token(id, &made)
                 },
                 Some(&by()),
-                100,
+                UnixSeconds::new(100),
             )
             .unwrap();
     }
@@ -550,7 +570,7 @@ fn each_kind_of_token_has_to_make_sense() {
                 ..setup_token("wrong", 1_000)
             },
             Some(&by()),
-            100,
+            UnixSeconds::new(100),
         )
         .expect_err("a setup token acts as nobody");
     store
@@ -560,7 +580,7 @@ fn each_kind_of_token_has_to_make_sense() {
                 ..setup_token("forever", 1_000)
             },
             Some(&by()),
-            100,
+            UnixSeconds::new(100),
         )
         .expect_err("a setup token always expires");
     store
@@ -570,7 +590,7 @@ fn each_kind_of_token_has_to_make_sense() {
                 ..api_token("nobody", &made)
             },
             Some(&by()),
-            100,
+            UnixSeconds::new(100),
         )
         .expect_err("an API token acts as somebody");
 }
@@ -585,12 +605,16 @@ fn redeeming_is_refused_once_an_administrator_can_log_in() {
     let (_dir, store) = store();
     let made = made(&store, "dfisenko", Role::Admin, Some(verifier()));
     store
-        .put_token(&setup_token("setup", 1_000), Some(&by()), 100)
+        .put_token(
+            &setup_token("setup", 1_000),
+            Some(&by()),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     assert!(
         store
-            .redeem_setup_token("setup", "mallory", "a second way in", 200)
+            .redeem_setup_token("setup", "mallory", "a second way in", UnixSeconds::new(200))
             .unwrap()
             .is_none(),
         "a second administrator was made"
@@ -611,11 +635,15 @@ fn redeeming_does_not_replace_an_account_that_exists() {
     // A viewer, so the administrator check above is not what refuses this.
     let made = made(&store, "dfisenko", Role::Viewer, Some("the real one"));
     store
-        .put_token(&setup_token("setup", 1_000), Some(&by()), 100)
+        .put_token(
+            &setup_token("setup", 1_000),
+            Some(&by()),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     store
-        .redeem_setup_token("setup", "dfisenko", "taken over", 200)
+        .redeem_setup_token("setup", "dfisenko", "taken over", UnixSeconds::new(200))
         .expect_err("that account already exists");
 
     let read = store.account(&made.id).unwrap().unwrap();
@@ -641,7 +669,7 @@ fn a_token_cannot_name_an_account_that_is_not_there() {
                 ..setup_token("orphan", 1_000)
             },
             Some(&by()),
-            100,
+            UnixSeconds::new(100),
         )
         .expect_err("there is no such account");
     assert!(
@@ -661,7 +689,7 @@ fn text_that_is_too_long_is_refused_rather_than_cut() {
     // A name is refused by the rule for a name, which is stricter than this store's
     // own bound: 64 characters, and only the ones a name may hold.
     let refused = store
-        .create_account(&long, Role::Admin, None, None, &by(), 100)
+        .create_account(&long, Role::Admin, None, None, &by(), UnixSeconds::new(100))
         .expect_err("the name is too long");
     assert!(refused.to_string().contains("longer than"), "{refused}");
     assert_eq!(
@@ -673,7 +701,7 @@ fn text_that_is_too_long_is_refused_rather_than_cut() {
     // A verifier has no rule of its own, so the store's own bound refuses it.
     let made = account(&store, "dfisenko");
     let refused = store
-        .set_password(&made.id, &long, None, &by(), 100)
+        .set_password(&made.id, &long, None, &by(), UnixSeconds::new(100))
         .expect_err("the verifier is too long");
     assert!(refused.to_string().contains("accepts"), "{refused}");
 }
@@ -712,7 +740,14 @@ fn the_store_keeps_the_rule_for_a_name_itself() {
     let (_dir, store) = store();
     for name in ["Alice", "alice smith", "alice\n", ""] {
         store
-            .create_account(name, Role::Operator, None, None, &by(), 100)
+            .create_account(
+                name,
+                Role::Operator,
+                None,
+                None,
+                &by(),
+                UnixSeconds::new(100),
+            )
             .expect_err(name);
     }
     store
@@ -722,7 +757,7 @@ fn the_store_keeps_the_rule_for_a_name_itself() {
             Some("Bob\nroot logged in"),
             None,
             &by(),
-            100,
+            UnixSeconds::new(100),
         )
         .expect_err("a display name cannot write a log line");
 
@@ -735,7 +770,7 @@ fn the_store_keeps_the_rule_for_a_name_itself() {
                 ..Change::default()
             },
             &by(),
-            200,
+            UnixSeconds::new(200),
         )
         .expect_err("a rename follows the same rule");
     assert_eq!(
@@ -763,13 +798,17 @@ fn a_damaged_verifier_is_not_a_way_in() {
     let working = made(&store, "keeper", Role::Admin, Some(verifier()));
     assert!(store.administrator_can_log_in().unwrap());
     assert_eq!(
-        store.remove_account(&working.id, &by(), 300).unwrap(),
+        store
+            .remove_account(&working.id, &by(), UnixSeconds::new(300))
+            .unwrap(),
         Removed::LastAdministrator,
         "the only administrator who can log in was removed"
     );
     // And the damaged one can go, because it takes nothing away.
     assert!(matches!(
-        store.remove_account(&damaged.id, &by(), 400).unwrap(),
+        store
+            .remove_account(&damaged.id, &by(), UnixSeconds::new(400))
+            .unwrap(),
         Removed::Applied(_)
     ));
 }
@@ -788,11 +827,15 @@ fn a_setup_token_mends_an_administrator_nobody_can_log_in_as() {
     // one behind. Setting a password takes the sessions it was opened with.
     open_session(&store, "older", &damaged, 9_000);
     store
-        .put_token(&setup_token("setup", 1_000), Some(&by()), 100)
+        .put_token(
+            &setup_token("setup", 1_000),
+            Some(&by()),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     let mended = store
-        .redeem_setup_token("setup", "dfisenko", verifier(), 200)
+        .redeem_setup_token("setup", "dfisenko", verifier(), UnixSeconds::new(200))
         .unwrap()
         .expect("the token this server's own state asked for");
     assert_eq!(
@@ -808,7 +851,7 @@ fn a_setup_token_mends_an_administrator_nobody_can_log_in_as() {
     };
     assert_eq!(mended.id, damaged.id, "a second account was made");
     assert_eq!(mended.created_at, damaged.created_at);
-    assert_eq!(mended.updated_at, 200);
+    assert_eq!(mended.updated_at, UnixSeconds::new(200));
     assert_eq!(store.accounts().unwrap().len(), 1);
     assert!(store.administrator_can_log_in().unwrap());
     assert_eq!(
@@ -816,7 +859,11 @@ fn a_setup_token_mends_an_administrator_nobody_can_log_in_as() {
         Some(verifier().to_string())
     );
     let token = store.token("setup").unwrap().unwrap();
-    assert_eq!(token.spent_at, Some(200), "the token stayed usable");
+    assert_eq!(
+        token.spent_at,
+        Some(UnixSeconds::new(200)),
+        "the token stayed usable"
+    );
 }
 
 /// The mend reaches a locked-out administrator and nobody else. A viewer who can
@@ -828,11 +875,15 @@ fn a_setup_token_does_not_mend_an_account_that_cannot_administer() {
     // Nobody can administer, so the guard above is not what refuses this.
     let viewer = made(&store, "dfisenko", Role::Viewer, Some(verifier()));
     store
-        .put_token(&setup_token("setup", 1_000), Some(&by()), 100)
+        .put_token(
+            &setup_token("setup", 1_000),
+            Some(&by()),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     store
-        .redeem_setup_token("setup", "dfisenko", "taken over", 200)
+        .redeem_setup_token("setup", "dfisenko", "taken over", UnixSeconds::new(200))
         .expect_err("that name belongs to somebody who can log in");
 
     let read = store.account(&viewer.id).unwrap().unwrap();
@@ -854,11 +905,15 @@ fn a_setup_token_still_makes_a_second_name_beside_a_damaged_one() {
     let (_dir, store) = store();
     let damaged = made(&store, "dfisenko", Role::Admin, Some("not a verifier"));
     store
-        .put_token(&setup_token("setup", 1_000), Some(&by()), 100)
+        .put_token(
+            &setup_token("setup", 1_000),
+            Some(&by()),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     let made = store
-        .redeem_setup_token("setup", "keeper", verifier(), 200)
+        .redeem_setup_token("setup", "keeper", verifier(), UnixSeconds::new(200))
         .unwrap()
         .expect("a name nothing holds");
 
@@ -882,11 +937,11 @@ fn a_spent_token_makes_nothing_even_where_nobody_can_administer() {
     store
         .put_token(
             &Token {
-                spent_at: Some(150),
+                spent_at: Some(UnixSeconds::new(150)),
                 ..setup_token("setup", 1_000)
             },
             Some(&by()),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
 
@@ -896,7 +951,7 @@ fn a_spent_token_makes_nothing_even_where_nobody_can_administer() {
     // guard rather than the spend. Found by review.
     assert!(
         store
-            .redeem_setup_token("setup", "dfisenko", verifier(), 200)
+            .redeem_setup_token("setup", "dfisenko", verifier(), UnixSeconds::new(200))
             .unwrap()
             .is_none(),
         "a spent token was redeemed"
@@ -910,11 +965,15 @@ fn a_spent_token_makes_nothing_even_where_nobody_can_administer() {
 fn a_setup_token_is_redeemed_once_and_makes_the_first_account() {
     let (_dir, store) = store();
     store
-        .put_token(&setup_token("setup", 1_000), Some(&by()), 100)
+        .put_token(
+            &setup_token("setup", 1_000),
+            Some(&by()),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     let made = store
-        .redeem_setup_token("setup", "dfisenko", verifier(), 200)
+        .redeem_setup_token("setup", "dfisenko", verifier(), UnixSeconds::new(200))
         .unwrap()
         .expect("it was usable");
     let SetUp::Created(made) = made else {
@@ -926,7 +985,7 @@ fn a_setup_token_is_redeemed_once_and_makes_the_first_account() {
 
     assert!(
         store
-            .redeem_setup_token("setup", "somebody", "other", 300)
+            .redeem_setup_token("setup", "somebody", "other", UnixSeconds::new(300))
             .unwrap()
             .is_none(),
         "it was redeemed twice"
@@ -939,8 +998,11 @@ fn a_setup_token_is_redeemed_once_and_makes_the_first_account() {
 
     // Spent at the moment it was redeemed, and unusable from then on.
     let token = store.token("setup").unwrap().unwrap();
-    assert_eq!(token.spent_at, Some(200));
-    assert!(!token.usable_at(300), "a spent token is not usable");
+    assert_eq!(token.spent_at, Some(UnixSeconds::new(200)));
+    assert!(
+        !token.usable_at(UnixSeconds::new(300)),
+        "a spent token is not usable"
+    );
 }
 
 /// An expired setup token, and an API token presented as one, are both
@@ -949,23 +1011,27 @@ fn a_setup_token_is_redeemed_once_and_makes_the_first_account() {
 fn only_an_unexpired_setup_token_is_redeemable() {
     let (_dir, store) = store();
     store
-        .put_token(&setup_token("stale", 200), Some(&by()), 100)
+        .put_token(
+            &setup_token("stale", 200),
+            Some(&by()),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let made = account(&store, "dfisenko");
     store
-        .put_token(&api_token("api", &made), Some(&by()), 100)
+        .put_token(&api_token("api", &made), Some(&by()), UnixSeconds::new(100))
         .unwrap();
 
     assert!(
         store
-            .redeem_setup_token("stale", "somebody", verifier(), 300)
+            .redeem_setup_token("stale", "somebody", verifier(), UnixSeconds::new(300))
             .unwrap()
             .is_none(),
         "an expired token was redeemed"
     );
     assert!(
         store
-            .redeem_setup_token("api", "somebody", verifier(), 300)
+            .redeem_setup_token("api", "somebody", verifier(), UnixSeconds::new(300))
             .unwrap()
             .is_none(),
         "an API token was redeemed as a setup token"
@@ -995,8 +1061,11 @@ fn a_session_lasts_until_it_is_ended() {
     let opened = open_session(&store, "s1", &made, 200);
 
     assert_eq!(store.session("s1").unwrap().as_ref(), Some(&opened));
-    assert!(opened.usable_at(199));
-    assert!(!opened.usable_at(200), "it is over at its expiry");
+    assert!(opened.usable_at(UnixSeconds::new(199)));
+    assert!(
+        !opened.usable_at(UnixSeconds::new(200)),
+        "it is over at its expiry"
+    );
 
     assert!(store.forget_session("s1").unwrap());
     assert!(store.session("s1").unwrap().is_none());
@@ -1040,7 +1109,7 @@ fn pruning_takes_the_sessions_that_are_over() {
         open_session(&store, id, &made, expires_at);
     }
 
-    assert_eq!(store.prune_sessions(200).unwrap(), 2);
+    assert_eq!(store.prune_sessions(UnixSeconds::new(200)).unwrap(), 2);
     assert!(store.session("live").unwrap().is_some());
     assert!(store.session("old").unwrap().is_none());
 }
@@ -1059,7 +1128,7 @@ fn a_state_root_with_nobody_who_can_administer_says_so() {
 
     // A password as well.
     store
-        .set_password(&alice.id, verifier(), None, &by(), 100)
+        .set_password(&alice.id, verifier(), None, &by(), UnixSeconds::new(100))
         .unwrap();
     assert!(store.administrator_can_log_in().unwrap());
 
@@ -1092,15 +1161,21 @@ fn revoking_a_token_removes_it() {
                 ..api_token("t1", &made)
             },
             Some(&by()),
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
 
     assert!(store.token("t1").unwrap().is_some());
-    assert!(store.forget_token("t1", Some(&by()), 200).unwrap());
+    assert!(
+        store
+            .forget_token("t1", Some(&by()), UnixSeconds::new(200))
+            .unwrap()
+    );
     assert!(store.token("t1").unwrap().is_none());
     assert!(
-        !store.forget_token("t1", Some(&by()), 200).unwrap(),
+        !store
+            .forget_token("t1", Some(&by()), UnixSeconds::new(200))
+            .unwrap(),
         "it went twice"
     );
 }
@@ -1123,10 +1198,14 @@ fn a_token_and_its_revocation_are_in_the_history() {
                 ..api_token("t1", &made)
             },
             Some(&by),
-            300,
+            UnixSeconds::new(300),
         )
         .unwrap();
-    assert!(store.forget_token("t1", Some(&by), 400).unwrap());
+    assert!(
+        store
+            .forget_token("t1", Some(&by), UnixSeconds::new(400))
+            .unwrap()
+    );
 
     let history = store.account_changes(10).unwrap();
     let actions: Vec<&str> = history.iter().map(|row| row.action.as_str()).collect();
@@ -1186,7 +1265,7 @@ fn ending_one_accounts_sessions_leaves_the_others() {
 
     assert!(matches!(
         store
-            .set_password(&alice.id, "a new one", None, &by(), 200)
+            .set_password(&alice.id, "a new one", None, &by(), UnixSeconds::new(200))
             .unwrap(),
         Replaced::Applied
     ));
@@ -1210,17 +1289,23 @@ fn the_last_administrator_who_can_log_in_stays() {
         ..Change::default()
     };
     assert!(matches!(
-        store.change_account(&bob.id, &demote, &by, 200).unwrap(),
+        store
+            .change_account(&bob.id, &demote, &by, UnixSeconds::new(200))
+            .unwrap(),
         Changed::Applied(_)
     ));
 
     // The last one cannot, and neither can they be removed.
     assert_eq!(
-        store.change_account(&alice.id, &demote, &by, 300).unwrap(),
+        store
+            .change_account(&alice.id, &demote, &by, UnixSeconds::new(300))
+            .unwrap(),
         Changed::LastAdministrator
     );
     assert_eq!(
-        store.remove_account(&alice.id, &by, 300).unwrap(),
+        store
+            .remove_account(&alice.id, &by, UnixSeconds::new(300))
+            .unwrap(),
         Removed::LastAdministrator
     );
     assert_eq!(store.account(&alice.id).unwrap().unwrap().role, Role::Admin);
@@ -1229,7 +1314,9 @@ fn the_last_administrator_who_can_log_in_stays() {
     // in. That is the state a setup token exists for.
     made(&store, "carol", Role::Admin, None);
     assert_eq!(
-        store.change_account(&alice.id, &demote, &by, 400).unwrap(),
+        store
+            .change_account(&alice.id, &demote, &by, UnixSeconds::new(400))
+            .unwrap(),
         Changed::LastAdministrator
     );
 }
@@ -1251,7 +1338,9 @@ fn a_change_that_is_refused_changes_nothing() {
         display: Some(Some(String::from("Alice"))),
     };
     assert_eq!(
-        store.change_account(&alice.id, &asked, &by, 200).unwrap(),
+        store
+            .change_account(&alice.id, &asked, &by, UnixSeconds::new(200))
+            .unwrap(),
         Changed::NameTaken
     );
 
@@ -1273,7 +1362,9 @@ fn token_changes(store: &AuthStore, count: usize, at: impl Fn(usize) -> i64) {
     let account = made(store, "alice", Role::Admin, Some(verifier()));
     for n in 0..count {
         let token = api_token(&format!("t{n}"), &account);
-        store.put_token(&token, Some(&by()), at(n)).unwrap();
+        store
+            .put_token(&token, Some(&by()), UnixSeconds::new(at(n)))
+            .unwrap();
     }
 }
 
@@ -1303,7 +1394,11 @@ fn the_pages_of_the_account_history_cover_each_change_once() {
     let cursor = top.last().map(|(seq, _)| *seq);
     let account = store.account_named("alice").unwrap().unwrap();
     store
-        .put_token(&api_token("late", &account), Some(&by()), 5000)
+        .put_token(
+            &api_token("late", &account),
+            Some(&by()),
+            UnixSeconds::new(5000),
+        )
         .unwrap();
     let next = store.account_changes_page(cursor, 100).unwrap();
     let seqs: Vec<u64> = next.iter().map(|(seq, _)| *seq).collect();
@@ -1334,8 +1429,12 @@ fn the_account_history_follows_the_writes_and_not_the_clock() {
     let (_dir, store) = store();
     token_changes(&store, 3, |n| 2000 - i64::try_from(n).unwrap() * 100);
     let page = store.account_changes_page(None, 10).unwrap();
-    let ats: Vec<i64> = page.iter().map(|(_, change)| change.at).collect();
-    assert_eq!(ats, [1800, 1900, 2000, 100], "{page:?}");
+    let ats: Vec<UnixSeconds> = page.iter().map(|(_, change)| change.at).collect();
+    assert_eq!(
+        ats,
+        [1800, 1900, 2000, 100].map(UnixSeconds::new),
+        "{page:?}"
+    );
 }
 
 /// A backup, restored, answers the same `seq` for each row, so a page that a reader had open
@@ -1380,7 +1479,9 @@ fn a_change_records_itself_with_who_made_it() {
         display: Some(Some(String::from("Alice"))),
     };
     assert!(matches!(
-        store.change_account(&alice.id, &asked, &by, 200).unwrap(),
+        store
+            .change_account(&alice.id, &asked, &by, UnixSeconds::new(200))
+            .unwrap(),
         Changed::Applied(_)
     ));
 
@@ -1416,7 +1517,7 @@ fn a_password_is_not_written_over_a_newer_one() {
     // Somebody else changes it first.
     assert!(matches!(
         store
-            .set_password(&alice.id, "the newer one", None, &by, 200)
+            .set_password(&alice.id, "the newer one", None, &by, UnixSeconds::new(200))
             .unwrap(),
         Replaced::Applied
     ));
@@ -1424,7 +1525,13 @@ fn a_password_is_not_written_over_a_newer_one() {
     // The caller who checked the old one is refused rather than overwriting it.
     assert_eq!(
         store
-            .set_password(&alice.id, "from the old check", Some(&first), &by, 300)
+            .set_password(
+                &alice.id,
+                "from the old check",
+                Some(&first),
+                &by,
+                UnixSeconds::new(300)
+            )
             .unwrap(),
         Replaced::Moved
     );
@@ -1451,7 +1558,7 @@ fn a_password_change_fences_a_login_that_was_in_flight() {
 
     assert!(matches!(
         store
-            .set_password(&alice.id, "the newer one", None, &by, 200)
+            .set_password(&alice.id, "the newer one", None, &by, UnixSeconds::new(200))
             .unwrap(),
         Replaced::Applied
     ));

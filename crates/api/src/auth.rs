@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use tadoru_core::UnixSeconds;
 
 use axum::http::{HeaderMap, StatusCode, header};
 use state::TokenKind;
@@ -431,7 +432,7 @@ pub(crate) async fn prove(
     };
     // The read of the account can wait too, and a session can end while it does.
     if let Proof::Session(session) = &proof
-        && !session.usable_at(now())
+        && !session.usable_at(UnixSeconds::new(now()))
     {
         return Err(no_session());
     }
@@ -574,7 +575,7 @@ fn judge_token(
     // Every reason to refuse gives the same answer. Saying "expired" rather than
     // "unknown" tells somebody probing that the identifier was real.
     let usable = token.kind == TokenKind::Api
-        && token.usable_at(now)
+        && token.usable_at(UnixSeconds::new(now))
         && token_matches(&presented.secret, &token.verifier);
     if !usable {
         attempt.failed();
@@ -631,7 +632,9 @@ fn judge_session(
         attempt.failed();
         return Err(refuse());
     };
-    if !session.usable_at(now) || !token_matches(&presented.secret, &session.verifier) {
+    if !session.usable_at(UnixSeconds::new(now))
+        || !token_matches(&presented.secret, &session.verifier)
+    {
         attempt.failed();
         return Err(refuse());
     }
@@ -1331,6 +1334,7 @@ fn make_room(counted: &mut HashMap<String, Count>, keys: &[Key]) -> Result<(), P
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use tadoru_core::UnixSeconds;
 
     fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
         let mut headers = HeaderMap::new();
@@ -1356,8 +1360,8 @@ mod tests {
             verifier: tadoru_core::hash_token(&presented.secret),
             account: tester.id.clone(),
             csrf: String::from("the-forgery-token"),
-            created_at: login,
-            expires_at: login + SESSION_LIFETIME,
+            created_at: UnixSeconds::new(login),
+            expires_at: UnixSeconds::new(login + SESSION_LIFETIME),
         };
         assert!(
             state
@@ -1375,7 +1379,10 @@ mod tests {
                 (caller.id.as_str(), caller.how),
                 (tester.id.as_str(), How::Session)
             );
-            assert_eq!(session.expires_at, login + SESSION_LIFETIME);
+            assert_eq!(
+                session.expires_at,
+                UnixSeconds::new(login + SESSION_LIFETIME)
+            );
             assert_eq!(session.csrf, "the-forgery-token");
         }
         let stored = state.auth.session(&presented.id).unwrap().unwrap();

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, UNIX_EPOCH};
+use tadoru_core::UnixSeconds;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -361,8 +362,8 @@ fn session(state: &crate::ApiState) -> String {
                     verifier: tadoru_core::hash_token(&presented.secret),
                     account: tester.id.clone(),
                     csrf: String::from("the-forgery-token"),
-                    created_at: now,
-                    expires_at: now + 600,
+                    created_at: UnixSeconds::new(now),
+                    expires_at: UnixSeconds::new(now + 600),
                 },
                 &verifier,
             )

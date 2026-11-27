@@ -40,7 +40,14 @@ fn store() -> (tempfile::TempDir, AuthStore) {
 /// An account named `name` with the verifier of [`verifier_of`].
 fn account(store: &AuthStore, name: &str, role: Role) -> Account {
     store
-        .create_account(name, role, None, Some(&verifier_of(name)), &by(), 100)
+        .create_account(
+            name,
+            role,
+            None,
+            Some(&verifier_of(name)),
+            &by(),
+            UnixSeconds::new(100),
+        )
         .unwrap()
 }
 
@@ -51,8 +58,8 @@ fn session(store: &AuthStore, id: &str, account: &Account, expires_at: i64) -> S
         verifier: verifier_of(&format!("{id}-verifier")),
         account: account.id.clone(),
         csrf: format!("csrf-MARK-{id}{TAIL}"),
-        created_at: 100,
-        expires_at,
+        created_at: UnixSeconds::new(100),
+        expires_at: UnixSeconds::new(expires_at),
     };
     let held = account.verifier.clone().unwrap();
     assert!(store.start_session(&session, &held).unwrap());
@@ -67,11 +74,13 @@ fn token(store: &AuthStore, id: &str, kind: TokenKind, account: Option<&Account>
         kind,
         label: None,
         account: account.map(|account| account.id.clone()),
-        created_at: 100,
-        expires_at: Some(10_000),
+        created_at: UnixSeconds::new(100),
+        expires_at: Some(UnixSeconds::new(10_000)),
         spent_at: None,
     };
-    store.put_token(&token, Some(&by()), 100).unwrap();
+    store
+        .put_token(&token, Some(&by()), UnixSeconds::new(100))
+        .unwrap();
     token
 }
 
@@ -151,7 +160,9 @@ fn a_removed_account_leaves_no_verifier() {
     settled(&store, dir.path(), &markers);
 
     assert!(matches!(
-        store.remove_account(&bob.id, &by(), 200).unwrap(),
+        store
+            .remove_account(&bob.id, &by(), UnixSeconds::new(200))
+            .unwrap(),
         Removed::Applied(_)
     ));
     assert_eq!(left(dir.path(), &markers), []);
@@ -181,7 +192,7 @@ fn a_new_password_leaves_no_old_verifier() {
         let old = verifier_of("bob");
         // 110, as the 100 of the account takes one octet in the row, and 200 two.
         let replaced = store
-            .set_password(&bob.id, &new, Some(&old), &by(), 110)
+            .set_password(&bob.id, &new, Some(&old), &by(), UnixSeconds::new(110))
             .unwrap();
         assert!(matches!(replaced, Replaced::Applied));
         assert_eq!(left(dir.path(), &markers), [], "{new}");
@@ -227,7 +238,7 @@ fn a_prune_of_sessions_leaves_nothing_in_the_pages_it_frees() {
         .unwrap();
     assert_eq!(pages, 0);
 
-    assert_eq!(store.prune_sessions(200).unwrap(), 300);
+    assert_eq!(store.prune_sessions(UnixSeconds::new(200)).unwrap(), 300);
     let freed: i64 = store
         .locked()
         .query_row("PRAGMA freelist_count", [], |row| row.get(0))
@@ -250,8 +261,16 @@ fn a_revoked_token_leaves_no_verifier() {
     let markers = [api.verifier.clone(), setup.verifier.clone()];
     settled(&store, dir.path(), &markers);
 
-    assert!(store.forget_token(&api.id, Some(&by()), 200).unwrap());
-    assert!(store.forget_token(&setup.id, None, 200).unwrap());
+    assert!(
+        store
+            .forget_token(&api.id, Some(&by()), UnixSeconds::new(200))
+            .unwrap()
+    );
+    assert!(
+        store
+            .forget_token(&setup.id, None, UnixSeconds::new(200))
+            .unwrap()
+    );
     assert_eq!(left(dir.path(), &markers), []);
 }
 
@@ -262,7 +281,14 @@ fn the_setup_mend_leaves_no_old_verifier() {
     let (dir, store) = store();
     let damaged = verifier_of("damaged").replace("$argon2id$", "not a verifier ");
     let admin = store
-        .create_account("dfisenko", Role::Admin, None, Some(&damaged), &by(), 100)
+        .create_account(
+            "dfisenko",
+            Role::Admin,
+            None,
+            Some(&damaged),
+            &by(),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     assert!(!store.administrator_can_log_in().unwrap());
     let mut markers = of_session(&session(&store, "older", &admin, 9_000));
@@ -271,7 +297,12 @@ fn the_setup_mend_leaves_no_old_verifier() {
     settled(&store, dir.path(), &markers);
 
     let mended = store
-        .redeem_setup_token("setup", "dfisenko", super::tests::verifier(), 200)
+        .redeem_setup_token(
+            "setup",
+            "dfisenko",
+            super::tests::verifier(),
+            UnixSeconds::new(200),
+        )
         .unwrap();
     assert!(matches!(mended, Some(SetUp::Mended(_))));
     assert_eq!(left(dir.path(), &markers), []);
@@ -497,7 +528,7 @@ fn a_cut_after_a_long_reader_ends_within_a_deadline() {
             150,
         )));
     }
-    assert_eq!(store.prune_sessions(200).unwrap(), 300);
+    assert_eq!(store.prune_sessions(UnixSeconds::new(200)).unwrap(), 300);
     assert!(store.log_cut_pending().is_some());
     reader.execute_batch("COMMIT").unwrap();
     drop(reader);

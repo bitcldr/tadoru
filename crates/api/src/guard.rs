@@ -1881,8 +1881,8 @@ mod tests {
                         verifier: tadoru_core::hash_token(&presented.secret),
                         account: tester.id.clone(),
                         csrf: String::from("the-forgery-token"),
-                        created_at: now,
-                        expires_at: now + 600,
+                        created_at: tadoru_core::UnixSeconds::new(now),
+                        expires_at: tadoru_core::UnixSeconds::new(now + 600),
                     },
                     &verifier,
                 )

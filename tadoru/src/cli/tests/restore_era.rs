@@ -709,7 +709,7 @@ fn a_restore_that_stops_after_the_era_is_finished_by_a_rerun() {
                     None,
                     Some("a-verifier"),
                     &by,
-                    NOW,
+                    UnixSeconds::new(NOW),
                 )
                 .unwrap();
             let session = state::Session {
@@ -717,8 +717,8 @@ fn a_restore_that_stops_after_the_era_is_finished_by_a_rerun() {
                 verifier: String::from("a-hash"),
                 account: account.id,
                 csrf: String::from("a-csrf"),
-                created_at: NOW,
-                expires_at: NOW + 3_600,
+                created_at: UnixSeconds::new(NOW),
+                expires_at: UnixSeconds::new(NOW + 3_600),
             };
             assert!(auth.start_session(&session, "a-verifier").unwrap());
         }

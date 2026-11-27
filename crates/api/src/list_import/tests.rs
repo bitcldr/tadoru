@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use tadoru_core::UnixSeconds;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -698,8 +699,8 @@ fn session_until(state: &crate::ApiState, ends: i64) -> String {
                     verifier: tadoru_core::hash_token(&presented.secret),
                     account: tester.id.clone(),
                     csrf: String::from("the-forgery-token"),
-                    created_at: now.min(ends - 1),
-                    expires_at: ends,
+                    created_at: UnixSeconds::new(now.min(ends - 1)),
+                    expires_at: UnixSeconds::new(ends),
                 },
                 &verifier,
             )

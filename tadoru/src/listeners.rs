@@ -2754,6 +2754,7 @@ fn http01_listen(node: &config::Node) -> &[SocketAddr] {
 pub(crate) mod tests {
     use super::*;
     use config::{Node, Server, Snapshot};
+    use tadoru_core::UnixSeconds;
 
     mod console_http3;
     mod free_port;
@@ -6365,7 +6366,14 @@ pub(crate) mod tests {
         let auth = state::AuthStore::open(&roots.state.path).unwrap();
         let by = state::Actor::nobody("test");
         let account = auth
-            .create_account("tester", tadoru_core::Role::Viewer, None, None, &by, 100)
+            .create_account(
+                "tester",
+                tadoru_core::Role::Viewer,
+                None,
+                None,
+                &by,
+                UnixSeconds::new(100),
+            )
             .unwrap();
         let presented = tadoru_core::Presented::parse(TOKEN).unwrap();
         let token = state::Token {
@@ -6374,11 +6382,11 @@ pub(crate) mod tests {
             kind: state::TokenKind::Api,
             label: None,
             account: Some(account.id),
-            created_at: 100,
+            created_at: UnixSeconds::new(100),
             expires_at: None,
             spent_at: None,
         };
-        auth.put_token(&token, None, 100).unwrap();
+        auth.put_token(&token, None, UnixSeconds::new(100)).unwrap();
         let state = api::ApiState {
             config: manager,
             live,

@@ -1,5 +1,6 @@
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
+use tadoru_core::UnixSeconds;
 
 use axum::body::Body;
 use axum::http::Request;
@@ -373,8 +374,8 @@ fn session_of_tester(state: &ApiState, ends: i64) -> String {
         verifier: tadoru_core::hash_token(&presented.secret),
         account: tester.id.clone(),
         csrf: String::from("the-forgery-token"),
-        created_at: 900,
-        expires_at: ends,
+        created_at: UnixSeconds::new(900),
+        expires_at: UnixSeconds::new(ends),
     };
     assert!(
         state

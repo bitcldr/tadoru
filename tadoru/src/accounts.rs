@@ -12,6 +12,7 @@
 //! They are the way back in when nobody can log in, and the everyday way is the API.
 
 use std::path::Path;
+use tadoru_core::UnixSeconds;
 
 use config::Roots;
 use state::{AccountChange, AuthStore};
@@ -263,7 +264,14 @@ fn add(
 
     // One call: the account, its password and its history in one transaction.
     store
-        .create_account(name, role, display, verifier, &by_the_command_line(), now)
+        .create_account(
+            name,
+            role,
+            display,
+            verifier,
+            &by_the_command_line(),
+            UnixSeconds::new(now),
+        )
         .map_err(|error| format!("{name} could not be added: {error}"))?;
 
     match verifier {
@@ -315,7 +323,12 @@ fn change_role(store: &AuthStore, name: &str, role: &str, now: i64) -> Result<()
         ..state::Change::default()
     };
     match store
-        .change_account(&account.id, &change, &by_the_command_line(), now)
+        .change_account(
+            &account.id,
+            &change,
+            &by_the_command_line(),
+            UnixSeconds::new(now),
+        )
         .map_err(|error| error.to_string())?
     {
         // The account the store changed, by the name it has now. A name is resolved
@@ -362,7 +375,7 @@ fn set_password(store: &AuthStore, name: &str, verifier: &str, now: i64) -> Resu
             verifier,
             account.verifier.as_deref(),
             &by_the_command_line(),
-            now,
+            UnixSeconds::new(now),
         )
         .map_err(|error| error.to_string())?
     {
@@ -383,7 +396,7 @@ fn set_password(store: &AuthStore, name: &str, verifier: &str, now: i64) -> Resu
 fn remove(store: &AuthStore, name: &str, now: i64) -> Result<(), String> {
     let account = found(store, name)?;
     match store
-        .remove_account(&account.id, &by_the_command_line(), now)
+        .remove_account(&account.id, &by_the_command_line(), UnixSeconds::new(now))
         .map_err(|error| error.to_string())?
     {
         // By the name it had when it went, which is not always the name that was typed:

@@ -907,6 +907,8 @@ pub fn refuse_console_not_served(address: std::net::SocketAddr) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 pub(crate) mod testing {
+    use tadoru_core::UnixSeconds;
+
     /// A router of a test for the deadline of a delivery: `GET /page` gives 8 MiB to the
     /// [`crate::logs::Watch`] of its connection with the deadline `deadline` from now, and answers
     /// the body that the watch hands back. `GET /page?ms=N` takes a deadline of `N` milliseconds.
@@ -1358,11 +1360,18 @@ pub(crate) mod testing {
                 None,
                 Some(verifier()),
                 &by,
-                100,
+                UnixSeconds::new(100),
             )
             .unwrap();
         let tester = store
-            .create_account("tester", role, None, Some(verifier()), &by, 100)
+            .create_account(
+                "tester",
+                role,
+                None,
+                Some(verifier()),
+                &by,
+                UnixSeconds::new(100),
+            )
             .unwrap();
 
         // A known token, so a test can send one without being handed it. Its
@@ -1378,12 +1387,12 @@ pub(crate) mod testing {
                     kind: state::TokenKind::Api,
                     label: Some(String::from("the test's own")),
                     account: Some(tester.id.clone()),
-                    created_at: 100,
+                    created_at: UnixSeconds::new(100),
                     expires_at: None,
                     spent_at: None,
                 },
                 None,
-                100,
+                UnixSeconds::new(100),
             )
             .unwrap();
 

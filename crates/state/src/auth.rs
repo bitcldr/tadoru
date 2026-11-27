@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use tadoru_core::Role;
+use tadoru_core::{Role, UnixSeconds};
 
 use crate::error::StoreError;
 use crate::open::{Durability, Freed, Migration, open_as};
@@ -272,9 +272,9 @@ pub struct Token {
     /// Which account it acts as, by identifier, or `None` for the setup token,
     /// which acts as nobody.
     pub account: Option<String>,
-    pub created_at: i64,
-    pub expires_at: Option<i64>,
-    pub spent_at: Option<i64>,
+    pub created_at: UnixSeconds,
+    pub expires_at: Option<UnixSeconds>,
+    pub spent_at: Option<UnixSeconds>,
 }
 
 impl Token {
@@ -283,7 +283,7 @@ impl Token {
     /// Spent or expired is not usable. Both are checked here rather than by each
     /// caller, because a caller that forgets one accepts a token that should be
     /// dead.
-    pub fn usable_at(&self, now: i64) -> bool {
+    pub fn usable_at(&self, now: UnixSeconds) -> bool {
         self.spent_at.is_none() && self.expires_at.is_none_or(|expiry| now < expiry)
     }
 }
@@ -300,13 +300,13 @@ pub struct Session {
     /// Which account it belongs to, by identifier.
     pub account: String,
     pub csrf: String,
-    pub created_at: i64,
-    pub expires_at: i64,
+    pub created_at: UnixSeconds,
+    pub expires_at: UnixSeconds,
 }
 
 impl Session {
     /// Whether this session can still be presented, at this moment.
-    pub fn usable_at(&self, now: i64) -> bool {
+    pub fn usable_at(&self, now: UnixSeconds) -> bool {
         now < self.expires_at
     }
 }
@@ -329,8 +329,8 @@ pub struct Account {
     /// What a presented password is checked against, or `None` for an account with
     /// no password yet.
     pub verifier: Option<String>,
-    pub created_at: i64,
-    pub updated_at: i64,
+    pub created_at: UnixSeconds,
+    pub updated_at: UnixSeconds,
 }
 
 impl Account {
@@ -455,7 +455,7 @@ pub enum Replaced {
 /// when a role was configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountChange {
-    pub at: i64,
+    pub at: UnixSeconds,
     /// Who did it: an account identifier, or `setup` or `cli`.
     pub actor: String,
     /// The name that actor had at the time, for a reader.
@@ -714,7 +714,7 @@ impl AuthStore {
         display: Option<&str>,
         verifier: Option<&str>,
         by: &Actor,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Account, StoreError> {
         allowed_name(name)?;
         if let Some(display) = display {
@@ -754,7 +754,7 @@ impl AuthStore {
                     account.role.label(),
                     account.display,
                     account.verifier,
-                    now
+                    now.value()
                 ],
             ) {
                 Ok(_) => {}
@@ -879,7 +879,7 @@ impl AuthStore {
                 Ok((
                     row.get::<_, i64>(0)?,
                     AccountChange {
-                        at: row.get(1)?,
+                        at: UnixSeconds::new(row.get(1)?),
                         actor: row.get(2)?,
                         actor_name: row.get(3)?,
                         action: row.get(4)?,
@@ -916,7 +916,7 @@ impl AuthStore {
         id: &str,
         asked: &Change,
         by: &Actor,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Changed, StoreError> {
         if let Some(name) = &asked.name {
             allowed_name(name)?;
@@ -952,7 +952,7 @@ impl AuthStore {
             transaction
                 .execute(
                     "UPDATE accounts SET role = ?2, updated_at = ?3 WHERE id = ?1",
-                    params![id, role.label(), now],
+                    params![id, role.label(), now.value()],
                 )
                 .map_err(|error| StoreError::failed("changing a role", &error))?;
             audit.push(("role", Some(role.label().to_string())));
@@ -961,7 +961,7 @@ impl AuthStore {
             transaction
                 .execute(
                     "UPDATE accounts SET display = ?2, updated_at = ?3 WHERE id = ?1",
-                    params![id, display, now],
+                    params![id, display, now.value()],
                 )
                 .map_err(|error| StoreError::failed("changing a display name", &error))?;
             audit.push(("display", display.clone()));
@@ -971,7 +971,7 @@ impl AuthStore {
         {
             match transaction.execute(
                 "UPDATE accounts SET name = ?2, updated_at = ?3 WHERE id = ?1",
-                params![id, name, now],
+                params![id, name, now.value()],
             ) {
                 Ok(_) => {}
                 Err(error) if error.to_string().contains("UNIQUE") => {
@@ -1008,7 +1008,12 @@ impl AuthStore {
     }
 
     /// Remove an account, with the same guard and the same audit, in one transaction.
-    pub fn remove_account(&self, id: &str, by: &Actor, now: i64) -> Result<Removed, StoreError> {
+    pub fn remove_account(
+        &self,
+        id: &str,
+        by: &Actor,
+        now: UnixSeconds,
+    ) -> Result<Removed, StoreError> {
         let mut connection = self.locked();
         let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -1063,7 +1068,7 @@ impl AuthStore {
         verifier: &str,
         expected: Option<&str>,
         by: &Actor,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Replaced, StoreError> {
         short_enough("verifier", verifier)?;
 
@@ -1084,7 +1089,7 @@ impl AuthStore {
         transaction
             .execute(
                 "UPDATE accounts SET verifier = ?2, updated_at = ?3 WHERE id = ?1",
-                params![id, verifier, now],
+                params![id, verifier, now.value()],
             )
             .map_err(|error| StoreError::failed("writing a verifier", &error))?;
         // The sessions opened with the old password go with it, in the same
@@ -1134,8 +1139,8 @@ impl AuthStore {
                     session.verifier,
                     session.account,
                     session.csrf,
-                    session.created_at,
-                    session.expires_at,
+                    session.created_at.value(),
+                    session.expires_at.value(),
                     expected,
                 ],
             )
@@ -1151,7 +1156,12 @@ impl AuthStore {
     /// a credential, so a history that records a password change and not a token somebody
     /// made is a history that answers half the question. `None` is the setup token, which
     /// belongs to no account and has nothing to record against one. Found by review.
-    pub fn put_token(&self, token: &Token, by: Option<&Actor>, now: i64) -> Result<(), StoreError> {
+    pub fn put_token(
+        &self,
+        token: &Token,
+        by: Option<&Actor>,
+        now: UnixSeconds,
+    ) -> Result<(), StoreError> {
         short_enough("token", &token.id)?;
         short_enough("verifier", &token.verifier)?;
         if let Some(account) = &token.account {
@@ -1172,9 +1182,9 @@ impl AuthStore {
                     token.verifier,
                     token.kind.label(),
                     token.account,
-                    token.created_at,
-                    token.expires_at,
-                    token.spent_at,
+                    token.created_at.value(),
+                    token.expires_at.map(UnixSeconds::value),
+                    token.spent_at.map(UnixSeconds::value),
                     token.label,
                 ],
             )
@@ -1229,7 +1239,7 @@ impl AuthStore {
         id: &str,
         name: &str,
         verifier: &str,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Option<SetUp>, StoreError> {
         allowed_name(name)?;
         short_enough("verifier", verifier)?;
@@ -1276,7 +1286,7 @@ impl AuthStore {
                    AND kind = 'setup'
                    AND spent_at IS NULL
                    AND (expires_at IS NULL OR expires_at > ?2)",
-                params![id, now],
+                params![id, now.value()],
             )
             .map_err(|error| StoreError::failed("spending a setup token", &error))?;
         if spent == 0 {
@@ -1319,7 +1329,7 @@ impl AuthStore {
                 transaction
                     .execute(
                         "UPDATE accounts SET verifier = ?2, updated_at = ?3 WHERE id = ?1",
-                        params![id, verifier, now],
+                        params![id, verifier, now.value()],
                     )
                     .map_err(|error| {
                         StoreError::failed("mending the administrator's password", &error)
@@ -1337,7 +1347,7 @@ impl AuthStore {
                     role,
                     display,
                     verifier: Some(verifier.to_string()),
-                    created_at,
+                    created_at: UnixSeconds::new(created_at),
                     updated_at: now,
                 };
                 // No detail, which is what every other password change writes. The
@@ -1360,7 +1370,7 @@ impl AuthStore {
                             account.name,
                             account.role.label(),
                             verifier,
-                            now
+                            now.value()
                         ],
                     )
                     .map_err(|error| {
@@ -1467,7 +1477,12 @@ impl AuthStore {
     /// `by` is who asked, and a token that acts as an account records the revocation in
     /// that account's history, in the transaction that removes it. `None` is the setup
     /// token, which belongs to nobody.
-    pub fn forget_token(&self, id: &str, by: Option<&Actor>, now: i64) -> Result<bool, StoreError> {
+    pub fn forget_token(
+        &self,
+        id: &str,
+        by: Option<&Actor>,
+        now: UnixSeconds,
+    ) -> Result<bool, StoreError> {
         let mut connection = self.locked();
         let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -1525,8 +1540,8 @@ impl AuthStore {
                         verifier: row.get(1)?,
                         account: row.get(2)?,
                         csrf: row.get(3)?,
-                        created_at: row.get(4)?,
-                        expires_at: row.get(5)?,
+                        created_at: UnixSeconds::new(row.get(4)?),
+                        expires_at: UnixSeconds::new(row.get(5)?),
                     })
                 },
             )
@@ -1551,10 +1566,29 @@ impl AuthStore {
     /// A session that is over is not usable, so this is housekeeping rather than
     /// enforcement: the read above is what refuses one, and a table nobody prunes
     /// grows for ever.
-    pub fn prune_sessions(&self, now: i64) -> Result<usize, StoreError> {
+    ///
+    /// The time is a [`UnixSeconds`], so a bare number is refused:
+    ///
+    /// ```compile_fail,E0308
+    /// fn takes(store: &state::AuthStore) {
+    ///     let _ = store.prune_sessions(1_000_i64);
+    /// }
+    /// ```
+    ///
+    /// The same call with a time builds:
+    ///
+    /// ```
+    /// fn takes(store: &state::AuthStore) {
+    ///     let _ = store.prune_sessions(tadoru_core::UnixSeconds::new(1_000));
+    /// }
+    /// ```
+    pub fn prune_sessions(&self, now: UnixSeconds) -> Result<usize, StoreError> {
         let connection = self.locked();
         let pruned = connection
-            .execute("DELETE FROM sessions WHERE expires_at <= ?1", params![now])
+            .execute(
+                "DELETE FROM sessions WHERE expires_at <= ?1",
+                params![now.value()],
+            )
             .map_err(|error| StoreError::failed("pruning sessions", &error))?;
         if pruned > 0 {
             self.cut(&connection);
@@ -1642,7 +1676,7 @@ fn write_change(
                  (at, actor, actor_name, action, account, name, detail)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
-                change.at,
+                change.at.value(),
                 change.actor,
                 change.actor_name,
                 change.action,
@@ -1732,8 +1766,8 @@ fn read_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Account, Sto
         role,
         display: row.get(3)?,
         verifier: row.get(4)?,
-        created_at: row.get(5)?,
-        updated_at: row.get(6)?,
+        created_at: UnixSeconds::new(row.get(5)?),
+        updated_at: UnixSeconds::new(row.get(6)?),
     }))
 }
 
@@ -1756,9 +1790,9 @@ fn read_token(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Token, StoreEr
         kind,
         label: row.get(7)?,
         account: row.get(3)?,
-        created_at: row.get(4)?,
-        expires_at: row.get(5)?,
-        spent_at: row.get(6)?,
+        created_at: UnixSeconds::new(row.get(4)?),
+        expires_at: row.get::<_, Option<i64>>(5)?.map(UnixSeconds::new),
+        spent_at: row.get::<_, Option<i64>>(6)?.map(UnixSeconds::new),
     }))
 }
 

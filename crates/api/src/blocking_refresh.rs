@@ -202,6 +202,7 @@ fn answered(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use std::sync::Arc;
+    use tadoru_core::UnixSeconds;
 
     use axum::body::Body;
     use axum::http::Request;
@@ -446,8 +447,8 @@ mod tests {
             verifier: tadoru_core::hash_token(&presented.secret),
             account: tester.id.clone(),
             csrf: String::from("the-forgery-token"),
-            created_at: now,
-            expires_at: now + 600,
+            created_at: UnixSeconds::new(now),
+            expires_at: UnixSeconds::new(now + 600),
         };
         let verifier = tester.verifier.clone().unwrap();
         assert!(state.auth.start_session(&session, &verifier).unwrap());
