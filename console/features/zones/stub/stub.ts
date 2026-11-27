@@ -30,7 +30,21 @@ export type StubPanel = {
   timers: Timer[] | null
   dnssec: StateWord
   rebind: StateWord
+  // The last try of a learned stub that is on: its time, its outcome and
+  // the words of the server, or "notYet" before the first try of this run of
+  // the server. Null for a static stub and for a stub that is off, which has
+  // no tries.
+  lastTry: { at: string; outcome: StateWord; detail: string } | "notYet" | null
+  // True while a try runs.
+  running: boolean
+  // The time from which "Refresh now" can start a try, where it is later
+  // than the read. Else null.
+  refreshFrom: string | null
 }
+
+// The times of the read that the panel needs: whether the zone is on, and
+// the time of the read in milliseconds.
+export type StubRead = { enabled: boolean; at: number }
 
 // A state that a newer server sends shows as it comes, in ochre.
 function stateOf(prefix: string, known: Readonly<Record<string, StateWord["color"]>>, state: string): StateWord {
@@ -66,8 +80,11 @@ function rebindOf(on: boolean): StateWord {
     : { word: { key: "zones.stub.rebindOf.off", values: {} }, color: "ochre" }
 }
 
-export function stubPanel(stub: StubRow, lang = "en"): StubPanel {
-  const { timers } = stub
+const TRY_OUTCOMES: Readonly<Record<string, StateWord["color"]>> = { succeeded: "pine", failed: "crimson" }
+
+export function stubPanel(stub: StubRow, lang = "en", read: StubRead = { enabled: true, at: 0 }): StubPanel {
+  const { timers, last_try: last, next_refresh_at: next } = stub
+  const tries = stub.source === "learned" && read.enabled
   return {
     source: { key: stub.source === "learned" ? "zones.stub.learned" : "zones.stub.static", values: {} },
     primaries: stub.source === "learned" ? (stub.primaries ?? []) : null,
@@ -85,6 +102,17 @@ export function stubPanel(stub: StubRow, lang = "en"): StubPanel {
           ],
     dnssec: dnssecOf(stub.dnssec),
     rebind: rebindOf(stub.rebind_protection),
+    lastTry: !tries
+      ? null
+      : last === undefined
+        ? "notYet"
+        : {
+            at: formatDateTime(last.at * SECOND_MS),
+            outcome: stateOf("zones.stub.tryOf", TRY_OUTCOMES, last.outcome),
+            detail: last.detail,
+          },
+    running: tries && stub.running === true,
+    refreshFrom: tries && next !== undefined && next * SECOND_MS > read.at ? formatDateTime(next * SECOND_MS) : null,
   }
 }
 

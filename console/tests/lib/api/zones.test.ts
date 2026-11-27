@@ -4,6 +4,8 @@ import { afterEach, test } from "node:test"
 import {
   addZone,
   changeRecords,
+  checkConvert,
+  convertZone,
   changeZone,
   exportZone,
   freezeZone,
@@ -12,9 +14,11 @@ import {
   readRecords,
   readZone,
   readZones,
+  refreshStub,
   removeZone,
   replaceRecords,
   thawZone,
+  type ConvertZone,
   type ZoneRow,
   zonesQuery,
 } from "../../../lib/api/zones.ts"
@@ -431,4 +435,74 @@ test("the list reads under its key, with the time of the read", async () => {
   assert.deepEqual(query.queryKey, ["zones", "list"])
   assert.deepEqual(await makeQueryClient().query(query), { data: ROWS, at: 5 })
   assert.equal(calls[0]?.url, "/api/zones")
+})
+
+const CONVERTED = {
+  revision: 412,
+  command: "api:9f31",
+  zone: "corp-example-2",
+  carried: ["enabled"],
+  dropped: ["update"],
+}
+
+test("convertZone sends POST to the convert path with the id encoded, the body, the tag, the key and the forgery token", async () => {
+  session.set({ identity: OPERATOR, csrf: "token-1" })
+  const { calls, send } = stubFetch(() => json(CONVERTED))
+  const body: ConvertZone = { kind: "stub", primaries: ["10.0.0.53"], id: "corp-example-2" }
+  const result = await convertZone("corp example", body, GUARD, send)
+  assert.equal(calls[0]?.url, "/api/zones/corp%20example/convert")
+  assert.equal(calls[0]?.init.method, "POST")
+  const headers = headersOf(calls[0])
+  assert.equal(headers.get("x-csrf-token"), "token-1")
+  assert.equal(headers.get("if-match"), TAG)
+  assert.equal(headers.get("idempotency-key"), "key-1")
+  assert.equal(headers.get("content-type"), "application/json")
+  assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), body)
+  assert.deepEqual(result, { ok: true, data: CONVERTED, etag: undefined })
+})
+
+test("convertZone gives the problem of a refusal with its setting", async () => {
+  const refusal = { type: "/problems/zone-journal", title: "A journal is in the way", setting: "id" }
+  const { send } = stubFetch(() => problem(422, refusal))
+  const result = await convertZone("home-arpa", { kind: "stub", primaries: ["10.0.0.53"] }, GUARD, send)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.status, 422)
+  assert.equal(result.problem.setting, "id")
+})
+
+test("checkConvert sends POST to the check path with the same headers, the forgery token, and gives the lists", async () => {
+  session.set({ identity: OPERATOR, csrf: "token-1" })
+  const checked = { revision: 411, unchanged: false, zone: "home-arpa", carried: [], dropped: [], results_owed: false }
+  const { calls, send } = stubFetch(() => json(checked))
+  const result = await checkConvert("home-arpa", { kind: "primary" }, GUARD, send)
+  assert.equal(calls[0]?.url, "/api/zones/home-arpa/convert/check")
+  assert.equal(calls[0]?.init.method, "POST")
+  const headers = headersOf(calls[0])
+  assert.equal(headers.get("x-csrf-token"), "token-1")
+  assert.equal(headers.get("if-match"), TAG)
+  assert.equal(headers.get("idempotency-key"), "key-1")
+  assert.deepEqual(JSON.parse(String(calls[0]?.init.body)), { kind: "primary" })
+  assert.deepEqual(result, { ok: true, data: checked, etag: undefined })
+})
+
+test("refreshStub sends POST with the forgery token, no key, no If-Match and no body", async () => {
+  session.set({ identity: OPERATOR, csrf: "token-1" })
+  const asked = { zone: "corp-example", started: true, running: true, queued: false, next_refresh_at: 1_795_680_060 }
+  const { calls, send } = stubFetch(() => json(asked, 202))
+  const result = await refreshStub("corp-example", undefined, send)
+  assert.equal(calls[0]?.url, "/api/zones/corp-example/refresh")
+  assert.equal(calls[0]?.init.method, "POST")
+  const headers = headersOf(calls[0])
+  assert.equal(headers.get("x-csrf-token"), "token-1")
+  assert.equal(headers.get("idempotency-key"), null)
+  assert.equal(headers.get("if-match"), null)
+  assert.equal(calls[0]?.init.body, undefined)
+  assert.deepEqual(result, { ok: true, data: asked, etag: undefined })
+})
+
+test("refreshStub gives the problem of a refusal", async () => {
+  const { send } = stubFetch(() => problem(503, { type: "/problems/refresh-busy", title: "The queue is full" }))
+  const result = await refreshStub("corp-example", undefined, send)
+  assert.ok(!result.ok)
+  assert.equal(result.problem.type, "/problems/refresh-busy")
 })

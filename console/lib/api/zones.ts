@@ -1,13 +1,16 @@
 // The zone routes: list, read, add, remove and change a zone, read its
 // records in pages and change them, export it as a zone file, and freeze and
 // thaw it. Also make a zone from a zone file, replace the records of one, and
-// import the records of a zone file into one. The client sends the forgery
-// token. Tests give their own fetch as the last parameter.
+// import the records of a zone file into one. Change the kind of a zone, check
+// that change first, and ask a learned stub to refresh. The client sends the
+// forgery token. Tests give their own fetch as the last parameter.
 import type { QueryFunctionContext } from "@tanstack/query-core"
 
 import { call, type Result, unwrap } from "./client.ts"
 import {
   change,
+  check,
+  convert,
   create,
   delete_,
   export_,
@@ -18,6 +21,7 @@ import {
   one,
   patch,
   records,
+  refresh,
   thaw,
 } from "./gen/sdk.gen.ts"
 import type * as Gen from "./gen/types.gen.ts"
@@ -49,6 +53,11 @@ export type ReplicationRow = Gen.ReplicationRow
 export type TransferRow = Gen.TransferRow
 export type TransferRuleRow = Gen.TransferRuleRow
 export type NsTtlRow = Gen.NsTtlRow
+export type ConvertZone = Gen.ConvertZone
+export type Converted = Gen.Converted
+export type ConvertChecked = Gen.ConvertChecked
+export type RefreshAsked = Gen.RefreshAsked
+export type LastTryRow = Gen.LastTryRow
 
 // The body of a change of zone.toml: `enabled`, or
 // the rules of zone transfers and the notify list of a primary zone,
@@ -196,6 +205,36 @@ export function thawZone(
 ): Promise<Result<Thawed>> {
   const body: ThawAsked | undefined = serialBump ? { serial_bump: true } : undefined
   return call(thaw({ path: { id }, body, ...keyed(guard), fetch: send }))
+}
+
+// Changes the kind of the zone `id`, or the source of a stub, in one revision.
+// With `id` in the body, the zone moves to that id too. It sends the tag of a
+// read of the zone in If-Match and a key.
+export function convertZone(
+  id: string,
+  body: ConvertZone,
+  guard: Guard,
+  send?: typeof fetch,
+): Promise<Result<Converted>> {
+  return call(convert({ path: { id }, body, ...guarded(guard), fetch: send }))
+}
+
+// The dry run of convertZone: the same body, tag and key. It records nothing,
+// so the key stays free for the convert. A key of a convert that landed
+// answers `unchanged` with its command and its lists.
+export function checkConvert(
+  id: string,
+  body: ConvertZone,
+  guard: Guard,
+  send?: typeof fetch,
+): Promise<Result<ConvertChecked>> {
+  return call(check({ path: { id }, body, ...guarded(guard), fetch: send }))
+}
+
+// Asks a learned stub to refresh now. The route reads no key and no If-Match,
+// and the body is empty. The answer says what the ask did.
+export function refreshStub(id: string, signal?: AbortSignal, send?: typeof fetch): Promise<Result<RefreshAsked>> {
+  return call(refresh({ path: { id }, signal, fetch: send }))
 }
 
 // The text of a zone file goes as it is, in UTF-8. The generated route says

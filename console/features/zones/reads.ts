@@ -15,6 +15,9 @@ import type { Problem } from "../../lib/api/problem.ts"
 import { type Change, keys, startChange } from "../../lib/api/keys.ts"
 import {
   changeRecords,
+  type Converted,
+  convertZone,
+  type ConvertZone,
   exportZone,
   importRecords,
   type RecordChange,
@@ -28,6 +31,7 @@ import {
 } from "../../lib/api/zones.ts"
 import { sendKeyed, type SentOutcome } from "../../lib/drafts/save.ts"
 import type { ReadZone } from "./change.ts"
+import { convertReads } from "./convert/convert.ts"
 import type { Phrase } from "../../lib/phrase.ts"
 import type { ZoneAction } from "./outcome.ts"
 import { firstPage, nextPage, recordsMoved } from "./records/paging.ts"
@@ -182,6 +186,31 @@ export function recordsImport(id: string, send?: typeof fetch) {
     ) => {
       if (outcome.kind === "aborted") return
       if (settle(outcome) && apply) void apply({ kind: "records", id })
+    },
+  }
+}
+
+// One convert of a zone: the body, the tag in If-Match and the key of the
+// pending send, the id that it moves the zone to or null, and the signal of
+// the page.
+export type ConvertSend = { body: ConvertZone; tag: string; key: string; move: string | null; signal?: AbortSignal }
+
+// The convert of a zone, with the resends of a save, so it never throws. It keeps the session of
+// its start (startChange), then reads what convertReads names: never the old id of a zone that
+// may have moved.
+export function convertChange(id: string, send?: typeof fetch) {
+  return {
+    mutationFn: ({ body, tag, key, signal }: ConvertSend) =>
+      sendKeyed((guard) => convertZone(id, body, guard, send), tag, key, { signal }),
+    gcTime: 0,
+    onMutate: (_send: ConvertSend, { client }: MutationFunctionContext) => startChange(client),
+    onSuccess: (
+      outcome: SentOutcome<Converted>,
+      { move }: ConvertSend,
+      apply: ReturnType<typeof startChange> | undefined,
+    ) => {
+      const change = convertReads(id, move, outcome)
+      if (apply && change !== null) void apply(change)
     },
   }
 }

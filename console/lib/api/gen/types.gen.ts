@@ -1421,6 +1421,108 @@ export type ClockHealth = {
 export type ClockHealthState = 'wrong' | 'unconfirmed' | 'synchronized' | 'assumed';
 
 /**
+ * What a check of a convert answers: what the convert of the same request would do.
+ */
+export type ConvertChecked = {
+    /**
+     * The keys of the old `zone.toml` that would go over, other than `name` and `kind`, in the
+     * order of the file. Where `command` is present, those of its record.
+     */
+    carried: Array<string>;
+    /**
+     * The command that the request names, where the ledger holds it as applied. The convert
+     * answers with that command and its revision again. Absent otherwise.
+     */
+    command?: string | null;
+    /**
+     * The keys of the old `zone.toml` that would be dropped, in the order of the file. Where
+     * `command` is present, those of its record.
+     */
+    dropped: Array<string>;
+    /**
+     * Whether a zone owes a result of a change of records that the convert tries to settle first,
+     * as in the answer of the other checks. The answer is provisional while it is true.
+     */
+    results_owed: boolean;
+    /**
+     * The revision that ran where the convert was checked. Where `command` is present, the
+     * revision that command became.
+     */
+    revision?: number | null;
+    /**
+     * Whether the convert would make no new revision: a key that names a convert already applied,
+     * or without a key the same body against the same revision as a convert that landed.
+     */
+    unchanged: boolean;
+    /**
+     * The id of the zone after the change.
+     */
+    zone: string;
+};
+
+/**
+ * A change of the kind of a zone, or of the source of a stub. The keys are those of
+ * `POST /api/zones` for the new kind, other than `name`: a convert keeps the apex.
+ */
+export type ConvertZone = {
+    /**
+     * The addresses of the name server of a primary, as `POST /api/zones` takes them.
+     */
+    addresses?: Array<string> | null;
+    /**
+     * A new id for the zone, in the form of the `id` of `POST /api/zones`. Left out, or equal to
+     * the id of the path, the zone keeps its id.
+     */
+    id?: string | null;
+    /**
+     * The kind of the zone after the change: `primary` or `stub`. A static and a learned stub are
+     * one kind with two sources, so a stub that changes its source names `stub` again.
+     */
+    kind: NewZoneKind;
+    /**
+     * The name server of the NS set of a primary, as `POST /api/zones` takes it.
+     */
+    name_server?: string | null;
+    /**
+     * The primaries of a stub that learns its servers from them, as `POST /api/zones` takes them.
+     */
+    primaries?: Array<string> | null;
+    serial?: SerialScheme | null;
+    /**
+     * The servers of a static stub, as `POST /api/zones` takes them.
+     */
+    servers?: Array<NewStubServer> | null;
+};
+
+/**
+ * What a convert answers.
+ */
+export type Converted = {
+    /**
+     * The keys of the old `zone.toml` that went over to the new one, other than `name` and
+     * `kind`, in the order of the old file. A table such as `[transfer]` counts as one key.
+     */
+    carried: Array<string>;
+    /**
+     * The identifier that the convert was recorded under.
+     */
+    command: string;
+    /**
+     * The keys of the old `zone.toml` that the new kind does not take and that were dropped, in
+     * the order of the old file.
+     */
+    dropped: Array<string>;
+    /**
+     * The revision that the convert became.
+     */
+    revision: number;
+    /**
+     * The id of the zone after the change, so a client opens the right page.
+     */
+    zone: string;
+};
+
+/**
  * A new token, shown once.
  */
 export type Created = {
@@ -2764,6 +2866,25 @@ export type LastAttempt = {
 };
 
 /**
+ * The last try of a learned stub that ended.
+ */
+export type LastTryRow = {
+    /**
+     * When the try ended, in seconds since 1970.
+     */
+    at: number;
+    /**
+     * The words of the server, at most 512 bytes: the primary that answered and the servers that
+     * it taught, or each primary and why it failed, such as a refusal or a timeout.
+     */
+    detail: string;
+    /**
+     * How it ended.
+     */
+    outcome: TryOutcome;
+};
+
+/**
  * How long the answers of a range of hours took, at the middle and at the tail.
  */
 export type Latency = {
@@ -3457,7 +3578,7 @@ export type NewZone = {
 };
 
 /**
- * What kind of zone `POST /api/zones` makes.
+ * What kind of zone `POST /api/zones` makes, or a convert of a zone turns it into.
  */
 export type NewZoneKind = 'primary' | 'stub';
 
@@ -5303,6 +5424,45 @@ export type RefreshAll = {
 };
 
 /**
+ * What an ask to refresh a stub zone did.
+ */
+export type RefreshAsked = {
+    /**
+     * The first time, in seconds since 1970, from which an ask can start a refresh: a minute
+     * after the start of the last try, whatever started it. Inside that minute it is ahead of
+     * now. A refresh that runs past the minute gives now, and so does a refresh that started
+     * before a revision changed the stub, whose new start has not come yet. Absent where `queued`
+     * is true, because the try has not started.
+     */
+    next_refresh_at?: number;
+    /**
+     * Whether the ask waits for a free place, because all four refreshes that run at once run.
+     * The refresh starts at the next free place.
+     */
+    queued: boolean;
+    /**
+     * Whether a refresh of the zone runs as the task answers.
+     */
+    running: boolean;
+    /**
+     * Whether this ask started a refresh.
+     */
+    started: boolean;
+    /**
+     * The id of the zone.
+     */
+    zone: string;
+};
+
+/**
+ * The body of an ask: empty, or the JSON object `{}`. It takes no key yet. The route reads a JSON
+ * object, so another JSON value, such as `[]`, is refused as a key is.
+ */
+export type RefreshBody = {
+    [key: string]: unknown;
+};
+
+/**
  * The set of `owner` and `type`, whose served records the change replaces.
  */
 export type ReplaceItem = {
@@ -6881,11 +7041,24 @@ export type StubRow = {
      */
     dnssec: StubDnssec;
     /**
+     * The last try of a learned stub that is on and that the refresh task follows, from its
+     * report. Absent before the first try of this run of the server, and for a static stub.
+     */
+    last_try?: LastTryRow;
+    /**
      * The primaries that the servers below were learned from. They differ from `primaries` for a
      * moment after a revision changes them, until the refresh task forgets the old servers.
      * Empty where `refreshed` is absent.
      */
     learned_from?: Array<string>;
+    /**
+     * The first time, in seconds since 1970, from which `POST /api/zones/{id}/refresh` can start
+     * a try: a minute after the start of the last try, whatever started it. After the wall clock
+     * moved back past that start, it reads the time of this read, while an ask can still meet
+     * the minute for up to a minute. Absent where `last_try` and `running` are, and before the
+     * first try starts.
+     */
+    next_refresh_at?: number;
     /**
      * The primaries that a learned stub asks, as `zone.toml` names them. Empty for a static
      * stub.
@@ -6901,6 +7074,11 @@ export type StubRow = {
      * for a static stub.
      */
     refreshed?: number;
+    /**
+     * Whether a try of the stub runs. Absent where the refresh task does not follow the stub,
+     * and for a static stub.
+     */
+    running?: boolean;
     /**
      * The servers that the walk starts at: the NS set and the addresses. Empty for a learned
      * stub before its first refresh, for a stub whose route is not in force, and for a stub that
@@ -7282,6 +7460,11 @@ export type TransferRuleRow = {
 };
 
 /**
+ * How a try of a learned stub ended.
+ */
+export type TryOutcome = 'succeeded' | 'failed';
+
+/**
  * The figures of counts that do not fit the room of a store in memory.
  */
 export type UnfitHealth = {
@@ -7650,6 +7833,19 @@ export type ZoneRow = {
      * The id of the zone, the name of its directory under `zones/`.
      */
     id: string;
+    /**
+     * Whether the id of the zone holds a trace of a journal: a journal file, a row of the ledger,
+     * a statement of a freeze state, or history of a journal tied to it. A convert that keeps the
+     * id, or that moves another zone to it, is refused while it holds one, so a client asks for a
+     * new id first. `true` also where the look failed, did not end within 2 seconds, or found no
+     * free place, so it errs on the side of a new id. A change can land after the read, and the
+     * convert decides again. A primary that is frozen, or whose freeze state is in doubt or not read
+     * yet, takes no convert at any id, whatever this says. History of a journal that no zone is
+     * tied to counts under every id, so then every id reads `true`. Present on
+     * `GET /api/zones/{id}` alone, for a primary zone and a stub zone: the list leaves it out,
+     * because each look reads the ledger and the state root.
+     */
+    journal?: boolean;
     /**
      * What kind of zone it is.
      */
@@ -12043,7 +12239,7 @@ export type OneError = OneErrors[keyof OneErrors];
 
 export type OneResponses = {
     /**
-     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history
+     * The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses
      */
     200: ZoneRow;
 };
@@ -12052,7 +12248,7 @@ export type OneResponse = OneResponses[keyof OneResponses];
 
 export type PatchData = {
     /**
-     * The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{"from": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A key that the file does not hold, sent as `null`, changes nothing
+     * The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{"from": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A key that the file does not hold, sent as `null`, changes nothing
      */
     body: {
         [key: string]: unknown;
@@ -12222,6 +12418,188 @@ export type CheckpointResponses = {
 };
 
 export type CheckpointResponse = CheckpointResponses[keyof CheckpointResponses];
+
+export type ConvertData = {
+    /**
+     * The kind after the change and its keys, as `POST /api/zones` takes them, with an optional new `id`. `name`, `dnssec`, `rebind_protection` and any other key this route does not know are refused. A stub made of a primary takes the defaults of `dnssec` and `rebind_protection`, which a `PATCH` sets after
+     */
+    body: ConvertZone;
+    headers?: {
+        /**
+         * The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409
+         */
+        'if-match'?: string | null;
+        /**
+         * Names this change, so sending it again answers with the first outcome rather than applying it twice
+         */
+        'idempotency-key'?: string | null;
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The id of the zone, the name of its directory under `zones/`
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/zones/{id}/convert';
+};
+
+export type ConvertErrors = {
+    /**
+     * The id is not the id of a zone, a body that is not JSON, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
+     * The running revision holds no zone of an operator and no stub zone with this id
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The body is not `application/json`
+     */
+    415: Problem;
+    /**
+     * The body names no zone this server can make (`invalid-zone`, with the key in `setting`): a key of another kind, an empty list, both lists of a stub or neither, a list past its bound, a name that does not read, or an `id` that is not an id. The zone is of that kind and source already (`same-kind`, with `setting` `kind`), with a new `id` too. A trace of a journal is in the way (`zone-journal`, with `setting` `id`): under the id with no new `id`, under the new `id`, or a look for one that failed. The defaults write no `records.zone` for a primary (`new-zone`). Or `invalid-configuration`: the record of the running revision or the old `zone.toml` does not read, the freeze state of a primary is in doubt, or the configuration with the new zone would not be valid
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Recording the change failed, reading the credential failed, the files of the zone could not be listed, in which case nothing was submitted, or the convert landed and its lists could not be read from its record, in which case the words name its revision and its command
+     */
+    500: Problem;
+    /**
+     * The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type ConvertError = ConvertErrors[keyof ConvertErrors];
+
+export type ConvertResponses = {
+    /**
+     * Converted, with the revision it became, the id of the zone after the change, and the keys of the old `zone.toml` that went over and that were dropped. A repeat of a request with its key gets this answer of its first try, its lists from the record of the command
+     */
+    200: Converted;
+};
+
+export type ConvertResponse = ConvertResponses[keyof ConvertResponses];
+
+export type CheckData = {
+    /**
+     * The convert, as `POST /api/zones/{id}/convert` takes it
+     */
+    body: ConvertZone;
+    headers?: {
+        /**
+         * The ETag of a read of the configuration, as the convert takes it. A check against a tag that does not run is refused with 409, as its convert is
+         */
+        'if-match'?: string | null;
+        /**
+         * The key of the convert that this check speaks for. A key that names a convert that landed answers `unchanged` with its command and its lists, before any check of the zones, so also where it moved the zone. Any other key runs every check. The check records nothing, so the key stays free for the convert
+         */
+        'idempotency-key'?: string | null;
+        /**
+         * The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The id of the zone, the name of its directory under `zones/`
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/zones/{id}/convert/check';
+};
+
+export type CheckErrors = {
+    /**
+     * The id is not the id of a zone, a body that is not JSON, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
+     * The running revision holds no zone of an operator and no stub zone with this id, as the convert answers
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The refusals of the convert: `zone-frozen`, `zone-exists`, a revision that moved or an If-Match that does not match, or a change already refused by its key
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The body is not `application/json`
+     */
+    415: Problem;
+    /**
+     * The refusals of the convert: `invalid-zone`, `same-kind`, `zone-journal`, `new-zone` and `invalid-configuration`, each as the convert gives it. Where a zone owes a result of a change of records that the save tries first, a refusal of the checks carries `"results_owed": true`
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Reading the ledger failed, reading the credential failed, the files of the zone could not be listed, or the lists of a convert that landed could not be read from its record
+     */
+    500: Problem;
+    /**
+     * The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`), other changes landed each time it was checked (`configuration-moving`), the zones are not published yet, or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type CheckError = CheckErrors[keyof CheckErrors];
+
+export type CheckResponses = {
+    /**
+     * The convert passed every check of its save that binds nothing, with the id after it and the keys that would go over and that would be dropped. Or its save would make no new revision (`unchanged`), with the command that landed and the lists of its record
+     */
+    200: ConvertChecked;
+};
+
+export type CheckResponse = CheckResponses[keyof CheckResponses];
 
 export type ExportData = {
     body?: never;
@@ -12695,6 +13073,85 @@ export type MergeResponses = {
 };
 
 export type MergeResponse = MergeResponses[keyof MergeResponses];
+
+export type RefreshData = {
+    /**
+     * Optional: empty, or the JSON object `{}`. Any key is refused
+     */
+    body?: RefreshBody | null;
+    headers?: {
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The id of the zone, the name of its directory under `zones/`
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/zones/{id}/refresh';
+};
+
+export type RefreshErrors = {
+    /**
+     * The id is not the id of a zone (`bad-request`), or the body is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
+     * The running revision holds no zone of an operator and no stub zone with this id
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * A primary zone or a static stub, which has nothing to refresh (`zone-kind`). Or `zone.toml` turns the stub off, so it has no route and no refresh (`zone-off`). Or the refresh task does not follow the zone yet, as for a moment after a revision, or waits to forget it (`zone-pending`): ask again
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * A body without the JSON content type
+     */
+    415: Problem;
+    /**
+     * The body holds a key, such as `full`, which this build does not take, or it is not a JSON object (`unreadable-body`)
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * The zones are not published yet. Or no refresh task runs (`refresh-not-running`). Or the queue of asks is full, or the task did not answer within 2 seconds (`refresh-busy`): nothing started, so ask again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type RefreshError = RefreshErrors[keyof RefreshErrors];
+
+export type RefreshResponses = {
+    /**
+     * The refresh task took the ask. `started` says whether it started a refresh, `running` whether one runs, and `queued` whether the zone waits for a free place
+     */
+    202: RefreshAsked;
+};
+
+export type RefreshResponse = RefreshResponses[keyof RefreshResponses];
 
 export type ThawData = {
     /**

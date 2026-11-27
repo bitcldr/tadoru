@@ -9228,7 +9228,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history",
+            "description": "The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses",
             "headers": {
               "cache-control": {
                 "schema": {
@@ -9543,7 +9543,7 @@
           }
         ],
         "requestBody": {
-          "description": "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex or kind is another zone, so delete it and make it again. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{\"from\": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A key that the file does not hold, sent as `null`, changes nothing",
+          "description": "The settings of `zone.toml` to change, such as `enabled` and `default_ttl`. A key of a table goes by its dotted name, and a key sent as `null` is taken out of the file, so its default applies. `name` and `kind`, however the key spells them, are refused, also as `null`: a zone with another apex is another zone, so delete it and make it again, and `POST /api/zones/{id}/convert` changes the kind. `transfer.allow` takes the rules of zone transfers as a list of objects, each `{\"from\": [...]}`, written as `[[transfer.allow]]` blocks: `[]` keeps a `[transfer]` table with no rule, which closes the zone, and `null` takes the table out, so the zone takes the rules of `[zones]`. The table `transfer` is not sent by its own name. A stub zone takes the keys of a stub, such as `enabled`, `primaries`, `dnssec` and `rebind_protection`. A setting of a primary that the file of a stub would then hold is refused with 422, `transfer.allow` as a list or `[]` among them. A key that the file does not hold, sent as `null`, changes nothing",
           "content": {
             "application/json": {
               "schema": {
@@ -9850,6 +9850,409 @@
           },
           "503": {
             "description": "The zones are not published yet, too many changes wait, the server is stopping, or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again. Or the checkpoint did not settle inside the write timeout (`still-writing`): the answer names its command, and a repeat with the same key answers what it did. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/zones/{id}/convert": {
+      "post": {
+        "tags": ["zones"],
+        "summary": "Change the kind of a zone between a primary and a stub, or the source of a stub between its\nservers and its primaries, in one revision. The zone keeps its apex and the row of its serial\nwitness. With `id`, the zone moves to that id in the same revision, and what a journal left\nunder the old id stays there.",
+        "description": "Role: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "operationId": "convert",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the zone, the name of its directory under `zones/`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "if-match",
+            "in": "header",
+            "description": "The ETag of a read of the configuration, as the read gave it, or a list of such tags. It names the revision and its record. A change written against a tag that does not run is refused with 409",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "Names this change, so sending it again answers with the first outcome rather than applying it twice",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The kind after the change and its keys, as `POST /api/zones` takes them, with an optional new `id`. `name`, `dnssec`, `rebind_protection` and any other key this route does not know are refused. A stub made of a primary takes the defaults of `dnssec` and `rebind_protection`, which a `PATCH` sets after",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConvertZone"
+              },
+              "example": {
+                "id": "corp-example-2",
+                "kind": "stub",
+                "primaries": ["10.0.0.53"]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Converted, with the revision it became, the id of the zone after the change, and the keys of the old `zone.toml` that went over and that were dropped. A repeat of a request with its key gets this answer of its first try, its lists from the record of the command",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Converted"
+                },
+                "example": {
+                  "carried": ["enabled"],
+                  "command": "api:9f31c0a7de54b18e2b7ac641",
+                  "dropped": ["update", "notify", "transfer"],
+                  "revision": 412,
+                  "zone": "corp-example-2"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not the id of a zone, a body that is not JSON, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The running revision holds no zone of an operator and no stub zone with this id",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not `application/json`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The body names no zone this server can make (`invalid-zone`, with the key in `setting`): a key of another kind, an empty list, both lists of a stub or neither, a list past its bound, a name that does not read, or an `id` that is not an id. The zone is of that kind and source already (`same-kind`, with `setting` `kind`), with a new `id` too. A trace of a journal is in the way (`zone-journal`, with `setting` `id`): under the id with no new `id`, under the new `id`, or a look for one that failed. The defaults write no `records.zone` for a primary (`new-zone`). Or `invalid-configuration`: the record of the running revision or the old `zone.toml` does not read, the freeze state of a primary is in doubt, or the configuration with the new zone would not be valid",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Recording the change failed, reading the credential failed, the files of the zone could not be listed, in which case nothing was submitted, or the convert landed and its lists could not be read from its record, in which case the words name its revision and its command",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The zones are not published yet, other changes landed each time this one was checked (`configuration-moving`), the change did not settle inside the write timeout, the server is stopping, or too many changes wait (`too-many-changes`). Or the request ran out of time with nothing of it recorded (`out-of-time`), which is safe to send again, or the ledger did not answer for its key in time (`ledger-unread`), so send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/zones/{id}/convert/check": {
+      "post": {
+        "tags": ["zones"],
+        "summary": "Check a convert of a zone as its save would check it, and change nothing.",
+        "description": "Role: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "operationId": "check",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the zone, the name of its directory under `zones/`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "if-match",
+            "in": "header",
+            "description": "The ETag of a read of the configuration, as the convert takes it. A check against a tag that does not run is refused with 409, as its convert is",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "description": "The key of the convert that this check speaks for. A key that names a convert that landed answers `unchanged` with its command and its lists, before any check of the zones, so also where it moved the zone. Any other key runs every check. The check records nothing, so the key stays free for the convert",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated check and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The convert, as `POST /api/zones/{id}/convert` takes it",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConvertZone"
+              },
+              "example": {
+                "id": "corp-example-2",
+                "kind": "stub",
+                "primaries": ["10.0.0.53"]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The convert passed every check of its save that binds nothing, with the id after it and the keys that would go over and that would be dropped. Or its save would make no new revision (`unchanged`), with the command that landed and the lists of its record",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConvertChecked"
+                },
+                "example": {
+                  "carried": ["enabled"],
+                  "dropped": ["update", "notify", "transfer"],
+                  "results_owed": false,
+                  "revision": 412,
+                  "unchanged": false,
+                  "zone": "corp-example-2"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not the id of a zone, a body that is not JSON, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The running revision holds no zone of an operator and no stub zone with this id, as the convert answers",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The refusals of the convert: `zone-frozen`, `zone-exists`, a revision that moved or an If-Match that does not match, or a change already refused by its key",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not `application/json`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The refusals of the convert: `invalid-zone`, `same-kind`, `zone-journal`, `new-zone` and `invalid-configuration`, each as the convert gives it. Where a zone owes a result of a change of records that the save tries first, a refusal of the checks carries `\"results_owed\": true`",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading the ledger failed, reading the credential failed, the files of the zone could not be listed, or the lists of a convert that landed could not be read from its record",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`), other changes landed each time it was checked (`configuration-moving`), the zones are not published yet, or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10939,6 +11342,181 @@
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/RecordProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/zones/{id}/refresh": {
+      "post": {
+        "tags": ["zones"],
+        "summary": "Refresh a stub zone that learns its servers now: ask its primaries the questions of its timers\nbefore the timers say, at most once a minute.",
+        "description": "The minute counts from the start of the last try, whatever started it: the timers, a revision\nor an ask. Inside it, and while a refresh of the zone runs, an ask starts nothing. The answer\nsays what the ask did. Read the zone again for the result.\n\nRole: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "operationId": "refresh",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The id of the zone, the name of its directory under `zones/`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "Optional: empty, or the JSON object `{}`. Any key is refused",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/RefreshBody"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "example": {}
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The refresh task took the ask. `started` says whether it started a refresh, `running` whether one runs, and `queued` whether the zone waits for a free place",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefreshAsked"
+                },
+                "example": {
+                  "next_refresh_at": 1795680060,
+                  "queued": false,
+                  "running": true,
+                  "started": true,
+                  "zone": "corp-example"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The id is not the id of a zone (`bad-request`), or the body is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The running revision holds no zone of an operator and no stub zone with this id",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A primary zone or a static stub, which has nothing to refresh (`zone-kind`). Or `zone.toml` turns the stub off, so it has no route and no refresh (`zone-off`). Or the refresh task does not follow the zone yet, as for a moment after a revision, or waits to forget it (`zone-pending`): ask again",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "A body without the JSON content type",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The body holds a key, such as `full`, which this build does not take, or it is not a JSON object (`unreadable-body`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The zones are not published yet. Or no refresh task runs (`refresh-not-running`). Or the queue of asks is full, or the task did not answer within 2 seconds (`refresh-busy`): nothing started, so ask again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
                 }
               }
             }
@@ -12731,6 +13309,140 @@
         "description": "How far the server trusts the wall clock.",
         "enum": ["wrong", "unconfirmed", "synchronized", "assumed"]
       },
+      "ConvertChecked": {
+        "type": "object",
+        "description": "What a check of a convert answers: what the convert of the same request would do.",
+        "required": ["unchanged", "zone", "carried", "dropped", "results_owed"],
+        "properties": {
+          "carried": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The keys of the old `zone.toml` that would go over, other than `name` and `kind`, in the\norder of the file. Where `command` is present, those of its record."
+          },
+          "command": {
+            "type": ["string", "null"],
+            "description": "The command that the request names, where the ledger holds it as applied. The convert\nanswers with that command and its revision again. Absent otherwise."
+          },
+          "dropped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The keys of the old `zone.toml` that would be dropped, in the order of the file. Where\n`command` is present, those of its record."
+          },
+          "results_owed": {
+            "type": "boolean",
+            "description": "Whether a zone owes a result of a change of records that the convert tries to settle first,\nas in the answer of the other checks. The answer is provisional while it is true."
+          },
+          "revision": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "description": "The revision that ran where the convert was checked. Where `command` is present, the\nrevision that command became.",
+            "minimum": 0
+          },
+          "unchanged": {
+            "type": "boolean",
+            "description": "Whether the convert would make no new revision: a key that names a convert already applied,\nor without a key the same body against the same revision as a convert that landed."
+          },
+          "zone": {
+            "type": "string",
+            "description": "The id of the zone after the change."
+          }
+        }
+      },
+      "ConvertZone": {
+        "type": "object",
+        "description": "A change of the kind of a zone, or of the source of a stub. The keys are those of\n`POST /api/zones` for the new kind, other than `name`: a convert keeps the apex.",
+        "required": ["kind"],
+        "properties": {
+          "addresses": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            },
+            "description": "The addresses of the name server of a primary, as `POST /api/zones` takes them.",
+            "example": ["192.168.1.2"]
+          },
+          "id": {
+            "type": ["string", "null"],
+            "description": "A new id for the zone, in the form of the `id` of `POST /api/zones`. Left out, or equal to\nthe id of the path, the zone keeps its id.",
+            "example": "corp-example-2"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/NewZoneKind",
+            "description": "The kind of the zone after the change: `primary` or `stub`. A static and a learned stub are\none kind with two sources, so a stub that changes its source names `stub` again."
+          },
+          "name_server": {
+            "type": ["string", "null"],
+            "description": "The name server of the NS set of a primary, as `POST /api/zones` takes it.",
+            "example": "ns.home.arpa"
+          },
+          "primaries": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            },
+            "description": "The primaries of a stub that learns its servers from them, as `POST /api/zones` takes them.",
+            "example": ["10.0.0.53"]
+          },
+          "serial": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/SerialScheme",
+                "description": "How the server moves the serial of a primary, as `POST /api/zones` takes it."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "servers": {
+            "type": ["array", "null"],
+            "items": {
+              "$ref": "#/components/schemas/NewStubServer"
+            },
+            "description": "The servers of a static stub, as `POST /api/zones` takes them."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Converted": {
+        "type": "object",
+        "description": "What a convert answers.",
+        "required": ["revision", "command", "zone", "carried", "dropped"],
+        "properties": {
+          "carried": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The keys of the old `zone.toml` that went over to the new one, other than `name` and\n`kind`, in the order of the old file. A table such as `[transfer]` counts as one key."
+          },
+          "command": {
+            "type": "string",
+            "description": "The identifier that the convert was recorded under."
+          },
+          "dropped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The keys of the old `zone.toml` that the new kind does not take and that were dropped, in\nthe order of the old file."
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The revision that the convert became.",
+            "minimum": 0
+          },
+          "zone": {
+            "type": "string",
+            "description": "The id of the zone after the change, so a client opens the right page."
+          }
+        }
+      },
       "Created": {
         "type": "object",
         "description": "A new token, shown once.",
@@ -14385,6 +15097,27 @@
           }
         }
       },
+      "LastTryRow": {
+        "type": "object",
+        "description": "The last try of a learned stub that ended.",
+        "required": ["at", "outcome", "detail"],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When the try ended, in seconds since 1970.",
+            "minimum": 0
+          },
+          "detail": {
+            "type": "string",
+            "description": "The words of the server, at most 512 bytes: the primary that answered and the servers that\nit taught, or each primary and why it failed, such as a refusal or a timeout."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/TryOutcome",
+            "description": "How it ended."
+          }
+        }
+      },
       "Latency": {
         "type": "object",
         "description": "How long the answers of a range of hours took, at the middle and at the tail.",
@@ -15173,7 +15906,7 @@
       },
       "NewZoneKind": {
         "type": "string",
-        "description": "What kind of zone `POST /api/zones` makes.",
+        "description": "What kind of zone `POST /api/zones` makes, or a convert of a zone turns it into.",
         "enum": ["primary", "stub"]
       },
       "Node": {
@@ -17152,6 +17885,39 @@
           }
         }
       },
+      "RefreshAsked": {
+        "type": "object",
+        "description": "What an ask to refresh a stub zone did.",
+        "required": ["zone", "started", "running", "queued"],
+        "properties": {
+          "next_refresh_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The first time, in seconds since 1970, from which an ask can start a refresh: a minute\nafter the start of the last try, whatever started it. Inside that minute it is ahead of\nnow. A refresh that runs past the minute gives now, and so does a refresh that started\nbefore a revision changed the stub, whose new start has not come yet. Absent where `queued`\nis true, because the try has not started.",
+            "minimum": 0
+          },
+          "queued": {
+            "type": "boolean",
+            "description": "Whether the ask waits for a free place, because all four refreshes that run at once run.\nThe refresh starts at the next free place."
+          },
+          "running": {
+            "type": "boolean",
+            "description": "Whether a refresh of the zone runs as the task answers."
+          },
+          "started": {
+            "type": "boolean",
+            "description": "Whether this ask started a refresh."
+          },
+          "zone": {
+            "type": "string",
+            "description": "The id of the zone."
+          }
+        }
+      },
+      "RefreshBody": {
+        "type": "object",
+        "description": "The body of an ask: empty, or the JSON object `{}`. It takes no key yet. The route reads a JSON\nobject, so another JSON value, such as `[]`, is refused as a key is."
+      },
       "ReplaceItem": {
         "type": "object",
         "description": "The set of `owner` and `type`, whose served records the change replaces.",
@@ -18776,12 +19542,22 @@
             "$ref": "#/components/schemas/StubDnssec",
             "description": "The `dnssec` setting of this stub in `zone.toml`: `validate` where the file has no such\nkey. It is a setting, not the whole effect: an insecure `[[forward]]` or stub above this\none turns validation off for the names below it, whatever this says."
           },
+          "last_try": {
+            "$ref": "#/components/schemas/LastTryRow",
+            "description": "The last try of a learned stub that is on and that the refresh task follows, from its\nreport. Absent before the first try of this run of the server, and for a static stub."
+          },
           "learned_from": {
             "type": "array",
             "items": {
               "type": "string"
             },
             "description": "The primaries that the servers below were learned from. They differ from `primaries` for a\nmoment after a revision changes them, until the refresh task forgets the old servers.\nEmpty where `refreshed` is absent."
+          },
+          "next_refresh_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The first time, in seconds since 1970, from which `POST /api/zones/{id}/refresh` can start\na try: a minute after the start of the last try, whatever started it. After the wall clock\nmoved back past that start, it reads the time of this read, while an ask can still meet\nthe minute for up to a minute. Absent where `last_try` and `running` are, and before the\nfirst try starts.",
+            "minimum": 0
           },
           "primaries": {
             "type": "array",
@@ -18799,6 +19575,10 @@
             "format": "int64",
             "description": "When the last refresh that worked was, in seconds since 1970. Absent before the first, and\nfor a static stub.",
             "minimum": 0
+          },
+          "running": {
+            "type": "boolean",
+            "description": "Whether a try of the stub runs. Absent where the refresh task does not follow the stub,\nand for a static stub."
           },
           "servers": {
             "type": "array",
@@ -19194,6 +19974,11 @@
             "description": "The networks that a client comes from, in the order of the file: 1 to 64, each an address\nalone or an address with its prefix length, such as `192.0.2.53` or `198.51.100.0/28`."
           }
         }
+      },
+      "TryOutcome": {
+        "type": "string",
+        "description": "How a try of a learned stub ended.",
+        "enum": ["succeeded", "failed"]
       },
       "UnfitHealth": {
         "type": "object",
@@ -19622,6 +20407,10 @@
           "id": {
             "type": "string",
             "description": "The id of the zone, the name of its directory under `zones/`."
+          },
+          "journal": {
+            "type": "boolean",
+            "description": "Whether the id of the zone holds a trace of a journal: a journal file, a row of the ledger,\na statement of a freeze state, or history of a journal tied to it. A convert that keeps the\nid, or that moves another zone to it, is refused while it holds one, so a client asks for a\nnew id first. `true` also where the look failed, did not end within 2 seconds, or found no\nfree place, so it errs on the side of a new id. A change can land after the read, and the\nconvert decides again. A primary that is frozen, or whose freeze state is in doubt or not read\nyet, takes no convert at any id, whatever this says. History of a journal that no zone is\ntied to counts under every id, so then every id reads `true`. Present on\n`GET /api/zones/{id}` alone, for a primary zone and a stub zone: the list leaves it out,\nbecause each look reads the ledger and the state root."
           },
           "kind": {
             "$ref": "#/components/schemas/ZoneKind",
