@@ -12,7 +12,7 @@
 //! sort each, and doing them together on a machine with one core is how a refresh becomes
 //! something an operator notices.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -206,7 +206,7 @@ pub enum NotTheFile {
 fn revision_file(
     manager: &config::ConfigManager,
     revision: Revision,
-    path: &std::path::Path,
+    path: &Path,
 ) -> Result<blocklist::Checksum, NotTheFile> {
     match manager.file_of(revision.value(), path) {
         Ok(Some(bytes)) => Ok(blocklist::Checksum::new(*blake3::hash(&bytes).as_bytes())),
@@ -226,7 +226,7 @@ fn revision_file(
 fn judged(
     file: Result<blocklist::Checksum, NotTheFile>,
     revision: Revision,
-    path: &std::path::Path,
+    path: &Path,
     body: &blocklist::Checksum,
 ) -> Result<(), NotTheFile> {
     match file? == *body {
@@ -281,7 +281,7 @@ impl RevisionFiles {
     }
 
     /// The blake3 of the file at `path` of the revision, read once.
-    fn file(&mut self, path: &std::path::Path) -> Result<blocklist::Checksum, NotTheFile> {
+    fn file(&mut self, path: &Path) -> Result<blocklist::Checksum, NotTheFile> {
         let (manager, revision) = (&self.manager, self.revision);
         self.files
             .entry(path.to_path_buf())
@@ -328,7 +328,7 @@ impl RevisionFiles {
     /// Where the record does not read, it is compared with the file of the generation, and a file
     /// there that does not read is no edit: that is damage, which [`RevisionFiles::matches`]
     /// reports. Reads of up to the bound of a file at `path`.
-    pub fn edit_waits(&mut self, path: &std::path::Path) -> bool {
+    pub fn edit_waits(&mut self, path: &Path) -> bool {
         let checkout = checkout_file(&self.manager.roots().config.path, path);
         if let Some(digests) = self.recorded() {
             return match (digests.get(path), checkout) {
@@ -361,7 +361,7 @@ enum InCheckout {
 
 /// The file at `path` of the checkout, opened with no link followed at any step and read to the
 /// bound of a file at that place (`config::max_bytes_of`), as the walk of the config root bounds it.
-fn checkout_file(root: &std::path::Path, path: &std::path::Path) -> InCheckout {
+fn checkout_file(root: &Path, path: &Path) -> InCheckout {
     if let Err(error) = std::fs::symlink_metadata(root.join(path))
         && error.kind() == std::io::ErrorKind::NotFound
     {
@@ -2794,21 +2794,17 @@ fn unix_time() -> i64 {
 ///
 /// A mount that replaces a directory under the root points the walk at whatever was mounted.
 /// That usually needs root, and on Linux a user namespace or a FUSE mount can do it without.
-fn read_source(
-    root: &std::path::Path,
-    inside: &std::path::Path,
-    limit: u64,
-) -> Result<Vec<u8>, Problem> {
+fn read_source(root: &Path, inside: &Path, limit: u64) -> Result<Vec<u8>, Problem> {
     let file = open_inside(root, inside)?;
     read_open(file, root.join(inside).as_path(), limit)
 }
 
 /// The file this path names, opened without following a link at any step.
 #[cfg(unix)]
-fn open_inside(root: &std::path::Path, inside: &std::path::Path) -> Result<std::fs::File, Problem> {
+fn open_inside(root: &Path, inside: &Path) -> Result<std::fs::File, Problem> {
     use rustix::fs::{Mode, OFlags};
 
-    let refused = |what: &std::path::Path, why: &str| {
+    let refused = |what: &Path, why: &str| {
         Problem::Unreachable(Unreached::File, format!("{}: {why}", what.display()))
     };
 
@@ -2894,7 +2890,7 @@ fn open_inside(root: &std::path::Path, inside: &std::path::Path) -> Result<std::
 /// the race the version above closes. This server is built for Unix, and this is here so the
 /// crate compiles rather than as a second supported way to run.
 #[cfg(not(unix))]
-fn open_inside(root: &std::path::Path, inside: &std::path::Path) -> Result<std::fs::File, Problem> {
+fn open_inside(root: &Path, inside: &Path) -> Result<std::fs::File, Problem> {
     let mut walked = root.to_path_buf();
     for part in inside.components() {
         let std::path::Component::Normal(name) = part else {
@@ -2936,7 +2932,7 @@ fn open_inside(root: &std::path::Path, inside: &std::path::Path) -> Result<std::
 }
 
 /// One open file, read with the bound a fetch has.
-fn read_open(file: std::fs::File, path: &std::path::Path, limit: u64) -> Result<Vec<u8>, Problem> {
+fn read_open(file: std::fs::File, path: &Path, limit: u64) -> Result<Vec<u8>, Problem> {
     use std::io::Read as _;
 
     let mut bytes = Vec::new();
@@ -2962,7 +2958,7 @@ fn read_open(file: std::fs::File, path: &std::path::Path, limit: u64) -> Result<
 fn same_file(
     _named: &std::fs::Metadata,
     _opened: &std::fs::Metadata,
-    _path: &std::path::Path,
+    _path: &Path,
 ) -> Result<(), Problem> {
     Ok(())
 }
