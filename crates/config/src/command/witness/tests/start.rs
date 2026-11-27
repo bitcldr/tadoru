@@ -99,6 +99,25 @@ fn included() -> Payload {
     ])
 }
 
+/// The open of the witness writes its quarantine rows with the gate held, and publishes no view of
+/// the zones: only a writer that lets the gate go publishes one, and nothing published yet.
+/// Break: the open takes the gate as a writer does, whose release publishes the view.
+#[test]
+fn the_open_of_the_witness_publishes_no_view_of_the_zones() {
+    let (dir, manager, _live) = serving();
+    drop(manager);
+    let live = Arc::new(Live::starting());
+    let manager = ConfigManager::open(&roots_of(&dir))
+        .unwrap()
+        .with_live(Arc::clone(&live));
+    assert!(manager.zone_view().is_none());
+    manager.open_witness(NOW).unwrap();
+    assert!(
+        manager.zone_view().is_none(),
+        "the open of the witness published a view"
+    );
+}
+
 /// A start with nothing changed writes no row, no journal frame and no revision, and each SOA keeps
 /// its serial. The zones: a static zone, a dynamic zone with three journal transactions, a zone
 /// that an `$INCLUDE` splits, and a frozen zone. Two starts after the first change nothing.

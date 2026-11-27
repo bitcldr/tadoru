@@ -1016,7 +1016,7 @@ impl ConfigManager {
             base: zone,
             change: &applied.change,
         };
-        let (zones, emptied) = self.listed(zones, publish);
+        let (zones, emptied) = applying.locked().listed(zones, publish);
         // Step 12: every bound of a row that writes a journal, before the journal is made, so a
         // change past one makes no journal (step 13). The start stays the authority. The bases
         // are read once for the request, under the lock, for the admission and for the start of
@@ -1065,7 +1065,7 @@ impl ConfigManager {
         let Some(live) = self.live.as_ref() else {
             return answered(RecordChangeAnswer::again("no configuration is published"));
         };
-        answered(self.land(settle::Landing {
+        answered(applying.locked().land(settle::Landing {
             submission,
             within: (published.revision, limits),
             bases: &bases,

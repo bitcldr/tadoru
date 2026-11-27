@@ -140,17 +140,15 @@ pub(in crate::command) type Said = Arc<Mutex<BTreeSet<Vec<u8>>>>;
 pub(in crate::command) struct EmptiedLists {
     lists: Vec<(ZoneId, Name<'static>, Serial, Emptied)>,
     histories: Vec<state::QuarantineRow>,
-    said: Said,
 }
 
 impl EmptiedLists {
-    /// The lists of `zones` that `emptied` names, and the rows of `histories`, which `said` says
-    /// once each.
+    /// The lists of `zones` that `emptied` names, and the rows of `histories`, which
+    /// [`EmptiedLists::log`] says once each.
     fn of(
         zones: &Zones,
         emptied: Vec<(ZoneId, Emptied)>,
         histories: Vec<state::QuarantineRow>,
-        said: &Said,
     ) -> Self {
         let lists = emptied
             .into_iter()
@@ -161,18 +159,15 @@ impl EmptiedLists {
                 Some((id, zone.apex().clone(), zone.soa().serial, reason))
             })
             .collect();
-        Self {
-            lists,
-            histories,
-            said: Arc::clone(said),
-        }
+        Self { lists, histories }
     }
 
     /// The line of each list that started empty: a debug line for each reason, and a warning for
     /// another content at the serial of the list, which the serial witness never lets through.
     /// Each counts in `dns_zone_differences_emptied_total`. Then the
-    /// line of each new history that the process did not say yet.
-    pub(in crate::command) fn log(&self) {
+    /// line of each new history that the process did not say yet, as the book of the witness of
+    /// `locked` holds what it said.
+    pub(in crate::command) fn log(&self, locked: crate::command::Locked<'_>) {
         for (id, apex, serial, reason) in &self.lists {
             metrics::counter!(crate::telemetry::DIFFERENCES_EMPTIED, "reason" => reason.label())
                 .increment(1);
@@ -195,7 +190,11 @@ impl EmptiedLists {
         if self.histories.is_empty() {
             return;
         }
-        let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut said = locked
+            .witness_book()
+            .histories_said
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         for row in &self.histories {
             if said.insert(row.apex.clone()) {
                 history_line(row);
@@ -245,7 +244,7 @@ fn history_line(row: &state::QuarantineRow) {
     }
 }
 
-impl ConfigManager {
+impl crate::command::Locked<'_> {
     /// Keep `rows`, the quarantine rows that the start read, as the deadline and the arc of old
     /// serials of each apex: the whole map is replaced, once `open_witness` has opened the witness.
     pub(in crate::command) fn hold_whole_zone_times(&self, rows: &[state::QuarantineRow]) {
@@ -254,18 +253,23 @@ impl ConfigManager {
             .map(|row| (row.apex.clone(), row.clone()))
             .collect();
         *self
+            .witness_book()
             .whole_zone_times
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = deadlines;
     }
+}
 
+impl ConfigManager {
     /// Keep the differences of each zone beside it, or not.
     #[must_use]
     pub fn with_difference_lists(mut self, lists: DifferenceLists) -> Self {
         self.difference_lists = lists;
         self
     }
+}
 
+impl crate::command::Locked<'_> {
     /// `after`, the set that a publish puts in force, with the list of each operator's zone
     /// decided against the set that serves now, as `how` names the publish, and the lines of the
     /// lists that start empty. `None` where this manager keeps no list or publishes nowhere, and
@@ -301,6 +305,7 @@ impl ConfigManager {
         // pairwise, so it reads no history.
         let now = self.wall_now();
         let deadlines = self
+            .witness_book()
             .whole_zone_times
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -374,6 +379,7 @@ impl ConfigManager {
         // such a zone sends nothing, so it says nothing yet.
         let histories = {
             let deadlines = self
+                .witness_book()
                 .whole_zone_times
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -390,12 +396,7 @@ impl ConfigManager {
                 })
                 .collect()
         };
-        let emptied = EmptiedLists::of(
-            &publishing.zones,
-            publishing.emptied,
-            histories,
-            &self.histories_said,
-        );
+        let emptied = EmptiedLists::of(&publishing.zones, publishing.emptied, histories);
         Some(Listed {
             zones: publishing.zones,
             emptied,

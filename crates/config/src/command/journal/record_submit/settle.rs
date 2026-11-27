@@ -565,7 +565,7 @@ pub(super) struct Landing<'a> {
     pub(super) emptied: crate::command::witness::lists::EmptiedLists,
 }
 
-impl ConfigManager {
+impl crate::command::Locked<'_> {
     /// Land the change of `landing` (steps 13 to 17), under the lock of the applier:
     /// - step 13: the journal, made where the zone has none. The start of step 14 can
     ///   refuse after it only where a writer outside the lock of the applier changed the ledger
@@ -713,7 +713,7 @@ impl ConfigManager {
             carried,
             None,
         );
-        emptied.log();
+        emptied.log(*self);
         if let crate::command::witness::Written::Row {
             moved: Some(moved), ..
         } = &written
@@ -763,7 +763,9 @@ impl ConfigManager {
         }
         settled_answer(settled, submission, &command)
     }
+}
 
+impl ConfigManager {
     /// Settle the row of `of` as `settlement`, the one way every result of this process settles. An
     /// `applied` names the change as it is served, which must be the change of the row: at the
     /// place after the journal before it, under its revision, and the head that the zone serves

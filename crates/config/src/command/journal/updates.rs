@@ -1631,7 +1631,7 @@ impl ConfigManager {
             base: before,
             change: &applied.change,
         };
-        let (zones, emptied) = self.listed(zones, publish);
+        let (zones, emptied) = applying.locked().listed(zones, publish);
 
         let mut journal = match bound {
             Bound::Journal(journal) => journal,
@@ -1685,7 +1685,7 @@ impl ConfigManager {
             None,
         );
         // The lists that started empty, now that the zones that hold them serve.
-        emptied.log();
+        emptied.log(applying.locked());
         if let witness::Written::Row {
             moved: Some(moved), ..
         } = &written
@@ -2820,7 +2820,7 @@ impl ConfigManager {
         unserved: crate::Unserved,
         publish: impl FnOnce(Snapshot) -> Result<(), E>,
     ) -> Result<Replayed, E> {
-        let _applying = self.hold_applying().map_err(CommandError::from)?;
+        let applying = self.hold_applying().map_err(CommandError::from)?;
         self.remove_prune_copies();
         let revision = unserved.revision;
         let (mut snapshot, mut replayed) = self.replay_journals(unserved)?;
@@ -2926,14 +2926,15 @@ impl ConfigManager {
         if waited || gate.changes_the_publish() || replayed.needs_publish(live, revision) {
             // Every list of differences starts empty at a start (`command/witness/lists.rs`).
             let mut emptied = witness::lists::EmptiedLists::default();
-            if let Some(listed) =
-                self.with_lists(&snapshot.zones, witness::lists::PublishedAs::Start)
+            if let Some(listed) = applying
+                .locked()
+                .with_lists(&snapshot.zones, witness::lists::PublishedAs::Start)
             {
                 snapshot.zones = Arc::new(listed.zones);
                 emptied = listed.emptied;
             }
             publish(snapshot)?;
-            emptied.log();
+            emptied.log(applying.locked());
         }
         self.settle_replayed(&replayed);
         // The rows of changes of records that the recovery of the start left for the replay,

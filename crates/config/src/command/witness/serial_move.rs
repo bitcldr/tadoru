@@ -161,10 +161,10 @@ impl ConfigManager {
                 (&candidate, to, reason),
                 (row.as_ref(), now, at),
             ),
-            Judgment::Same => self.lift(id, &live, candidate, None),
+            Judgment::Same => applying.locked().lift(id, &live, candidate, None),
             Judgment::Ahead => {
                 let written = served_row(&candidate, row.as_ref(), at);
-                self.lift(id, &live, candidate, Some(written))
+                applying.locked().lift(id, &live, candidate, Some(written))
             }
             // The stop of the gate, with its way out.
             Judgment::Stop(stop) => {
@@ -470,7 +470,9 @@ impl ConfigManager {
             Err(read) => Err(format!("{error}. {}", super::unread_reason(&read))),
         }
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Lift the wait of zone `id` with no move: the judgment under the lock found it at its row,
     /// or ahead of it, whose row `written` comes first. The zone serves `candidate`.
     fn lift(
@@ -504,13 +506,15 @@ impl ConfigManager {
                         commit.commit_zones(zones);
                     }
                 });
-                emptied.log();
+                emptied.log(*self);
                 MoveOutcome::Lifted
             }
             Err(error) => self.lasting(id, &error.to_string()),
         }
     }
+}
 
+impl ConfigManager {
     /// Turn the wait of zone `id` into the kind `kind` with `reason`, and publish the reason.
     fn set_wait(&self, id: &zone::ZoneId, kind: WaitKind, reason: &str) {
         let reason: Arc<str> = Arc::from(reason);

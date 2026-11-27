@@ -24,6 +24,7 @@ use zone::Origin;
 
 use super::{CommandError, ConfigManager};
 
+pub(super) mod book;
 mod command;
 mod freeze;
 mod gate;
@@ -567,7 +568,9 @@ impl ConfigManager {
             crash_before_mark: false,
         };
         held.publish_serials();
-        self.hold_whole_zone_times(&quarantine);
+        self.hold_plain()
+            .locked()
+            .hold_whole_zone_times(&quarantine);
         *self.witness_lock() = Some(held);
         Ok(started)
     }

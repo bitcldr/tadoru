@@ -99,7 +99,7 @@ pub(super) struct Sweep<'a> {
     pub(super) now: i64,
 }
 
-impl ConfigManager {
+impl crate::command::Locked<'_> {
     /// The writes of `sweep`, which removes `removed` records and leaves `left` and `bound`.
     pub(super) fn write_sweep(
         &self,
@@ -242,7 +242,7 @@ impl ConfigManager {
             carried,
             None,
         );
-        emptied.log();
+        emptied.log(*self);
         if let Written::Row {
             moved: Some(moved), ..
         } = written
@@ -277,7 +277,9 @@ impl ConfigManager {
             finished,
         }
     }
+}
 
+impl ConfigManager {
     /// Set the row of sweep `id` `failed` with `reason`. `SweepRecorded::Received` where the ledger
     /// does not say that it took.
     fn settle_failed(&self, id: &CommandId, reason: &str, now: i64) -> SweepRecorded {

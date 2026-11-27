@@ -169,7 +169,7 @@ impl ConfigManager {
             id,
             fresh: zone::Fresh::Move,
         };
-        let (zones, emptied) = self.listed(zones, fresh);
+        let (zones, emptied) = applying.locked().listed(zones, fresh);
         // The room counts the change from C to N, which the steps make together.
         let mut change = zone::Change::default();
         change.removed = steps
@@ -249,7 +249,7 @@ impl ConfigManager {
             Some(candidate),
         );
         // The lists that started empty, now that the zones that hold them serve.
-        emptied.log();
+        emptied.log(applying.locked());
         #[cfg(test)]
         if crashes_after(MoveCrash::Publish) {
             return crashed();

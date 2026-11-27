@@ -95,6 +95,25 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+#[cfg(debug_assertions)]
+thread_local! {
+    /// How many gates this thread holds, in a build with debug assertions.
+    static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many gates this thread holds now, in a build with debug assertions, and 0 in any other: a
+/// caller that must not wait for a gate that its own thread holds asks it first.
+#[cfg(debug_assertions)]
+pub(crate) fn held_on_this_thread() -> usize {
+    HELD.with(std::cell::Cell::get)
+}
+
+/// A build without debug assertions counts no gate.
+#[cfg(not(debug_assertions))]
+pub(crate) fn held_on_this_thread() -> usize {
+    0
+}
+
 /// Whether the applier still takes writers. Only a guard reads it and closes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Open {
@@ -121,8 +140,11 @@ impl<W> Gate<W> {
     /// Take the gate, and wait while another holder has it. A holder that panicked does not keep
     /// the next one out: the gate is taken as the panic left it.
     pub fn lock(&self) -> GateGuard<'_, W> {
+        let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg(debug_assertions)]
+        HELD.with(|held| held.set(held.get() + 1));
         GateGuard {
-            open: self.open.lock().unwrap_or_else(PoisonError::into_inner),
+            open,
             state: &self.state,
         }
     }
@@ -155,6 +177,15 @@ impl<W> GateGuard<'_, W> {
     /// Close the gate for every later holder. Nothing opens it again.
     pub fn close(&mut self) {
         *self.open = Open::Closed;
+    }
+}
+
+impl<W> Drop for GateGuard<'_, W> {
+    /// Count the gate as no longer held by this thread, in a build with debug assertions. The
+    /// mutex lets go after this, as a field drops after its struct.
+    fn drop(&mut self) {
+        #[cfg(debug_assertions)]
+        HELD.with(|held| held.set(held.get().saturating_sub(1)));
     }
 }
 

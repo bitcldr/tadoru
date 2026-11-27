@@ -109,7 +109,7 @@ impl ConfigManager {
             Err(failure) => return failed(failure.to_string()),
         };
         let swept = clock.with_limit(|limit| match limit {
-            Ok(limit) => self.sweep_at(id, held, &limit, now),
+            Ok(limit) => applying.locked().sweep_at(id, held, &limit, now),
             Err(Blocked::Gate(gate)) => ExpiryOutcome::Blocked(ClockBlock::Gate(gate)),
             Err(Blocked::Held(end)) => ExpiryOutcome::Blocked(ClockBlock::Held(end)),
             Err(Blocked::Unsampled) => ExpiryOutcome::Blocked(ClockBlock::Unsampled),
@@ -173,7 +173,9 @@ impl ConfigManager {
             Err(error) => Some(failed(error.to_string())),
         }
     }
+}
 
+impl crate::command::Locked<'_> {
     /// The sweep of zone `id` at `limit`, under the locks of the applier and of the clock: the
     /// change, the witness, the room, the checks, then the writes of `write.rs`.
     fn sweep_at(

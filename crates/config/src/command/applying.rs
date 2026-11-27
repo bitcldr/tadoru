@@ -3,13 +3,59 @@
 
 use zone::ZoneId;
 
+use crate::command::witness::book::WitnessBook;
 use crate::command::{Closed, CommandError, ConfigManager};
-use crate::gate::GateGuard;
+use crate::gate::{GateGuard, Turn};
 
 /// The state behind the gate of the applier: what a writer changes, held by aggregate. Only a
 /// turn of the held gate reaches it.
 #[derive(Default)]
-pub(in crate::command) struct Books {}
+pub(in crate::command) struct Books {
+    pub(in crate::command) witness: WitnessBook,
+}
+
+/// A manager with the turn of its own gate: what a write of a book takes. Only a hold of the gate
+/// of that manager makes one ([`Applying::locked`], [`Plain::locked`]), so it never pairs one
+/// manager with the books of another. It reads as the manager, so a method of it reaches the rest
+/// of the manager as a method of the manager does.
+#[derive(Clone, Copy)]
+pub(crate) struct Locked<'a> {
+    manager: &'a ConfigManager,
+    turn: Turn<'a, Books>,
+}
+
+impl std::ops::Deref for Locked<'_> {
+    type Target = ConfigManager;
+
+    fn deref(&self) -> &ConfigManager {
+        self.manager
+    }
+}
+
+impl<'a> Locked<'a> {
+    /// The book of the serial witness of this manager.
+    pub(in crate::command) fn witness_book(&self) -> &'a WitnessBook {
+        &self.turn.state().witness
+    }
+}
+
+/// The gate of the applier, held with no check of whether it is open, for the work of a start and
+/// of the command line with the server stopped, where no writer runs. Unlike [`Applying`], it
+/// publishes nothing and drains nothing when it goes.
+pub(in crate::command) struct Plain<'a> {
+    manager: &'a ConfigManager,
+    guard: GateGuard<'a, Books>,
+}
+
+impl Plain<'_> {
+    /// The manager with the turn of this hold.
+    pub(in crate::command) fn locked(&self) -> Locked<'_> {
+        Locked {
+            manager: self.manager,
+            turn: self.guard.turn(),
+        }
+    }
+}
 
 /// The lock of the command applier, held. A check that must run under the lock takes it as its
 /// first argument, and only [`ConfigManager::hold_applying`] makes one, from the lock of that
@@ -17,7 +63,7 @@ pub(in crate::command) struct Books {}
 /// could not tell a check under the lock from one just before it.
 pub(in crate::command) struct Applying<'a> {
     manager: &'a ConfigManager,
-    _guard: GateGuard<'a, Books>,
+    guard: GateGuard<'a, Books>,
 }
 
 /// The lock of the applier, held since a try of every result that this process owes.
@@ -39,10 +85,18 @@ pub(in crate::command) struct AfterTry<'a> {
 /// one try stands for one generation. It borrows its [`AfterTry`], so no second one is made while
 /// it lives.
 pub(in crate::command) struct Tried<'t> {
-    manager: &'t ConfigManager,
+    locked: Locked<'t>,
 }
 
 impl<'a> Applying<'a> {
+    /// The manager with the turn of this hold.
+    pub(in crate::command) fn locked(&self) -> Locked<'_> {
+        Locked {
+            manager: self.manager,
+            turn: self.guard.turn(),
+        }
+    }
+
     /// Try every result that this process owes, under this lock: one that settles goes, and one
     /// that stays owed holds its zone through the generation, which goes on and does not wait.
     /// Private, so only the two ways to take the lock with the try call it.
@@ -65,7 +119,7 @@ impl AfterTry<'_> {
             self.stopped.extend(stopped);
         }
         Tried {
-            manager: self.applying.manager,
+            locked: self.applying.locked(),
         }
     }
 
@@ -76,10 +130,15 @@ impl AfterTry<'_> {
     }
 }
 
-impl Tried<'_> {
+impl<'t> Tried<'t> {
     /// Whether this try was made under the lock of `manager`.
     pub(in crate::command) fn names(&self, manager: &ConfigManager) -> bool {
-        std::ptr::eq(self.manager, manager)
+        std::ptr::eq(self.locked.manager, manager)
+    }
+
+    /// The manager with the turn of the lock of this try.
+    pub(in crate::command) fn locked(&self) -> Locked<'t> {
+        self.locked
     }
 }
 
@@ -116,7 +175,7 @@ impl ConfigManager {
         }
         Ok(Applying {
             manager: self,
-            _guard: guard,
+            guard,
         })
     }
 
@@ -160,5 +219,30 @@ impl ConfigManager {
         self.closing
             .store(true, std::sync::atomic::Ordering::SeqCst);
         self.applier.lock().close();
+    }
+
+    /// Take the gate of the applier with no check of whether it is open, for the open of the
+    /// witness at the start and the commands of the command line with the server stopped: no
+    /// writer runs then, so it never waits. A thread that holds a gate already panics here, in a
+    /// build with debug assertions, where it would wait for itself for ever.
+    pub(in crate::command) fn hold_plain(&self) -> Plain<'_> {
+        assert_eq!(
+            crate::gate::held_on_this_thread(),
+            0,
+            "this thread holds a gate already"
+        );
+        Plain {
+            manager: self,
+            guard: self.applier.lock(),
+        }
+    }
+
+    /// Run `f` with the turn of the gate of this manager, for a test that reads or sets a book. It
+    /// checks nothing of open or closed, and publishes nothing and drains nothing. A thread that
+    /// holds a gate already panics here, where it would wait for itself for ever.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn locked_for_tests<R>(&self, f: impl FnOnce(Locked<'_>) -> R) -> R {
+        let plain = self.hold_plain();
+        f(plain.locked())
     }
 }

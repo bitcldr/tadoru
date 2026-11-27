@@ -406,6 +406,7 @@ pub use crate::command::journal::updates::{
     Replayed, UpdateDone, UpdateFailed, ZoneState, update_command,
 };
 pub use crate::command::journal::{acme, record_answer, record_change, record_submit};
+pub(crate) use applying::Locked;
 pub use payload::Payload;
 pub use prune::audit_prune::AUDIT_BATCH;
 pub use prune::journal_prune::Pruned;
@@ -592,20 +593,18 @@ pub struct ConfigManager {
     /// at its first batch, under the lock of the applier.
     ledger_frame: Mutex<Option<state::LedgerFrame>>,
     /// The serial witness and its rows, from [`ConfigManager::open_witness`] at the start of the
-    /// server (`command/witness.rs`). `None` for the command line, which never opens it.
+    /// server (`command/witness.rs`). `None` for the command line, which never opens it. It stays
+    /// out of the book of the witness: [`ConfigManager::run_serial_moves`] reads its waits before it
+    /// takes the gate for each move.
     witness: Mutex<Option<witness::Held>>,
     /// The copy of the first and the last serial of each row of the witness, which the witness
-    /// stores again at each change of its rows, so a reader takes no lock of the witness.
+    /// stores again at each change of its rows, so a reader takes no lock of the witness. It stays
+    /// out of the book of the witness, as the readers of the serials take no gate.
     /// `None` until [`ConfigManager::open_witness`].
     witness_serials: std::sync::Arc<arc_swap::ArcSwapOption<witness::Serials>>,
-    /// Each quarantine row, with its `until`, its arc of old serials and its command, by apex in
-    /// lowercased wire form, which [`ConfigManager::open_witness`] reads at the start. A leaf lock
-    /// of its own, so a publish takes no lock of the witness (`command/witness/lists.rs`).
-    whole_zone_times: Mutex<std::collections::BTreeMap<Vec<u8>, state::QuarantineRow>>,
-    /// The apexes whose new history this process said, so each says it once (`command/witness/lists.rs`).
-    histories_said: witness::lists::Said,
     /// What the start and the generations of this process found of the freeze state of each zone
-    /// that they read (`command/witness/freeze.rs`).
+    /// that they read (`command/witness/freeze.rs`). It stays out of the book of the witness: the
+    /// read of a zone through the API reads the trace of its journal, which reads this, with no gate.
     freeze_doubts: Mutex<witness::FreezeDoubts>,
     /// Whether each publish keeps the differences of its zones (`command/witness/lists.rs`).
     difference_lists: DifferenceLists,
@@ -721,8 +720,6 @@ impl ConfigManager {
             ledger_frame: Mutex::default(),
             witness: Mutex::default(),
             witness_serials: std::sync::Arc::default(),
-            whole_zone_times: Mutex::default(),
-            histories_said: witness::lists::Said::default(),
             freeze_doubts: Mutex::default(),
             difference_lists: DifferenceLists::Off,
             unwritten_failures: Mutex::default(),
@@ -2121,8 +2118,9 @@ impl ConfigManager {
                 // The list of each zone, decided against the zones that serve now, after the
                 // stops of the process took the zones that they hold (`command/witness/lists.rs`).
                 let mut emptied = witness::lists::EmptiedLists::default();
-                if let Some(listed) =
-                    self.with_lists(&snapshot.zones, witness::lists::PublishedAs::Generation)
+                if let Some(listed) = tried
+                    .locked()
+                    .with_lists(&snapshot.zones, witness::lists::PublishedAs::Generation)
                 {
                     snapshot.zones = Arc::new(listed.zones);
                     emptied = listed.emptied;
@@ -2139,7 +2137,7 @@ impl ConfigManager {
                     (None, None) => {}
                 }
                 // The lists that started empty, now that the generation serves.
-                emptied.log();
+                emptied.log(tried.locked());
 
                 // The head of the journal of a zone that this generation no longer holds goes
                 // with the zone, so a zone made again is another zone (`command/journal/updates.rs`).

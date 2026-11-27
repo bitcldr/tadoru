@@ -384,7 +384,9 @@ fn a_change_of_times_alone_keeps_the_list() {
             base,
             change: &applied.change,
         };
-        let listed = manager.with_lists(&after, how).unwrap();
+        let listed = manager
+            .locked_for_tests(|locked| locked.with_lists(&after, how))
+            .unwrap();
         live.publish_zones(Arc::new(listed.zones), |_| {});
     };
     publish(&add("t", 9), now);
@@ -450,7 +452,9 @@ fn a_change_of_notes_alone_keeps_the_list() {
         base,
         change: &change,
     };
-    let listed = manager.with_lists(&after, how).unwrap();
+    let listed = manager
+        .locked_for_tests(|locked| locked.with_lists(&after, how))
+        .unwrap();
     live.publish_zones(Arc::new(listed.zones), |_| {});
     assert_eq!(zone_of(&live, "example-test").soa().serial, serial);
     assert_eq!(list_at(&live.load().zones, "example-test"), Some(list));
@@ -613,7 +617,9 @@ fn a_journal_publish_off_its_base_walks_every_owner() {
             ),
             false => assert_eq!(publish, zone::Publish::Generation),
         }
-        let listed = manager.with_lists(&after, how).unwrap();
+        let listed = manager
+            .locked_for_tests(|locked| locked.with_lists(&after, how))
+            .unwrap();
         applies_in(&listed.zones, "example-test", &copy);
     }
 }
