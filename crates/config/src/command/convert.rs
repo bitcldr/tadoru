@@ -100,7 +100,7 @@ impl ConvertZone {
     /// each file and the new id, each field with its length, an empty list included.
     pub(super) fn hash(&self, hasher: &mut sha2::Sha256) {
         use sha2::Digest as _;
-        let field = |bytes: &[u8], hasher: &mut sha2::Sha256| super::field(bytes, hasher);
+        let field = |bytes: &[u8], hasher: &mut sha2::Sha256| super::ids::field(bytes, hasher);
         hasher.update(b"convert-zone");
         field(self.zone.as_str().as_bytes(), hasher);
         match &self.target {

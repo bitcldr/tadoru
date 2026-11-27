@@ -1405,7 +1405,7 @@ mod tests {
             refused.to_string().contains("submit_record_change"),
             "{refused}"
         );
-        let summary = crate::command::summarize(&crate::Payload::RecordChange(change.clone()));
+        let summary = crate::command::ids::summarize(&crate::Payload::RecordChange(change.clone()));
         assert_eq!(
             summary,
             format!(
@@ -1415,7 +1415,7 @@ mod tests {
         );
         let digest = |change: &RecordChange| {
             let mut hasher = sha2::Sha256::new();
-            crate::command::hash_payload(
+            crate::command::ids::hash_payload(
                 &crate::Payload::RecordChange(change.clone()),
                 &mut hasher,
             );
