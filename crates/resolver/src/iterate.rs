@@ -46,8 +46,10 @@ use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 use crate::walk::{Bound, Collected, Limits, Walk};
 use crate::wall::Wall;
 
+mod ask;
 mod group;
 
+use ask::{Entry, Fetched, Next, Round, Start, Then};
 use group::{Dropped, Fate, Group, Member};
 
 /// The port a name server listens on (RFC 1035 section 4.2).
@@ -1845,298 +1847,109 @@ impl Iteration {
         passing: Option<IpAddr>,
         deadline: Instant,
     ) -> Result<Heard, IterationError> {
-        let asked = Asked {
-            name: &asking.question.name,
-            qtype: asking.question.qtype,
-            zone: zone.apex(),
-            query,
-        };
-        // A zone another resolution found failing since this walk started is not asked either, and
-        // neither is its parent about a name inside it. The name asked is the shortened one where
-        // the query is shortened, which is the zone itself when it failed. Found by review.
-        if let Some(failed) =
-            self.delegations
-                .failing_zone(&asking.question.name, zone.apex(), StdInstant::now())
+        let mut round = Round::open(self, walk, zone, asking, query, passing)?;
+        while let Some(Next {
+            server,
+            again_alone,
+            first,
+        }) = round.next_server()
         {
-            return Err(IterationError::Unresolvable { zone: failed });
-        }
-        // Whether every server was asked, and every one stayed silent for the whole of its timeout.
-        // That is the one outcome that says the zone is down rather than this name.
-        let mut silence = Silence::new();
-        let (mut servers, led) = self.health.order_led(
-            zone,
-            self.delegations.turn(zone.apex()),
-            StdInstant::now(),
-            self.lame_interval,
-            self.family,
-        );
-        // The server passed over replied, so the zone is not silent. That holds where the order
-        // left the server out too. Found by review.
-        if passing.is_some() {
-            silence.heard();
-        }
-        let passed = |addresses: &[IpAddr]| passing.is_some_and(|from| addresses.contains(&from));
-        servers.retain(|server| !passed(&server.addresses));
-        // Where every server needs a lookup, a looked-up address is the only way in, lame or not.
-        let only_lookups = servers.iter().all(|server| server.addresses.is_empty());
-        // A reply in another case moves the walk to the next server, and the sequence that tells an
-        // attacker from a server that rewrites the case runs once, where no server answered: on
-        // the first server that mismatched. A zone with one server
-        // runs it at once. Review found the first version escalating on the last server listed,
-        // so a silent last server left the zone unresolvable.
-        let lone = servers.len() == 1;
-        let on_mismatch = match lone {
-            true => OnMismatch::Escalate,
-            false => OnMismatch::MoveOn,
-        };
-        let mut escalate: Option<(IpAddr, SocketAddr)> = None;
-        // A server of the zone sent an answer whose alias chain cannot be walked, which says why the
-        // zone failed where no server said anything useful.
-        let mut unwalkable = false;
-        // Whether a server of this zone may hear the client's subnet at all (RFC 7871 section 12.1).
-        let subnet_zone = asking.client_subnet.is_some()
-            && crate::subnet::may_carry(zone.apex(), &self.subnet_exclusions);
-        let plain = Request {
-            client_subnet: None,
-            ..asking.clone()
-        };
-        let mut plan = self.plan_for(&servers, led, walk, asking, query, subnet_zone);
-        // The members of the first exchange whose replies the walk did not read, in member order.
-        let mut lost: Vec<Lost> = Vec::new();
-        // The members of a group that a socket refusal stopped before they sent anything, the lead
-        // too. Each is asked again alone, before the next server, so a `break` out of a server and
-        // a lead already passed skip none of them. `retried` holds those asked so, and whether that
-        // retry heard a reply, which the loop reads where it meets them later.
-        let mut stopped: std::collections::VecDeque<Candidate<'_>> =
-            std::collections::VecDeque::new();
-        let mut retried: Vec<(IpAddr, bool)> = Vec::new();
-        // With `Two` or `Three`, a socket refusal is a shortage of this machine that can pass: the
-        // walk marks the address and goes on. A mark goes where its address later gets a socket.
-        // One still set at the end ends the walk with `NoSocketsLeft`, which is no failure of the
-        // network, so the zone is not marked failing. With `One`, a refusal ends the walk at once,
-        // as before.
-        let marks_refusals = self.parallel_of(walk) != Parallel::One;
-        let mut refused: Vec<IpAddr> = Vec::new();
-        let mut refused_limit: Option<usize> = None;
-        // A server with no address that leads while servers with one follow it leads on an
-        // explore turn. Its lookup gets one timeout, the price of exploring a slow server, so
-        // the servers after it still have the rest of the deadline. Found by review.
-        let exploring = servers
-            .first()
-            .is_some_and(|lead| lead.addresses.is_empty())
-            && servers.iter().any(|server| !server.addresses.is_empty());
-        // The first address of this zone whose datagram of more than 1232 bytes was lost, and the
-        // address of the one retry at 1232 once it is asked. Where every server was asked and none
-        // answered, that address is asked once more: the one exception to one whole question per
-        // address. The retry spends from the same deadline, budget and allowance, and its reply is
-        // read as any other.
-        let mut lost_large: Option<(&Name<'static>, IpAddr)> = None;
-        let mut again: Option<IpAddr> = None;
-        let mut servers = std::collections::VecDeque::from(servers);
-        let mut at = 0;
-        loop {
-            let again_alone = stopped.pop_front();
-            if let Some(member) = again_alone {
-                retried.push((member.address, false));
-            }
-            let server = match again_alone
-                .map(Candidate::alone)
-                .or_else(|| servers.pop_front())
-            {
-                Some(server) => server,
-                None => match lost_large.take() {
-                    Some((name, address)) => {
-                        again = Some(address);
-                        Server {
-                            name,
-                            addresses: vec![address],
-                        }
-                    }
-                    None => break,
-                },
-            };
-            let first = at == 0;
-            at += 1;
             let addresses = match server.addresses.is_empty() {
                 true => {
-                    let until = match exploring && first {
-                        true => deadline.min(Instant::now() + self.client.timeout()),
-                        false => deadline,
-                    };
-                    let mut found = self
+                    let until = round.lookup_until(self, first, deadline);
+                    let found = self
                         .address_of(walk, zone.apex(), server.name, deadline, until)
                         .await?;
-                    // A lookup can find an address marked lame for this zone, such as glue that
-                    // expired, or one that is down, and the order never saw it. Found by review.
-                    if !only_lookups {
-                        let now = StdInstant::now();
-                        found.retain(|address| {
-                            !self
-                                .health
-                                .lame(zone.apex(), *address, now, self.lame_interval)
-                                && !self.health.down(*address)
-                        });
-                    }
-                    found
+                    round.reachable(self, found)
                 }
                 false => server.addresses,
             };
             // A server named outside the zone shows its addresses only after the lookup.
-            if passed(&addresses) {
+            if ask::passed(passing, &addresses) {
                 continue;
             }
             let mut tried = false;
             for address in addresses {
-                let socket = self.socket(address);
-                // The retry at 1232 is the one exchange past the rule of one whole question per
-                // address below, and it can go to the half of a hedge that lost.
-                let retry = again == Some(address);
-                // The losing half of a hedge was asked already, and the hedge booked its reply, its
-                // refusal and its case when it settled. So the loop passes it here. Asking it again
-                // sent a shortened query twice. Found by review.
-                if let Some(gone) = lost.iter().find(|gone| gone.address == address && !retry) {
-                    tried = true;
-                    if !gone.heard {
+                let (socket, allowance) = match round.entry(self, walk, address, again_alone) {
+                    Entry::Pass => continue,
+                    Entry::Asked => {
+                        tried = true;
                         continue;
                     }
-                    break;
-                }
-                // A member that a socket refusal stopped was asked again alone already. Where that
-                // retry heard a reply, the server answered, so the loop goes on to the next server,
-                // as it does after a member that lost and replied.
-                if again_alone.is_none()
-                    && !retry
-                    && let Some((_, heard)) = retried.iter().find(|(at, _)| *at == address)
-                {
-                    tried = true;
-                    if *heard {
+                    Entry::Left => {
+                        tried = true;
                         break;
                     }
-                    continue;
-                }
-                // A shortened query and a whole one can carry the same name and type and still be
-                // two questions, read by two sets of rules. So only a whole one is held to one
-                // exchange per address, and a shortened one spends from the budget alone. Found by
-                // review: a shortened query otherwise stopped the walk from asking the same name
-                // whole after an alias.
-                if query == Query::Whole && walk.asked(socket, &asking.question) && !retry {
-                    continue;
-                }
-                // A shortened query with the same name, type and class spent from the same
-                // allowance, and the address may have no datagram left for the question.
-                let allowance = walk.allowance(socket, &asking.question);
-                if allowance.left(UpstreamProtocol::Udp) == 0 {
-                    BoundStep::Initial.refused();
-                    continue;
-                }
-                walk.permit().map_err(IterationError::Spent)?;
-                let now = Instant::now();
-                if now >= deadline {
-                    return Err(IterationError::DeadlineSpent);
-                }
-                let full = now + self.client.timeout();
-                let until = deadline.min(full);
+                    Entry::Ask { socket, allowance } => (socket, allowance),
+                };
+                let timing = ask::timed(self, walk, deadline)?;
                 // The first exchange of the zone can hedge. Whichever reply wins is the one the
-                // rest of this loop reads, so `address` and `socket` name the server that sent it.
-                // The budget is asked again here, because a lookup before this can have spent
-                // the room for two. Found by review.
-                // Each member of a hedge is a step: the one the walk reads here, and each other as
-                // `lose` found it, in member order, which is the order they started.
-                let mut losers: Vec<(Member, Exchanged, Outcome)> = Vec::new();
-                let mut read_at = Member::LEAD;
-                let mut no_sockets = None;
-                // Where a hedge ran: when its reply read arrived, and its place in the order the
-                // members ended, which the booking of the members that lost reads.
-                let mut hedged: Option<(StdInstant, Option<usize>)> = None;
-                let raced = match plan.take() {
-                    Some(Plan::Hedge(hedge))
-                        if hedge.lead == address && walk.permits(2).is_ok() =>
-                    {
+                // rest of this loop reads, so the address and the socket of `Fetched` name the
+                // server that sent it, not `address` and `socket`. The budget is asked again
+                // here, because a lookup before this can have spent the room for two. Found by
+                // review.
+                let raced = match round.start(self, walk, address) {
+                    Start::Hedge(hedge) => {
                         let sent = Outgoing {
                             asking,
-                            asked,
+                            asked: round.asked,
                             query,
-                            on_mismatch,
+                            on_mismatch: round.on_mismatch,
                             deadline,
                         };
                         Some(
-                            self.race(walk, &sent, (address, socket), hedge, (until, full))
-                                .await?,
+                            self.race(
+                                walk,
+                                &sent,
+                                (address, socket),
+                                hedge,
+                                (timing.until, timing.full),
+                            )
+                            .await?,
                         )
                     }
-                    // The members of a group send no client subnet: the plan holds none where one
-                    // of them could carry it.
-                    Some(Plan::Group(members))
-                        if members.first().is_some_and(|lead| lead.address == address) =>
-                    {
-                        match self.admit(walk, members, &asking.question, query) {
-                            Some((members, mut reserved)) => {
-                                let sent = Outgoing {
-                                    asking: &plain,
-                                    asked,
-                                    query,
-                                    on_mismatch,
-                                    deadline,
-                                };
-                                let raced = self
-                                    .group(walk, &sent, &members, (until, full), &mut reserved)
-                                    .await?;
-                                for (member, limit) in &raced.stopped {
-                                    if let Some(member) = members.get(member.place()) {
-                                        stopped.push_back(*member);
-                                        if !refused.contains(&member.address) {
-                                            refused.push(member.address);
-                                        }
-                                        refused_limit = Some(*limit);
-                                    }
-                                }
-                                Some(raced)
-                            }
-                            None => None,
-                        }
-                    }
-                    _ => None,
-                };
-                let (address, socket, exchange, took) = match raced {
-                    Some(raced) => {
-                        losers = raced
-                            .lost
-                            .iter()
-                            .filter_map(|(member, lost)| {
-                                lost.step.map(|(step, outcome)| (*member, step, outcome))
-                            })
-                            .collect();
-                        no_sockets = raced.no_sockets;
-                        read_at = raced.read_at;
-                        hedged = Some((raced.arrived, raced.read_arrival));
-                        lost = raced.lost.into_iter().map(|(_, lost)| lost).collect();
-                        (raced.address, raced.socket, raced.exchange, raced.took)
-                    }
-                    _ => {
-                        // A server known not to support the option does not hear the address,
-                        // and one with no record hears it once, which is the probe.
-                        let carries = subnet_zone
-                            && !self.health.subnet_unsupported(address, StdInstant::now());
-                        let sent = match carries {
-                            true => asking,
-                            false => &plain,
+                    Start::Group(members, mut reserved) => {
+                        let sent = Outgoing {
+                            asking: &round.plain,
+                            asked: round.asked,
+                            query,
+                            on_mismatch: round.on_mismatch,
+                            deadline,
                         };
+                        let raced = self
+                            .group(
+                                walk,
+                                &sent,
+                                &members,
+                                (timing.until, timing.full),
+                                &mut reserved,
+                            )
+                            .await?;
+                        round.stopped_by(&raced, &members);
+                        Some(raced)
+                    }
+                    Start::Alone => None,
+                };
+                let (fetched, exchange, step) = match raced {
+                    Some(raced) => round.fetched_of(raced),
+                    None => {
+                        let carries = round.carries(self, address);
                         let exchange = self
                             .client
                             .exchange_counted(
                                 Ask {
-                                    request: sent,
+                                    request: round.sent(carries),
                                     protocol: UpstreamProtocol::Udp,
                                     address: &UpstreamAddress::plain(socket),
-                                    deadline: until,
+                                    deadline: timing.until,
                                     recursion: Recursion::Clear,
-                                    on_mismatch,
+                                    on_mismatch: round.on_mismatch,
                                 },
                                 // A wait that no deadline of the walk cut is the one whose loss
                                 // marks its server.
                                 &Sends::within(allowance)
                                     .spending(walk.budget())
-                                    .uncut(until == full),
+                                    .uncut(timing.until == timing.full),
                             )
                             .await;
                         let exchange = match carries {
@@ -2148,18 +1961,18 @@ impl Iteration {
                                     &exchange,
                                     socket,
                                     UpstreamProtocol::Udp,
-                                    now.elapsed(),
+                                    timing.now.elapsed(),
                                 );
                                 let said = outcome_of(&exchange.reply);
                                 match self
                                     .checked_subnet(
                                         walk,
                                         asking,
-                                        &plain,
+                                        &round.plain,
                                         address,
                                         exchange,
-                                        until,
-                                        on_mismatch,
+                                        timing.until,
+                                        round.on_mismatch,
                                         allowance,
                                     )
                                     .await
@@ -2175,274 +1988,44 @@ impl Iteration {
                             }
                             false => exchange,
                         };
-                        (address, socket, exchange, now.elapsed())
+                        Fetched::alone(address, socket, exchange, timing.now.elapsed())
                     }
                 };
-                // The step of this exchange, recorded once what its reply was is known.
-                let step = Pending {
-                    read: (
-                        read_at,
-                        Exchanged::of(&exchange, socket, UpstreamProtocol::Udp, took),
-                    ),
-                    lost: losers,
-                };
-                // A refusal of the socket before anything left: the address was not asked, so the
-                // walk can ask it again.
-                let refused_unsent = exchange.used.total() == 0
-                    && matches!(exchange.reply, Err(UpstreamError::NoSocketsLeft { .. }));
-                match query {
-                    Query::Whole if marks_refusals && refused_unsent => {}
-                    Query::Whole => walk.charge(socket, &asking.question, exchange.used),
-                    Query::Shortened => walk.spend_on(socket, &asking.question, exchange.used),
-                }
-                if marks_refusals
-                    && !matches!(exchange.reply, Err(UpstreamError::NoSocketsLeft { .. }))
-                {
-                    refused.retain(|at| *at != address);
-                }
-                if again_alone.is_some_and(|member| member.address == address)
-                    && let Some((_, heard)) = retried.iter_mut().find(|(at, _)| *at == address)
-                {
-                    *heard = exchange.reply.is_ok() || replied(&exchange);
-                }
-                // The first address of the zone whose own datagram of more than 1232 bytes got no
-                // reply: the half of the exchange that the walk reads, or the half of a hedge
-                // beside it. The address is asked again at 1232 where no other is left. A half
-                // that got TC and then lost its stream lost no datagram, so it is not the one.
-                if again.is_none() && lost_large.is_none() {
-                    let gone = lost.iter().find(|gone| gone.lost_large);
-                    lost_large = match (exchange.lost_large, gone) {
-                        (true, _) => Some((server.name, address)),
-                        (false, Some(gone)) => Some((server.name, gone.address)),
-                        (false, None) => None,
-                    };
-                }
-                // The half of a hedge that lost found no socket, and this one said nothing useful.
-                if let Some(limit) = no_sockets {
-                    step.record(walk, zone.apex(), asking, outcome_of(&exchange.reply));
-                    return Err(IterationError::NoSocketsLeft { limit });
-                }
-                // The bound of the walk stopped the exchange. No other server can relieve it.
-                if spent_bound(&exchange) {
-                    step.record(walk, zone.apex(), asking, outcome_of(&exchange.reply));
-                    return Err(IterationError::Spent(Bound::Queries));
-                }
-                // The members of a hedge that lost are booked once, here, in the order they ended:
-                // a reply says the zone is not silent, a reply the rules refuse counts against the
-                // bound, and the first reply in another case is the one to escalate. The reply read
-                // is booked by the rest of this loop, once. One that lost and ended in the grace
-                // still says the zone is not silent, and nothing more: it is no refusal and no
-                // server to escalate. Before, the loop booked a member that lost only where it met
-                // its address, so a walk that returned first never booked it.
-                if let Some((_, read_arrival)) = hedged {
-                    let mut ended: Vec<(usize, Option<&Lost>)> = lost
-                        .iter()
-                        .filter_map(|gone| gone.arrival.map(|at| (at, Some(gone))))
-                        .collect();
-                    ended.extend(read_arrival.map(|at| (at, None)));
-                    ended.sort_by_key(|(at, _)| *at);
-                    for (_, gone) in ended {
-                        let Some(gone) = gone else {
-                            if matches!(exchange.reply, Err(UpstreamError::CaseMismatch { .. }))
-                                && !lone
-                                && escalate.is_none()
-                            {
-                                escalate = Some((address, socket));
-                            }
-                            continue;
-                        };
-                        if gone.heard {
-                            silence.heard();
-                        }
-                        // A member of a group that sent its datagram and then found no socket for
-                        // its stream was asked, and is marked.
-                        if marks_refusals && let Some(limit) = gone.no_sockets {
-                            if !refused.contains(&gone.address) {
-                                refused.push(gone.address);
-                            }
-                            refused_limit = Some(limit);
-                        }
-                        if gone.mismatched && !gone.in_grace && !lone && escalate.is_none() {
-                            escalate = Some((gone.address, self.socket(gone.address)));
-                        }
-                        if gone.rejected
-                            && !gone.in_grace
-                            && let Err(bound) = walk.refuse()
-                        {
-                            step.record(walk, zone.apex(), asking, outcome_of(&exchange.reply));
-                            return Err(IterationError::Spent(bound));
-                        }
-                    }
-                }
+                let booked = round.booked(
+                    self,
+                    walk,
+                    &fetched,
+                    &exchange,
+                    step,
+                    again_alone,
+                    server.name,
+                )?;
                 tried = true;
-                // A second attempt inside one exchange follows a reply: a truncated datagram, or a
-                // server that refused the OPT record. So such a server replied, whatever the second
-                // attempt did. Found by review. So did one whose second attempt the bound withheld.
-                let replied = replied(&exchange);
-                if replied {
-                    silence.heard();
+                match round.heard(self, walk, fetched, exchange, booked, &timing, server.name)? {
+                    Then::Answered(heard) => return Ok(heard),
+                    Then::NextAddress => continue,
+                    Then::NextServer => break,
                 }
-                let reply = match exchange.reply {
-                    Ok(reply) => reply,
-                    // Ours rather than the server's, so another address cannot relieve it. An
-                    // exchange whose retry found no socket after its first query left is a step.
-                    Err(UpstreamError::NoSocketsLeft { limit }) => {
-                        // The half of a hedge beside it can be a step too.
-                        step.record(walk, zone.apex(), asking, Outcome::Failed);
-                        if !marks_refusals {
-                            return Err(IterationError::NoSocketsLeft { limit });
-                        }
-                        // Marked, and the walk goes on. A read that sent nothing, such as the lead
-                        // of a group that no member answered, is asked again alone, once.
-                        if !refused.contains(&address) {
-                            refused.push(address);
-                        }
-                        refused_limit = Some(limit);
-                        if refused_unsent && !retried.iter().any(|(at, _)| *at == address) {
-                            stopped.push_back(Candidate {
-                                name: server.name,
-                                address,
-                            });
-                        }
-                        continue;
-                    }
-                    Err(error) => {
-                        step.record(walk, zone.apex(), asking, error_outcome(&error));
-                        tracing::debug!(%error, %socket, "name server did not answer");
-                        // A second attempt follows a reply, so a timeout after it is not silence.
-                        // Review found a server that truncates and then drops TCP put to rest.
-                        match (told(&error, until < full), replied) {
-                            (Told::Silence, false) => self.silent(address),
-                            (Told::Silence | Told::UselessReply, _) => {
-                                self.sample(address, self.client.timeout());
-                            }
-                            (Told::Unreachable, _) => self.health.record_failure(
-                                address,
-                                self.client.timeout(),
-                                StdInstant::now(),
-                            ),
-                            (Told::Nothing, _) => {}
-                        }
-                        match &error {
-                            // A wait the resolution's deadline cut short says nothing about the
-                            // server, and neither does a reply that arrived and did not parse.
-                            // Found by review. So does the retry at 1232: a zone is marked failing
-                            // only where the retry waited its whole time too. A server that answers
-                            // a moment past the deadline is alive.
-                            UpstreamError::TimedOut { .. } if until < full => silence.heard(),
-                            UpstreamError::Unparsable { .. } => silence.heard(),
-                            // The bound withheld a query after a reply, such as the stream after a
-                            // truncated datagram. The server replied. One that the bound stopped
-                            // before anything left says nothing.
-                            UpstreamError::Bounded { replied: true, .. } => silence.heard(),
-                            // The server replied, in another case. It is given up for this
-                            // question, and the next server gets it. The reply counts against
-                            // the refused-reply bound like any reply the rules refuse. Found by
-                            // review.
-                            UpstreamError::CaseMismatch { .. } => {
-                                silence.heard();
-                                if !lone && escalate.is_none() {
-                                    escalate = Some((address, socket));
-                                }
-                                walk.refuse().map_err(IterationError::Spent)?;
-                                break;
-                            }
-                            // A reply that did not echo the client subnet is dropped whole, and
-                            // counts as a reply the rules refuse (RFC 7871 section 11.2). So does a
-                            // refusal of EDNS where the walk validates: the server replied, and it
-                            // cannot give signatures.
-                            UpstreamError::SubnetMismatch { .. }
-                            | UpstreamError::EdnsRefused { .. } => {
-                                silence.heard();
-                                walk.refuse().map_err(IterationError::Spent)?;
-                                break;
-                            }
-                            _ => {}
-                        }
-                        continue;
-                    }
-                };
-                // The end of the exchange of the reply, and not the end of a grace after it.
-                let arrived = hedged.map_or_else(StdInstant::now, |(arrived, _)| arrived);
-                silence.heard();
-                let judged = match unwalkable_reply(&reply, asked, socket) {
-                    true => {
-                        unwalkable = true;
-                        step.record(walk, zone.apex(), asking, Outcome::Unusable);
-                        None
-                    }
-                    false => {
-                        let judged = self.judge(
-                            walk, &reply, asked, zone, asking, query, address, socket, arrived,
-                        );
-                        // A reply that ends the walk, such as one past the bound of aliases, is
-                        // a reply the walk could not use.
-                        let outcome = match &judged {
-                            Ok(judged) => read_outcome(&reply, asked, judged.as_ref()),
-                            Err(_) => Outcome::Unusable,
-                        };
-                        step.record(walk, zone.apex(), asking, outcome);
-                        judged?
-                    }
-                };
-                if let Some(step) = judged {
-                    self.sample(address, took);
-                    self.delegations.answered(zone.apex());
-                    return Ok(Heard {
-                        step,
-                        from: address,
-                        arrived,
-                    });
-                }
-                // A reply that says nothing useful is worth what silence is worth. A server that
-                // answers SERVFAIL at once was otherwise the fastest, and led nine turns in ten.
-                // Found by review.
-                self.sample(address, self.client.timeout());
-                walk.refuse().map_err(IterationError::Spent)?;
-                // The next server rather than the next address of this one. A reply is what the
-                // server holds, and asking it again at another address reads the same zone.
-                break;
             }
-            // A server this resolution did not ask, because it had no address or every address
-            // was asked already, is a server nobody knows to be down. Found by review.
-            match tried {
-                true => silence.asked(),
-                false => silence.missed(),
-            }
+            round.tally(tried);
         }
         // No server answered, and one of them replied in another case. That server gets the rest
         // of the sequence now: over TCP with a fresh case, and then in the caller's case. Silent
         // servers after it can spend the deadline first, and then the zone fails as a silent zone
         // does.
-        let escalating = escalate.and_then(|(address, socket)| {
-            let allowance = walk.allowance(socket, &asking.question);
-            match allowance.left(UpstreamProtocol::Tcp) {
-                // The rest of the case sequence goes over TCP, and the address has none left.
-                0 => {
-                    BoundStep::Case.refused();
-                    None
-                }
-                _ => Some((address, socket, allowance)),
-            }
-        });
-        if let Some((address, socket, allowance)) = escalating {
+        if let Some((address, socket, allowance)) = round.escalation(walk) {
             walk.permit().map_err(IterationError::Spent)?;
             let now = Instant::now();
             if now < deadline {
                 // The same rule for the client subnet as the first exchange, and the same checks on
                 // its reply. The first version sent `asking` whatever the zone was, and read the
                 // reply unchecked. Found by review.
-                let carries =
-                    subnet_zone && !self.health.subnet_unsupported(address, StdInstant::now());
-                let sent = match carries {
-                    true => asking,
-                    false => &plain,
-                };
+                let carries = round.carries(self, address);
                 let until = deadline.min(now + self.client.timeout());
                 let exchange = self
                     .client
                     .exchange_after_mismatch(
-                        sent,
+                        round.sent(carries),
                         &UpstreamAddress::plain(socket),
                         until,
                         Recursion::Clear,
@@ -2458,7 +2041,7 @@ impl Iteration {
                             .checked_subnet(
                                 walk,
                                 asking,
-                                &plain,
+                                &round.plain,
                                 address,
                                 exchange,
                                 until,
@@ -2478,100 +2061,12 @@ impl Iteration {
                     }
                     false => exchange,
                 };
-                walk.spend_on(socket, &asking.question, exchange.used);
-                // The rest of the case sequence, over TCP, is one exchange and one step.
-                let step = Exchanged::of(&exchange, socket, UpstreamProtocol::Tcp, now.elapsed());
-                if spent_bound(&exchange) {
-                    if let Some(step) = step {
-                        step.record(walk, zone.apex(), asking, outcome_of(&exchange.reply));
-                    }
-                    return Err(IterationError::Spent(Bound::Queries));
-                }
-                if let Err(error) = &exchange.reply
-                    && let Some(step) = step
-                {
-                    step.record(walk, zone.apex(), asking, error_outcome(error));
-                }
-                // A refusal of the socket of the escalation marks its address too, so the zone ends
-                // with no socket rather than as the network's failure.
-                if marks_refusals
-                    && let Err(UpstreamError::NoSocketsLeft { limit }) = &exchange.reply
-                {
-                    if !refused.contains(&address) {
-                        refused.push(address);
-                    }
-                    refused_limit = Some(*limit);
-                }
-                if let Ok(reply) = exchange.reply {
-                    let arrived = StdInstant::now();
-                    silence.heard();
-                    let judged = match unwalkable_reply(&reply, asked, socket) {
-                        true => {
-                            unwalkable = true;
-                            if let Some(step) = step {
-                                step.record(walk, zone.apex(), asking, Outcome::Unusable);
-                            }
-                            None
-                        }
-                        false => {
-                            let judged = self.judge(
-                                walk, &reply, asked, zone, asking, query, address, socket, arrived,
-                            );
-                            let outcome = match &judged {
-                                Ok(judged) => read_outcome(&reply, asked, judged.as_ref()),
-                                Err(_) => Outcome::Unusable,
-                            };
-                            if let Some(step) = step {
-                                step.record(walk, zone.apex(), asking, outcome);
-                            }
-                            judged?
-                        }
-                    };
-                    if let Some(step) = judged {
-                        return Ok(Heard {
-                            step,
-                            from: address,
-                            arrived,
-                        });
-                    }
-                    walk.refuse().map_err(IterationError::Spent)?;
+                if let Some(heard) = round.escalated(self, walk, exchange, address, socket, now)? {
+                    return Ok(heard);
                 }
             }
         }
-        // Every server was asked and none said anything useful, which is the network's failure.
-        // The zone is remembered as failing only where every server was asked and stayed silent. A
-        // zone that replied with nothing useful for this name can still serve the next one, and
-        // remembering it would turn one broken name into a broken zone. The mark is tied to the
-        // NS set asked, so a walk that started before a new referral arrived cannot mark the
-        // servers that referral named.
-        // A walk whose own deadline ran out on the way failed for its own reason. Reporting the
-        // zone as unresolvable caches the name as the network's failure. Found by review.
-        if Instant::now() >= deadline {
-            return Err(IterationError::DeadlineSpent);
-        }
-        // An address that a socket refusal stopped, and that never got a socket after it, leaves
-        // the zone unanswered by this machine's shortage: no failure of the network, and no mark of
-        // the zone.
-        if let Some(limit) = refused_limit
-            && !refused.is_empty()
-        {
-            return Err(IterationError::NoSocketsLeft { limit });
-        }
-        // Only the real question marks a zone. A zone silent for a shortened name can answer the
-        // whole one, and the fallback of the `relaxed` mode asks exactly that. Found by review.
-        if query == Query::Whole && silence.is_whole() && self.unflushed(walk) {
-            let now = StdInstant::now();
-            self.delegations
-                .fail(zone.apex(), zone.servers().value(), now, self.failure);
-        }
-        match unwalkable {
-            true => Err(IterationError::Unwalkable {
-                zone: zone.apex().clone(),
-            }),
-            false => Err(IterationError::Unresolvable {
-                zone: zone.apex().clone(),
-            }),
-        }
+        Err(round.unanswered(self, walk, deadline))
     }
 
     /// Leave `address` alone for `zone`, because it answered for the zone as though it did not
