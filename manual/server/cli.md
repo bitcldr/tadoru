@@ -61,6 +61,8 @@ one command's own.
 | `zone delete`       | Needs it. The server deletes the zone                           |
 | `zone enable`       | Needs it. The server turns the zone on                          |
 | `zone disable`      | Needs it. The server turns the zone off                         |
+| `zone convert`      | Needs it. The server changes the kind of the zone               |
+| `zone refresh`      | Needs it. The server refreshes the stub zone                    |
 | `zone export`       | Works. It asks the server for the zone at its head              |
 | `zone checkpoint`   | Works. The server makes the checkpoint at once                  |
 | `zone import`       | Works. The server imports the master file. `--merge` needs the server running |
@@ -655,6 +657,8 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone delete` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone enable` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone disable` | A zone, by its directory under `zones/`         | none                                                                     |
+| `zone convert` | A zone, by its directory under `zones/`        | `--kind`, `--name-server`, `--address`, `--serial`, `--primary`, `--server`, `--id`, `--check` |
+| `zone refresh` | A stub zone, by its directory under `zones/`   | none                                                                     |
 | `zone export` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone import` | A zone, and a master file or `-` for standard input | `--name`, `--serial`, `--replace`, `--merge`, `--replace-sets`        |
 | `zone checkpoint` | A zone, by its directory under `zones/`      | none                                                                     |
@@ -962,6 +966,43 @@ command is stopped, run it again:
 - A change that the server has not settled when it answers can have landed. The refusal says so,
   and `zone list` shows whether it did. These commands send no `Idempotency-Key`, so the advice of
   the server to send the same key again does not apply to them.
+
+`zone convert` changes the kind of a zone of the running server in one revision: a primary becomes
+a stub, a stub becomes a primary, and a stub changes between its servers and its primaries. The zone
+keeps its apex. `--kind` is `primary` or `stub`, and a stub that changes its source names `stub`
+again. The options are the keys of `POST /api/zones/{id}/convert`. A primary takes `--name-server`,
+`--address` and `--serial`. A stub
+takes `--primary` once for each primary, an address with a port or without one, or `--server` once
+for each server of a static stub, as `NAME` or `NAME=ADDRESS,ADDRESS`. `--id` moves the zone to a
+new id in the same revision. The command sends the keys that you gave, and the server refuses a key
+that the new kind does not take. It reads the zone first and sends the convert against the entity
+tag of that read, so a change that landed in between is refused. It sends an `Idempotency-Key` of
+its own run. A 503, a lost answer and a 500 that the server keeps no row of go again with the same
+key, up to four tries, so a try after one that landed gets its answer. It prints the revision, the
+command that the server recorded, and the keys of the old `zone.toml` that went over (`carried`)
+and that were dropped (`dropped`). `--check` asks the server to check the convert as its save
+would, with no read and no key, prints the same lists, and changes nothing. It also says where the
+convert would change nothing because it landed already, and where the answer is provisional
+because a zone owes a result. A zone that holds the journal of a primary, a frozen primary, and a
+zone that is of the kind already are refused with the words of the server. Where the answer of a
+convert is lost, `zone list` shows whether the zone is a primary or a stub, and `GET
+/api/zones/{id}` shows the source of a stub, static or learned, as `stub.source`. A run again that
+finds the kind already is refused with that note.
+
+`zone refresh` asks a stub zone that learns its servers from primaries to ask them now, before its
+timers do. The server starts a refresh at most once a minute for a zone, counted from the start of
+the last try. The command prints whether the ask started a refresh (`started`), whether one runs
+(`running`), whether the zone waits for a free place (`queued`), and the time from which an ask
+can start one (`next refresh at`). `GET /api/zones/{id}` shows the result, as `stub.last_try`. A
+primary holds its own records and needs no refresh, so it is refused. A static stub and a stub that
+is turned off are refused too. A task that is busy or that does not follow
+the zone yet is refused too, and nothing starts, so run the command again. The command sends no key.
+
+```bash
+tadoru zone convert lab --kind stub --primary 192.0.2.1 --check
+tadoru zone convert lab --kind stub --primary 192.0.2.1
+tadoru zone refresh lab
+```
 
 `zone checkpoint` writes the updates of the journal of a zone into its `records.zone`, as a new
 revision. The server makes such a checkpoint on its own once the journal of a zone passes its

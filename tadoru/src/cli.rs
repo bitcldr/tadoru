@@ -8519,6 +8519,628 @@ mod tests {
         );
     }
 
+    /// The JSON body of a request that the fake server kept.
+    fn json_of(request: &str) -> serde_json::Value {
+        serde_json::from_str(&request[request.find("\r\n\r\n").unwrap() + 4..]).unwrap()
+    }
+
+    /// A 200 answer of the fake server with this JSON body.
+    fn json_ok(body: serde_json::Value) -> String {
+        http(
+            "200 OK",
+            "Content-Type: application/json\r\n",
+            &body.to_string(),
+        )
+    }
+
+    /// The `If-Match` of a request the fake server kept, lowercased.
+    fn if_match_of(request: &str) -> Option<String> {
+        request
+            .to_ascii_lowercase()
+            .lines()
+            .find_map(|line| line.strip_prefix("if-match: ").map(str::to_owned))
+    }
+
+    use super::zone_command::zone_convert as zc;
+
+    fn convert_to(kind: zc::ConvertKind) -> zc::Convert {
+        zc::Convert {
+            kind,
+            name_server: None,
+            addresses: Vec::new(),
+            serial: None,
+            primaries: Vec::new(),
+            servers: Vec::new(),
+            id: None,
+        }
+    }
+
+    /// A fake server that answers the read of the zone with an entity tag, and every other request
+    /// with `answer`.
+    fn zone_server_of(
+        dir: &Path,
+        answer: impl Fn(&str) -> String + Send + 'static,
+    ) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+        fake_server_of(dir, move |request| {
+            if request.starts_with("GET ") {
+                http(
+                    "200 OK",
+                    "Content-Type: application/json\r\nETag: \"7-abc\"\r\n",
+                    "{}",
+                )
+            } else {
+                answer(request)
+            }
+        })
+    }
+
+    fn converted_json() -> serde_json::Value {
+        serde_json::json!({"revision": 12, "command": "convert-zone-lab", "zone": "lab",
+                           "carried": ["enabled"], "dropped": ["transfer"]})
+    }
+
+    /// One run of a convert with no wait between tries, on the fake server of `dir`.
+    fn run_convert(dir: &Path, convert: &zc::Convert, check: bool) -> Result<String, String> {
+        let server = super::answering(&fake_roots(dir)).unwrap().unwrap();
+        let id = zone::ZoneId::new("lab").unwrap();
+        let body = zc::convert_body(convert)?;
+        let waits = super::zone_change::Waits {
+            floor: std::time::Duration::ZERO,
+            cap: std::time::Duration::from_secs(1),
+        };
+        zc::run(&server, &id, convert, &body, check, waits, &mut |_| {})
+    }
+
+    fn refused(status: u16, kind: &str, detail: &str) -> crate::socket::Answer {
+        crate::socket::Answer {
+            status,
+            tag: None,
+            retry_after: None,
+            body: serde_json::json!({"type": format!("/problems/{kind}"), "title": "t",
+                                     "detail": detail})
+            .to_string(),
+        }
+    }
+
+    /// `zone convert` reads the zone, then sends `POST /api/zones/{id}/convert` against the tag of
+    /// that read, under a key of its run, and prints the revision, the command and the lists.
+    #[test]
+    fn a_convert_reads_the_zone_and_sends_the_convert_against_its_tag() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = zone_server_of(dir.path(), |_| json_ok(converted_json()));
+        let mut convert = convert_to(zc::ConvertKind::Stub);
+        convert.primaries = vec![String::from("192.0.2.1"), String::from("192.0.2.2:5353")];
+        zc::convert_zone(&fake_roots(dir.path()), "lab", &convert, false)
+            .expect("a convert that lands");
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 2, "{requests:?}");
+        assert!(
+            requests[0]
+                .to_ascii_lowercase()
+                .starts_with("get http://localhost/api/zones/lab "),
+            "{}",
+            requests[0]
+        );
+        let post = requests[1].to_ascii_lowercase();
+        assert!(
+            post.starts_with("post http://localhost/api/zones/lab/convert "),
+            "{post}"
+        );
+        assert_eq!(if_match_of(&requests[1]).as_deref(), Some("\"7-abc\""));
+        let key = key_of(&requests[1]).expect("a key");
+        assert!(key.starts_with("zone-convert-") && key.len() == 45, "{key}");
+        assert_eq!(
+            json_of(&requests[1]),
+            serde_json::json!({"kind": "stub", "primaries": ["192.0.2.1", "192.0.2.2:5353"]})
+        );
+        let id = zone::ZoneId::new("lab").unwrap();
+        let said =
+            zc::converted_said(&id, zc::ConvertKind::Stub, &converted_json().to_string()).unwrap();
+        assert_eq!(
+            said,
+            "converted zone lab to a stub as revision 12\ncommand: convert-zone-lab\n\
+             carried: enabled\ndropped: transfer"
+        );
+        let moved = serde_json::json!({"revision": 3, "command": "c", "zone": "lab2",
+                                       "carried": [], "dropped": []});
+        let said = zc::converted_said(&id, zc::ConvertKind::Primary, &moved.to_string()).unwrap();
+        assert!(
+            said.starts_with("converted zone lab as lab2 to a primary as revision 3")
+                && said.ends_with("carried: none\ndropped: none"),
+            "{said}"
+        );
+        let said =
+            zc::converted_said(&id, zc::ConvertKind::Primary, "{}").expect_err("no revision");
+        assert!(
+            said.contains("cannot read") && said.contains("{}"),
+            "{said}"
+        );
+    }
+
+    /// A 503 `still-writing` goes again with the same key and the same tag, and the second try's
+    /// answer is the answer of the run. A try that never settles stops after the tries, and says
+    /// that the convert can have landed.
+    #[test]
+    fn a_convert_goes_again_with_the_same_key_after_a_503() {
+        let dir = tempfile::tempdir().unwrap();
+        let posts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&posts);
+        let seen = zone_server_of(dir.path(), move |_| {
+            match counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => problem("503 Service Unavailable", "still-writing", "still writing"),
+                _ => json_ok(converted_json()),
+            }
+        });
+        let said = run_convert(dir.path(), &convert_to(zc::ConvertKind::Stub), false)
+            .expect("the second try lands");
+        assert!(said.starts_with("converted zone lab"), "{said}");
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 3, "{requests:?}");
+        let (first, second) = (&requests[1], &requests[2]);
+        assert!(key_of(first).is_some());
+        assert_eq!(key_of(first), key_of(second));
+        assert_eq!(if_match_of(first), if_match_of(second));
+        assert_eq!(
+            first[first.find("\r\n\r\n").unwrap()..],
+            second[second.find("\r\n\r\n").unwrap()..]
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let seen = zone_server_of(dir.path(), |_| {
+            problem("503 Service Unavailable", "still-writing", "still writing")
+        });
+        let said = run_convert(dir.path(), &convert_to(zc::ConvertKind::Stub), false)
+            .expect_err("a server that never settles");
+        assert!(
+            said.contains("can have landed")
+                && said.contains("4 tries")
+                && said.contains("`GET /api/zones/lab` shows its stub source"),
+            "{said}"
+        );
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(
+            requests.len(),
+            1 + super::zone_change::CHANGE_TRIES,
+            "{requests:?}"
+        );
+        let keys: std::collections::BTreeSet<_> = requests[1..].iter().map(|r| key_of(r)).collect();
+        assert_eq!(keys.len(), 1, "one key for every try");
+    }
+
+    /// A refusal of a convert after a try that lost its answer says that the convert can have
+    /// landed, and a refusal of the read is the words of the server alone.
+    #[test]
+    fn a_refusal_after_a_lost_answer_says_that_the_convert_can_have_landed() {
+        let id = zone::ZoneId::new("lab").unwrap();
+        let frozen = refused(409, "zone-frozen", "zone lab is frozen");
+        let said = zc::convert_refused(&frozen, &id, false, zc::Sent::Convert);
+        assert_eq!(said, "zone lab is frozen");
+        let said = zc::convert_refused(&frozen, &id, false, zc::Sent::Lost);
+        assert!(
+            said.starts_with(
+                "zone lab is frozen. An earlier try of this run got no settled answer"
+            ) && said.contains("can have landed"),
+            "{said}"
+        );
+        let broken = refused(500, "storage", "the write failed");
+        let said = zc::convert_refused(&broken, &id, false, zc::Sent::Lost);
+        assert!(
+            said.starts_with("the write failed. The server answered 500, so the convert can")
+                && !said.contains("lost"),
+            "{said}"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        fake_server_of(dir.path(), |_| {
+            problem("404 Not Found", "not-found", "no zone lab")
+        });
+        let said = run_convert(dir.path(), &convert_to(zc::ConvertKind::Stub), false)
+            .expect_err("a read that is refused");
+        assert_eq!(said, "no zone lab");
+        // With a new id, the 404 of the read carries the note of a convert that can have landed.
+        let mut moved = convert_to(zc::ConvertKind::Stub);
+        moved.id = Some(String::from("lab2"));
+        let said = run_convert(dir.path(), &moved, false).expect_err("a read that is refused");
+        assert!(
+            said.starts_with(
+                "no zone lab. A convert of zone lab to the new id sent before can have landed"
+            ),
+            "{said}"
+        );
+    }
+
+    /// The options of a convert make the keys of a primary and the objects of a static stub, and
+    /// a server written wrong is refused before a request goes.
+    #[test]
+    fn a_convert_body_holds_the_keys_that_the_options_gave() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = zone_server_of(dir.path(), |_| json_ok(converted_json()));
+        let mut convert = convert_to(zc::ConvertKind::Primary);
+        convert.name_server = Some(String::from("ns.lab.test"));
+        convert.addresses = vec!["192.0.2.53".parse().unwrap()];
+        convert.serial = Some(String::from("date"));
+        zc::convert_zone(&fake_roots(dir.path()), "lab", &convert, false).unwrap();
+        let mut stub = convert_to(zc::ConvertKind::Stub);
+        stub.servers = vec![
+            String::from("ns1.far.test."),
+            String::from("ns.lab.test.=192.0.2.1,2001:db8::1"),
+        ];
+        zc::convert_zone(&fake_roots(dir.path()), "lab", &stub, false).unwrap();
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 4, "{requests:?}");
+        assert_eq!(
+            json_of(&requests[1]),
+            serde_json::json!({"kind": "primary", "name_server": "ns.lab.test",
+                               "addresses": ["192.0.2.53"], "serial": "date"})
+        );
+        assert_eq!(
+            json_of(&requests[3]),
+            serde_json::json!({"kind": "stub", "servers": [
+                {"name": "ns1.far.test."},
+                {"name": "ns.lab.test.", "addresses": ["192.0.2.1", "2001:db8::1"]}]})
+        );
+        for bad in ["=192.0.2.1", "ns.=nowhere"] {
+            let mut wrong = convert_to(zc::ConvertKind::Stub);
+            wrong.servers = vec![bad.to_owned()];
+            let said = zc::convert_zone(&fake_roots(dir.path()), "lab", &wrong, false)
+                .expect_err("a server written wrong");
+            assert!(said.contains("--server"), "{said}");
+        }
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            4,
+            "no request for a wrong server"
+        );
+    }
+
+    /// `zone convert --check` sends `POST /api/zones/{id}/convert/check` with no read, no key and
+    /// no `If-Match`, and says that nothing changed, with the lists of the answer.
+    #[test]
+    fn a_convert_check_goes_to_the_check_route_and_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = zone_server_of(dir.path(), |_| {
+            json_ok(serde_json::json!({
+                "zone": "lab", "unchanged": false, "results_owed": false,
+                "carried": ["enabled"], "dropped": ["serial"],
+            }))
+        });
+        let convert = convert_to(zc::ConvertKind::Stub);
+        zc::convert_zone(&fake_roots(dir.path()), "lab", &convert, true)
+            .expect("a check that passes");
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        let post = requests[0].to_ascii_lowercase();
+        assert!(
+            post.starts_with("post http://localhost/api/zones/lab/convert/check "),
+            "{post}"
+        );
+        assert!(
+            !post.contains("if-match") && !post.contains("idempotency-key"),
+            "{post}"
+        );
+        assert_eq!(json_of(&requests[0]), serde_json::json!({"kind": "stub"}));
+        let id = zone::ZoneId::new("lab").unwrap();
+        let kind = zc::ConvertKind::Stub;
+        let said = zc::checked_said(
+            &id,
+            kind,
+            &serde_json::json!({"zone": "lab", "unchanged": false, "results_owed": true,
+                                "carried": ["enabled"], "dropped": []})
+            .to_string(),
+        )
+        .unwrap();
+        assert!(
+            said.starts_with("zone lab can be converted to a stub. Nothing was changed\n")
+                && said.contains("carried: enabled\ndropped: none")
+                && said.contains("provisional"),
+            "{said}"
+        );
+        let said = zc::checked_said(
+            &id,
+            kind,
+            &serde_json::json!({"zone": "lab", "unchanged": true, "results_owed": false,
+                                "command": "convert-x", "revision": 9,
+                                "carried": [], "dropped": []})
+            .to_string(),
+        )
+        .unwrap();
+        assert!(
+            said.contains("would change nothing")
+                && said.contains("as command convert-x at revision 9"),
+            "{said}"
+        );
+    }
+
+    /// The words of a refusal of a convert, and the notes: the kind of a stub, the 404 and the
+    /// `zone-exists` of a new id only where `--id` names one, `still-writing`, the check that runs
+    /// again, and a result that a check owes.
+    #[test]
+    fn a_convert_refused_prints_the_words_and_the_notes() {
+        use zc::Sent::{Check, Convert};
+        let id = zone::ZoneId::new("lab").unwrap();
+        let note = |answer: &crate::socket::Answer, moved, sent| {
+            zc::convert_refused(answer, &id, moved, sent)
+        };
+        let same = refused(422, "same-kind", "zone lab is a stub already");
+        let said = note(&same, false, Convert);
+        assert!(
+            said.starts_with("zone lab is a stub already.")
+                && said.contains("`tadoru zone list` shows a primary or a stub")
+                && said.contains("`GET /api/zones/lab`")
+                && said.contains("stub.source"),
+            "{said}"
+        );
+        let missing = refused(404, "not-found", "no zone lab");
+        assert_eq!(note(&missing, false, Convert), "no zone lab");
+        let said = note(&missing, true, Convert);
+        assert!(
+            said.contains("to the new id sent before can have landed"),
+            "{said}"
+        );
+        let exists = refused(409, "zone-exists", "zone lab2 exists");
+        assert_eq!(note(&exists, false, Convert), "zone lab2 exists");
+        let said = note(&exists, true, Convert);
+        assert!(
+            said.contains("to the new id sent before can have landed"),
+            "{said}"
+        );
+        // A 503 of a convert goes again, so only a check reaches the note of a moving
+        // configuration.
+        let moving = refused(503, "configuration-moving", "the configuration is moving");
+        assert_eq!(note(&moving, false, Convert), "the configuration is moving");
+        let said = note(&moving, false, Check);
+        assert!(
+            said.contains("Nothing was checked")
+                && said.contains("checks again")
+                && !said.contains("sends the convert"),
+            "{said}"
+        );
+        let stale = refused(409, "stale-revision", "the revision moved");
+        let said = note(&stale, false, Convert);
+        assert!(said.contains("reads the zone again"), "{said}");
+        let owed = crate::socket::Answer {
+            status: 422,
+            tag: None,
+            retry_after: None,
+            body: serde_json::json!({"type": "/problems/invalid-zone", "title": "t",
+                                     "detail": "no name server", "results_owed": true})
+            .to_string(),
+        };
+        let said = note(&owed, false, Check);
+        assert!(
+            said.starts_with("no name server. ") && said.contains("provisional"),
+            "{said}"
+        );
+        assert_eq!(note(&owed, false, Convert), "no name server");
+    }
+
+    /// A refusal that the server gives through the socket reaches the caller, for a convert and
+    /// for a check.
+    #[test]
+    fn a_convert_refused_by_the_server_prints_its_words() {
+        let dir = tempfile::tempdir().unwrap();
+        zone_server_of(dir.path(), |_| {
+            problem(
+                "422 Unprocessable Entity",
+                "same-kind",
+                "zone lab is a stub already",
+            )
+        });
+        let convert = convert_to(zc::ConvertKind::Stub);
+        for check in [false, true] {
+            let said = zc::convert_zone(&fake_roots(dir.path()), "lab", &convert, check)
+                .expect_err("the same kind");
+            assert!(said.starts_with("zone lab is a stub already."), "{said}");
+        }
+    }
+
+    /// With no server a convert and a refresh say so, and an id that is not a zone id, in the path
+    /// or in `--id`, is refused before a request goes.
+    #[test]
+    fn convert_and_refresh_need_a_server_and_an_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let convert = convert_to(zc::ConvertKind::Stub);
+        let said = zc::convert_zone(&fake_roots(dir.path()), "lab", &convert, false)
+            .expect_err("no server");
+        assert!(
+            said.contains("no server is answering") && said.contains("`tadoru zone convert` works"),
+            "{said}"
+        );
+        let said = zc::refresh_zone(&fake_roots(dir.path()), "lab").expect_err("no server");
+        assert!(
+            said.contains("no server is answering") && said.contains("`tadoru zone refresh` works"),
+            "{said}"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let seen = zone_server_of(dir.path(), |_| json_ok(converted_json()));
+        let said = zc::convert_zone(&fake_roots(dir.path()), "../x", &convert, false)
+            .expect_err("a bad id");
+        assert!(said.contains("../x is not a zone id"), "{said}");
+        let mut bad_new = convert_to(zc::ConvertKind::Stub);
+        bad_new.id = Some(String::from("A/b"));
+        let said = zc::convert_zone(&fake_roots(dir.path()), "lab", &bad_new, false)
+            .expect_err("a bad new id");
+        assert!(said.contains("A/b is not a zone id"), "{said}");
+        let said = zc::refresh_zone(&fake_roots(dir.path()), "../x").expect_err("a bad id");
+        assert!(said.contains("../x is not a zone id"), "{said}");
+        assert!(seen.lock().unwrap().is_empty(), "no request for a bad id");
+    }
+
+    /// `zone refresh` sends `POST /api/zones/{id}/refresh` with `{}`, no key and no `If-Match`, and
+    /// prints what the ask did, with the time of the next one.
+    #[test]
+    fn a_refresh_sends_an_empty_object_and_prints_what_the_ask_did() {
+        let dir = tempfile::tempdir().unwrap();
+        let seen = fake_server(dir.path(), |_| {
+            http(
+                "202 Accepted",
+                "Content-Type: application/json\r\n",
+                &serde_json::json!({"zone": "corp", "started": true, "running": true,
+                                    "queued": false, "next_refresh_at": 1_795_680_060})
+                .to_string(),
+            )
+        });
+        zc::refresh_zone(&fake_roots(dir.path()), "corp").expect("an ask that the task took");
+        let requests = seen.lock().unwrap().clone();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        let post = requests[0].to_ascii_lowercase();
+        assert!(
+            post.starts_with("post http://localhost/api/zones/corp/refresh "),
+            "{post}"
+        );
+        assert!(
+            !post.contains("if-match") && !post.contains("idempotency-key"),
+            "{post}"
+        );
+        assert_eq!(json_of(&requests[0]), serde_json::json!({}));
+        let id = zone::ZoneId::new("corp").unwrap();
+        let said = zc::refreshed_said(
+            &id,
+            r#"{"zone":"corp","started":true,"running":true,"queued":false,"next_refresh_at":1795680060}"#,
+        )
+        .unwrap();
+        assert!(
+            said.starts_with("asked zone corp to refresh: a refresh started\n")
+                && said.contains("started: true\nrunning: true\nqueued: false\n")
+                && said.contains(&format!("next refresh at: {}", super::when(1_795_680_060))),
+            "{said}"
+        );
+        let said = zc::refreshed_said(
+            &id,
+            r#"{"zone":"corp","started":false,"running":false,"queued":true}"#,
+        )
+        .unwrap();
+        assert!(
+            said.contains("waits for a free one")
+                && said.contains("queued: true")
+                && !said.contains("next refresh at"),
+            "{said}"
+        );
+        let said = zc::refreshed_said(
+            &id,
+            r#"{"zone":"corp","started":false,"running":false,"queued":false,"next_refresh_at":5}"#,
+        )
+        .unwrap();
+        assert!(said.contains("under a minute old"), "{said}");
+        assert!(zc::refreshed_said(&id, "[]").is_err());
+    }
+
+    /// A refresh that the server refuses prints its words. A static stub gets the way to a stub
+    /// that learns its servers, a primary is told that it needs no refresh, and a task that is busy
+    /// or a zone that is not followed yet says to ask again.
+    #[test]
+    fn a_refresh_refused_prints_the_words_of_the_server() {
+        let id = zone::ZoneId::new("lab").unwrap();
+        let said = zc::refresh_refused(
+            &refused(
+                409,
+                "zone-kind",
+                "lab is a static stub, whose servers are in its records.zone",
+            ),
+            &id,
+        );
+        assert!(
+            said.starts_with("lab is a static stub")
+                && said.contains("tadoru zone convert lab --kind stub --primary ADDRESS"),
+            "{said}"
+        );
+        let said = zc::refresh_refused(
+            &refused(
+                409,
+                "zone-kind",
+                "lab is a primary zone, which holds its own records",
+            ),
+            &id,
+        );
+        assert!(
+            said.contains("needs no refresh") && !said.contains("zone convert"),
+            "{said}"
+        );
+        for kind in ["zone-pending", "refresh-busy"] {
+            let said = zc::refresh_refused(&refused(409, kind, "not followed yet"), &id);
+            assert_eq!(
+                said,
+                "not followed yet. Nothing started: run this again in a moment"
+            );
+        }
+        assert_eq!(
+            zc::refresh_refused(&refused(404, "not-found", "no zone lab"), &id),
+            "no zone lab"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        fake_server(dir.path(), |_| {
+            problem(
+                "503 Service Unavailable",
+                "refresh-busy",
+                "the refresh task did not answer",
+            )
+        });
+        let said = zc::refresh_zone(&fake_roots(dir.path()), "lab").expect_err("a busy task");
+        assert!(
+            said.starts_with("the refresh task did not answer.") && said.contains("run this again"),
+            "{said}"
+        );
+    }
+
+    /// The two commands parse their words, and refuse a kind that is not one, a serial scheme that
+    /// is not one, and a convert with no kind.
+    #[test]
+    fn the_convert_and_refresh_commands_parse() {
+        #[derive(clap::Parser)]
+        struct Probe {
+            #[command(subcommand)]
+            command: super::ZoneCommand,
+        }
+        use clap::Parser as _;
+        let parses = |words: &[&str]| {
+            Probe::try_parse_from(std::iter::once("probe").chain(words.iter().copied()))
+        };
+        assert!(parses(&["refresh", "corp"]).is_ok());
+        assert!(parses(&["refresh"]).is_err());
+        assert!(
+            parses(&[
+                "convert",
+                "lab",
+                "--kind",
+                "stub",
+                "--primary",
+                "192.0.2.1",
+                "--check"
+            ])
+            .is_ok()
+        );
+        assert!(
+            parses(&[
+                "convert",
+                "lab",
+                "--kind",
+                "primary",
+                "--name-server",
+                "ns.lab.test",
+                "--address",
+                "192.0.2.53",
+                "--serial",
+                "date",
+                "--id",
+                "lab2"
+            ])
+            .is_ok()
+        );
+        assert!(
+            parses(&[
+                "convert",
+                "lab",
+                "--kind",
+                "stub",
+                "--server",
+                "ns.far.test."
+            ])
+            .is_ok()
+        );
+        assert!(parses(&["convert", "lab"]).is_err());
+        assert!(parses(&["convert", "lab", "--kind", "cache"]).is_err());
+        assert!(parses(&["convert", "lab", "--kind", "primary", "--serial", "nope"]).is_err());
+    }
+
     /// A change that the server has not settled says that it can have landed and that
     /// `tadoru zone list` shows whether it did, rather than leaving the advice of a key that this
     /// command does not send. A change refused because the configuration kept moving says that

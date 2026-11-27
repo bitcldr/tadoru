@@ -9,6 +9,8 @@ use super::{
     random_key, revision_of, revision_of_tag, say, submit_payload, when, whoami,
 };
 
+pub(in crate::cli) mod zone_convert;
+
 /// What a zone command asks for.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum ZoneCommand {
@@ -249,6 +251,67 @@ pub enum ZoneCommand {
     /// It needs the server running. It sends the revision that it read, so a change that landed
     /// in between is refused rather than overwritten.
     Disable {
+        /// The zone, by the name of its directory under `zones/`.
+        #[arg(value_name = "ZONE")]
+        zone: String,
+    },
+    /// Change the kind of a zone of the running server, or the source of a stub.
+    ///
+    /// A primary becomes a stub, a stub becomes a primary, and a stub changes between its servers
+    /// and its primaries. The zone keeps its apex, and moves to a new id with `--id`.
+    ///
+    /// The options are the keys of `POST /api/zones/{id}/convert`, which are those of
+    /// `POST /api/zones` for the new kind, other than the name. A primary takes `--name-server`,
+    /// `--address` and `--serial`. A stub takes `--primary` for a stub that learns its servers, or
+    /// `--server` for a stub that holds a list of them. The server keeps the keys of the old
+    /// `zone.toml` that the new kind takes, and the command prints those that went over and those
+    /// that were dropped. With `--check` the server checks the convert as its save would, and
+    /// changes nothing. It needs the server running. It reads the zone first and sends the
+    /// convert against that read, so a change that landed in between is refused.
+    Convert {
+        /// The zone, by the name of its directory under `zones/`.
+        #[arg(value_name = "ZONE")]
+        zone: String,
+        /// The kind of the zone after the change. A stub that changes its source names `stub`.
+        #[arg(long, value_enum)]
+        kind: zone_convert::ConvertKind,
+        /// The name server of the NS record of a primary. Left out, `zones.name_server` of
+        /// `server.toml`.
+        #[arg(long, value_name = "HOST")]
+        name_server: Option<String>,
+        /// An address of the name server of a primary, where it is inside the zone. Give it once
+        /// for each address.
+        #[arg(long = "address", value_name = "ADDRESS")]
+        addresses: Vec<std::net::IpAddr>,
+        /// How the server moves the serial of a primary.
+        #[arg(
+            long,
+            value_name = "SCHEME",
+            value_parser = clap::builder::PossibleValuesParser::new(config::zone_defaults::SERIAL_WORDS)
+        )]
+        serial: Option<String>,
+        /// A primary of a stub that learns its servers: an address, with a port after it or none
+        /// for 53. Give it once for each primary.
+        #[arg(long = "primary", value_name = "ADDRESS")]
+        primaries: Vec<String>,
+        /// A server of a stub that holds a list of them, as `NAME` or `NAME=ADDRESS,ADDRESS`, where
+        /// the addresses are those of a server inside the zone. Give it once for each server.
+        #[arg(long = "server", value_name = "SERVER")]
+        servers: Vec<String>,
+        /// A new id for the zone, the name of its directory under `zones/`.
+        #[arg(long, value_name = "ID")]
+        id: Option<String>,
+        /// Check the convert and print what it would do, and change nothing.
+        #[arg(long)]
+        check: bool,
+    },
+    /// Ask a stub zone that learns its servers from primaries to refresh now, before its timers.
+    ///
+    /// The server starts a refresh at most once a minute for a zone, and the command prints what
+    /// the ask did: whether it started a refresh, whether one runs, whether the zone waits for a
+    /// free place, and when the next ask can start one. `GET /api/zones/{id}` shows the result, as
+    /// `stub.last_try`. It needs the server running.
+    Refresh {
         /// The zone, by the name of its directory under `zones/`.
         #[arg(value_name = "ZONE")]
         zone: String,
@@ -534,6 +597,35 @@ pub fn zone(
         ZoneCommand::Disable { zone } => (
             "disable",
             roots().and_then(|roots| turn_zone(&roots, &zone, false)),
+        ),
+        ZoneCommand::Convert {
+            zone,
+            kind,
+            name_server,
+            addresses,
+            serial,
+            primaries,
+            servers,
+            id,
+            check,
+        } => (
+            "convert",
+            roots().and_then(|roots| {
+                let convert = zone_convert::Convert {
+                    kind,
+                    name_server,
+                    addresses,
+                    serial,
+                    primaries,
+                    servers,
+                    id,
+                };
+                zone_convert::convert_zone(&roots, &zone, &convert, check)
+            }),
+        ),
+        ZoneCommand::Refresh { zone } => (
+            "refresh",
+            roots().and_then(|roots| zone_convert::refresh_zone(&roots, &zone)),
         ),
         ZoneCommand::Clock {
             what: ZoneClockCommand::Resume,
