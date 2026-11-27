@@ -67,7 +67,13 @@ export function StubSource({ draft, onDraft, missing, idPrefix }: StubSourceProp
           <FieldDescription id={`${id}-primaries-help`}>{t("zones.stub.primariesHelp")}</FieldDescription>
         </Field>
       ) : (
-        <StubServers draft={draft} onDraft={onDraft} idPrefix={idPrefix} missing={missing} />
+        <StubServers
+          apex={draft.name}
+          servers={draft.servers}
+          onServers={(servers) => onDraft({ ...draft, servers })}
+          idPrefix={idPrefix}
+          missing={missing}
+        />
       )}
       <p className="text-muted-foreground text-sm">{t("zones.stub.defaults")}</p>
     </>

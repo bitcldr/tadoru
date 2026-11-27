@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import type { Problem } from "@/lib/api/problem"
 import { problemText } from "@/lib/feedback/problem-message"
-import { type Check, checkLines, type CheckTone } from "@/lib/drafts/check"
+import { type Check, type CheckLine, checkLines, type CheckTone } from "@/lib/drafts/check"
 import type { ListChange } from "@/lib/drafts/list-changes"
 import { placeOfProblem } from "@/lib/drafts/problems"
 import { reviewFooter, takesDone } from "@/lib/form-close"
@@ -91,6 +91,26 @@ const TONES: Record<CheckTone, { icon: RemixiconComponentType; color: string }> 
   ochre: { icon: RiTimeFill, color: "text-ochre" },
 }
 
+// The lines of a check of the server above a review, each with the icon and
+// the color of its tone, in one live region. No line draws nothing.
+export function CheckLines({ lines }: { lines: readonly CheckLine[] }) {
+  const { t } = useTranslation()
+  if (lines.length === 0) return null
+  return (
+    <div role="status" className="flex flex-col gap-1">
+      {lines.map((item) => {
+        const { icon: Icon, color } = TONES[item.tone]
+        return (
+          <p key={item.phrase.key} className="flex items-center gap-2 text-sm">
+            <Icon aria-hidden className={`size-4 shrink-0 ${color}`} />
+            {t(item.phrase.key, item.phrase.values)}
+          </p>
+        )
+      })}
+    </div>
+  )
+}
+
 // "Review and save" and its review in the form drawer: one line for
 // each change of each list, by entry, and the line about the comments of
 // the file. "Save changes" sends the list. A refusal at a place shows the
@@ -140,19 +160,7 @@ export function ListsReview(props: ReviewProps) {
       >
         <div className="flex min-h-0 flex-1 flex-col">
           <FormDrawerBody className="gap-3">
-            {lines.length > 0 ? (
-              <div role="status" className="flex flex-col gap-1">
-                {lines.map((item) => {
-                  const { icon: Icon, color } = TONES[item.tone]
-                  return (
-                    <p key={item.phrase.key} className="flex items-center gap-2 text-sm">
-                      <Icon aria-hidden className={`size-4 shrink-0 ${color}`} />
-                      {t(item.phrase.key, item.phrase.values)}
-                    </p>
-                  )
-                })}
-              </div>
-            ) : null}
+            <CheckLines lines={lines} />
             {above ? <RefusalLines problem={above} /> : null}
             {/* Why "Save changes" waits, above the list, so it is in view. */}
             {unknown ? <p className="text-ochre text-sm">{t("settings.unknown")}</p> : null}

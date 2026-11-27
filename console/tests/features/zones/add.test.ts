@@ -5,13 +5,13 @@ import { test } from "node:test"
 import {
   addBody,
   addEdited,
-  addServer,
   type AddDraft,
   MAX_SERVERS,
+  withMoreServers,
+  withoutServer,
+  withServerRow,
   missingAddress,
-  removeServer,
   serversBody,
-  withServer,
   EMPTY_ADD,
   keepPending,
   pendingAfterSend,
@@ -237,12 +237,12 @@ test("missingAddress counts a row of spaces as no address", () => {
 test("the rows of the servers start with one, grow to eight and keep the last one", () => {
   let draft = CORP
   assert.equal(draft.servers.length, 1)
-  assert.equal(removeServer(draft, 0).servers.length, 1)
-  for (let count = 0; count < 10; count += 1) draft = addServer(draft)
+  assert.equal(withoutServer(draft.servers, 0).length, 1)
+  for (let count = 0; count < 10; count += 1) draft = { ...draft, servers: withMoreServers(draft.servers) }
   assert.equal(draft.servers.length, MAX_SERVERS)
-  draft = withServer(draft, 1, { name: "dc2.corp.example" })
-  assert.equal(removeServer(draft, 0).servers[0]?.name, "dc2.corp.example")
-  assert.equal(removeServer(draft, 0).servers.length, MAX_SERVERS - 1)
+  draft = { ...draft, servers: withServerRow(draft.servers, 1, { name: "dc2.corp.example" }) }
+  assert.equal(withoutServer(draft.servers, 0)[0]?.name, "dc2.corp.example")
+  assert.equal(withoutServer(draft.servers, 0).length, MAX_SERVERS - 1)
 })
 
 test("a change of source gives a new key", () => {
@@ -303,10 +303,16 @@ test("each field of the Add form that the user sees counts as a change", () => {
 })
 
 test("a server row counts as a change, also an empty row that the user added", () => {
-  assert.equal(addEdited(withServer(EMPTY_ADD, 0, { name: "dc1.corp.example" })), true)
-  assert.equal(addEdited(withServer(EMPTY_ADD, 0, { addresses: "10.0.0.1" })), true)
-  assert.equal(addEdited(addServer(EMPTY_ADD)), true)
-  assert.equal(addEdited(removeServer(addServer(EMPTY_ADD), 1)), false)
+  assert.equal(
+    addEdited({ ...EMPTY_ADD, servers: withServerRow(EMPTY_ADD.servers, 0, { name: "dc1.corp.example" }) }),
+    true,
+  )
+  assert.equal(
+    addEdited({ ...EMPTY_ADD, servers: withServerRow(EMPTY_ADD.servers, 0, { addresses: "10.0.0.1" }) }),
+    true,
+  )
+  assert.equal(addEdited({ ...EMPTY_ADD, servers: withMoreServers(EMPTY_ADD.servers) }), true)
+  assert.equal(addEdited({ ...EMPTY_ADD, servers: withoutServer(withMoreServers(EMPTY_ADD.servers), 1) }), false)
 })
 
 test("a change that the user takes back is no change", () => {
@@ -322,8 +328,20 @@ test("a change that the user takes back is no change", () => {
   const fromFile: AddDraft = { ...EMPTY_ADD, records: "file" }
   assert.equal(addEdited({ ...fromFile, records: "defaults" }), false)
   // "Servers that you list", a server typed, then erased, then "Learned".
-  const listed = withServer({ ...stub, source: "listed" }, 0, { name: "dc1.corp.example" })
-  assert.equal(addEdited({ ...withServer(listed, 0, { name: "" }), kind: "primary", source: "learned" }), false)
+  const listed = {
+    ...stub,
+    source: "listed" as const,
+    servers: withServerRow(stub.servers, 0, { name: "dc1.corp.example" }),
+  }
+  assert.equal(
+    addEdited({
+      ...listed,
+      servers: withServerRow(listed.servers, 0, { name: "" }),
+      kind: "primary",
+      source: "learned",
+    }),
+    false,
+  )
 })
 
 test("a kept choice with text in a hidden field is still a change", () => {

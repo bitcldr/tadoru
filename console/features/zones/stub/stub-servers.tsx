@@ -6,12 +6,14 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
-import { type AddDraft, addServer, MAX_SERVERS, removeServer, withServer } from "@/features/zones/add"
+import { MAX_SERVERS, type ServerRow, withMoreServers, withoutServer, withServerRow } from "@/features/zones/add"
 import { insideZone, oneLabel } from "@/features/zones/view"
 
 type StubServersProps = {
-  draft: AddDraft
-  onDraft: (draft: AddDraft) => void
+  // The apex of the zone, which tells a server inside the zone.
+  apex: string
+  servers: readonly ServerRow[]
+  onServers: (servers: ServerRow[]) => void
   // The id prefix of the fields, so the dialog can move the focus to the
   // Addresses field of a row that it refuses.
   idPrefix: string
@@ -27,9 +29,8 @@ export function addressesIdOf(idPrefix: string, index: number): string {
 // The rows of the servers of a static stub. A row has a Name, and Addresses
 // where the name is inside the zone. After an add or a remove, the focus goes
 // to a Name field, so a keyboard user does not lose the place.
-export function StubServers({ draft, onDraft, idPrefix, missing }: StubServersProps) {
+export function StubServers({ apex, servers, onServers, idPrefix, missing }: StubServersProps) {
   const { t } = useTranslation()
-  const { servers, name: apex } = draft
   const focusRow = useRef<number | null>(null)
   useEffect(() => {
     if (focusRow.current === null) return
@@ -56,7 +57,7 @@ export function StubServers({ draft, onDraft, idPrefix, missing }: StubServersPr
                 <Input
                   id={nameId}
                   value={row.name}
-                  onChange={(event) => onDraft(withServer(draft, index, { name: event.target.value }))}
+                  onChange={(event) => onServers(withServerRow(servers, index, { name: event.target.value }))}
                   autoComplete="off"
                   spellCheck={false}
                   aria-describedby={`${nameId}-help${suggestion === null ? "" : ` ${nameId}-hint`}`}
@@ -69,7 +70,7 @@ export function StubServers({ draft, onDraft, idPrefix, missing }: StubServersPr
                     aria-label={t("zones.stub.removeServer", { number })}
                     onClick={() => {
                       focusRow.current = Math.min(index, servers.length - 2)
-                      onDraft(removeServer(draft, index))
+                      onServers(withoutServer(servers, index))
                     }}
                   >
                     <RiCloseLine aria-hidden />
@@ -89,7 +90,7 @@ export function StubServers({ draft, onDraft, idPrefix, missing }: StubServersPr
                 <Textarea
                   id={addressesId}
                   value={row.addresses}
-                  onChange={(event) => onDraft(withServer(draft, index, { addresses: event.target.value }))}
+                  onChange={(event) => onServers(withServerRow(servers, index, { addresses: event.target.value }))}
                   rows={2}
                   spellCheck={false}
                   autoComplete="off"
@@ -115,7 +116,7 @@ export function StubServers({ draft, onDraft, idPrefix, missing }: StubServersPr
           className="self-start"
           onClick={() => {
             focusRow.current = servers.length
-            onDraft(addServer(draft))
+            onServers(withMoreServers(servers))
           }}
         >
           <RiAddLine aria-hidden data-icon="inline-start" />

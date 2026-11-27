@@ -152,21 +152,20 @@ export function lines(text: string): string[] {
     .filter((line) => line !== "")
 }
 
-// The draft with one more empty server row, up to the most that the server takes.
-export function addServer(draft: AddDraft): AddDraft {
-  if (draft.servers.length >= MAX_SERVERS) return draft
-  return { ...draft, servers: [...draft.servers, EMPTY_SERVER] }
+// The rows with one more empty server row, up to the most that the server
+// takes.
+export function withMoreServers(servers: readonly ServerRow[]): ServerRow[] {
+  return servers.length >= MAX_SERVERS ? [...servers] : [...servers, EMPTY_SERVER]
 }
 
-// The draft without the server row at `index`. The last row stays.
-export function removeServer(draft: AddDraft, index: number): AddDraft {
-  if (draft.servers.length <= 1) return draft
-  return { ...draft, servers: draft.servers.filter((_, at) => at !== index) }
+// The rows without the row at `index`. The last row stays.
+export function withoutServer(servers: readonly ServerRow[], index: number): ServerRow[] {
+  return servers.length <= 1 ? [...servers] : servers.filter((_, at) => at !== index)
 }
 
-// The draft with the row at `index` changed.
-export function withServer(draft: AddDraft, index: number, change: Partial<ServerRow>): AddDraft {
-  return { ...draft, servers: draft.servers.map((row, at) => (at === index ? { ...row, ...change } : row)) }
+// The rows with the row at `index` changed.
+export function withServerRow(servers: readonly ServerRow[], index: number, change: Partial<ServerRow>): ServerRow[] {
+  return servers.map((row, at) => (at === index ? { ...row, ...change } : row))
 }
 
 // The servers of the body: a row with an empty name goes, and so do the

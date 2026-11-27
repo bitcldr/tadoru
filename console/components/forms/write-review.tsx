@@ -2,9 +2,10 @@ import { type ReactNode, useEffect, useId, useRef } from "react"
 import { useTranslation } from "react-i18next"
 
 import { FormDrawer, FormDrawerBody, FormDrawerCancel, FormDrawerFooter } from "@/components/forms/form-drawer"
-import { RefusalLines } from "@/components/forms/list-parts"
+import { CheckLines, RefusalLines } from "@/components/forms/list-parts"
 import { Button } from "@/components/ui/button"
 import type { Problem } from "@/lib/api/problem"
+import type { CheckLine } from "@/lib/drafts/check"
 import { placeOfProblem, type ProblemPlace } from "@/lib/drafts/problems"
 import { problemText } from "@/lib/feedback/problem-message"
 import { reviewFooter, takesDone } from "@/lib/form-close"
@@ -39,7 +40,9 @@ export type WriteRefusal = {
 // The line of an unknown outcome or of a stale read. "Read again" follows the
 // line of an unknown outcome. The focus moves to the line when its key
 // changes (errorKey), not at each render.
-export type WriteNotice = { phrase: Phrase; onReadAgain?: () => void }
+// `busy` holds "Read again" off while the read that it asked for runs. The
+// button keeps the focus then.
+export type WriteNotice = { phrase: Phrase; onReadAgain?: () => void; busy?: boolean }
 
 // Where the review sits. After a form, it takes the place of the form in the
 // drawer of the form. The page gives that drawer the title "Review your
@@ -76,6 +79,10 @@ type WriteReviewProps = {
   blocked: Phrase | null
   refusal: WriteRefusal | null
   notice: WriteNotice | null
+  // The lines of the dry run of a write that has one, such as a change of
+  // the kind of a zone: the answer of the check, first. A write with no dry
+  // run gives none.
+  check?: readonly CheckLine[]
   onSend: () => void
 }
 
@@ -85,8 +92,10 @@ type WriteReviewProps = {
 // unknown outcome or of a stale read in ochre, then the change as one item
 // of a bordered list, with its facts under it. A refusal that names a field
 // shows under the line of the change. The focus moves to a refusal and to
-// the line of an unknown outcome as they come. No route of these has a dry
-// run, so the review shows no line about a check. While the write sends, its
+// the line of an unknown outcome as they come. A write with a dry run, such
+// as a change of the kind of a zone, gives the lines of its check, which show
+// first. The other writes have none, so their review shows no line about a
+// check. While the write sends, its
 // button says "Saving", "Back" is off, and nothing closes the drawer. A
 // refusal keeps the button on, so a fix of the cause can send again.
 export function WriteReview({ from, ...props }: WriteReviewProps) {
@@ -124,6 +133,7 @@ type ViewProps = {
 
 function ReviewView({ review, onBack }: ViewProps) {
   const { line, facts, notes = [], action, destructive = false, sending, blocked, refusal, notice, onSend } = review
+  const { check = [] } = review
   const { t } = useTranslation()
   const id = useId()
   const ids = { refusal: `${id}-refusal`, notice: `${id}-notice`, change: `${id}-change` }
@@ -147,6 +157,7 @@ function ReviewView({ review, onBack }: ViewProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <FormDrawerBody className="gap-3">
+        <CheckLines lines={check} />
         {above ? (
           <div id={ids.refusal} tabIndex={-1} className="outline-none">
             {above.phrase === null && !above.lines?.length && !above.places?.length ? (
@@ -165,7 +176,18 @@ function ReviewView({ review, onBack }: ViewProps) {
               {t(notice.phrase.key, notice.phrase.values)}
             </p>
             {notice.onReadAgain ? (
-              <Button type="button" variant="outline" size="sm" disabled={sending} onClick={notice.onReadAgain}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="aria-disabled:opacity-50"
+                disabled={sending}
+                // A busy button keeps the focus, so it is marked off and takes
+                // no click, and is not disabled, which would drop the focus.
+                aria-disabled={notice.busy === true ? true : undefined}
+                aria-busy={notice.busy === true ? true : undefined}
+                onClick={notice.busy === true ? undefined : notice.onReadAgain}
+              >
                 {t("settings.readAgain")}
               </Button>
             ) : null}
