@@ -434,6 +434,7 @@ pub(crate) fn running_bytes_of(
             // names the file and the way out, and no path of the state root, which is not the
             // caller's to know. Review found the path in the answer and no way out.
             tracing::error!(
+                target: "api::routes",
                 error = %error.logged(),
                 file = name,
                 revision,
@@ -495,7 +496,7 @@ pub(crate) fn clients_file_on(
 ) -> Result<config::raw::Clients, axum::response::Response> {
     let contents = running_bytes_of(config, SettingsFile::Clients, revision)?;
     clients_file_of(&contents).map_err(|error| {
-        tracing::error!(%error, file = config::clients::FILE, revision, "a running file does not read");
+        tracing::error!(target: "api::routes", %error, file = config::clients::FILE, revision, "a running file does not read");
         unreadable(
             config::clients::FILE,
             revision,
@@ -912,7 +913,7 @@ async fn create_account(
     };
     match made {
         Ok(Ok(account)) => {
-            tracing::info!(by = %caller.name, user = %name, role = %role.label(), "an account was made");
+            tracing::info!(target: "api::routes", by = %caller.name, user = %name, role = %role.label(), "an account was made");
             (StatusCode::CREATED, Json(AccountRow::from(&account))).into_response()
         }
         // A name another account holds arrives as a refusal from the store, which
@@ -1027,7 +1028,7 @@ async fn patch_account(
         // that had happened, whenever somebody removed the account in between, and it
         // could answer with another request's state. Found by review.
         Ok(Ok(state::Changed::Applied(changed))) => {
-            tracing::info!(by = %caller.name, user = %changed.name, "an account changed");
+            tracing::info!(target: "api::routes", by = %caller.name, user = %changed.name, "an account changed");
             Json(AccountRow::from(&changed)).into_response()
         }
         Ok(Ok(state::Changed::Missing)) => no_such_account(&account.name).into_response(),
@@ -1109,7 +1110,7 @@ async fn delete_account(
     };
     match removed {
         Ok(Ok(state::Removed::Applied(_))) => {
-            tracing::info!(by = %caller.name, user = %account.name, "an account was removed");
+            tracing::info!(target: "api::routes", by = %caller.name, user = %account.name, "an account was removed");
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(Ok(state::Removed::Missing)) => no_such_account(&account.name).into_response(),
@@ -1629,9 +1630,9 @@ async fn still_carried(state: &ApiState, columns: Vec<query_log::Column>) -> Vec
                     // a fault of the count, and the open logs its own failure, so no warning
                     // here.
                     if matches!(error, state::StoreError::Starting | state::StoreError::Off) {
-                        tracing::debug!(%error, "the query log cannot count what it carries now");
+                        tracing::debug!(target: "api::routes", %error, "the query log cannot count what it carries now");
                     } else {
-                        tracing::warn!(%error, "could not count what the query log still carries");
+                        tracing::warn!(target: "api::routes", %error, "could not count what the query log still carries");
                     }
                     Some(StillStored {
                         column: QueryColumn::from(column),
@@ -1642,7 +1643,7 @@ async fn still_carried(state: &ApiState, columns: Vec<query_log::Column>) -> Vec
             })
             .collect(),
         Err(error) => {
-            tracing::warn!(error = %crate::problem::ended(&error), "the count of what the query log carries did not finish");
+            tracing::warn!(target: "api::routes", error = %crate::problem::ended(&error), "the count of what the query log carries did not finish");
             Vec::new()
         }
     }
@@ -1972,14 +1973,14 @@ async fn setup(
         }
         // A stranger who holds no token reads these answers, so the cause goes to the log.
         Ok(Err(error)) => {
-            tracing::error!(%error, "the setup token could not be read");
+            tracing::error!(target: "api::routes", %error, "the setup token could not be read");
             return failed_setup("The setup token could not be read").into_response();
         }
         Err(problem) if problem.status == StatusCode::SERVICE_UNAVAILABLE.as_u16() => {
             return problem.into_response();
         }
         Err(problem) => {
-            tracing::error!(detail = %problem.detail, "the setup token could not be read");
+            tracing::error!(target: "api::routes", detail = %problem.detail, "the setup token could not be read");
             return failed_setup("The setup token could not be read").into_response();
         }
     }
@@ -2026,7 +2027,7 @@ async fn setup(
         if redeemed.is_some()
             && let Err(error) = setup_token::forget(&root, &auth)
         {
-            tracing::warn!(%error, "the setup token was redeemed and its file stayed");
+            tracing::warn!(target: "api::routes", %error, "the setup token was redeemed and its file stayed");
         }
         Ok(redeemed)
     })
@@ -2040,10 +2041,11 @@ async fn setup(
             // review.
             match &set_up {
                 state::SetUp::Created(account) => {
-                    tracing::info!(user = %account.name, "the first administrator was created");
+                    tracing::info!(target: "api::routes", user = %account.name, "the first administrator was created");
                 }
                 state::SetUp::Mended(account) => {
                     tracing::info!(
+                        target: "api::routes",
                         user = %account.name,
                         "the setup token set the password of an administrator nobody could log in as"
                     );
@@ -2066,7 +2068,7 @@ async fn setup(
         }
         Ok(Err(refusal)) => unwritten_setup(refusal).into_response(),
         Err(error) => {
-            tracing::error!(error = %crate::problem::ended(&error), "the credential of the first administrator could not be written");
+            tracing::error!(target: "api::routes", error = %crate::problem::ended(&error), "the credential of the first administrator could not be written");
             failed_setup("The credential could not be written").into_response()
         }
     }
@@ -2080,15 +2082,15 @@ fn unwritten_setup(refusal: Refusal) -> Problem {
             Problem::store("The credential could not be written", &error)
         }
         Refusal::Store(error) => {
-            tracing::error!(%error, "the credential of the first administrator could not be written");
+            tracing::error!(target: "api::routes", %error, "the credential of the first administrator could not be written");
             failed_setup("The credential could not be written")
         }
         Refusal::Hashing(problem) => {
-            tracing::error!(%problem, "the password of the first administrator could not be hashed");
+            tracing::error!(target: "api::routes", %problem, "the password of the first administrator could not be hashed");
             failed_setup("The password could not be hashed")
         }
         Refusal::Damaged(problem) => {
-            tracing::error!(%problem, "a stored password verifier could not be read");
+            tracing::error!(target: "api::routes", %problem, "a stored password verifier could not be read");
             failed_setup("The stored password could not be read")
         }
     }
@@ -2131,7 +2133,7 @@ async fn setup_state(State(state): State<ApiState>) -> axum::response::Response 
         Ok(Ok(answer)) => Json(answer).into_response(),
         // A stranger reads this answer, so the cause goes to the log and not to the detail.
         Ok(Err(error)) => {
-            tracing::error!(%error, "the state of setup could not be read");
+            tracing::error!(target: "api::routes", %error, "the state of setup could not be read");
             unreadable_setup().into_response()
         }
         // The budget of the read ran out, which names no cause either.
@@ -2139,7 +2141,7 @@ async fn setup_state(State(state): State<ApiState>) -> axum::response::Response 
             problem.into_response()
         }
         Err(problem) => {
-            tracing::error!(detail = %problem.detail, "the state of setup could not be read");
+            tracing::error!(target: "api::routes", detail = %problem.detail, "the state of setup could not be read");
             unreadable_setup().into_response()
         }
     }
@@ -2288,14 +2290,14 @@ async fn log_in(
         Ok(Ok(account)) => account,
         // A stranger reads these answers, so the cause goes to the log.
         Ok(Err(error)) => {
-            tracing::error!(%error, "the account of a login could not be read");
+            tracing::error!(target: "api::routes", %error, "the account of a login could not be read");
             return failed_login("The account could not be read").into_response();
         }
         Err(problem) if problem.status == StatusCode::SERVICE_UNAVAILABLE.as_u16() => {
             return problem.into_response();
         }
         Err(problem) => {
-            tracing::error!(detail = %problem.detail, "the account of a login could not be read");
+            tracing::error!(target: "api::routes", detail = %problem.detail, "the account of a login could not be read");
             return failed_login("The account could not be read").into_response();
         }
     };
@@ -2349,6 +2351,7 @@ async fn log_in(
         // typed name is in no line.
         Ok(Err(Checked::Damaged { account, problem })) => {
             tracing::error!(
+                target: "api::routes",
                 %account,
                 %problem,
                 "a stored password verifier is not one this build can read"
@@ -2356,7 +2359,7 @@ async fn log_in(
             None
         }
         Err(error) => {
-            tracing::error!(error = %crate::problem::ended(&error), "the account of a login could not be read");
+            tracing::error!(target: "api::routes", error = %crate::problem::ended(&error), "the account of a login could not be read");
             return failed_login("The account could not be read").into_response();
         }
     };
@@ -2372,6 +2375,7 @@ async fn log_in(
         // unknown name" where it found none.
         let uid = from.map(|local| local.uid);
         tracing::info!(
+            target: "api::routes",
             ?door,
             client = address.map(tracing::field::display),
             uid,
@@ -2429,11 +2433,11 @@ async fn log_in(
             .into_response();
         }
         Ok(Err(error)) => {
-            tracing::error!(%error, "the session of a login could not be started");
+            tracing::error!(target: "api::routes", %error, "the session of a login could not be started");
             return failed_login("The session could not be started").into_response();
         }
         Err(error) => {
-            tracing::error!(error = %crate::problem::ended(&error), "the task that starts the session of a login did not finish");
+            tracing::error!(target: "api::routes", error = %crate::problem::ended(&error), "the task that starts the session of a login did not finish");
             return failed_login("The session could not be started").into_response();
         }
     }
@@ -3317,7 +3321,7 @@ async fn queries(
         match std::sync::Arc::clone(&state.scanning).try_acquire_owned() {
             Ok(permit) => Some(permit),
             Err(_) => {
-                tracing::debug!("a read of the query log waits for a place");
+                tracing::debug!(target: "api::routes", "a read of the query log waits for a place");
                 let taking = std::sync::Arc::clone(&state.scanning).acquire_owned();
                 match tokio::time::timeout(crate::SCANNING_WAIT, taking).await {
                     Ok(Ok(permit)) => Some(permit),
@@ -3537,6 +3541,7 @@ async fn redact(
     match done {
         Ok(Ok((rows, still_carried))) => {
             tracing::warn!(
+                target: "api::routes",
                 by = %caller.name,
                 column = column.label(),
                 rows,
@@ -3813,7 +3818,7 @@ async fn set_password(
             if let Some(attempt) = attempt {
                 attempt.succeeded();
             }
-            tracing::info!(by = %caller.name, user = %account.name, "a password was set");
+            tracing::info!(target: "api::routes", by = %caller.name, user = %account.name, "a password was set");
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(Ok(Changed::Stored(state::Replaced::Missing))) => {
@@ -4030,7 +4035,7 @@ async fn create_token(
         }
     }
 
-    tracing::info!(user = %caller.name, id = %presented.id, "an API token was created");
+    tracing::info!(target: "api::routes", user = %caller.name, id = %presented.id, "an API token was created");
     Json(Created {
         id: presented.id,
         token: whole.expose().to_string(),
@@ -4101,7 +4106,7 @@ async fn revoke_token(
     };
     match revoked {
         Ok(Ok(_)) => {
-            tracing::info!(user = %caller.name, %id, "an API token was revoked");
+            tracing::info!(target: "api::routes", user = %caller.name, %id, "an API token was revoked");
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(Err(error)) => Problem::storage("The token could not be revoked", error).into_response(),
@@ -4349,6 +4354,7 @@ fn changed_of(row: &state::Recorded) -> Option<config::changes::Changes> {
         Ok(changes) => Some(changes),
         Err(error) => {
             tracing::warn!(
+                target: "api::routes",
                 command = %row.id,
                 error = %error.logged(),
                 "what a revision changed does not read, so its row says nothing"

@@ -7,16 +7,17 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use axum::body::Body;
-use axum::http::Request;
+use axum::http::{Request, StatusCode};
 
-use super::tests::{call, signed};
+use super::tests::{call, redeem_as, signed};
 
 /// The target that the events of these files keep.
 const TARGET: &str = "api::routes";
 
-/// The files under `src/` whose events keep [`TARGET`]: the files that the routes of `routes.rs`
+/// The files under `src/` whose events keep [`TARGET`]: `routes.rs` and the files that its routes
 /// moved into. Each one must be there and hold at least one event.
 const FILES: &[&str] = &[
+    "routes.rs",
     "routes/blocking_sources.rs",
     "routes/blocking_state.rs",
     "routes/health.rs",
@@ -181,4 +182,79 @@ async fn the_line_of_an_asked_refresh_carries_the_target_of_routes() {
         ),
         [TARGET]
     );
+}
+
+/// The lines that a served router writes for the accounts and the tokens carry the target
+/// `api::routes`, and no other. Break: drop the literal target of any one of these events, once its
+/// route lives in a file of its own.
+#[tokio::test]
+async fn the_lines_of_the_accounts_and_the_tokens_carry_the_target_of_routes() {
+    let (kept, _guard) = crate::testing::capture_as(true);
+    let (_dir, router, _) = super::tests::served();
+    let made = json("POST", "/api/accounts", r#"{"name":"bob","role":"viewer"}"#);
+    let (status, body) = call(&router, made).await;
+    assert!(status.is_success(), "{status} {body}");
+    assert_eq!(targets_of(&kept, "an account was made"), [TARGET]);
+    let made: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let account = format!("/api/accounts/{}", made["id"].as_str().unwrap());
+    let password = format!("{account}/password");
+    let steps = [
+        (
+            json("PATCH", &account, r#"{"display":"Bob"}"#),
+            "an account changed",
+        ),
+        (
+            json(
+                "PUT",
+                &password,
+                r#"{"password":"a long enough passphrase"}"#,
+            ),
+            "a password was set",
+        ),
+        (bare("DELETE", &account), "an account was removed"),
+        (
+            json("POST", "/api/tokens", r#"{"label":"a script"}"#),
+            "an API token was created",
+        ),
+    ];
+    let mut token = String::new();
+    for (request, message) in steps {
+        let (status, body) = call(&router, request).await;
+        assert!(status.is_success(), "{message}: {status} {body}");
+        if message == "an API token was created" {
+            let created: serde_json::Value = serde_json::from_str(&body).unwrap();
+            token = created["id"].as_str().unwrap().to_owned();
+        }
+        assert_eq!(targets_of(&kept, message), [TARGET], "{message}");
+    }
+    let (status, body) = call(&router, bare("DELETE", &format!("/api/tokens/{token}"))).await;
+    assert!(status.is_success(), "{status} {body}");
+    assert_eq!(targets_of(&kept, "an API token was revoked"), [TARGET]);
+}
+
+/// The lines of a setup and of a failed login carry the target `api::routes`. Break: drop the
+/// literal target of either event, once its route lives in a file of its own.
+#[tokio::test]
+async fn the_lines_of_a_setup_and_a_login_carry_the_target_of_routes() {
+    let (kept, _guard) = crate::testing::capture_as(true);
+    let (_dir, state, _manager, token) = crate::testing::fresh();
+    let router = crate::testing::router(state, crate::Door::Socket);
+    let (status, body) = call(&router, redeem_as(&token, "alice")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        targets_of(&kept, "the first administrator was created"),
+        [TARGET]
+    );
+
+    let login = Request::builder()
+        .method("POST")
+        .uri("/api/session")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"user":"alice","password":"not the passphrase"}"#,
+        ))
+        .unwrap();
+    let (status, body) = call(&router, login).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(targets_of(&kept, "a login failed"), [TARGET]);
 }
