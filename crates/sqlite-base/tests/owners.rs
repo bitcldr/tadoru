@@ -140,7 +140,7 @@ const SITES: &[(&str, &str, Role)] = &[
         Role::Owner("telemetry.sqlite"),
     ),
     (
-        "crates/query-log/src/lib.rs",
+        "crates/query-log/src/writer/opening.rs",
         "open_in_thread",
         Role::Owner("telemetry.sqlite"),
     ),

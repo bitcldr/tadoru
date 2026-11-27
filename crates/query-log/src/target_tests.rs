@@ -54,7 +54,7 @@ fn only_tests(path: &Path) -> bool {
 
 /// The files under `src/` that were parts of `src/lib.rs`, which keep its target, so that a line of the
 /// query log keeps the target that an operator reads and filters on. Each one must be there.
-const SPLIT_OF_LIB: &[&str] = &["prune/rows.rs"];
+const SPLIT_OF_LIB: &[&str] = &["prune/rows.rs", "writer.rs", "writer/opening.rs"];
 
 /// The target of the events of a file: `state::telemetry` for `src/lib.rs` and for its parts in
 /// [`SPLIT_OF_LIB`], and else `state::telemetry::` and its path under `src/`, its directories joined
