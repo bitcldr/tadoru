@@ -827,8 +827,8 @@ mod tests {
         let (_dir, manager, live) = served_with(None, Some(preflight));
         let add = update(&[], &[("a", &address(1))]);
         assert_eq!(answered(&manager, vec![request(add)]).await.len(), 1);
-        manager.set_checkpoint_limits_for_tests(0, u64::MAX);
-        manager.note_due_for_tests(&home());
+        config::set_checkpoint_limits_for_tests(&manager, 0, u64::MAX);
+        config::note_due_for_tests(&manager, &home());
         armed.store(true, std::sync::atomic::Ordering::SeqCst);
         let before = live.revision();
 
@@ -1027,8 +1027,8 @@ mod tests {
         let (dir, manager, live) = served(Some(hook));
         let add = update(&[], &[("a", &address(1))]);
         assert_eq!(answered(&manager, vec![request(add)]).await.len(), 1);
-        manager.set_checkpoint_limits_for_tests(0, u64::MAX);
-        manager.note_due_for_tests(&zone::ZoneId::new("home-arpa").unwrap());
+        config::set_checkpoint_limits_for_tests(&manager, 0, u64::MAX);
+        config::note_due_for_tests(&manager, &zone::ZoneId::new("home-arpa").unwrap());
         let before = live.revision();
         (dir, manager, live, before, held, release, entered)
     }

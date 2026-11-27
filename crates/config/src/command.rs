@@ -378,6 +378,7 @@ mod held_rescue;
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod held_walk;
+mod hooks;
 mod journal;
 mod judge;
 #[cfg(test)]
@@ -411,6 +412,8 @@ pub use crate::command::journal::updates::{
 };
 pub use crate::command::journal::{acme, record_answer, record_change, record_submit};
 pub(in crate::command) use applying::Locked;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use hooks::{note_due_for_tests, publish_view_for_tests, set_checkpoint_limits_for_tests};
 pub use payload::Payload;
 pub use prune::audit_prune::AUDIT_BATCH;
 pub use prune::journal_prune::Pruned;

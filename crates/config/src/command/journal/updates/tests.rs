@@ -3859,7 +3859,7 @@ fn the_tick_refuses_an_owed_zone_before_it_reads_the_revision() {
     manager
         .submit_update(command("u1", add("a", 1)), 100)
         .unwrap();
-    manager.note_due_for_tests(&example_test());
+    crate::note_due_for_tests(&manager, &example_test());
     manager.owed.lock().unwrap().insert(
         Some(example_test()),
         crate::command::Owed::started(id("rc-1"), crate::command::Until::LaterBuild),
@@ -4569,7 +4569,7 @@ fn failing() -> (
 fn a_zone_past_its_limit_of_transactions_is_checkpointed_once() {
     let t0 = std::time::Instant::now();
     let (dir, manager, _live) = serving();
-    manager.set_checkpoint_limits_for_tests(3, u64::MAX);
+    crate::set_checkpoint_limits_for_tests(&manager, 3, u64::MAX);
     for n in 0..3 {
         update_n(&manager, n, 200);
     }
@@ -4579,7 +4579,7 @@ fn a_zone_past_its_limit_of_transactions_is_checkpointed_once() {
     // Not run here: a restart finds the zone due by itself.
     drop(manager);
     let (manager, live, _replayed) = restarted_with(&dir, |manager| {
-        manager.set_checkpoint_limits_for_tests(3, u64::MAX)
+        crate::set_checkpoint_limits_for_tests(manager, 3, u64::MAX)
     });
     let ran = manager.run_one_due_checkpoint(300, at(t0, 300), false);
     assert!(
@@ -4629,7 +4629,7 @@ fn a_zone_past_its_limit_of_bytes_is_due_and_counts_from_its_checkpoint() {
     };
     // One frame and a half: the second frame of the same size passes it.
     let (dir, manager, _live) = serving();
-    manager.set_checkpoint_limits_for_tests(u64::MAX, frame + frame / 2);
+    crate::set_checkpoint_limits_for_tests(&manager, u64::MAX, frame + frame / 2);
     update_n(&manager, 0, 200);
     assert!(!due(&manager), "one frame stands");
     update_n(&manager, 1, 210);
@@ -4803,7 +4803,7 @@ fn an_update_counts_the_records_of_its_zone_once() {
 fn a_tick_runs_one_due_zone_and_gives_way_to_updates_for_a_bound() {
     let t0 = std::time::Instant::now();
     let (_dir, manager, _live) = serving();
-    manager.set_checkpoint_limits_for_tests(1, u64::MAX);
+    crate::set_checkpoint_limits_for_tests(&manager, 1, u64::MAX);
     let files = |name: &str, content: &str| Payload::CreateFile {
         path: std::path::PathBuf::from(format!("zones/other-test/{name}")),
         content: content.into(),
@@ -4878,7 +4878,7 @@ fn a_tick_reads_the_zone_again_before_its_checkpoint() {
     };
     // Due, then listed.
     let (_dir, manager, _live) = serving();
-    manager.set_checkpoint_limits_for_tests(2, u64::MAX);
+    crate::set_checkpoint_limits_for_tests(&manager, 2, u64::MAX);
     for n in 0..3 {
         update_n(&manager, n, 200);
     }
@@ -4897,7 +4897,7 @@ fn a_tick_reads_the_zone_again_before_its_checkpoint() {
 
     // Failed, then listed by a new revision.
     let (_dir, manager, _live, fail) = failing();
-    manager.set_checkpoint_limits_for_tests(2, u64::MAX);
+    crate::set_checkpoint_limits_for_tests(&manager, 2, u64::MAX);
     for n in 0..3 {
         update_n(&manager, n, 200);
     }
@@ -4925,7 +4925,7 @@ fn a_tick_reads_the_zone_again_before_its_checkpoint() {
     // Noted below the limits, as an update that waited behind a checkpoint notes it.
     let (_dir, manager, _live) = serving();
     update_n(&manager, 0, 200);
-    manager.note_due_for_tests(&example_test());
+    crate::note_due_for_tests(&manager, &example_test());
     assert!(
         manager
             .run_one_due_checkpoint(300, at(t0, 300), false)
@@ -4940,7 +4940,7 @@ fn a_tick_reads_the_zone_again_before_its_checkpoint() {
 fn a_stopped_zone_fails_once_and_waits() {
     let t0 = std::time::Instant::now();
     let (_dir, manager, _live) = serving();
-    manager.set_checkpoint_limits_for_tests(2, u64::MAX);
+    crate::set_checkpoint_limits_for_tests(&manager, 2, u64::MAX);
     for n in 0..3 {
         update_n(&manager, n, 200);
     }
@@ -4977,7 +4977,7 @@ fn a_tick_that_panics_leaves_its_zone_due() {
             panic!("a commit hook that panics once");
         }
     }));
-    manager.set_checkpoint_limits_for_tests(2, u64::MAX);
+    crate::set_checkpoint_limits_for_tests(&manager, 2, u64::MAX);
     for n in 0..3 {
         update_n(&manager, n, 200);
     }
@@ -5005,7 +5005,7 @@ fn other_update(last: u8) -> Update<'static> {
 fn a_failed_checkpoint_is_tried_again_after_its_interval_a_revision_or_a_hundred_updates() {
     let t0 = std::time::Instant::now();
     let (_dir, manager, _live, fail) = failing();
-    manager.set_checkpoint_limits_for_tests(3, u64::MAX);
+    crate::set_checkpoint_limits_for_tests(&manager, 3, u64::MAX);
     let set = |on: bool| fail.store(on, std::sync::atomic::Ordering::SeqCst);
     for n in 0..4 {
         update_n(&manager, n, 200);
@@ -5334,7 +5334,7 @@ fn a_checkpoint_that_panics_keeps_no_build() {
 #[test]
 fn a_checkpoint_of_a_tick_takes_the_zone_served() {
     let (dir, manager, _live) = serving();
-    manager.set_checkpoint_limits_for_tests(1, u64::MAX);
+    crate::set_checkpoint_limits_for_tests(&manager, 1, u64::MAX);
     update_n(&manager, 0, 200);
     update_n(&manager, 1, 200);
     checkpoint_counts_from_zero();
@@ -6218,10 +6218,10 @@ fn a_frozen_zone_takes_no_checkpoint_from_a_trigger() {
     );
     drop(manager);
     let (manager, _live, _replayed) = restarted_with(&dir, |manager| {
-        manager.set_checkpoint_limits_for_tests(1, u64::MAX)
+        crate::set_checkpoint_limits_for_tests(manager, 1, u64::MAX)
     });
     assert!(!due(&manager), "not at the start");
-    manager.note_due_for_tests(&example_test());
+    crate::note_due_for_tests(&manager, &example_test());
     assert!(
         manager
             .run_one_due_checkpoint(300, std::time::Instant::now(), false)
@@ -6237,7 +6237,7 @@ fn a_frozen_zone_takes_no_checkpoint_from_a_trigger() {
     }
     drop(manager);
     let (manager, _live, _replayed) = restarted_with(&dir, |manager| {
-        manager.set_checkpoint_limits_for_tests(1, u64::MAX)
+        crate::set_checkpoint_limits_for_tests(manager, 1, u64::MAX)
     });
     assert!(due(&manager), "the control is due at the start");
     assert!(matches!(
@@ -10824,7 +10824,7 @@ fn a_listed_zone_takes_a_trigger_only_with_an_anchor() {
     assert!(marks_at(&manager, running).1, "the zone is listed");
     drop(manager);
     let (manager, _live, _replayed) = restarted_with(&dir, |manager| {
-        manager.set_checkpoint_limits_for_tests(2, u64::MAX)
+        crate::set_checkpoint_limits_for_tests(manager, 2, u64::MAX)
     });
     assert!(!due(&manager), "a listed zone with no anchor");
     assert_eq!(
@@ -10844,7 +10844,7 @@ fn a_listed_zone_takes_a_trigger_only_with_an_anchor() {
         panic!("a listed zone takes a remake");
     };
     let (manager, _live, _replayed) = restarted_with(&dir, |manager| {
-        manager.set_checkpoint_limits_for_tests(2, u64::MAX)
+        crate::set_checkpoint_limits_for_tests(manager, 2, u64::MAX)
     });
     for n in 1..4 {
         update_n(&manager, n, 400);
@@ -11027,7 +11027,7 @@ fn a_newer_change_moves_the_quiet_moment_and_a_limit_stays() {
 
     let t0 = std::time::Instant::now();
     let (_dir, manager, _live) = serving();
-    manager.set_checkpoint_limits_for_tests(1, u64::MAX);
+    crate::set_checkpoint_limits_for_tests(&manager, 1, u64::MAX);
     update_n(&manager, 0, 200);
     update_n(&manager, 1, 200);
     let place = manager.checkpoints.lock().unwrap().due[&example_test()].place;
@@ -11183,7 +11183,7 @@ fn an_unrelated_generation_leaves_a_quiet_entry_as_it_is() {
 fn a_quiet_zone_runs_five_minutes_after_a_change_past_a_checkpoint_by_hand() {
     let (_dir, manager, _live) = serving();
     manager.set_wall_clock_for_tests(|| 330);
-    manager.set_checkpoint_limits_for_tests(1, u64::MAX);
+    crate::set_checkpoint_limits_for_tests(&manager, 1, u64::MAX);
     update_n(&manager, 0, 200);
     update_n(&manager, 1, 200);
     assert!(due(&manager));
@@ -11192,7 +11192,7 @@ fn a_quiet_zone_runs_five_minutes_after_a_change_past_a_checkpoint_by_hand() {
         Ok(crate::command::Checkpointed::Made(_))
     ));
     assert!(!due(&manager), "the checkpoint by hand drops its entry");
-    manager.set_checkpoint_limits_for_tests(u64::MAX, u64::MAX);
+    crate::set_checkpoint_limits_for_tests(&manager, u64::MAX, u64::MAX);
     update_n(&manager, 2, 300);
     let before = std::time::Instant::now();
     without_policy(&manager, 330);
@@ -11201,7 +11201,7 @@ fn a_quiet_zone_runs_five_minutes_after_a_change_past_a_checkpoint_by_hand() {
     let left = std::time::Duration::from_secs(270);
     assert!(before + left <= ready && ready <= after + left);
     // A stale entry, due now.
-    manager.note_due_for_tests(&example_test());
+    crate::note_due_for_tests(&manager, &example_test());
     let second = std::time::Duration::from_secs(1);
     assert!(
         manager
@@ -19676,7 +19676,7 @@ fn a_checkpoint_then_another_zones_generation_leaves_the_zone_taking_updates() {
     let (_dir, manager, live) = serving();
     add_other(&manager);
     // Past one transaction the zone is due, so the tick checkpoints it, as on the server.
-    manager.set_checkpoint_limits_for_tests(1, u64::MAX);
+    crate::set_checkpoint_limits_for_tests(&manager, 1, u64::MAX);
     manager
         .submit_update(command("u1", add("a", 1)), 200)
         .unwrap();

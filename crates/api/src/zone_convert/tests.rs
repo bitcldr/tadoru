@@ -737,11 +737,14 @@ fn view_at_running(manager: &config::ConfigManager, view: &config::command::view
         revision: running(manager),
         ..(*view.snapshot).clone()
     };
-    manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
-        std::sync::Arc::new(snapshot),
-        view.zones().cloned().map_err(Clone::clone),
-        None,
-    ));
+    config::publish_view_for_tests(
+        manager,
+        config::command::view::ZoneView::for_tests(
+            std::sync::Arc::new(snapshot),
+            view.zones().cloned().map_err(Clone::clone),
+            None,
+        ),
+    );
 }
 
 /// The applier decides last: a zone that the view holds and the running files do not is the 404

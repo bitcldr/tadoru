@@ -155,7 +155,7 @@ async fn a_time_shows_only_for_its_version_and_its_record() {
         ("no map", None, None),
     ];
     for (case, times, moved) in cases {
-        manager.publish_view_for_tests(view.with_times_for_tests(&id, times));
+        config::publish_view_for_tests(&manager, view.with_times_for_tests(&id, times));
         let (status, read, body) = call(&router, records("static-zone")).await;
         assert_eq!(status, StatusCode::OK, "{case}: {body}");
         let read_page = json(&body);

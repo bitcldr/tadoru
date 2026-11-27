@@ -661,7 +661,7 @@ fn a_generation_whose_try_crashes_after_the_ledger() {
 
 /// Note zone `id` due for the room of the set, which a tick checkpoints whatever its limits say.
 fn due_for_room(manager: &ConfigManager, id: &zone::ZoneId) {
-    manager.note_due_for_tests(id);
+    crate::note_due_for_tests(manager, id);
     manager
         .checkpoints
         .lock()

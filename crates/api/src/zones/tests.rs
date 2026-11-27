@@ -1442,11 +1442,14 @@ async fn the_export_reads_back() {
 async fn a_zone_with_no_inputs_of_its_version_is_a_503_that_says_so() {
     let (_dir, router, manager) = four_zones_with_manager();
     let view = manager.zone_view().unwrap();
-    manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
-        Arc::clone(&view.snapshot),
-        Ok(view.zones().unwrap().clone()),
-        None,
-    ));
+    config::publish_view_for_tests(
+        &manager,
+        config::command::view::ZoneView::for_tests(
+            Arc::clone(&view.snapshot),
+            Ok(view.zones().unwrap().clone()),
+            None,
+        ),
+    );
     for route in ["records", "export"] {
         let path = format!("/api/zones/static-zone/{route}");
         let (status, _, body) = call(&router, get(&path)).await;
@@ -1463,11 +1466,14 @@ async fn a_zone_with_no_inputs_of_its_version_is_a_503_that_says_so() {
 async fn states_that_do_not_read_are_a_503() {
     let (_dir, router, manager) = four_zones_with_manager();
     let snapshot = manager.zone_view().unwrap().snapshot.clone();
-    manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
-        snapshot,
-        Err(config::command::view::ZonesUnread::NoRecord { revision: 3 }),
-        None,
-    ));
+    config::publish_view_for_tests(
+        &manager,
+        config::command::view::ZoneView::for_tests(
+            snapshot,
+            Err(config::command::view::ZonesUnread::NoRecord { revision: 3 }),
+            None,
+        ),
+    );
     for path in [
         "/api/zones",
         "/api/zones/static-zone",
@@ -1513,11 +1519,10 @@ async fn an_unsettled_or_stopped_zone_has_no_records_to_read() {
             .zones
             .with_stopped(&[(stopped, Arc::from("its journal is lost"))]),
     );
-    manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
-        Arc::new(snapshot),
-        Ok(statuses),
-        Some(&view),
-    ));
+    config::publish_view_for_tests(
+        &manager,
+        config::command::view::ZoneView::for_tests(Arc::new(snapshot), Ok(statuses), Some(&view)),
+    );
     for zone in ["dynamic-zone", "static-zone"] {
         for route in ["records", "export"] {
             let path = format!("/api/zones/{zone}/{route}");

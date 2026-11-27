@@ -1165,8 +1165,8 @@ fn retry_step(limits: Limits, records: u64) -> u64 {
 /// [`CHECKPOINT_REPLAY`], or smaller ones that a test sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::command) struct Limits {
-    transactions: u64,
-    bytes: u64,
+    pub(in crate::command) transactions: u64,
+    pub(in crate::command) bytes: u64,
     replay: u64,
 }
 
@@ -1317,40 +1317,6 @@ impl ConfigManager {
         );
     }
 
-    /// Note that zone `zone` is due for a checkpoint now, for a test of the binary, which cannot
-    /// send a thousand updates.
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    pub fn note_due_for_tests(&self, zone: &zone::ZoneId) {
-        let place = self.journal_head(zone).map_or(
-            state::JournalPlace {
-                journal: [0; 16],
-                sequence: 0,
-            },
-            |head| state::JournalPlace {
-                journal: head.journal,
-                sequence: head.sequence,
-            },
-        );
-        self.checkpoints
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .due
-            .insert(
-                zone.clone(),
-                Due {
-                    place,
-                    since: Instant::now(),
-                    why: Why::Limit,
-                },
-            );
-    }
-
-    /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-    /// fail to compile where the gate is lost.
-    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-    #[allow(dead_code)]
-    fn note_due_for_tests(&self) {}
-
     /// Note each zone of `zones` whose journal holds more past its base than a checkpoint lets
     /// stand under revision `revision`, so a restart does not forget a checkpoint that was due.
     /// Each zone comes with whether it has an update policy, and one without a policy that holds
@@ -1468,24 +1434,6 @@ impl ConfigManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .limits
     }
-
-    /// Make the limits of the triggers `transactions` and `bytes`, for a test that cannot send a
-    /// thousand updates.
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    pub fn set_checkpoint_limits_for_tests(&self, transactions: u64, bytes: u64) {
-        let mut checkpoints = self
-            .checkpoints
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        checkpoints.limits.transactions = transactions;
-        checkpoints.limits.bytes = bytes;
-    }
-
-    /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-    /// fail to compile where the gate is lost.
-    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-    #[allow(dead_code)]
-    fn set_checkpoint_limits_for_tests(&self) {}
 
     /// Make the bound that a read of the gauge settles past `settle`, for a test that counts the
     /// reads of samples a few milliseconds apart.
@@ -2421,7 +2369,7 @@ pub(in crate::command) struct Checkpoints {
     pub(in crate::command) texts: std::collections::HashMap<zone::ZoneId, super::room::TextBound>,
     /// The caps that the room of every zone is held to.
     pub(in crate::command) caps: super::room::Caps,
-    limits: Limits,
+    pub(in crate::command) limits: Limits,
     wall: fn() -> i64,
     /// The build of the checkpoint that runs, for the staging of its command.
     pub(in crate::command) prepared: Option<Prepared>,

@@ -3343,11 +3343,14 @@ mod tests {
         manager: &config::ConfigManager,
         view: &config::command::view::ZoneView,
     ) {
-        manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
-            std::sync::Arc::clone(&view.snapshot),
-            view.zones().cloned().map_err(Clone::clone),
-            None,
-        ));
+        config::publish_view_for_tests(
+            manager,
+            config::command::view::ZoneView::for_tests(
+                std::sync::Arc::clone(&view.snapshot),
+                view.zones().cloned().map_err(Clone::clone),
+                None,
+            ),
+        );
     }
 
     /// Replace the primary `static-zone` with a learned stub of the same id, as another writer can
@@ -3574,11 +3577,14 @@ mod tests {
         let view = manager.zone_view().unwrap();
         let mut snapshot = (*view.snapshot).clone();
         snapshot.revision = 999;
-        manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
-            std::sync::Arc::new(snapshot),
-            view.zones().cloned().map_err(Clone::clone),
-            None,
-        ));
+        config::publish_view_for_tests(
+            &manager,
+            config::command::view::ZoneView::for_tests(
+                std::sync::Arc::new(snapshot),
+                view.zones().cloned().map_err(Clone::clone),
+                None,
+            ),
+        );
         let rows = manager.audit(0, 1000).unwrap().len();
         let revision = manager.generations().current().unwrap();
         for headers in [&[][..], &[("idempotency-key", "drop-unlisted")][..]] {

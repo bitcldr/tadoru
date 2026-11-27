@@ -1,0 +1,73 @@
+//! The hooks of the manager that a test of another crate sets. Each is behind debug assertions
+//! and `test-support`, so no release binary holds one, and each has a twin of its name that makes
+//! a release build with the feature fail where its gate is lost.
+
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+use super::ConfigManager;
+
+/// Publish `view` in place of the one the applier of `manager` built, for the tests of a reader.
+/// The next writer builds its own again.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn publish_view_for_tests(manager: &ConfigManager, view: super::view::ZoneView) {
+    manager.view.store(Some(std::sync::Arc::new(view)));
+}
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn publish_view_for_tests() {}
+
+/// Note that zone `zone` is due for a checkpoint now in `manager`, for a test of the binary, which
+/// cannot send a thousand updates.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn note_due_for_tests(manager: &ConfigManager, zone: &zone::ZoneId) {
+    use super::zone_files::checkpoint::{Due, Why};
+    let place = manager.journal_head(zone).map_or(
+        state::JournalPlace {
+            journal: [0; 16],
+            sequence: 0,
+        },
+        |head| state::JournalPlace {
+            journal: head.journal,
+            sequence: head.sequence,
+        },
+    );
+    manager
+        .checkpoints
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .due
+        .insert(
+            zone.clone(),
+            Due {
+                place,
+                since: std::time::Instant::now(),
+                why: Why::Limit,
+            },
+        );
+}
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn note_due_for_tests() {}
+
+/// Make the limits of the triggers of the checkpoints of `manager` `transactions` and `bytes`, for
+/// a test that cannot send a thousand updates.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn set_checkpoint_limits_for_tests(manager: &ConfigManager, transactions: u64, bytes: u64) {
+    let mut checkpoints = manager
+        .checkpoints
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    checkpoints.limits.transactions = transactions;
+    checkpoints.limits.bytes = bytes;
+}
+
+/// A build without debug assertions holds no hook above. A twin of its name makes such a build
+/// fail to compile where the gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+fn set_checkpoint_limits_for_tests() {}

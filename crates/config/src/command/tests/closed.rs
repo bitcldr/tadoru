@@ -80,7 +80,7 @@ fn a_closed_manager_writes_nothing() {
         "{update:?}"
     );
     assert_eq!(update.unwrap_err().rcode(), dns_proto::Rcode::SERVFAIL);
-    manager.note_due_for_tests(&zone);
+    crate::note_due_for_tests(&manager, &zone);
     assert!(
         manager
             .run_one_due_checkpoint(200, std::time::Instant::now(), false)

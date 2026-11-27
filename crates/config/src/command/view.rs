@@ -697,19 +697,6 @@ impl ConfigManager {
             })
             .collect()
     }
-
-    /// Publish `view` in place of the one the applier built, for the tests of a reader. The next
-    /// writer builds its own again.
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
-    pub fn publish_view_for_tests(&self, view: ZoneView) {
-        self.view.store(Some(Arc::new(view)));
-    }
-
-    /// A build without debug assertions holds no hook above. A twin of its name makes such a build
-    /// fail to compile where the gate is lost.
-    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
-    #[allow(dead_code)]
-    fn publish_view_for_tests(&self) {}
 }
 
 impl ZoneView {

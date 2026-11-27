@@ -188,11 +188,14 @@ async fn a_check_on_a_view_behind_checks_again() {
             280,
         )
         .unwrap();
-    manager.publish_view_for_tests(config::command::view::ZoneView::for_tests(
-        std::sync::Arc::clone(&view.snapshot),
-        view.zones().cloned().map_err(Clone::clone),
-        None,
-    ));
+    config::publish_view_for_tests(
+        &manager,
+        config::command::view::ZoneView::for_tests(
+            std::sync::Arc::clone(&view.snapshot),
+            view.zones().cloned().map_err(Clone::clone),
+            None,
+        ),
+    );
     let (status, answer) = check(&router, "static-zone", &learned(), &[]).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
     assert_eq!(answer["type"], "/problems/same-kind", "{answer}");

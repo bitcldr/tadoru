@@ -2966,7 +2966,7 @@ fn a_zone_that_owes_a_result_takes_no_change() {
     assert!(thaw.to_string().contains("owes the result"), "{thaw}");
     assert!(manager.control.get(&thawed).unwrap().is_none(), "no row");
     // The tick passes the zone over with the same refusal, and the prune leaves it.
-    manager.note_due_for_tests(&id);
+    crate::note_due_for_tests(&manager, &id);
     let ticked = manager.run_one_due_checkpoint(340, std::time::Instant::now(), false);
     assert!(
         matches!(&ticked, Some((zone, Err(error))) if zone == &id
@@ -3005,7 +3005,7 @@ fn the_tick_asks_the_barrier_before_it_reads_the_zone() {
         Some(crate::command::journal::updates::Head::At { .. })
     ));
     // With no barrier, the reading drops the entry, and the tick runs nothing.
-    manager.note_due_for_tests(&id);
+    crate::note_due_for_tests(&manager, &id);
     assert!(
         manager
             .run_one_due_checkpoint(300, std::time::Instant::now(), false)
@@ -3018,7 +3018,7 @@ fn the_tick_asks_the_barrier_before_it_reads_the_zone() {
             crate::command::Until::LaterBuild,
         ),
     );
-    manager.note_due_for_tests(&id);
+    crate::note_due_for_tests(&manager, &id);
     let ticked = manager.run_one_due_checkpoint(310, std::time::Instant::now(), false);
     assert!(
         matches!(&ticked, Some((zone, Err(error))) if zone == &id

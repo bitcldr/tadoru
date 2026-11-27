@@ -91,6 +91,8 @@ pub use command::{
 pub use command::{
     ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepFinished, SweepRecorded,
 };
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use command::{note_due_for_tests, publish_view_for_tests, set_checkpoint_limits_for_tests};
 // The change of the kind of a zone, which the routes of the API send.
 pub use command::convert::{ConvertLists, ConvertZone, Target, convert_lists};
 pub use command::{

@@ -759,7 +759,7 @@ fn a_zone_that_waits_takes_no_checkpoint_until_its_move() {
     thaw(&manager, "lab-test", NOW + 113, false).unwrap();
     let lab = super::waits::lab();
     let rows = manager_rows(&manager);
-    manager.note_due_for_tests(&id);
+    crate::note_due_for_tests(&manager, &id);
     let head = manager.journal_head(&lab).unwrap();
     manager.note_room(
         &lab,
