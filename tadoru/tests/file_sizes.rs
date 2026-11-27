@@ -78,11 +78,6 @@ const TESTS: &[(&str, usize)] = &[
     ("crates/config/src/blocking.rs", 1467),
     ("crates/config/src/clients.rs", 1034),
     ("crates/config/src/command.rs", 7186),
-    ("crates/config/src/command/journal/acme.rs", 1066),
-    (
-        "crates/config/src/command/journal/record_submit/settle/owed.rs",
-        1015,
-    ),
     ("crates/config/src/command/view.rs", 1139),
     ("crates/config/src/cross_file.rs", 2809),
     ("crates/config/src/generation.rs", 1896),

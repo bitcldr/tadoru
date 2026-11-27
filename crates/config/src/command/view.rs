@@ -1552,45 +1552,6 @@ mod tests {
         );
     }
 
-    /// The identity of the record of the running revision comes from the view, and it is the one
-    /// that the ledger gives. A record that changed under the view, which no code writes, is read
-    /// again only by a view built again. A revision with no record has none.
-    #[cfg(debug_assertions)]
-    #[test]
-    fn the_identity_of_a_record_comes_from_the_view_or_the_ledger() {
-        let (_dir, manager) = serving();
-        let revision = manager.generations.current().unwrap().unwrap();
-        manager.view.store(None);
-        manager.locked_for_tests(|locked| locked.publish_view());
-        let ledger = manager
-            .recorded_identity(revision)
-            .unwrap()
-            .expect("a record");
-        assert_eq!(manager.record_identity(revision).unwrap(), Some(ledger));
-
-        let mut record = manager.recorded_generation(revision).unwrap().unwrap();
-        record.nonce = Some([0x5a; 16]);
-        set_record(&manager, revision, Some(record.to_bytes().unwrap()));
-        assert_eq!(
-            manager.record_identity(revision).unwrap(),
-            Some(ledger),
-            "the view answers for its revision"
-        );
-        manager.view.store(None);
-        assert_ne!(
-            manager.record_identity(revision).unwrap(),
-            Some(ledger),
-            "with no view, the ledger answers"
-        );
-        manager.locked_for_tests(|locked| locked.publish_view());
-        assert!(manager.zone_view().is_some());
-        assert_eq!(
-            manager.record_identity(revision + 1).unwrap(),
-            None,
-            "the view answers for its own revision alone"
-        );
-    }
-
     /// Point the generation of the record of `revision` at `generation`, or at nothing.
     #[cfg(debug_assertions)]
     fn set_record(manager: &ConfigManager, revision: u64, generation: Option<Vec<u8>>) {
@@ -1963,4 +1924,6 @@ mod tests {
             [1, 2]
         );
     }
+
+    mod identity;
 }
