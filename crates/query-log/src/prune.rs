@@ -25,6 +25,9 @@ use super::{
     PRUNE_EVERY, Retention, checkpoint_without_waiting, prune_buckets, prune_within, wal_bytes,
 };
 
+pub(super) mod buckets;
+pub(super) mod rows;
+
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
 /// `manual/server/observability.md` names.
 const TARGET: &str = "state::telemetry::prune";

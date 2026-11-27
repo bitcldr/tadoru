@@ -52,13 +52,22 @@ fn only_tests(path: &Path) -> bool {
         || inside.components().any(|part| part.as_os_str() == "tests")
 }
 
-/// The target of the events of a file: `state::telemetry` for `src/lib.rs`, and else
-/// `state::telemetry::` and its path under `src/`, its directories joined by `::`, such as
-/// `state::telemetry::room::redaction`. That is the module path that the file had in `state`, which
-/// the moves of the module keep as its target, and not its module path in this crate.
+/// The files under `src/` that were parts of `src/lib.rs`, which keep its target, so that a line of the
+/// query log keeps the target that an operator reads and filters on. Each one must be there.
+const SPLIT_OF_LIB: &[&str] = &["prune/rows.rs"];
+
+/// The target of the events of a file: `state::telemetry` for `src/lib.rs` and for its parts in
+/// [`SPLIT_OF_LIB`], and else `state::telemetry::` and its path under `src/`, its directories joined
+/// by `::`, such as `state::telemetry::room::redaction`. That is the module path that the file had
+/// in `state`, which the moves of the module keep as its target, and not its module path in this
+/// crate.
 fn target_of(path: &Path) -> String {
     let module = under_src(path).with_extension("");
-    if module == Path::new("lib") {
+    if module == Path::new("lib")
+        || SPLIT_OF_LIB
+            .iter()
+            .any(|part| module == Path::new(part).with_extension(""))
+    {
         return "state::telemetry".to_owned();
     }
     let parts: Vec<_> = module
@@ -175,6 +184,9 @@ fn targets(text: &str) -> Vec<String> {
 #[test]
 fn each_event_of_the_query_log_names_its_target() {
     let mut named = 0;
+    for part in SPLIT_OF_LIB {
+        assert!(src().join(part).is_file(), "{part} of SPLIT_OF_LIB is gone");
+    }
     let mut problems = Vec::new();
     for path in files() {
         let text = std::fs::read_to_string(&path).unwrap();
@@ -232,6 +244,9 @@ fn the_scan_tells_an_event_of_production_from_one_of_a_test() {
         "state::telemetry::placing"
     );
     assert_eq!(target_of(&src.join("lib.rs")), "state::telemetry");
+    for part in SPLIT_OF_LIB {
+        assert_eq!(target_of(&src.join(part)), "state::telemetry");
+    }
     assert_eq!(
         target_of(&src.join("room/redaction.rs")),
         "state::telemetry::room::redaction"
