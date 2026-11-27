@@ -1332,6 +1332,182 @@ fn each_refusal_of_the_planner_keeps_its_rule_its_line_and_its_text() {
     }
 }
 
+/// Each check of the planner runs before the next one: a request that breaks two checks that come
+/// one after the other is refused by the earlier one, for each such pair in the order of the
+/// checks. Where the two lines are of one list, the line of the later check comes first in the
+/// request, so the earlier refusal is not the line sent first. Break: run the check of the notes
+/// (`absent`, `expiry-off`) before `replaces-record`, and the pair of those two gives `absent`.
+#[test]
+fn of_two_broken_checks_of_the_planner_the_earlier_one_refuses() {
+    const NOW: u64 = 1_900_000_000;
+    let keyed = || {
+        let files = crate::Files::one(ZONE).with_record_expiry(true);
+        Zone::read_files(ZoneId::new("home-arpa").unwrap(), name("home.arpa"), &files).unwrap()
+    };
+    let note = |item: Item, expires_at: crate::edit::NoteField<u64>| crate::edit::Note {
+        item,
+        comment: crate::edit::NoteField::Set(String::from("x")),
+        expires_at,
+    };
+    let keep = || crate::edit::NoteField::Keep;
+    let outside = Sent {
+        item: Add {
+            item: Item::new(name("www.example.net"), RData::A([192, 0, 2, 1].into())),
+            lifetime: None,
+        },
+        text: String::from("a line"),
+    };
+    let stated = |item: Item, seconds: u32| Sent {
+        item: Add {
+            item,
+            lifetime: Some(ttl(seconds)),
+        },
+        text: String::from("a line"),
+    };
+    let alias = || at_item("alias", RData::Cname(name("ns.home.arpa")));
+    let add0 = line(EditList::Add, 0);
+    let cases: Vec<(&str, Zone, Lists, EditRefusal)> = vec![
+        (
+            "outside-zone before turned-off",
+            zone(),
+            Lists {
+                add: vec![add("nas", 5, None), outside],
+                ..Lists::default()
+            },
+            EditRefusal::OutsideZone {
+                line: line(EditList::Add, 1),
+            },
+        ),
+        (
+            "turned-off before the absent of a set_ttl",
+            zone(),
+            Lists {
+                add: vec![add("nas", 5, None)],
+                remove: vec![sent(item("nas", 6))],
+                set_ttl: vec![set_ttl("nas", 60)],
+                ..Lists::default()
+            },
+            EditRefusal::TurnedOff { line: add0 },
+        ),
+        (
+            "the absent of a set_ttl before two-lifetimes",
+            zone(),
+            Lists {
+                remove: vec![sent(item("nas", 6))],
+                turn_on: vec![sent(item("m", 22)), sent(item("m", 21))],
+                set_ttl: vec![set_ttl("nas", 60)],
+                ..Lists::default()
+            },
+            EditRefusal::Absent {
+                line: line(EditList::SetTtl, 0),
+            },
+        ),
+        (
+            "two-lifetimes before lifetime-differs",
+            zone(),
+            Lists {
+                add: vec![add("www", 14, Some(300))],
+                turn_on: vec![sent(item("m", 22)), sent(item("m", 21))],
+                ..Lists::default()
+            },
+            EditRefusal::TwoLifetimes {
+                line: line(EditList::TurnOn, 0),
+            },
+        ),
+        (
+            "lifetime-differs before replaces-record",
+            matrix(),
+            Lists {
+                add: vec![
+                    Sent {
+                        item: Add {
+                            item: alias(),
+                            lifetime: None,
+                        },
+                        text: String::from("a line"),
+                    },
+                    stated(at_item("host", RData::A([192, 0, 2, 11].into())), 600),
+                ],
+                ..Lists::default()
+            },
+            EditRefusal::LifetimeDiffers {
+                line: line(EditList::Add, 1),
+            },
+        ),
+        (
+            "replaces-record before the absent of a note",
+            matrix(),
+            Lists {
+                notes: vec![note(
+                    at_item("host", RData::A([192, 0, 2, 99].into())),
+                    keep(),
+                )],
+                ..adding(vec![alias()])
+            },
+            EditRefusal::ReplacesRecord { line: add0 },
+        ),
+        (
+            "the absent of a note before expiry-off",
+            zone(),
+            Lists {
+                notes: vec![
+                    note(item("nas", 6), crate::edit::NoteField::Set(NOW + 60)),
+                    note(item("www", 99), keep()),
+                ],
+                ..Lists::default()
+            },
+            EditRefusal::Absent {
+                line: line(EditList::Notes, 1),
+            },
+        ),
+        (
+            "expiry-off before expiry-time",
+            zone(),
+            Lists {
+                notes: vec![note(item("nas", 6), crate::edit::NoteField::Set(NOW))],
+                ..Lists::default()
+            },
+            EditRefusal::ExpiryOff {
+                line: line(EditList::Notes, 0),
+            },
+        ),
+        (
+            "expiry-time before last-apex-ns",
+            keyed(),
+            Lists {
+                remove: vec![sent(ns_item("ns")), sent(ns_item("ns2"))],
+                notes: vec![note(item("nas", 6), crate::edit::NoteField::Set(NOW))],
+                ..Lists::default()
+            },
+            EditRefusal::ExpiryTime {
+                line: line(EditList::Notes, 0),
+            },
+        ),
+        (
+            "last-apex-ns before apex-ns-expiry",
+            keyed(),
+            Lists {
+                remove: vec![sent(ns_item("ns")), sent(ns_item("ns2"))],
+                notes: vec![note(item("nas", 6), crate::edit::NoteField::Set(NOW + 60))],
+                ..Lists::default()
+            },
+            EditRefusal::LastApexNs,
+        ),
+    ];
+    for (pair, zone, lists, refusal) in cases {
+        let edited = zone.edit(
+            &Edit::new(lists).unwrap(),
+            SerialScheme::Increment,
+            AddLifetimes::new(ttl(300)),
+            SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(NOW),
+        );
+        let Err(EditError::Refused(refused)) = edited else {
+            panic!("{pair}: {edited:?}");
+        };
+        assert_eq!(refused, refusal, "{pair}");
+    }
+}
+
 /// Records of `sizes` octets of data each, as adds of a type of private use, at names of their own.
 fn blobs(sizes: &[usize]) -> Lists {
     adding(
