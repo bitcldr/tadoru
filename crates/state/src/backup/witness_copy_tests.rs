@@ -14,7 +14,7 @@ fn served(apex: &[u8], serial: u32) -> WitnessRow {
         digest_version: 1,
         state: WitnessState::Served,
         zone_id: None,
-        served_at: 1,
+        served_at: UnixSeconds::new(1),
         max_expire: Some(604_800),
         spent_at: None,
     }

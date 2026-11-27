@@ -14,6 +14,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use state::{
@@ -457,7 +458,7 @@ impl WitnessHandle<'_> {
         let start = SerialWitness::open_at_start(
             &self.manager.roots.state.path,
             &self.manager.control,
-            now,
+            UnixSeconds::new(now),
         )
         .map_err(|error| match error {
             state::StoreError::WitnessRemake { .. } => WitnessStartError::Remake(error),
@@ -470,7 +471,7 @@ impl WitnessHandle<'_> {
         let settling = state::settle_witness_commands_into(
             &self.manager.control,
             &start.store,
-            now,
+            UnixSeconds::new(now),
             &mut settled,
         );
         for one in &settled {
@@ -482,13 +483,13 @@ impl WitnessHandle<'_> {
         })?;
         let pruned = start
             .store
-            .prune_applied(now)
+            .prune_applied(UnixSeconds::new(now))
             .map_err(WitnessStartError::Prune)?;
         // Beside it, the quarantine rows whose deadline passed, so none of them holds a place of
         // the quarantine.
         let pruned_quarantine = start
             .store
-            .prune_quarantine(now)
+            .prune_quarantine(UnixSeconds::new(now))
             .map_err(WitnessStartError::Prune)?;
         // The rows that the publishes hold come from after the prune, so a row that it deleted
         // holds no apex in its whole-zone time for the life of the process.
@@ -780,7 +781,7 @@ impl ConfigManager {
                         digest_version: zone::ContentDigest::VERSION,
                         state: WitnessState::Served,
                         zone_id: Some(zone.id().to_string()),
-                        served_at: held.at,
+                        served_at: UnixSeconds::new(held.at),
                         max_expire: Some(zone.soa().expire),
                     },
                 );
@@ -819,12 +820,14 @@ impl ConfigManager {
                 problem: String::from("the test stops the start before the mark"),
             }));
         }
-        self.control.mark_witness_since(held.at).map_err(|error| {
-            CommandError::Storage(state::StoreError::Failed {
-                operation: "writing the mark that the serial witness exists",
-                problem: error.to_string(),
-            })
-        })?;
+        self.control
+            .mark_witness_since(UnixSeconds::new(held.at))
+            .map_err(|error| {
+                CommandError::Storage(state::StoreError::Failed {
+                    operation: "writing the mark that the serial witness exists",
+                    problem: error.to_string(),
+                })
+            })?;
         held.seed_owed = false;
         held.waits_published = false;
         Ok(())

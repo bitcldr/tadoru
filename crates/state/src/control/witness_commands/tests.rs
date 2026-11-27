@@ -1,5 +1,6 @@
 use dns_proto::Serial;
 use rusqlite::params;
+use tadoru_core::UnixSeconds;
 
 use super::super::{ControlStore, Durability, FILE, MIGRATIONS, open};
 use crate::error::StoreError;
@@ -15,7 +16,7 @@ fn intent(version: IntentVersion) -> WitnessIntent {
         Some(IntendedQuarantine {
             old: None,
             new: QuarantineContent {
-                until: 1_800_000_000,
+                until: UnixSeconds::new(1_800_000_000),
                 max_expire: Some(604_800),
                 old,
             },
@@ -126,13 +127,13 @@ fn migration_20_keeps_every_audit_row_and_the_index() {
         ["witness_commands_received"]
     );
     let file = crate::WitnessFile {
-        made_at: 1,
+        made_at: UnixSeconds::new(1),
         lineage: [7; 16],
         history_lost: None,
     };
     let two = intent(IntentVersion::Two);
     store
-        .record_witness_command([2; 16], &two, "uid:1000", &file, 10)
+        .record_witness_command([2; 16], &two, "uid:1000", &file, UnixSeconds::new(10))
         .unwrap();
     assert_eq!(store.witness_command([2; 16]).unwrap().unwrap().intent, two);
 }
@@ -144,7 +145,7 @@ fn migration_20_keeps_every_audit_row_and_the_index() {
 #[test]
 fn a_row_out_of_its_form_does_not_read() {
     let file = crate::WitnessFile {
-        made_at: 1,
+        made_at: UnixSeconds::new(1),
         lineage: [7; 16],
         history_lost: None,
     };
@@ -175,7 +176,7 @@ fn a_row_out_of_its_form_does_not_read() {
             // A quarantine row before, so that the case leaves a side before with none after.
             written.rows[0].quarantine = Some(IntendedQuarantine {
                 old: Some(QuarantineContent {
-                    until: 5,
+                    until: UnixSeconds::new(5),
                     max_expire: None,
                     old: None,
                 }),
@@ -183,7 +184,7 @@ fn a_row_out_of_its_form_does_not_read() {
             });
         }
         store
-            .record_witness_command([1; 16], &written, "uid:1000", &file, 10)
+            .record_witness_command([1; 16], &written, "uid:1000", &file, UnixSeconds::new(10))
             .unwrap();
         assert_eq!(
             store.witness_command([1; 16]).unwrap().unwrap().intent,
@@ -210,7 +211,7 @@ fn a_row_out_of_its_form_does_not_read() {
 #[test]
 fn a_row_of_version_3_with_no_arc_does_not_read() {
     let file = crate::WitnessFile {
-        made_at: 1,
+        made_at: UnixSeconds::new(1),
         lineage: [7; 16],
         history_lost: None,
     };
@@ -229,7 +230,7 @@ fn a_row_of_version_3_with_no_arc_does_not_read() {
             });
         }
         store
-            .record_witness_command([1; 16], &written, "uid:1000", &file, 10)
+            .record_witness_command([1; 16], &written, "uid:1000", &file, UnixSeconds::new(10))
             .unwrap();
         let read = store.witness_command([1; 16]);
         match arc {
@@ -288,7 +289,7 @@ fn migration_22_keeps_every_audit_row_and_takes_version_3() {
     let path = dir.path().join(FILE);
     let two = intent(IntentVersion::Two);
     let file = crate::WitnessFile {
-        made_at: 1,
+        made_at: UnixSeconds::new(1),
         lineage: [7; 16],
         history_lost: None,
     };
@@ -335,7 +336,7 @@ fn migration_22_keeps_every_audit_row_and_takes_version_3() {
     }
     let three = intent(IntentVersion::Three);
     store
-        .record_witness_command([2; 16], &three, "uid:1000", &file, 10)
+        .record_witness_command([2; 16], &three, "uid:1000", &file, UnixSeconds::new(10))
         .unwrap();
     let read = store.witness_command([2; 16]).unwrap().unwrap();
     assert_eq!(read.intent, three);

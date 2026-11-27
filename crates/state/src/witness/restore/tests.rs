@@ -53,8 +53,13 @@ fn each_name_of_the_store_is_a_regular_file_of_one_name() {
                 _ => std::fs::create_dir(&at).unwrap(),
             }
             let read = SerialWitness::read_at_restore(dir.path(), &control(&dir)).unwrap_err();
-            let opened =
-                SerialWitness::open_at_restore(dir.path(), &control(&dir), NOW, true).unwrap_err();
+            let opened = SerialWitness::open_at_restore(
+                dir.path(),
+                &control(&dir),
+                UnixSeconds::new(NOW),
+                true,
+            )
+            .unwrap_err();
             for error in [read, opened] {
                 let StoreError::WitnessNotPlain { path, .. } = &error else {
                     panic!("{kind} at {suffix:?}: {error}");
@@ -88,7 +93,9 @@ fn the_read_before_the_mark_moves_nothing_and_makes_nothing() {
     assert!(matches!(here, WitnessHere::Absent), "{here:?}");
     assert_eq!(names_of_the_store(&dir), Vec::<String>::new());
 
-    control(&dir).mark_witness_since(NOW - 10).unwrap();
+    control(&dir)
+        .mark_witness_since(UnixSeconds::new(NOW - 10))
+        .unwrap();
     let here = SerialWitness::read_at_restore(dir.path(), &control(&dir)).unwrap();
     assert!(matches!(here, WitnessHere::Lost { .. }), "{here:?}");
     assert_eq!(names_of_the_store(&dir), Vec::<String>::new());
@@ -129,29 +136,36 @@ fn the_read_before_the_mark_moves_nothing_and_makes_nothing() {
 #[test]
 fn the_open_of_a_restore_makes_a_store_only_where_a_copy_or_a_loss_asks_for_one() {
     let dir = tempfile::tempdir().unwrap();
-    let none = SerialWitness::open_at_restore(dir.path(), &control(&dir), NOW, false).unwrap();
+    let none =
+        SerialWitness::open_at_restore(dir.path(), &control(&dir), UnixSeconds::new(NOW), false)
+            .unwrap();
     assert!(none.is_none());
     assert_eq!(names_of_the_store(&dir), Vec::<String>::new());
     assert_eq!(control(&dir).witness_since().unwrap(), None);
 
     let lineage = with_a_row(&tempfile::tempdir().unwrap());
     let dir = tempfile::tempdir().unwrap();
-    let unowned = SerialWitness::open_at_restore(dir.path(), &control(&dir), NOW, true)
-        .unwrap()
-        .unwrap();
+    let unowned =
+        SerialWitness::open_at_restore(dir.path(), &control(&dir), UnixSeconds::new(NOW), true)
+            .unwrap()
+            .unwrap();
     assert_eq!(unowned.found, WitnessFound::Unowned { moved: Vec::new() });
     let file = unowned.store.file().unwrap();
-    assert_eq!(file.history_lost, Some(NOW));
+    assert_eq!(file.history_lost, Some(UnixSeconds::new(NOW)));
     assert_ne!(file.lineage, lineage);
     assert_eq!(unowned.rows.rows, []);
-    assert_eq!(control(&dir).witness_since().unwrap(), Some(NOW));
+    assert_eq!(
+        control(&dir).witness_since().unwrap(),
+        Some(UnixSeconds::new(NOW))
+    );
 
     // An empty file, a database with no schema, is no store: it moves aside.
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(side(&dir, ""), b"").unwrap();
-    let unowned = SerialWitness::open_at_restore(dir.path(), &control(&dir), NOW, true)
-        .unwrap()
-        .unwrap();
+    let unowned =
+        SerialWitness::open_at_restore(dir.path(), &control(&dir), UnixSeconds::new(NOW), true)
+            .unwrap()
+            .unwrap();
     let aside = dir.path().join(DAMAGED_FILE);
     assert_eq!(
         unowned.found,
@@ -164,9 +178,10 @@ fn the_open_of_a_restore_makes_a_store_only_where_a_copy_or_a_loss_asks_for_one(
     for (suffix, copy) in [("-wal", false), ("-shm", false), ("-wal", true)] {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(side(&dir, suffix), b"a log of a store that went").unwrap();
-        let lost = SerialWitness::open_at_restore(dir.path(), &control(&dir), NOW, copy)
-            .unwrap()
-            .unwrap();
+        let lost =
+            SerialWitness::open_at_restore(dir.path(), &control(&dir), UnixSeconds::new(NOW), copy)
+                .unwrap()
+                .unwrap();
         let moved = dir.path().join(format!("{DAMAGED_FILE}{suffix}"));
         assert_eq!(
             lost.found,
@@ -179,23 +194,33 @@ fn the_open_of_a_restore_makes_a_store_only_where_a_copy_or_a_loss_asks_for_one(
             std::fs::read(&moved).unwrap(),
             b"a log of a store that went"
         );
-        assert_eq!(lost.store.file().unwrap().history_lost, Some(NOW));
-        assert_eq!(control(&dir).witness_since().unwrap(), Some(NOW));
+        assert_eq!(
+            lost.store.file().unwrap().history_lost,
+            Some(UnixSeconds::new(NOW))
+        );
+        assert_eq!(
+            control(&dir).witness_since().unwrap(),
+            Some(UnixSeconds::new(NOW))
+        );
     }
 
     let dir = tempfile::tempdir().unwrap();
     let kept = with_a_row(&dir);
-    let unmarked = SerialWitness::open_at_restore(dir.path(), &control(&dir), NOW, true)
-        .unwrap()
-        .unwrap();
+    let unmarked =
+        SerialWitness::open_at_restore(dir.path(), &control(&dir), UnixSeconds::new(NOW), true)
+            .unwrap()
+            .unwrap();
     assert_eq!(unmarked.found, WitnessFound::Unmarked);
     assert_eq!(unmarked.store.file().unwrap().lineage, kept);
     assert_eq!(unmarked.rows.rows, [served("home.arpa", 40, 40)]);
     drop(unmarked);
-    control(&dir).mark_witness_since(NOW - 10).unwrap();
-    let marked = SerialWitness::open_at_restore(dir.path(), &control(&dir), NOW, false)
-        .unwrap()
+    control(&dir)
+        .mark_witness_since(UnixSeconds::new(NOW - 10))
         .unwrap();
+    let marked =
+        SerialWitness::open_at_restore(dir.path(), &control(&dir), UnixSeconds::new(NOW), false)
+            .unwrap()
+            .unwrap();
     assert_eq!(marked.found, WitnessFound::Marked);
     assert_eq!(marked.store.file().unwrap().history_lost, None);
 }
@@ -211,21 +236,31 @@ fn a_stop_between_the_moves_of_lone_logs_ends_at_the_next_open() {
         std::fs::write(side(&dir, "-wal"), b"its log").unwrap();
         std::fs::write(side(&dir, "-shm"), b"its index").unwrap();
         STOP_AFTER.with(|stop| stop.set(Some(step)));
-        let error =
-            SerialWitness::open_at_restore(dir.path(), &control(&dir), NOW, false).unwrap_err();
+        let error = SerialWitness::open_at_restore(
+            dir.path(),
+            &control(&dir),
+            UnixSeconds::new(NOW),
+            false,
+        )
+        .unwrap_err();
         assert!(
             matches!(error, StoreError::WitnessRemake { step: label, .. } if label == step.label()),
             "{step:?}: {error}"
         );
         assert_eq!(
             control(&dir).witness_since().unwrap(),
-            Some(NOW),
+            Some(UnixSeconds::new(NOW)),
             "{step:?}"
         );
 
-        let ended = SerialWitness::open_at_restore(dir.path(), &control(&dir), NOW + 1, false)
-            .unwrap()
-            .unwrap();
+        let ended = SerialWitness::open_at_restore(
+            dir.path(),
+            &control(&dir),
+            UnixSeconds::new(NOW + 1),
+            false,
+        )
+        .unwrap()
+        .unwrap();
         let aside = dir.path().join(DAMAGED_FILE);
         let WitnessFound::Lost { moved } = &ended.found else {
             panic!("{step:?}: {:?}", ended.found);
@@ -314,14 +349,20 @@ fn a_scratch_store_previews_the_merge_into_a_store_made_for_a_restore() {
     let ledger = control(&ledger_dir);
 
     let scratch_dir = tempfile::tempdir().unwrap();
-    let scratch = SerialWitness::lost_scratch(scratch_dir.path(), NOW).unwrap();
-    let previewed = scratch.preview_merge(&copy, &ledger, NOW).unwrap();
+    let scratch = SerialWitness::lost_scratch(scratch_dir.path(), UnixSeconds::new(NOW)).unwrap();
+    let previewed = scratch
+        .preview_merge(&copy, &ledger, UnixSeconds::new(NOW))
+        .unwrap();
 
     let node = tempfile::tempdir().unwrap();
-    let made = SerialWitness::open_at_restore(node.path(), &control(&node), NOW, true)
-        .unwrap()
+    let made =
+        SerialWitness::open_at_restore(node.path(), &control(&node), UnixSeconds::new(NOW), true)
+            .unwrap()
+            .unwrap();
+    let merged = made
+        .store
+        .merge(&copy, &ledger, UnixSeconds::new(NOW))
         .unwrap();
-    let merged = made.store.merge(&copy, &ledger, NOW).unwrap();
     assert_eq!(previewed.rows, merged.rows);
     let [row] = merged.rows.as_slice() else {
         panic!("{:?}", merged.rows);
@@ -332,7 +373,9 @@ fn a_scratch_store_previews_the_merge_into_a_store_made_for_a_restore() {
 
     // The control: the node of the archive itself.
     let own = SerialWitness::open_copy(copy_dir.path()).unwrap();
-    let again = own.preview_merge(&copy, &ledger, NOW).unwrap();
+    let again = own
+        .preview_merge(&copy, &ledger, UnixSeconds::new(NOW))
+        .unwrap();
     assert_eq!(again.rows[0].merged.state, WitnessState::Served);
 }
 
@@ -348,14 +391,21 @@ fn the_record_of_the_name_aside_reaches_no_file_outside() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(&elsewhere, b"not the state root's").unwrap();
         std::fs::write(side(&dir, ""), vec![0x5a_u8; 8192]).unwrap();
-        control(&dir).mark_witness_since(NOW - 10).unwrap();
+        control(&dir)
+            .mark_witness_since(UnixSeconds::new(NOW - 10))
+            .unwrap();
         let record = dir.path().join(ASIDE_FILE);
         match kind {
             "link" => std::os::unix::fs::symlink(&elsewhere, &record).unwrap(),
             "hard link" => std::fs::hard_link(&elsewhere, &record).unwrap(),
             _ => std::fs::write(&record, DAMAGED_FILE).unwrap(),
         }
-        let opened = SerialWitness::open_at_restore(dir.path(), &control(&dir), NOW, false);
+        let opened = SerialWitness::open_at_restore(
+            dir.path(),
+            &control(&dir),
+            UnixSeconds::new(NOW),
+            false,
+        );
         match kind {
             "regular" => {
                 let found = opened.unwrap().unwrap().found;
@@ -386,9 +436,12 @@ fn a_start_writes_the_record_of_the_name_aside_with_no_link_followed() {
     std::fs::write(&elsewhere, b"not the state root's").unwrap();
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(side(&dir, ""), vec![0x5a_u8; 8192]).unwrap();
-    control(&dir).mark_witness_since(NOW - 10).unwrap();
+    control(&dir)
+        .mark_witness_since(UnixSeconds::new(NOW - 10))
+        .unwrap();
     std::os::unix::fs::symlink(&elsewhere, dir.path().join(ASIDE_FILE)).unwrap();
-    let started = SerialWitness::open_at_start(dir.path(), &control(&dir), NOW).unwrap();
+    let started =
+        SerialWitness::open_at_start(dir.path(), &control(&dir), UnixSeconds::new(NOW)).unwrap();
     assert!(
         matches!(started.found, WitnessFound::Damaged { .. }),
         "{:?}",
@@ -467,9 +520,12 @@ fn a_linked_record_of_the_name_aside_is_no_record() {
     std::fs::write(&elsewhere, format!("{DAMAGED_FILE}.7")).unwrap();
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(side(&dir, ""), vec![0x5a_u8; 8192]).unwrap();
-    control(&dir).mark_witness_since(NOW - 10).unwrap();
+    control(&dir)
+        .mark_witness_since(UnixSeconds::new(NOW - 10))
+        .unwrap();
     std::os::unix::fs::symlink(&elsewhere, dir.path().join(ASIDE_FILE)).unwrap();
-    let started = SerialWitness::open_at_start(dir.path(), &control(&dir), NOW).unwrap();
+    let started =
+        SerialWitness::open_at_start(dir.path(), &control(&dir), UnixSeconds::new(NOW)).unwrap();
     let WitnessFound::Damaged { moved, .. } = &started.found else {
         panic!("{:?}", started.found);
     };

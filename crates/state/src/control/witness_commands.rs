@@ -10,6 +10,7 @@
 
 use dns_proto::Serial;
 use rusqlite::{OptionalExtension as _, Transaction, params};
+use tadoru_core::UnixSeconds;
 
 use super::ControlStore;
 use crate::error::StoreError;
@@ -188,7 +189,7 @@ impl ControlStore {
         intent: &WitnessIntent,
         actor: &str,
         file: &WitnessFile,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<WitnessAudit, StoreError> {
         if actor.len() > crate::MAX_TEXT {
             return Err(StoreError::refused(&"the actor of a command is too long"));
@@ -256,11 +257,11 @@ impl ControlStore {
                     intent.kind.label(),
                     audit.actor,
                     audit.lineage.as_slice(),
-                    audit.history_lost,
+                    audit.history_lost.map(UnixSeconds::value),
                     intent.version.number(),
                     intent.fingerprint().as_slice(),
                     audit.summary,
-                    now,
+                    now.value(),
                 ],
             )
             .map_err(|error| StoreError::failed("recording a witness command", &error))?;
@@ -336,7 +337,7 @@ impl ControlStore {
         &self,
         command: [u8; 16],
         state: AuditState,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<(), StoreError> {
         if state == AuditState::Received {
             return Err(StoreError::refused(
@@ -366,7 +367,7 @@ impl ControlStore {
                     .execute(
                         "UPDATE witness_commands SET state = ?1, settled_at = ?2
                          WHERE command = ?3",
-                        params![state.label(), now, command.as_slice()],
+                        params![state.label(), now.value(), command.as_slice()],
                     )
                     .map_err(|error| StoreError::failed("settling a witness command", &error))?;
             }
@@ -384,11 +385,11 @@ impl ControlStore {
 
     /// The mark `witness_since`: when the serial witness was made, or `None` where no start of
     /// this build made one.
-    pub fn witness_since(&self) -> Result<Option<i64>, StoreError> {
+    pub fn witness_since(&self) -> Result<Option<UnixSeconds>, StoreError> {
         let connection = self.lock();
         connection
             .query_row("SELECT at FROM witness_since WHERE one = 1", [], |row| {
-                row.get(0)
+                row.get(0).map(UnixSeconds::new)
             })
             .optional()
             .map_err(|error| StoreError::failed("reading the mark of the witness", &error))
@@ -396,17 +397,33 @@ impl ControlStore {
 
     /// Write the mark `witness_since` at `now`, where there is none, and give the mark that stands.
     /// A mark that stands keeps its time.
-    pub fn mark_witness_since(&self, now: i64) -> Result<i64, StoreError> {
+    ///
+    /// The time is a [`UnixSeconds`], so a bare number is refused:
+    ///
+    /// ```compile_fail,E0308
+    /// fn takes(ledger: &state::ControlStore) {
+    ///     let _ = ledger.mark_witness_since(1_000_i64);
+    /// }
+    /// ```
+    ///
+    /// The same call with a time builds:
+    ///
+    /// ```
+    /// fn takes(ledger: &state::ControlStore) {
+    ///     let _ = ledger.mark_witness_since(tadoru_core::UnixSeconds::new(1_000));
+    /// }
+    /// ```
+    pub fn mark_witness_since(&self, now: UnixSeconds) -> Result<UnixSeconds, StoreError> {
         let connection = self.lock();
         connection
             .execute(
                 "INSERT INTO witness_since (one, at) VALUES (1, ?1) ON CONFLICT (one) DO NOTHING",
-                params![now],
+                params![now.value()],
             )
             .map_err(|error| StoreError::failed("writing the mark of the witness", &error))?;
         connection
             .query_row("SELECT at FROM witness_since WHERE one = 1", [], |row| {
-                row.get(0)
+                row.get(0).map(UnixSeconds::new)
             })
             .map_err(|error| StoreError::failed("reading the mark of the witness", &error))
     }
@@ -465,11 +482,12 @@ fn insert_rows(
                 row.stated,
                 row.quarantine
                     .and_then(|quarantine| quarantine.old)
-                    .map(|old| old.until),
+                    .map(|old| old.until.value()),
                 row.quarantine
                     .and_then(|quarantine| quarantine.old)
                     .and_then(|old| old.max_expire),
-                row.quarantine.map(|quarantine| quarantine.new.until),
+                row.quarantine
+                    .map(|quarantine| quarantine.new.until.value()),
                 row.quarantine
                     .and_then(|quarantine| quarantine.new.max_expire),
                 row.stated_old.map(|arc| arc.first().value()),
@@ -507,7 +525,10 @@ fn read_head(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Head, StoreErro
                 actor: row.get(2).map_err(|error| unreadable(&error.to_string()))?,
                 lineage: <[u8; 16]>::try_from(lineage.as_slice())
                     .map_err(|_| unreadable("a lineage of another size"))?,
-                history_lost: row.get(4).map_err(|error| unreadable(&error.to_string()))?,
+                history_lost: row
+                    .get::<_, Option<i64>>(4)
+                    .map_err(|error| unreadable(&error.to_string()))?
+                    .map(UnixSeconds::new),
                 intent: WitnessIntent {
                     kind: WitnessCommandKind::from_label(&kind)
                         .ok_or_else(|| unreadable("an unknown kind"))?,
@@ -517,10 +538,13 @@ fn read_head(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Head, StoreErro
                 summary: row.get(7).map_err(|error| unreadable(&error.to_string()))?,
                 state: AuditState::from_label(&state)
                     .ok_or_else(|| unreadable("an unknown state"))?,
-                received_at: row.get(9).map_err(|error| unreadable(&error.to_string()))?,
+                received_at: UnixSeconds::new(
+                    row.get(9).map_err(|error| unreadable(&error.to_string()))?,
+                ),
                 settled_at: row
-                    .get(10)
-                    .map_err(|error| unreadable(&error.to_string()))?,
+                    .get::<_, Option<i64>>(10)
+                    .map_err(|error| unreadable(&error.to_string()))?
+                    .map(UnixSeconds::new),
             },
             fingerprint: <[u8; 32]>::try_from(fingerprint.as_slice())
                 .map_err(|_| unreadable("a fingerprint of another size"))?,
@@ -597,7 +621,7 @@ fn extra_of(
                     return None;
                 }
                 Some(Some(QuarantineContent {
-                    until,
+                    until: UnixSeconds::new(until),
                     max_expire: expire(max_expire)?,
                     old,
                 }))

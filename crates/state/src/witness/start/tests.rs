@@ -10,7 +10,7 @@ fn control(dir: &tempfile::TempDir) -> ControlStore {
 }
 
 fn start(dir: &tempfile::TempDir) -> WitnessStart {
-    SerialWitness::open_at_start(dir.path(), &control(dir), NOW).unwrap()
+    SerialWitness::open_at_start(dir.path(), &control(dir), UnixSeconds::new(NOW)).unwrap()
 }
 
 /// A store under `dir` with one row of `home.arpa` at W 40, closed again.
@@ -41,13 +41,18 @@ fn a_first_start_makes_the_store_and_the_mark_tells_the_next_ones_apart() {
     assert_eq!(unmarked.found, WitnessFound::Unmarked);
     assert_eq!(unmarked.rows.rows, [served("home.arpa", 40, 40)]);
     drop(unmarked);
-    control(&dir).mark_witness_since(NOW - 10).unwrap();
+    control(&dir)
+        .mark_witness_since(UnixSeconds::new(NOW - 10))
+        .unwrap();
     let marked = start(&dir);
     assert_eq!(marked.found, WitnessFound::Marked);
     assert_eq!(marked.rows.rows, [served("home.arpa", 40, 40)]);
     let file = marked.store.file().unwrap();
     assert_eq!((file.lineage, file.history_lost), (lineage, None));
-    assert_eq!(control(&dir).witness_since().unwrap(), Some(NOW - 10));
+    assert_eq!(
+        control(&dir).witness_since().unwrap(),
+        Some(UnixSeconds::new(NOW - 10))
+    );
 }
 
 /// The mark with no store is a lost witness: a new store with a new lineage and the mark of a
@@ -57,7 +62,9 @@ fn a_first_start_makes_the_store_and_the_mark_tells_the_next_ones_apart() {
 fn the_mark_with_no_store_makes_a_new_store_with_a_lost_history() {
     let dir = tempfile::tempdir().unwrap();
     let lineage = with_a_row(&dir);
-    control(&dir).mark_witness_since(NOW - 10).unwrap();
+    control(&dir)
+        .mark_witness_since(UnixSeconds::new(NOW - 10))
+        .unwrap();
     let kept = start(&dir);
     assert_eq!(kept.found, WitnessFound::Marked);
     drop(kept);
@@ -67,13 +74,18 @@ fn the_mark_with_no_store_makes_a_new_store_with_a_lost_history() {
     assert_eq!(lost.rows, WitnessRows::default());
     let file = lost.store.file().unwrap();
     assert_ne!(file.lineage, lineage);
-    assert_eq!(file.history_lost, Some(NOW));
+    assert_eq!(file.history_lost, Some(UnixSeconds::new(NOW)));
     assert!(!dir.path().join(NEW_FILE).exists());
     drop(lost);
     // The mark of a lost history stays at the next start, which finds the store marked.
-    let again = SerialWitness::open_at_start(dir.path(), &control(&dir), NOW + 50).unwrap();
+    let again =
+        SerialWitness::open_at_start(dir.path(), &control(&dir), UnixSeconds::new(NOW + 50))
+            .unwrap();
     assert_eq!(again.found, WitnessFound::Marked);
-    assert_eq!(again.store.file().unwrap().history_lost, Some(NOW));
+    assert_eq!(
+        again.store.file().unwrap().history_lost,
+        Some(UnixSeconds::new(NOW))
+    );
 }
 
 /// The `-wal` and the `-shm` of a file that is gone move aside before the new store takes the
@@ -85,7 +97,9 @@ fn the_side_files_of_a_lost_store_move_aside() {
     for marked in [true, false] {
         let dir = tempfile::tempdir().unwrap();
         if marked {
-            control(&dir).mark_witness_since(NOW - 10).unwrap();
+            control(&dir)
+                .mark_witness_since(UnixSeconds::new(NOW - 10))
+                .unwrap();
         }
         let wal = with_suffix(&dir.path().join(FILE), "-wal");
         std::fs::write(&wal, b"an old log").unwrap();
@@ -103,9 +117,15 @@ fn the_side_files_of_a_lost_store_move_aside() {
             b"an old log"
         );
         assert!(!moved.exists(), "no file stood, so none moved");
-        assert_eq!(lost.store.file().unwrap().history_lost, Some(NOW));
+        assert_eq!(
+            lost.store.file().unwrap().history_lost,
+            Some(UnixSeconds::new(NOW))
+        );
         let mark = control(&dir).witness_since().unwrap();
-        assert_eq!(mark, Some(if marked { NOW - 10 } else { NOW }));
+        assert_eq!(
+            mark,
+            Some(UnixSeconds::new(if marked { NOW - 10 } else { NOW }))
+        );
     }
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(start(&dir).found, WitnessFound::First);
@@ -129,7 +149,9 @@ fn rows_held_in_the_log_alone_read() {
     std::fs::copy(&path, dir.path().join(FILE)).unwrap();
     std::fs::copy(&wal, with_suffix(&dir.path().join(FILE), "-wal")).unwrap();
     drop(store);
-    control(&dir).mark_witness_since(NOW - 10).unwrap();
+    control(&dir)
+        .mark_witness_since(UnixSeconds::new(NOW - 10))
+        .unwrap();
     let marked = start(&dir);
     assert_eq!(marked.found, WitnessFound::Marked);
     assert_eq!(marked.rows.rows, [served("home.arpa", 40, 40)]);
@@ -160,17 +182,28 @@ fn a_file_that_does_not_read_moves_aside_and_the_history_is_lost() {
     assert_eq!(found, std::slice::from_ref(&moved));
     assert!(!problem.is_empty());
     assert_eq!(std::fs::read(&moved).unwrap(), garbage);
-    assert_eq!(damaged.store.file().unwrap().history_lost, Some(NOW));
+    assert_eq!(
+        damaged.store.file().unwrap().history_lost,
+        Some(UnixSeconds::new(NOW))
+    );
     assert_eq!(damaged.rows, WitnessRows::default());
-    assert_eq!(control(&dir).witness_since().unwrap(), Some(NOW));
+    assert_eq!(
+        control(&dir).witness_since().unwrap(),
+        Some(UnixSeconds::new(NOW))
+    );
     drop(damaged);
     std::fs::write(&path, &garbage).unwrap();
-    let second = SerialWitness::open_at_start(dir.path(), &control(&dir), NOW + 1).unwrap();
+    let second =
+        SerialWitness::open_at_start(dir.path(), &control(&dir), UnixSeconds::new(NOW + 1))
+            .unwrap();
     assert!(matches!(
         &second.found,
         WitnessFound::Damaged { moved, .. } if moved == &[dir.path().join(format!("{DAMAGED_FILE}.2"))]
     ));
-    assert_eq!(control(&dir).witness_since().unwrap(), Some(NOW));
+    assert_eq!(
+        control(&dir).witness_since().unwrap(),
+        Some(UnixSeconds::new(NOW))
+    );
     drop(second);
 
     // A database with no schema: a first start without the mark.
@@ -180,7 +213,9 @@ fn a_file_that_does_not_read_moves_aside_and_the_history_is_lost() {
     // And a loss with it.
     let marked = tempfile::tempdir().unwrap();
     std::fs::write(marked.path().join(FILE), b"").unwrap();
-    control(&marked).mark_witness_since(NOW - 10).unwrap();
+    control(&marked)
+        .mark_witness_since(UnixSeconds::new(NOW - 10))
+        .unwrap();
     let lost = start(&marked);
     assert_eq!(
         lost.found,
@@ -188,7 +223,10 @@ fn a_file_that_does_not_read_moves_aside_and_the_history_is_lost() {
             moved: vec![marked.path().join(DAMAGED_FILE)]
         }
     );
-    assert_eq!(lost.store.file().unwrap().history_lost, Some(NOW));
+    assert_eq!(
+        lost.store.file().unwrap().history_lost,
+        Some(UnixSeconds::new(NOW))
+    );
 }
 
 /// A store that opens and does not read whole is damaged too: one with no store row, one with an
@@ -227,14 +265,19 @@ fn a_store_that_does_not_read_whole_is_damaged() {
 #[test]
 fn a_new_store_that_a_crash_left_is_made_again() {
     let dir = tempfile::tempdir().unwrap();
-    control(&dir).mark_witness_since(NOW - 10).unwrap();
+    control(&dir)
+        .mark_witness_since(UnixSeconds::new(NOW - 10))
+        .unwrap();
     let other = tempfile::tempdir().unwrap();
     with_a_row(&other);
     std::fs::copy(other.path().join(FILE), dir.path().join(NEW_FILE)).unwrap();
     let lost = start(&dir);
     assert_eq!(lost.found, WitnessFound::Lost { moved: vec![] });
     assert_eq!(lost.rows, WitnessRows::default());
-    assert_eq!(lost.store.file().unwrap().history_lost, Some(NOW));
+    assert_eq!(
+        lost.store.file().unwrap().history_lost,
+        Some(UnixSeconds::new(NOW))
+    );
     assert!(!dir.path().join(NEW_FILE).exists());
 }
 
@@ -247,7 +290,8 @@ fn an_error_that_is_no_damage_moves_nothing() {
     by_hand(&dir)
         .execute_batch("INSERT INTO schema_version (version) VALUES (99)")
         .unwrap();
-    let refused = SerialWitness::open_at_start(dir.path(), &control(&dir), NOW).unwrap_err();
+    let refused = SerialWitness::open_at_start(dir.path(), &control(&dir), UnixSeconds::new(NOW))
+        .unwrap_err();
     assert!(
         matches!(refused, StoreError::SchemaFromTheFuture { found: 99, .. }),
         "{refused}"
@@ -290,7 +334,9 @@ fn a_store_damaged_inside_is_damaged() {
     // Pages 6 to 9 of 4096 octets, inside the rows and their index.
     octets[5 * 4096..9 * 4096].fill(0x77);
     std::fs::write(&path, &octets).unwrap();
-    control(&dir).mark_witness_since(NOW - 10).unwrap();
+    control(&dir)
+        .mark_witness_since(UnixSeconds::new(NOW - 10))
+        .unwrap();
     let damaged = start(&dir);
     assert!(
         matches!(damaged.found, WitnessFound::Damaged { .. }),
@@ -335,7 +381,9 @@ fn an_index_that_differs_from_its_table_is_damaged() {
         .query_row("PRAGMA quick_check", [], |row| row.get(0))
         .unwrap();
     assert_eq!(quick, "ok", "the fixture passes the quick check");
-    control(&dir).mark_witness_since(NOW - 10).unwrap();
+    control(&dir)
+        .mark_witness_since(UnixSeconds::new(NOW - 10))
+        .unwrap();
     let damaged = start(&dir);
     let WitnessFound::Damaged { problem, .. } = &damaged.found else {
         panic!("{:?}", damaged.found);
@@ -360,7 +408,9 @@ fn a_file_past_the_limit_of_rows_is_damaged() {
                 rusqlite::params![i64::try_from(rows - 1).unwrap()],
             )
             .unwrap();
-        control(&dir).mark_witness_since(NOW - 10).unwrap();
+        control(&dir)
+            .mark_witness_since(UnixSeconds::new(NOW - 10))
+            .unwrap();
         let found = start(&dir);
         assert_eq!(
             matches!(found.found, WitnessFound::Damaged { .. }),
@@ -382,7 +432,9 @@ fn a_schema_version_that_is_no_number_is_damaged() {
     by_hand(&dir)
         .execute_batch("INSERT INTO schema_version (version) VALUES ('two')")
         .unwrap();
-    control(&dir).mark_witness_since(NOW - 10).unwrap();
+    control(&dir)
+        .mark_witness_since(UnixSeconds::new(NOW - 10))
+        .unwrap();
     let damaged = start(&dir);
     let WitnessFound::Damaged { problem, .. } = &damaged.found else {
         panic!("{:?}", damaged.found);
@@ -417,7 +469,9 @@ fn a_file_of_the_first_migration_reads_and_a_gap_in_it_is_damage() {
                     .unwrap();
             }
         }
-        control(&dir).mark_witness_since(NOW - 10).unwrap();
+        control(&dir)
+            .mark_witness_since(UnixSeconds::new(NOW - 10))
+            .unwrap();
         let found = start(&dir);
         match drop_column {
             false => {
@@ -444,10 +498,15 @@ fn a_lost_store_under_a_linked_directory_is_made_again() {
     let linked = dir.path().join("linked");
     std::os::unix::fs::symlink(&real, &linked).unwrap();
     let control = ControlStore::open(&linked).unwrap();
-    control.mark_witness_since(NOW - 10).unwrap();
-    let lost = SerialWitness::open_at_start(&linked, &control, NOW).unwrap();
+    control
+        .mark_witness_since(UnixSeconds::new(NOW - 10))
+        .unwrap();
+    let lost = SerialWitness::open_at_start(&linked, &control, UnixSeconds::new(NOW)).unwrap();
     assert_eq!(lost.found, WitnessFound::Lost { moved: vec![] });
-    assert_eq!(lost.store.file().unwrap().history_lost, Some(NOW));
+    assert_eq!(
+        lost.store.file().unwrap().history_lost,
+        Some(UnixSeconds::new(NOW))
+    );
 }
 
 /// A crash at each step of the remake of a damaged file: the error names the step and each file
@@ -472,7 +531,9 @@ fn a_crash_at_each_step_of_a_remake_ends_at_the_next_start() {
         let path = dir.path().join(FILE);
         let garbage = vec![0x5a_u8; 8192];
         std::fs::write(&path, &garbage).unwrap();
-        control(&dir).mark_witness_since(NOW - 10).unwrap();
+        control(&dir)
+            .mark_witness_since(UnixSeconds::new(NOW - 10))
+            .unwrap();
         // A -wal and a -shm beside the file at the moves, which the probe of a damaged file would
         // drop.
         let sides_beside = |path: PathBuf| {
@@ -486,7 +547,8 @@ fn a_crash_at_each_step_of_a_remake_ends_at_the_next_start() {
         BEFORE_MOVE
             .with(|before| *before.borrow_mut() = Some(Box::new(sides_beside(path.clone()))));
         STOP_AFTER.with(|stop| stop.set(Some(step)));
-        let error = SerialWitness::open_at_start(dir.path(), &control(&dir), NOW).unwrap_err();
+        let error = SerialWitness::open_at_start(dir.path(), &control(&dir), UnixSeconds::new(NOW))
+            .unwrap_err();
         let aside = dir.path().join(DAMAGED_FILE);
         let StoreError::WitnessRemake {
             step: label, moved, ..
@@ -548,7 +610,9 @@ fn a_stale_record_of_a_name_aside_gives_way() {
     std::fs::write(dir.path().join(DAMAGED_FILE), b"an older loss").unwrap();
     std::fs::write(dir.path().join(ASIDE_FILE), DAMAGED_FILE).unwrap();
     std::fs::write(dir.path().join(FILE), vec![0x5a_u8; 8192]).unwrap();
-    control(&dir).mark_witness_since(NOW - 10).unwrap();
+    control(&dir)
+        .mark_witness_since(UnixSeconds::new(NOW - 10))
+        .unwrap();
     let damaged = start(&dir);
     let second = dir.path().join(format!("{DAMAGED_FILE}.2"));
     assert!(
@@ -578,7 +642,9 @@ fn a_file_past_the_limit_of_its_size_is_damaged() {
                 .set_len(MAX_FILE_BYTES + 1)
                 .unwrap();
         }
-        control(&dir).mark_witness_since(NOW - 10).unwrap();
+        control(&dir)
+            .mark_witness_since(UnixSeconds::new(NOW - 10))
+            .unwrap();
         let found = start(&dir);
         match grown {
             false => assert_eq!(found.found, WitnessFound::Marked),
@@ -621,7 +687,9 @@ fn a_file_of_the_second_migration_opens_marked_with_the_last() {
                 hand.execute_batch(&format!("DROP TABLE {table}")).unwrap();
             }
         }
-        control(&dir).mark_witness_since(NOW - 10).unwrap();
+        control(&dir)
+            .mark_witness_since(UnixSeconds::new(NOW - 10))
+            .unwrap();
         let found = start(&dir);
         if let Some(table) = drop {
             // With `witness` gone, migration 3 itself fails on the schema.
@@ -685,7 +753,9 @@ fn a_file_of_the_fifth_migration_holds_every_old_serial() {
         )
         .unwrap();
     }
-    control(&dir).mark_witness_since(NOW - 10).unwrap();
+    control(&dir)
+        .mark_witness_since(UnixSeconds::new(NOW - 10))
+        .unwrap();
     let found = start(&dir);
     assert_eq!(found.rows.quarantine.len(), 1);
     assert_eq!(
@@ -744,7 +814,9 @@ fn a_file_of_the_fourth_migration_opens_with_its_rows_uncovered() {
         )
         .unwrap();
     }
-    control(&dir).mark_witness_since(NOW - 10).unwrap();
+    control(&dir)
+        .mark_witness_since(UnixSeconds::new(NOW - 10))
+        .unwrap();
     let found = start(&dir);
     assert_eq!(found.found, WitnessFound::Marked);
     assert_eq!(found.rows.uncovered, [apex("home.arpa")]);
@@ -799,7 +871,9 @@ fn a_quarantine_past_the_limit_of_rows_is_damaged() {
             "z",
             rows,
         );
-        control(&dir).mark_witness_since(NOW - 10).unwrap();
+        control(&dir)
+            .mark_witness_since(UnixSeconds::new(NOW - 10))
+            .unwrap();
         let found = start(&dir);
         assert_eq!(
             matches!(found.found, WitnessFound::Damaged { .. }),
@@ -826,7 +900,9 @@ fn a_quarantine_with_a_column_gone_is_damaged() {
                 .execute_batch("ALTER TABLE quarantine DROP COLUMN name")
                 .unwrap();
         }
-        control(&dir).mark_witness_since(NOW - 10).unwrap();
+        control(&dir)
+            .mark_witness_since(UnixSeconds::new(NOW - 10))
+            .unwrap();
         let found = start(&dir);
         match drop_name {
             false => assert_eq!(found.found, WitnessFound::Marked),

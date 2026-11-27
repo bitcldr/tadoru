@@ -7,6 +7,7 @@ use crate::command::witness::{
     stop_next_witness_command_for_tests, witness_list,
 };
 use dns_proto::Serial;
+use tadoru_core::UnixSeconds;
 
 /// A manager over `dir` with no witness, as the command line has it with the server stopped.
 pub(super) fn stopped(dir: &tempfile::TempDir) -> ConfigManager {
@@ -264,14 +265,20 @@ pub(super) fn raised_by_hand(
         stated_old: None,
     }];
     let intent = store
-        .intent_of(WitnessCommandKind::Raise, &writes, at)
+        .intent_of(WitnessCommandKind::Raise, &writes, UnixSeconds::new(at))
         .unwrap();
     let audit = control
-        .record_witness_command(command, &intent, "uid:0", &store.file().unwrap(), at)
+        .record_witness_command(
+            command,
+            &intent,
+            "uid:0",
+            &store.file().unwrap(),
+            UnixSeconds::new(at),
+        )
         .unwrap();
     if landed {
         store
-            .record_command(&audit.applied_command(), &writes, at)
+            .record_command(&audit.applied_command(), &writes, UnixSeconds::new(at))
             .unwrap();
     }
 }
@@ -417,7 +424,7 @@ fn a_reset_lifts_witness_bound() {
             assert_eq!(
                 done.quarantine
                     .iter()
-                    .map(|row| row.until)
+                    .map(|row| row.until.value())
                     .collect::<Vec<_>>(),
                 [NOW + 10 + 604_800]
             );
@@ -803,7 +810,7 @@ fn a_raise_of_an_apex_with_no_zone_needs_its_expire() {
     assert_eq!(
         done.quarantine
             .iter()
-            .map(|row| row.until)
+            .map(|row| row.until.value())
             .collect::<Vec<_>>(),
         [NOW + 100]
     );
@@ -1136,7 +1143,7 @@ fn an_accept_counts_the_stated_expire() {
             written
                 .quarantine
                 .iter()
-                .all(|row| row.until == NOW + 20 + i64::from(counted))
+                .all(|row| row.until == UnixSeconds::new(NOW + 20 + i64::from(counted)))
         );
         let audit = ControlStore::open(&state_root(&dir))
             .unwrap()
@@ -1199,7 +1206,7 @@ fn an_accept_of_a_frozen_zone_writes_its_head() {
                     digest_version: 1,
                     state: WitnessState::Fenced,
                     zone_id: None,
-                    served_at: NOW,
+                    served_at: UnixSeconds::new(NOW),
                     max_expire: Some(604_800),
                     spent_at: None,
                 })

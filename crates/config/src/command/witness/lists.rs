@@ -231,7 +231,7 @@ fn published(
 /// its arc of old serials, the wait ends only once `raise` states them.
 fn history_line(row: &state::QuarantineRow) {
     let apex = apex_shown(&row.apex);
-    let (until, command) = (utc_text(row.until), hex(&row.command));
+    let (until, command) = (utc_text(row.until.value()), hex(&row.command));
     let (old_first, old_last) = (row.old.first().value(), row.old.last().value());
     match row.old.ahead() {
         Some(_) => tracing::info!(%apex, %until, old_first, old_last, %command,
@@ -315,7 +315,7 @@ impl crate::command::Locked<'_> {
             }
             let apex = zone.apex().wire().to_ascii_lowercase();
             deadlines.get(&apex).is_some_and(|row| {
-                now < row.until
+                now < row.until.value()
                     || !row.old.is_behind(zone.soa().serial)
                     || before.zones.iter().any(|served| {
                         served.origin() == Origin::Operator

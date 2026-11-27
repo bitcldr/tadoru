@@ -7,6 +7,7 @@ use super::generation::{kept_frozen_journal, records_at, running, seat_row, zone
 use super::thaws::{frames_of, freeze, raise_row, thaw};
 use super::*;
 use dns_proto::Serial;
+use tadoru_core::UnixSeconds;
 
 /// The frozen head of `new-test` in every case of this file.
 const H: u32 = 1000;
@@ -223,7 +224,7 @@ fn a_thaw_behind_a_row_far_from_its_first_serial_takes_two_rounds() {
                 digest_version: zone::ContentDigest::VERSION,
                 state: WitnessState::Served,
                 zone_id: None,
-                served_at: NOW,
+                served_at: UnixSeconds::new(NOW),
                 max_expire: Some(604_800),
             };
             let first = witness.wrapping_sub(gap);
@@ -287,7 +288,7 @@ fn row_by_hand(dir: &tempfile::TempDir, apex: &str, (first, witness): (u32, u32)
                 false => WitnessState::Served,
             },
             zone_id: None,
-            served_at: NOW,
+            served_at: UnixSeconds::new(NOW),
             max_expire: Some(604_800),
         })
         .unwrap();

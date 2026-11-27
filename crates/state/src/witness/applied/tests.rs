@@ -28,7 +28,10 @@ fn command_for(store: &SerialWitness, octet: u8, writes: &[WitnessWrite]) -> App
         kind,
         lineage: file.lineage,
         history_lost: file.history_lost,
-        fingerprint: store.intent_of(kind, writes, NOW).unwrap().fingerprint(),
+        fingerprint: store
+            .intent_of(kind, writes, UnixSeconds::new(NOW))
+            .unwrap()
+            .fingerprint(),
     }
 }
 
@@ -57,7 +60,9 @@ fn a_command_writes_its_entry_with_its_rows() {
         apex: apex("home.arpa"),
     };
     let command = command_for(&store, 1, std::slice::from_ref(&reset));
-    store.record_command(&command, &[reset], NOW).unwrap();
+    store
+        .record_command(&command, &[reset], UnixSeconds::new(NOW))
+        .unwrap();
     let entry = store.applied([1; 16]).unwrap().unwrap();
     assert_eq!(
         entry,
@@ -65,19 +70,19 @@ fn a_command_writes_its_entry_with_its_rows() {
             command: [1; 16],
             lineage: store.file().unwrap().lineage,
             fingerprint: command.fingerprint,
-            at: NOW,
+            at: UnixSeconds::new(NOW),
             settled: AppliedState::Open,
             settled_at: None,
         }
     );
     assert_eq!(store.open_applied().unwrap(), [entry]);
     store
-        .settle_applied([1; 16], AppliedState::Applied, NOW + 5)
+        .settle_applied([1; 16], AppliedState::Applied, UnixSeconds::new(NOW + 5))
         .unwrap();
     assert_eq!(store.open_applied().unwrap(), []);
     let settled = store.applied([1; 16]).unwrap().unwrap();
     assert_eq!(
-        (settled.settled, settled.settled_at),
+        (settled.settled, settled.settled_at.map(UnixSeconds::value)),
         (AppliedState::Applied, Some(NOW + 5))
     );
 }
@@ -98,7 +103,7 @@ fn a_command_that_fails_leaves_no_entry() {
     };
     let both = [reset.clone(), missing];
     assert!(matches!(
-        store.record_command(&command(&store, 1), &both, NOW),
+        store.record_command(&command(&store, 1), &both, UnixSeconds::new(NOW)),
         Err(StoreError::WitnessRefused { .. })
     ));
     store.fail_next_write();
@@ -106,7 +111,7 @@ fn a_command_that_fails_leaves_no_entry() {
         store.record_command(
             &command_for(&store, 1, std::slice::from_ref(&reset)),
             std::slice::from_ref(&reset),
-            NOW
+            UnixSeconds::new(NOW)
         ),
         Err(StoreError::Failed { .. })
     ));
@@ -117,7 +122,7 @@ fn a_command_that_fails_leaves_no_entry() {
         .record_command(
             &command_for(&store, 1, std::slice::from_ref(&reset)),
             &[reset],
-            NOW,
+            UnixSeconds::new(NOW),
         )
         .unwrap();
     assert!(store.applied([1; 16]).unwrap().is_some());
@@ -134,29 +139,33 @@ fn a_command_refuses_another_lineage_an_open_entry_and_an_id_taken() {
         ..command(&store, 1)
     };
     assert!(matches!(
-        store.record_command(&other, &[], NOW),
+        store.record_command(&other, &[], UnixSeconds::new(NOW)),
         Err(StoreError::WitnessLineage { .. })
     ));
     let serve = WitnessWrite::Serve(served("home.arpa", 3, 3));
     assert!(matches!(
-        store.record_command(&command(&store, 1), &[serve], NOW),
+        store.record_command(&command(&store, 1), &[serve], UnixSeconds::new(NOW)),
         Err(StoreError::WitnessRefused { .. })
     ));
     assert_eq!(ids(&dir), Vec::<Vec<u8>>::new());
 
-    store.record_command(&command(&store, 1), &[], NOW).unwrap();
-    match store.record_command(&command(&store, 2), &[], NOW) {
+    store
+        .record_command(&command(&store, 1), &[], UnixSeconds::new(NOW))
+        .unwrap();
+    match store.record_command(&command(&store, 2), &[], UnixSeconds::new(NOW)) {
         Err(StoreError::WitnessCommandOpen { command }) => assert_eq!(command, "01".repeat(16)),
         other => panic!("not held by the open entry: {other:?}"),
     }
     store
-        .settle_applied([1; 16], AppliedState::Applied, NOW)
+        .settle_applied([1; 16], AppliedState::Applied, UnixSeconds::new(NOW))
         .unwrap();
-    match store.record_command(&command(&store, 1), &[], NOW) {
+    match store.record_command(&command(&store, 1), &[], UnixSeconds::new(NOW)) {
         Err(StoreError::WitnessCommandTaken { command }) => assert_eq!(command, "01".repeat(16)),
         other => panic!("the id is not taken: {other:?}"),
     }
-    store.record_command(&command(&store, 2), &[], NOW).unwrap();
+    store
+        .record_command(&command(&store, 2), &[], UnixSeconds::new(NOW))
+        .unwrap();
     assert_eq!(ids(&dir), [vec![1; 16], vec![2; 16]]);
 }
 
@@ -165,17 +174,19 @@ fn a_command_refuses_another_lineage_an_open_entry_and_an_id_taken() {
 #[test]
 fn an_entry_settles_once() {
     let (_dir, store) = store();
-    store.record_command(&command(&store, 1), &[], NOW).unwrap();
     store
-        .settle_applied([1; 16], AppliedState::Unknown, NOW + 1)
+        .record_command(&command(&store, 1), &[], UnixSeconds::new(NOW))
         .unwrap();
     store
-        .settle_applied([1; 16], AppliedState::Unknown, NOW + 2)
+        .settle_applied([1; 16], AppliedState::Unknown, UnixSeconds::new(NOW + 1))
+        .unwrap();
+    store
+        .settle_applied([1; 16], AppliedState::Unknown, UnixSeconds::new(NOW + 2))
         .unwrap();
     let entry = store.applied([1; 16]).unwrap().unwrap();
     assert_eq!(
         entry.settled_at,
-        Some(NOW + 1),
+        Some(UnixSeconds::new(NOW + 1)),
         "the second settle changed nothing"
     );
     for (id, state) in [
@@ -185,7 +196,7 @@ fn an_entry_settles_once() {
     ] {
         assert!(
             matches!(
-                store.settle_applied(id, state, NOW),
+                store.settle_applied(id, state, UnixSeconds::new(NOW)),
                 Err(StoreError::Refused { .. })
             ),
             "{id:?} {state:?}"
@@ -202,32 +213,46 @@ fn the_prune_keeps_open_entries_and_those_settled_less_than_30_days_ago() {
     // At exactly 30 days an entry goes, and one second newer stays.
     for (octet, settled) in [(5, NOW - 30 * DAY), (6, NOW - 30 * DAY + 1)] {
         store
-            .record_command(&command(&store, octet), &[], settled)
+            .record_command(&command(&store, octet), &[], UnixSeconds::new(settled))
             .unwrap();
         store
-            .settle_applied([octet; 16], AppliedState::Applied, settled)
+            .settle_applied(
+                [octet; 16],
+                AppliedState::Applied,
+                UnixSeconds::new(settled),
+            )
             .unwrap();
     }
-    assert_eq!(store.prune_applied(NOW).unwrap(), 1);
+    assert_eq!(store.prune_applied(UnixSeconds::new(NOW)).unwrap(), 1);
     assert_eq!(ids(&dir), [vec![6; 16]]);
     for (octet, settled) in [(1, NOW - 31 * DAY), (2, NOW - 29 * DAY)] {
         store
-            .record_command(&command(&store, octet), &[], settled)
+            .record_command(&command(&store, octet), &[], UnixSeconds::new(settled))
             .unwrap();
         store
-            .settle_applied([octet; 16], AppliedState::Applied, settled)
+            .settle_applied(
+                [octet; 16],
+                AppliedState::Applied,
+                UnixSeconds::new(settled),
+            )
             .unwrap();
     }
     store
-        .record_command(&command(&store, 3), &[], NOW - 40 * DAY)
+        .record_command(&command(&store, 3), &[], UnixSeconds::new(NOW - 40 * DAY))
         .unwrap();
-    assert_eq!(store.prune_applied(NOW).unwrap(), 1);
+    assert_eq!(store.prune_applied(UnixSeconds::new(NOW)).unwrap(), 1);
     assert_eq!(ids(&dir), [vec![2; 16], vec![3; 16], vec![6; 16]]);
 
     store
-        .settle_applied([3; 16], AppliedState::Applied, NOW - 31 * DAY)
+        .settle_applied(
+            [3; 16],
+            AppliedState::Applied,
+            UnixSeconds::new(NOW - 31 * DAY),
+        )
         .unwrap();
-    store.record_command(&command(&store, 4), &[], NOW).unwrap();
+    store
+        .record_command(&command(&store, 4), &[], UnixSeconds::new(NOW))
+        .unwrap();
     assert_eq!(
         ids(&dir),
         [vec![2; 16], vec![4; 16], vec![6; 16]],
@@ -275,7 +300,7 @@ fn a_full_table_still_takes_an_accept_by_the_delete_of_the_oldest_settled_entry(
         .record_command(
             &command_for(&store, 1, std::slice::from_ref(&accept)),
             &[accept],
-            NOW,
+            UnixSeconds::new(NOW),
         )
         .unwrap();
     let count: i64 = by_hand(&dir)
@@ -337,7 +362,11 @@ fn step_2_refuses_rows_that_are_not_the_rows_of_its_audit_row() {
         version: IntentVersion::Two,
         kind: WitnessCommandKind::Accept,
         rows: store
-            .intent_of(WitnessCommandKind::Reset, &[reset("home.arpa")], NOW)
+            .intent_of(
+                WitnessCommandKind::Reset,
+                &[reset("home.arpa")],
+                UnixSeconds::new(NOW),
+            )
             .unwrap()
             .rows,
     };
@@ -355,7 +384,7 @@ fn step_2_refuses_rows_that_are_not_the_rows_of_its_audit_row() {
         ("another apex", home, reset("lab.test")),
     ];
     for (what, command, write) in cases {
-        let result = store.record_command(&command, &[write], NOW);
+        let result = store.record_command(&command, &[write], UnixSeconds::new(NOW));
         assert!(
             matches!(
                 result,
@@ -370,7 +399,7 @@ fn step_2_refuses_rows_that_are_not_the_rows_of_its_audit_row() {
     store
         .record(&[WitnessWrite::Serve(served("home.arpa", 3, 4))])
         .unwrap();
-    let moved = store.record_command(&home, &[reset("home.arpa")], NOW);
+    let moved = store.record_command(&home, &[reset("home.arpa")], UnixSeconds::new(NOW));
     assert!(
         matches!(moved, Err(StoreError::WitnessIntentMismatch { .. })),
         "{moved:?}"
@@ -381,7 +410,7 @@ fn step_2_refuses_rows_that_are_not_the_rows_of_its_audit_row() {
     by_hand(&dir)
         .execute("UPDATE store SET history_lost = 50", [])
         .unwrap();
-    let lost = store.record_command(&again, &[reset("home.arpa")], NOW);
+    let lost = store.record_command(&again, &[reset("home.arpa")], UnixSeconds::new(NOW));
     assert!(
         matches!(lost, Err(StoreError::WitnessHistoryChanged { .. })),
         "{lost:?}"
@@ -390,7 +419,7 @@ fn step_2_refuses_rows_that_are_not_the_rows_of_its_audit_row() {
 
     let fresh = command_for(&store, 1, &[reset("home.arpa")]);
     store
-        .record_command(&fresh, &[reset("home.arpa")], NOW)
+        .record_command(&fresh, &[reset("home.arpa")], UnixSeconds::new(NOW))
         .unwrap();
     assert!(store.applied([1; 16]).unwrap().is_some());
 }

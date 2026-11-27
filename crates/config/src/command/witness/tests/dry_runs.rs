@@ -3,6 +3,7 @@
 
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 
@@ -362,7 +363,7 @@ fn the_preview_names_each_rule_of_the_merge() {
                 Some(content(1, 3, served)),
                 content(1, 9, served),
                 content(1, 9, served),
-                Some(NOW),
+                Some(UnixSeconds::new(NOW)),
             ),
             merged(
                 "c.test",
@@ -390,9 +391,9 @@ fn the_preview_names_each_rule_of_the_merge() {
             ),
         ],
         copy: WitnessFile {
-            made_at: NOW,
+            made_at: UnixSeconds::new(NOW),
             lineage: [1; 16],
-            history_lost: Some(NOW),
+            history_lost: Some(UnixSeconds::new(NOW)),
         },
         marked_lost: true,
         settled: Vec::new(),

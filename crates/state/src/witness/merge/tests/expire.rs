@@ -14,7 +14,7 @@ fn expiring(row: WitnessRow, max_expire: Option<u32>) -> WitnessRow {
 fn deadline(name: &str, until: i64, max_expire: Option<u32>, command: u8) -> QuarantineRow {
     QuarantineRow {
         apex: apex(name),
-        until,
+        until: UnixSeconds::new(until),
         max_expire,
         command: [command; 16],
         old: OldSerials::EVERY,
@@ -33,7 +33,7 @@ fn put_deadlines(dir: &tempfile::TempDir, rows: &[QuarantineRow]) {
                  VALUES (?1, 'x.', ?2, ?3, ?4, ?5, ?6)",
                 params![
                     row.apex,
-                    row.until,
+                    row.until.value(),
                     row.max_expire,
                     row.command.as_slice(),
                     row.old.first().value(),
@@ -491,7 +491,7 @@ fn every_union_keeps_the_later_deadline_and_the_larger_expire() {
         let standing: Vec<&QuarantineRow> = [here.as_ref(), there.as_ref()]
             .into_iter()
             .flatten()
-            .filter(|row| row.until > NOW)
+            .filter(|row| row.until > UnixSeconds::new(NOW))
             .collect();
         let Some(found) = found else {
             assert_eq!(standing, Vec::<&QuarantineRow>::new(), "{case}");
@@ -500,7 +500,7 @@ fn every_union_keeps_the_later_deadline_and_the_larger_expire() {
             }
             continue;
         };
-        assert!(found.until > NOW, "{case}");
+        assert!(found.until > UnixSeconds::new(NOW), "{case}");
         assert!(
             standing.iter().all(|row| row.until <= found.until),
             "{case}"
@@ -543,11 +543,20 @@ fn command_at(store: &SerialWitness, writes: &[WitnessWrite], now: i64) -> [u8; 
         kind,
         lineage: file.lineage,
         history_lost: file.history_lost,
-        fingerprint: store.intent_of(kind, writes, now).unwrap().fingerprint(),
+        fingerprint: store
+            .intent_of(kind, writes, UnixSeconds::new(now))
+            .unwrap()
+            .fingerprint(),
     };
-    store.record_command(&command, writes, now).unwrap();
     store
-        .settle_applied(command.command, AppliedState::Applied, now)
+        .record_command(&command, writes, UnixSeconds::new(now))
+        .unwrap();
+    store
+        .settle_applied(
+            command.command,
+            AppliedState::Applied,
+            UnixSeconds::new(now),
+        )
         .unwrap();
     command.command
 }
@@ -615,7 +624,10 @@ fn a_quarantine_row_of_the_copy_past_the_latest_deadline_fails_the_merge() {
                 deadline_of(&local, "c.test"),
                 Some(deadline("c.test", latest, Some(7), 2))
             );
-            assert_eq!(local.file().unwrap().history_lost, Some(NOW));
+            assert_eq!(
+                local.file().unwrap().history_lost,
+                Some(UnixSeconds::new(NOW))
+            );
         }
     }
 }
@@ -650,13 +662,13 @@ fn a_copy_row_whose_deadline_passes_its_own_expire_merges() {
     let written = deadline_of(&copy, "a.test").unwrap();
     let held = QuarantineRow {
         apex: apex("a.test"),
-        until: NOW - 100 + i64::from(UNKNOWN_EXPIRE),
+        until: UnixSeconds::new(NOW - 100 + i64::from(UNKNOWN_EXPIRE)),
         max_expire: Some(1_000),
         command: reset,
         old: OldSerials::EVERY,
     };
     assert_eq!(written, held);
-    assert!(held.until > NOW + 1_000);
+    assert!(held.until > UnixSeconds::new(NOW + 1_000));
 
     merge(&local, &copy).unwrap();
     assert_eq!(deadline_of(&local, "a.test"), Some(held));

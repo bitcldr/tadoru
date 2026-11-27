@@ -9,6 +9,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use tadoru_core::UnixSeconds;
 
 use query_log::Retention;
 
@@ -79,7 +80,9 @@ fn the_page_names_every_store_and_table() {
     // The owner holds its lock for as long as it lives, so it goes before the file is read.
     drop(state::Owner::take(path).unwrap());
     let control = state::ControlStore::open(path).unwrap();
-    drop(state::witness::SerialWitness::open_at_start(path, &control, 1).unwrap());
+    drop(
+        state::witness::SerialWitness::open_at_start(path, &control, UnixSeconds::new(1)).unwrap(),
+    );
     drop(state::RecordTimes::open_at_start(path).unwrap());
     drop(state::AuthStore::open(path).unwrap());
     let telemetry = query_log::TelemetryStore::start(path, Retention::default());

@@ -12,6 +12,7 @@ use super::intent::{WitnessCommandKind, WitnessContent, WitnessIntent};
 use super::{SerialWitness, WitnessFile, apex_text, hex};
 use crate::ControlStore;
 use crate::error::StoreError;
+use tadoru_core::UnixSeconds;
 
 /// The longest summary of an intent in an audit row, in characters. The rows of the intent stay
 /// whole beside it, and the summary names how many it leaves out.
@@ -80,16 +81,16 @@ pub struct WitnessAudit {
     /// The lineage of the witness that the command writes to.
     pub lineage: [u8; 16],
     /// The mark of a lost history of that witness at step 1.
-    pub history_lost: Option<i64>,
+    pub history_lost: Option<UnixSeconds>,
     /// The intent whole: the kind, and each apex with its old and new row. Its fingerprint is the
     /// fingerprint of the row, which the read checks.
     pub intent: WitnessIntent,
     /// The intent in words, at most [`MAX_SUMMARY`] characters, for a person and the log.
     pub summary: String,
     pub state: AuditState,
-    pub received_at: i64,
+    pub received_at: UnixSeconds,
     /// When the row settled, or `None` while it is `received`.
-    pub settled_at: Option<i64>,
+    pub settled_at: Option<UnixSeconds>,
 }
 
 impl WitnessAudit {
@@ -231,7 +232,7 @@ pub struct SettledCommand {
 pub fn settle_witness_commands(
     control: &ControlStore,
     witness: &SerialWitness,
-    now: i64,
+    now: UnixSeconds,
 ) -> Result<Vec<SettledCommand>, StoreError> {
     let mut settled = Vec::new();
     settle_witness_commands_into(control, witness, now, &mut settled).map(|()| settled)
@@ -243,7 +244,7 @@ pub fn settle_witness_commands(
 pub fn settle_witness_commands_into(
     control: &ControlStore,
     witness: &SerialWitness,
-    now: i64,
+    now: UnixSeconds,
     settled: &mut Vec<SettledCommand>,
 ) -> Result<(), StoreError> {
     let file = witness.file()?;
@@ -288,7 +289,7 @@ pub fn settle_witness_commands_into(
 /// time, so the settle comes before any new command.
 pub fn settle_restored_witness_commands(
     ledger: &ControlStore,
-    now: i64,
+    now: UnixSeconds,
 ) -> Result<Vec<SettledCommand>, StoreError> {
     let mut settled = Vec::new();
     for audit in ledger.received_witness_commands()? {

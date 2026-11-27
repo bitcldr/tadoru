@@ -177,7 +177,7 @@ fn quarantine_line(row: &QuarantineRow) -> String {
         "{}: its whole-zone time ends at {} (max-expire {}) and once {past}: until then, no \
          IXFR answer of this node sends differences of the apex",
         apex_shown(&row.apex),
-        utc_text(row.until),
+        utc_text(row.until.value()),
         expire_words(row.max_expire)
     )
 }
@@ -262,14 +262,14 @@ impl WitnessListing {
         };
         let mut lines = vec![format!(
             "the serial witness was made at {}, lineage {}",
-            utc_text(file.made_at),
+            utc_text(file.made_at.value()),
             hex(&file.lineage)
         )];
         if let Some(lost) = file.history_lost {
             lines.push(format!(
                 "its history was lost at {}: each zone at an apex with no row stops until `tadoru \
                  zone witness accept` or `tadoru zone witness raise`",
-                utc_text(lost)
+                utc_text(lost.value())
             ));
         }
         if rows.rows.is_empty() && rows.past_bound.is_empty() {
@@ -287,13 +287,13 @@ impl WitnessListing {
                 row.serial,
                 state_word(row.state),
                 row.zone_id.as_deref().unwrap_or("-"),
-                utc_text(row.served_at),
+                utc_text(row.served_at.value()),
                 expire_words(row.max_expire)
             );
             if let Some(spent) = row.spent_at {
                 line.push_str(&format!(
                     ", history spent at {}: its zone stops until `tadoru zone witness reset {}`",
-                    utc_text(spent),
+                    utc_text(spent.value()),
                     apex_shown(&row.apex)
                 ));
             }
@@ -336,7 +336,7 @@ impl WitnessCommandDone {
                     .find(|quarantine| quarantine.apex == row.apex)
                     .map_or_else(
                         || String::from("the end of its whole-zone time"),
-                        |quarantine| utc_text(quarantine.until),
+                        |quarantine| utc_text(quarantine.until.value()),
                     );
                 lines.push(format!(
                     "a secondary of {apex} that holds a serial of its history before the reset \

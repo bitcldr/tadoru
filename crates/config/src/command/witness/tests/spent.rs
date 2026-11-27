@@ -8,6 +8,7 @@
 use super::writers::fail_next;
 use super::writers::{example, records_with_a};
 use super::*;
+use tadoru_core::UnixSeconds;
 
 /// The last serial inside the bound from the first serial 1 of `example.test`.
 const LAST: u32 = 1 << 31;
@@ -39,6 +40,7 @@ fn mark_in(dir: &tempfile::TempDir) -> Option<i64> {
     row(&store.read_all().unwrap(), "example.test")
         .unwrap()
         .spent_at
+        .map(UnixSeconds::value)
 }
 
 /// The mark of the row of `example.test` that `manager` holds in memory.
@@ -51,6 +53,7 @@ fn mark_held(manager: &ConfigManager) -> Option<i64> {
         .get(&wire("example.test"))
         .unwrap()
         .spent_at
+        .map(UnixSeconds::value)
 }
 
 /// Delete `example-test` and make `b-test` at the same apex, with the records of [`at_last`] at the
@@ -205,7 +208,7 @@ fn a_mark_on_a_row_with_room_stops_its_zone_with_a_warning() {
                 .clone();
             store
                 .write_row_as_is(&WitnessRow {
-                    spent_at: Some(NOW),
+                    spent_at: Some(UnixSeconds::new(NOW)),
                     ..held
                 })
                 .unwrap();
@@ -247,7 +250,7 @@ fn a_spent_history_holds_its_apex_and_not_the_zone_id() {
     let held = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
     store
         .write_row_as_is(&WitnessRow {
-            spent_at: Some(NOW),
+            spent_at: Some(UnixSeconds::new(NOW)),
             ..held
         })
         .unwrap();

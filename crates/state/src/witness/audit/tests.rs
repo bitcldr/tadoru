@@ -64,10 +64,13 @@ fn raise_on(serial: u32) -> Vec<WitnessWrite> {
 /// Step 1: the audit row of `writes` at `received`, with the intent that the witness gives.
 fn step_1(root: &Root, command: [u8; 16], writes: &[WitnessWrite]) -> WitnessAudit {
     let kind = writes.first().and_then(WitnessWrite::command_kind).unwrap();
-    let intent = root.witness.intent_of(kind, writes, NOW).unwrap();
+    let intent = root
+        .witness
+        .intent_of(kind, writes, UnixSeconds::new(NOW))
+        .unwrap();
     let file = root.witness.file().unwrap();
     root.control
-        .record_witness_command(command, &intent, "uid:1000", &file, NOW)
+        .record_witness_command(command, &intent, "uid:1000", &file, UnixSeconds::new(NOW))
         .unwrap()
 }
 
@@ -75,7 +78,7 @@ fn step_1(root: &Root, command: [u8; 16], writes: &[WitnessWrite]) -> WitnessAud
 /// the deadline of its quarantine rows counts from.
 fn step_2(root: &Root, audit: &WitnessAudit, writes: &[WitnessWrite]) {
     root.witness
-        .record_command(&audit.applied_command(), writes, NOW)
+        .record_command(&audit.applied_command(), writes, UnixSeconds::new(NOW))
         .unwrap();
 }
 
@@ -105,7 +108,8 @@ fn each_crash_of_an_audited_command_settles_by_its_id() {
 
     step_2(&root, &audit, &raise(40));
     assert_eq!(settle(&root, [1; 16]), AuditState::Applied);
-    let settled = settle_witness_commands(&root.control, &root.witness, NOW + 2).unwrap();
+    let settled =
+        settle_witness_commands(&root.control, &root.witness, UnixSeconds::new(NOW + 2)).unwrap();
     assert_eq!(
         settled,
         [SettledCommand {
@@ -125,9 +129,14 @@ fn each_crash_of_an_audited_command_settles_by_its_id() {
     step_2(&between, &audit, &raise(40));
     between
         .control
-        .settle_witness_command([5; 16], AuditState::Applied, NOW + 2)
+        .settle_witness_command([5; 16], AuditState::Applied, UnixSeconds::new(NOW + 2))
         .unwrap();
-    let copied = settle_witness_commands(&between.control, &between.witness, NOW + 3).unwrap();
+    let copied = settle_witness_commands(
+        &between.control,
+        &between.witness,
+        UnixSeconds::new(NOW + 3),
+    )
+    .unwrap();
     assert_eq!(
         copied,
         [SettledCommand {
@@ -139,7 +148,7 @@ fn each_crash_of_an_audited_command_settles_by_its_id() {
     );
     let entry = between.witness.applied([5; 16]).unwrap().unwrap();
     assert_eq!(
-        (entry.settled, entry.settled_at),
+        (entry.settled, entry.settled_at.map(UnixSeconds::value)),
         (AppliedState::Applied, Some(NOW + 3))
     );
 
@@ -246,13 +255,13 @@ fn an_orphan_entry_settles_unknown_and_keeps_it_when_its_audit_row_comes_back() 
             ..audit.applied_command()
         },
         &raise_on(41),
-        NOW + 2,
+        UnixSeconds::new(NOW + 2),
     );
     assert!(
         matches!(blocked, Err(StoreError::WitnessCommandOpen { .. })),
         "{blocked:?}"
     );
-    let settled = settle_witness_commands(&fresh, &witness, NOW + 3).unwrap();
+    let settled = settle_witness_commands(&fresh, &witness, UnixSeconds::new(NOW + 3)).unwrap();
     assert_eq!(
         settled,
         [SettledCommand {
@@ -321,7 +330,7 @@ fn an_audit_row_keeps_its_intent_whole_after_its_entry_goes() {
     let quarantine = Some(IntendedQuarantine {
         old: None,
         new: QuarantineContent {
-            until: NOW + i64::from(EXPIRE),
+            until: UnixSeconds::new(NOW + i64::from(EXPIRE)),
             max_expire: Some(EXPIRE),
             old: Some(crate::witness::OldSerials::EVERY),
         },
@@ -356,9 +365,9 @@ fn an_audit_row_keeps_its_intent_whole_after_its_entry_goes() {
     };
     assert_eq!(audit.intent, expected);
     step_2(&root, &audit, &writes);
-    settle_witness_commands(&root.control, &root.witness, NOW + 2).unwrap();
+    settle_witness_commands(&root.control, &root.witness, UnixSeconds::new(NOW + 2)).unwrap();
     root.witness
-        .prune_applied(NOW + 2 + APPLIED_KEEP_SECONDS)
+        .prune_applied(UnixSeconds::new(NOW + 2 + APPLIED_KEEP_SECONDS))
         .unwrap();
     assert_eq!(root.witness.applied([1; 16]).unwrap(), None);
 
@@ -388,21 +397,25 @@ fn one_audit_row_waits_at_received_at_a_time() {
     step_1(&root, [1; 16], &raise(40));
     let intent = root
         .witness
-        .intent_of(WitnessCommandKind::Raise, &raise(41), NOW)
+        .intent_of(WitnessCommandKind::Raise, &raise(41), UnixSeconds::new(NOW))
         .unwrap();
     let file = root.witness.file().unwrap();
-    let second = root
-        .control
-        .record_witness_command([2; 16], &intent, "uid:0", &file, NOW);
+    let second = root.control.record_witness_command(
+        [2; 16],
+        &intent,
+        "uid:0",
+        &file,
+        UnixSeconds::new(NOW),
+    );
     assert!(
         matches!(second, Err(StoreError::WitnessCommandOpen { .. })),
         "{second:?}"
     );
     root.control
-        .settle_witness_command([1; 16], AuditState::Failed, NOW)
+        .settle_witness_command([1; 16], AuditState::Failed, UnixSeconds::new(NOW))
         .unwrap();
     root.control
-        .record_witness_command([2; 16], &intent, "uid:0", &file, NOW)
+        .record_witness_command([2; 16], &intent, "uid:0", &file, UnixSeconds::new(NOW))
         .unwrap();
 }
 
@@ -416,7 +429,7 @@ fn two_commands_never_share_an_id() {
     let root = root();
     let audit = step_1(&root, [1; 16], &raise(40));
     root.control
-        .settle_witness_command([1; 16], AuditState::Failed, NOW)
+        .settle_witness_command([1; 16], AuditState::Failed, UnixSeconds::new(NOW))
         .unwrap();
     let file = root.witness.file().unwrap();
     let other = WitnessIntent {
@@ -425,8 +438,13 @@ fn two_commands_never_share_an_id() {
         rows: Vec::new(),
     };
     assert!(matches!(
-        root.control
-            .record_witness_command([1; 16], &other, "uid:0", &file, NOW + 9),
+        root.control.record_witness_command(
+            [1; 16],
+            &other,
+            "uid:0",
+            &file,
+            UnixSeconds::new(NOW + 9)
+        ),
         Err(StoreError::WitnessCommandTaken { .. })
     ));
     let kept = root.control.witness_command([1; 16]).unwrap().unwrap();
@@ -481,7 +499,7 @@ fn the_summary_is_capped_and_the_intent_is_not() {
     let root = root();
     let file = root.witness.file().unwrap();
     root.control
-        .record_witness_command([1; 16], &many, "uid:0", &file, NOW)
+        .record_witness_command([1; 16], &many, "uid:0", &file, UnixSeconds::new(NOW))
         .unwrap();
     let read = root.control.witness_command([1; 16]).unwrap().unwrap();
     assert_eq!((read.intent.rows.len(), read.summary), (100, text));
@@ -494,14 +512,14 @@ fn an_audit_row_settles_once() {
     let root = root();
     step_1(&root, [1; 16], &raise(40));
     root.control
-        .settle_witness_command([1; 16], AuditState::Failed, NOW + 1)
+        .settle_witness_command([1; 16], AuditState::Failed, UnixSeconds::new(NOW + 1))
         .unwrap();
     root.control
-        .settle_witness_command([1; 16], AuditState::Failed, NOW + 2)
+        .settle_witness_command([1; 16], AuditState::Failed, UnixSeconds::new(NOW + 2))
         .unwrap();
     let settled = root.control.witness_command([1; 16]).unwrap().unwrap();
     assert_eq!(
-        (settled.state, settled.settled_at),
+        (settled.state, settled.settled_at.map(UnixSeconds::value)),
         (AuditState::Failed, Some(NOW + 1))
     );
     for (id, state) in [
@@ -510,7 +528,8 @@ fn an_audit_row_settles_once() {
         ([2; 16], AuditState::Failed),
     ] {
         assert!(matches!(
-            root.control.settle_witness_command(id, state, NOW),
+            root.control
+                .settle_witness_command(id, state, UnixSeconds::new(NOW)),
             Err(StoreError::Refused { .. })
         ));
     }
@@ -524,10 +543,20 @@ fn an_audit_row_settles_once() {
 fn the_mark_keeps_its_first_time() {
     let root = root();
     assert_eq!(root.control.witness_since().unwrap(), None);
-    assert_eq!(root.control.mark_witness_since(5).unwrap(), 5);
-    assert_eq!(root.control.mark_witness_since(9).unwrap(), 5);
+    assert_eq!(
+        root.control
+            .mark_witness_since(UnixSeconds::new(5))
+            .unwrap(),
+        UnixSeconds::new(5)
+    );
+    assert_eq!(
+        root.control
+            .mark_witness_since(UnixSeconds::new(9))
+            .unwrap(),
+        UnixSeconds::new(5)
+    );
     let again = ControlStore::open(root.dir.path()).unwrap();
-    assert_eq!(again.witness_since().unwrap(), Some(5));
+    assert_eq!(again.witness_since().unwrap(), Some(UnixSeconds::new(5)));
 
     let connection =
         rusqlite::Connection::open(root.dir.path().join(crate::control::FILE)).unwrap();

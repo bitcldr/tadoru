@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use state::{
@@ -186,6 +187,7 @@ fn mark_of(dir: &tempfile::TempDir) -> Option<i64> {
         .unwrap()
         .witness_since()
         .unwrap()
+        .map(UnixSeconds::value)
 }
 
 /// The first start of this build seeds a row for each zone that serves, from its serial and its
@@ -234,7 +236,7 @@ fn the_first_start_seeds_each_zone_that_serves_and_writes_the_mark() {
         )
     );
     assert_eq!(other.zone_id.as_deref(), Some("other-test"));
-    assert_eq!(other.served_at, NOW);
+    assert_eq!(other.served_at, UnixSeconds::new(NOW));
     assert_eq!(
         row(&rows, "example.test").map(|row| row.serial),
         Some(Serial::new(1))
@@ -685,7 +687,13 @@ fn a_crash_after_step_1_of_an_accept_then_a_lost_witness_settles_unknown() {
                 version: IntentVersion::Two,
             };
             control
-                .record_witness_command(command, &intent, "uid:0", &store.file().unwrap(), NOW + 1)
+                .record_witness_command(
+                    command,
+                    &intent,
+                    "uid:0",
+                    &store.file().unwrap(),
+                    UnixSeconds::new(NOW + 1),
+                )
                 .unwrap();
         }
         if lose {
@@ -759,20 +767,26 @@ fn raised(
         stated_old: None,
     }];
     let intent = store
-        .intent_of(WitnessCommandKind::Raise, &writes, at)
+        .intent_of(WitnessCommandKind::Raise, &writes, UnixSeconds::new(at))
         .unwrap();
     let audit = control
-        .record_witness_command(command, &intent, "uid:0", &store.file().unwrap(), at)
+        .record_witness_command(
+            command,
+            &intent,
+            "uid:0",
+            &store.file().unwrap(),
+            UnixSeconds::new(at),
+        )
         .unwrap();
     store
-        .record_command(&audit.applied_command(), &writes, at)
+        .record_command(&audit.applied_command(), &writes, UnixSeconds::new(at))
         .unwrap();
     if settle {
         control
-            .settle_witness_command(command, AuditState::Applied, at)
+            .settle_witness_command(command, AuditState::Applied, UnixSeconds::new(at))
             .unwrap();
         store
-            .settle_applied(command, state::AppliedState::Applied, at)
+            .settle_applied(command, state::AppliedState::Applied, UnixSeconds::new(at))
             .unwrap();
     }
 }
@@ -1046,9 +1060,12 @@ fn a_held_row_keeps_its_mark_where_its_serial_stays() {
     let written = held.rows.get(&apex).unwrap().clone();
     held.take_written([&written]);
     assert_eq!(held.rows.get(&apex).unwrap().spent_at, None);
-    held.rows.get_mut(&apex).unwrap().spent_at = Some(NOW);
+    held.rows.get_mut(&apex).unwrap().spent_at = Some(UnixSeconds::new(NOW));
     held.take_written([&written]);
-    assert_eq!(held.rows.get(&apex).unwrap().spent_at, Some(NOW));
+    assert_eq!(
+        held.rows.get(&apex).unwrap().spent_at,
+        Some(UnixSeconds::new(NOW))
+    );
     let moved = WitnessRow {
         serial: written.serial.plus(1),
         ..written

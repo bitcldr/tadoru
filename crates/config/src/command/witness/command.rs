@@ -15,6 +15,7 @@ use state::{
     SettledCommand, WitnessCommandKind, WitnessFile, WitnessFound, WitnessLook, WitnessRows,
     WitnessWrite,
 };
+use tadoru_core::UnixSeconds;
 
 use super::super::ConfigManager;
 use super::WitnessStartError;
@@ -412,7 +413,7 @@ fn accepted_write(
             digest_version: zone::ContentDigest::VERSION,
             state: state::WitnessState::Served,
             zone_id: Some(id.to_string()),
-            served_at: now,
+            served_at: UnixSeconds::new(now),
             max_expire: None,
             spent_at: None,
         },
@@ -712,7 +713,7 @@ impl WitnessHandle<'_> {
                 digest_version: zone::ContentDigest::VERSION,
                 state: state::WitnessState::Served,
                 zone_id: id,
-                served_at: now,
+                served_at: UnixSeconds::new(now),
                 max_expire: None,
                 spent_at: None,
             },
@@ -830,7 +831,7 @@ impl WitnessHandle<'_> {
             if let Err(error) = opened.store.intent_of(
                 WitnessCommandKind::Accept,
                 std::slice::from_ref(&write),
-                now,
+                UnixSeconds::new(now),
             ) {
                 left_out.push((zone.id().clone(), error.to_string()));
                 continue;
@@ -893,13 +894,17 @@ impl ConfigManager {
             found,
             settled,
         } = opened;
-        let intent = store.intent_of(kind, writes, now)?;
+        let intent = store.intent_of(kind, writes, UnixSeconds::new(now))?;
         #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
         crash_here(WitnessCommandStop::BeforeStepOne)?;
         let command = state::new_command_id();
-        let audit =
-            self.control
-                .record_witness_command(command, &intent, actor, &store.file()?, now)?;
+        let audit = self.control.record_witness_command(
+            command,
+            &intent,
+            actor,
+            &store.file()?,
+            UnixSeconds::new(now),
+        )?;
         #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
         {
             crash_here(WitnessCommandStop::AfterStepOne)?;
@@ -910,31 +915,38 @@ impl ConfigManager {
                 store.fail_next_write_after_commit();
             }
         }
-        if let Err(error) = store.record_command(&audit.applied_command(), writes, now) {
+        if let Err(error) =
+            store.record_command(&audit.applied_command(), writes, UnixSeconds::new(now))
+        {
             let mut settles = Vec::new();
-            let settled =
-                state::settle_witness_commands_into(&self.control, &store, now, &mut settles)
-                    .ok()
-                    .and_then(|()| {
-                        settles
-                            .iter()
-                            .find(|settle| settle.command == command)
-                            .map(|settle| settle.state)
-                    });
+            let settled = state::settle_witness_commands_into(
+                &self.control,
+                &store,
+                UnixSeconds::new(now),
+                &mut settles,
+            )
+            .ok()
+            .and_then(|()| {
+                settles
+                    .iter()
+                    .find(|settle| settle.command == command)
+                    .map(|settle| settle.state)
+            });
             return Err(WitnessCommandError::StepTwo { error, settled });
         }
         #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
         crash_here(WitnessCommandStop::AfterStepTwo)?;
-        let unsettled = match self
-            .control
-            .settle_witness_command(command, AuditState::Applied, now)
-        {
+        let unsettled = match self.control.settle_witness_command(
+            command,
+            AuditState::Applied,
+            UnixSeconds::new(now),
+        ) {
             Err(error) => Some(error),
             Ok(()) => {
                 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
                 crash_here(WitnessCommandStop::AfterStepThreeInTheLedger)?;
                 store
-                    .settle_applied(command, AppliedState::Applied, now)
+                    .settle_applied(command, AppliedState::Applied, UnixSeconds::new(now))
                     .err()
             }
         };
@@ -998,29 +1010,32 @@ impl ConfigManager {
             }
         }
         let path = state_root.join(state::witness::FILE);
-        let start =
-            SerialWitness::open_at_start(state_root, &self.control, now).map_err(|error| {
-                match error {
-                    state::StoreError::WitnessRemake { .. } => WitnessStartError::Remake(error),
-                    error => WitnessStartError::Open {
-                        path: path.clone(),
-                        error,
-                    },
-                }
+        let start = SerialWitness::open_at_start(state_root, &self.control, UnixSeconds::new(now))
+            .map_err(|error| match error {
+                state::StoreError::WitnessRemake { .. } => WitnessStartError::Remake(error),
+                error => WitnessStartError::Open {
+                    path: path.clone(),
+                    error,
+                },
             })?;
         let mut settled = Vec::new();
-        state::settle_witness_commands_into(&self.control, &start.store, now, &mut settled)
-            .map_err(|error| WitnessStartError::Settle {
-                settled: settled.clone(),
-                error,
-            })?;
+        state::settle_witness_commands_into(
+            &self.control,
+            &start.store,
+            UnixSeconds::new(now),
+            &mut settled,
+        )
+        .map_err(|error| WitnessStartError::Settle {
+            settled: settled.clone(),
+            error,
+        })?;
         start
             .store
-            .prune_applied(now)
+            .prune_applied(UnixSeconds::new(now))
             .map_err(WitnessStartError::Prune)?;
         start
             .store
-            .prune_quarantine(now)
+            .prune_quarantine(UnixSeconds::new(now))
             .map_err(WitnessStartError::Prune)?;
         Ok(OpenedWitness {
             store: start.store,

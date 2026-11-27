@@ -17,6 +17,7 @@
 
 use dns_proto::Serial;
 use rusqlite::{OptionalExtension as _, Transaction, params};
+use tadoru_core::UnixSeconds;
 
 use super::applied::{self, AppliedEntry, AppliedState, MAX_RESTORED_APPLIED};
 use super::audit::{AuditState, SettledCommand, WitnessAudit};
@@ -62,7 +63,7 @@ pub struct MergedRow {
     pub merged: WitnessContent,
     /// The mark of a spent history of the row after the merge, so a preview can name a zone that
     /// stays stopped until a reset.
-    pub spent: Option<i64>,
+    pub spent: Option<UnixSeconds>,
 }
 
 /// What a merge did, or what it would do.
@@ -134,7 +135,7 @@ impl SerialWitness {
         &self,
         copy: &SerialWitness,
         ledger: &ControlStore,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<WitnessMerge, StoreError> {
         self.merge_copy(copy, ledger, now, Run::Commit)
     }
@@ -150,7 +151,7 @@ impl SerialWitness {
         &self,
         copy: &SerialWitness,
         ledger: &ControlStore,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<WitnessMerge, StoreError> {
         self.merge_copy(copy, ledger, now, Run::Preview)
     }
@@ -159,7 +160,7 @@ impl SerialWitness {
         &self,
         copy: &SerialWitness,
         ledger: &ControlStore,
-        now: i64,
+        now: UnixSeconds,
         run: Run,
     ) -> Result<WitnessMerge, StoreError> {
         if run == Run::Commit
@@ -220,7 +221,7 @@ impl SerialWitness {
             transaction
                 .execute(
                     "UPDATE store SET history_lost = ?1 WHERE one = 1",
-                    params![now],
+                    params![now.value()],
                 )
                 .map_err(|error| StoreError::failed("marking a lost history", &error))?;
         }
@@ -277,7 +278,7 @@ fn merge_entries(
     archived: &[AppliedEntry],
     copy_file: &WitnessFile,
     ledger: &ControlStore,
-    (now, run): (i64, Run),
+    (now, run): (UnixSeconds, Run),
 ) -> Result<Vec<SettledCommand>, StoreError> {
     // An open entry of this witness waits for its audit row in the ledger that the restore
     // replaces. The settle of the stores in place proves it there, so the merge refuses to guess.
@@ -324,9 +325,9 @@ fn merge_entries(
                     entry.command.as_slice(),
                     entry.lineage.as_slice(),
                     entry.fingerprint.as_slice(),
-                    entry.at,
+                    entry.at.value(),
                     entry.settled.label(),
-                    entry.settled_at,
+                    entry.settled_at.map(UnixSeconds::value),
                 ],
             )
             .map_err(|error| StoreError::failed("merging an entry of applied", &error))?;
@@ -365,7 +366,7 @@ fn merge_entries(
         transaction
             .execute(
                 "UPDATE applied SET settled = ?1, settled_at = ?2 WHERE command = ?3",
-                params![entry_state.label(), now, command.as_slice()],
+                params![entry_state.label(), now.value(), command.as_slice()],
             )
             .map_err(|error| StoreError::failed("settling an entry of applied", &error))?;
         settled.push(SettledCommand {

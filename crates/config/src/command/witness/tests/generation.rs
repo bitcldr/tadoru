@@ -4,6 +4,7 @@
 use super::*;
 use dns_proto::Serial;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 /// The files of a zone `id` at `apex` with serial `serial`, and the host `ns` at
 /// `192.0.2.<host>`, as one batch that makes it.
@@ -940,7 +941,7 @@ fn an_adoption_writes_a_text_whole_where_it_cannot_take_its_serial() {
                 digest_version: zone::ContentDigest::VERSION,
                 state: WitnessState::Served,
                 zone_id: Some(String::from("lab-test")),
-                served_at: NOW,
+                served_at: UnixSeconds::new(NOW),
                 max_expire: Some(604_800),
             };
             held.store
@@ -1483,7 +1484,7 @@ pub(super) fn seat_row(manager: &ConfigManager, apex: &str, serial: u32) {
         digest_version: zone::ContentDigest::VERSION,
         state: WitnessState::Served,
         zone_id: None,
-        served_at: NOW,
+        served_at: UnixSeconds::new(NOW),
         max_expire: Some(604_800),
     };
     held.store

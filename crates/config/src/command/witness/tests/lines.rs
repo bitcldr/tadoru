@@ -3,6 +3,7 @@
 
 use dns_proto::Serial;
 use state::{PastBoundRow, QuarantineRow, SettledCommand, WitnessFile, WitnessRows};
+use tadoru_core::UnixSeconds;
 
 use super::commands::{listed, lost_pair, stopped};
 use super::*;
@@ -60,9 +61,9 @@ fn each_case_of_list_gives_its_words() {
     );
 
     let file = WitnessFile {
-        made_at: NOW,
+        made_at: UnixSeconds::new(NOW),
         lineage: [0xab; 16],
-        history_lost: Some(NOW + 60),
+        history_lost: Some(UnixSeconds::new(NOW + 60)),
     };
     let served = WitnessRow {
         apex: wire("home.arpa"),
@@ -72,7 +73,7 @@ fn each_case_of_list_gives_its_words() {
         digest_version: 1,
         state: WitnessState::Served,
         zone_id: Some(String::from("home-arpa")),
-        served_at: NOW,
+        served_at: UnixSeconds::new(NOW),
         max_expire: Some(604_800),
         spent_at: None,
     };
@@ -84,7 +85,7 @@ fn each_case_of_list_gives_its_words() {
         state: WitnessState::Fenced,
         zone_id: None,
         max_expire: None,
-        spent_at: Some(NOW + 120),
+        spent_at: Some(UnixSeconds::new(NOW + 120)),
         ..served.clone()
     };
     let listing = WitnessListing::Read {
@@ -98,7 +99,7 @@ fn each_case_of_list_gives_its_words() {
             }],
             quarantine: vec![QuarantineRow {
                 apex: wire("gone.test"),
-                until: NOW + 604_800,
+                until: UnixSeconds::new(NOW + 604_800),
                 max_expire: Some(604_800),
                 command: [1; 16],
                 old: state::OldSerials::EVERY,
@@ -148,14 +149,14 @@ fn the_line_of_a_quarantine_row_names_what_passes_its_arc() {
     let line = |old: state::OldSerials| {
         let listing = WitnessListing::Read {
             file: WitnessFile {
-                made_at: NOW,
+                made_at: UnixSeconds::new(NOW),
                 lineage: [0xab; 16],
                 history_lost: None,
             },
             rows: WitnessRows {
                 quarantine: vec![QuarantineRow {
                     apex: wire("home.arpa"),
-                    until: NOW,
+                    until: UnixSeconds::new(NOW),
                     max_expire: Some(60),
                     command: [1; 16],
                     old,

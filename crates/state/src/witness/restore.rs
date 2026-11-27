@@ -13,6 +13,7 @@
 //! ([`SerialWitness::lost_scratch`]), which gives the rows that the merge gives after the remake.
 
 use std::path::Path;
+use tadoru_core::UnixSeconds;
 
 use super::start::{Probe, make_lost, probe, reads, sides};
 use super::{ASIDE_FILE, FILE, SerialWitness, WitnessRows};
@@ -165,8 +166,8 @@ impl SerialWitness {
     /// # Errors
     ///
     /// [`StoreError::Failed`] where the store cannot be made, and the errors of its open.
-    pub fn lost_scratch(directory: &Path, now: i64) -> Result<SerialWitness, StoreError> {
-        make_lost(directory, now).map_err(|(step, problem)| {
+    pub fn lost_scratch(directory: &Path, now: UnixSeconds) -> Result<SerialWitness, StoreError> {
+        make_lost(directory, now.value()).map_err(|(step, problem)| {
             StoreError::failed(
                 "making a store for the preflight of a restore",
                 &format!("{}: {problem}", step.label()),

@@ -10,6 +10,7 @@
 
 use dns_proto::Serial;
 use state::{WitnessRow, WitnessWrite};
+use tadoru_core::UnixSeconds;
 use zone::MoveReason;
 
 use super::super::ConfigManager;
@@ -203,12 +204,12 @@ impl ConfigManager {
         if let Some(held) = self.witness_lock().as_mut() {
             let write = WitnessWrite::Spend {
                 apex: apex.clone(),
-                at: now,
+                at: UnixSeconds::new(now),
             };
             match held.store.record(&[write]) {
                 Ok(()) => {
                     if let Some(row) = held.rows.get_mut(&apex) {
-                        row.spent_at.get_or_insert(now);
+                        row.spent_at.get_or_insert(UnixSeconds::new(now));
                     }
                 }
                 Err(error) => {

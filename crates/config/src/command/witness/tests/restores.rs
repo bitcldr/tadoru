@@ -4,6 +4,7 @@
 
 use dns_proto::Serial;
 use state::{StoreError, WitnessFound, WitnessWrite};
+use tadoru_core::UnixSeconds;
 
 use super::*;
 use crate::command::witness::{RestoreStage, WitnessHereKind, WitnessRestore, WitnessRestoreError};
@@ -48,7 +49,7 @@ pub(super) fn served_row(name: &str, serial: u32) -> WitnessRow {
         digest_version: 1,
         state: WitnessState::Served,
         zone_id: None,
-        served_at: NOW,
+        served_at: UnixSeconds::new(NOW),
         max_expire: Some(604_800),
         spent_at: None,
     }
@@ -225,7 +226,7 @@ fn a_copy_with_a_lost_history_stops_each_apex_with_no_row_until_accept() {
         let dir = served_node();
         let there = tempfile::tempdir().unwrap();
         let copy = match lost {
-            true => SerialWitness::lost_scratch(there.path(), NOW - 50).unwrap(),
+            true => SerialWitness::lost_scratch(there.path(), UnixSeconds::new(NOW - 50)).unwrap(),
             false => SerialWitness::open(there.path()).unwrap().0,
         };
         let control = ControlStore::open(&state_root(&dir)).unwrap();
@@ -337,7 +338,9 @@ fn a_restore_writes_the_witness_and_its_mark_only_where_a_store_stands_or_comes(
         let control = ControlStore::open(&state_root(&dir)).unwrap();
         match case {
             "mark" => {
-                control.mark_witness_since(NOW - 10).unwrap();
+                control
+                    .mark_witness_since(UnixSeconds::new(NOW - 10))
+                    .unwrap();
             }
             "store" => drop(SerialWitness::open(&state_root(&dir)).unwrap()),
             _ => {}

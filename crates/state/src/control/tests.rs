@@ -23,7 +23,7 @@ fn the_ledger_zeroes_the_cells_that_it_drops() {
 fn a_closed_ledger_holds_in_its_file_what_its_log_held() {
     let dir = tempfile::tempdir().unwrap();
     let store = ControlStore::open(dir.path()).unwrap();
-    store.mark_witness_since(77).unwrap();
+    store.mark_witness_since(UnixSeconds::new(77)).unwrap();
     let alone = dir.path().join("alone");
     std::fs::create_dir_all(&alone).unwrap();
     std::fs::copy(dir.path().join(FILE), alone.join(FILE)).unwrap();
@@ -63,7 +63,7 @@ fn a_closed_ledger_holds_in_its_file_what_its_log_held() {
     std::fs::copy(dir.path().join(FILE), alone.join(FILE)).unwrap();
     assert_eq!(
         ControlStore::open(&alone).unwrap().witness_since().unwrap(),
-        Some(77)
+        Some(UnixSeconds::new(77))
     );
 }
 

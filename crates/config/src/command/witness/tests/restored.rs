@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::path::Path;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use state::WitnessWrite;
@@ -428,7 +429,7 @@ fn the_rows_of_a_restore_never_lower_a_row_of_this_node() {
             digest_version: 1,
             state: WitnessState::Served,
             zone_id: None,
-            served_at: NOW,
+            served_at: UnixSeconds::new(NOW),
             max_expire: Some(604_800),
             spent_at: None,
         };
@@ -590,7 +591,7 @@ fn the_preview_names_a_row_with_the_mark_of_a_spent_history() {
         let held = row(&store.read_all().unwrap(), "lab.test").unwrap().clone();
         store
             .write_row_as_is(&WitnessRow {
-                spent_at: spent.then_some(NOW + 5),
+                spent_at: spent.then_some(UnixSeconds::new(NOW + 5)),
                 ..held
             })
             .unwrap();
@@ -598,7 +599,7 @@ fn the_preview_names_a_row_with_the_mark_of_a_spent_history() {
         let (preflight, _, judged) = restored(&dir, &archive, NOW + 20);
         assert_eq!(
             preflight.rows.get(&wire("lab.test")).unwrap().spent_at,
-            spent.then_some(NOW + 5)
+            spent.then_some(UnixSeconds::new(NOW + 5))
         );
         let lab: Vec<_> = judged
             .iter()

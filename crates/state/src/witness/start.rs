@@ -12,6 +12,7 @@
 //! after a loss, and a crash at any step reads as the same loss at the next start.
 
 use std::path::{Path, PathBuf};
+use tadoru_core::UnixSeconds;
 
 use rusqlite::{Connection, OpenFlags};
 
@@ -189,7 +190,7 @@ impl SerialWitness {
     pub fn open_at_start(
         state_root: &Path,
         control: &ControlStore,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<WitnessStart, StoreError> {
         Self::opened_at(state_root, control, now, NoStore::Make)?
             .ok_or_else(|| StoreError::failed("opening the serial witness", &"no store was made"))
@@ -212,7 +213,7 @@ impl SerialWitness {
     pub fn open_at_restore(
         state_root: &Path,
         control: &ControlStore,
-        now: i64,
+        now: UnixSeconds,
         copy: bool,
     ) -> Result<Option<WitnessStart>, StoreError> {
         Self::check_names(state_root)?;
@@ -226,7 +227,7 @@ impl SerialWitness {
     fn opened_at(
         state_root: &Path,
         control: &ControlStore,
-        now: i64,
+        now: UnixSeconds,
         absent: NoStore,
     ) -> Result<Option<WitnessStart>, StoreError> {
         let path = state_root.join(FILE);
@@ -284,7 +285,7 @@ impl SerialWitness {
         // short reports each file of the group, those that an earlier start moved too.
         let mut chosen = None;
         let remade = move_aside(state_root, &mut chosen)
-            .and_then(|()| make_lost(state_root, now))
+            .and_then(|()| make_lost(state_root, now.value()))
             .and_then(|()| reached(Step::Opened).map_err(|problem| (Step::Opened, problem)))
             .and_then(|()| {
                 let (store, _) =

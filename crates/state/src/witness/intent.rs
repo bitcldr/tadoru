@@ -15,6 +15,7 @@
 
 use super::{OldSerials, SerialWitness, WitnessRow, WitnessState};
 use dns_proto::Serial;
+use tadoru_core::UnixSeconds;
 
 /// The context from which BLAKE3 derives the key of a fingerprint of version 1. It names the
 /// version of the canonical form of an intent.
@@ -136,7 +137,7 @@ pub struct IntendedRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuarantineContent {
     /// Seconds since 1970.
-    pub until: i64,
+    pub until: UnixSeconds,
     pub max_expire: Option<u32>,
     /// The arc of old serials of the row, or `None` in an intent of version 1 or 2.
     pub old: Option<OldSerials>,
@@ -225,7 +226,7 @@ impl WitnessIntent {
             expire(&mut hasher, row.stated);
             arc(&mut hasher, row.stated_old);
             let quarantine = |hasher: &mut blake3::Hasher, side: &QuarantineContent| {
-                hasher.update(&side.until.to_be_bytes());
+                hasher.update(&side.until.value().to_be_bytes());
                 expire(hasher, side.max_expire);
                 arc(hasher, side.old);
             };
@@ -274,7 +275,7 @@ impl SerialWitness {
         &self,
         kind: WitnessCommandKind,
         writes: &[super::WitnessWrite],
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<WitnessIntent, super::StoreError> {
         self.intend(kind, writes, now)
     }

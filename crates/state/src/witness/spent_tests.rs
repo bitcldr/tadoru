@@ -14,7 +14,7 @@ fn at_the_last_serial(name: &str) -> WitnessRow {
 fn spend(name: &str, at: i64) -> WitnessWrite {
     WitnessWrite::Spend {
         apex: super::tests::apex(name),
-        at,
+        at: UnixSeconds::new(at),
     }
 }
 
@@ -26,7 +26,7 @@ fn mark(store: &SerialWitness, name: &str) -> Option<Option<i64>> {
         .rows
         .into_iter()
         .find(|row| row.apex == super::tests::apex(name))
-        .map(|row| row.spent_at)
+        .map(|row| row.spent_at.map(UnixSeconds::value))
 }
 
 /// A `spend` takes only a row whose W plus 1 passes the bound, and keeps its first time. A row
@@ -134,7 +134,10 @@ fn a_spend_is_a_write_of_a_writer_on_any_row_at_its_last_serial() {
     store.record(&[spend("a.test", NOW)]).unwrap();
     let read = store.read_all().unwrap();
     assert_eq!(
-        (read.rows[0].state, read.rows[0].spent_at),
+        (
+            read.rows[0].state,
+            read.rows[0].spent_at.map(UnixSeconds::value)
+        ),
         (WitnessState::Fenced, Some(NOW))
     );
     let problem = refusal(audited(&store, &[spend("a.test", NOW)]), "spend");

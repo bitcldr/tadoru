@@ -164,7 +164,7 @@ fn a_command_after_step_one(roots: &Roots) {
                 stated_expire: None,
                 stated_old: None,
             }],
-            now.value(),
+            UnixSeconds::new(now.value()),
         )
         .unwrap();
     let control = state::ControlStore::open(&roots.state.path).unwrap();
@@ -174,7 +174,7 @@ fn a_command_after_step_one(roots: &Roots) {
             &intent,
             "uid:0",
             &store.file().unwrap(),
-            now.value(),
+            UnixSeconds::new(now.value()),
         )
         .unwrap();
 }
@@ -335,7 +335,7 @@ fn rows_into(roots: &Roots, prefix: &str, count: usize) {
                 digest_version: 1,
                 state: state::WitnessState::Served,
                 zone_id: None,
-                served_at: 100,
+                served_at: UnixSeconds::new(100),
                 max_expire: Some(604_800),
                 spent_at: None,
             })

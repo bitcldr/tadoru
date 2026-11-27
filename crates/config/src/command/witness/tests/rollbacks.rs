@@ -5,6 +5,7 @@ use super::generation::{manager_rows, records_at, replaced, running};
 use super::thaws::raise_row;
 use super::*;
 use dns_proto::Serial;
+use tadoru_core::UnixSeconds;
 
 /// The running revision of `manager`.
 fn current(manager: &ConfigManager) -> u64 {
@@ -571,7 +572,7 @@ fn a_rollback_stop_leaves_a_wait_for_a_thaw_as_it_is() {
                 digest_version: zone::ContentDigest::VERSION,
                 state: WitnessState::Served,
                 zone_id: None,
-                served_at: NOW,
+                served_at: UnixSeconds::new(NOW),
                 max_expire: Some(604_800),
             })])
             .unwrap();

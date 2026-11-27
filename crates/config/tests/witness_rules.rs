@@ -9,6 +9,7 @@
 #![cfg(debug_assertions)]
 
 use std::time::SystemTime;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use state::{SerialWitness, StoreError, WitnessRow, WitnessState, WitnessWrite};
@@ -27,7 +28,7 @@ fn row(first: u32, serial: u32) -> WitnessRow {
         digest_version: ContentDigest::VERSION,
         state: WitnessState::Served,
         zone_id: Some(String::from("home-arpa")),
-        served_at: 0,
+        served_at: UnixSeconds::new(0),
         max_expire: Some(604_800),
     }
 }
@@ -136,7 +137,7 @@ fn the_store_marks_a_spent_history_where_the_writer_finds_it_exhausted() {
             store.fail_next_write();
             let spend = WitnessWrite::Spend {
                 apex: row(first, serial).apex,
-                at: 1,
+                at: UnixSeconds::new(1),
             };
             let takes = match store.record(&[spend]) {
                 Err(StoreError::Failed { .. }) => true,

@@ -6,6 +6,7 @@ use super::generation::{
 };
 use super::*;
 use dns_proto::Serial;
+use tadoru_core::UnixSeconds;
 
 /// The kind of each frame of the journal of zone `id`, with its serials before and after, in order.
 pub(super) fn frames_of(dir: &tempfile::TempDir, id: &str) -> Vec<(zone::journal::Kind, u32, u32)> {
@@ -97,7 +98,10 @@ fn a_thaw_that_changes_content_writes_the_row() {
         assert_eq!(served(&live, "lab-test").0, serial);
         let kept = row(&manager_rows(&manager), "lab.test").cloned().unwrap();
         assert_eq!(kept.serial, serial);
-        assert_eq!(kept.served_at, if edited { NOW + 20 } else { NOW });
+        assert_eq!(
+            kept.served_at,
+            UnixSeconds::new(if edited { NOW + 20 } else { NOW })
+        );
         drop(manager);
         let (_manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
         replayed.unwrap();

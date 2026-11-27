@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use state::{WitnessRow, WitnessState, WitnessWrite};
@@ -166,7 +167,7 @@ pub(in crate::command) fn served_row(
         digest_version: ContentDigest::VERSION,
         state: WitnessState::Served,
         zone_id: Some(zone.id().to_string()),
-        served_at: now,
+        served_at: UnixSeconds::new(now),
         max_expire: old.and_then(|old| old.max_expire).max(expire),
     }
 }

@@ -8,7 +8,7 @@ use super::*;
 /// `row` with the mark of a spent history at `at`.
 fn spent(row: WitnessRow, at: i64) -> WitnessRow {
     WitnessRow {
-        spent_at: Some(at),
+        spent_at: Some(UnixSeconds::new(at)),
         ..row
     }
 }
@@ -25,16 +25,23 @@ fn marks_of_merge(local: &SerialWitness, copy: &SerialWitness) -> Vec<Option<i64
         .unwrap()
         .rows
         .iter()
-        .map(|row| row.spent)
+        .map(|row| row.spent.map(UnixSeconds::value))
         .collect();
     let merged = merge(local, copy).unwrap();
-    let stored: Vec<Option<i64>> = rows(local).iter().map(|row| row.spent_at).collect();
+    let stored: Vec<Option<i64>> = rows(local)
+        .iter()
+        .map(|row| row.spent_at.map(UnixSeconds::value))
+        .collect();
     assert_eq!(
         previewed, stored,
         "the preview shows the marks that the merge stores"
     );
     assert_eq!(
-        merged.rows.iter().map(|row| row.spent).collect::<Vec<_>>(),
+        merged
+            .rows
+            .iter()
+            .map(|row| row.spent.map(UnixSeconds::value))
+            .collect::<Vec<_>>(),
         stored
     );
     stored

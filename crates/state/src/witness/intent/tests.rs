@@ -69,13 +69,13 @@ fn an_audit_row_of_version_1_settles_by_its_own_fingerprint() {
         let intent = as_version_1(
             &root
                 .witness
-                .intent_of(WitnessCommandKind::Raise, &writes, NOW)
+                .intent_of(WitnessCommandKind::Raise, &writes, UnixSeconds::new(NOW))
                 .unwrap(),
         );
         let file = root.witness.file().unwrap();
         let audit = root
             .control
-            .record_witness_command([1; 16], &intent, "uid:1000", &file, NOW)
+            .record_witness_command([1; 16], &intent, "uid:1000", &file, UnixSeconds::new(NOW))
             .unwrap();
         assert_eq!(audit.intent.version, IntentVersion::One);
         if landed {
@@ -108,12 +108,12 @@ fn an_audit_row_of_version_1_settles_by_its_own_fingerprint() {
     let intent = as_version_1(
         &root
             .witness
-            .intent_of(WitnessCommandKind::Raise, &writes, NOW)
+            .intent_of(WitnessCommandKind::Raise, &writes, UnixSeconds::new(NOW))
             .unwrap(),
     );
     let file = root.witness.file().unwrap();
     root.control
-        .record_witness_command([2; 16], &intent, "uid:1000", &file, NOW)
+        .record_witness_command([2; 16], &intent, "uid:1000", &file, UnixSeconds::new(NOW))
         .unwrap();
     rusqlite::Connection::open(root.dir.path().join(crate::control::FILE))
         .unwrap()
@@ -135,18 +135,18 @@ fn the_fingerprint_of_version_2_covers_the_stated_expire_and_the_quarantine_row(
     let writes = raise(40, EXPIRE);
     let base = root
         .witness
-        .intent_of(WitnessCommandKind::Raise, &writes, NOW)
+        .intent_of(WitnessCommandKind::Raise, &writes, UnixSeconds::new(NOW))
         .unwrap();
     let written = base.rows[0].quarantine.unwrap();
     assert_eq!(written.old, None);
-    assert_eq!(written.new.until, NOW + i64::from(EXPIRE));
+    assert_eq!(written.new.until, UnixSeconds::new(NOW + i64::from(EXPIRE)));
     let with = |change: &dyn Fn(&mut IntendedRow)| {
         let mut intent = base.clone();
         change(&mut intent.rows[0]);
         intent
     };
     let side = QuarantineContent {
-        until: NOW,
+        until: UnixSeconds::new(NOW),
         max_expire: Some(1),
         ..written.new
     };
@@ -163,7 +163,7 @@ fn the_fingerprint_of_version_2_covers_the_stated_expire_and_the_quarantine_row(
         with(&|row| {
             row.quarantine = Some(IntendedQuarantine {
                 new: QuarantineContent {
-                    until: written.new.until + 1,
+                    until: UnixSeconds::new(written.new.until.value() + 1),
                     ..written.new
                 },
                 ..written
@@ -191,10 +191,10 @@ fn the_fingerprint_of_version_2_covers_the_stated_expire_and_the_quarantine_row(
     let file = root.witness.file().unwrap();
     let audit = root
         .control
-        .record_witness_command([3; 16], &base, "uid:1000", &file, NOW)
+        .record_witness_command([3; 16], &base, "uid:1000", &file, UnixSeconds::new(NOW))
         .unwrap();
     root.witness
-        .record_command(&audit.applied_command(), &writes, NOW)
+        .record_command(&audit.applied_command(), &writes, UnixSeconds::new(NOW))
         .unwrap();
     let rows = root.witness.read_all().unwrap();
     assert_eq!(rows.quarantine[0].command, [3; 16]);
@@ -210,7 +210,7 @@ fn an_audit_row_of_version_2_settles_by_its_own_fingerprint() {
     let writes = raise(40, EXPIRE);
     let mut intent = root
         .witness
-        .intent_of(WitnessCommandKind::Raise, &writes, NOW)
+        .intent_of(WitnessCommandKind::Raise, &writes, UnixSeconds::new(NOW))
         .unwrap();
     intent.version = IntentVersion::Two;
     for row in &mut intent.rows {
@@ -224,7 +224,7 @@ fn an_audit_row_of_version_2_settles_by_its_own_fingerprint() {
     }
     let file = root.witness.file().unwrap();
     root.control
-        .record_witness_command([1; 16], &intent, "uid:1000", &file, NOW)
+        .record_witness_command([1; 16], &intent, "uid:1000", &file, UnixSeconds::new(NOW))
         .unwrap();
     // Step 2 of the older build: its entry holds the fingerprint of version 2.
     by_hand(&root.dir)
@@ -262,7 +262,11 @@ fn the_fingerprint_of_version_3_covers_the_arcs_of_old_serials() {
     let root = root();
     let base = root
         .witness
-        .intent_of(WitnessCommandKind::Raise, &raise(40, EXPIRE), NOW)
+        .intent_of(
+            WitnessCommandKind::Raise,
+            &raise(40, EXPIRE),
+            UnixSeconds::new(NOW),
+        )
         .unwrap();
     assert_eq!(base.version, IntentVersion::Three);
     let written = base.rows[0].quarantine.unwrap();
@@ -336,21 +340,23 @@ fn a_quarantine_row_that_changed_since_step_1_refuses_step_2() {
             let writes = raise(serial, EXPIRE);
             let intent = root
                 .witness
-                .intent_of(WitnessCommandKind::Raise, &writes, NOW)
+                .intent_of(WitnessCommandKind::Raise, &writes, UnixSeconds::new(NOW))
                 .unwrap();
             let file = root.witness.file().unwrap();
             let audit = root
                 .control
-                .record_witness_command(id, &intent, "uid:1000", &file, NOW)
+                .record_witness_command(id, &intent, "uid:1000", &file, UnixSeconds::new(NOW))
                 .unwrap();
             if id == [2; 16] && changed {
                 by_hand(&root.dir)
                     .execute("UPDATE quarantine SET until = until + 100", [])
                     .unwrap();
             }
-            let landed = root
-                .witness
-                .record_command(&audit.applied_command(), &writes, NOW);
+            let landed = root.witness.record_command(
+                &audit.applied_command(),
+                &writes,
+                UnixSeconds::new(NOW),
+            );
             match (id == [2; 16], changed) {
                 (true, true) => {
                     assert!(
@@ -363,10 +369,14 @@ fn a_quarantine_row_that_changed_since_step_1_refuses_step_2() {
                 _ => {
                     landed.unwrap();
                     root.control
-                        .settle_witness_command(id, AuditState::Applied, NOW)
+                        .settle_witness_command(id, AuditState::Applied, UnixSeconds::new(NOW))
                         .unwrap();
                     root.witness
-                        .settle_applied(id, crate::witness::AppliedState::Applied, NOW)
+                        .settle_applied(
+                            id,
+                            crate::witness::AppliedState::Applied,
+                            UnixSeconds::new(NOW),
+                        )
                         .unwrap();
                 }
             }

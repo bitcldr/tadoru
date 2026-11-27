@@ -13,6 +13,7 @@
 //! measures the update path with the sync alone, which shows what the debug assertions cost.
 
 use std::time::{Duration, Instant};
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 
@@ -157,7 +158,7 @@ fn filled(dir: &tempfile::TempDir, rows: usize) {
                 digest_version: zone::ContentDigest::VERSION,
                 state: WitnessState::Served,
                 zone_id: None,
-                served_at: NOW,
+                served_at: UnixSeconds::new(NOW),
                 max_expire: Some(604_800),
                 spent_at: None,
             })

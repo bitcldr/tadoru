@@ -10,6 +10,7 @@
 
 use dns_proto::Serial;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
+use tadoru_core::UnixSeconds;
 
 use super::{OldSerials, QuarantineContent, apex_text, hex};
 use crate::error::StoreError;
@@ -63,7 +64,7 @@ pub struct QuarantineRow {
     /// The apex in lowercased wire form.
     pub apex: Vec<u8>,
     /// Seconds since 1970. A later command never moves it back.
-    pub until: i64,
+    pub until: UnixSeconds,
     /// The EXPIRE that the deadline counts, in seconds, or `None` where no row and no statement
     /// gave one, and the deadline counted [`UNKNOWN_EXPIRE`]. A later command never lowers it.
     pub max_expire: Option<u32>,
@@ -156,7 +157,7 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<QuarantineRow, S
     };
     let built = (|| {
         Ok(QuarantineRow {
-            until: row.get(1).map_err(|error| unreadable(&error.to_string()))?,
+            until: UnixSeconds::new(row.get(1).map_err(|error| unreadable(&error.to_string()))?),
             max_expire: max_expire
                 .map(u32::try_from)
                 .transpose()
@@ -200,7 +201,7 @@ pub(super) fn write(
     counted: Option<u32>,
     old_serials: OldWrite,
     command: [u8; 16],
-    now: i64,
+    now: UnixSeconds,
 ) -> Result<(Option<QuarantineContent>, QuarantineContent), StoreError> {
     let old = stored(transaction, apex)?;
     let old_serials = match (old_serials, &old) {
@@ -208,7 +209,10 @@ pub(super) fn write(
         (OldWrite::Take(arc) | OldWrite::Replace(arc), _) => arc,
     };
     let counted = counted.max(old.as_ref().and_then(|old| old.max_expire));
-    let until = now.saturating_add(i64::from(counted.unwrap_or(UNKNOWN_EXPIRE)));
+    let until = UnixSeconds::new(
+        now.value()
+            .saturating_add(i64::from(counted.unwrap_or(UNKNOWN_EXPIRE))),
+    );
     let (until, command) = match &old {
         Some(old) if old.until >= until => (old.until, old.command),
         Some(_) => (until, command),
@@ -235,7 +239,7 @@ pub(super) fn write(
             params![
                 apex,
                 apex_text(apex).unwrap_or_default(),
-                until,
+                until.value(),
                 max_expire,
                 command.as_slice(),
                 old_serials.first().value(),
@@ -274,7 +278,7 @@ pub(super) fn write(
 pub(super) fn union(
     transaction: &Transaction<'_>,
     archived: &[QuarantineRow],
-    now: i64,
+    now: UnixSeconds,
 ) -> Result<(), StoreError> {
     prune(transaction, now)?;
     let mut incoming: Vec<(&QuarantineRow, Option<QuarantineRow>)> = Vec::new();
@@ -302,13 +306,14 @@ pub(super) fn union(
         let mut earliest = held;
         for (row, _) in &incoming {
             if !has_witness_row(transaction, &row.apex)? {
-                earliest = Some(earliest.map_or(row.until, |held| held.min(row.until)));
+                earliest =
+                    Some(earliest.map_or(row.until.value(), |held| held.min(row.until.value())));
             }
         }
         return Err(StoreError::QuarantineUnionFull {
             rows,
             limit: MAX_QUARANTINE_ROWS,
-            earliest: earliest.unwrap_or(now),
+            earliest: earliest.unwrap_or(now.value()),
         });
     }
     for (archive, old) in incoming {
@@ -341,7 +346,7 @@ pub(super) fn union(
                 params![
                     merged.apex,
                     apex_text(&merged.apex).unwrap_or_default(),
-                    merged.until,
+                    merged.until.value(),
                     merged.max_expire,
                     merged.command.as_slice(),
                     merged.old.first().value(),
@@ -357,8 +362,8 @@ pub(super) fn union(
 /// it, plus [`UNKNOWN_EXPIRE`]. A union keeps the later `until` of one row and the larger EXPIRE of
 /// another, and a command that does not move `until` raises the EXPIRE alone, so a row can hold an
 /// `until` past its time plus its own EXPIRE, and no smaller bound holds.
-pub(super) fn latest_until(now: i64) -> i64 {
-    now.saturating_add(i64::from(UNKNOWN_EXPIRE))
+pub(super) fn latest_until(now: UnixSeconds) -> UnixSeconds {
+    UnixSeconds::new(now.value().saturating_add(i64::from(UNKNOWN_EXPIRE)))
 }
 
 /// Hold each quarantine row of the copy of an archive, `archived`, to [`latest_until`] at `now`.
@@ -369,13 +374,13 @@ pub(super) fn latest_until(now: i64) -> i64 {
 /// # Errors
 ///
 /// [`StoreError::QuarantineCopyPastBound`] for the first such row, in the order of the apex.
-pub(super) fn check_copy(archived: &[QuarantineRow], now: i64) -> Result<(), StoreError> {
+pub(super) fn check_copy(archived: &[QuarantineRow], now: UnixSeconds) -> Result<(), StoreError> {
     let bound = latest_until(now);
     match archived.iter().find(|row| row.until > bound) {
         Some(row) => Err(StoreError::QuarantineCopyPastBound {
             apex: apex_text(&row.apex).unwrap_or_default(),
-            until: row.until,
-            bound,
+            until: row.until.value(),
+            bound: bound.value(),
         }),
         None => Ok(()),
     }
@@ -397,7 +402,7 @@ fn has_witness_row(transaction: &Transaction<'_>, apex: &[u8]) -> Result<bool, S
 fn prunable(
     transaction: &Transaction<'_>,
     row: &QuarantineRow,
-    now: i64,
+    now: UnixSeconds,
 ) -> Result<bool, StoreError> {
     Ok(row.until <= now && !has_witness_row(transaction, &row.apex)?)
 }
@@ -408,12 +413,12 @@ fn prunable(
 /// its copy. Any other row stays until a command replaces it, also once the zone serves past its
 /// old serials: a secondary that refreshed while the served serial was behind its own still holds
 /// its copy.
-pub(super) fn prune(transaction: &Transaction<'_>, now: i64) -> Result<usize, StoreError> {
+pub(super) fn prune(transaction: &Transaction<'_>, now: UnixSeconds) -> Result<usize, StoreError> {
     transaction
         .execute(
             "DELETE FROM quarantine
              WHERE until <= ?1 AND apex NOT IN (SELECT apex FROM witness)",
-            params![now],
+            params![now.value()],
         )
         .map_err(|error| StoreError::failed("pruning the quarantine", &error))
 }
@@ -423,7 +428,7 @@ impl super::SerialWitness {
     /// and give how many went. The start runs it beside
     /// [`super::SerialWitness::prune_applied`], and each audited command and each restore run it
     /// first.
-    pub fn prune_quarantine(&self, now: i64) -> Result<usize, StoreError> {
+    pub fn prune_quarantine(&self, now: UnixSeconds) -> Result<usize, StoreError> {
         let mut connection = self.lock();
         let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)

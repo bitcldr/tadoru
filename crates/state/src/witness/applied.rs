@@ -7,6 +7,7 @@
 //! at `received` reads the id here and compares no values.
 
 use rusqlite::{OptionalExtension as _, Transaction, params};
+use tadoru_core::UnixSeconds;
 
 use super::{SerialWitness, WitnessFile};
 use crate::error::StoreError;
@@ -87,7 +88,7 @@ pub struct AppliedCommand {
     /// has another.
     pub lineage: [u8; 16],
     /// The mark of a lost history of that store at step 1. The write is refused where it changed.
-    pub history_lost: Option<i64>,
+    pub history_lost: Option<UnixSeconds>,
     /// The fingerprint of the intent ([`super::WitnessIntent::fingerprint`]). The write is refused
     /// where the rows that it meets and writes give another.
     pub fingerprint: [u8; 32],
@@ -100,10 +101,10 @@ pub struct AppliedEntry {
     pub lineage: [u8; 16],
     pub fingerprint: [u8; 32],
     /// When the rows landed, in seconds since 1970.
-    pub at: i64,
+    pub at: UnixSeconds,
     pub settled: AppliedState,
     /// When the entry settled, or `None` while it is open.
-    pub settled_at: Option<i64>,
+    pub settled_at: Option<UnixSeconds>,
 }
 
 impl SerialWitness {
@@ -149,7 +150,7 @@ impl SerialWitness {
         &self,
         command: [u8; 16],
         settled: AppliedState,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<(), StoreError> {
         if settled == AppliedState::Open {
             return Err(StoreError::refused(
@@ -185,7 +186,7 @@ impl SerialWitness {
                 transaction
                     .execute(
                         "UPDATE applied SET settled = ?1, settled_at = ?2 WHERE command = ?3",
-                        params![settled.label(), now, command.as_slice()],
+                        params![settled.label(), now.value(), command.as_slice()],
                     )
                     .map_err(|error| StoreError::failed("settling an entry of applied", &error))?;
             }
@@ -218,7 +219,23 @@ impl SerialWitness {
     /// Delete each settled entry that settled [`APPLIED_KEEP_SECONDS`] or more before `now`, and
     /// give how many went. An open entry stays. The start and the hourly tick run it, and each
     /// audited command runs it first.
-    pub fn prune_applied(&self, now: i64) -> Result<usize, StoreError> {
+    ///
+    /// The time is a [`UnixSeconds`], so a bare number is refused:
+    ///
+    /// ```compile_fail,E0308
+    /// fn takes(witness: &state::SerialWitness) {
+    ///     let _ = witness.prune_applied(1_000_i64);
+    /// }
+    /// ```
+    ///
+    /// The same call with a time builds:
+    ///
+    /// ```
+    /// fn takes(witness: &state::SerialWitness) {
+    ///     let _ = witness.prune_applied(tadoru_core::UnixSeconds::new(1_000));
+    /// }
+    /// ```
+    pub fn prune_applied(&self, now: UnixSeconds) -> Result<usize, StoreError> {
         let mut connection = self.lock();
         let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -268,21 +285,24 @@ pub(super) fn read_entry(
                 .map_err(|_| unreadable("a lineage of another size"))?,
             fingerprint: <[u8; 32]>::try_from(fingerprint.as_slice())
                 .map_err(|_| unreadable("a fingerprint of another size"))?,
-            at: row.get(3).map_err(|error| unreadable(&error.to_string()))?,
+            at: UnixSeconds::new(row.get(3).map_err(|error| unreadable(&error.to_string()))?),
             settled: AppliedState::from_label(&settled)
                 .ok_or_else(|| unreadable("an unknown settle"))?,
-            settled_at: row.get(5).map_err(|error| unreadable(&error.to_string()))?,
+            settled_at: row
+                .get::<_, Option<i64>>(5)
+                .map_err(|error| unreadable(&error.to_string()))?
+                .map(UnixSeconds::new),
         })
     })();
     Ok(built)
 }
 
 /// The deletes of [`SerialWitness::prune_applied`], in `transaction`.
-pub(super) fn prune(transaction: &Transaction<'_>, now: i64) -> Result<usize, StoreError> {
+pub(super) fn prune(transaction: &Transaction<'_>, now: UnixSeconds) -> Result<usize, StoreError> {
     transaction
         .execute(
             "DELETE FROM applied WHERE settled <> 'open' AND settled_at <= ?1",
-            params![now.saturating_sub(APPLIED_KEEP_SECONDS)],
+            params![now.value().saturating_sub(APPLIED_KEEP_SECONDS)],
         )
         .map_err(|error| StoreError::failed("pruning applied", &error))
 }
@@ -294,7 +314,7 @@ pub(super) fn open_entry(
     transaction: &Transaction<'_>,
     file: &WitnessFile,
     command: &AppliedCommand,
-    now: i64,
+    now: UnixSeconds,
 ) -> Result<(), StoreError> {
     let id = super::hex(&command.command);
     if command.lineage != file.lineage {
@@ -353,7 +373,7 @@ pub(super) fn open_entry(
                 command.command.as_slice(),
                 command.lineage.as_slice(),
                 command.fingerprint.as_slice(),
-                now,
+                now.value(),
             ],
         )
         .map_err(|error| StoreError::failed("writing an entry of applied", &error))?;

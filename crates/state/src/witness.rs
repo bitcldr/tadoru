@@ -21,6 +21,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
@@ -221,7 +222,7 @@ pub struct WitnessRow {
     /// The id of the zone that served W, for a person.
     pub zone_id: Option<String>,
     /// When W served, in seconds since 1970, for a person.
-    pub served_at: i64,
+    pub served_at: UnixSeconds,
     /// The largest SOA EXPIRE that the apex served, in seconds, or `None` for a row from before
     /// migration 3 that no serve raised since. No write lowers it: the store keeps the larger of
     /// the stored value and the value of a write. A serve carries the EXPIRE of the SOA that it
@@ -233,7 +234,7 @@ pub struct WitnessRow {
     /// moves, whatever the row of the write says. Only a [`WitnessWrite::Spend`] sets it, a
     /// [`WitnessWrite::Import`] carries it with its W, and a reset clears it. A row with a mark
     /// and room for a next serial is one that only a hand edit makes.
-    pub spent_at: Option<i64>,
+    pub spent_at: Option<UnixSeconds>,
 }
 
 /// A stored row whose W lies at or past the bound from its F. No write makes one, so it is
@@ -264,11 +265,11 @@ pub struct WitnessRows {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WitnessFile {
     /// When the file was made, in seconds since 1970.
-    pub made_at: i64,
+    pub made_at: UnixSeconds,
     /// 16 random octets, made with the file.
     pub lineage: [u8; 16],
     /// When a loss of the witness was found, in seconds since 1970, or `None`.
-    pub history_lost: Option<i64>,
+    pub history_lost: Option<UnixSeconds>,
 }
 
 /// One write of a batch, named by its kind of the table of transitions.
@@ -324,7 +325,7 @@ pub enum WitnessWrite {
     /// A journal writer found no serial one step past W inside the bound, at `at`: the
     /// mark of a spent history. Only a row whose W plus 1 passes the bound takes it, and a mark
     /// that stands keeps its first time.
-    Spend { apex: Vec<u8>, at: i64 },
+    Spend { apex: Vec<u8>, at: UnixSeconds },
 }
 
 impl WitnessWrite {
@@ -429,8 +430,8 @@ pub enum FreezeHead {
 #[derive(Clone, Copy)]
 enum Batch<'a> {
     Writer,
-    Command(&'a AppliedCommand, i64),
-    Intent(WitnessCommandKind, i64),
+    Command(&'a AppliedCommand, UnixSeconds),
+    Intent(WitnessCommandKind, UnixSeconds),
 }
 
 /// The serial witness: one row per apex, and the store row.
@@ -551,7 +552,7 @@ impl SerialWitness {
                 ));
             }
             let row = row.map_err(|error| StoreError::failed("reading the witness", &error))??;
-            if row.spent_at == Some(UNREAD_SPENT_AT) {
+            if row.spent_at == Some(UnixSeconds::new(UNREAD_SPENT_AT)) {
                 tracing::warn!(
                     apex = apex_text(&row.apex).unwrap_or_default(),
                     "the mark of a spent history in the serial witness does not read as a time, \
@@ -617,7 +618,7 @@ impl SerialWitness {
         &self,
         command: &AppliedCommand,
         writes: &[WitnessWrite],
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<(), StoreError> {
         counted(self.write_batch(Batch::Command(command, now), writes)).map(|_| ())
     }
@@ -628,7 +629,7 @@ impl SerialWitness {
         &self,
         kind: WitnessCommandKind,
         writes: &[WitnessWrite],
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<WitnessIntent, StoreError> {
         self.write_batch(Batch::Intent(kind, now), writes)?
             .ok_or_else(|| StoreError::failed("reading an intent", &"no intent"))
@@ -900,9 +901,9 @@ fn read_file(connection: &Connection) -> Result<Option<WitnessFile>, StoreError>
             let lineage = <[u8; 16]>::try_from(lineage.as_slice())
                 .map_err(|_| StoreError::unreadable("store", "1", "a lineage of another size"))?;
             Ok(WitnessFile {
-                made_at,
+                made_at: UnixSeconds::new(made_at),
                 lineage,
-                history_lost,
+                history_lost: history_lost.map(UnixSeconds::new),
             })
         })
         .transpose()
@@ -941,13 +942,18 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<WitnessRow, Stor
             state: WitnessState::from_label(&state)
                 .ok_or_else(|| unreadable("an unknown state"))?,
             zone_id: row.get(7).map_err(|error| unreadable(&error.to_string()))?,
-            served_at: row.get(8).map_err(|error| unreadable(&error.to_string()))?,
+            served_at: UnixSeconds::new(
+                row.get(8).map_err(|error| unreadable(&error.to_string()))?,
+            ),
             max_expire: max_expire
                 .map(u32::try_from)
                 .transpose()
                 .map_err(|_| unreadable("an EXPIRE out of range"))?,
             // A mark that does not read is still a mark.
-            spent_at: row.get(10).unwrap_or(Some(UNREAD_SPENT_AT)),
+            spent_at: row
+                .get::<_, Option<i64>>(10)
+                .unwrap_or(Some(UNREAD_SPENT_AT))
+                .map(UnixSeconds::new),
             apex: apex.clone(),
         })
     })();
@@ -1085,7 +1091,7 @@ fn apply(
                         transaction
                             .execute(
                                 "UPDATE witness SET max_expire = ?1, spent_at = ?2 WHERE apex = ?3",
-                                params![max_expire, spent_at, new.apex],
+                                params![max_expire, spent_at.map(UnixSeconds::value), new.apex],
                             )
                             .map_err(|error| {
                                 StoreError::failed(
@@ -1150,7 +1156,7 @@ fn apply(
                 transaction
                     .execute(
                         "UPDATE witness SET spent_at = ?1 WHERE apex = ?2",
-                        params![at, apex],
+                        params![at.value(), apex],
                     )
                     .map_err(|error| {
                         StoreError::failed("marking a spent history in the witness", &error)
@@ -1171,7 +1177,11 @@ fn is_spent(row: &WitnessRow) -> bool {
 /// row with room moves. An import never changes a mark that the store holds, and takes the mark
 /// of the copy only where the row has none and W is the last serial from the F of the row
 /// ([`merged_mark`]).
-fn spent_mark(old: Option<&WitnessRow>, new: &WitnessRow, write: &WitnessWrite) -> Option<i64> {
+fn spent_mark(
+    old: Option<&WitnessRow>,
+    new: &WitnessRow,
+    write: &WitnessWrite,
+) -> Option<UnixSeconds> {
     match write {
         WitnessWrite::Import(_) => merged_mark(old.and_then(|old| old.spent_at), new.spent_at, new),
         _ => old
@@ -1186,10 +1196,10 @@ fn spent_mark(old: Option<&WitnessRow>, new: &WitnessRow, write: &WitnessWrite) 
 /// and the W of `merged` is the last serial inside the bound from the F of `merged`. The same
 /// rule holds for a new apex, one F or two, an equal W, and a copy ahead.
 pub(super) fn merged_mark(
-    local: Option<i64>,
-    copy: Option<i64>,
+    local: Option<UnixSeconds>,
+    copy: Option<UnixSeconds>,
     merged: &WitnessRow,
-) -> Option<i64> {
+) -> Option<UnixSeconds> {
     local.or(copy.filter(|_| is_spent(merged)))
 }
 
@@ -1458,9 +1468,9 @@ fn upsert(transaction: &Transaction<'_>, row: &WitnessRow) -> Result<(), StoreEr
                 row.digest_version,
                 row.state.label(),
                 row.zone_id,
-                row.served_at,
+                row.served_at.value(),
                 row.max_expire,
-                row.spent_at,
+                row.spent_at.map(UnixSeconds::value),
             ],
         )
         .map(|_| ())

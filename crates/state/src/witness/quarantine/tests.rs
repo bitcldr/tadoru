@@ -50,7 +50,7 @@ fn a_serve_never_lowers_the_largest_expire() {
 
     let again = WitnessRow {
         zone_id: Some(String::from("another-id")),
-        served_at: 1_800_000_000,
+        served_at: UnixSeconds::new(1_800_000_000),
         max_expire: Some(3_000),
         ..served("home.arpa", 1, 4)
     };
@@ -175,14 +175,14 @@ fn the_quarantine_rows_read_with_the_witness_rows() {
         [
             QuarantineRow {
                 apex: apex("lab.test"),
-                until: 20,
+                until: UnixSeconds::new(20),
                 max_expire: None,
                 command: [7; 16],
                 old: OldSerials::EVERY,
             },
             QuarantineRow {
                 apex: apex("home.arpa"),
-                until: 10,
+                until: UnixSeconds::new(10),
                 max_expire: Some(EXPIRE),
                 command: [7; 16],
                 old: OldSerials::EVERY,
@@ -220,11 +220,17 @@ fn command_at(
         kind,
         lineage: file.lineage,
         history_lost: file.history_lost,
-        fingerprint: store.intent_of(kind, writes, now)?.fingerprint(),
+        fingerprint: store
+            .intent_of(kind, writes, UnixSeconds::new(now))?
+            .fingerprint(),
     };
-    store.record_command(&command, writes, now)?;
+    store.record_command(&command, writes, UnixSeconds::new(now))?;
     store
-        .settle_applied(command.command, AppliedState::Applied, now)
+        .settle_applied(
+            command.command,
+            AppliedState::Applied,
+            UnixSeconds::new(now),
+        )
         .unwrap();
     Ok(command.command)
 }
@@ -263,7 +269,11 @@ fn a_command_writes_the_quarantine_row_of_each_apex_that_it_changes() {
         stated_expire: Some(10),
     };
     store
-        .intent_of(WitnessCommandKind::Reset, &[reset("home.arpa")], NOW)
+        .intent_of(
+            WitnessCommandKind::Reset,
+            &[reset("home.arpa")],
+            UnixSeconds::new(NOW),
+        )
         .unwrap();
     command_at(&store, &[unchanged], NOW).unwrap();
     assert_eq!(
@@ -275,7 +285,7 @@ fn a_command_writes_the_quarantine_row_of_each_apex_that_it_changes() {
     let id = command_at(&store, &[reset("home.arpa")], NOW).unwrap();
     let held = QuarantineRow {
         apex: apex("home.arpa"),
-        until: NOW + i64::from(EXPIRE),
+        until: UnixSeconds::new(NOW + i64::from(EXPIRE)),
         max_expire: Some(EXPIRE),
         command: id,
         old: OldSerials::new(Serial::new(5), Serial::new(6)),
@@ -308,14 +318,14 @@ fn a_command_writes_the_quarantine_row_of_each_apex_that_it_changes() {
         [
             QuarantineRow {
                 apex: apex("lab.test"),
-                until: NOW + 3_628_800,
+                until: UnixSeconds::new(NOW + 3_628_800),
                 max_expire: Some(3_628_800),
                 command: accepted,
                 old: OldSerials::EVERY,
             },
             QuarantineRow {
                 apex: apex("new.test"),
-                until: NOW + 60,
+                until: UnixSeconds::new(NOW + 60),
                 max_expire: Some(60),
                 command: raised,
                 old: OldSerials::EVERY,
@@ -338,7 +348,7 @@ fn a_command_writes_the_quarantine_row_of_each_apex_that_it_changes() {
     assert!(
         read.quarantine.contains(&QuarantineRow {
             apex: apex("other.test"),
-            until: NOW + 1 + i64::from(EXPIRE),
+            until: UnixSeconds::new(NOW + 1 + i64::from(EXPIRE)),
             max_expire: Some(EXPIRE),
             command: gone,
             old: OldSerials::one(Serial::new(1)),
@@ -374,7 +384,7 @@ fn the_deadline_of_an_apex_never_moves_back() {
     command_at(&store, &[reset("home.arpa")], NOW - 5_000).unwrap();
     let read = quarantine(&store);
     assert_eq!(
-        (read[0].until, read[0].max_expire, read[0].command),
+        (read[0].until.value(), read[0].max_expire, read[0].command),
         (first, Some(EXPIRE), set),
         "a clock that went back"
     );
@@ -383,7 +393,7 @@ fn the_deadline_of_an_apex_never_moves_back() {
     let later = command_at(&store, &[reset("home.arpa")], NOW + 10).unwrap();
     let read = quarantine(&store);
     assert_eq!(
-        (read[0].until, read[0].max_expire, read[0].command),
+        (read[0].until.value(), read[0].max_expire, read[0].command),
         (NOW + 10 + i64::from(EXPIRE), Some(EXPIRE), later)
     );
 }
@@ -401,7 +411,7 @@ fn a_deadline_with_no_expire_counts_the_largest_value() {
     command_at(&store, &[reset("home.arpa")], NOW).unwrap();
     let read = quarantine(&store);
     assert_eq!(
-        (read[0].until, read[0].max_expire),
+        (read[0].until.value(), read[0].max_expire),
         (NOW + 4_294_967_295, None)
     );
 
@@ -430,7 +440,7 @@ fn a_deadline_with_no_expire_counts_the_largest_value() {
             .into_iter()
             .find(|row| row.apex == apex(name))
             .unwrap();
-        (row.until, row.max_expire)
+        (row.until.value(), row.max_expire)
     };
     assert_eq!(deadline("lab.test"), (NOW + 7_200, Some(7_200)));
     assert_eq!(
@@ -500,7 +510,7 @@ fn accept_and_raise_keep_the_largest_expire() {
     );
     let read = quarantine(&store);
     assert_eq!(
-        (read[0].until, read[0].max_expire),
+        (read[0].until.value(), read[0].max_expire),
         (NOW + i64::from(EXPIRE), Some(EXPIRE))
     );
 }
@@ -562,7 +572,11 @@ fn a_row_with_no_expire_needs_a_stated_one() {
     }
     let read = quarantine(&store);
     assert_eq!(read.len(), 3);
-    assert!(read.iter().all(|row| row.until == NOW + 3_600), "{read:?}");
+    assert!(
+        read.iter()
+            .all(|row| row.until == UnixSeconds::new(NOW + 3_600)),
+        "{read:?}"
+    );
 }
 
 /// Fill the quarantine of `store` by hand with `rows` rows of the apexes `z000001.` on, each with
@@ -599,7 +613,11 @@ fn a_full_quarantine_refuses_a_new_quarantine_row() {
     fill_quarantine(&store, MAX_QUARANTINE_ROWS, NOW + 1_000);
     for result in [
         store
-            .intent_of(WitnessCommandKind::Reset, &[reset("home.arpa")], NOW)
+            .intent_of(
+                WitnessCommandKind::Reset,
+                &[reset("home.arpa")],
+                UnixSeconds::new(NOW),
+            )
             .map(|_| [0; 16]),
         command_at(&store, &[reset("home.arpa")], NOW),
     ] {
@@ -627,7 +645,11 @@ fn a_full_quarantine_refuses_a_new_quarantine_row() {
         )
         .unwrap();
     store
-        .intent_of(WitnessCommandKind::Reset, &[reset("home.arpa")], NOW)
+        .intent_of(
+            WitnessCommandKind::Reset,
+            &[reset("home.arpa")],
+            UnixSeconds::new(NOW),
+        )
         .unwrap();
     assert_eq!(quarantine(&store).len(), MAX_QUARANTINE_ROWS, "rolled back");
     command_at(&store, &[reset("home.arpa")], NOW).unwrap();
@@ -671,7 +693,7 @@ fn a_row_past_its_deadline_is_pruned() {
     at("b.test", NOW);
     at("c.test", NOW + 1);
     at("d.test", NOW + 10);
-    assert_eq!(store.prune_quarantine(NOW).unwrap(), 2);
+    assert_eq!(store.prune_quarantine(UnixSeconds::new(NOW)).unwrap(), 2);
     let left = |store: &SerialWitness| -> Vec<Vec<u8>> {
         quarantine(store).into_iter().map(|row| row.apex).collect()
     };
@@ -721,14 +743,14 @@ fn a_reset_with_no_zone_frees_a_place_for_a_merge() {
     let (copy, _) = SerialWitness::open(copy_dir.path()).unwrap();
     copy.record(&[WitnessWrite::Serve(served("new.test", 1, 1))])
         .unwrap();
-    match store.merge(&copy, &ledger, NOW) {
+    match store.merge(&copy, &ledger, UnixSeconds::new(NOW)) {
         Err(StoreError::WitnessFull { rows, .. }) => {
             assert_eq!(rows, MAX_WITNESS_ROWS + 1);
         }
         other => panic!("not full: {other:?}"),
     }
     command_at(&store, &[forget("h8.test")], NOW).unwrap();
-    store.merge(&copy, &ledger, NOW).unwrap();
+    store.merge(&copy, &ledger, UnixSeconds::new(NOW)).unwrap();
     let read = store.read_all().unwrap();
     assert_eq!(read.rows.len(), MAX_WITNESS_ROWS);
     assert_eq!(read.quarantine.len(), 1);
@@ -763,14 +785,22 @@ fn the_prune_keeps_a_row_while_a_witness_row_stands() {
         quarantine(store).into_iter().map(|row| row.apex).collect()
     };
     assert_eq!(
-        store.prune_quarantine(NOW + 99).unwrap(),
+        store.prune_quarantine(UnixSeconds::new(NOW + 99)).unwrap(),
         0,
         "before the deadline"
     );
     assert_eq!(left(&store).len(), 2);
-    assert_eq!(store.prune_quarantine(NOW + 100).unwrap(), 1);
+    assert_eq!(
+        store.prune_quarantine(UnixSeconds::new(NOW + 100)).unwrap(),
+        1
+    );
     assert_eq!(left(&store), [apex("kept.test")]);
-    assert_eq!(store.prune_quarantine(NOW + 1_000_000).unwrap(), 0);
+    assert_eq!(
+        store
+            .prune_quarantine(UnixSeconds::new(NOW + 1_000_000))
+            .unwrap(),
+        0
+    );
     assert_eq!(left(&store), [apex("kept.test")]);
 }
 

@@ -909,7 +909,7 @@ async fn a_fenced_row_and_a_row_past_the_bound_give_their_serials_and_a_stub_non
         digest_version: 1,
         state,
         zone_id: None,
-        served_at: 300,
+        served_at: tadoru_core::UnixSeconds::new(300),
         max_expire: Some(604_800),
         spent_at: None,
     };

@@ -53,7 +53,7 @@ pub(super) fn row(
         digest_version: 1,
         state,
         zone_id: Some(String::from("home-arpa")),
-        served_at: 1_791_374_400,
+        served_at: UnixSeconds::new(1_791_374_400),
         max_expire: Some(EXPIRE),
     }
 }
@@ -90,9 +90,9 @@ fn put(dir: &tempfile::TempDir, row: &WitnessRow, name: &str) {
                     WitnessState::Fenced => "fenced",
                 },
                 row.zone_id,
-                row.served_at,
+                row.served_at.value(),
                 row.max_expire,
-                row.spent_at,
+                row.spent_at.map(UnixSeconds::value),
             ],
         )
         .unwrap();
@@ -134,7 +134,7 @@ pub(super) fn audited(store: &SerialWitness, writes: &[WitnessWrite]) -> Result<
         .first()
         .and_then(WitnessWrite::command_kind)
         .unwrap_or(WitnessCommandKind::Reset);
-    let intent = store.intent_of(kind, writes, NOW)?;
+    let intent = store.intent_of(kind, writes, UnixSeconds::new(NOW))?;
     let file = store.file().unwrap();
     let command = AppliedCommand {
         command: new_command_id(),
@@ -143,9 +143,13 @@ pub(super) fn audited(store: &SerialWitness, writes: &[WitnessWrite]) -> Result<
         history_lost: file.history_lost,
         fingerprint: intent.fingerprint(),
     };
-    store.record_command(&command, writes, NOW)?;
+    store.record_command(&command, writes, UnixSeconds::new(NOW))?;
     store
-        .settle_applied(command.command, AppliedState::Applied, NOW)
+        .settle_applied(
+            command.command,
+            AppliedState::Applied,
+            UnixSeconds::new(NOW),
+        )
         .unwrap();
     Ok(())
 }
@@ -577,7 +581,7 @@ fn a_serve_at_the_served_serial_needs_the_same_digest_of_the_same_version() {
     // stay as the first serve wrote them.
     let again = WitnessRow {
         zone_id: Some(String::from("another-id")),
-        served_at: 1_800_000_000,
+        served_at: UnixSeconds::new(1_800_000_000),
         ..served("home.arpa", 7, 7)
     };
     serve(again).unwrap();
@@ -596,7 +600,10 @@ fn a_store_with_a_lost_history_seeds_no_row_and_fences_each_import() {
             .unwrap();
         if lost {
             lose_history(&dir);
-            assert_eq!(store.file().unwrap().history_lost, Some(50));
+            assert_eq!(
+                store.file().unwrap().history_lost,
+                Some(UnixSeconds::new(50))
+            );
         }
         let writes = [
             WitnessWrite::Serve(served("new.test", 1, 1)),
@@ -766,7 +773,7 @@ fn an_import_keeps_the_rules_of_a_restore() {
     }
     let unchanged = WitnessRow {
         zone_id: None,
-        served_at: 0,
+        served_at: UnixSeconds::new(0),
         ..served("home.arpa", 10, 20)
     };
     import(unchanged).unwrap();
