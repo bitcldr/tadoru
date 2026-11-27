@@ -76,7 +76,7 @@ pub(super) fn rows(manager: &ConfigManager) -> Vec<(Option<u64>, CommandState, S
         .audit(0, 100)
         .unwrap()
         .into_iter()
-        .map(|row| (row.revision, row.state, row.summary))
+        .map(|row| (row.revision.map(Revision::value), row.state, row.summary))
         .collect();
     rows.reverse();
     rows

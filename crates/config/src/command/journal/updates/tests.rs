@@ -20,6 +20,7 @@ use crate::command::{CutDecision, Gone, JournalCommandError, RemakeDecision};
 use crate::live::Live;
 use dns_proto::Update;
 use tadoru_core::{ChangeOrigin, Transport};
+use tadoru_core::{Revision, UnixSeconds};
 use zone::journal::Kind;
 
 /// An update to `example.test` that adds `new.example.test A 192.0.2.9`.
@@ -774,7 +775,13 @@ fn a_crash_after_each_step_of_a_new_journal_is_finished() {
         if step >= 2 {
             manager
                 .control
-                .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+                .record_journal(
+                    header.id.octets(),
+                    "example-test",
+                    0,
+                    [0; 32],
+                    Revision::new(revision),
+                )
                 .unwrap();
         }
         if step >= 4 {
@@ -866,7 +873,7 @@ fn a_journal_of_a_zone_with_no_anchor_is_recorded_in_place_before_its_append() {
         };
         manager
             .control
-            .record_journal(header.id.octets(), zone, 0, [0; 32], 99)
+            .record_journal(header.id.octets(), zone, 0, [0; 32], Revision::new(99))
             .unwrap();
         let mut made = Journal::create(&zones, &header).unwrap();
         if case == "refused" {
@@ -927,7 +934,13 @@ fn a_new_journal_of_an_earlier_revision_is_moved_aside() {
     Journal::write_new(&zones, &header).unwrap();
     manager
         .control
-        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+        .record_journal(
+            header.id.octets(),
+            "example-test",
+            0,
+            [0; 32],
+            Revision::new(revision),
+        )
         .unwrap();
     generation(&manager, "n1", note_at("one"), 150);
     drop(manager);
@@ -994,7 +1007,7 @@ fn the_finish_of_a_new_journal_over_a_journal_in_place() {
                         "example-test",
                         0,
                         [0; 32],
-                        revision,
+                        Revision::new(revision),
                         state::Replacement::Remake {
                             from: Some(first.octets()),
                         },
@@ -1041,7 +1054,13 @@ fn the_finish_of_a_new_journal_over_a_journal_in_place() {
                 let running = manager.generations.current().unwrap().unwrap();
                 manager
                     .control
-                    .record_journal(stray.id.octets(), "example-test", 0, [0; 32], running)
+                    .record_journal(
+                        stray.id.octets(),
+                        "example-test",
+                        0,
+                        [0; 32],
+                        Revision::new(running),
+                    )
                     .unwrap();
                 Journal::write_new(&zones, &stray).unwrap();
                 manager
@@ -1566,7 +1585,13 @@ fn a_rollback_and_a_restore_list_a_zone_whose_journal_is_lost() {
             let zones = dir.path().join("state").join(crate::zones::DIR);
             manager
                 .control
-                .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+                .record_journal(
+                    header.id.octets(),
+                    "example-test",
+                    0,
+                    [0; 32],
+                    Revision::new(revision),
+                )
                 .unwrap();
             drop(Journal::create(&zones, &header).unwrap());
             manager.control.record_in_place(header.id.octets()).unwrap();
@@ -1598,7 +1623,13 @@ fn a_rollback_and_a_restore_list_a_zone_whose_journal_is_lost() {
             // A command at `received` that names the zone can be in the journal in place.
             manager
                 .control
-                .record_without_revision(&id("u9"), &origin(), "update", &["example-test"], 290)
+                .record_without_revision(
+                    &id("u9"),
+                    &origin(),
+                    "update",
+                    &["example-test"],
+                    UnixSeconds::new(290),
+                )
                 .unwrap();
         }
         generation(&manager, "back", put_back.clone(), 300);
@@ -1737,7 +1768,7 @@ fn a_journal_back_from_before_the_parent_is_not_marked() {
     let (header, _) = Header::read(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(
         manager.control.first_revision(header.id.octets()).unwrap(),
-        Some(served)
+        Some(Revision::new(served))
     );
 
     let aside = path.with_extension("aside");
@@ -1872,7 +1903,7 @@ fn a_journal_made_after_a_publish_that_did_not_return_is_not_marked() {
     let (header, _) = Header::read(&std::fs::read(journal(&dir)).unwrap()).unwrap();
     assert_eq!(
         manager.control.first_revision(header.id.octets()).unwrap(),
-        Some(1),
+        Some(Revision::new(1)),
         "the revision served"
     );
     generation(&manager, "note", note(), 300);
@@ -1958,7 +1989,7 @@ fn a_checkpoint_moves_the_base_to_the_head() {
     assert!(
         audit
             .iter()
-            .any(|row| row.revision == Some(applied.revision)),
+            .any(|row| row.revision == Some(Revision::new(applied.revision))),
         "{audit:?}"
     );
 
@@ -3863,7 +3894,7 @@ fn a_checkpoint_finishes_a_journal_that_a_writer_left() {
                     "example-test",
                     header.base,
                     header.base_checksum,
-                    revision,
+                    Revision::new(revision),
                     state::Replacement::Cut { from: old, at: 1 },
                     state::FreezeRead::Unread,
                 )
@@ -3969,7 +4000,7 @@ fn tree(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf,
 fn ledger(dir: &tempfile::TempDir) -> (Vec<String>, Vec<String>, Vec<String>) {
     let control = state::ControlStore::open(&dir.path().join("state")).unwrap();
     let commands = control
-        .audit(0, 100_000)
+        .audit(UnixSeconds::new(0), 100_000)
         .unwrap()
         .iter()
         .map(|row| {
@@ -9543,7 +9574,7 @@ fn a_thaw_of_a_zone_that_cannot_take_one_is_refused() {
             &operator(),
             "an update",
             &["example-test"],
-            390,
+            UnixSeconds::new(390),
         )
         .unwrap();
     refuses(&manager, "a start settles it first");
@@ -9846,7 +9877,13 @@ fn the_recovery_appends_a_waiting_thaw_before_it_scans() {
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
     manager
         .control
-        .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 450)
+        .record_without_revision(
+            &id("u1"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(450),
+        )
         .unwrap();
     let recovered = manager.recover(500).unwrap();
     assert_eq!(recovered.thawed, [example_test()]);
@@ -9870,7 +9907,13 @@ fn a_failed_read_before_the_scan_does_not_skip_the_thaw() {
     let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
     manager
         .control
-        .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 450)
+        .record_without_revision(
+            &id("u1"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(450),
+        )
         .unwrap();
     crate::command::zone_files::thaw::FAIL_RUNNING_THAWS.with(|fail| fail.set(true));
     let recovered = manager.recover(500).unwrap();
@@ -9910,7 +9953,13 @@ fn a_thaw_left_staged_is_appended_before_the_scan() {
     assert_eq!(row.state, CommandState::Staged);
     manager
         .control
-        .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 450)
+        .record_without_revision(
+            &id("u1"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(450),
+        )
         .unwrap();
     let recovered = manager.recover(500).unwrap();
     assert_eq!(recovered.finished, [id("thaw-1")], "{recovered:?}");
@@ -9987,7 +10036,7 @@ fn a_remake_of_a_swapped_journal_ends_the_wait() {
         id: &id("remake-1"),
         origin: &origin,
         summary: "zone journal remake example-test",
-        now: 550,
+        now: UnixSeconds::new(550),
     };
     manager.stopped().make_remake(remake, &command).unwrap();
     assert_eq!(manager.zones().waiting_thaw().unwrap(), None);
@@ -10070,7 +10119,7 @@ fn a_replaced_journal_put_back_keeps_the_wait() {
             "example-test",
             reading.header.base,
             reading.header.base_checksum,
-            revision,
+            Revision::new(revision),
             state::Replacement::Cut {
                 from: origin,
                 at: frozen.sequence,
@@ -10098,7 +10147,7 @@ fn a_replaced_journal_put_back_keeps_the_wait() {
             "example-test",
             0,
             [0; 32],
-            revision,
+            Revision::new(revision),
             state::Replacement::Remake { from: Some(cut) },
             state::FreezeRead::Unread,
         )
@@ -10245,14 +10294,19 @@ fn the_start_finishes_a_staged_thaw() {
     marks.thaws = vec![thaw.clone()];
     let state::Outcome::Recorded(revision) = manager
         .control
-        .record(&id("thaw-staged"), &operator(), "thaw", 450)
+        .record(
+            &id("thaw-staged"),
+            &operator(),
+            "thaw",
+            UnixSeconds::new(450),
+        )
         .unwrap()
     else {
         panic!("recorded");
     };
     let staged = manager
         .generations
-        .stage_with_marks(revision, Some(current), &files, Vec::new(), marks)
+        .stage_with_marks(revision.value(), Some(current), &files, Vec::new(), marks)
         .unwrap();
     let generation = staged.generation().clone();
     drop(staged);
@@ -10263,7 +10317,10 @@ fn the_start_finishes_a_staged_thaw() {
     let (manager, live, recovered) = started(&dir);
     assert_eq!(recovered.finished, [id("thaw-staged")]);
     assert_eq!(recovered.thawed, [example_test()]);
-    assert_eq!(manager.generations.current().unwrap(), Some(revision));
+    assert_eq!(
+        manager.generations.current().unwrap(),
+        Some(revision.value())
+    );
     assert!(holds_new(&live));
     assert_eq!(example_served(&live).frozen(), None);
 }
@@ -10428,7 +10485,12 @@ fn a_freeze_of_a_zone_that_cannot_take_one_is_refused() {
     let (dir, manager, _live) = serving();
     manager
         .control
-        .record(&id("staged"), &ChangeOrigin::Filesystem, "an edit", 290)
+        .record(
+            &id("staged"),
+            &ChangeOrigin::Filesystem,
+            "an edit",
+            UnixSeconds::new(290),
+        )
         .unwrap();
     refused(&manager, &dir, &example_test(), "a start settles it first");
     let (dir, manager, _live) = serving();
@@ -10439,7 +10501,7 @@ fn a_freeze_of_a_zone_that_cannot_take_one_is_refused() {
             &operator(),
             "an update",
             &["example-test"],
-            290,
+            UnixSeconds::new(290),
         )
         .unwrap();
     refused(&manager, &dir, &example_test(), "a start settles it first");
@@ -10448,7 +10510,13 @@ fn a_freeze_of_a_zone_that_cannot_take_one_is_refused() {
     let (dir, manager, _live) = serving();
     manager
         .control
-        .record_without_revision(&id("old"), &operator(), "an update", &["other-test"], 290)
+        .record_without_revision(
+            &id("old"),
+            &operator(),
+            "an update",
+            &["other-test"],
+            UnixSeconds::new(290),
+        )
         .unwrap();
     manager
         .control
@@ -10620,7 +10688,7 @@ fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
         id: &id("remake-1"),
         origin: &origin,
         summary: "zone journal remake example-test",
-        now: 320,
+        now: UnixSeconds::new(320),
     };
     manager.stopped().make_remake(remake, &remade).unwrap();
     drop(manager);
@@ -10691,7 +10759,7 @@ fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
         id: &id("remake-1"),
         origin: &origin,
         summary: "zone journal remake example-test",
-        now: 310,
+        now: UnixSeconds::new(310),
     };
     manager.stopped().make_remake(remake, &remade).unwrap();
     drop(manager);
@@ -10834,7 +10902,13 @@ pub(in crate::command) fn missing_in_place(
     let revision = manager.generations.current().unwrap().unwrap();
     manager
         .control
-        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+        .record_journal(
+            header.id.octets(),
+            "example-test",
+            0,
+            [0; 32],
+            Revision::new(revision),
+        )
         .unwrap();
     Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap();
     manager.control.record_in_place(header.id.octets()).unwrap();
@@ -10940,11 +11014,22 @@ fn a_freeze_after_its_checkpoint_appends_and_a_repeated_id_writes_nothing() {
     let (dir2, manager, _live) = serving();
     manager
         .control
-        .record_without_revision(&id("freeze-1"), &operator(), "done", &["example-test"], 290)
+        .record_without_revision(
+            &id("freeze-1"),
+            &operator(),
+            "done",
+            &["example-test"],
+            UnixSeconds::new(290),
+        )
         .unwrap();
     manager
         .control
-        .set_state(&id("freeze-1"), CommandState::Activated, None, 290)
+        .set_state(
+            &id("freeze-1"),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(290),
+        )
         .unwrap();
     let error = manager
         .zones()
@@ -10960,11 +11045,22 @@ fn a_freeze_after_its_checkpoint_appends_and_a_repeated_id_writes_nothing() {
     update_n(&manager, 0, 200);
     manager
         .control
-        .record_without_revision(&id("freeze-1"), &operator(), "done", &["example-test"], 290)
+        .record_without_revision(
+            &id("freeze-1"),
+            &operator(),
+            "done",
+            &["example-test"],
+            UnixSeconds::new(290),
+        )
         .unwrap();
     manager
         .control
-        .set_state(&id("freeze-1"), CommandState::Activated, None, 290)
+        .set_state(
+            &id("freeze-1"),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(290),
+        )
         .unwrap();
     let revision = manager.generations.current().unwrap();
     let bytes = std::fs::read(journal(&dir3)).unwrap();
@@ -12489,7 +12585,10 @@ fn the_serial_reads_its_clock_under_the_lock() {
     assert_eq!(*asked.borrow(), ["wanted", "wanted", "clock"]);
     assert_eq!(transactions(&dir), [(1, 1, 1_792_152_000)]);
     let row = manager.control.get(&id("u1")).unwrap().unwrap();
-    assert_eq!((row.received_at, row.finished_at), (200, Some(200)));
+    assert_eq!(
+        (row.received_at, row.finished_at),
+        (UnixSeconds::new(200), Some(UnixSeconds::new(200)))
+    );
 
     let dropped =
         manager
@@ -12657,7 +12756,7 @@ fn remade(
             "example-test",
             0,
             [0; 32],
-            revision,
+            Revision::new(revision),
             remake,
             state::FreezeRead::Unread,
         )
@@ -12725,7 +12824,7 @@ fn a_cut_below_the_head_mark_moves_the_marks() {
             "example-test",
             0,
             [0; 32],
-            revision,
+            Revision::new(revision),
             state::Replacement::Cut {
                 from: first.octets(),
                 at: 1,
@@ -12834,7 +12933,7 @@ fn a_cut_short_of_its_point_keeps_the_marks() {
             "example-test",
             0,
             [0; 32],
-            revision,
+            Revision::new(revision),
             state::Replacement::Cut {
                 from: first.octets(),
                 at: 2,
@@ -12975,7 +13074,7 @@ fn a_cut_of_an_unmarked_journal_is_marked_from_its_floor() {
             "example-test",
             0,
             [0; 32],
-            revision,
+            Revision::new(revision),
             state::Replacement::Cut {
                 from: first.octets(),
                 at: 1,
@@ -13083,7 +13182,13 @@ fn a_journal_of_an_anchored_zone_that_does_not_read_keeps_the_anchor() {
         };
         manager
             .control
-            .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+            .record_journal(
+                header.id.octets(),
+                "example-test",
+                0,
+                [0; 32],
+                Revision::new(revision),
+            )
             .unwrap();
         let mut made = Journal::create(&zones, &header).unwrap();
         if case == "damaged" {
@@ -13138,7 +13243,13 @@ fn a_journal_of_an_anchored_zone_that_does_not_read_keeps_the_anchor() {
         if case == "missing, a command waits" {
             manager
                 .control
-                .record_without_revision(&id("u9"), &origin(), "update", &["example-test"], 290)
+                .record_without_revision(
+                    &id("u9"),
+                    &origin(),
+                    "update",
+                    &["example-test"],
+                    UnixSeconds::new(290),
+                )
                 .unwrap();
         }
         // A link to nothing cannot be opened, so the check of the generation refuses it. The
@@ -13200,7 +13311,7 @@ fn a_lost_remake_keeps_the_anchor_not_the_floor() {
             "example-test",
             0,
             [0; 32],
-            revision,
+            Revision::new(revision),
             state::Replacement::Remake {
                 from: Some(first.octets()),
             },
@@ -13294,7 +13405,7 @@ fn a_remake_of_a_listed_zone_is_marked_from_its_floor() {
                 "example-test",
                 0,
                 [0; 32],
-                revision,
+                Revision::new(revision),
                 state::Replacement::Remake {
                     from: Some(first.octets()),
                 },
@@ -13436,7 +13547,13 @@ fn a_waiting_command_names_its_zones() {
     assert!(!manager.waiting_names(&example_test()));
     manager
         .control
-        .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
+        .record_without_revision(
+            &id("u1"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(100),
+        )
         .unwrap();
     assert!(manager.waiting_names(&example_test()));
     assert!(!manager.waiting_names(&other));
@@ -13686,7 +13803,13 @@ fn a_missing_journal_in_place_leaves_its_zone_at_its_files() {
     let revision = manager.generations.current().unwrap().unwrap();
     manager
         .control
-        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+        .record_journal(
+            header.id.octets(),
+            "example-test",
+            0,
+            [0; 32],
+            Revision::new(revision),
+        )
         .unwrap();
     let zones = dir.path().join("state").join(crate::zones::DIR);
     drop(Journal::create(&zones, &header).unwrap());
@@ -13703,7 +13826,13 @@ fn a_missing_journal_in_place_leaves_its_zone_at_its_files() {
     // for `bound`, because the update that `bound` binds waits there itself.
     manager
         .control
-        .record_without_revision(&id("u0"), &origin(), "update", &["example-test"], 250)
+        .record_without_revision(
+            &id("u0"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(250),
+        )
         .unwrap();
     let error = manager
         .zones()
@@ -13760,7 +13889,13 @@ fn a_remake_comes_only_after_its_check() {
         let revision = manager.generations.current().unwrap().unwrap();
         manager
             .control
-            .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+            .record_journal(
+                header.id.octets(),
+                "example-test",
+                0,
+                [0; 32],
+                Revision::new(revision),
+            )
             .unwrap();
         let zones = dir.path().join("state").join(crate::zones::DIR);
         drop(Journal::create(&zones, &header).unwrap());
@@ -13830,11 +13965,22 @@ fn a_remake_comes_only_after_its_check() {
                 let summary = crate::command::summarize(&payload);
                 manager
                     .control
-                    .record_without_revision(&id("u1"), &origin(), &summary, &["example-test"], 250)
+                    .record_without_revision(
+                        &id("u1"),
+                        &origin(),
+                        &summary,
+                        &["example-test"],
+                        UnixSeconds::new(250),
+                    )
                     .unwrap();
                 manager
                     .control
-                    .set_state(&id("u1"), CommandState::Activated, None, 260)
+                    .set_state(
+                        &id("u1"),
+                        CommandState::Activated,
+                        None,
+                        UnixSeconds::new(260),
+                    )
                     .unwrap();
             }
             _ => {}
@@ -13919,7 +14065,13 @@ fn a_refused_or_failed_remake_is_named_until_an_update_passes_the_check() {
         let revision = manager.generations.current().unwrap().unwrap();
         manager
             .control
-            .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+            .record_journal(
+                header.id.octets(),
+                "example-test",
+                0,
+                [0; 32],
+                Revision::new(revision),
+            )
             .unwrap();
         let zones = dir.path().join("state").join(crate::zones::DIR);
         drop(Journal::create(&zones, &header).unwrap());
@@ -13943,7 +14095,13 @@ fn a_refused_or_failed_remake_is_named_until_an_update_passes_the_check() {
             "kept command" | "file back" => {
                 manager
                     .control
-                    .record_without_revision(&id("u0"), &origin(), "update", &["example-test"], 250)
+                    .record_without_revision(
+                        &id("u0"),
+                        &origin(),
+                        "update",
+                        &["example-test"],
+                        UnixSeconds::new(250),
+                    )
                     .unwrap();
             }
             "fails" => manager
@@ -13979,7 +14137,12 @@ fn a_refused_or_failed_remake_is_named_until_an_update_passes_the_check() {
             "kept command" => {
                 manager
                     .control
-                    .set_state(&id("u0"), CommandState::Failed, Some("settled"), 305)
+                    .set_state(
+                        &id("u0"),
+                        CommandState::Failed,
+                        Some("settled"),
+                        UnixSeconds::new(305),
+                    )
                     .unwrap();
                 manager
                     .zones()
@@ -14069,7 +14232,13 @@ fn a_zone_with_an_anchor_is_remade_only_where_its_journal_stops_it() {
                 let revision = manager.generations.current().unwrap().unwrap();
                 manager
                     .control
-                    .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+                    .record_journal(
+                        header.id.octets(),
+                        "example-test",
+                        0,
+                        [0; 32],
+                        Revision::new(revision),
+                    )
                     .unwrap();
                 let zones = dir.path().join("state").join(crate::zones::DIR);
                 drop(Journal::create(&zones, &header).unwrap());
@@ -14135,7 +14304,7 @@ fn a_zone_with_an_anchor_is_remade_only_where_its_journal_stops_it() {
             "unsettled" => {
                 manager
                     .control
-                    .record(&id("c9"), &origin(), "a change", 260)
+                    .record(&id("c9"), &origin(), "a change", UnixSeconds::new(260))
                     .unwrap();
             }
             "pending" => {
@@ -14209,13 +14378,25 @@ fn a_zone_with_an_anchor_is_remade_only_where_its_journal_stops_it() {
         if case == "waiting" {
             manager
                 .control
-                .record_without_revision(&id("u0"), &origin(), "update", &["example-test"], 260)
+                .record_without_revision(
+                    &id("u0"),
+                    &origin(),
+                    "update",
+                    &["example-test"],
+                    UnixSeconds::new(260),
+                )
                 .unwrap();
             // A command of another zone is not named. One that names no zone, from before
             // migration 5, waits for every zone and is named.
             manager
                 .control
-                .record_without_revision(&id("u8"), &origin(), "update", &["other-test"], 261)
+                .record_without_revision(
+                    &id("u8"),
+                    &origin(),
+                    "update",
+                    &["other-test"],
+                    UnixSeconds::new(261),
+                )
                 .unwrap();
             manager
                 .control
@@ -14293,14 +14474,26 @@ fn a_ledger_that_fails_inside_the_reading_of_the_start_decides_no_remake() {
                 let revision = manager.generations.current().unwrap().unwrap();
                 manager
                     .control
-                    .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+                    .record_journal(
+                        header.id.octets(),
+                        "example-test",
+                        0,
+                        [0; 32],
+                        Revision::new(revision),
+                    )
                     .unwrap();
                 let zones = dir.path().join("state").join(crate::zones::DIR);
                 drop(Journal::create(&zones, &header).unwrap());
                 manager.control.record_in_place(header.id.octets()).unwrap();
                 manager
                     .control
-                    .record_without_revision(&id("u0"), &origin(), "update", &["example-test"], 250)
+                    .record_without_revision(
+                        &id("u0"),
+                        &origin(),
+                        "update",
+                        &["example-test"],
+                        UnixSeconds::new(250),
+                    )
                     .unwrap();
                 std::fs::remove_file(journal(&dir)).unwrap();
                 dir
@@ -14390,7 +14583,7 @@ fn a_stop_after_a_failed_read_of_the_ledger_is_a_failure() {
             "example-test",
             0,
             [0; 32],
-            revision,
+            Revision::new(revision),
             state::Replacement::Cut { from: first, at: 2 },
             state::FreezeRead::Unread,
         )
@@ -14512,13 +14705,25 @@ fn a_stop_after_a_failed_read_of_the_ledger_is_a_failure() {
     let revision = manager.generations.current().unwrap().unwrap();
     manager
         .control
-        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+        .record_journal(
+            header.id.octets(),
+            "example-test",
+            0,
+            [0; 32],
+            Revision::new(revision),
+        )
         .unwrap();
     drop(Journal::create(&dir.path().join("state").join(crate::zones::DIR), &header).unwrap());
     manager.control.record_in_place(header.id.octets()).unwrap();
     manager
         .control
-        .record_without_revision(&id("u0"), &origin(), "update", &["example-test"], 250)
+        .record_without_revision(
+            &id("u0"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(250),
+        )
         .unwrap();
     std::fs::remove_file(journal(&dir)).unwrap();
     drop(manager);
@@ -14532,7 +14737,13 @@ fn a_stop_after_a_failed_read_of_the_ledger_is_a_failure() {
     let manager = stopped(&dir);
     manager
         .control
-        .record_without_revision(&id("u0"), &origin(), "update", &["example-test"], 260)
+        .record_without_revision(
+            &id("u0"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(260),
+        )
         .unwrap();
     let ledger = manager.control.lock_for_tests();
     ledger
@@ -14647,7 +14858,7 @@ fn the_count_of_a_remake_reads_the_cut_point_and_no_pair_behind_a_remake() {
             "example-test",
             0,
             [0; 32],
-            revision,
+            Revision::new(revision),
             state::Replacement::Cut {
                 from: first.octets(),
                 at: 2,
@@ -14737,7 +14948,13 @@ fn a_zone_with_no_anchor_replaces_its_last_journal() {
             // Made under the revision before the running one, so the zone has no anchor.
             manager
                 .control
-                .record_journal(journal_id, "example-test", 0, [0; 32], made_under)
+                .record_journal(
+                    journal_id,
+                    "example-test",
+                    0,
+                    [0; 32],
+                    Revision::new(made_under),
+                )
                 .unwrap();
             let zones = dir.path().join("state").join(crate::zones::DIR);
             drop(Journal::create(&zones, &header).unwrap());
@@ -14839,7 +15056,7 @@ fn a_zone_with_no_anchor_replaces_the_journal_in_its_file_first() {
         if !matches!(case, "zero id" | "no row") {
             manager
                 .control
-                .record_journal(a.octets(), zone_of_a, 0, [0; 32], made_under)
+                .record_journal(a.octets(), zone_of_a, 0, [0; 32], Revision::new(made_under))
                 .unwrap();
         }
         if case == "linked" {
@@ -14850,7 +15067,7 @@ fn a_zone_with_no_anchor_replaces_the_journal_in_its_file_first() {
                     "example-test",
                     0,
                     [0; 32],
-                    made_under,
+                    Revision::new(made_under),
                     state::Replacement::Remake {
                         from: Some(a.octets()),
                     },
@@ -14860,7 +15077,7 @@ fn a_zone_with_no_anchor_replaces_the_journal_in_its_file_first() {
         } else {
             manager
                 .control
-                .record_journal(b, "example-test", 0, [0; 32], made_under)
+                .record_journal(b, "example-test", 0, [0; 32], Revision::new(made_under))
                 .unwrap();
         }
         let header = Header {
@@ -14897,11 +15114,23 @@ fn a_zone_with_no_anchor_replaces_the_journal_in_its_file_first() {
         if case == "open" {
             manager
                 .control
-                .record_without_revision(&id("u0"), &origin(), "update", &["example-test"], 160)
+                .record_without_revision(
+                    &id("u0"),
+                    &origin(),
+                    "update",
+                    &["example-test"],
+                    UnixSeconds::new(160),
+                )
                 .unwrap();
             manager
                 .control
-                .record_without_revision(&id("u8"), &origin(), "update", &["other-test"], 161)
+                .record_without_revision(
+                    &id("u8"),
+                    &origin(),
+                    "update",
+                    &["other-test"],
+                    UnixSeconds::new(161),
+                )
                 .unwrap();
         }
         drop(manager);
@@ -14947,7 +15176,7 @@ fn remake_lost(dir: &tempfile::TempDir, name: &str, last: u8) -> RemakeDecision 
             id: &id,
             origin: &origin,
             summary: "zone journal remake example-test",
-            now: 500,
+            now: UnixSeconds::new(500),
         };
         manager.make_remake_through(remake, &command, last).unwrap();
     }
@@ -15066,7 +15295,7 @@ fn a_remake_links_from_its_journal_and_moves_aside_only_a_file() {
             id: &id("remake-1"),
             origin: &origin,
             summary: "zone journal remake example-test",
-            now: 500,
+            now: UnixSeconds::new(500),
         };
         let made = manager.stopped().make_remake(remake, &command).unwrap();
         let bytes = std::fs::read(journal(&dir)).unwrap();
@@ -15274,7 +15503,13 @@ fn what_is_left_and_no_finished_remake_goes_on_to_the_decision() {
                 if case != "no anchor" {
                     manager
                         .control
-                        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+                        .record_journal(
+                            header.id.octets(),
+                            "example-test",
+                            0,
+                            [0; 32],
+                            Revision::new(revision),
+                        )
                         .unwrap();
                 }
                 match case {
@@ -15335,7 +15570,13 @@ fn a_remake_left_in_its_new_file_is_finished_by_the_next_update() {
     let revision = manager.generations.current().unwrap().unwrap();
     manager
         .control
-        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+        .record_journal(
+            header.id.octets(),
+            "example-test",
+            0,
+            [0; 32],
+            Revision::new(revision),
+        )
         .unwrap();
     let zones = dir.path().join("state").join(crate::zones::DIR);
     drop(Journal::create(&zones, &header).unwrap());
@@ -15362,7 +15603,7 @@ fn a_remake_left_in_its_new_file_is_finished_by_the_next_update() {
             "example-test",
             0,
             [0; 32],
-            running,
+            Revision::new(running),
             state::Replacement::Remake {
                 from: Some(header.id.octets()),
             },
@@ -15829,7 +16070,13 @@ fn a_cut_is_decided_at_the_last_whole_frame_and_counts_what_it_drops() {
             for (name, zone) in [("u0", "example-test"), ("u8", "other-test")] {
                 manager
                     .control
-                    .record_without_revision(&id(name), &origin(), "update", &[zone], 260)
+                    .record_without_revision(
+                        &id(name),
+                        &origin(),
+                        "update",
+                        &[zone],
+                        UnixSeconds::new(260),
+                    )
                     .unwrap();
             }
         }
@@ -15931,7 +16178,13 @@ fn a_cut_is_refused_where_its_journal_or_its_point_cannot_take_it() {
                     let journal_id = made.id.octets();
                     manager
                         .control
-                        .record_journal(journal_id, "example-test", row.0, row.1, revision)
+                        .record_journal(
+                            journal_id,
+                            "example-test",
+                            row.0,
+                            row.1,
+                            Revision::new(revision),
+                        )
                         .unwrap();
                     let zones = dir.path().join("state").join(crate::zones::DIR);
                     drop(Journal::create(&zones, &made).unwrap());
@@ -16073,7 +16326,7 @@ fn a_cut_left_by_an_earlier_run_is_finished_by_the_next() {
                 "example-test",
                 0,
                 [0; 32],
-                revision,
+                Revision::new(revision),
                 state::Replacement::Cut { from: first, at },
                 state::FreezeRead::Unread,
             )
@@ -16143,7 +16396,7 @@ fn cut_at(dir: &tempfile::TempDir, at: Option<u64>, name: &str, last: u8) -> Cut
             id: &id,
             origin: &origin,
             summary: "zone journal cut example-test",
-            now: 500,
+            now: UnixSeconds::new(500),
         };
         manager.make_cut_through(cut, &command, last).unwrap();
     }
@@ -16359,7 +16612,7 @@ fn a_cut_of_a_file_that_changed_makes_nothing() {
             id: &id("cut-1"),
             origin: &origin,
             summary: "zone journal cut example-test",
-            now: 500,
+            now: UnixSeconds::new(500),
         };
         let error = manager
             .stopped()
@@ -16404,7 +16657,13 @@ fn a_command_waits_across_a_cut_only_where_its_point_is_past_the_floor() {
         let old = std::fs::read(journal(&dir)).unwrap();
         stopped(&dir)
             .control
-            .record_without_revision(&id("u0"), &origin(), "update", &["example-test"], 260)
+            .record_without_revision(
+                &id("u0"),
+                &origin(),
+                "update",
+                &["example-test"],
+                UnixSeconds::new(260),
+            )
             .unwrap();
         let CutDecision::Cut(cut) = cut_at(&dir, at, "cut-1", 3) else {
             panic!("at {point}: a cut is decided");
@@ -16654,7 +16913,13 @@ fn a_journal_not_in_place_is_recorded_before_its_append() {
     let revision = manager.generations.current().unwrap().unwrap();
     manager
         .control
-        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+        .record_journal(
+            header.id.octets(),
+            "example-test",
+            0,
+            [0; 32],
+            Revision::new(revision),
+        )
         .unwrap();
     let zones = dir.path().join("state").join(crate::zones::DIR);
     drop(Journal::create(&zones, &header).unwrap());
@@ -16679,7 +16944,13 @@ fn a_journal_not_in_place_is_recorded_before_its_append() {
     let revision = manager.generations.current().unwrap().unwrap();
     manager
         .control
-        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+        .record_journal(
+            header.id.octets(),
+            "example-test",
+            0,
+            [0; 32],
+            Revision::new(revision),
+        )
         .unwrap();
     drop(manager);
     let (manager, live, replayed) = restarted(&dir);
@@ -16735,7 +17006,13 @@ fn a_missing_marked_journal_that_is_not_lost_is_remade() {
     let revision = manager.generations.current().unwrap().unwrap();
     manager
         .control
-        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+        .record_journal(
+            header.id.octets(),
+            "example-test",
+            0,
+            [0; 32],
+            Revision::new(revision),
+        )
         .unwrap();
     let zones = dir.path().join("state").join(crate::zones::DIR);
     drop(Journal::create(&zones, &header).unwrap());
@@ -17296,7 +17573,7 @@ fn a_cut_that_keeps_a_breaking_frame_and_drops_its_mend_is_refused() {
         id: &id("cut-1"),
         origin: &origin,
         summary: "zone journal cut other-test",
-        now: 500,
+        now: UnixSeconds::new(500),
     };
     manager.stopped().make_cut(cut, &journal_command).unwrap();
     drop(manager);
@@ -17362,7 +17639,7 @@ fn a_retry_of_an_interrupted_cut_finishes_where_the_files_break_a_rule() {
         id: &id("cut-1"),
         origin: &origin,
         summary: "zone journal cut other-test",
-        now: 500,
+        now: UnixSeconds::new(500),
     };
     manager.make_cut_through(&cut, &journal_command, 2).unwrap();
     drop(manager);
@@ -17564,7 +17841,7 @@ fn an_update_reads_a_zone_held_stopped_with_its_replay() {
         id: &id("cut-1"),
         origin: &origin,
         summary: "zone journal cut other-test",
-        now: 300,
+        now: UnixSeconds::new(300),
     };
     manager.stopped().make_cut(cut, &journal_command).unwrap();
     let mut mx = vec![0, 15, 0, 1, 0, 0, 1, 0x2c, 0, 20, 0, 10];
@@ -18545,14 +18822,19 @@ fn the_recovery_checks_a_staged_generation_with_its_own_marks() {
         let files = manager.current_files(Some(running)).unwrap();
         let Outcome::Recorded(revision) = manager
             .control
-            .record(&id("staged"), &ChangeOrigin::Filesystem, "a copy", 300)
+            .record(
+                &id("staged"),
+                &ChangeOrigin::Filesystem,
+                "a copy",
+                UnixSeconds::new(300),
+            )
             .unwrap()
         else {
             panic!("a new identifier");
         };
         let staged = manager
             .generations
-            .stage_with_marks(revision, Some(running), &files, Vec::new(), marks)
+            .stage_with_marks(revision.value(), Some(running), &files, Vec::new(), marks)
             .unwrap();
         let bytes = staged.generation().to_bytes().unwrap();
         drop(staged);
@@ -18561,7 +18843,7 @@ fn the_recovery_checks_a_staged_generation_with_its_own_marks() {
         let current = manager.generations.current().unwrap();
         if marked {
             assert_eq!(recovered.finished, [id("staged")]);
-            assert_eq!(current, Some(revision));
+            assert_eq!(current, Some(revision.value()));
         } else {
             assert_eq!(recovered.unfinishable.len(), 1);
             assert!(
@@ -18592,19 +18874,24 @@ fn left_staged(
 ) -> u64 {
     let Outcome::Recorded(revision) = manager
         .control
-        .record(&id("staged"), &ChangeOrigin::Filesystem, "an edit", 300)
+        .record(
+            &id("staged"),
+            &ChangeOrigin::Filesystem,
+            "an edit",
+            UnixSeconds::new(300),
+        )
         .unwrap()
     else {
         panic!("a new identifier");
     };
     let staged = manager
         .generations
-        .stage_with_marks(revision, Some(parent), files, Vec::new(), marks)
+        .stage_with_marks(revision.value(), Some(parent), files, Vec::new(), marks)
         .unwrap();
     let bytes = staged.generation().to_bytes().unwrap();
     drop(staged);
     manager.control.stage_again_for_tests(&id("staged"), &bytes);
-    revision
+    revision.value()
 }
 
 /// Rewrite the `zone.toml` of `example.test` in the generation of `revision` on the disk, with
@@ -21724,7 +22011,13 @@ fn an_update_is_asked_under_the_lock_before_anything_is_made() {
         let revision = manager.generations.current().unwrap().unwrap();
         manager
             .control
-            .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+            .record_journal(
+                header.id.octets(),
+                "example-test",
+                0,
+                [0; 32],
+                Revision::new(revision),
+            )
             .unwrap();
         let zones = dir.path().join("state").join(crate::zones::DIR);
         drop(Journal::create(&zones, &header).unwrap());
@@ -22209,7 +22502,13 @@ fn a_journal_cut_below_the_head_of_its_marks_is_refused() {
     let served = manager.generations.current().unwrap().unwrap();
     manager
         .control
-        .record_journal(header.id.octets(), "example-test", 0, [0; 32], served)
+        .record_journal(
+            header.id.octets(),
+            "example-test",
+            0,
+            [0; 32],
+            Revision::new(served),
+        )
         .unwrap();
     manager.control.record_in_place(header.id.octets()).unwrap();
     generation(&manager, "note", note(), 250);
@@ -22565,7 +22864,13 @@ fn a_command_in_the_journal_is_finished_by_the_recovery() {
     let (dir, manager) = crate::command::tests::manager();
     manager
         .control
-        .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
+        .record_without_revision(
+            &id("u1"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let place = journal_naming(&dir, "u1");
     let recovered = manager.recover(200).unwrap();
@@ -22589,11 +22894,17 @@ fn a_command_not_in_the_journal_is_discarded() {
     journal_naming(&dir, "someone-else");
     manager
         .control
-        .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
+        .record_without_revision(
+            &id("u1"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(100),
+        )
         .unwrap();
     manager
         .control
-        .record(&id("c1"), &origin(), "a change", 110)
+        .record(&id("c1"), &origin(), "a change", UnixSeconds::new(110))
         .unwrap();
     let recovered = manager.recover(200).unwrap();
     assert!(recovered.journaled.is_empty());
@@ -22614,15 +22925,33 @@ fn a_place_held_by_another_command_is_written_off() {
     let place = journal_naming(&dir, "u1");
     manager
         .control
-        .record_without_revision(&id("u0"), &origin(), "update", &["example-test"], 90)
+        .record_without_revision(
+            &id("u0"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(90),
+        )
         .unwrap();
     manager
         .control
-        .finish_in_journals(&id("u0"), CommandState::Activated, None, 95, &[place])
+        .finish_in_journals(
+            &id("u0"),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(95),
+            &[place],
+        )
         .unwrap();
     manager
         .control
-        .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
+        .record_without_revision(
+            &id("u1"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let recovered = manager.recover(200).unwrap();
     assert_eq!(recovered.unfinishable.len(), 1);
@@ -22739,7 +23068,13 @@ fn a_command_whose_journal_cannot_be_read_waits() {
     let (dir, manager) = crate::command::tests::manager();
     manager
         .control
-        .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
+        .record_without_revision(
+            &id("u1"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(100),
+        )
         .unwrap();
     journal_naming(&dir, "u1");
     let bytes = std::fs::read(journal(&dir)).unwrap();
@@ -22759,7 +23094,13 @@ fn a_command_whose_journal_cannot_be_read_waits() {
     let (dir, manager) = crate::command::tests::manager();
     manager
         .control
-        .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 100)
+        .record_without_revision(
+            &id("u2"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let zones = dir.path().join("state").join(crate::zones::DIR);
     let _ = std::fs::remove_dir_all(&zones);
@@ -22800,12 +23141,18 @@ fn a_command_that_names_no_zone_waits_for_every_zone() {
     let (dir, manager) = crate::command::tests::manager();
     manager
         .control
-        .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
+        .record_without_revision(
+            &id("u1"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(100),
+        )
         .unwrap();
     forget_zones(&manager, "u1");
     manager
         .control
-        .record(&id("c1"), &origin(), "a change", 110)
+        .record(&id("c1"), &origin(), "a change", UnixSeconds::new(110))
         .unwrap();
     let first = journal_naming(&dir, "u1");
     let zones = dir.path().join("state").join(crate::zones::DIR);
@@ -22869,7 +23216,13 @@ fn a_journal_behind_the_ledger_makes_the_command_wait() {
     let place = journal_naming(&dir, "u1");
     manager
         .control
-        .record_without_revision(&id("u0"), &origin(), "update", &["example-test"], 90)
+        .record_without_revision(
+            &id("u0"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(90),
+        )
         .unwrap();
     manager
         .control
@@ -22877,7 +23230,7 @@ fn a_journal_behind_the_ledger_makes_the_command_wait() {
             &id("u0"),
             CommandState::Activated,
             None,
-            95,
+            UnixSeconds::new(95),
             &[JournalPlace {
                 journal: place.journal,
                 sequence: 2,
@@ -22886,7 +23239,13 @@ fn a_journal_behind_the_ledger_makes_the_command_wait() {
         .unwrap();
     manager
         .control
-        .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
+        .record_without_revision(
+            &id("u1"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let recovered = manager.recover(200).unwrap();
     assert_eq!(recovered.waiting, [id("u1")]);
@@ -22934,7 +23293,13 @@ fn a_link_to_nothing_and_a_sequence_too_high_make_the_command_wait() {
         let (dir, manager) = crate::command::tests::manager();
         manager
             .control
-            .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
+            .record_without_revision(
+                &id("u1"),
+                &origin(),
+                "update",
+                &["example-test"],
+                UnixSeconds::new(100),
+            )
             .unwrap();
         std::fs::create_dir_all(zones_of(&dir)).unwrap();
         make(&dir, zones_of(&dir), nowhere(&dir));
@@ -22952,7 +23317,13 @@ fn a_command_of_another_zone_is_decided() {
     let (dir, manager) = crate::command::tests::manager();
     manager
         .control
-        .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
+        .record_without_revision(
+            &id("u1"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let first = journal_naming(&dir, "u1");
     let zones = dir.path().join("state").join(crate::zones::DIR);
@@ -23051,7 +23422,13 @@ fn a_waiting_update_of_a_lost_zone_waits() {
         );
         manager
             .control
-            .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+            .record_journal(
+                header.id.octets(),
+                "example-test",
+                0,
+                [0; 32],
+                Revision::new(revision),
+            )
             .unwrap();
         let zones = dir.path().join("state").join(crate::zones::DIR);
         drop(Journal::create(&zones, &header).unwrap());
@@ -23076,14 +23453,26 @@ fn a_waiting_update_of_a_lost_zone_waits() {
         }
         manager
             .control
-            .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
+            .record_without_revision(
+                &id("u1"),
+                &origin(),
+                "update",
+                &["example-test"],
+                UnixSeconds::new(100),
+            )
             .unwrap();
         if no_zone {
             forget_zones(&manager, "u1");
         }
         manager
             .control
-            .record_without_revision(&id("u2"), &origin(), "update", &["other-zone"], 101)
+            .record_without_revision(
+                &id("u2"),
+                &origin(),
+                "update",
+                &["other-zone"],
+                UnixSeconds::new(101),
+            )
             .unwrap();
         let recovered = manager.recover(200).unwrap();
         if waits {
@@ -23133,12 +23522,12 @@ fn a_listed_zone_with_its_last_journal_missing_keeps_its_update() {
                 let later = new_id().octets();
                 manager
                     .control
-                    .record_journal(later, "example-test", 0, [0; 32], revision)
+                    .record_journal(later, "example-test", 0, [0; 32], Revision::new(revision))
                     .unwrap();
                 let other = new_id().octets();
                 manager
                     .control
-                    .record_journal(other, "other-zone", 0, [0; 32], revision)
+                    .record_journal(other, "other-zone", 0, [0; 32], Revision::new(revision))
                     .unwrap();
                 manager.control.record_in_place(other).unwrap();
             }
@@ -23149,7 +23538,13 @@ fn a_listed_zone_with_its_last_journal_missing_keeps_its_update() {
         }
         manager
             .control
-            .record_without_revision(&id("u9"), &origin(), "update", &["example-test"], 300)
+            .record_without_revision(
+                &id("u9"),
+                &origin(),
+                "update",
+                &["example-test"],
+                UnixSeconds::new(300),
+            )
             .unwrap();
         let recovered = manager.recover(400).unwrap();
         if waits {
@@ -23182,7 +23577,13 @@ fn a_ledger_that_cannot_answer_the_judge_keeps_the_update_waiting() {
         let (dir, manager, _live) = serving();
         manager
             .control
-            .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
+            .record_without_revision(
+                &id("u1"),
+                &origin(),
+                "update",
+                &["example-test"],
+                UnixSeconds::new(100),
+            )
             .unwrap();
         match case {
             // No zone is on the disk, so only the ledger can name one.
@@ -23223,13 +23624,19 @@ fn a_pair_through_a_cut_keeps_an_update_of_a_zone_with_no_anchor() {
         // A revision that does not run, so the zone has no anchor.
         manager
             .control
-            .record_journal(first, "example-test", 0, [0; 32], 99)
+            .record_journal(first, "example-test", 0, [0; 32], Revision::new(99))
             .unwrap();
         manager.control.record_in_place(first).unwrap();
         if known {
             manager
                 .control
-                .record_without_revision(&id("u0"), &origin(), "update", &["example-test"], 90)
+                .record_without_revision(
+                    &id("u0"),
+                    &origin(),
+                    "update",
+                    &["example-test"],
+                    UnixSeconds::new(90),
+                )
                 .unwrap();
             manager
                 .control
@@ -23237,7 +23644,7 @@ fn a_pair_through_a_cut_keeps_an_update_of_a_zone_with_no_anchor() {
                     &id("u0"),
                     CommandState::Activated,
                     None,
-                    95,
+                    UnixSeconds::new(95),
                     &[JournalPlace {
                         journal: first,
                         sequence: 5,
@@ -23252,7 +23659,7 @@ fn a_pair_through_a_cut_keeps_an_update_of_a_zone_with_no_anchor() {
                 "example-test",
                 0,
                 [0; 32],
-                99,
+                Revision::new(99),
                 state::Replacement::Cut { from: first, at },
                 state::FreezeRead::Unread,
             )
@@ -23267,7 +23674,7 @@ fn a_pair_through_a_cut_keeps_an_update_of_a_zone_with_no_anchor() {
                     "example-test",
                     0,
                     [0; 32],
-                    99,
+                    Revision::new(99),
                     state::Replacement::Cut {
                         from: second.octets(),
                         at: 1,
@@ -23307,7 +23714,13 @@ fn a_pair_through_a_cut_keeps_an_update_of_a_zone_with_no_anchor() {
         drop(journal);
         manager
             .control
-            .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
+            .record_without_revision(
+                &id("u1"),
+                &origin(),
+                "update",
+                &["example-test"],
+                UnixSeconds::new(100),
+            )
             .unwrap();
         let recovered = manager.recover(200).unwrap();
         if waits {
@@ -23339,7 +23752,13 @@ fn a_command_in_two_journals_gets_both_places() {
     let (dir, manager) = crate::command::tests::manager();
     manager
         .control
-        .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
+        .record_without_revision(
+            &id("u1"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(100),
+        )
         .unwrap();
     forget_zones(&manager, "u1");
     let first = journal_naming(&dir, "u1");
@@ -23389,15 +23808,27 @@ fn a_mixed_recovery_decides_each_command() {
     let (dir, manager) = crate::command::tests::manager();
     manager
         .control
-        .record(&id("c1"), &origin(), "a change", 90)
+        .record(&id("c1"), &origin(), "a change", UnixSeconds::new(90))
         .unwrap();
     manager
         .control
-        .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
+        .record_without_revision(
+            &id("u1"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(100),
+        )
         .unwrap();
     manager
         .control
-        .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 110)
+        .record_without_revision(
+            &id("u2"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(110),
+        )
         .unwrap();
     journal_naming(&dir, "u1");
     let recovered = manager.recover(200).unwrap();
@@ -23489,12 +23920,24 @@ fn the_marks_alone_keep_a_command_waiting() {
         let served = manager.generations.current().unwrap().unwrap();
         manager
             .control
-            .record_journal(place.journal, "example-test", 0, [0; 32], served)
+            .record_journal(
+                place.journal,
+                "example-test",
+                0,
+                [0; 32],
+                Revision::new(served),
+            )
             .unwrap();
         manager.control.record_in_place(place.journal).unwrap();
         manager
             .control
-            .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 150)
+            .record_without_revision(
+                &id("u2"),
+                &origin(),
+                "update",
+                &["example-test"],
+                UnixSeconds::new(150),
+            )
             .unwrap();
         generation(&manager, "note", note(), 160);
         let running = manager.generations.current().unwrap().unwrap();
@@ -23524,7 +23967,13 @@ fn the_marks_alone_keep_a_command_waiting() {
         journal_naming(&dir, "u2");
         manager
             .control
-            .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 150)
+            .record_without_revision(
+                &id("u2"),
+                &origin(),
+                "update",
+                &["example-test"],
+                UnixSeconds::new(150),
+            )
             .unwrap();
         std::fs::write(
             dir.path().join("state").join("generations").join("current"),
@@ -23564,7 +24013,13 @@ fn a_short_header_in_an_unmarked_zone_holds_nothing() {
     assert!(scan.complete_for(&[]));
     manager
         .control
-        .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 100)
+        .record_without_revision(
+            &id("u1"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let recovered = manager.recover(200).unwrap();
     assert_eq!(recovered.discarded, [id("u1")]);
@@ -23594,7 +24049,13 @@ fn a_journal_cut_under_a_new_id_is_read() {
     std::fs::write(journal(&dir), &bytes).unwrap();
     manager
         .control
-        .record_without_revision(&id("u1"), &origin(), "update", &["example-test"], 160)
+        .record_without_revision(
+            &id("u1"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(160),
+        )
         .unwrap();
     let recovered = manager.recover(200).unwrap();
     assert_eq!(recovered.discarded, [id("u1")]);
@@ -23618,7 +24079,13 @@ fn a_missing_journal_of_a_listed_zone_keeps_the_command_waiting() {
     assert!(record.journals.is_empty());
     manager
         .control
-        .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 300)
+        .record_without_revision(
+            &id("u2"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(300),
+        )
         .unwrap();
     std::fs::remove_file(journal(&dir)).unwrap();
     let recovered = manager.recover(400).unwrap();
@@ -23637,7 +24104,13 @@ fn the_scan_reads_the_marks_of_the_generation_the_recovery_activates() {
     let place = journal_naming(&dir, "u2");
     manager
         .control
-        .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 150)
+        .record_without_revision(
+            &id("u2"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(150),
+        )
         .unwrap();
     let whole = std::fs::read(journal(&dir)).unwrap();
     let reading = zone::journal::read(&whole).unwrap();
@@ -23669,7 +24142,7 @@ fn the_scan_reads_the_marks_of_the_generation_the_recovery_activates() {
     drop(staged);
     manager
         .control
-        .record(&id("c2"), &origin(), "a change", 160)
+        .record(&id("c2"), &origin(), "a change", UnixSeconds::new(160))
         .unwrap();
     manager
         .control
@@ -23695,14 +24168,25 @@ fn a_record_that_does_not_decode_keeps_the_update_undecided() {
     journal_naming(&dir, "u2");
     manager
         .control
-        .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 150)
+        .record_without_revision(
+            &id("u2"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(150),
+        )
         .unwrap();
     manager
         .control
         .stage_again_for_tests(&id("add-zone"), b"not a generation");
     manager
         .control
-        .set_state(&id("add-zone"), CommandState::Activated, None, 160)
+        .set_state(
+            &id("add-zone"),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(160),
+        )
         .unwrap();
     assert!(manager.recover(200).is_err());
     assert_eq!(
@@ -23720,7 +24204,13 @@ fn a_lost_pointer_keeps_the_update_waiting() {
     journal_naming(&dir, "u2");
     manager
         .control
-        .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 150)
+        .record_without_revision(
+            &id("u2"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(150),
+        )
         .unwrap();
     std::fs::remove_file(dir.path().join("state").join("generations").join("current")).unwrap();
     let recovered = manager.recover(200).unwrap();
@@ -23737,7 +24227,13 @@ fn a_store_that_is_a_link_to_nothing_keeps_the_update_waiting() {
     journal_naming(&dir, "u2");
     manager
         .control
-        .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 150)
+        .record_without_revision(
+            &id("u2"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(150),
+        )
         .unwrap();
     let store = dir.path().join("state").join("generations");
     let moved = dir.path().join("state").join("generations.moved");
@@ -23761,7 +24257,13 @@ fn a_state_root_that_is_gone_keeps_the_update_waiting() {
     journal_naming(&dir, "u2");
     manager
         .control
-        .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 150)
+        .record_without_revision(
+            &id("u2"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(150),
+        )
         .unwrap();
     let state = dir.path().join("state");
     let moved = dir.path().join("state.moved");
@@ -23787,7 +24289,13 @@ fn a_lost_pointer_in_a_store_that_cannot_be_listed_keeps_the_update_received() {
     journal_naming(&dir, "u2");
     manager
         .control
-        .record_without_revision(&id("u2"), &origin(), "update", &["example-test"], 150)
+        .record_without_revision(
+            &id("u2"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(150),
+        )
         .unwrap();
     let store = dir.path().join("state").join("generations");
     std::fs::remove_file(store.join("current")).unwrap();
@@ -24392,7 +24900,13 @@ fn waiting_at_five(dir: &tempfile::TempDir) -> ConfigManager {
     let manager = stopped(dir);
     manager
         .control
-        .record_without_revision(&id("u5"), &origin(), "update", &["example-test"], 400)
+        .record_without_revision(
+            &id("u5"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(400),
+        )
         .unwrap();
     let zones = dir.path().join("state").join(crate::zones::DIR);
     let (mut file, _) = Journal::open(&zones, &example_test()).unwrap();
@@ -24516,7 +25030,13 @@ fn a_listed_zone_keeps_the_rule_of_the_base() {
     let manager = stopped(&dir);
     manager
         .control
-        .record_without_revision(&id("u3"), &origin(), "update", &["example-test"], 400)
+        .record_without_revision(
+            &id("u3"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(400),
+        )
         .unwrap();
     let zones = dir.path().join("state").join(crate::zones::DIR);
     let (mut file, _) = Journal::open(&zones, &example_test()).unwrap();
@@ -24719,7 +25239,13 @@ fn a_zone_with_no_anchor_keeps_the_rule_of_the_base() {
         let journal_id = header.id.octets();
         manager
             .control
-            .record_journal(journal_id, "example-test", 0, [0; 32], made_under)
+            .record_journal(
+                journal_id,
+                "example-test",
+                0,
+                [0; 32],
+                Revision::new(made_under),
+            )
             .unwrap();
         let zones = dir.path().join("state").join(crate::zones::DIR);
         let mut file = Journal::create(&zones, &header).unwrap();
@@ -24747,7 +25273,13 @@ fn a_zone_with_no_anchor_keeps_the_rule_of_the_base() {
     let manager = stopped(&dir);
     manager
         .control
-        .record_without_revision(&id("u3"), &origin(), "update", &["example-test"], 400)
+        .record_without_revision(
+            &id("u3"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(400),
+        )
         .unwrap();
     let zones = dir.path().join("state").join(crate::zones::DIR);
     let (mut file, _) = Journal::open(&zones, &example_test()).unwrap();
@@ -24888,7 +25420,13 @@ fn the_recovery_reads_a_file_that_a_prune_raised() {
     let manager = stopped(&dir);
     manager
         .control
-        .record_without_revision(&id("u5"), &origin(), "update", &["example-test"], 400)
+        .record_without_revision(
+            &id("u5"),
+            &origin(),
+            "update",
+            &["example-test"],
+            UnixSeconds::new(400),
+        )
         .unwrap();
     let zones = dir.path().join("state").join(crate::zones::DIR);
     let (mut file, _) = Journal::open(&zones, &example_test()).unwrap();
@@ -25105,10 +25643,19 @@ fn a_revision_that_never_ran_holds_no_base() {
         .collect();
     assert!(!marked.is_empty());
     for revision in marked {
-        let row = manager.control.by_revision(revision).unwrap().unwrap();
+        let row = manager
+            .control
+            .by_revision(Revision::new(revision))
+            .unwrap()
+            .unwrap();
         manager
             .control
-            .set_state(&row.id, CommandState::Failed, Some("a test"), 600)
+            .set_state(
+                &row.id,
+                CommandState::Failed,
+                Some("a test"),
+                UnixSeconds::new(600),
+            )
             .unwrap();
     }
     assert!(matches!(
@@ -26432,7 +26979,11 @@ fn a_revision_that_does_not_read_stops_the_prune() {
         .collect();
     let last = *before.last().expect("revisions before the checkpoint");
     for revision in &before {
-        let row = manager.control.by_revision(*revision).unwrap().unwrap();
+        let row = manager
+            .control
+            .by_revision(Revision::new(*revision))
+            .unwrap()
+            .unwrap();
         assert_ne!(row.state, CommandState::Failed);
     }
     let hook = crate::generation::ListingHook::set(&crate::generation::FAIL_LISTING, last);

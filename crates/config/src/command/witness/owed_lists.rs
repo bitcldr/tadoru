@@ -13,6 +13,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use tadoru_core::Revision;
 
 use tadoru_core::{ChangeOrigin, CommandState};
 
@@ -62,9 +63,9 @@ impl ConfigManager {
     pub(crate) fn written_at(&self, revision: u64) -> Result<Written, CommandError> {
         let command = self
             .control
-            .revisions(Some(revision.saturating_add(1)), 1)?
+            .revisions(Some(Revision::new(revision.saturating_add(1))), 1)?
             .into_iter()
-            .find(|row| row.revision == Some(revision))
+            .find(|row| row.revision == Some(Revision::new(revision)))
             .map(|row| row.id.as_str().to_string());
         Ok(Written { revision, command })
     }
@@ -106,7 +107,7 @@ impl ConfigManager {
                 let Some(revision) = row.revision else {
                     continue;
                 };
-                if revision <= written.revision {
+                if revision <= Revision::new(written.revision) {
                     break 'pages;
                 }
                 if row.state == CommandState::Activated && !of_a_pass(row.id.as_str(), &row.origin)

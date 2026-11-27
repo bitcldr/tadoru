@@ -3,6 +3,7 @@
 
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use tadoru_core::CommandState;
@@ -130,7 +131,7 @@ fn changes(dir: &tempfile::TempDir) -> Vec<(u32, u32)> {
 fn sweeps(manager: &ConfigManager) -> Vec<(tadoru_core::CommandId, CommandState, String)> {
     manager
         .control
-        .audit(0, 1_000)
+        .audit(UnixSeconds::new(0), 1_000)
         .unwrap()
         .into_iter()
         .filter(|row| matches!(row.origin, tadoru_core::ChangeOrigin::Expiry { .. }))
@@ -897,12 +898,17 @@ fn a_sweep_whose_id_is_taken_writes_nothing() {
             },
             "another command",
             &["other-test"],
-            NOW,
+            UnixSeconds::new(NOW),
         )
         .unwrap();
     manager
         .control
-        .set_state(&taken, CommandState::Activated, None, NOW + 1)
+        .set_state(
+            &taken,
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(NOW + 1),
+        )
         .unwrap();
     crate::command::journal::expiry_sweep::NEXT_ID.with(|next| next.replace(Some(taken.clone())));
     let outcome = sweep(&manager, NOW + 10);

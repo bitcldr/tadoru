@@ -8,6 +8,7 @@ use super::statement_steps::make;
 use super::statements::in_doubt;
 use super::*;
 use crate::command::Stated;
+use tadoru_core::UnixSeconds;
 
 /// What comes after the statement and two updates, before the last start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,7 +88,7 @@ fn remade_again(dir: &tempfile::TempDir) {
         id: &id,
         origin: &origin,
         summary: "zone journal remake example-test",
-        now: NOW + 150,
+        now: UnixSeconds::new(NOW + 150),
     };
     let crate::command::RemakeDecision::Remake(made) = manager
         .stopped()

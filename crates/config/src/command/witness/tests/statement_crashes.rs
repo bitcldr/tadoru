@@ -11,6 +11,7 @@ use crate::command::stopped::statement::{StatementStop, stop_next_statement};
 use crate::command::{JournalCommandError, Stated, StatementDecision};
 use dns_proto::Serial;
 use tadoru_core::CommandState;
+use tadoru_core::UnixSeconds;
 
 /// Who meets what a crash left first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,7 +181,7 @@ fn a_statement_with_no_frame_leaves_no_row_that_makes_a_gone_journal_lost() {
                         },
                         "zone journal settle-freeze example-test not-frozen",
                         &["example-test"],
-                        NOW + 80,
+                        UnixSeconds::new(NOW + 80),
                     )
                     .unwrap();
             }

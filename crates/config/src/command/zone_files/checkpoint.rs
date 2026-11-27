@@ -7,6 +7,7 @@
 //! replayed onto the files.
 
 use std::time::{Duration, Instant};
+use tadoru_core::UnixSeconds;
 pub use zone_store::journal::prune::{
     CHECKPOINT_BYTES, CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS,
 };
@@ -170,7 +171,7 @@ impl ConfigManager {
                 (tadoru_core::CommandState::Activated, Some(revision), _) => Ok(HandCheckpoint {
                     checkpointed: Checkpointed::Made(crate::command::Applied {
                         id: row.id,
-                        revision,
+                        revision: revision.value(),
                     }),
                     layout_kept: None,
                 }),
@@ -216,13 +217,13 @@ impl ConfigManager {
                         &origin,
                         &summary,
                         &[zone.as_str()],
-                        now,
+                        UnixSeconds::new(now),
                     )? {
                         self.control.set_state(
                             id,
                             tadoru_core::CommandState::Activated,
                             None,
-                            now,
+                            UnixSeconds::new(now),
                         )?;
                     }
                 }

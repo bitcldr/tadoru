@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use super::super::Payload;
 use super::super::tests::{
@@ -69,7 +70,7 @@ fn a_hand_edit_takes_received_at_and_not_finished_at() {
     let row = manager.control.get(&id("edit")).unwrap().unwrap();
     assert_eq!(
         (row.received_at, row.finished_at),
-        (300, Some(350)),
+        (UnixSeconds::new(300), Some(UnixSeconds::new(350))),
         "control"
     );
     assert_eq!(time_at(&manager, &live, "h"), Some(300));

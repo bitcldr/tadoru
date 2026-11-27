@@ -5,6 +5,7 @@ use super::thaws::{freeze, thaw};
 use super::*;
 use crate::command::witness::freeze::ReplacedBy;
 use crate::command::witness::{MoveOutcome, STOP_FREEZE_UNCERTAIN};
+use tadoru_core::{Revision, UnixSeconds};
 
 /// The journal of `example-test` in `dir`.
 pub(super) fn example_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
@@ -299,7 +300,7 @@ pub(super) fn remade(dir: &tempfile::TempDir) -> [u8; 16] {
         id: &id,
         origin: &origin,
         summary: "zone journal remake example-test",
-        now: NOW + 50,
+        now: UnixSeconds::new(NOW + 50),
     };
     let crate::command::RemakeDecision::Remake(made) = manager
         .stopped()
@@ -325,7 +326,7 @@ pub(super) fn cut_after_damage(dir: &tempfile::TempDir) {
         id: &id,
         origin: &origin,
         summary: "zone journal cut example-test",
-        now: NOW + 60,
+        now: UnixSeconds::new(NOW + 60),
     };
     let crate::command::CutDecision::Cut(cut) = manager
         .stopped()
@@ -474,7 +475,7 @@ fn the_walk_follows_cuts_to_the_journal_that_began_the_numbering() {
         let mut ids = vec![[next; 16]];
         manager
             .control
-            .record_journal([next; 16], "chain-test", 0, [0; 32], 1)
+            .record_journal([next; 16], "chain-test", 0, [0; 32], Revision::new(1))
             .unwrap();
         for (remake, reading) in links {
             next = next.wrapping_add(1);
@@ -485,7 +486,15 @@ fn the_walk_follows_cuts_to_the_journal_that_began_the_numbering() {
             };
             manager
                 .control
-                .record_replacement([next; 16], "chain-test", 0, [0; 32], 1, replacement, Unread)
+                .record_replacement(
+                    [next; 16],
+                    "chain-test",
+                    0,
+                    [0; 32],
+                    Revision::new(1),
+                    replacement,
+                    Unread,
+                )
                 .unwrap();
             let text = reading.map(|reading| match reading {
                 Read => "read",
@@ -585,7 +594,7 @@ fn the_walk_holds_each_row_to_its_zone() {
         let (from, cut) = ([base; 16], [base + 1; 16]);
         manager
             .control
-            .record_journal(from, "chain-test", 0, [0; 32], 1)
+            .record_journal(from, "chain-test", 0, [0; 32], Revision::new(1))
             .unwrap();
         manager
             .control
@@ -594,7 +603,7 @@ fn the_walk_holds_each_row_to_its_zone() {
                 "chain-test",
                 0,
                 [0; 32],
-                1,
+                Revision::new(1),
                 state::Replacement::Cut { from, at: 0 },
                 state::FreezeRead::Read,
             )
@@ -650,7 +659,7 @@ fn the_walk_reads_a_row_with_no_zone_only_as_the_current_journal() {
         let (from, cut) = ([base; 16], [base + 1; 16]);
         manager
             .control
-            .record_journal(from, "chain-test", 0, [0; 32], 1)
+            .record_journal(from, "chain-test", 0, [0; 32], Revision::new(1))
             .unwrap();
         manager
             .control
@@ -659,7 +668,7 @@ fn the_walk_reads_a_row_with_no_zone_only_as_the_current_journal() {
                 "chain-test",
                 0,
                 [0; 32],
-                1,
+                Revision::new(1),
                 state::Replacement::Cut { from, at: 0 },
                 state::FreezeRead::Read,
             )
@@ -766,7 +775,7 @@ fn a_remake_records_what_it_read() {
         id: &id,
         origin: &origin,
         summary: "zone journal remake example-test",
-        now: 250,
+        now: UnixSeconds::new(250),
     };
     let journal = manager.stopped().make_remake(made, &command).unwrap();
     drop(manager);
@@ -832,7 +841,7 @@ fn remade_twice(doubt: bool) -> state::FreezeRead {
             id: &id,
             origin: &origin,
             summary: "zone journal remake example-test",
-            now,
+            now: UnixSeconds::new(now),
         };
         manager.stopped().make_remake(made, &command).unwrap()
     };

@@ -330,7 +330,7 @@ fn dry_stop(manager: &ConfigManager, to: u64, now: i64) -> Option<String> {
         locked
             .judge(
                 &rollback,
-                revision,
+                revision.value(),
                 current,
                 &mut next,
                 now,

@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
+use tadoru_core::Revision;
 
 use zone::journal::Header;
 
@@ -690,7 +691,7 @@ impl ConfigManager {
             .map_err(|error| format!("the revisions on the disk do not read: {error}"))?;
         let mut records = Vec::new();
         for revision in revisions {
-            let row = match self.control.by_revision(revision) {
+            let row = match self.control.by_revision(Revision::new(revision)) {
                 Ok(Some(row)) => row,
                 Ok(None) => continue,
                 Err(_) => {

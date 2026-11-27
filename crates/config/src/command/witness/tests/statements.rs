@@ -5,6 +5,7 @@ use super::freeze::{example_journal, remade, seeded_pair};
 use super::*;
 use crate::command::{JournalCommandError, Stated, StatementDecision};
 use dns_proto::Serial;
+use tadoru_core::UnixSeconds;
 
 /// The time of a statement in these tests.
 const AT: i64 = NOW + 80;
@@ -238,7 +239,7 @@ fn work_that_the_next_start_decides_refuses_a_statement() {
                     },
                     "an update",
                     &["example-test"],
-                    NOW + 70,
+                    UnixSeconds::new(NOW + 70),
                 )
                 .unwrap();
         }

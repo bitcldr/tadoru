@@ -2,6 +2,7 @@
 
 use dns_proto::Serial;
 use rusqlite::{OptionalExtension, params};
+use tadoru_core::UnixSeconds;
 
 use super::super::{ControlStore, FILE};
 use crate::error::StoreError;
@@ -116,7 +117,7 @@ fn without_its_indexes_the_batch_fails_and_writes_nothing() {
         let before = snapshot(&store.lock_for_tests());
         let start = std::time::Instant::now();
         let frame = super::LedgerFrame {
-            wall: NOW,
+            wall: UnixSeconds::new(NOW),
             at: start,
         };
         let batch = store.ledger_batch(frame, &|| start);
@@ -255,7 +256,9 @@ fn used(dir: &std::path::Path) -> ControlStore {
     filled(&store);
     let id = tadoru_core::CommandId::new("fs:2").unwrap();
     let origin = tadoru_core::ChangeOrigin::Filesystem;
-    store.record(&id, &origin, "a change", NOW).unwrap();
+    store
+        .record(&id, &origin, "a change", UnixSeconds::new(NOW))
+        .unwrap();
     store.stage(&id, b"a generation").unwrap();
     with_record_changes(&store);
     let counted: i64 = store
@@ -1042,7 +1045,7 @@ fn migrations_of_the_prune_on_a_large_ledger() {
     let store = ControlStore::open(dir.path()).unwrap();
     let start = std::time::Instant::now();
     let frame = super::LedgerFrame {
-        wall: 1_800_000_000,
+        wall: UnixSeconds::new(1_800_000_000),
         at: start,
     };
     let wal = |dir: &std::path::Path| {

@@ -4545,6 +4545,7 @@ fn refuse_a_lost_pointer(
 mod tests {
     use super::*;
     use crate::host_name::host_name;
+    use tadoru_core::UnixSeconds;
 
     /// The start logs a damaged anchor file by its line alone, in each form of the log.
     mod damaged_anchor_log;
@@ -7959,7 +7960,12 @@ mod tests {
             let control = state::ControlStore::open(&roots.state.path).unwrap();
             let id = config::CommandId::new("staged").unwrap();
             control
-                .record(&id, &config::ChangeOrigin::Filesystem, "node.toml", 200)
+                .record(
+                    &id,
+                    &config::ChangeOrigin::Filesystem,
+                    "node.toml",
+                    UnixSeconds::new(200),
+                )
                 .unwrap();
             let staged = manager
                 .generations()

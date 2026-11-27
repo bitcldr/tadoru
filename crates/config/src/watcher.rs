@@ -1418,7 +1418,7 @@ fn reconcile_once(reconciler: &Reconciler, clock: fn() -> i64) {
 mod tests {
     use super::*;
     use crate::roots::{Decided, Roots, Source};
-    use tadoru_core::CommandState;
+    use tadoru_core::{CommandState, Revision};
 
     /// The files of one pass, each left for its own command.
     mod pass;
@@ -1586,7 +1586,7 @@ mod tests {
 
         let row = manager.audit(0, 10).unwrap();
         assert_eq!(row[0].origin, ChangeOrigin::Filesystem);
-        assert_eq!(row[0].revision, Some(2));
+        assert_eq!(row[0].revision, Some(Revision::new(2)));
     }
 
     /// Reading the same content again makes no second revision. The identifier
@@ -1687,7 +1687,7 @@ mod tests {
     }
 
     /// Each row of the history as (revision, state, name), newest first.
-    fn history(manager: &ConfigManager) -> Vec<(Option<u64>, CommandState, String)> {
+    fn history(manager: &ConfigManager) -> Vec<(Option<Revision>, CommandState, String)> {
         manager
             .revisions(None, 20)
             .unwrap()
@@ -1736,12 +1736,12 @@ mod tests {
         let rows = history(&manager);
         assert_eq!(
             (rows[0].0, rows[0].1),
-            (Some(3), CommandState::Activated),
+            (Some(Revision::new(3)), CommandState::Activated),
             "{rows:?}"
         );
         assert_eq!(
             (rows[1].0, rows[1].1),
-            (Some(2), CommandState::Failed),
+            (Some(Revision::new(2)), CommandState::Failed),
             "{rows:?}"
         );
         assert_eq!(rows[0].2, format!("{}#3", rows[1].2), "{rows:?}");

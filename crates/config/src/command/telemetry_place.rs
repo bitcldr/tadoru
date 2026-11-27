@@ -6,6 +6,7 @@
 
 use query_log::{Room, Storage};
 use tadoru_core::CommandState;
+use tadoru_core::Revision;
 
 use super::tests::{command, id, manager, replace};
 use super::{CheckedChange, CommandError, ConfigManager, Payload};
@@ -78,7 +79,7 @@ fn a_save_that_moves_the_node_to_too_little_memory_is_refused() {
     assert_eq!(setting_of(refused.unwrap_err()), "telemetry_storage");
     let recorded = manager.command_of(&id("api:t1")).unwrap().unwrap();
     assert_eq!(recorded.state, CommandState::Failed);
-    assert_eq!(recorded.revision, Some(2));
+    assert_eq!(recorded.revision, Some(Revision::new(2)));
     assert!(
         recorded
             .problem

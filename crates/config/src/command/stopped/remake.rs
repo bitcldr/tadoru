@@ -3,6 +3,7 @@
 //! make it.
 
 use dns_proto::Serial;
+use tadoru_core::Revision;
 use tadoru_core::{CommandId, CommandState};
 use zone::Origin;
 use zone::journal::Header;
@@ -859,7 +860,7 @@ impl ConfigManager {
                 zone.as_str(),
                 0,
                 [0; 32],
-                remake.revision,
+                Revision::new(remake.revision),
                 state::Replacement::Remake { from: remake.from },
                 remake.freeze_read,
             )

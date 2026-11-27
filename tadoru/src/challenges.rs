@@ -254,6 +254,7 @@ mod tests {
     use config::{
         ChangeOrigin, Command, CommandId, ConfigManager, Decided, Payload, Roots, Source,
     };
+    use tadoru_core::UnixSeconds;
 
     /// A value of a challenge.
     const VALUE: &str = "JeUeUdF39EZk2D5NExf0aKLwhnjoNk6Pl4QuOeofDQk";
@@ -347,10 +348,15 @@ mod tests {
         };
         let id = CommandId::new(name).unwrap();
         control
-            .record_acme(&id, &origin, name, &entry, &record, 200)
+            .record_acme(&id, &origin, name, &entry, &record, UnixSeconds::new(200))
             .unwrap();
         control
-            .set_state(&id, tadoru_core::CommandState::Activated, None, 210)
+            .set_state(
+                &id,
+                tadoru_core::CommandState::Activated,
+                None,
+                UnixSeconds::new(210),
+            )
             .unwrap();
     }
 
@@ -490,7 +496,7 @@ mod tests {
                 &id("failed"),
                 tadoru_core::CommandState::Failed,
                 Some("place held"),
-                220,
+                UnixSeconds::new(220),
             )
             .unwrap();
         let origin = ChangeOrigin::Acme {
@@ -509,10 +515,22 @@ mod tests {
         };
         let removing = CommandId::new("acme:removing").unwrap();
         control
-            .record_acme(&removing, &origin, "removing", &removal, &words, 230)
+            .record_acme(
+                &removing,
+                &origin,
+                "removing",
+                &removal,
+                &words,
+                UnixSeconds::new(230),
+            )
             .unwrap();
         control
-            .set_state(&removing, tadoru_core::CommandState::Activated, None, 240)
+            .set_state(
+                &removing,
+                tadoru_core::CommandState::Activated,
+                None,
+                UnixSeconds::new(240),
+            )
             .unwrap();
         let store = Store::new(&roots.state.path);
         let lines: Vec<ChallengeLine> = ["received", "failed", "activated", "released"]

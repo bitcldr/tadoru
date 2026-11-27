@@ -7,6 +7,7 @@
 
 use super::*;
 use dns_proto::Serial;
+use tadoru_core::{Revision, UnixSeconds};
 
 /// A stub of `example.test` that learns its servers from one primary.
 pub(super) const LEARNED: &str =
@@ -259,7 +260,7 @@ pub(super) fn leave_untraced(history: Untraced, dir: &tempfile::TempDir, manager
                     on: state::StatedOn::Read,
                     stated: state::Stated::NotFrozen,
                     actor: "uid:1000",
-                    now: 105,
+                    now: UnixSeconds::new(105),
                 })
                 .unwrap();
         }
@@ -303,7 +304,13 @@ pub(super) fn leave(trace: Trace, dir: &tempfile::TempDir, manager: &ConfigManag
         Trace::Ledger => {
             manager
                 .control
-                .record_journal(new_id().octets(), "example-test", 0, [0; 32], 1)
+                .record_journal(
+                    new_id().octets(),
+                    "example-test",
+                    0,
+                    [0; 32],
+                    Revision::new(1),
+                )
                 .unwrap();
         }
         Trace::Statement | Trace::OrphanStatement => {
@@ -316,7 +323,7 @@ pub(super) fn leave(trace: Trace, dir: &tempfile::TempDir, manager: &ConfigManag
                 on: state::StatedOn::Gone,
                 stated: state::Stated::NotFrozen,
                 actor: "uid:1000",
-                now: 105,
+                now: UnixSeconds::new(105),
             };
             manager
                 .control

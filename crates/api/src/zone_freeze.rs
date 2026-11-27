@@ -553,7 +553,7 @@ fn replay_of(
                 Some(serial) => Json(Frozen {
                     zone: id.to_string(),
                     serial,
-                    since: clamped_seconds(row.received_at),
+                    since: clamped_seconds(row.received_at.value()),
                 })
                 .into_response(),
                 None => Problem::storage(
@@ -567,10 +567,12 @@ fn replay_of(
             }
         }
         (tadoru_core::CommandState::Activated, Verb::Thaw, Some(revision)) => match waiting {
-            Some((zone, why)) if zone == *id => thaw_unfinished(id, revision, &why).into_response(),
+            Some((zone, why)) if zone == *id => {
+                thaw_unfinished(id, revision.value(), &why).into_response()
+            }
             _ => Json(Thawed {
                 zone: id.to_string(),
-                revision: Revision::new(revision),
+                revision,
                 command: row.id.to_string(),
             })
             .into_response(),
@@ -713,6 +715,7 @@ mod tests {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use tadoru_core::Role;
+    use tadoru_core::UnixSeconds;
 
     use crate::zones::tests::{call, four_zones_as, get};
 
@@ -740,7 +743,7 @@ mod tests {
             state: tadoru_core::CommandState::Activated,
             problem: None,
             generation: None,
-            received_at: -5,
+            received_at: UnixSeconds::new(-5),
             finished_at: None,
             changes: None,
         };

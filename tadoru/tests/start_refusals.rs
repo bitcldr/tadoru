@@ -12,6 +12,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+use tadoru_core::Revision;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 
@@ -177,7 +178,7 @@ fn a_start_adopts_nothing_while_another_process_owns_the_state_root() {
     let ledger = state::ControlStore::open(&state_root).expect("the ledger opens");
     let rows = ledger.revisions(None, 10).expect("the history reads");
     assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0].revision, Some(1));
+    assert_eq!(rows[0].revision, Some(Revision::new(1)));
 }
 
 /// A first adoption stopped for real past its stage, before its mark and before its flip, and then

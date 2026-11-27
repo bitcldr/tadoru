@@ -4,6 +4,7 @@
 //! journals, whose helpers they use.
 
 use std::path::Path;
+use tadoru_core::{Revision, UnixSeconds};
 
 use super::*;
 
@@ -415,7 +416,7 @@ fn the_lists_read_back_beside_the_changes() {
     assert_eq!(crate::changes::Changes::from_text(&text).unwrap(), changes);
     let row = state::Recorded {
         id: crate::command::tests::id("convert-1"),
-        revision: Some(2),
+        revision: Some(Revision::new(2)),
         origin: tadoru_core::ChangeOrigin::Api {
             user: "operator".into(),
         },
@@ -423,7 +424,7 @@ fn the_lists_read_back_beside_the_changes() {
         state: tadoru_core::CommandState::Activated,
         problem: None,
         generation: None,
-        received_at: 1,
+        received_at: UnixSeconds::new(1),
         finished_at: None,
         changes: Some(text),
     };

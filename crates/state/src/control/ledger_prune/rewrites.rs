@@ -5,6 +5,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
+use tadoru_core::{Revision, UnixSeconds};
 
 use tadoru_core::{CommandId, CommandState};
 
@@ -34,10 +35,20 @@ fn a_terminal_state_written_again_is_stamped_again() {
         stamp(&store, name, Some(5));
     }
     store
-        .set_state(&id("update:a"), CommandState::Failed, Some("again"), 10)
+        .set_state(
+            &id("update:a"),
+            CommandState::Failed,
+            Some("again"),
+            UnixSeconds::new(10),
+        )
         .unwrap();
     store
-        .set_state(&id("update:b"), CommandState::Received, None, 10)
+        .set_state(
+            &id("update:b"),
+            CommandState::Received,
+            None,
+            UnixSeconds::new(10),
+        )
         .unwrap();
     assert_eq!(kept_from(&store, "update:b"), None);
     let counts = store
@@ -49,7 +60,12 @@ fn a_terminal_state_written_again_is_stamped_again() {
     );
     assert_eq!(kept_from(&store, "update:a"), Some(WALL + 30));
     store
-        .set_state(&id("update:b"), CommandState::Activated, None, 20)
+        .set_state(
+            &id("update:b"),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(20),
+        )
         .unwrap();
     let place = JournalPlace {
         journal: [3; 16],
@@ -64,7 +80,13 @@ fn a_terminal_state_written_again_is_stamped_again() {
         )
         .unwrap();
     store
-        .finish_in_journals(&id("update:c"), CommandState::Activated, None, 20, &[place])
+        .finish_in_journals(
+            &id("update:c"),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(20),
+            &[place],
+        )
         .unwrap();
     assert_eq!(kept_from(&store, "update:c"), None);
     store
@@ -93,10 +115,10 @@ fn a_terminal_state_written_again_is_stamped_again() {
         )
         .unwrap();
     store
-        .fail_releasing(&id("acme:removal"), "not held", 30)
+        .fail_releasing(&id("acme:removal"), "not held", UnixSeconds::new(30))
         .unwrap();
     store
-        .fail_unwritten(&id("acme:unwritten"), "refused", 30)
+        .fail_unwritten(&id("acme:unwritten"), "refused", UnixSeconds::new(30))
         .unwrap();
     assert_eq!(kept_from(&store, "acme:removal"), None);
     assert_eq!(kept_from(&store, "acme:unwritten"), None);
@@ -287,7 +309,12 @@ fn a_write_of_state_that_keeps_a_stamp_is_refused() {
     assert!(inserted.contains("no stamp"), "{inserted}");
     assert_eq!(kept_from(&store, "update:a"), Some(5), "nothing moved");
     store
-        .set_state(&id("update:a"), CommandState::Failed, Some("again"), 2)
+        .set_state(
+            &id("update:a"),
+            CommandState::Failed,
+            Some("again"),
+            UnixSeconds::new(2),
+        )
         .unwrap();
     assert_eq!(kept_from(&store, "update:a"), None);
     store
@@ -318,7 +345,13 @@ fn each_writer_takes_the_origin_that_fits_it() {
     };
     refused(
         store
-            .record_without_revision(&id("acme:a"), &acme, "a record", &["example-test"], 1)
+            .record_without_revision(
+                &id("acme:a"),
+                &acme,
+                "a record",
+                &["example-test"],
+                UnixSeconds::new(1),
+            )
             .map(|_| ()),
         "an ACME origin with no entry",
     );
@@ -333,7 +366,14 @@ fn each_writer_takes_the_origin_that_fits_it() {
     };
     refused(
         store
-            .record_acme(&id("update:a"), &update, "an update", &entry, &txt, 1)
+            .record_acme(
+                &id("update:a"),
+                &update,
+                "an update",
+                &entry,
+                &txt,
+                UnixSeconds::new(1),
+            )
             .map(|_| ()),
         "an ACME entry of another origin",
     );
@@ -342,7 +382,7 @@ fn each_writer_takes_the_origin_that_fits_it() {
             id: &id("cut:a"),
             origin,
             summary: "zone journal cut",
-            now: 1,
+            now: UnixSeconds::new(1),
         };
         refused(
             store.record_journal_command(
@@ -351,7 +391,7 @@ fn each_writer_takes_the_origin_that_fits_it() {
                 "example-test",
                 0,
                 [0; 32],
-                1,
+                Revision::new(1),
                 super::super::Replacement::Remake { from: None },
                 crate::FreezeRead::Unread,
             ),

@@ -254,7 +254,7 @@ async fn each_row_that_a_rollback_refuses_the_difference_refuses() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(kind, "application/problem+json");
     let preview: Value = serde_json::from_str(&body).unwrap();
-    let (status, body) = rollback(&router, failed, None).await;
+    let (status, body) = rollback(&router, failed.value(), None).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     let refusal: Value = serde_json::from_str(&body).unwrap();
     for field in ["type", "title", "status", "detail", "file", "setting"] {

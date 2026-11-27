@@ -126,7 +126,11 @@ fn a_rollback_that_changes_a_stub_with_a_trace_is_refused() {
                     let row = manager.control.get(&id("back")).unwrap().unwrap();
                     assert_eq!(row.state, CommandState::Failed, "{case}");
                     assert_eq!(row.revision, Some(next), "{case}: the revision is spent");
-                    assert_eq!(manager.control.next_revision().unwrap(), next + 1, "{case}");
+                    assert_eq!(
+                        manager.control.next_revision().unwrap(),
+                        next.value() + 1,
+                        "{case}"
+                    );
                 }
             }
         }

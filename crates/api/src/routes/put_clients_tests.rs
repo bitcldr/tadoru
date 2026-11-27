@@ -4,6 +4,7 @@
 //! take the method and the headers from the test, so they serve a `PUT` as they serve a `PATCH`.
 
 use std::path::PathBuf;
+use tadoru_core::Revision;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -495,7 +496,7 @@ async fn an_absent_clients_file_is_added_and_an_empty_body_empties_it() {
     assert_eq!(running(&manager), before + 1);
     assert_eq!(stored(&manager), Some((Vec::new(), config::Scope::Shared)));
     let row = manager.audit(0, 1).unwrap().remove(0);
-    assert_eq!(row.revision, Some(before + 1));
+    assert_eq!(row.revision, Some(Revision::new(before + 1)));
     assert!(row.summary.contains("clients.toml"), "{}", row.summary);
 
     let answer = call(&socket, put(&[], "", true)).await;

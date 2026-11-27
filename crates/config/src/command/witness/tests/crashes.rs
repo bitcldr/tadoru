@@ -10,6 +10,7 @@ use super::waits::{add_lab, edit_lab, waiting};
 use super::*;
 use crate::command::journal::updates::tests::{add, command};
 use dns_proto::Serial;
+use tadoru_core::UnixSeconds;
 
 /// The serial that `lab.test` serves, the transactions of its journal and the states of the moves
 /// in the ledger, after a start of `dir` at `now` and a run of the queue, with the wall clock
@@ -31,7 +32,7 @@ fn after_a_start_at(
     let serial = served(&live, "lab-test").0;
     let mut moves: Vec<_> = manager
         .control
-        .audit(0, 50)
+        .audit(UnixSeconds::new(0), 50)
         .unwrap()
         .into_iter()
         .filter(|row| matches!(row.origin, tadoru_core::ChangeOrigin::Witness { .. }))
@@ -321,7 +322,7 @@ fn a_cut_and_a_remake_before_the_start_each_stop_the_zone_freeze_uncertain() {
             id: &id,
             origin: &origin,
             summary: "zone journal command lab-test",
-            now: NOW + 250,
+            now: UnixSeconds::new(NOW + 250),
         };
         match remake {
             false => {
@@ -396,7 +397,7 @@ fn a_cut_and_a_remake_each_followed_by_a_statement_lead_to_one_move() {
             id: &id,
             origin: &origin,
             summary: "zone journal command lab-test",
-            now: NOW + 250,
+            now: UnixSeconds::new(NOW + 250),
         };
         match remake {
             false => {

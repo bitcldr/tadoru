@@ -11,6 +11,7 @@
 //! statement writes no frame, and is written `activated` in one transaction of the ledger.
 
 use dns_proto::Serial;
+use tadoru_core::UnixSeconds;
 use tadoru_core::{CommandId, CommandState};
 
 use super::remake::{JournalCommandError, Prepared, Work, hex};
@@ -355,7 +356,7 @@ impl ConfigManager {
                         &statement.command,
                         CommandState::Activated,
                         None,
-                        now,
+                        UnixSeconds::new(now),
                         &[place],
                     )?;
                     tracing::info!(
@@ -370,7 +371,7 @@ impl ConfigManager {
                         &statement.command,
                         CommandState::Failed,
                         Some("its freeze frame is not in the journal, so the statement does not hold"),
-                        now,
+                        UnixSeconds::new(now),
                     )?;
                     tracing::warn!(
                         zone = %id,
@@ -677,7 +678,7 @@ impl StoppedHandle<'_> {
             on: statement.on,
             stated: statement.stated,
             actor,
-            now,
+            now: UnixSeconds::new(now),
         };
         let not_recorded = |error: state::StoreError| {
             JournalCommandError::Refused(format!(
@@ -783,10 +784,12 @@ impl ConfigManager {
             return Err(stopped(StatementStop::AfterRecord));
         }
         let fail = |problem: String| -> JournalCommandError {
-            match self
-                .control
-                .set_state(command, CommandState::Failed, Some(&problem), now)
-            {
+            match self.control.set_state(
+                command,
+                CommandState::Failed,
+                Some(&problem),
+                UnixSeconds::new(now),
+            ) {
                 Ok(()) => JournalCommandError::Refused(format!(
                     "the statement was not recorded, and the zone stays stopped: {problem}"
                 )),
@@ -828,8 +831,13 @@ impl ConfigManager {
                     problem: String::from("a settle that fails, for a test"),
                 });
             }
-            self.control
-                .finish_in_journals(command, CommandState::Activated, None, now, &[place])
+            self.control.finish_in_journals(
+                command,
+                CommandState::Activated,
+                None,
+                UnixSeconds::new(now),
+                &[place],
+            )
         };
         if let Err(error) = settle().or_else(|_| settle()) {
             #[cfg(test)]

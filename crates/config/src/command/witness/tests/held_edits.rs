@@ -10,6 +10,7 @@ use super::thaws::freeze;
 use super::*;
 use crate::command::witness::STOP_FREEZE_UNCERTAIN;
 use crate::command::{Stated, StatementDecision};
+use tadoru_core::UnixSeconds;
 
 /// The record that the edit adds to `lab.test`.
 const EDITED: &str = "192.0.2.80";
@@ -81,7 +82,7 @@ fn remade_lab(dir: &tempfile::TempDir) {
         id: &id,
         origin: &origin,
         summary: "zone journal remake lab-test",
-        now: NOW + 50,
+        now: UnixSeconds::new(NOW + 50),
     };
     let crate::command::RemakeDecision::Remake(made) =
         manager.stopped().decide_remake(&lab()).unwrap()
@@ -316,7 +317,7 @@ fn cut_lab(dir: &tempfile::TempDir) {
         id: &id,
         origin: &origin,
         summary: "zone journal cut lab-test",
-        now: NOW + 60,
+        now: UnixSeconds::new(NOW + 60),
     };
     let crate::command::CutDecision::Cut(cut) = manager.stopped().decide_cut(&lab(), None).unwrap()
     else {

@@ -1,6 +1,7 @@
 //! `tadoru zone`: the commands that read and change the zones from a shell.
 
 use std::path::{Path, PathBuf};
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 
@@ -2173,7 +2174,7 @@ pub(super) fn remake_journal(roots: &Roots, zone: &str) -> Result<String, String
         id: &command_id,
         origin: &origin,
         summary: &summary,
-        now,
+        now: UnixSeconds::new(now),
     };
     let mut said = vec![match gone {
         config::Gone::PastTheFloor { count } => {
@@ -2253,7 +2254,7 @@ pub(super) fn cut_journal(roots: &Roots, zone: &str, at: Option<u64>) -> Result<
         id: &command_id,
         origin: &origin,
         summary: &summary,
-        now,
+        now: UnixSeconds::new(now),
     };
     let mut said = vec![format!(
         "{gone} updates of zone {id} past update {point} are gone"

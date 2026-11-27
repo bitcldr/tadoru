@@ -5,6 +5,7 @@ use crate::command::journal::updates::tests::{
     add, command as update, generation, generation_of_files, journal, note, restarted, serving,
 };
 use dns_proto::{Name, RData};
+use tadoru_core::Revision;
 
 /// `count` adds of `h<n>.example.test.`, each a line of its own.
 pub(in crate::command) fn adds(count: usize) -> zone::Lists {
@@ -843,7 +844,7 @@ fn the_bases_follow_two_cuts_and_a_journal_of_a_header() {
                 "example-test",
                 0,
                 [0; 32],
-                revision,
+                Revision::new(revision),
                 state::Replacement::Cut { from, at },
                 state::FreezeRead::Unread,
             )
@@ -927,7 +928,7 @@ fn a_remake_stops_the_bases() {
             "example-test",
             0,
             [0; 32],
-            revision,
+            Revision::new(revision),
             state::Replacement::Remake { from: Some(first) },
             state::FreezeRead::Unread,
         )
@@ -1810,7 +1811,13 @@ fn a_kept_command_of_the_key_stops_no_remake() {
     let revision = manager.generations.current().unwrap().unwrap();
     manager
         .control
-        .record_journal(header.id.octets(), "example-test", 0, [0; 32], revision)
+        .record_journal(
+            header.id.octets(),
+            "example-test",
+            0,
+            [0; 32],
+            Revision::new(revision),
+        )
         .unwrap();
     let zones = dir.path().join("state").join(crate::zones::DIR);
     drop(zone_store::journal::Journal::create(&zones, &header).unwrap());
@@ -4052,7 +4059,7 @@ fn a_journal_at_the_highest_sequence_takes_no_change() {
             "example-test",
             base,
             [0; 32],
-            revision,
+            Revision::new(revision),
             state::Replacement::Cut {
                 from: first,
                 at: base,

@@ -9,6 +9,7 @@
 //! crash after the append leaves a frame that the next start replays and finishes the row from.
 
 use dns_proto::Serial;
+use tadoru_core::UnixSeconds;
 use tadoru_core::{CommandId, CommandState};
 
 use super::super::updates::{Append, Bound, Head};
@@ -144,7 +145,7 @@ impl crate::command::Locked<'_> {
                 &command.origin,
                 &summary,
                 &[id.as_str()],
-                now,
+                UnixSeconds::new(now),
             )
         };
         let recorded = record();
@@ -290,8 +291,12 @@ impl ConfigManager {
                     problem: String::from("the settle fails, for a test"),
                 });
             }
-            self.control
-                .set_state(id, CommandState::Failed, Some(reason), now)
+            self.control.set_state(
+                id,
+                CommandState::Failed,
+                Some(reason),
+                UnixSeconds::new(now),
+            )
         };
         let settled = settle();
         match settled {
@@ -324,7 +329,7 @@ impl ConfigManager {
                 &command.id,
                 CommandState::Activated,
                 None,
-                now,
+                UnixSeconds::new(now),
                 &[place],
             )
         };

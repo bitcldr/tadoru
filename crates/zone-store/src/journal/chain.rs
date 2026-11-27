@@ -5,6 +5,7 @@
 //! reader of the marks asks it the same question, so they all agree on which journal is current.
 
 use std::collections::HashSet;
+use tadoru_core::Revision;
 
 use zone::journal::{Header, Replacement};
 
@@ -64,7 +65,7 @@ pub fn recorded(journals: &[state::ZoneJournal]) -> Vec<Recorded<'_>> {
             base: journal.row.base,
             base_checksum: journal.row.base_checksum,
             remake: journal.row.remake,
-            first_revision: journal.first_revision,
+            first_revision: journal.first_revision.map(Revision::value),
             replaces: journal.replaces,
         })
         .collect()
@@ -750,13 +751,23 @@ mod tests {
     fn the_ledger_gives_the_chain_its_journals() {
         let dir = tempfile::tempdir().unwrap();
         let store = state::ControlStore::open(dir.path()).unwrap();
-        store.record_journal([1; 16], ZONE, 2, [2; 32], 1).unwrap();
+        store
+            .record_journal([1; 16], ZONE, 2, [2; 32], Revision::new(1))
+            .unwrap();
         let cut = state::Replacement::Cut {
             from: [1; 16],
             at: 5,
         };
         store
-            .record_replacement([2; 16], ZONE, 2, [2; 32], 1, cut, state::FreezeRead::Unread)
+            .record_replacement(
+                [2; 16],
+                ZONE,
+                2,
+                [2; 32],
+                Revision::new(1),
+                cut,
+                state::FreezeRead::Unread,
+            )
             .unwrap();
         let remake = state::Replacement::Remake {
             from: Some([2; 16]),
@@ -767,13 +778,13 @@ mod tests {
                 ZONE,
                 0,
                 [0; 32],
-                1,
+                Revision::new(1),
                 remake,
                 state::FreezeRead::Unread,
             )
             .unwrap();
         store
-            .record_journal([9; 16], "b-test", 0, [0; 32], 1)
+            .record_journal([9; 16], "b-test", 0, [0; 32], Revision::new(1))
             .unwrap();
         let journals = store.journals_of(ZONE, &[]).unwrap();
         let ledger = recorded(&journals);
@@ -794,9 +805,11 @@ mod tests {
     fn the_ledger_gives_the_journals_that_the_header_names() {
         let dir = tempfile::tempdir().unwrap();
         let store = state::ControlStore::open(dir.path()).unwrap();
-        store.record_journal([1; 16], ZONE, 0, [0; 32], 1).unwrap();
         store
-            .record_journal([9; 16], "b-test", 0, [0; 32], 1)
+            .record_journal([1; 16], ZONE, 0, [0; 32], Revision::new(1))
+            .unwrap();
+        store
+            .record_journal([9; 16], "b-test", 0, [0; 32], Revision::new(1))
             .unwrap();
         let mut foreign = row(9, 1, None, false);
         foreign.zone = Some("b-test");

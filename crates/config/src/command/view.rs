@@ -1386,7 +1386,7 @@ mod tests {
             id,
             origin,
             summary,
-            now: 500,
+            now: tadoru_core::UnixSeconds::new(500),
         }
     }
 

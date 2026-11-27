@@ -3,6 +3,7 @@
 
 use super::*;
 use dns_proto::Serial;
+use tadoru_core::Revision;
 
 /// The files of a zone `id` at `apex` with serial `serial`, and the host `ns` at
 /// `192.0.2.<host>`, as one batch that makes it.
@@ -1463,7 +1464,9 @@ pub(super) fn kept_frozen_journal(dir: &tempfile::TempDir, id: &str, serial: u32
     // The ledger records the journal in place, as the writer of a first journal leaves it: a
     // journal that the ledger does not hold is a doubt of the freeze state of its zone.
     let control = ControlStore::open(&state_root(dir)).unwrap();
-    control.record_journal([4; 16], id, 0, [0; 32], 1).unwrap();
+    control
+        .record_journal([4; 16], id, 0, [0; 32], Revision::new(1))
+        .unwrap();
     control.record_in_place([4; 16]).unwrap();
 }
 

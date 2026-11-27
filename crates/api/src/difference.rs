@@ -259,7 +259,7 @@ fn compare(
         .revisions(target.checked_add(1), 1)
         .map_err(|error| Problem::storage("The history could not be read", error))?
         .into_iter()
-        .find(|row| row.revision == Some(target));
+        .find(|row| row.revision == Some(Revision::new(target)));
     let not_kept = || Problem::not_found(format!("revision {target} is not kept"));
     // The order of the rollback's own checks: a row that failed first, then its record. A row
     // whose refusal the server could not write says `staged`, and fails all the same

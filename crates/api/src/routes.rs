@@ -997,9 +997,9 @@ async fn health(
             .problem
             .zip(row.revision)
             .map(|(problem, revision)| Failure {
-                revision: Revision::new(revision),
+                revision,
                 problem,
-                at: UnixSeconds::new(row.finished_at.unwrap_or(row.received_at)),
+                at: row.finished_at.unwrap_or(row.received_at),
             }),
         Ok(Ok(None)) => None,
         // A history that cannot be read is not a server that cannot answer. The
@@ -6334,7 +6334,7 @@ async fn revisions(
             let history: Vec<RevisionRow> = rows
                 .into_iter()
                 .filter_map(|(tag, recorded, row)| {
-                    let revision = row.revision?;
+                    let revision = row.revision?.value();
                     let restorable =
                         recorded && kept.binary_search(&revision).is_ok() && revision != running;
                     let changed = changed_of(&row);
@@ -6347,7 +6347,7 @@ async fn revisions(
                         actor: row.origin.actor().map(ToString::to_string),
                         state: RevisionState::from(row.state),
                         problem: row.problem,
-                        at: UnixSeconds::new(row.received_at),
+                        at: row.received_at,
                         running: revision == running,
                         restorable,
                         changed,
@@ -9959,7 +9959,7 @@ mod tests {
                     &api,
                     "add a record",
                     &["example-test"],
-                    i64::MAX / 2 + at,
+                    UnixSeconds::new(i64::MAX / 2 + at),
                 )
                 .unwrap();
         }
@@ -10001,7 +10001,9 @@ mod tests {
         };
         let record = |name: String| {
             let id = tadoru_core::CommandId::new(name).unwrap();
-            ledger.record(&id, &api, "a change", 100).unwrap();
+            ledger
+                .record(&id, &api, "a change", UnixSeconds::new(100))
+                .unwrap();
             id
         };
         for at in first.len()..450 {
@@ -10009,7 +10011,7 @@ mod tests {
             if at % 7 == 0 {
                 let refused = tadoru_core::CommandState::Failed;
                 ledger
-                    .set_state(&id, refused, Some("refused"), 101)
+                    .set_state(&id, refused, Some("refused"), UnixSeconds::new(101))
                     .unwrap();
             }
         }
@@ -10259,9 +10261,13 @@ mod tests {
         let api = tadoru_core::ChangeOrigin::Api {
             user: "admin".into(),
         };
-        ledger.record(&id, &api, "a change", 100).unwrap();
+        ledger
+            .record(&id, &api, "a change", UnixSeconds::new(100))
+            .unwrap();
         let activated = tadoru_core::CommandState::Activated;
-        ledger.set_state(&id, activated, None, 101).unwrap();
+        ledger
+            .set_state(&id, activated, None, UnixSeconds::new(101))
+            .unwrap();
         drop(ledger);
         let (status, body) = call(&router, get("/api/revisions")).await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -10486,7 +10492,11 @@ mod tests {
         let ledger = state::ControlStore::open(&dir.path().join("state")).unwrap();
         let id = tadoru_core::CommandId::new(rows[&2]["command"].as_str().unwrap().to_owned());
         let id = id.unwrap();
-        let set = |state| ledger.set_state(&id, state, None, 200).unwrap();
+        let set = |state| {
+            ledger
+                .set_state(&id, state, None, UnixSeconds::new(200))
+                .unwrap()
+        };
         set(tadoru_core::CommandState::Failed);
         assert_eq!(history_by_revision(&router).await[&2]["restorable"], false);
         set(tadoru_core::CommandState::Received);
@@ -10494,8 +10504,18 @@ mod tests {
 
         // The record decides too: one that does not parse, and the record of revision 3 on the row
         // of revision 2, each read false. Control: its own record back reads true.
-        let own = ledger.by_revision(2).unwrap().unwrap().generation.unwrap();
-        let other = ledger.by_revision(3).unwrap().unwrap().generation.unwrap();
+        let own = ledger
+            .by_revision(Revision::new(2))
+            .unwrap()
+            .unwrap()
+            .generation
+            .unwrap();
+        let other = ledger
+            .by_revision(Revision::new(3))
+            .unwrap()
+            .unwrap()
+            .generation
+            .unwrap();
         for (record, restorable) in [
             (b"not a record".to_vec(), false),
             (other, false),
@@ -10511,7 +10531,9 @@ mod tests {
         let api = tadoru_core::ChangeOrigin::Api {
             user: "admin".into(),
         };
-        ledger.record(&bare, &api, "a change", 300).unwrap();
+        ledger
+            .record(&bare, &api, "a change", UnixSeconds::new(300))
+            .unwrap();
         let rows = history_by_revision(&router).await;
         let newest = *rows.keys().next_back().unwrap();
         std::fs::create_dir(
@@ -10556,7 +10578,7 @@ mod tests {
         std::fs::write(&pointer, "2\n").unwrap();
         call(&router, patch(r#"{"max_retries":900}"#)).await;
         let ledger = state::ControlStore::open(&dir.path().join("state")).unwrap();
-        let staged = ledger.by_revision(3).unwrap().unwrap();
+        let staged = ledger.by_revision(Revision::new(3)).unwrap().unwrap();
         assert_eq!(staged.state, tadoru_core::CommandState::Failed);
         assert!(staged.generation.is_some(), "the stage recorded it");
         assert!(
@@ -10606,7 +10628,12 @@ mod tests {
         // Control: the same row at `received` reads true, and the rollback to it applies. A
         // change comes first, so the rollback is not the one that the same tag already refused.
         ledger
-            .set_state(&id, tadoru_core::CommandState::Received, None, 300)
+            .set_state(
+                &id,
+                tadoru_core::CommandState::Received,
+                None,
+                UnixSeconds::new(300),
+            )
             .unwrap();
         call(&router, patch(r#"{"max_retries":5}"#)).await;
         let rows = history_by_revision(&router).await;
@@ -10670,7 +10697,7 @@ mod tests {
         );
         std::fs::remove_dir_all(&pointer).unwrap();
         std::fs::write(&pointer, "3\n").unwrap();
-        let unwritten = ledger.by_revision(4).unwrap().unwrap();
+        let unwritten = ledger.by_revision(Revision::new(4)).unwrap().unwrap();
         assert_eq!(unwritten.state, tadoru_core::CommandState::Staged);
         assert!(unwritten.generation.is_some(), "the stage recorded it");
         assert!(

@@ -8,6 +8,7 @@
 //! what the disk holds against the row as it was, and covers it before it serves.
 
 use dns_proto::Serial;
+use tadoru_core::UnixSeconds;
 use tadoru_core::{ChangeOrigin, CommandId, CommandState};
 use zone::{MovePlan, MoveReason};
 
@@ -107,7 +108,7 @@ impl ConfigManager {
             &command.origin,
             &summary,
             &[id.as_str()],
-            now,
+            UnixSeconds::new(now),
         ) {
             Ok(state::Outcome::Recorded(())) => {}
             Ok(state::Outcome::AlreadyRecorded(_)) => {
@@ -120,9 +121,12 @@ impl ConfigManager {
             return crashed();
         }
         let settle = |reason: &str| {
-            let _ = self
-                .control
-                .set_state(&command.id, CommandState::Failed, Some(reason), now);
+            let _ = self.control.set_state(
+                &command.id,
+                CommandState::Failed,
+                Some(reason),
+                UnixSeconds::new(now),
+            );
         };
         // A zone with no journal gets its first one after the row of the ledger.
         let mut journal = match bound {
@@ -271,7 +275,7 @@ impl ConfigManager {
                 &command.id,
                 CommandState::Activated,
                 None,
-                now,
+                UnixSeconds::new(now),
                 &places,
             )
         };

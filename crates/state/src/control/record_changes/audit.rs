@@ -382,6 +382,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     use std::time::Duration;
+    use tadoru_core::UnixSeconds;
 
     use super::super::super::{ControlStore, JournalPlace};
     use super::super::insert::{RecordLimits, RecordRequest, RecordStart, RecordStarted};
@@ -933,12 +934,18 @@ mod tests {
         let origin = tadoru_core::ChangeOrigin::Api {
             user: "operator".into(),
         };
-        let recorded = store.record(&id, &origin, "a change", 1);
+        let recorded = store.record(&id, &origin, "a change", UnixSeconds::new(1));
         assert!(
             matches!(recorded, Err(StoreError::Refused { .. })),
             "{recorded:?}"
         );
-        let recorded = store.record_without_revision(&id, &origin, "an update", &["a-test"], 1);
+        let recorded = store.record_without_revision(
+            &id,
+            &origin,
+            "an update",
+            &["a-test"],
+            UnixSeconds::new(1),
+        );
         assert!(
             matches!(recorded, Err(StoreError::Refused { .. })),
             "{recorded:?}"

@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use tadoru_core::{Revision, UnixSeconds};
 
 use dns_proto::Serial;
 use sha2::Digest;
@@ -70,7 +71,8 @@ pub fn record_tag_of(row: &Recorded) -> Option<RecordTag> {
     let revision = row.revision?;
     let bytes = row.generation.as_ref()?;
     let generation = ConfigGeneration::from_bytes(bytes).ok()?;
-    (generation.revision == revision).then(|| RecordTag::of(revision, &generation.identity(bytes)))
+    (generation.revision == revision)
+        .then(|| RecordTag::of(revision.value(), &generation.identity(bytes)))
 }
 
 /// The refusal of a rollback to the revision that `generation` records, where its record names a
@@ -961,7 +963,7 @@ impl ConfigManager {
     pub fn skipped_refusal(&self, revision: u64) -> Result<Option<ConfigError>, CommandError> {
         Ok(self
             .control
-            .by_revision(revision)?
+            .by_revision(Revision::new(revision))?
             .and_then(|row| skipped_record_refusal(&row)))
     }
 
@@ -1245,13 +1247,19 @@ impl ConfigManager {
         // The words of the audit row: those of the caller where it names the change, such as a
         // freeze, whose payload here only names the command.
         let summary = summary.map_or_else(|| summarize(&command.payload), str::to_owned);
-        match self
-            .control
-            .record(&command.id, &command.origin, &summary, now)?
-        {
+        match self.control.record(
+            &command.id,
+            &command.origin,
+            &summary,
+            UnixSeconds::new(now),
+        )? {
             state::Outcome::Recorded(_) => {
-                self.control
-                    .set_state(&command.id, CommandState::Failed, Some(&problem), now)?;
+                self.control.set_state(
+                    &command.id,
+                    CommandState::Failed,
+                    Some(&problem),
+                    UnixSeconds::new(now),
+                )?;
                 stale.map_or(Ok(()), Err)
             }
             state::Outcome::AlreadyRecorded(recorded) => Err(repeat_answer(recorded)),
@@ -1271,7 +1279,9 @@ impl ConfigManager {
     /// write methods with it, and the single-writer rule would then rest on
     /// everybody choosing not to call them. Found by review.
     pub fn audit(&self, since: i64, limit: usize) -> Result<Vec<Recorded>, CommandError> {
-        self.control.audit(since, limit).map_err(CommandError::from)
+        self.control
+            .audit(UnixSeconds::new(since), limit)
+            .map_err(CommandError::from)
     }
 
     /// Every command that made a revision, newest first, one page below `before`, as
@@ -1282,7 +1292,7 @@ impl ConfigManager {
         limit: usize,
     ) -> Result<Vec<Recorded>, CommandError> {
         self.control
-            .revisions(before, limit)
+            .revisions(before.map(Revision::new), limit)
             .map_err(CommandError::from)
     }
 
@@ -1559,7 +1569,7 @@ impl ConfigManager {
         let next = self.control.next_revision()?;
         // The set goes before the command reads its own, so an adoption holds one set of up to
         // `MAX_TOTAL_BYTES` and not two.
-        let id = adopt_id(&self.current_files(None)?, next).ok_or_else(|| {
+        let id = adopt_id(&self.current_files(None)?, next.value()).ok_or_else(|| {
             CommandError::Invalid(ConfigError::invalid(
                 &self.roots.config.path,
                 "command",
@@ -1614,7 +1624,7 @@ impl ConfigManager {
             return Ok(false);
         }
         for revision in on_disk {
-            match self.control.by_revision(revision)? {
+            match self.control.by_revision(Revision::new(revision))? {
                 Some(row) if row.state != CommandState::Activated => {}
                 _ => return Ok(false),
             }
@@ -1759,10 +1769,14 @@ impl ConfigManager {
         // The number that the save of this change gets, which a refusal before it moved past the
         // number after the running revision.
         let revision = self.control.next_revision()?;
-        let judged =
-            applying
-                .locked()
-                .judge(command, revision, current, &mut next, now, Run::Dry)?;
+        let judged = applying.locked().judge(
+            command,
+            revision.value(),
+            current,
+            &mut next,
+            now,
+            Run::Dry,
+        )?;
         self.check_judged(&judged)?;
         let grants = self.grants_between(current, &judged.snapshot.blocking, &judged.snapshot.node);
         Ok(CheckedChange::Passed {
@@ -1824,7 +1838,7 @@ impl ConfigManager {
         let Ok(judged) =
             applying
                 .locked()
-                .judge(command, revision, current, &mut next, now, Run::Dry)
+                .judge(command, revision.value(), current, &mut next, now, Run::Dry)
         else {
             return Ok(nothing);
         };
@@ -2012,19 +2026,21 @@ impl ConfigManager {
         //    repeated identifier stops here with the answer it got before, unless `again` asks
         //    for a new attempt of a refused one, which goes on under the name of that attempt.
         let summary = summarize(&command.payload);
-        let revision =
-            match self
-                .control
-                .record_attempt(&command.id, &command.origin, &summary, again, now)?
-            {
-                state::Outcome::Recorded(attempt) => {
-                    *named = Some(attempt.id.clone());
-                    command.id = attempt.id;
-                    attempt.revision
-                }
-                // The answer the first attempt got, which is not always yes.
-                state::Outcome::AlreadyRecorded(recorded) => return Err(repeat_answer(recorded)),
-            };
+        let revision = match self.control.record_attempt(
+            &command.id,
+            &command.origin,
+            &summary,
+            again,
+            UnixSeconds::new(now),
+        )? {
+            state::Outcome::Recorded(attempt) => {
+                *named = Some(attempt.id.clone());
+                command.id = attempt.id;
+                attempt.revision
+            }
+            // The answer the first attempt got, which is not always yes.
+            state::Outcome::AlreadyRecorded(recorded) => return Err(repeat_answer(recorded)),
+        };
 
         // Everything up to the flip can fail, and a failure has to be written
         // down as well as returned. A refusal nobody recorded is a change that
@@ -2036,13 +2052,16 @@ impl ConfigManager {
         // past it. The row stays at `staged`, which is exactly what recovery
         // knows how to finish, and finishing it writes the pointer the value it
         // already holds. Found by review.
-        match tried.locked().stage_and_flip(&command, revision, now) {
+        match tried
+            .locked()
+            .stage_and_flip(&command, revision.value(), now)
+        {
             Err(error) => {
                 let written = self.control.set_state(
                     &command.id,
                     CommandState::Failed,
                     Some(&self.recorded_words(&error)),
-                    now,
+                    UnixSeconds::new(now),
                 );
                 // A row left at `staged` reads as a change that a crash interrupted, which the
                 // next start finishes and a rollback reaches. This one never ran: every error of
@@ -2056,10 +2075,10 @@ impl ConfigManager {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .insert(command.id.clone());
-                    match self.generations.discard(revision) {
+                    match self.generations.discard(revision.value()) {
                         Ok(()) => tracing::error!(
                             command = %command.id,
-                            revision,
+                            revision = revision.value(),
                             error = %unwritten,
                             "the refusal of a change could not be written to the ledger, so its \
                              row stays staged. Its generation was deleted, so a rollback refuses \
@@ -2067,7 +2086,7 @@ impl ConfigManager {
                         ),
                         Err(kept) => tracing::error!(
                             command = %command.id,
-                            revision,
+                            revision = revision.value(),
                             error = %unwritten,
                             deletion = %kept,
                             "the refusal of a change could not be written to the ledger, and its \
@@ -2184,8 +2203,12 @@ impl ConfigManager {
                 let finished_at = now;
                 #[cfg(test)]
                 let finished_at = now + record_times::FINISHED_LATER.with(std::cell::Cell::get);
-                self.control
-                    .set_state(&command.id, CommandState::Activated, None, finished_at)?;
+                self.control.set_state(
+                    &command.id,
+                    CommandState::Activated,
+                    None,
+                    UnixSeconds::new(finished_at),
+                )?;
 
                 // A command that is no part of a pass spends the lists that a pass owes, which the
                 // ledger says from its row. Where the record of them cannot be used, its projection
@@ -2223,7 +2246,7 @@ impl ConfigManager {
                 self.prune(generation.revision);
                 Ok(Applied {
                     id: command.id.clone(),
-                    revision,
+                    revision: revision.value(),
                 })
             }
         }
@@ -5043,7 +5066,7 @@ fn repeat_answer(recorded: Recorded) -> CommandError {
     match recorded.state {
         CommandState::Activated => CommandError::AlreadyApplied(Applied {
             id: recorded.id,
-            revision,
+            revision: revision.value(),
         }),
         CommandState::Failed => CommandError::AlreadyFailed {
             id: recorded.id,
@@ -5956,11 +5979,15 @@ impl ConfigManager {
             match command.state {
                 CommandState::Staged => match applying.locked().finish(&command) {
                     Ok(Finished::Activated) => {
-                        self.control
-                            .set_state(&command.id, CommandState::Activated, None, now)?;
+                        self.control.set_state(
+                            &command.id,
+                            CommandState::Activated,
+                            None,
+                            UnixSeconds::new(now),
+                        )?;
                         tracing::warn!(
                             command = %command.id,
-                            revision = command.revision,
+                            revision = command.revision.map(Revision::value),
                             "finished a command the last run left staged"
                         );
                         recovered.finished.push(command.id);
@@ -5973,13 +6000,13 @@ impl ConfigManager {
                             &command.id,
                             CommandState::Failed,
                             Some(&problem),
-                            now,
+                            UnixSeconds::new(now),
                         )?;
                         // The problem of the preflight can quote a value of a file, so the
                         // line names the command, and the ledger keeps the problem.
                         tracing::error!(
                             command = %command.id,
-                            revision = command.revision,
+                            revision = command.revision.map(Revision::value),
                             "a command left staged cannot be served now, so it was \
                              written off rather than activated. The ledger keeps the reason"
                         );
@@ -5993,11 +6020,11 @@ impl ConfigManager {
                             &command.id,
                             CommandState::Failed,
                             Some("a later revision is running, so this one was overtaken"),
-                            now,
+                            UnixSeconds::new(now),
                         )?;
                         tracing::warn!(
                             command = %command.id,
-                            revision = command.revision,
+                            revision = command.revision.map(Revision::value),
                             "a command left staged was overtaken by a later one"
                         );
                         recovered.superseded.push(command.id);
@@ -6012,11 +6039,11 @@ impl ConfigManager {
                             &command.id,
                             CommandState::Failed,
                             Some(&reason),
-                            now,
+                            UnixSeconds::new(now),
                         )?;
                         tracing::error!(
                             command = %command.id,
-                            revision = command.revision,
+                            revision = command.revision.map(Revision::value),
                             reason = %error.logged(),
                             "a command left staged could not be finished"
                         );
@@ -6122,7 +6149,7 @@ impl ConfigManager {
                             &command.id,
                             CommandState::Activated,
                             None,
-                            now,
+                            UnixSeconds::new(now),
                             places,
                         ) {
                             Ok(()) => {
@@ -6142,7 +6169,7 @@ impl ConfigManager {
                                     &command.id,
                                     CommandState::Failed,
                                     Some(&reason),
-                                    now,
+                                    UnixSeconds::new(now),
                                 )?;
                                 tracing::error!(
                                     command = %command.id,
@@ -6170,7 +6197,8 @@ impl ConfigManager {
                             );
                         }
                         // It wrote nothing, so the add of a challenge lets itself go.
-                        self.control.fail_unwritten(&command.id, reason, now)?;
+                        self.control
+                            .fail_unwritten(&command.id, reason, UnixSeconds::new(now))?;
                         tracing::warn!(
                             command = %command.id,
                             reason,
@@ -6181,11 +6209,15 @@ impl ConfigManager {
                 }
                 CommandState::Received => {
                     let reason = "the server stopped before this was staged";
-                    self.control
-                        .set_state(&command.id, CommandState::Failed, Some(reason), now)?;
+                    self.control.set_state(
+                        &command.id,
+                        CommandState::Failed,
+                        Some(reason),
+                        UnixSeconds::new(now),
+                    )?;
                     tracing::warn!(
                         command = %command.id,
-                        revision = command.revision,
+                        revision = command.revision.map(Revision::value),
                         reason,
                         "discarding a command the last run did not finish"
                     );
@@ -6405,7 +6437,7 @@ impl ConfigManager {
         &self,
         revision: u64,
     ) -> Result<Option<(ConfigGeneration, Vec<u8>)>, CommandError> {
-        match self.control.by_revision(revision)? {
+        match self.control.by_revision(Revision::new(revision))? {
             Some(row) => Self::record_in(revision, row),
             None => Ok(None),
         }
@@ -6427,7 +6459,7 @@ impl ConfigManager {
         let refused = |problem: String| {
             CommandError::Invalid(ConfigError::invalid(&directory, "payload", problem))
         };
-        let row = self.control.by_revision(to)?;
+        let row = self.control.by_revision(Revision::new(to))?;
         if row.as_ref().is_some_and(|row| self.row_failed(row)) {
             return Err(CommandError::Invalid(Self::failed_refusal(to)));
         }
@@ -7038,6 +7070,7 @@ fn crash_next_stage_for_tests() {}
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use std::path::Path;
+    use tadoru_core::{Revision, UnixSeconds};
 
     use super::ids::{SUMMARY_SHOWN, field};
     use super::*;
@@ -7472,7 +7505,7 @@ mod tests {
         );
         assert_eq!(live.revision(), Live::NOTHING_PUBLISHED, "it published");
 
-        let audit = manager.control.audit(0, 10).unwrap();
+        let audit = manager.control.audit(UnixSeconds::new(0), 10).unwrap();
         assert!(
             audit
                 .iter()
@@ -8175,8 +8208,11 @@ mod tests {
         assert_eq!(manager.generations.current().unwrap(), Some(3));
         assert_eq!(running(&manager, "server.toml"), "# 3\n");
 
-        let audit = manager.control.audit(0, 100).unwrap();
-        let revisions: Vec<u64> = audit.iter().filter_map(|row| row.revision).collect();
+        let audit = manager.control.audit(UnixSeconds::new(0), 100).unwrap();
+        let revisions: Vec<u64> = audit
+            .iter()
+            .filter_map(|row| row.revision.map(Revision::value))
+            .collect();
         assert_eq!(revisions, vec![3, 2, 1], "the log is not newest first");
         assert!(audit.iter().all(|row| row.state == CommandState::Activated));
     }
@@ -8265,7 +8301,7 @@ mod tests {
         }
         let first = manager
             .control
-            .by_revision(1)
+            .by_revision(Revision::new(1))
             .unwrap()
             .expect("revision 1 is in the log")
             .generation
@@ -8411,7 +8447,11 @@ mod tests {
             .expect_err("the pointer cannot be written");
         std::fs::remove_dir_all(store.join("current")).unwrap();
         std::fs::write(store.join("current"), "1\n").unwrap();
-        let row = manager.control.by_revision(2).unwrap().unwrap();
+        let row = manager
+            .control
+            .by_revision(Revision::new(2))
+            .unwrap()
+            .unwrap();
         assert_eq!(row.state, CommandState::Failed);
         assert!(row.generation.is_some(), "the stage recorded it");
         assert!(
@@ -8459,7 +8499,12 @@ mod tests {
         // Control: the row of revision 2 at `received`, with its record, rolls back.
         manager
             .control
-            .set_state(&id("c2"), CommandState::Received, None, 700)
+            .set_state(
+                &id("c2"),
+                CommandState::Received,
+                None,
+                UnixSeconds::new(700),
+            )
             .unwrap();
         manager
             .submit(command("c8", replace("server.toml", "# fourth\n")), 700)
@@ -8481,7 +8526,11 @@ mod tests {
         manager
             .submit(command("c2", replace("nothing.toml", "x")), 200)
             .expect_err("there is no such file");
-        let row = manager.control.by_revision(2).unwrap().unwrap();
+        let row = manager
+            .control
+            .by_revision(Revision::new(2))
+            .unwrap()
+            .unwrap();
         assert_eq!((row.state, row.generation), (CommandState::Failed, None));
         let error = manager
             .submit(command("back", Payload::Rollback { to: 2 }), 300)
@@ -8512,7 +8561,7 @@ mod tests {
         let files = manager.files_in(&manager.roots.config.path).unwrap();
         let state::Outcome::Recorded(revision) = manager
             .control
-            .record(&refused, &api(), "refused", 100)
+            .record(&refused, &api(), "refused", UnixSeconds::new(100))
             .unwrap()
         else {
             panic!("a fresh identifier is recorded");
@@ -8522,13 +8571,18 @@ mod tests {
         let parent = manager.generations.current().unwrap();
         manager
             .generations
-            .stage(revision, parent, &files, Vec::new())
+            .stage(revision.value(), parent, &files, Vec::new())
             .unwrap();
         manager
             .control
-            .set_state(&refused, CommandState::Failed, Some("refused"), 100)
+            .set_state(
+                &refused,
+                CommandState::Failed,
+                Some("refused"),
+                UnixSeconds::new(100),
+            )
             .unwrap();
-        revision
+        revision.value()
     }
 
     /// Three changes that were applied, and `refusals` that were not.
@@ -8874,7 +8928,11 @@ mod tests {
         manager
             .submit(command("c1", replace("server.toml", "# first\n")), 100)
             .unwrap();
-        let row = manager.control.by_revision(1).unwrap().unwrap();
+        let row = manager
+            .control
+            .by_revision(Revision::new(1))
+            .unwrap()
+            .unwrap();
         assert!(record_tag_of(&row).is_some());
         manager
             .control
@@ -8882,10 +8940,14 @@ mod tests {
                 &id("c1"),
                 CommandState::Failed,
                 Some("after its stage"),
-                110,
+                UnixSeconds::new(110),
             )
             .unwrap();
-        let row = manager.control.by_revision(1).unwrap().unwrap();
+        let row = manager
+            .control
+            .by_revision(Revision::new(1))
+            .unwrap()
+            .unwrap();
         assert!(row.generation.is_some());
         assert_eq!(record_tag_of(&row), None);
     }
@@ -9074,7 +9136,13 @@ mod tests {
             let served = manager.generations.current().unwrap().unwrap();
             manager
                 .control
-                .record_journal(header.id.octets(), "example-test", 0, [0; 32], served)
+                .record_journal(
+                    header.id.octets(),
+                    "example-test",
+                    0,
+                    [0; 32],
+                    Revision::new(served),
+                )
                 .unwrap();
             let zones_dir = state.join(crate::zones::DIR);
             let mut journal = Journal::create(&zones_dir, &header).unwrap();
@@ -9303,7 +9371,7 @@ mod tests {
             .submit(command("many-notes", Payload::Batch(members)), 100)
             .unwrap();
 
-        let audit = manager.control.audit(0, 10).unwrap();
+        let audit = manager.control.audit(UnixSeconds::new(0), 10).unwrap();
         let summary = &audit[0].summary;
         assert!(
             summary.starts_with(&format!("batch of {}: ", SUMMARY_SHOWN + 5)),
@@ -9337,7 +9405,7 @@ mod tests {
             .submit(command("long-notes", Payload::Batch(members)), 100)
             .unwrap();
 
-        let audit = manager.control.audit(0, 10).unwrap();
+        let audit = manager.control.audit(UnixSeconds::new(0), 10).unwrap();
         let summary = &audit[0].summary;
         assert!(
             summary.len() < state::control::MAX_TEXT,
@@ -9541,7 +9609,12 @@ mod tests {
         drop(staged);
         manager
             .control
-            .record(&id("c2"), &api(), "replace server.toml", 200)
+            .record(
+                &id("c2"),
+                &api(),
+                "replace server.toml",
+                UnixSeconds::new(200),
+            )
             .unwrap();
         manager
             .control
@@ -9585,7 +9658,12 @@ mod tests {
         );
         manager
             .control
-            .record(&id("c2"), &api(), "replace server.toml", 200)
+            .record(
+                &id("c2"),
+                &api(),
+                "replace server.toml",
+                UnixSeconds::new(200),
+            )
             .unwrap();
         let staged = manager
             .generations
@@ -9671,12 +9749,23 @@ mod tests {
             };
             manager
                 .control
-                .record_without_revision(&id("u1"), &update, "update", &["example-test"], 100)
+                .record_without_revision(
+                    &id("u1"),
+                    &update,
+                    "update",
+                    &["example-test"],
+                    UnixSeconds::new(100),
+                )
                 .unwrap();
             if state != CommandState::Received {
                 manager
                     .control
-                    .set_state(&id("u1"), state, Some("prerequisite failed"), 110)
+                    .set_state(
+                        &id("u1"),
+                        state,
+                        Some("prerequisite failed"),
+                        UnixSeconds::new(110),
+                    )
                     .unwrap();
             }
             let error = manager
@@ -9700,7 +9789,12 @@ mod tests {
         let (_dir, manager) = manager();
         manager
             .control
-            .record(&id("c1"), &api(), "replace server.toml", 100)
+            .record(
+                &id("c1"),
+                &api(),
+                "replace server.toml",
+                UnixSeconds::new(100),
+            )
             .unwrap();
 
         let recovered = manager.recover(200).unwrap();
@@ -9708,7 +9802,7 @@ mod tests {
 
         let row = manager.control.get(&id("c1")).unwrap().unwrap();
         assert_eq!(row.state, CommandState::Failed);
-        assert_eq!(row.revision, Some(1));
+        assert_eq!(row.revision, Some(Revision::new(1)));
 
         // The next command gets 2, not 1.
         let applied = manager
@@ -9727,7 +9821,12 @@ mod tests {
         // One that cannot be read back, and one that can.
         manager
             .control
-            .record(&id("broken"), &api(), "replace server.toml", 100)
+            .record(
+                &id("broken"),
+                &api(),
+                "replace server.toml",
+                UnixSeconds::new(100),
+            )
             .unwrap();
         manager
             .control
@@ -9742,7 +9841,12 @@ mod tests {
         drop(staged);
         manager
             .control
-            .record(&id("good"), &api(), "replace server.toml", 101)
+            .record(
+                &id("good"),
+                &api(),
+                "replace server.toml",
+                UnixSeconds::new(101),
+            )
             .unwrap();
         manager
             .control
@@ -9825,7 +9929,12 @@ mod tests {
         let (_dir, manager) = manager();
         manager
             .control
-            .record(&id("c1"), &api(), "replace server.toml", 100)
+            .record(
+                &id("c1"),
+                &api(),
+                "replace server.toml",
+                UnixSeconds::new(100),
+            )
             .unwrap();
 
         let error = manager
@@ -11107,7 +11216,11 @@ mod tests {
         );
         std::fs::remove_dir_all(&pointer).unwrap();
         std::fs::write(&pointer, format!("{first}\n")).unwrap();
-        let second = manager.control.by_revision(first + 1).unwrap().unwrap();
+        let second = manager
+            .control
+            .by_revision(Revision::new(first + 1))
+            .unwrap()
+            .unwrap();
         assert_eq!(
             second.state,
             CommandState::Staged,
@@ -11131,7 +11244,11 @@ mod tests {
             !manager.generations.directory(refused).exists(),
             "the generation that never ran is deleted"
         );
-        let row = manager.control.by_revision(refused).unwrap().unwrap();
+        let row = manager
+            .control
+            .by_revision(Revision::new(refused))
+            .unwrap()
+            .unwrap();
         assert!(manager.row_failed(&row), "this process keeps it as failed");
         drop(manager);
 
@@ -11141,7 +11258,11 @@ mod tests {
         assert_eq!(reopened.generations.current().unwrap(), Some(first));
 
         reopened.recover(300).unwrap();
-        let row = reopened.control.by_revision(refused).unwrap().unwrap();
+        let row = reopened
+            .control
+            .by_revision(Revision::new(refused))
+            .unwrap()
+            .unwrap();
         assert_eq!(row.state, CommandState::Failed, "{row:?}");
         assert_eq!(reopened.generations.current().unwrap(), Some(first));
         assert!(!reopened.kept().unwrap().contains(&refused));
@@ -11169,7 +11290,11 @@ mod tests {
         let reopened = ConfigManager::open(&roots_of(&dir)).unwrap();
         assert!(!aside.exists(), "the start deletes it");
         reopened.recover(300).unwrap();
-        let row = reopened.control.by_revision(refused).unwrap().unwrap();
+        let row = reopened
+            .control
+            .by_revision(Revision::new(refused))
+            .unwrap()
+            .unwrap();
         assert_eq!(row.state, CommandState::Failed, "{row:?}");
         assert_eq!(reopened.generations.current().unwrap(), Some(first));
         assert_eq!(reopened.kept().unwrap(), [first]);
@@ -11484,7 +11609,7 @@ mod tests {
         assert!(running.contains_key(&PathBuf::from("server.toml")));
 
         // And the audit log says where it came from.
-        let audit = manager.control.audit(0, 10).unwrap();
+        let audit = manager.control.audit(UnixSeconds::new(0), 10).unwrap();
         assert_eq!(audit[0].origin, ChangeOrigin::Filesystem);
         assert!(audit[0].summary.contains("adopt"), "{}", audit[0].summary);
     }
@@ -11519,7 +11644,10 @@ mod tests {
     /// Each row of the history as (revision, state), newest first, and the names of the rows.
     fn adoption_rows(manager: &ConfigManager) -> (Vec<(Option<u64>, CommandState)>, Vec<String>) {
         let rows = manager.control.revisions(None, 10).unwrap();
-        let states = rows.iter().map(|row| (row.revision, row.state)).collect();
+        let states = rows
+            .iter()
+            .map(|row| (row.revision.map(Revision::value), row.state))
+            .collect();
         let ids = rows.iter().map(|row| row.id.as_str().to_string()).collect();
         (states, ids)
     }
@@ -11631,11 +11759,21 @@ mod tests {
         let problem = "console_listen names 127.0.0.1:5343, and this build holds no console";
         manager
             .control
-            .record(&old, &ChangeOrigin::Filesystem, "adopt", 100)
+            .record(
+                &old,
+                &ChangeOrigin::Filesystem,
+                "adopt",
+                UnixSeconds::new(100),
+            )
             .unwrap();
         manager
             .control
-            .set_state(&old, CommandState::Failed, Some(problem), 100)
+            .set_state(
+                &old,
+                CommandState::Failed,
+                Some(problem),
+                UnixSeconds::new(100),
+            )
             .unwrap();
 
         assert_eq!(manager.adopt(200).unwrap(), Some(2));
@@ -11874,11 +12012,11 @@ mod tests {
         assert_eq!(applied.revision, 3, "a rollback moved a number backwards");
         assert_eq!(running(&manager, "server.toml"), "# the first\n");
 
-        let audit = manager.control.audit(0, 10).unwrap();
+        let audit = manager.control.audit(UnixSeconds::new(0), 10).unwrap();
         assert!(
             audit
                 .iter()
-                .any(|row| row.revision == Some(3)
+                .any(|row| row.revision == Some(Revision::new(3))
                     && row.summary.contains("roll back to revision 1")),
             "the audit log does not say what happened: {audit:?}"
         );
@@ -12781,7 +12919,7 @@ mod tests {
         assert_eq!(running(&manager, "server.toml"), comments);
         let row = manager
             .control
-            .by_revision(applied.revision)
+            .by_revision(Revision::new(applied.revision))
             .unwrap()
             .unwrap();
         assert_eq!(row.state, CommandState::Activated);
@@ -13617,7 +13755,12 @@ mod tests {
         drop(staged);
         manager
             .control
-            .record(&id("c2"), &api(), "replace server.toml", 200)
+            .record(
+                &id("c2"),
+                &api(),
+                "replace server.toml",
+                UnixSeconds::new(200),
+            )
             .unwrap();
         manager
             .control

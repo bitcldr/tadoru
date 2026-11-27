@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::time::Instant;
+use tadoru_core::UnixSeconds;
 
 use tadoru_core::{ChangeOrigin, CommandId, CommandState};
 
@@ -33,7 +34,7 @@ fn record(store: &ControlStore, name: &str, action: AcmeAction, at: i64) {
         owner: "_acme-challenge.example.test.".into(),
         value: String::from("value"),
     };
-    let recorded = store.record_acme(&id(name), &origin, name, &entry, &txt, at);
+    let recorded = store.record_acme(&id(name), &origin, name, &entry, &txt, UnixSeconds::new(at));
     assert_eq!(recorded.unwrap(), Outcome::Recorded(()), "{name}");
 }
 
@@ -47,7 +48,13 @@ fn applied(store: &ControlStore, name: &str, at: i64, sequence: u64) {
         sequence,
     };
     store
-        .finish_in_journals(&id(name), CommandState::Activated, None, at, &[place])
+        .finish_in_journals(
+            &id(name),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(at),
+            &[place],
+        )
         .unwrap();
 }
 
@@ -89,18 +96,28 @@ fn each_acme_row_goes_by_its_own_rule() {
     applied(&store, "kept", OLD, 4);
     record(&store, "kept-by", removal("kept"), OLD);
     store
-        .set_state(&id("kept-by"), CommandState::Failed, Some("frozen"), OLD)
+        .set_state(
+            &id("kept-by"),
+            CommandState::Failed,
+            Some("frozen"),
+            UnixSeconds::new(OLD),
+        )
         .unwrap();
     applied(&store, "final", OLD, 5);
     record(&store, "final-by", removal("final"), OLD);
     store
-        .fail_releasing(&id("final-by"), "not held", OLD)
+        .fail_releasing(&id("final-by"), "not held", UnixSeconds::new(OLD))
         .unwrap();
     store
-        .fail_unwritten(&id("unwritten"), "refused", OLD)
+        .fail_unwritten(&id("unwritten"), "refused", UnixSeconds::new(OLD))
         .unwrap();
     store
-        .set_state(&id("placed"), CommandState::Failed, Some("place held"), OLD)
+        .set_state(
+            &id("placed"),
+            CommandState::Failed,
+            Some("place held"),
+            UnixSeconds::new(OLD),
+        )
         .unwrap();
     let held: Vec<String> = store
         .held_adds()
@@ -192,7 +209,14 @@ fn a_removal_whose_add_went_reads_as_before() {
         action: removal("add"),
         digest: DIGEST,
     };
-    let repeat = store.record_acme(&id("removal"), &origin, "again", &entry, &txt, NOW);
+    let repeat = store.record_acme(
+        &id("removal"),
+        &origin,
+        "again",
+        &entry,
+        &txt,
+        UnixSeconds::new(NOW),
+    );
     assert!(
         matches!(&repeat, Ok(Outcome::AlreadyRecorded(row)) if row.state == CommandState::Activated),
         "{repeat:?}"
@@ -203,10 +227,15 @@ fn a_removal_whose_add_went_reads_as_before() {
     record(&store, "again-refused", removal("add"), NOW);
     let before = snapshot(&store.lock_for_tests());
     store
-        .set_state(&id("again-applied"), CommandState::Activated, None, NOW)
+        .set_state(
+            &id("again-applied"),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(NOW),
+        )
         .unwrap();
     store
-        .fail_releasing(&id("again-refused"), "not held", NOW)
+        .fail_releasing(&id("again-refused"), "not held", UnixSeconds::new(NOW))
         .unwrap();
     let after = snapshot(&store.lock_for_tests());
     let table = |rows: &[(String, Vec<String>)], name: &str| {

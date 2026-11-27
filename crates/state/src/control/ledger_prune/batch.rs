@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::time::{Duration, Instant};
+use tadoru_core::UnixSeconds;
 
 use super::super::ControlStore;
 use super::LedgerFrame;
@@ -17,7 +18,7 @@ pub(super) const KEEP: i64 = 608_400;
 /// A frame that began at `start`, and an instant `seconds` later.
 pub(super) fn frame(start: Instant) -> LedgerFrame {
     LedgerFrame {
-        wall: WALL,
+        wall: UnixSeconds::new(WALL),
         at: start,
     }
 }

@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use dns_proto::Serial;
+use tadoru_core::UnixSeconds;
 use tadoru_core::{CommandId, CommandState};
 
 use super::super::decide::{DROPPED, NO_FRAME, OTHER_FRAME};
@@ -44,7 +45,7 @@ fn by_operator<'a>(
         id: command,
         origin,
         summary,
-        now: 180,
+        now: UnixSeconds::new(180),
     }
 }
 

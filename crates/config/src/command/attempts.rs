@@ -50,7 +50,7 @@ fn history(manager: &ConfigManager) -> Vec<(u64, CommandState, String)> {
         .into_iter()
         .map(|row| {
             (
-                row.revision.unwrap_or_default(),
+                row.revision.unwrap_or_default().value(),
                 row.state,
                 row.id.as_str().to_string(),
             )

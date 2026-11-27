@@ -19,6 +19,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::time::{Duration, Instant};
+use tadoru_core::UnixSeconds;
 
 use tadoru_core::{CommandId, CommandState};
 
@@ -274,7 +275,12 @@ impl Run {
         self.seen.rewrites += usize::from(stamped.is_some());
         let id = CommandId::new(&self.rows[at].id).unwrap();
         self.writer
-            .set_state(&id, CommandState::Failed, Some("again"), 1)
+            .set_state(
+                &id,
+                CommandState::Failed,
+                Some("again"),
+                UnixSeconds::new(1),
+            )
             .unwrap();
         self.rows[at].committed = self.real;
     }

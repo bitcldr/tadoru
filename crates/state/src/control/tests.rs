@@ -84,7 +84,14 @@ fn an_acme_add_is_held_until_a_removal_of_it_settles() {
     let record = |name: &str, action: AcmeAction, digest: [u8; 32]| {
         let entry = AcmeEntry { action, digest };
         store
-            .record_acme(&id(name), &origin, name, &entry, &txt(name), 100)
+            .record_acme(
+                &id(name),
+                &origin,
+                name,
+                &entry,
+                &txt(name),
+                UnixSeconds::new(100),
+            )
             .unwrap()
     };
     let held = |name: &str| store.acme_entry(&id(name)).unwrap().unwrap().1;
@@ -93,15 +100,24 @@ fn an_acme_add_is_held_until_a_removal_of_it_settles() {
         assert_eq!(record(add, AcmeAction::Add, digest), Outcome::Recorded(()));
         assert!(held(add), "{add}");
     }
-    store.fail_unwritten(&id("a5"), "refused", 105).unwrap();
+    store
+        .fail_unwritten(&id("a5"), "refused", UnixSeconds::new(105))
+        .unwrap();
     assert!(!held("a5"), "an add that failed wrote nothing");
     record("a6", AcmeAction::Add, digest);
     store
-        .set_state(&id("a6"), CommandState::Failed, Some("place held"), 105)
+        .set_state(
+            &id("a6"),
+            CommandState::Failed,
+            Some("place held"),
+            UnixSeconds::new(105),
+        )
         .unwrap();
     assert!(held("a6"), "a failure of another kind keeps the add");
     record("r6", removal("a6"), digest);
-    store.fail_unwritten(&id("r6"), "discarded", 106).unwrap();
+    store
+        .fail_unwritten(&id("r6"), "discarded", UnixSeconds::new(106))
+        .unwrap();
     assert!(held("a6"), "a removal that wrote nothing keeps its add");
     let (row, entry) = store.acme_row(&id("r6")).unwrap().unwrap();
     assert_eq!(row.state, CommandState::Failed);
@@ -129,23 +145,41 @@ fn an_acme_add_is_held_until_a_removal_of_it_settles() {
         sequence: 1,
     };
     store
-        .finish_in_journals(&id("r1"), CommandState::Activated, None, 110, &[place])
+        .finish_in_journals(
+            &id("r1"),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(110),
+            &[place],
+        )
         .unwrap();
     assert!(!held("a1"));
     // Gone: a removal that finds nothing is activated with no place, and lets its add go.
     record("r2", removal("a2"), digest);
     store
-        .set_state(&id("r2"), CommandState::Activated, None, 110)
+        .set_state(
+            &id("r2"),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(110),
+        )
         .unwrap();
     assert!(!held("a2"));
     // Refused, to try again: the add stays. Refused for good: it goes.
     record("r3", removal("a3"), digest);
     store
-        .set_state(&id("r3"), CommandState::Failed, Some("frozen"), 110)
+        .set_state(
+            &id("r3"),
+            CommandState::Failed,
+            Some("frozen"),
+            UnixSeconds::new(110),
+        )
         .unwrap();
     assert!(held("a3"));
     record("r3b", removal("a3"), digest);
-    store.fail_releasing(&id("r3b"), "not held", 120).unwrap();
+    store
+        .fail_releasing(&id("r3b"), "not held", UnixSeconds::new(120))
+        .unwrap();
     assert!(!held("a3"));
     assert_eq!(
         store.get(&id("r3b")).unwrap().unwrap().state,
@@ -154,10 +188,17 @@ fn an_acme_add_is_held_until_a_removal_of_it_settles() {
     // Another digest lets nothing go, applied or refused.
     record("r4", removal("a4"), [8; 32]);
     store
-        .set_state(&id("r4"), CommandState::Activated, None, 110)
+        .set_state(
+            &id("r4"),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(110),
+        )
         .unwrap();
     record("r4b", removal("a4"), [8; 32]);
-    store.fail_releasing(&id("r4b"), "not proved", 120).unwrap();
+    store
+        .fail_releasing(&id("r4b"), "not proved", UnixSeconds::new(120))
+        .unwrap();
     assert!(held("a4"));
 
     // A commit that cannot let the add go keeps the removal received, and the add held.
@@ -171,10 +212,19 @@ fn an_acme_add_is_held_until_a_removal_of_it_settles() {
         .unwrap();
     assert!(
         store
-            .set_state(&id("r5"), CommandState::Activated, None, 130)
+            .set_state(
+                &id("r5"),
+                CommandState::Activated,
+                None,
+                UnixSeconds::new(130)
+            )
             .is_err()
     );
-    assert!(store.fail_releasing(&id("r5"), "not held", 130).is_err());
+    assert!(
+        store
+            .fail_releasing(&id("r5"), "not held", UnixSeconds::new(130))
+            .is_err()
+    );
     assert_eq!(
         store.get(&id("r5")).unwrap().unwrap().state,
         CommandState::Received
@@ -220,15 +270,29 @@ fn the_held_adds_give_their_records_in_words() {
         ("failed", 130),
     ] {
         store
-            .record_acme(&id(name), &origin, name, &add, &txt(name), at)
+            .record_acme(
+                &id(name),
+                &origin,
+                name,
+                &add,
+                &txt(name),
+                UnixSeconds::new(at),
+            )
             .unwrap();
     }
     for name in ["a", "b", "c"] {
         store
-            .set_state(&id(name), CommandState::Activated, None, 140)
+            .set_state(
+                &id(name),
+                CommandState::Activated,
+                None,
+                UnixSeconds::new(140),
+            )
             .unwrap();
     }
-    store.fail_unwritten(&id("failed"), "refused", 140).unwrap();
+    store
+        .fail_unwritten(&id("failed"), "refused", UnixSeconds::new(140))
+        .unwrap();
     // A removal that is received keeps its add, and one that settled lets its add go.
     for (removal, of) in [("r", "a"), ("s", "c")] {
         let entry = AcmeEntry {
@@ -236,11 +300,23 @@ fn the_held_adds_give_their_records_in_words() {
             digest: [7; 32],
         };
         store
-            .record_acme(&id(removal), &origin, removal, &entry, &txt(removal), 150)
+            .record_acme(
+                &id(removal),
+                &origin,
+                removal,
+                &entry,
+                &txt(removal),
+                UnixSeconds::new(150),
+            )
             .unwrap();
     }
     store
-        .set_state(&id("s"), CommandState::Activated, None, 160)
+        .set_state(
+            &id("s"),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(160),
+        )
         .unwrap();
     let held = store.held_adds().unwrap();
     let words = |name: &str, state| HeldAdd {
@@ -282,7 +358,13 @@ fn record_plain(store: &ControlStore, name: &str) {
         zone: "example-test".into(),
     };
     store
-        .record_without_revision(&id(name), &origin, name, &["example-test"], 100)
+        .record_without_revision(
+            &id(name),
+            &origin,
+            name,
+            &["example-test"],
+            UnixSeconds::new(100),
+        )
         .unwrap();
 }
 
@@ -316,7 +398,11 @@ fn store() -> (tempfile::TempDir, ControlStore) {
 /// A staged command at revision 1, whose generation is `generation`.
 fn staged(store: &ControlStore, generation: &[u8]) {
     assert_eq!(
-        revision(store.record(&id("c1"), &api(), "one", 100).unwrap()),
+        revision(
+            store
+                .record(&id("c1"), &api(), "one", UnixSeconds::new(100))
+                .unwrap()
+        ),
         1
     );
     store.stage(&id("c1"), generation).unwrap();
@@ -360,10 +446,14 @@ fn a_locked_read_makes_no_file() {
     drop(store);
     let before = entries(dir.path());
     let read = ControlStore::open_read_only(dir.path()).unwrap();
-    let row = read.by_revision(1).unwrap().expect("the row");
+    let row = read
+        .by_revision(Revision::new(1))
+        .unwrap()
+        .expect("the row");
     assert_eq!(row.generation.as_deref(), Some(&b"generation one"[..]));
     assert!(
-        read.record(&id("c2"), &api(), "two", 120).is_err(),
+        read.record(&id("c2"), &api(), "two", UnixSeconds::new(120))
+            .is_err(),
         "a write"
     );
     drop(read);
@@ -460,7 +550,7 @@ fn a_log_that_a_crash_left_is_refused_and_kept() {
     );
     let owner = ControlStore::open(crashed.path()).unwrap();
     assert!(
-        owner.by_revision(1).unwrap().is_some(),
+        owner.by_revision(Revision::new(1)).unwrap().is_some(),
         "the owner reads the log"
     );
 }
@@ -487,34 +577,39 @@ fn the_newest_attempt_decides() {
 
     let first = recorded(
         store
-            .record_attempt(&base, &api(), "x", Again::Always, 100)
+            .record_attempt(&base, &api(), "x", Again::Always, UnixSeconds::new(100))
             .unwrap(),
     );
     assert_eq!(
         first,
         Attempt {
             id: base.clone(),
-            revision: 1
+            revision: Revision::new(1)
         }
     );
     // Not settled: joined, whatever is asked.
     assert_eq!(
         answered(
             store
-                .record_attempt(&base, &api(), "x", Again::Always, 110)
+                .record_attempt(&base, &api(), "x", Again::Always, UnixSeconds::new(110))
                 .unwrap()
         )
         .id,
         base
     );
     store
-        .set_state(&base, CommandState::Failed, Some("busy"), 120)
+        .set_state(
+            &base,
+            CommandState::Failed,
+            Some("busy"),
+            UnixSeconds::new(120),
+        )
         .unwrap();
 
     // Refused: the answer, unless a new attempt is asked for.
     let row = answered(
         store
-            .record_attempt(&base, &api(), "x", Again::Never, 130)
+            .record_attempt(&base, &api(), "x", Again::Never, UnixSeconds::new(130))
             .unwrap(),
     );
     assert_eq!(
@@ -522,36 +617,47 @@ fn the_newest_attempt_decides() {
         (base.clone(), CommandState::Failed)
     );
     assert!(matches!(
-        store.record(&base, &api(), "x", 135).unwrap(),
+        store
+            .record(&base, &api(), "x", UnixSeconds::new(135))
+            .unwrap(),
         Outcome::AlreadyRecorded(_)
     ));
     // An unrelated command takes a number between.
     assert_eq!(
-        revision(store.record(&id("other"), &api(), "y", 140).unwrap()),
+        revision(
+            store
+                .record(&id("other"), &api(), "y", UnixSeconds::new(140))
+                .unwrap()
+        ),
         2
     );
     let second = recorded(
         store
-            .record_attempt(&base, &api(), "x", Again::Always, 150)
+            .record_attempt(&base, &api(), "x", Again::Always, UnixSeconds::new(150))
             .unwrap(),
     );
     assert_eq!(
         second,
         Attempt {
             id: id("api:0a1b#3"),
-            revision: 3
+            revision: Revision::new(3)
         }
     );
 
     // The newest attempt answers now, and a lookup by the base finds it.
     assert_eq!(store.newest_attempt(&base).unwrap().unwrap().id, second.id);
     store
-        .set_state(&second.id, CommandState::Activated, None, 160)
+        .set_state(
+            &second.id,
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(160),
+        )
         .unwrap();
     for again in [Again::Never, Again::Always, Again::Below(9)] {
         let row = answered(
             store
-                .record_attempt(&base, &api(), "x", again, 170)
+                .record_attempt(&base, &api(), "x", again, UnixSeconds::new(170))
                 .unwrap(),
         );
         assert_eq!(
@@ -562,7 +668,11 @@ fn the_newest_attempt_decides() {
     }
     // A name that only starts like the base is no attempt of it.
     assert_eq!(
-        revision(store.record(&id("api:0a1bc"), &api(), "z", 180).unwrap()),
+        revision(
+            store
+                .record(&id("api:0a1bc"), &api(), "z", UnixSeconds::new(180))
+                .unwrap()
+        ),
         4
     );
     assert_eq!(store.newest_attempt(&base).unwrap().unwrap().id, second.id);
@@ -582,13 +692,18 @@ fn a_bounded_retry_stops_at_its_number() {
                 &ChangeOrigin::Filesystem,
                 "x",
                 Again::Below(3),
-                at * 10,
+                UnixSeconds::new(at * 10),
             )
             .unwrap()
         {
             Outcome::Recorded(attempt) => {
                 store
-                    .set_state(&attempt.id, CommandState::Failed, Some("busy"), at * 10 + 1)
+                    .set_state(
+                        &attempt.id,
+                        CommandState::Failed,
+                        Some("busy"),
+                        UnixSeconds::new(at * 10 + 1),
+                    )
                     .unwrap();
                 names.push(attempt.id);
             }
@@ -611,13 +726,18 @@ fn many_attempts_are_read_by_name_and_state() {
     let mut newest = base.clone();
     for at in 0..50_i64 {
         let Outcome::Recorded(attempt) = store
-            .record_attempt(&base, &api(), "x", Again::Always, at)
+            .record_attempt(&base, &api(), "x", Again::Always, UnixSeconds::new(at))
             .unwrap()
         else {
             panic!("answered at {at}");
         };
         store
-            .set_state(&attempt.id, CommandState::Failed, Some("busy"), at)
+            .set_state(
+                &attempt.id,
+                CommandState::Failed,
+                Some("busy"),
+                UnixSeconds::new(at),
+            )
             .unwrap();
         newest = attempt.id;
     }
@@ -632,14 +752,14 @@ fn many_attempts_are_read_by_name_and_state() {
 
     assert_eq!(store.newest_attempt(&base).unwrap().unwrap().id, newest);
     let Outcome::Recorded(next) = store
-        .record_attempt(&base, &api(), "x", Again::Always, 60)
+        .record_attempt(&base, &api(), "x", Again::Always, UnixSeconds::new(60))
         .unwrap()
     else {
         panic!("answered");
     };
     assert_eq!(next.revision, 51);
     assert!(matches!(
-        store.record_attempt(&base, &api(), "x", Again::Below(60), 70).unwrap(),
+        store.record_attempt(&base, &api(), "x", Again::Below(60), UnixSeconds::new(70)).unwrap(),
         Outcome::AlreadyRecorded(row) if row.id == next.id
     ));
 }
@@ -650,7 +770,9 @@ fn many_attempts_are_read_by_name_and_state() {
 fn a_chosen_identifier_holds_no_hash() {
     let (_dir, store) = store();
     assert!(
-        store.record(&id("api:a#2"), &api(), "x", 100).is_err(),
+        store
+            .record(&id("api:a#2"), &api(), "x", UnixSeconds::new(100))
+            .is_err(),
         "the name of an attempt was recorded as chosen"
     );
     // A `#` that no digits follow is no identifier at all.
@@ -665,13 +787,20 @@ fn a_chosen_identifier_holds_no_hash() {
 fn an_attempt_past_the_limit_of_a_name_is_refused() {
     let (_dir, store) = store();
     let base = id(&"x".repeat(CommandId::MAX_LEN - 1));
-    store.record(&base, &api(), "x", 100).unwrap();
     store
-        .set_state(&base, CommandState::Failed, Some("busy"), 110)
+        .record(&base, &api(), "x", UnixSeconds::new(100))
+        .unwrap();
+    store
+        .set_state(
+            &base,
+            CommandState::Failed,
+            Some("busy"),
+            UnixSeconds::new(110),
+        )
         .unwrap();
     assert!(
         store
-            .record_attempt(&base, &api(), "x", Again::Always, 120)
+            .record_attempt(&base, &api(), "x", Again::Always, UnixSeconds::new(120))
             .is_err()
     );
     assert_eq!(store.next_revision().unwrap(), 2);
@@ -683,7 +812,11 @@ fn an_attempt_past_the_limit_of_a_name_is_refused() {
 fn a_command_without_a_revision_takes_no_number() {
     let (_dir, store) = store();
     assert_eq!(
-        revision(store.record(&id("c1"), &api(), "one", 100).unwrap()),
+        revision(
+            store
+                .record(&id("c1"), &api(), "one", UnixSeconds::new(100))
+                .unwrap()
+        ),
         1
     );
     let update = ChangeOrigin::DynamicUpdate {
@@ -691,32 +824,57 @@ fn a_command_without_a_revision_takes_no_number() {
     };
     assert_eq!(
         store
-            .record_without_revision(&id("u1"), &update, "update", &["example-test"], 110)
+            .record_without_revision(
+                &id("u1"),
+                &update,
+                "update",
+                &["example-test"],
+                UnixSeconds::new(110)
+            )
             .unwrap(),
         Outcome::Recorded(())
     );
     assert_eq!(
-        revision(store.record(&id("c2"), &api(), "two", 120).unwrap()),
+        revision(
+            store
+                .record(&id("c2"), &api(), "two", UnixSeconds::new(120))
+                .unwrap()
+        ),
         2
     );
 
     let Outcome::AlreadyRecorded(again) = store
-        .record_without_revision(&id("u1"), &update, "update", &["example-test"], 130)
+        .record_without_revision(
+            &id("u1"),
+            &update,
+            "update",
+            &["example-test"],
+            UnixSeconds::new(130),
+        )
         .unwrap()
     else {
         panic!("recorded before");
     };
     assert_eq!(again.revision, None);
     assert_eq!(again.state, CommandState::Received);
-    assert_eq!(again.received_at, 110);
-    assert_eq!(store.by_revision(2).unwrap().unwrap().id, id("c2"));
+    assert_eq!(again.received_at, UnixSeconds::new(110));
+    assert_eq!(
+        store.by_revision(Revision::new(2)).unwrap().unwrap().id,
+        id("c2")
+    );
 
     let place = JournalPlace {
         journal: [7; 16],
         sequence: 1,
     };
     store
-        .finish_in_journals(&id("u1"), CommandState::Activated, None, 140, &[place])
+        .finish_in_journals(
+            &id("u1"),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(140),
+            &[place],
+        )
         .unwrap();
     assert_eq!(store.places_of(&id("u1")).unwrap(), [place]);
     let row = store.get(&id("u1")).unwrap().unwrap();
@@ -726,31 +884,63 @@ fn a_command_without_a_revision_takes_no_number() {
     // and a move of the serial witness, which the operator reads as the history of a serial.
     // The last failure is a change of the configuration, so it is none of them.
     store
-        .record_without_revision(&id("u2"), &update, "refused", &["example-test"], 150)
+        .record_without_revision(
+            &id("u2"),
+            &update,
+            "refused",
+            &["example-test"],
+            UnixSeconds::new(150),
+        )
         .unwrap();
     store
-        .set_state(&id("u2"), CommandState::Failed, Some("refused"), 160)
+        .set_state(
+            &id("u2"),
+            CommandState::Failed,
+            Some("refused"),
+            UnixSeconds::new(160),
+        )
         .unwrap();
     store
-        .record_without_revision(&id("a1"), &api(), "add a record", &["example-test"], 170)
+        .record_without_revision(
+            &id("a1"),
+            &api(),
+            "add a record",
+            &["example-test"],
+            UnixSeconds::new(170),
+        )
         .unwrap();
     store
-        .set_state(&id("a1"), CommandState::Failed, Some("refused"), 180)
+        .set_state(
+            &id("a1"),
+            CommandState::Failed,
+            Some("refused"),
+            UnixSeconds::new(180),
+        )
         .unwrap();
     let moved = ChangeOrigin::Witness {
         zone: "example-test".into(),
     };
     store
-        .record_without_revision(&id("w1"), &moved, "move the serial", &["example-test"], 175)
+        .record_without_revision(
+            &id("w1"),
+            &moved,
+            "move the serial",
+            &["example-test"],
+            UnixSeconds::new(175),
+        )
         .unwrap();
     // A command of the origin of an update that makes a revision, as the checkpoint of a zone
     // does, is a change of the configuration, and the audit keeps it.
     assert_eq!(
-        revision(store.record(&id("k1"), &update, "checkpoint", 190).unwrap()),
+        revision(
+            store
+                .record(&id("k1"), &update, "checkpoint", UnixSeconds::new(190))
+                .unwrap()
+        ),
         3
     );
-    let audit: Vec<(CommandId, Option<u64>)> = store
-        .audit(0, 10)
+    let audit: Vec<(CommandId, Option<Revision>)> = store
+        .audit(UnixSeconds::new(0), 10)
         .unwrap()
         .into_iter()
         .map(|row| (row.id, row.revision))
@@ -758,11 +948,11 @@ fn a_command_without_a_revision_takes_no_number() {
     assert_eq!(
         audit,
         [
-            (id("k1"), Some(3)),
+            (id("k1"), Some(Revision::new(3))),
             (id("w1"), None),
             (id("a1"), None),
-            (id("c2"), Some(2)),
-            (id("c1"), Some(1))
+            (id("c2"), Some(Revision::new(2))),
+            (id("c1"), Some(Revision::new(1)))
         ]
     );
     assert!(store.last_failure().unwrap().is_none());
@@ -775,7 +965,7 @@ fn a_command_without_a_revision_takes_no_number() {
     assert_eq!(revisions, [id("k1"), id("c2")], "filtered before the limit");
     let below = |before: u64| -> Vec<CommandId> {
         store
-            .revisions(Some(before), 10)
+            .revisions(Some(Revision::new(before)), 10)
             .unwrap()
             .into_iter()
             .map(|row| row.id)
@@ -807,8 +997,11 @@ fn migration_3_keeps_every_command_and_its_places() {
     drop(connection);
 
     let store = ControlStore::open(dir.path()).unwrap();
-    let row = store.by_revision(7).unwrap().expect("the row moved across");
-    assert_eq!((row.id, row.revision), (id("c7"), Some(7)));
+    let row = store
+        .by_revision(Revision::new(7))
+        .unwrap()
+        .expect("the row moved across");
+    assert_eq!((row.id, row.revision), (id("c7"), Some(Revision::new(7))));
     assert_eq!(
         store.places_of(&id("c7")).unwrap(),
         [JournalPlace {
@@ -817,7 +1010,11 @@ fn migration_3_keeps_every_command_and_its_places() {
         }]
     );
     assert_eq!(
-        revision(store.record(&id("c8"), &api(), "eight", 80).unwrap()),
+        revision(
+            store
+                .record(&id("c8"), &api(), "eight", UnixSeconds::new(80))
+                .unwrap()
+        ),
         8
     );
 
@@ -850,11 +1047,21 @@ fn unfinished_commands_come_in_the_order_of_their_revisions() {
         zone: "home-arpa".into(),
     };
     store
-        .record_without_revision(&id("u1"), &update, "update", &["example-test"], 10)
+        .record_without_revision(
+            &id("u1"),
+            &update,
+            "update",
+            &["example-test"],
+            UnixSeconds::new(10),
+        )
         .unwrap();
     // The clock stepped back between the two changes.
-    store.record(&id("c1"), &api(), "one", 300).unwrap();
-    store.record(&id("c2"), &api(), "two", 200).unwrap();
+    store
+        .record(&id("c1"), &api(), "one", UnixSeconds::new(300))
+        .unwrap();
+    store
+        .record(&id("c2"), &api(), "two", UnixSeconds::new(200))
+        .unwrap();
     let order: Vec<CommandId> = store
         .unfinished()
         .unwrap()
@@ -906,7 +1113,7 @@ fn api() -> ChangeOrigin {
     }
 }
 
-fn revision(outcome: Outcome) -> u64 {
+fn revision(outcome: Outcome) -> Revision {
     match outcome {
         Outcome::Recorded(revision) => revision,
         Outcome::AlreadyRecorded(recorded) => {
@@ -936,9 +1143,17 @@ fn a_command_finishes_with_its_places() {
         ("c", vec![]),
     ];
     for (name, places) in &cases {
-        store.record(&id(name), &api(), "an update", 1).unwrap();
         store
-            .finish_in_journals(&id(name), CommandState::Activated, None, 2, places)
+            .record(&id(name), &api(), "an update", UnixSeconds::new(1))
+            .unwrap();
+        store
+            .finish_in_journals(
+                &id(name),
+                CommandState::Activated,
+                None,
+                UnixSeconds::new(2),
+                places,
+            )
             .unwrap();
     }
     assert_eq!(
@@ -950,7 +1165,10 @@ fn a_command_finishes_with_its_places() {
         store.get(&id("a")).unwrap().unwrap().state,
         CommandState::Activated
     );
-    assert_eq!(store.get(&id("a")).unwrap().unwrap().finished_at, Some(2));
+    assert_eq!(
+        store.get(&id("a")).unwrap().unwrap().finished_at,
+        Some(UnixSeconds::new(2))
+    );
     assert_eq!(store.highest_sequence([1; 16]).unwrap(), Some(9));
     assert_eq!(store.highest_sequence([2; 16]).unwrap(), Some(40));
     assert_eq!(store.highest_sequence([3; 16]).unwrap(), None);
@@ -963,16 +1181,24 @@ fn a_command_finishes_with_its_places() {
 fn a_place_is_held_once() {
     let (_dir, store) = store();
     for name in ["a", "b", "c"] {
-        store.record(&id(name), &api(), "an update", 1).unwrap();
+        store
+            .record(&id(name), &api(), "an update", UnixSeconds::new(1))
+            .unwrap();
     }
     store
-        .finish_in_journals(&id("a"), CommandState::Activated, None, 2, &[place(1, 9)])
+        .finish_in_journals(
+            &id("a"),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(2),
+            &[place(1, 9)],
+        )
         .unwrap();
     let refused = store.finish_in_journals(
         &id("b"),
         CommandState::Activated,
         None,
-        3,
+        UnixSeconds::new(3),
         &[place(1, 10), place(1, 9)],
     );
     assert!(refused.is_err());
@@ -986,7 +1212,13 @@ fn a_place_is_held_once() {
     );
     assert_eq!(store.highest_sequence([1; 16]).unwrap(), Some(9));
 
-    let again = store.finish_in_journals(&id("a"), CommandState::Failed, None, 4, &[place(1, 11)]);
+    let again = store.finish_in_journals(
+        &id("a"),
+        CommandState::Failed,
+        None,
+        UnixSeconds::new(4),
+        &[place(1, 11)],
+    );
     assert!(again.is_err(), "a command finishes once");
     assert_eq!(store.places_of(&id("a")).unwrap(), [place(1, 9)]);
     assert_eq!(
@@ -995,7 +1227,13 @@ fn a_place_is_held_once() {
     );
 
     store
-        .finish_in_journals(&id("c"), CommandState::Activated, None, 3, &[place(1, 4)])
+        .finish_in_journals(
+            &id("c"),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(3),
+            &[place(1, 4)],
+        )
         .unwrap();
     assert_eq!(
         store.highest_sequence([1; 16]).unwrap(),
@@ -1008,9 +1246,17 @@ fn a_place_is_held_once() {
 #[test]
 fn the_highest_outlives_the_command() {
     let (_dir, store) = store();
-    store.record(&id("a"), &api(), "an update", 1).unwrap();
     store
-        .finish_in_journals(&id("a"), CommandState::Activated, None, 2, &[place(1, 9)])
+        .record(&id("a"), &api(), "an update", UnixSeconds::new(1))
+        .unwrap();
+    store
+        .finish_in_journals(
+            &id("a"),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(2),
+            &[place(1, 9)],
+        )
         .unwrap();
     store
         .lock_for_tests()
@@ -1025,18 +1271,26 @@ fn the_highest_outlives_the_command() {
 #[test]
 fn a_finish_that_cannot_be_written_is_refused() {
     let (_dir, store) = store();
-    store.record(&id("a"), &api(), "an update", 1).unwrap();
+    store
+        .record(&id("a"), &api(), "an update", UnixSeconds::new(1))
+        .unwrap();
     for state in [CommandState::Received, CommandState::Staged] {
         assert!(
             store
-                .finish_in_journals(&id("a"), state, None, 2, &[place(1, 1)])
+                .finish_in_journals(&id("a"), state, None, UnixSeconds::new(2), &[place(1, 1)])
                 .is_err()
         );
     }
     let past = place(1, u64::MAX);
     assert!(
         store
-            .finish_in_journals(&id("a"), CommandState::Activated, None, 2, &[past])
+            .finish_in_journals(
+                &id("a"),
+                CommandState::Activated,
+                None,
+                UnixSeconds::new(2),
+                &[past]
+            )
             .is_err()
     );
     assert_eq!(
@@ -1049,7 +1303,7 @@ fn a_finish_that_cannot_be_written_is_refused() {
                 &id("nothing"),
                 CommandState::Activated,
                 None,
-                2,
+                UnixSeconds::new(2),
                 &[place(1, 1)]
             )
             .is_err()
@@ -1062,7 +1316,9 @@ fn a_finish_that_cannot_be_written_is_refused() {
 #[test]
 fn the_tables_refuse_a_broken_place() {
     let (_dir, store) = store();
-    store.record(&id("a"), &api(), "an update", 1).unwrap();
+    store
+        .record(&id("a"), &api(), "an update", UnixSeconds::new(1))
+        .unwrap();
     let connection = store.lock_for_tests();
     let good = "x'01010101010101010101010101010101'";
     for statement in [
@@ -1100,20 +1356,26 @@ fn the_first_revision_of_a_journal_stays() {
     let (_dir, store) = store();
     assert_eq!(store.first_revision([1; 16]).unwrap(), None);
     store
-        .record_journal([1; 16], "a-test", 0, [0; 32], 4)
+        .record_journal([1; 16], "a-test", 0, [0; 32], Revision::new(4))
         .unwrap();
     store
-        .record_journal([2; 16], "a-test", 0, [0; 32], 7)
+        .record_journal([2; 16], "a-test", 0, [0; 32], Revision::new(7))
         .unwrap();
     assert!(matches!(
-        store.record_journal([1; 16], "a-test", 0, [0; 32], 9),
+        store.record_journal([1; 16], "a-test", 0, [0; 32], Revision::new(9)),
         Err(StoreError::Refused { .. })
     ));
-    assert_eq!(store.first_revision([1; 16]).unwrap(), Some(4));
-    assert_eq!(store.first_revision([2; 16]).unwrap(), Some(7));
+    assert_eq!(
+        store.first_revision([1; 16]).unwrap(),
+        Some(Revision::new(4))
+    );
+    assert_eq!(
+        store.first_revision([2; 16]).unwrap(),
+        Some(Revision::new(7))
+    );
     for revision in [u64::MAX, 0] {
         assert!(matches!(
-            store.record_journal([3; 16], "a-test", 0, [0; 32], revision),
+            store.record_journal([3; 16], "a-test", 0, [0; 32], Revision::new(revision)),
             Err(StoreError::Refused { .. })
         ));
     }
@@ -1124,7 +1386,7 @@ fn the_first_revision_of_a_journal_stays() {
 #[test]
 fn a_fresh_database_has_no_commands() {
     let (_dir, store) = store();
-    assert!(store.audit(0, 100).unwrap().is_empty());
+    assert!(store.audit(UnixSeconds::new(0), 100).unwrap().is_empty());
     assert!(store.unfinished().unwrap().is_empty());
     assert!(store.get(&id("nothing")).unwrap().is_none());
 }
@@ -1139,7 +1401,12 @@ fn every_command_gets_the_next_revision() {
         assert_eq!(store.next_revision().unwrap(), expected);
         assert_eq!(store.next_revision().unwrap(), expected);
         let outcome = store
-            .record(&id(&format!("c{expected}")), &api(), "set a thing", 100)
+            .record(
+                &id(&format!("c{expected}")),
+                &api(),
+                "set a thing",
+                UnixSeconds::new(100),
+            )
             .unwrap();
         assert_eq!(revision(outcome), expected);
     }
@@ -1150,24 +1417,43 @@ fn every_command_gets_the_next_revision() {
 #[test]
 fn a_repeated_identifier_records_once_and_answers_the_same() {
     let (_dir, store) = store();
-    let first = revision(store.record(&id("c1"), &api(), "set a thing", 100).unwrap());
+    let first = revision(
+        store
+            .record(&id("c1"), &api(), "set a thing", UnixSeconds::new(100))
+            .unwrap(),
+    );
     store
-        .set_state(&id("c1"), CommandState::Activated, None, 101)
+        .set_state(
+            &id("c1"),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(101),
+        )
         .unwrap();
 
-    let again = store.record(&id("c1"), &api(), "set a thing", 200).unwrap();
+    let again = store
+        .record(&id("c1"), &api(), "set a thing", UnixSeconds::new(200))
+        .unwrap();
     match again {
         Outcome::AlreadyRecorded(recorded) => {
-            assert_eq!(recorded.revision, Some(first));
+            assert_eq!(recorded.revision, Some(Revision::new(first.value())));
             assert_eq!(recorded.state, CommandState::Activated);
-            assert_eq!(recorded.received_at, 100, "the retry rewrote the time");
+            assert_eq!(
+                recorded.received_at,
+                UnixSeconds::new(100),
+                "the retry rewrote the time"
+            );
         }
         Outcome::Recorded(revision) => panic!("it applied twice, as revision {revision}"),
     }
 
     // And no second revision was allocated.
-    let next = revision(store.record(&id("c2"), &api(), "another", 300).unwrap());
-    assert_eq!(next, first + 1);
+    let next = revision(
+        store
+            .record(&id("c2"), &api(), "another", UnixSeconds::new(300))
+            .unwrap(),
+    );
+    assert_eq!(next, first.value() + 1);
 }
 
 /// A command walks through its states, and the finishing time is written
@@ -1175,7 +1461,9 @@ fn a_repeated_identifier_records_once_and_answers_the_same() {
 #[test]
 fn a_command_records_where_it_got_to() {
     let (_dir, store) = store();
-    store.record(&id("c1"), &api(), "set a thing", 100).unwrap();
+    store
+        .record(&id("c1"), &api(), "set a thing", UnixSeconds::new(100))
+        .unwrap();
 
     let recorded = store.get(&id("c1")).unwrap().unwrap();
     assert_eq!(recorded.state, CommandState::Received);
@@ -1190,11 +1478,16 @@ fn a_command_records_where_it_got_to() {
     );
 
     store
-        .set_state(&id("c1"), CommandState::Activated, None, 102)
+        .set_state(
+            &id("c1"),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(102),
+        )
         .unwrap();
     let recorded = store.get(&id("c1")).unwrap().unwrap();
     assert_eq!(recorded.state, CommandState::Activated);
-    assert_eq!(recorded.finished_at, Some(102));
+    assert_eq!(recorded.finished_at, Some(UnixSeconds::new(102)));
 }
 
 /// A refusal is written down like a success. A log holding only what worked
@@ -1202,24 +1495,26 @@ fn a_command_records_where_it_got_to() {
 #[test]
 fn a_refusal_is_in_the_log_with_its_reason() {
     let (_dir, store) = store();
-    store.record(&id("c1"), &api(), "set a thing", 100).unwrap();
+    store
+        .record(&id("c1"), &api(), "set a thing", UnixSeconds::new(100))
+        .unwrap();
     store
         .set_state(
             &id("c1"),
             CommandState::Failed,
             Some("cache_bytes is below 32768"),
-            101,
+            UnixSeconds::new(101),
         )
         .unwrap();
 
-    let rows = store.audit(0, 100).unwrap();
+    let rows = store.audit(UnixSeconds::new(0), 100).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].state, CommandState::Failed);
     assert_eq!(
         rows[0].problem.as_deref(),
         Some("cache_bytes is below 32768")
     );
-    assert_eq!(rows[0].finished_at, Some(101));
+    assert_eq!(rows[0].finished_at, Some(UnixSeconds::new(101)));
 }
 
 /// A restart reads what is unfinished. `activated` and `failed` are done
@@ -1233,11 +1528,15 @@ fn only_the_unfinished_commands_come_back_for_recovery() {
         ("activated", Some(CommandState::Activated)),
         ("failed", Some(CommandState::Failed)),
     ] {
-        store.record(&id(name), &api(), name, 100).unwrap();
+        store
+            .record(&id(name), &api(), name, UnixSeconds::new(100))
+            .unwrap();
         if let Some(state) = state {
             match state {
                 CommandState::Staged => store.stage(&id(name), b"staged").unwrap(),
-                other => store.set_state(&id(name), other, None, 101).unwrap(),
+                other => store
+                    .set_state(&id(name), other, None, UnixSeconds::new(101))
+                    .unwrap(),
             }
         }
     }
@@ -1260,15 +1559,20 @@ fn a_hand_edit_and_an_api_edit_differ_only_in_origin() {
             &id("by-hand"),
             &ChangeOrigin::Filesystem,
             "server.toml",
-            100,
+            UnixSeconds::new(100),
         )
         .unwrap();
     store
-        .record(&id("by-api"), &api(), "server.toml", 100)
+        .record(&id("by-api"), &api(), "server.toml", UnixSeconds::new(100))
         .unwrap();
     for name in ["by-hand", "by-api"] {
         store
-            .set_state(&id(name), CommandState::Activated, None, 101)
+            .set_state(
+                &id(name),
+                CommandState::Activated,
+                None,
+                UnixSeconds::new(101),
+            )
             .unwrap();
     }
 
@@ -1293,17 +1597,22 @@ fn the_audit_trail_is_newest_first_and_bounded() {
     let (_dir, store) = store();
     for n in 1..=10 {
         store
-            .record(&id(&format!("c{n}")), &api(), "a change", 100 + n)
+            .record(
+                &id(&format!("c{n}")),
+                &api(),
+                "a change",
+                UnixSeconds::new(100 + n),
+            )
             .unwrap();
     }
 
-    let rows = store.audit(0, 3).unwrap();
+    let rows = store.audit(UnixSeconds::new(0), 3).unwrap();
     assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0].received_at, 110);
-    assert_eq!(rows[2].received_at, 108);
+    assert_eq!(rows[0].received_at, UnixSeconds::new(110));
+    assert_eq!(rows[2].received_at, UnixSeconds::new(108));
 
     // And `since` is a floor on the time.
-    let recent = store.audit(108, 100).unwrap();
+    let recent = store.audit(UnixSeconds::new(108), 100).unwrap();
     assert_eq!(recent.len(), 3);
 }
 
@@ -1313,7 +1622,9 @@ fn the_audit_trail_is_newest_first_and_bounded() {
 #[test]
 fn a_row_this_build_cannot_read_is_an_error_rather_than_a_guess() {
     let (dir, store) = store();
-    store.record(&id("c1"), &api(), "a change", 100).unwrap();
+    store
+        .record(&id("c1"), &api(), "a change", UnixSeconds::new(100))
+        .unwrap();
 
     // What a newer build might have written.
     store
@@ -1326,7 +1637,7 @@ fn a_row_this_build_cannot_read_is_an_error_rather_than_a_guess() {
 
     let error = store.get(&id("c1")).expect_err("an unknown origin");
     assert!(error.to_string().contains("from-the-future"), "{error}");
-    assert!(store.audit(0, 100).is_err());
+    assert!(store.audit(UnixSeconds::new(0), 100).is_err());
     let _ = dir;
 }
 
@@ -1337,7 +1648,9 @@ fn a_row_this_build_cannot_read_is_an_error_rather_than_a_guess() {
 #[test]
 fn a_state_this_build_does_not_know_is_not_treated_as_finished() {
     let (_dir, store) = store();
-    store.record(&id("c1"), &api(), "a change", 100).unwrap();
+    store
+        .record(&id("c1"), &api(), "a change", UnixSeconds::new(100))
+        .unwrap();
     store
         .lock()
         .execute(
@@ -1360,14 +1673,25 @@ fn the_audit_limit_cannot_become_no_limit() {
     let (_dir, store) = store();
     for n in 1..=20 {
         store
-            .record(&id(&format!("c{n}")), &api(), "a change", 100)
+            .record(
+                &id(&format!("c{n}")),
+                &api(),
+                "a change",
+                UnixSeconds::new(100),
+            )
             .unwrap();
     }
 
-    assert!(store.audit(0, 0).unwrap().is_empty(), "zero is zero rows");
-    assert_eq!(store.audit(0, 5).unwrap().len(), 5);
+    assert!(
+        store.audit(UnixSeconds::new(0), 0).unwrap().is_empty(),
+        "zero is zero rows"
+    );
+    assert_eq!(store.audit(UnixSeconds::new(0), 5).unwrap().len(), 5);
     // The value that used to arrive as -1, meaning everything.
-    assert_eq!(store.audit(0, usize::MAX).unwrap().len(), 20);
+    assert_eq!(
+        store.audit(UnixSeconds::new(0), usize::MAX).unwrap().len(),
+        20
+    );
 }
 
 /// Text a submitter chose is bounded rather than trusted.
@@ -1375,9 +1699,16 @@ fn the_audit_limit_cannot_become_no_limit() {
 fn a_summary_and_a_reason_are_cut_rather_than_stored_whole() {
     let (_dir, store) = store();
     let huge = "x".repeat(MAX_TEXT * 3);
-    store.record(&id("c1"), &api(), &huge, 100).unwrap();
     store
-        .set_state(&id("c1"), CommandState::Failed, Some(&huge), 101)
+        .record(&id("c1"), &api(), &huge, UnixSeconds::new(100))
+        .unwrap();
+    store
+        .set_state(
+            &id("c1"),
+            CommandState::Failed,
+            Some(&huge),
+            UnixSeconds::new(101),
+        )
         .unwrap();
 
     let recorded = store.get(&id("c1")).unwrap().unwrap();
@@ -1400,7 +1731,9 @@ fn cutting_text_does_not_split_a_character() {
 #[test]
 fn what_was_staged_is_bounded() {
     let (_dir, store) = store();
-    store.record(&id("c1"), &api(), "a change", 100).unwrap();
+    store
+        .record(&id("c1"), &api(), "a change", UnixSeconds::new(100))
+        .unwrap();
 
     let huge = vec![0u8; MAX_GENERATION_BYTES + 1];
     let error = store.stage(&id("c1"), &huge).expect_err("too large");
@@ -1418,7 +1751,9 @@ fn what_was_staged_is_bounded() {
 #[test]
 fn a_record_is_written_once() {
     let (_dir, store) = store();
-    store.record(&id("c1"), &api(), "a change", 100).unwrap();
+    store
+        .record(&id("c1"), &api(), "a change", UnixSeconds::new(100))
+        .unwrap();
     store.stage(&id("c1"), b"the first").unwrap();
     let refused = store
         .stage(&id("c1"), b"the second")
@@ -1430,10 +1765,15 @@ fn a_record_is_written_once() {
 
     // A command that was refused is never staged, though it holds no record.
     store
-        .record(&id("c2"), &api(), "a refused change", 100)
+        .record(&id("c2"), &api(), "a refused change", UnixSeconds::new(100))
         .unwrap();
     store
-        .set_state(&id("c2"), CommandState::Failed, Some("stale"), 101)
+        .set_state(
+            &id("c2"),
+            CommandState::Failed,
+            Some("stale"),
+            UnixSeconds::new(101),
+        )
         .unwrap();
     assert!(store.stage(&id("c2"), b"a record").is_err());
     let refused = store.get(&id("c2")).unwrap().unwrap();
@@ -1456,14 +1796,19 @@ fn two_threads_recording_at_once_get_different_revisions() {
             let store = &store;
             scope.spawn(move || {
                 store
-                    .record(&id(&format!("c{n}")), &api(), "a change", 100)
+                    .record(
+                        &id(&format!("c{n}")),
+                        &api(),
+                        "a change",
+                        UnixSeconds::new(100),
+                    )
                     .expect("recording failed under contention");
             });
         }
     });
 
-    let mut revisions: Vec<u64> = store
-        .audit(0, 100)
+    let mut revisions: Vec<Revision> = store
+        .audit(UnixSeconds::new(0), 100)
         .unwrap()
         .into_iter()
         .filter_map(|recorded| recorded.revision)
@@ -1485,7 +1830,9 @@ fn two_threads_recording_at_once_get_different_revisions() {
 #[test]
 fn a_panic_while_recording_does_not_poison_the_store() {
     let (_dir, store) = store();
-    store.record(&id("c1"), &api(), "a change", 100).unwrap();
+    store
+        .record(&id("c1"), &api(), "a change", UnixSeconds::new(100))
+        .unwrap();
 
     let panicked = std::thread::scope(|scope| {
         scope
@@ -1498,9 +1845,11 @@ fn a_panic_while_recording_does_not_poison_the_store() {
     assert!(panicked.is_err(), "the thread did not panic");
 
     // The store still works, and the revision counter is where it was.
-    let outcome = store.record(&id("c2"), &api(), "another", 200).unwrap();
+    let outcome = store
+        .record(&id("c2"), &api(), "another", UnixSeconds::new(200))
+        .unwrap();
     assert_eq!(revision(outcome), 2);
-    assert_eq!(store.audit(0, 100).unwrap().len(), 2);
+    assert_eq!(store.audit(UnixSeconds::new(0), 100).unwrap().len(), 2);
 }
 
 /// Moving a command that is not there is an error rather than a silent
@@ -1509,7 +1858,12 @@ fn a_panic_while_recording_does_not_poison_the_store() {
 fn setting_the_state_of_a_command_that_is_not_there_is_an_error() {
     let (_dir, store) = store();
     let error = store
-        .set_state(&id("never-recorded"), CommandState::Activated, None, 100)
+        .set_state(
+            &id("never-recorded"),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(100),
+        )
         .expect_err("there is no such command");
     assert!(error.to_string().contains("no such command"), "{error}");
 }
@@ -1521,21 +1875,27 @@ fn everything_is_still_there_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     {
         let store = ControlStore::open(dir.path()).unwrap();
-        store.record(&id("c1"), &api(), "a change", 100).unwrap();
+        store
+            .record(&id("c1"), &api(), "a change", UnixSeconds::new(100))
+            .unwrap();
         store.stage(&id("c1"), b"what was staged").unwrap();
     }
 
     let store = ControlStore::open(dir.path()).unwrap();
     let recorded = store.get(&id("c1")).unwrap().unwrap();
     assert_eq!(recorded.state, CommandState::Staged);
-    assert_eq!(recorded.revision, Some(1));
+    assert_eq!(recorded.revision, Some(Revision::new(1)));
     assert_eq!(
         recorded.generation.as_deref(),
         Some(b"what was staged".as_slice()),
         "a restart cannot finish a staged command without what was staged"
     );
 
-    let next = revision(store.record(&id("c2"), &api(), "another", 200).unwrap());
+    let next = revision(
+        store
+            .record(&id("c2"), &api(), "another", UnixSeconds::new(200))
+            .unwrap(),
+    );
     assert_eq!(next, 2, "the revision counter restarted");
 }
 
@@ -1729,17 +2089,29 @@ fn a_command_records_its_zones_with_its_row() {
     };
     let zones = ["b-test", "a-test", "a-test"];
     store
-        .record_without_revision(&id("u1"), &update, "update", &zones, 100)
+        .record_without_revision(&id("u1"), &update, "update", &zones, UnixSeconds::new(100))
         .unwrap();
     assert_eq!(store.zones_of(&id("u1")).unwrap(), ["a-test", "b-test"]);
     store
-        .record_without_revision(&id("u1"), &update, "update", &["c-test"], 110)
+        .record_without_revision(
+            &id("u1"),
+            &update,
+            "update",
+            &["c-test"],
+            UnixSeconds::new(110),
+        )
         .unwrap();
     assert_eq!(store.zones_of(&id("u1")).unwrap(), ["a-test", "b-test"]);
 
     for zones in [&["a-test", ""][..], &[][..]] {
         assert!(matches!(
-            store.record_without_revision(&id("u2"), &update, "update", zones, 120),
+            store.record_without_revision(
+                &id("u2"),
+                &update,
+                "update",
+                zones,
+                UnixSeconds::new(120)
+            ),
             Err(StoreError::Refused { .. })
         ));
         assert!(store.get(&id("u2")).unwrap().is_none(), "the row stayed");
@@ -1765,7 +2137,13 @@ fn the_zones_of_a_command_land_with_its_row() {
         zone: "a-test".into(),
     };
     assert!(matches!(
-        store.record_without_revision(&id("u1"), &update, "update", &["a-test"], 100),
+        store.record_without_revision(
+            &id("u1"),
+            &update,
+            "update",
+            &["a-test"],
+            UnixSeconds::new(100)
+        ),
         Err(StoreError::Failed { .. })
     ));
     assert!(store.get(&id("u1")).unwrap().is_none(), "the row stayed");
@@ -1777,7 +2155,7 @@ fn the_zones_of_a_command_land_with_its_row() {
 fn a_journal_is_recorded_before_it_is_in_place() {
     let (_dir, store) = store();
     store
-        .record_journal([1; 16], "a-test", 7, [9; 32], 3)
+        .record_journal([1; 16], "a-test", 7, [9; 32], Revision::new(3))
         .unwrap();
     assert_eq!(
         store.journal([1; 16]).unwrap().unwrap(),
@@ -1790,7 +2168,10 @@ fn a_journal_is_recorded_before_it_is_in_place() {
             freeze_read: None,
         }
     );
-    assert_eq!(store.first_revision([1; 16]).unwrap(), Some(3));
+    assert_eq!(
+        store.first_revision([1; 16]).unwrap(),
+        Some(Revision::new(3))
+    );
     store.record_in_place([1; 16]).unwrap();
     store.record_in_place([1; 16]).unwrap();
     assert!(store.journal([1; 16]).unwrap().unwrap().in_place);
@@ -1801,14 +2182,17 @@ fn a_journal_is_recorded_before_it_is_in_place() {
             "{result:?}"
         );
     };
-    refused(store.record_journal([1; 16], "b-test", 0, [0; 32], 5));
+    refused(store.record_journal([1; 16], "b-test", 0, [0; 32], Revision::new(5)));
     refused(store.record_in_place([2; 16]));
-    refused(store.record_journal([3; 16], "", 0, [0; 32], 1));
-    refused(store.record_journal([3; 16], "a-test", u64::MAX, [0; 32], 1));
+    refused(store.record_journal([3; 16], "", 0, [0; 32], Revision::new(1)));
+    refused(store.record_journal([3; 16], "a-test", u64::MAX, [0; 32], Revision::new(1)));
     assert!(store.journal([3; 16]).unwrap().is_none());
     assert_eq!(store.first_revision([3; 16]).unwrap(), None);
     // The refusal of the second record kept the first row whole.
-    assert_eq!(store.first_revision([1; 16]).unwrap(), Some(3));
+    assert_eq!(
+        store.first_revision([1; 16]).unwrap(),
+        Some(Revision::new(3))
+    );
     assert_eq!(
         store.journal([1; 16]).unwrap().unwrap().zone.as_deref(),
         Some("a-test")
@@ -1828,7 +2212,7 @@ fn the_row_of_a_journal_and_its_first_revision_land_together() {
         )
         .unwrap();
     assert!(matches!(
-        store.record_journal([1; 16], "a-test", 0, [0; 32], 1),
+        store.record_journal([1; 16], "a-test", 0, [0; 32], Revision::new(1)),
         Err(StoreError::Failed { .. })
     ));
     assert_eq!(store.journal([1; 16]).unwrap(), None);
@@ -1857,7 +2241,7 @@ fn journals_keep_the_order_they_were_recorded_in() {
     let (_dir, store) = store();
     for last in [9u8, 2, 5] {
         store
-            .record_journal([last; 16], "a-test", 0, [0; 32], 1)
+            .record_journal([last; 16], "a-test", 0, [0; 32], Revision::new(1))
             .unwrap();
     }
     let recorded = |store: &ControlStore| -> Vec<i64> {
@@ -1877,7 +2261,7 @@ fn journals_keep_the_order_they_were_recorded_in() {
         .execute("DELETE FROM journals WHERE recorded = 3", [])
         .unwrap();
     store
-        .record_journal([7; 16], "a-test", 0, [0; 32], 1)
+        .record_journal([7; 16], "a-test", 0, [0; 32], Revision::new(1))
         .unwrap();
     assert_eq!(recorded(&store), [1, 2, 4], "a number came back");
 }
@@ -1953,7 +2337,7 @@ fn migration_19_gives_each_journal_of_an_older_ledger_no_reading() {
             "a-test",
             0,
             [0; 32],
-            1,
+            Revision::new(1),
             Replacement::Remake {
                 from: Some([3; 16]),
             },
@@ -1972,7 +2356,7 @@ fn migration_19_gives_each_journal_of_an_older_ledger_no_reading() {
 fn each_reading_of_a_replacement_is_kept_as_written() {
     let (_dir, store) = store();
     store
-        .record_journal([1; 16], "a-test", 0, [0; 32], 1)
+        .record_journal([1; 16], "a-test", 0, [0; 32], Revision::new(1))
         .unwrap();
     let readings = [
         (FreezeRead::Read, "read"),
@@ -1988,7 +2372,15 @@ fn each_reading_of_a_replacement_is_kept_as_written() {
                 false => Replacement::Cut { from: last, at: 0 },
             };
             store
-                .record_replacement(journal, "a-test", 0, [0; 32], 1, replacement, reading)
+                .record_replacement(
+                    journal,
+                    "a-test",
+                    0,
+                    [0; 32],
+                    Revision::new(1),
+                    replacement,
+                    reading,
+                )
                 .unwrap();
             assert_eq!(
                 store.journal(journal).unwrap().unwrap().freeze_read,
@@ -2015,7 +2407,7 @@ fn each_reading_of_a_replacement_is_kept_as_written() {
 fn the_ledger_refuses_a_reading_that_it_does_not_know() {
     let (_dir, store) = store();
     store
-        .record_journal([1; 16], "a-test", 0, [0; 32], 1)
+        .record_journal([1; 16], "a-test", 0, [0; 32], Revision::new(1))
         .unwrap();
     let set = |text: Option<&str>| {
         store.lock().execute(
@@ -2059,14 +2451,14 @@ fn ledger_with_a_journal_before_migration_5() -> (tempfile::TempDir, ControlStor
 fn a_journal_command_records_its_row_with_its_journal() {
     let (_dir, store) = store();
     store
-        .record_journal([1; 16], "a-test", 0, [0; 32], 1)
+        .record_journal([1; 16], "a-test", 0, [0; 32], Revision::new(1))
         .unwrap();
     let origin = api();
     let command = |name| JournalCommand {
         id: name,
         origin: &origin,
         summary: "zone journal remake a-test",
-        now: 400,
+        now: UnixSeconds::new(400),
     };
     let remake = Replacement::Remake {
         from: Some([1; 16]),
@@ -2079,7 +2471,7 @@ fn a_journal_command_records_its_row_with_its_journal() {
             "a-test",
             0,
             [0; 32],
-            1,
+            Revision::new(1),
             remake,
             FreezeRead::Unread,
         )
@@ -2087,11 +2479,14 @@ fn a_journal_command_records_its_row_with_its_journal() {
     let row = store.get(&first).unwrap().unwrap();
     assert_eq!(row.state, CommandState::Activated);
     assert_eq!(row.revision, None);
-    assert_eq!((row.received_at, row.finished_at), (400, Some(400)));
+    assert_eq!(
+        (row.received_at, row.finished_at),
+        (UnixSeconds::new(400), Some(UnixSeconds::new(400)))
+    );
     assert_eq!(row.summary, "zone journal remake a-test");
     assert_eq!(row.origin, api());
     assert_eq!(store.zones_of(&first).unwrap(), vec!["a-test".to_string()]);
-    let audit = store.audit(0, 10).unwrap();
+    let audit = store.audit(UnixSeconds::new(0), 10).unwrap();
     assert!(audit.iter().any(|row| row.id == first), "{audit:?}");
     assert_eq!(store.successor([1; 16]).unwrap(), Some([2; 16]));
     assert!(store.unfinished().unwrap().is_empty());
@@ -2105,7 +2500,7 @@ fn a_journal_command_records_its_row_with_its_journal() {
             "a-test",
             0,
             [0; 32],
-            1,
+            Revision::new(1),
             remake,
             FreezeRead::Unread,
         )
@@ -2124,7 +2519,7 @@ fn a_journal_command_records_its_row_with_its_journal() {
             "a-test",
             0,
             [0; 32],
-            1,
+            Revision::new(1),
             again,
             FreezeRead::Unread,
         )
@@ -2154,13 +2549,13 @@ fn a_journal_command_records_its_row_with_its_journal() {
                     id: &hidden,
                     origin,
                     summary: "zone journal remake a-test",
-                    now: 400,
+                    now: UnixSeconds::new(400),
                 },
                 [5; 16],
                 "a-test",
                 0,
                 [0; 32],
-                1,
+                Revision::new(1),
                 again,
                 FreezeRead::Unread,
             )
@@ -2181,24 +2576,48 @@ fn a_journal_command_records_its_row_with_its_journal() {
 fn a_cut_and_a_remake_record_their_links() {
     let (_dir, store) = store();
     store
-        .record_journal([1; 16], "a-test", 3, [3; 32], 1)
+        .record_journal([1; 16], "a-test", 3, [3; 32], Revision::new(1))
         .unwrap();
     let cut = Replacement::Cut {
         from: [1; 16],
         at: 6,
     };
     store
-        .record_replacement([2; 16], "a-test", 3, [3; 32], 2, cut, FreezeRead::Unread)
+        .record_replacement(
+            [2; 16],
+            "a-test",
+            3,
+            [3; 32],
+            Revision::new(2),
+            cut,
+            FreezeRead::Unread,
+        )
         .unwrap();
     let remake = Replacement::Remake {
         from: Some([2; 16]),
     };
     store
-        .record_replacement([3; 16], "a-test", 0, [0; 32], 2, remake, FreezeRead::Unread)
+        .record_replacement(
+            [3; 16],
+            "a-test",
+            0,
+            [0; 32],
+            Revision::new(2),
+            remake,
+            FreezeRead::Unread,
+        )
         .unwrap();
     let alone = Replacement::Remake { from: None };
     store
-        .record_replacement([4; 16], "b-test", 0, [0; 32], 3, alone, FreezeRead::Unread)
+        .record_replacement(
+            [4; 16],
+            "b-test",
+            0,
+            [0; 32],
+            Revision::new(3),
+            alone,
+            FreezeRead::Unread,
+        )
         .unwrap();
 
     assert_eq!(store.replacement([1; 16]).unwrap(), None);
@@ -2217,8 +2636,14 @@ fn a_cut_and_a_remake_record_their_links() {
         (3, [3; 32], false, false)
     );
     assert!(store.journal([3; 16]).unwrap().unwrap().remake);
-    assert_eq!(store.first_revision([3; 16]).unwrap(), Some(2));
-    assert_eq!(store.first_revision([4; 16]).unwrap(), Some(3));
+    assert_eq!(
+        store.first_revision([3; 16]).unwrap(),
+        Some(Revision::new(2))
+    );
+    assert_eq!(
+        store.first_revision([4; 16]).unwrap(),
+        Some(Revision::new(3))
+    );
 }
 
 /// A prune raises the base of a journal in place, up alone: the ledger takes a higher base,
@@ -2229,7 +2654,7 @@ fn a_cut_and_a_remake_record_their_links() {
 fn a_pruned_base_moves_up_alone() {
     let (_dir, store) = store();
     store
-        .record_journal([1; 16], "a-test", 3, [3; 32], 1)
+        .record_journal([1; 16], "a-test", 3, [3; 32], Revision::new(1))
         .unwrap();
     let refused = |result: Result<(), StoreError>| {
         assert!(
@@ -2256,7 +2681,15 @@ fn a_pruned_base_moves_up_alone() {
         at: 9,
     };
     store
-        .record_replacement([3; 16], "a-test", 7, [7; 32], 2, cut, FreezeRead::Unread)
+        .record_replacement(
+            [3; 16],
+            "a-test",
+            7,
+            [7; 32],
+            Revision::new(2),
+            cut,
+            FreezeRead::Unread,
+        )
         .unwrap();
     let before = journal_tables(&store);
     refused(store.record_pruned_base([1; 16], 8, [8; 32]));
@@ -2271,7 +2704,7 @@ fn a_pruned_base_moves_up_alone() {
 fn a_cut_takes_the_base_of_a_pruned_file() {
     let (_dir, store) = store();
     store
-        .record_journal([1; 16], "a-test", 3, [3; 32], 1)
+        .record_journal([1; 16], "a-test", 3, [3; 32], Revision::new(1))
         .unwrap();
     store.record_in_place([1; 16]).unwrap();
     let cut = Replacement::Cut {
@@ -2279,7 +2712,15 @@ fn a_cut_takes_the_base_of_a_pruned_file() {
         at: 9,
     };
     store
-        .record_replacement([2; 16], "a-test", 7, [7; 32], 2, cut, FreezeRead::Unread)
+        .record_replacement(
+            [2; 16],
+            "a-test",
+            7,
+            [7; 32],
+            Revision::new(2),
+            cut,
+            FreezeRead::Unread,
+        )
         .unwrap();
     for journal in [[1; 16], [2; 16]] {
         let row = store.journal(journal).unwrap().unwrap();
@@ -2287,15 +2728,22 @@ fn a_cut_takes_the_base_of_a_pruned_file() {
     }
 
     store
-        .record_journal([4; 16], "b-test", 5, [5; 32], 1)
+        .record_journal([4; 16], "b-test", 5, [5; 32], Revision::new(1))
         .unwrap();
     let before = journal_tables(&store);
     let below = Replacement::Cut {
         from: [4; 16],
         at: 9,
     };
-    let result =
-        store.record_replacement([5; 16], "b-test", 4, [4; 32], 2, below, FreezeRead::Unread);
+    let result = store.record_replacement(
+        [5; 16],
+        "b-test",
+        4,
+        [4; 32],
+        Revision::new(2),
+        below,
+        FreezeRead::Unread,
+    );
     assert!(
         matches!(result, Err(StoreError::Refused { .. })),
         "{result:?}"
@@ -2310,7 +2758,7 @@ fn a_cut_takes_the_base_of_a_pruned_file() {
         "b-test",
         6,
         [6; 32],
-        2,
+        Revision::new(2),
         unplaced,
         FreezeRead::Unread,
     );
@@ -2328,7 +2776,7 @@ fn the_zones_of_the_journals_leave_out_a_row_with_no_zone() {
     assert!(store.zones_with_journals().unwrap().is_empty());
     for (journal, zone) in [(1, "b-test"), (2, "a-test"), (3, "b-test")] {
         store
-            .record_journal([journal; 16], zone, 0, [0; 32], 1)
+            .record_journal([journal; 16], zone, 0, [0; 32], Revision::new(1))
             .unwrap();
     }
     assert_eq!(store.zones_with_journals().unwrap(), ["a-test", "b-test"]);
@@ -2340,7 +2788,7 @@ fn the_zones_of_the_journals_leave_out_a_row_with_no_zone() {
 fn a_link_that_breaks_a_rule_writes_nothing() {
     let (_dir, store) = ledger_with_a_journal_before_migration_5();
     store
-        .record_journal([1; 16], "a-test", 0, [0; 32], 1)
+        .record_journal([1; 16], "a-test", 0, [0; 32], Revision::new(1))
         .unwrap();
     let remake = |from| Replacement::Remake { from: Some(from) };
     let cut = |from, at| Replacement::Cut { from, at };
@@ -2350,13 +2798,13 @@ fn a_link_that_breaks_a_rule_writes_nothing() {
             "a-test",
             0,
             [0; 32],
-            1,
+            Revision::new(1),
             remake([1; 16]),
             FreezeRead::Unread,
         )
         .unwrap();
     store
-        .record_journal([5; 16], "b-test", 0, [0; 32], 1)
+        .record_journal([5; 16], "b-test", 0, [0; 32], Revision::new(1))
         .unwrap();
     let before = journal_tables(&store);
 
@@ -2372,7 +2820,7 @@ fn a_link_that_breaks_a_rule_writes_nothing() {
             zone,
             base,
             checksum,
-            1,
+            Revision::new(1),
             how,
             FreezeRead::Unread,
         )
@@ -2421,7 +2869,7 @@ fn a_link_that_breaks_a_rule_writes_nothing() {
         "a-test",
         0,
         [0; 32],
-        0,
+        Revision::new(0),
         remake([2; 16]),
         FreezeRead::Unread,
     ));
@@ -2440,7 +2888,15 @@ fn a_link_gives_its_zone_to_a_row_without_one() {
         at: 4,
     };
     store
-        .record_replacement([2; 16], "a-test", 0, [0; 32], 1, cut, FreezeRead::Unread)
+        .record_replacement(
+            [2; 16],
+            "a-test",
+            0,
+            [0; 32],
+            Revision::new(1),
+            cut,
+            FreezeRead::Unread,
+        )
         .unwrap();
     let row = store.journal([9; 16]).unwrap().unwrap();
     assert_eq!((row.zone.as_deref(), row.in_place), (Some("a-test"), true));
@@ -2454,7 +2910,7 @@ fn a_link_gives_its_zone_to_a_row_without_one() {
             "a-test",
             0,
             [0; 32],
-            1,
+            Revision::new(1),
             unknown,
             FreezeRead::Unread,
         )
@@ -2465,13 +2921,13 @@ fn a_link_gives_its_zone_to_a_row_without_one() {
     // recorded after it, in this zone or another.
     for zone in ["a-test", "b-test"] {
         assert!(matches!(
-            store.record_journal([7; 16], zone, 0, [0; 32], 1),
+            store.record_journal([7; 16], zone, 0, [0; 32], Revision::new(1)),
             Err(StoreError::Refused { .. })
         ));
     }
     assert_eq!(store.journal([7; 16]).unwrap(), None);
     assert!(matches!(
-        store.record_journal([0; 16], "a-test", 0, [0; 32], 1),
+        store.record_journal([0; 16], "a-test", 0, [0; 32], Revision::new(1)),
         Err(StoreError::Refused { .. })
     ));
 }
@@ -2494,7 +2950,15 @@ fn a_replacement_lands_whole_or_not_at_all() {
         at: 4,
     };
     assert!(matches!(
-        store.record_replacement([2; 16], "a-test", 0, [0; 32], 1, cut, FreezeRead::Unread),
+        store.record_replacement(
+            [2; 16],
+            "a-test",
+            0,
+            [0; 32],
+            Revision::new(1),
+            cut,
+            FreezeRead::Unread
+        ),
         Err(StoreError::Failed { .. })
     ));
     assert_eq!(journal_tables(&store), before);
@@ -2559,10 +3023,18 @@ fn links_keep_their_rules_over_any_order_of_writes() {
                 store.record_pruned_base(from, raised, checksum)
             }
             4 => Err(StoreError::refused(&"no journal to prune")),
-            0 => store.record_journal(journal, zone, base, checksum, 1),
+            0 => store.record_journal(journal, zone, base, checksum, Revision::new(1)),
             1 => {
                 let cut = Replacement::Cut { from, at: next(3) };
-                store.record_replacement(journal, zone, base, checksum, 1, cut, FreezeRead::Unread)
+                store.record_replacement(
+                    journal,
+                    zone,
+                    base,
+                    checksum,
+                    Revision::new(1),
+                    cut,
+                    FreezeRead::Unread,
+                )
             }
             2 => {
                 let remake = Replacement::Remake { from: Some(from) };
@@ -2571,7 +3043,7 @@ fn links_keep_their_rules_over_any_order_of_writes() {
                     zone,
                     base,
                     checksum,
-                    1,
+                    Revision::new(1),
                     remake,
                     FreezeRead::Unread,
                 )
@@ -2583,7 +3055,7 @@ fn links_keep_their_rules_over_any_order_of_writes() {
                     zone,
                     base,
                     checksum,
-                    1,
+                    Revision::new(1),
                     remake,
                     FreezeRead::Unread,
                 )
@@ -2644,17 +3116,25 @@ fn links_keep_their_rules_over_any_order_of_writes() {
 fn the_journals_of_a_zone_come_with_what_links_to_them() {
     let (_dir, store) = ledger_with_a_journal_before_migration_5();
     store
-        .record_journal([1; 16], "a-test", 0, [0; 32], 2)
+        .record_journal([1; 16], "a-test", 0, [0; 32], Revision::new(2))
         .unwrap();
     let cut = Replacement::Cut {
         from: [1; 16],
         at: 4,
     };
     store
-        .record_replacement([2; 16], "a-test", 0, [0; 32], 3, cut, FreezeRead::Unread)
+        .record_replacement(
+            [2; 16],
+            "a-test",
+            0,
+            [0; 32],
+            Revision::new(3),
+            cut,
+            FreezeRead::Unread,
+        )
         .unwrap();
     store
-        .record_journal([5; 16], "b-test", 0, [0; 32], 1)
+        .record_journal([5; 16], "b-test", 0, [0; 32], Revision::new(1))
         .unwrap();
     // A journal of another zone that names one of the zone: the ledger refuses the link
     // between two zones, so the row is written by hand, as a hand edit or an old build would.
@@ -2687,11 +3167,11 @@ fn the_journals_of_a_zone_come_with_what_links_to_them() {
     assert_eq!(found[0].first_revision, None);
     assert_eq!(
         (found[1].first_revision, found[1].replaces),
-        (Some(2), None)
+        (Some(Revision::new(2)), None)
     );
     assert_eq!(
         (found[2].first_revision, found[2].replaces),
-        (Some(3), Some(([1; 16], 4)))
+        (Some(Revision::new(3)), Some(([1; 16], 4)))
     );
     assert_eq!(found[4].replaces, Some(([2; 16], 7)));
     assert_eq!(found[4].row.zone.as_deref(), Some("b-test"));
@@ -2744,7 +3224,13 @@ fn a_first_ledger_takes_the_journal_tables() {
     );
     assert!(store.places_of(&id("old")).unwrap().is_empty());
     store
-        .finish_in_journals(&id("old"), CommandState::Activated, None, 2, &[place(4, 2)])
+        .finish_in_journals(
+            &id("old"),
+            CommandState::Activated,
+            None,
+            UnixSeconds::new(2),
+            &[place(4, 2)],
+        )
         .unwrap();
     assert_eq!(store.highest_sequence([4; 16]).unwrap(), Some(2));
 }
@@ -2766,7 +3252,10 @@ fn migration_16_keeps_the_rows_and_gives_them_no_changes() {
     drop(connection);
 
     let store = ControlStore::open(dir.path()).unwrap();
-    let old = store.by_revision(1).unwrap().expect("the row stays");
+    let old = store
+        .by_revision(Revision::new(1))
+        .unwrap()
+        .expect("the row stays");
     assert_eq!((old.summary.as_str(), old.changes), ("from before", None));
     let page = store.revisions(None, 10).unwrap();
     assert_eq!(page.len(), 1);
@@ -2775,7 +3264,11 @@ fn migration_16_keeps_the_rows_and_gives_them_no_changes() {
     assert!(store.set_changes(&id("old"), "files = []\n").is_err());
 
     assert_eq!(
-        revision(store.record(&id("new"), &api(), "new", 2).unwrap()),
+        revision(
+            store
+                .record(&id("new"), &api(), "new", UnixSeconds::new(2))
+                .unwrap()
+        ),
         2
     );
     store.set_changes(&id("new"), "files = []\n").unwrap();
@@ -2792,7 +3285,11 @@ fn changes_are_written_once_and_only_from_received() {
     let (_dir, store) = store();
     assert!(store.set_changes(&id("none"), "files = []\n").is_err());
     assert_eq!(
-        revision(store.record(&id("c1"), &api(), "one", 100).unwrap()),
+        revision(
+            store
+                .record(&id("c1"), &api(), "one", UnixSeconds::new(100))
+                .unwrap()
+        ),
         1
     );
     let long = "x".repeat(MAX_CHANGES_BYTES + 1);
@@ -2802,18 +3299,30 @@ fn changes_are_written_once_and_only_from_received() {
     store.set_changes(&id("c1"), "first").unwrap();
     assert!(store.set_changes(&id("c1"), "second").is_err());
     store
-        .set_state(&id("c1"), CommandState::Failed, Some("refused"), 101)
+        .set_state(
+            &id("c1"),
+            CommandState::Failed,
+            Some("refused"),
+            UnixSeconds::new(101),
+        )
         .unwrap();
-    let row = store.by_revision(1).unwrap().unwrap();
+    let row = store.by_revision(Revision::new(1)).unwrap().unwrap();
     assert_eq!(row.changes.as_deref(), Some("first"), "a refusal keeps it");
     assert_eq!(store.revisions(None, 1).unwrap()[0].changes, row.changes);
     assert_eq!(store.get(&id("c1")).unwrap().unwrap().changes, row.changes);
     // The reads that do not use it do not carry it.
     assert_eq!(store.last_failure().unwrap().unwrap().changes, None);
-    assert_eq!(store.audit(0, 10).unwrap()[0].changes, None);
+    assert_eq!(
+        store.audit(UnixSeconds::new(0), 10).unwrap()[0].changes,
+        None
+    );
 
     assert_eq!(
-        revision(store.record(&id("c2"), &api(), "two", 102).unwrap()),
+        revision(
+            store
+                .record(&id("c2"), &api(), "two", UnixSeconds::new(102))
+                .unwrap()
+        ),
         2
     );
     store.stage(&id("c2"), b"a generation").unwrap();

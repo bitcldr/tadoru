@@ -9,6 +9,7 @@
 //! them as before, and no writer takes a place that a pruned command freed.
 
 use rusqlite::params;
+use tadoru_core::UnixSeconds;
 
 use super::ControlStore;
 use crate::error::StoreError;
@@ -126,17 +127,20 @@ pub const LEDGER_DELETES: usize = 100;
 /// whole seconds since `at`. Config keeps it; the store reads the instant inside each batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LedgerFrame {
-    pub wall: i64,
+    pub wall: UnixSeconds,
     pub at: std::time::Instant,
 }
 
 impl LedgerFrame {
     /// The frame time at `now`, with saturating arithmetic: a time past `i64::MAX` reads as
     /// `i64::MAX`, which keeps rows.
-    pub fn time_at(&self, now: std::time::Instant) -> i64 {
+    pub fn time_at(&self, now: std::time::Instant) -> UnixSeconds {
         let seconds = now.saturating_duration_since(self.at).as_secs();
-        self.wall
-            .saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX))
+        UnixSeconds::new(
+            self.wall
+                .value()
+                .saturating_add(i64::try_from(seconds).unwrap_or(i64::MAX)),
+        )
     }
 
     /// Whether the start hold is in force at `now`: less than [`LEDGER_HOLD`] of the monotonic
@@ -222,7 +226,7 @@ impl ControlStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(failed)?;
         let at = now();
-        let time = frame.time_at(at);
+        let time = frame.time_at(at).value();
         let held = frame.holds_at(at);
         let ids =
             |sql: &str, parameters: &[&dyn rusqlite::ToSql]| -> rusqlite::Result<Vec<String>> {

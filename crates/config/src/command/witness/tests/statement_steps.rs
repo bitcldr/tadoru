@@ -11,6 +11,7 @@ use crate::command::{
     StatementDecision, StatementMade,
 };
 use dns_proto::Serial;
+use tadoru_core::UnixSeconds;
 
 /// The time of a statement in these tests.
 const AT: i64 = NOW + 80;
@@ -66,7 +67,12 @@ fn a_statement_that_it_is_not_frozen_lets_the_next_start_serve() {
                     held[0].at,
                     held[0].sequence
                 ),
-                (tadoru_core::CommandState::Activated, "uid:1000", AT, 0)
+                (
+                    tadoru_core::CommandState::Activated,
+                    "uid:1000",
+                    UnixSeconds::new(AT),
+                    0
+                )
             );
             assert_eq!(held[0].journal, made.journal);
         }

@@ -2512,7 +2512,7 @@ fn staged_record(staged_state: &Path) -> Result<config::ConfigGeneration, String
     let control =
         state::ControlStore::open(staged_state).map_err(|error| unread(error.to_string()))?;
     let recorded = control
-        .by_revision(revision)
+        .by_revision(tadoru_core::Revision::new(revision))
         .map_err(|error| unread(error.to_string()))?
         .and_then(|row| row.generation);
     let Some(bytes) = recorded else {
@@ -6883,6 +6883,7 @@ impl config::command::Preflight for StoppedChecks {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use tadoru_core::{Revision, UnixSeconds};
     /// The browse prints the SOA of each denial that has one, and no line for a denial that
     /// came with none. The rest of the output is the same either way.
     #[test]
@@ -9739,7 +9740,7 @@ mod tests {
         let rows = manager.revisions(None, 10).unwrap();
         assert_eq!(
             rows.iter()
-                .map(|row| (row.revision, row.state))
+                .map(|row| (row.revision.map(tadoru_core::Revision::value), row.state))
                 .collect::<Vec<_>>()[..2],
             [
                 (Some(5), tadoru_core::CommandState::Failed),
@@ -12431,7 +12432,7 @@ mod tests {
         assert!(
             audit
                 .iter()
-                .any(|row| row.origin.label() == "api" && row.revision == Some(2)),
+                .any(|row| row.origin.label() == "api" && row.revision == Some(Revision::new(2))),
             "the change is not in the audit log as an api change: {audit:?}"
         );
     }
@@ -13613,7 +13614,7 @@ mod tests {
         {
             let control = state::ControlStore::open(&roots.state.path).unwrap();
             let bytes = control
-                .by_revision(revision)
+                .by_revision(Revision::new(revision))
                 .unwrap()
                 .unwrap()
                 .generation
@@ -13694,7 +13695,7 @@ mod tests {
         {
             let control = state::ControlStore::open(&carried).unwrap();
             let other = control
-                .by_revision(first)
+                .by_revision(Revision::new(first))
                 .unwrap()
                 .unwrap()
                 .generation
@@ -14357,10 +14358,15 @@ mod tests {
                 value: "held-value".into(),
             };
             control
-                .record_acme(&id, &origin, "held", &entry, &record, 200)
+                .record_acme(&id, &origin, "held", &entry, &record, UnixSeconds::new(200))
                 .unwrap();
             control
-                .set_state(&id, tadoru_core::CommandState::Activated, None, 210)
+                .set_state(
+                    &id,
+                    tadoru_core::CommandState::Activated,
+                    None,
+                    UnixSeconds::new(210),
+                )
                 .unwrap();
         }
         let stale = acme::store::ChallengeLine {
@@ -14681,7 +14687,7 @@ mod tests {
         let control = state::ControlStore::open(&roots.state.path).unwrap();
         let row = control.journal(header.id.octets()).unwrap().unwrap();
         assert!(row.remake && row.in_place);
-        let audit = control.audit(0, 10).unwrap();
+        let audit = control.audit(UnixSeconds::new(0), 10).unwrap();
         let rows: Vec<_> = audit
             .iter()
             .filter(|row| row.summary == "zone journal remake home-arpa")
@@ -14721,7 +14727,7 @@ mod tests {
             Some(Serial::new(1))
         );
         let control = state::ControlStore::open(&roots.state.path).unwrap();
-        let audit = control.audit(0, 10).unwrap();
+        let audit = control.audit(UnixSeconds::new(0), 10).unwrap();
         let rows: Vec<_> = audit
             .iter()
             .filter(|row| row.summary == "zone freeze home-arpa at serial 1")
@@ -14976,10 +14982,10 @@ mod tests {
         assert_eq!(current(), before + 1, "a revision");
         // The audit names the person who ran it.
         let control = state::ControlStore::open(&roots.state.path).unwrap();
-        let rows = control.audit(0, 50).unwrap();
+        let rows = control.audit(UnixSeconds::new(0), 50).unwrap();
         let row = rows
             .iter()
-            .find(|row| row.revision == Some(before + 1))
+            .find(|row| row.revision == Some(Revision::new(before + 1)))
             .expect("the row of the checkpoint");
         assert_eq!(
             row.origin,
@@ -15196,7 +15202,7 @@ mod tests {
             control.replacement(header.id.octets()).unwrap(),
             Some(state::Replacement::Cut { at: 1, .. })
         ));
-        let audit = control.audit(0, 10).unwrap();
+        let audit = control.audit(UnixSeconds::new(0), 10).unwrap();
         let rows: Vec<_> = audit
             .iter()
             .filter(|row| row.summary == "zone journal cut home-arpa at 1")
@@ -15226,7 +15232,7 @@ mod tests {
         assert_eq!(last_kept(&roots, "lab"), 2);
 
         let control = state::ControlStore::open(&roots.state.path).unwrap();
-        let audit = control.audit(0, 20).unwrap();
+        let audit = control.audit(UnixSeconds::new(0), 20).unwrap();
         let rows: Vec<_> = audit
             .iter()
             .filter(|row| row.summary.starts_with("zone journal cut "))
@@ -15275,7 +15281,7 @@ mod tests {
     #[cfg(debug_assertions)]
     fn journal_command_rows(roots: &Roots, case: &str) -> usize {
         let control = state::ControlStore::open(&roots.state.path).unwrap();
-        let audit = control.audit(0, 10).unwrap();
+        let audit = control.audit(UnixSeconds::new(0), 10).unwrap();
         audit
             .iter()
             .filter(|row| row.summary.starts_with(&format!("zone journal {case}")))
@@ -15411,7 +15417,13 @@ mod tests {
                 };
                 let waiting = config::CommandId::new("u0").unwrap();
                 control
-                    .record_without_revision(&waiting, &origin, "update", &["home-arpa"], 260)
+                    .record_without_revision(
+                        &waiting,
+                        &origin,
+                        "update",
+                        &["home-arpa"],
+                        UnixSeconds::new(260),
+                    )
                     .unwrap();
                 lines.push(
                     "command u0 waits for zone home-arpa. The cut leaves it to the next start, \

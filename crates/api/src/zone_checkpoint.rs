@@ -261,6 +261,7 @@ fn command_id(id: &zone::ZoneId) -> Result<config::CommandId, Problem> {
 mod tests {
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
+    use tadoru_core::Revision;
     use tadoru_core::Role;
 
     use crate::zones::tests::{call, four_zones_state};
@@ -376,7 +377,7 @@ mod tests {
         assert_eq!(made["revision"], before + 1, "{body}");
         assert_eq!(made["text"], "kept", "{body}");
         let row = &manager.audit(0, 1).unwrap()[0];
-        assert_eq!(row.revision, Some(before + 1));
+        assert_eq!(row.revision, Some(Revision::new(before + 1)));
         assert_eq!(row.id.to_string(), made["command"].as_str().unwrap());
         assert_eq!(row.origin, tester());
 
@@ -674,6 +675,6 @@ mod tests {
             .filter(|row| row.id.to_string() == command)
             .collect();
         assert_eq!(rows.len(), 1, "{rows:?}");
-        assert_eq!(rows[0].revision, Some(before + 1));
+        assert_eq!(rows[0].revision, Some(Revision::new(before + 1)));
     }
 }

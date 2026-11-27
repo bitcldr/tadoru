@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::collections::BTreeMap;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 
@@ -228,7 +229,7 @@ fn a_thawed_reading_that_can_hide_a_freeze_refuses_the_restore() {
         id: &id,
         origin: &origin,
         summary: "zone journal cut lab-test",
-        now: NOW + 60,
+        now: UnixSeconds::new(NOW + 60),
     };
     let crate::command::CutDecision::Cut(cut) = manager
         .stopped()

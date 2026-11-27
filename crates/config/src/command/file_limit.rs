@@ -4,6 +4,7 @@
 //! save alike.
 
 use std::path::{Path, PathBuf};
+use tadoru_core::Revision;
 
 use dns_proto::Serial;
 
@@ -223,7 +224,7 @@ fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
     for revision in steps.chain([&down.revision]) {
         let row = rows
             .iter()
-            .find(|row| row.revision == Some(*revision))
+            .find(|row| row.revision == Some(Revision::new(*revision)))
             .expect("the row of each step");
         let stored = row.generation.as_ref().expect("a record");
         let record = ConfigGeneration::from_bytes(stored).unwrap();
@@ -359,7 +360,7 @@ fn bound_of(manager: &ConfigManager, files: &FileSet, deletions: &[PathBuf]) -> 
     let current = manager.generations.current().unwrap();
     let next = manager.control.next_revision().unwrap();
     record_bound(
-        next,
+        next.value(),
         current,
         manifest_of(files),
         deletions,

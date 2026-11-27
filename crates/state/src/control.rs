@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState, Revision};
+use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState, Revision, UnixSeconds};
 
 use crate::error::StoreError;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
@@ -451,7 +451,7 @@ pub struct Recorded {
     /// Allocated when the command was recorded, in the same transaction, so a
     /// number is never handed out for a change that was not written down. `None` for a command
     /// that makes no revision, such as an RFC 2136 update ([`ControlStore::record_without_revision`]).
-    pub revision: Option<u64>,
+    pub revision: Option<Revision>,
     pub origin: ChangeOrigin,
     /// What the command asked for, in words, for somebody reading the log.
     pub summary: String,
@@ -469,8 +469,8 @@ pub struct Recorded {
     /// Found by review.
     pub generation: Option<Vec<u8>>,
     /// Seconds since the Unix epoch.
-    pub received_at: i64,
-    pub finished_at: Option<i64>,
+    pub received_at: UnixSeconds,
+    pub finished_at: Option<UnixSeconds>,
     /// What the command changed, by file and by setting, as the applier wrote it down
     /// ([`ControlStore::set_changes`]). Opaque here, as `generation` is. `None` for a row from
     /// before migration 16, for a command that did not get as far as a set of files, and in the
@@ -670,12 +670,37 @@ impl ControlStore {
     /// Record a command and allocate its revision, in one transaction, as
     /// [`ControlStore::record_attempt`] does with [`Again::Never`]: a repeated identifier returns
     /// what its newest attempt recorded, without writing anything.
+    ///
+    /// The time is a [`UnixSeconds`], so a bare number is refused:
+    ///
+    /// ```compile_fail,E0308
+    /// fn takes(
+    ///     ledger: &state::ControlStore,
+    ///     id: &tadoru_core::CommandId,
+    ///     origin: &tadoru_core::ChangeOrigin,
+    /// ) {
+    ///     let _ = ledger.record(id, origin, "a change", 1_000_i64);
+    /// }
+    /// ```
+    ///
+    /// The same call with a time builds:
+    ///
+    /// ```
+    /// fn takes(
+    ///     ledger: &state::ControlStore,
+    ///     id: &tadoru_core::CommandId,
+    ///     origin: &tadoru_core::ChangeOrigin,
+    /// ) {
+    ///     let at = tadoru_core::UnixSeconds::new(1_000);
+    ///     let _ = ledger.record(id, origin, "a change", at);
+    /// }
+    /// ```
     pub fn record(
         &self,
         id: &CommandId,
         origin: &ChangeOrigin,
         summary: &str,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Outcome, StoreError> {
         Ok(
             match self.record_attempt(id, origin, summary, Again::Never, now)? {
@@ -702,7 +727,7 @@ impl ControlStore {
         origin: &ChangeOrigin,
         summary: &str,
         again: Again,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Outcome<Attempt>, StoreError> {
         not_a_record_change(id)?;
         // `#` is kept for the names of attempts, so a name that holds one cannot be chosen: it
@@ -754,7 +779,7 @@ impl ControlStore {
                     origin.actor().map(|actor| truncated(actor, MAX_TEXT)),
                     truncated(summary, MAX_TEXT),
                     CommandState::Received.label(),
-                    now,
+                    now.value(),
                 ],
             )
             .map_err(|error| StoreError::failed("recording a command", &error))?;
@@ -763,7 +788,10 @@ impl ControlStore {
             .commit()
             .map_err(|error| StoreError::failed("committing a command", &error))?;
 
-        Ok(Outcome::Recorded(Attempt { id: name, revision }))
+        Ok(Outcome::Recorded(Attempt {
+            id: name,
+            revision: Revision::new(revision),
+        }))
     }
 
     /// The newest attempt of `id`: the row of `id`, or of an attempt of it
@@ -802,8 +830,8 @@ impl ControlStore {
 
     /// The revision that the next [`ControlStore::record`] gives, read with the same query and
     /// written nowhere. For a dry run, which judges a change as the number that its save gets.
-    pub fn next_revision(&self) -> Result<u64, StoreError> {
-        next_of(&self.lock())
+    pub fn next_revision(&self) -> Result<Revision, StoreError> {
+        next_of(&self.lock()).map(Revision::new)
     }
 
     /// Record a command that makes no revision, at `received`: a change of the records of a zone,
@@ -823,7 +851,7 @@ impl ControlStore {
         origin: &ChangeOrigin,
         summary: &str,
         zones: &[&str],
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Outcome<()>, StoreError> {
         // An ACME record goes through record_acme, with its entry: the prune of the ledger trusts
         // that a row of origin `acme` has one. The match names every origin, so a new one does not
@@ -855,7 +883,7 @@ impl ControlStore {
         summary: &str,
         entry: &AcmeEntry,
         record: &AcmeTxt,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Outcome<()>, StoreError> {
         // The origin of an ACME record alone, so a row with an entry is a row of origin `acme`.
         if !matches!(origin, ChangeOrigin::Acme { .. }) {
@@ -926,7 +954,7 @@ impl ControlStore {
         summary: &str,
         zones: &[&str],
         entry: Option<(&AcmeEntry, &AcmeTxt)>,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Outcome<()>, StoreError> {
         if zones.is_empty() || zones.iter().any(|zone| zone.is_empty()) {
             return Err(StoreError::refused(
@@ -952,7 +980,7 @@ impl ControlStore {
                     origin.actor().map(|actor| truncated(actor, MAX_TEXT)),
                     truncated(summary, MAX_TEXT),
                     CommandState::Received.label(),
-                    now,
+                    now.value(),
                 ],
             )
             .map_err(|error| StoreError::failed("recording a command", &error))?;
@@ -1055,7 +1083,7 @@ impl ControlStore {
         &self,
         id: &CommandId,
         problem: &str,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<(), StoreError> {
         self.fail_letting_go(
             id,
@@ -1077,7 +1105,7 @@ impl ControlStore {
         &self,
         id: &CommandId,
         problem: &str,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<(), StoreError> {
         self.fail_letting_go(
             id,
@@ -1092,7 +1120,7 @@ impl ControlStore {
         &self,
         id: &CommandId,
         problem: &str,
-        now: i64,
+        now: UnixSeconds,
         release: &str,
     ) -> Result<(), StoreError> {
         let mut connection = self.lock();
@@ -1110,7 +1138,7 @@ impl ControlStore {
                     id.as_str(),
                     CommandState::Failed.label(),
                     truncated(problem, MAX_TEXT),
-                    now
+                    now.value()
                 ],
             )
             .map_err(failed)?;
@@ -1223,7 +1251,7 @@ impl ControlStore {
         id: &CommandId,
         state: CommandState,
         problem: Option<&str>,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<(), StoreError> {
         if state == CommandState::Staged {
             return Err(StoreError::Failed {
@@ -1233,7 +1261,7 @@ impl ControlStore {
             });
         }
         let problem = problem.map(|text| truncated(text, MAX_TEXT));
-        let finished = (!state.needs_recovery()).then_some(now);
+        let finished = (!state.needs_recovery()).then_some(now.value());
         self.update(
             id,
             // The stamp of the prune goes with every write of a state, so a terminal state
@@ -1276,7 +1304,7 @@ impl ControlStore {
         id: &CommandId,
         state: CommandState,
         problem: Option<&str>,
-        now: i64,
+        now: UnixSeconds,
         places: &[JournalPlace],
     ) -> Result<(), StoreError> {
         if state.needs_recovery() {
@@ -1331,7 +1359,7 @@ impl ControlStore {
                 // written again is stamped again after its commit.
                 "UPDATE commands SET state = ?2, problem = ?3, finished_at = ?4, \
                  kept_from = NULL WHERE id = ?1",
-                params![id.as_str(), state.label(), problem, now],
+                params![id.as_str(), state.label(), problem, now.value()],
             )
             .map_err(failed)?;
         for (journal, sequence) in rows {
@@ -1440,7 +1468,7 @@ impl ControlStore {
     /// The revision that was served when the command applier made `journal`, or `None` where
     /// nothing is recorded: a journal this ledger did not see made, or one made before the record
     /// existed.
-    pub fn first_revision(&self, journal: [u8; 16]) -> Result<Option<u64>, StoreError> {
+    pub fn first_revision(&self, journal: [u8; 16]) -> Result<Option<Revision>, StoreError> {
         let revision: Option<i64> = self
             .lock()
             .query_row(
@@ -1454,7 +1482,7 @@ impl ControlStore {
             })?;
         revision
             .map(|revision| {
-                u64::try_from(revision).map_err(|_| {
+                u64::try_from(revision).map(Revision::new).map_err(|_| {
                     StoreError::unreadable(
                         "journal_first_revision",
                         "a journal",
@@ -1507,9 +1535,9 @@ impl ControlStore {
         zone: &str,
         base: u64,
         base_checksum: [u8; 32],
-        first_revision: u64,
+        first_revision: Revision,
     ) -> Result<(), StoreError> {
-        let revision = first_revision_row(first_revision)?;
+        let revision = first_revision_row(first_revision.value())?;
         let mut connection = self.lock();
         let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -1555,7 +1583,7 @@ impl ControlStore {
         zone: &str,
         base: u64,
         base_checksum: [u8; 32],
-        first_revision: u64,
+        first_revision: Revision,
         replacement: Replacement,
         freeze_read: FreezeRead,
     ) -> Result<(), StoreError> {
@@ -1583,7 +1611,7 @@ impl ControlStore {
         zone: &str,
         base: u64,
         base_checksum: [u8; 32],
-        first_revision: u64,
+        first_revision: Revision,
         replacement: Replacement,
         freeze_read: FreezeRead,
     ) -> Result<(), StoreError> {
@@ -1604,14 +1632,14 @@ impl ControlStore {
         command: Option<&JournalCommand<'_>>,
         journal: [u8; 16],
         (zone, base, base_checksum): (&str, u64, [u8; 32]),
-        first_revision: u64,
+        first_revision: Revision,
         replacement: Replacement,
         freeze_read: FreezeRead,
     ) -> Result<(), StoreError> {
         if let Some(command) = command {
             not_a_record_change(command.id)?;
         }
-        let revision = first_revision_row(first_revision)?;
+        let revision = first_revision_row(first_revision.value())?;
         let (remake, link) = match replacement {
             Replacement::Cut { from, at } => {
                 if at < base {
@@ -1773,7 +1801,7 @@ impl ControlStore {
                             .map(|actor| truncated(actor, MAX_TEXT)),
                         truncated(command.summary, MAX_TEXT),
                         CommandState::Activated.label(),
-                        command.now,
+                        command.now.value(),
                     ],
                 )
                 .map_err(|error| StoreError::failed("recording a command", &error))?;
@@ -2025,7 +2053,7 @@ impl ControlStore {
                 .map_err(|_| unreadable("a journal id that is not 16 octets"))?;
             let row = journal_row(&journal, raw)?;
             let first_revision = revision
-                .map(u64::try_from)
+                .map(|revision| u64::try_from(revision).map(Revision::new))
                 .transpose()
                 .map_err(|_| unreadable("a negative first revision"))?;
             let replaces = match (replaces, point) {
@@ -2058,8 +2086,24 @@ impl ControlStore {
     /// out of a table that only grows, and reading a page of the newest rows
     /// and looking through it stops finding the answer as soon as the log is
     /// longer than the page. Found by review.
-    pub fn by_revision(&self, revision: u64) -> Result<Option<Recorded>, StoreError> {
-        let Ok(revision) = i64::try_from(revision) else {
+    ///
+    /// The revision is a [`Revision`], so a bare number is refused:
+    ///
+    /// ```compile_fail,E0308
+    /// fn takes(ledger: &state::ControlStore) {
+    ///     let _ = ledger.by_revision(7_u64);
+    /// }
+    /// ```
+    ///
+    /// The same call with a revision builds:
+    ///
+    /// ```
+    /// fn takes(ledger: &state::ControlStore) {
+    ///     let _ = ledger.by_revision(tadoru_core::Revision::new(7));
+    /// }
+    /// ```
+    pub fn by_revision(&self, revision: Revision) -> Result<Option<Recorded>, StoreError> {
+        let Ok(revision) = i64::try_from(revision.value()) else {
             return Ok(None);
         };
         self.lock()
@@ -2132,7 +2176,7 @@ impl ControlStore {
     /// The newest revision whose command activated, or `None` where no revision ever ran. A start
     /// with no pointer asks it: a ledger that ran a revision lost its pointer, and one that never
     /// ran one holds only the attempts of a first start.
-    pub fn last_activated(&self) -> Result<Option<u64>, StoreError> {
+    pub fn last_activated(&self) -> Result<Option<Revision>, StoreError> {
         let highest: Option<i64> = self
             .lock()
             .query_row(
@@ -2143,7 +2187,7 @@ impl ControlStore {
             .map_err(|error| StoreError::failed("reading the last activated revision", &error))?;
         highest
             .map(|revision| {
-                u64::try_from(revision).map_err(|_| {
+                u64::try_from(revision).map(Revision::new).map_err(|_| {
                     StoreError::unreadable("commands", "the revisions", "a negative revision")
                 })
             })
@@ -2160,7 +2204,7 @@ impl ControlStore {
     /// both pages, so it moves no row of a later page.
     pub fn revisions(
         &self,
-        before: Option<u64>,
+        before: Option<Revision>,
         limit: usize,
     ) -> Result<Vec<Recorded>, StoreError> {
         let connection = self.lock();
@@ -2169,7 +2213,7 @@ impl ControlStore {
             // A number past what SQLite holds is above every revision, which is the first page.
             Some(before) => (
                 REVISIONS_BEFORE,
-                Some(i64::try_from(before).unwrap_or(i64::MAX)),
+                Some(i64::try_from(before.value()).unwrap_or(i64::MAX)),
             ),
             None => (REVISIONS, None),
         };
@@ -2188,7 +2232,7 @@ impl ControlStore {
     /// time, its outcome and its revision, where it made one. A DHCP server renews a name every few
     /// seconds, and those rows would push what an operator did off the page. A change of records
     /// through the API stays, with no revision.
-    pub fn audit(&self, since: i64, limit: usize) -> Result<Vec<Recorded>, StoreError> {
+    pub fn audit(&self, since: UnixSeconds, limit: usize) -> Result<Vec<Recorded>, StoreError> {
         let connection = self.lock();
         let mut statement = connection
             .prepare(AUDIT)
@@ -2196,7 +2240,7 @@ impl ControlStore {
 
         let rows = statement
             .query_map(
-                params![since, limit.min(MAX_AUDIT_ROWS) as i64],
+                params![since.value(), limit.min(MAX_AUDIT_ROWS) as i64],
                 row_to_recorded,
             )
             .map_err(|error| StoreError::failed("reading the audit trail", &error))?;
@@ -2256,7 +2300,7 @@ pub struct ZoneJournal {
     pub journal: [u8; 16],
     pub row: JournalRow,
     /// The revision served when the applier made it, where the ledger holds it.
-    pub first_revision: Option<u64>,
+    pub first_revision: Option<Revision>,
     /// The journal that it replaces, and the point of the cut, which is 0 for a remake.
     pub replaces: Option<([u8; 16], u64)>,
 }
@@ -2457,7 +2501,7 @@ impl JournalPlace {
 
 /// What `record` did, and with `()` in place of the revision, what `record_without_revision` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Outcome<T = u64> {
+pub enum Outcome<T = Revision> {
     /// Written down: with this revision allocated by `record`, and with `()` by
     /// `record_without_revision`.
     Recorded(T),
@@ -2471,7 +2515,7 @@ pub enum Outcome<T = u64> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attempt {
     pub id: CommandId,
-    pub revision: u64,
+    pub revision: Revision,
 }
 
 /// The entry of command `id` from the columns of its row of `acme_records`.
@@ -2545,7 +2589,7 @@ pub struct JournalCommand<'a> {
     /// What it did, as the audit log shows it.
     pub summary: &'a str,
     /// When it ran, in seconds since 1970. The row is received and finished then.
-    pub now: i64,
+    pub now: UnixSeconds,
 }
 
 /// The names and states of the rows of `id` and of its attempts, newest first: `id` itself, and
@@ -2738,7 +2782,7 @@ fn build(
     };
     let revision = match revision.map(u64::try_from) {
         None => None,
-        Some(Ok(revision)) => Some(revision),
+        Some(Ok(revision)) => Some(Revision::new(revision)),
         Some(Err(_)) => {
             return Err(StoreError::unreadable(
                 "commands",
@@ -2756,8 +2800,8 @@ fn build(
         state,
         problem,
         generation,
-        received_at,
-        finished_at,
+        received_at: UnixSeconds::new(received_at),
+        finished_at: finished_at.map(UnixSeconds::new),
         changes,
     })
 }

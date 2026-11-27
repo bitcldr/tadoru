@@ -11,6 +11,7 @@ use super::stub_patch::{
 use super::*;
 use crate::command::convert::{ConvertLists, ConvertZone, Target, convert_lists};
 use crate::error::Rule;
+use tadoru_core::{Revision, UnixSeconds};
 
 /// A primary of `example.test` that takes no update, with a key and a table that a stub drops.
 const PRIMARY: &str = "name = \"example.test\"\nkind = \"primary\"\n# the lifetime of a new record\n\
@@ -431,7 +432,7 @@ fn a_new_id_with_a_trace_is_refused_and_writes_nothing() {
         ("a journal that the ledger records", |_dir, manager| {
             manager
                 .control
-                .record_journal([7; 16], "example-two", 0, [0; 32], 1)
+                .record_journal([7; 16], "example-two", 0, [0; 32], Revision::new(1))
                 .unwrap();
         }),
         ("a journal file in the state root", |dir, _manager| {
@@ -449,7 +450,7 @@ fn a_new_id_with_a_trace_is_refused_and_writes_nothing() {
                 on: state::StatedOn::Gone,
                 stated: state::Stated::NotFrozen,
                 actor: "uid:1000",
-                now: 105,
+                now: UnixSeconds::new(105),
             };
             manager
                 .control

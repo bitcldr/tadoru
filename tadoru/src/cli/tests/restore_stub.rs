@@ -7,6 +7,7 @@
 
 use super::*;
 use dns_proto::Serial;
+use tadoru_core::Revision;
 
 /// A stub of `corp.example` that learns its servers from one primary.
 const STUB: &str = "name = \"corp.example\"\nkind = \"stub\"\nprimaries = [\"192.0.2.9\"]\n";
@@ -94,7 +95,7 @@ fn leave(roots: &Roots, trace: Trace) {
         }
         Trace::Ledger => state::ControlStore::open(&roots.state.path)
             .unwrap()
-            .record_journal([0x31; 16], "corp", 0, [0; 32], 1)
+            .record_journal([0x31; 16], "corp", 0, [0; 32], Revision::new(1))
             .unwrap(),
         Trace::Stray => rusqlite::Connection::open(roots.state.path.join("control.sqlite"))
             .unwrap()

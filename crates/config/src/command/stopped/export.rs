@@ -146,6 +146,7 @@ pub fn zone_at_head(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use tadoru_core::UnixSeconds;
 
     use super::*;
     use crate::command::journal::updates::tests::{
@@ -398,7 +399,9 @@ mod tests {
             let origin = tadoru_core::ChangeOrigin::Api {
                 user: "operator".into(),
             };
-            store.record(&id, &origin, "left staged", 300).unwrap();
+            store
+                .record(&id, &origin, "left staged", UnixSeconds::new(300))
+                .unwrap();
             store.stage(&id, b"a generation").unwrap();
         }
         let refused = at_head(&dir, &ours()).expect_err("a staged command");

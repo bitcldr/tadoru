@@ -213,6 +213,8 @@ impl ControlStore {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use tadoru_core::{Revision, UnixSeconds};
+
     use super::*;
 
     const ZONE: &str = "example-test";
@@ -282,7 +284,9 @@ mod tests {
     #[test]
     fn a_healthy_ledger_holds_no_unmatched_history() {
         let (_dir, store) = ledger();
-        store.record_journal(id(1), ZONE, 0, [0; 32], 1).unwrap();
+        store
+            .record_journal(id(1), ZONE, 0, [0; 32], Revision::new(1))
+            .unwrap();
         command(&store, "u1", &[ZONE]);
         place(&store, "u1", id(1), 1);
         store
@@ -291,7 +295,7 @@ mod tests {
                 ZONE,
                 0,
                 [0; 32],
-                1,
+                Revision::new(1),
                 super::super::Replacement::Cut { from: id(1), at: 1 },
                 super::super::FreezeRead::Read,
             )
@@ -302,7 +306,7 @@ mod tests {
                 ZONE,
                 0,
                 [0; 32],
-                1,
+                Revision::new(1),
                 super::super::Replacement::Remake { from: Some(id(9)) },
                 super::super::FreezeRead::Unread,
             )
@@ -340,7 +344,9 @@ mod tests {
         ];
         for (at, source) in sources.iter().enumerate() {
             let (_dir, store) = ledger();
-            store.record_journal(id(1), ZONE, 0, [0; 32], 1).unwrap();
+            store
+                .record_journal(id(1), ZONE, 0, [0; 32], Revision::new(1))
+                .unwrap();
             run(&store, source);
             assert_eq!(
                 one(&store),
@@ -375,7 +381,7 @@ mod tests {
                     on: super::super::StatedOn::Read,
                     stated: super::super::Stated::NotFrozen,
                     actor: "uid:1000",
-                    now: 10,
+                    now: UnixSeconds::new(10),
                 })
                 .unwrap();
             let found = one(&store);
@@ -402,7 +408,7 @@ mod tests {
                     zone,
                     0,
                     [0; 32],
-                    1,
+                    Revision::new(1),
                     super::super::Replacement::Cut { from: id(7), at: 2 },
                     super::super::FreezeRead::Unread,
                 )

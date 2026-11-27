@@ -12,6 +12,7 @@
 //! stops it, which keeps rows longer.
 
 use std::time::Instant;
+use tadoru_core::UnixSeconds;
 
 use super::prune_rounds::{Batch, HoldPhase, Marked, PruneFailure};
 use crate::command::ConfigManager;
@@ -66,7 +67,7 @@ impl ConfigManager {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get_or_insert_with(|| state::LedgerFrame {
-                wall: clock(),
+                wall: UnixSeconds::new(clock()),
                 at: timer(),
             });
         #[cfg(test)]

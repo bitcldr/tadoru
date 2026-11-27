@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::time::{Duration, Instant};
+use tadoru_core::UnixSeconds;
 
 use tadoru_core::acme::{AcmeOutcome, acme_id};
 use tadoru_core::{ChangeOrigin, CommandId};
@@ -65,13 +66,24 @@ fn a_pruned_update_leaves_the_highest_sequence_and_the_journal_replays() {
     assert_eq!(next.len(), 1);
     assert_eq!(next[0].journal, place.journal);
     assert_eq!(next[0].sequence, place.sequence + 1, "no freed place");
-    let commands = manager.control.audit(0, 1_000).unwrap().len();
+    let commands = manager
+        .control
+        .audit(UnixSeconds::new(0), 1_000)
+        .unwrap()
+        .len();
     drop(manager);
 
     let (manager, _live, replayed) = restarted(&dir);
     assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
     assert!(manager.control.unfinished().unwrap().is_empty());
-    assert_eq!(manager.control.audit(0, 1_000).unwrap().len(), commands);
+    assert_eq!(
+        manager
+            .control
+            .audit(UnixSeconds::new(0), 1_000)
+            .unwrap()
+            .len(),
+        commands
+    );
 }
 
 /// After the prune, a journal cut short below the highest sequence that the ledger keeps reads as

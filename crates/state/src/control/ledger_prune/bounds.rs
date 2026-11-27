@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::time::Instant;
+use tadoru_core::UnixSeconds;
 
 use super::super::ControlStore;
 use super::batch::{KEEP, WALL, frame, kept_from, later, past_hold, present, stamp};
@@ -270,7 +271,7 @@ fn the_batch_holds_at_the_bounds_of_an_i64() {
     let (_dir, store) = fresh();
     let start = Instant::now();
     let near = LedgerFrame {
-        wall: i64::MAX - 100,
+        wall: UnixSeconds::new(i64::MAX - 100),
         at: start,
     };
     command(
@@ -297,7 +298,7 @@ fn the_batch_holds_at_the_bounds_of_an_i64() {
 
     let (_dir, store) = fresh();
     let low = LedgerFrame {
-        wall: i64::MIN,
+        wall: UnixSeconds::new(i64::MIN),
         at: start,
     };
     command(
@@ -393,16 +394,22 @@ fn a_finished_move_of_the_witness_is_audited_and_then_pruned() {
     for (name, kept) in [("witness:old", cutoff - 1), ("witness:at", cutoff)] {
         let id = CommandId::new(name).unwrap();
         store
-            .record_without_revision(&id, &origin, "move the serial", &["a-test"], 1)
+            .record_without_revision(
+                &id,
+                &origin,
+                "move the serial",
+                &["a-test"],
+                UnixSeconds::new(1),
+            )
             .unwrap();
         store
-            .set_state(&id, CommandState::Activated, None, 2)
+            .set_state(&id, CommandState::Activated, None, UnixSeconds::new(2))
             .unwrap();
         stamp(&store, name, Some(kept));
     }
     let audited = |store: &ControlStore| -> Vec<String> {
         let mut ids: Vec<String> = store
-            .audit(0, 10)
+            .audit(UnixSeconds::new(0), 10)
             .unwrap()
             .into_iter()
             .map(|row| row.id.to_string())
@@ -501,7 +508,7 @@ fn the_prune_keeps_a_statement_of_a_freeze_state() {
             on: crate::control::StatedOn::Read,
             stated: crate::control::Stated::NotFrozen,
             actor: "uid:1000",
-            now: 1,
+            now: UnixSeconds::new(1),
         })
         .unwrap();
     stamp(&store, "stated", Some(cutoff - 30 * 86_400));

@@ -8,6 +8,7 @@ use super::waits::lab_transactions;
 use super::waits::{add_lab, edit_lab, example_waiting, lab, waiting};
 use super::*;
 use dns_proto::Serial;
+use tadoru_core::UnixSeconds;
 
 /// The wall clock of the moves of a test of three steps.
 #[cfg(debug_assertions)]
@@ -38,7 +39,7 @@ fn a_static_zone_gets_its_first_journal_from_its_move() {
     assert_eq!(served(&live, "lab-test").0, 2);
     assert_eq!(lab_transactions(&dir), [(1, 2)]);
     assert_eq!(manager.witness().run_serial_moves(NOW + 160), []);
-    let audit = manager.control.audit(0, 20).unwrap();
+    let audit = manager.control.audit(UnixSeconds::new(0), 20).unwrap();
     let rows: Vec<_> = audit
         .iter()
         .filter(|row| matches!(row.origin, tadoru_core::ChangeOrigin::Witness { .. }))

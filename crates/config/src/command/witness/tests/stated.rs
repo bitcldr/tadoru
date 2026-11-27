@@ -6,6 +6,7 @@ use super::freeze::{ahead_by_five, example_journal, remade, seeded_pair};
 use super::*;
 use crate::command::witness::freeze::ReplacedBy;
 use crate::command::witness::{MoveOutcome, STOP_FREEZE_UNCERTAIN};
+use tadoru_core::{Revision, UnixSeconds};
 
 /// How a test states the freeze state of a zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,7 +64,7 @@ pub(super) fn stated_in(
         on,
         stated: state::Stated::NotFrozen,
         actor: "uid:1000",
-        now: NOW + 70,
+        now: UnixSeconds::new(NOW + 70),
     };
     match settle {
         Settle::None => {}
@@ -383,7 +384,7 @@ fn the_walk_ends_at_a_journal_that_a_statement_binds() {
         let mut ids = vec![[next; 16]];
         manager
             .control
-            .record_journal([next; 16], "chain-test", 0, [0; 32], 1)
+            .record_journal([next; 16], "chain-test", 0, [0; 32], Revision::new(1))
             .unwrap();
         for (remake, reading, stated) in links {
             next = next.wrapping_add(1);
@@ -394,7 +395,15 @@ fn the_walk_ends_at_a_journal_that_a_statement_binds() {
             };
             manager
                 .control
-                .record_replacement([next; 16], "chain-test", 0, [0; 32], 1, replacement, Unread)
+                .record_replacement(
+                    [next; 16],
+                    "chain-test",
+                    0,
+                    [0; 32],
+                    Revision::new(1),
+                    replacement,
+                    Unread,
+                )
                 .unwrap();
             let text = reading.map(|reading| match reading {
                 Read => "read",

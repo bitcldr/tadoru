@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
+use tadoru_core::{Revision, UnixSeconds};
 
 use dns_proto::{Rcode, Serial};
 use state::{JournalPlace, Outcome};
@@ -1128,7 +1129,7 @@ impl ConfigManager {
                 &command.origin,
                 &summary,
                 &[id.as_str()],
-                now,
+                UnixSeconds::new(now),
             ),
             Writer::Acme(record) => self.control.record_acme(
                 &command.id,
@@ -1136,7 +1137,7 @@ impl ConfigManager {
                 &summary,
                 &record.entry(),
                 &record.txt(),
-                now,
+                UnixSeconds::new(now),
             ),
         };
         match recorded.map_err(CommandError::from)? {
@@ -1163,18 +1164,23 @@ impl ConfigManager {
             };
             match writer {
                 Writer::Acme(record) if !removal(record) => {
-                    self.control.fail_unwritten(&command.id, &problem, now)
+                    self.control
+                        .fail_unwritten(&command.id, &problem, UnixSeconds::new(now))
                 }
                 Writer::Acme(record)
                     if matches!(failure, UpdateFailed::Refused { .. })
                         && super::acme::proves(record, &self.control)
                             .map_err(CommandError::from)? =>
                 {
-                    self.control.fail_releasing(&command.id, &problem, now)
+                    self.control
+                        .fail_releasing(&command.id, &problem, UnixSeconds::new(now))
                 }
-                _ => self
-                    .control
-                    .set_state(&command.id, CommandState::Failed, Some(&problem), now),
+                _ => self.control.set_state(
+                    &command.id,
+                    CommandState::Failed,
+                    Some(&problem),
+                    UnixSeconds::new(now),
+                ),
             }
             .map_err(CommandError::from)?;
         }
@@ -1383,7 +1389,12 @@ impl ConfigManager {
             .map_err(UpdateFailed::from_update)?;
         if applied.change.is_empty() {
             self.control
-                .set_state(&command.id, CommandState::Activated, None, now)
+                .set_state(
+                    &command.id,
+                    CommandState::Activated,
+                    None,
+                    UnixSeconds::new(now),
+                )
                 .map_err(CommandError::from)?;
             return Ok(UpdateDone::Unchanged);
         }
@@ -1512,7 +1523,7 @@ impl ConfigManager {
                 &command.id,
                 CommandState::Activated,
                 None,
-                now,
+                UnixSeconds::new(now),
                 &[place],
             )
         };
@@ -3860,7 +3871,7 @@ impl ConfigManager {
                 id.as_str(),
                 header.base,
                 header.base_checksum,
-                revision,
+                Revision::new(revision),
             )
             .map_err(CommandError::from)?;
         let journal = Journal::place(&zones_dir, id)
@@ -4178,7 +4189,7 @@ impl ConfigManager {
                 id.as_str(),
                 header.base,
                 header.base_checksum,
-                revision,
+                Revision::new(revision),
                 state::Replacement::Remake {
                     from: Some(current),
                 },

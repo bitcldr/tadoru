@@ -5,6 +5,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::time::{Duration, Instant};
+use tadoru_core::UnixSeconds;
 
 use super::restore_era::archive_with_no_ledger;
 #[cfg(debug_assertions)]
@@ -76,7 +77,7 @@ fn first_process(root: &Path, tags: &[&str]) -> state::LedgerCounts {
     let control = state::ControlStore::open(root).unwrap();
     let start = Instant::now();
     let frame = state::LedgerFrame {
-        wall: WALL,
+        wall: UnixSeconds::new(WALL),
         at: start,
     };
     let first = control.ledger_batch(frame, &|| start).unwrap();

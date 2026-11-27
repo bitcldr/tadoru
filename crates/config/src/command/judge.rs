@@ -196,6 +196,7 @@ impl crate::command::Locked<'_> {
                 })
                 .ok()
                 .flatten()
+                .map(tadoru_core::Revision::value)
         };
         // The chain of a zone under the parent, for `generation::marks::marks`: `None`
         // where the zone has no anchor, and the reason where the ledger cannot answer.

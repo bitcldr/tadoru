@@ -450,6 +450,7 @@ pub(super) const MIGRATION_12: &str = "
 #[allow(clippy::unwrap_used)]
 pub(super) mod tests {
     use rusqlite::Connection;
+    use tadoru_core::UnixSeconds;
 
     use super::super::{ControlStore, Durability, FILE, MIGRATIONS, hex, open};
     use tadoru_core::{CommandId, CommandState};
@@ -1146,7 +1147,7 @@ pub(super) mod tests {
         let run = |sql: &str| store.lock_for_tests().execute(sql, [&pending]);
         let id = CommandId::new(pending.clone()).unwrap();
         let error = store
-            .set_state(&id, CommandState::Failed, Some("x"), 200)
+            .set_state(&id, CommandState::Failed, Some("x"), UnixSeconds::new(200))
             .unwrap_err();
         assert!(error.to_string().contains(FOLLOWS), "{error}");
         nothing_moves_a_pending_command(&store, &id);
@@ -1274,7 +1275,7 @@ pub(super) mod tests {
         }
         assert!(
             store
-                .set_state(&id, CommandState::Failed, Some("x"), 300)
+                .set_state(&id, CommandState::Failed, Some("x"), UnixSeconds::new(300))
                 .is_err()
         );
         assert_eq!(state_of(&store, &pending), "activated");
@@ -1314,14 +1315,24 @@ pub(super) mod tests {
     fn nothing_moves_a_pending_command(store: &ControlStore, id: &CommandId) {
         assert!(
             store
-                .set_state(id, CommandState::Activated, None, 200)
+                .set_state(id, CommandState::Activated, None, UnixSeconds::new(200))
                 .is_err()
         );
         assert!(store.stage(id, b"generation").is_err());
-        assert!(store.fail_unwritten(id, "x", 200).is_err());
         assert!(
             store
-                .finish_in_journals(id, CommandState::Activated, None, 200, &[])
+                .fail_unwritten(id, "x", UnixSeconds::new(200))
+                .is_err()
+        );
+        assert!(
+            store
+                .finish_in_journals(
+                    id,
+                    CommandState::Activated,
+                    None,
+                    UnixSeconds::new(200),
+                    &[]
+                )
                 .is_err()
         );
         assert_eq!(state_of(store, id.as_str()), "received");

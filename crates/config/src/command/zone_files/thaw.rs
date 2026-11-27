@@ -7,6 +7,7 @@
 //! without the thaw appends it from the record of the generation (`ConfigGeneration::thaws`).
 
 use std::path::{Path, PathBuf};
+use tadoru_core::Revision;
 
 use dns_proto::Serial;
 use tadoru_core::ChangeOrigin;
@@ -1230,7 +1231,10 @@ impl ConfigManager {
         };
         // A cut or a remake of the zone that the ledger records since the thaw: the operator made a
         // journal that the zone can use.
-        if current.replaces.is_some() && current.first_revision.is_some_and(|made| made >= revision)
+        if current.replaces.is_some()
+            && current
+                .first_revision
+                .is_some_and(|made| made >= Revision::new(revision))
         {
             return true;
         }

@@ -7,6 +7,7 @@
 //! (`zone::journal::Outline::state`).
 
 use state::Outcome;
+use tadoru_core::UnixSeconds;
 use tadoru_core::{ChangeOrigin, CommandState};
 use zone::journal::Frozen;
 
@@ -159,9 +160,16 @@ impl ConfigManager {
         now: i64,
     ) -> Result<(), CommandError> {
         // As `refuse_on` records a refused key: a row with no revision and no zone, failed at once.
-        if let Outcome::Recorded(_) = self.control.record(id, origin, summary, now)? {
+        if let Outcome::Recorded(_) =
             self.control
-                .set_state(id, CommandState::Failed, Some(problem), now)?;
+                .record(id, origin, summary, UnixSeconds::new(now))?
+        {
+            self.control.set_state(
+                id,
+                CommandState::Failed,
+                Some(problem),
+                UnixSeconds::new(now),
+            )?;
         }
         Ok(())
     }
@@ -328,10 +336,13 @@ impl ConfigManager {
         let serial = self.served_at_files(zone, revision)?.soa().serial;
 
         let summary = format!("zone freeze {zone} at serial {serial}");
-        match self
-            .control
-            .record_without_revision(&id, &origin, &summary, &[zone.as_str()], now)?
-        {
+        match self.control.record_without_revision(
+            &id,
+            &origin,
+            &summary,
+            &[zone.as_str()],
+            UnixSeconds::new(now),
+        )? {
             Outcome::Recorded(()) => {}
             Outcome::AlreadyRecorded(_) => {
                 return Err(refused(
@@ -342,10 +353,12 @@ impl ConfigManager {
             }
         }
         let fail = |problem: String| -> CommandError {
-            match self
-                .control
-                .set_state(&id, CommandState::Failed, Some(&problem), now)
-            {
+            match self.control.set_state(
+                &id,
+                CommandState::Failed,
+                Some(&problem),
+                UnixSeconds::new(now),
+            ) {
                 Ok(()) => refused(self, zone, &problem),
                 Err(error) => CommandError::from(error),
             }
@@ -419,8 +432,13 @@ impl ConfigManager {
         // row takes its place alone, and the recovery of the next start finishes the row from the
         // journal by its digest.
         let finished = || {
-            self.control
-                .finish_in_journals(&id, CommandState::Activated, None, now, &[place])
+            self.control.finish_in_journals(
+                &id,
+                CommandState::Activated,
+                None,
+                UnixSeconds::new(now),
+                &[place],
+            )
         };
         if let Err(error) = finished().or_else(|_| finished()) {
             self.control

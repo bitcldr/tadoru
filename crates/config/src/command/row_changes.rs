@@ -239,6 +239,7 @@ fn rewritten_paths(payload: &Payload) -> Option<BTreeSet<PathBuf>> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use std::path::Path;
+    use tadoru_core::Revision;
 
     use tadoru_core::CommandState;
 
@@ -527,7 +528,7 @@ mod tests {
         };
         let row = manager
             .control
-            .by_revision(applied.revision)
+            .by_revision(Revision::new(applied.revision))
             .unwrap()
             .unwrap();
         let changes = Changes::from_text(&row.changes.unwrap()).unwrap();

@@ -14,7 +14,7 @@
 
 use dns_proto::Serial;
 use rusqlite::params;
-use tadoru_core::{ChangeOrigin, CommandId, CommandState};
+use tadoru_core::{ChangeOrigin, CommandId, CommandState, UnixSeconds};
 
 use super::{ControlStore, MAX_TEXT, Outcome, not_a_record_change, read_one, truncated};
 use crate::error::StoreError;
@@ -109,7 +109,7 @@ pub struct FreezeStating<'a> {
     /// Who stated it: `uid:<n>`.
     pub actor: &'a str,
     /// When, in seconds since 1970.
-    pub now: i64,
+    pub now: UnixSeconds,
 }
 
 /// A statement as the ledger holds it, with the state of its command.
@@ -122,7 +122,7 @@ pub struct FreezeStatement {
     pub on: StatedOn,
     pub stated: Stated,
     pub actor: String,
-    pub at: i64,
+    pub at: UnixSeconds,
     /// The state of its command: `activated` for a statement that holds.
     pub state: CommandState,
 }
@@ -179,7 +179,7 @@ impl ControlStore {
                 statement.zone
             ),
         };
-        let finished = (state == CommandState::Activated).then_some(statement.now);
+        let finished = (state == CommandState::Activated).then_some(statement.now.value());
         let mut connection = self.lock();
         let transaction = connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
@@ -197,7 +197,7 @@ impl ControlStore {
                     truncated(statement.actor, MAX_TEXT),
                     truncated(&summary, MAX_TEXT),
                     state.label(),
-                    statement.now,
+                    statement.now.value(),
                     finished,
                 ],
             )
@@ -222,7 +222,7 @@ impl ControlStore {
                     statement.stated.label(),
                     statement.stated.serial(),
                     truncated(statement.actor, MAX_TEXT),
-                    statement.now,
+                    statement.now.value(),
                 ],
             )
             .map_err(failed)?;
@@ -322,7 +322,7 @@ impl ControlStore {
                 on,
                 stated,
                 actor,
-                at,
+                at: UnixSeconds::new(at),
                 state,
             })
         })
@@ -357,7 +357,7 @@ mod tests {
             on: StatedOn::Read,
             stated,
             actor: "uid:1000",
-            now: 50,
+            now: UnixSeconds::new(50),
         }
     }
 
@@ -555,7 +555,7 @@ mod tests {
         let row = store.get(&command).unwrap().unwrap();
         assert_eq!(
             (row.state, row.finished_at),
-            (CommandState::Activated, Some(50))
+            (CommandState::Activated, Some(UnixSeconds::new(50)))
         );
         assert_eq!(
             row.summary,

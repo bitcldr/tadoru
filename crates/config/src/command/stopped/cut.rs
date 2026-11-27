@@ -2,6 +2,7 @@
 //! zone takes a cut of its current journal. It also decides the point, and what the cut names.
 
 use tadoru_core::CommandId;
+use tadoru_core::Revision;
 
 use super::remake::{JournalCommandError, Prepared, Read, Work, hex};
 use crate::command::StoppedHandle;
@@ -564,7 +565,7 @@ impl ConfigManager {
                 zone.as_str(),
                 cut.base,
                 cut.base_checksum,
-                cut.revision,
+                Revision::new(cut.revision),
                 state::Replacement::Cut {
                     from: cut.from,
                     at: cut.at,
