@@ -4092,3 +4092,127 @@ async fn a_source_that_leaves_is_forgotten_by_the_warnings() {
     bench.until(|bench| !warned(bench)).await;
     sweeping.abort();
 }
+
+/// Each of the eight lines of the sweep that live in `refresh::sweep` keeps the target
+/// `blocklist_sources::refresh`, the target of the module that held them, which a filter of the
+/// log and an operator read. Each step is run with what makes it write its line: an overtaken
+/// pass, a file of a revision that no longer runs, a deadline, a configuration that moved on, a
+/// write that failed and one that did not finish, the files of a source that left, and a deletion
+/// that did not finish. Break: drop `target: "blocklist_sources::refresh"` from any one of the
+/// eight, and its line reads `blocklist_sources::refresh::sweep`.
+#[tokio::test]
+async fn the_lines_of_the_steps_of_the_sweep_have_the_target_of_refresh() {
+    // A second subscriber that never goes, so the capture below decides each line it meets,
+    // as `store::tests::logging` does.
+    static BESIDE: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+    BESIDE.get_or_init(|| tracing::Dispatch::new(tracing::subscriber::NoSubscriber::new()));
+    let ended_task = || async {
+        let task = tokio::spawn(std::future::pending::<()>());
+        task.abort();
+        task.await.expect_err("an aborted task")
+    };
+    let (unwritten, undeleted) = (ended_task().await, ended_task().await);
+
+    let bench = Bench::new(&path_source("a"), None);
+    let snapshot = bench.live.snapshot();
+    let source = snapshot.blocking.sources()[0].clone();
+    let limits = snapshot.blocking.limits_for(&source);
+    let running = snapshot.revision;
+    drop(snapshot);
+    let next_reads = ArcSwap::from_pointee(NextReads::default());
+    let warned = Warned::default();
+    let mut due = sweep::Due::new();
+    let kept = crate::store::tests::Kept::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(kept.clone())
+        .with_max_level(tracing::Level::DEBUG)
+        .with_ansi(false)
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        let overtaken = Err(Unread {
+            why: NotTheFile::Overtaken {
+                revision: Revision::new(running),
+            },
+            lasting: false,
+        });
+        let settled = sweep::settled(
+            &bench.live,
+            running,
+            overtaken,
+            &source,
+            limits,
+            &mut due,
+            &next_reads,
+        );
+        assert!(settled.is_none());
+        let unread = Err(Unread {
+            why: NotTheFile::Absent {
+                revision: Revision::new(running),
+                path: PathBuf::from("blocklists/a.txt"),
+            },
+            lasting: true,
+        });
+        let settled = sweep::settled(
+            &bench.live,
+            running + 1,
+            unread,
+            &source,
+            limits,
+            &mut due,
+            &next_reads,
+        );
+        assert!(settled.is_none());
+        let outcome = Outcome::NoFile(String::from("revision 1 holds no file"));
+        let snapshot = bench.live.snapshot();
+        sweep::scheduled(
+            &source,
+            &snapshot.blocking,
+            &outcome,
+            limits,
+            running,
+            &mut due,
+            &next_reads,
+        );
+        drop(snapshot);
+        let moved = gate::Limits {
+            rules: limits.rules + 1,
+            ..limits
+        };
+        let current = sweep::made_current(
+            &bench.live,
+            &bench.held,
+            &source,
+            moved,
+            &outcome,
+            &mut None,
+            &warned,
+        );
+        assert!(!current);
+        sweep::said_written(Ok(Err(Problem::TooLarge { bytes: 2, limit: 1 })));
+        sweep::said_written(Err(unwritten));
+        sweep::forgotten(
+            Ok(vec![Bench::id("left")]),
+            &[],
+            &mut due,
+            &next_reads,
+            &warned,
+        );
+        sweep::forgotten(Err(undeleted), &[], &mut due, &next_reads, &warned);
+    });
+    let log = kept.text();
+    for line in [
+        "DEBUG blocklist_sources::refresh: a revision went in force before the download of a list \
+         started",
+        "DEBUG blocklist_sources::refresh: a list file of a revision that no longer runs did not \
+         read",
+        "DEBUG blocklist_sources::refresh: when this blocklist source is read again",
+        "DEBUG blocklist_sources::refresh: a source finished after the configuration moved on",
+        " WARN blocklist_sources::refresh: the record of blocklist attempts was not written",
+        " WARN blocklist_sources::refresh: writing the record of blocklist attempts did not finish",
+        " INFO blocklist_sources::refresh: a blocklist source left the configuration",
+        " WARN blocklist_sources::refresh: deleting the files of sources that left did not finish",
+    ] {
+        assert!(log.contains(line), "no line {line:?} in {log}");
+    }
+    assert!(!log.contains("blocklist_sources::refresh::sweep"), "{log}");
+}
