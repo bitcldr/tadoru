@@ -9,6 +9,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use tadoru_core::CommandState;
 
@@ -48,7 +49,7 @@ fn serves(live: &Live, owner: &str) -> bool {
 fn row_of(manager: &ConfigManager, sent: &RecordSubmission) -> Option<state::RecordChange> {
     manager
         .control
-        .stored_record_change(&sent.key(), 300)
+        .stored_record_change(&sent.key(), UnixSeconds::new(300))
         .unwrap()
 }
 

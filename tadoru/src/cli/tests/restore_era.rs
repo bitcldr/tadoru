@@ -32,7 +32,7 @@ fn request(octet: u8, fingerprint: u8) -> state::RecordRequest<'static> {
         caller: "alice",
         fingerprint: [fingerprint; 32],
         precondition: None,
-        revision: 4,
+        revision: Revision::new(4),
         zone: "a-test",
         user: "operator",
         summary: "zone records",
@@ -77,8 +77,8 @@ fn start(
     control.start_record_change(
         &request(octet, fingerprint),
         &WIDE,
-        &state::JournalBases::new(4),
-        NOW,
+        &state::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(NOW),
         |_| build,
     )
 }
@@ -101,7 +101,7 @@ fn three_rows(root: &Path) {
         panic!("no start of key 3")
     };
     control
-        .settle_record_change(&key(3), &command, NOW, |_| {
+        .settle_record_change(&key(3), &command, UnixSeconds::new(NOW), |_| {
             state::RecordSettlement::Applied {
                 version: None,
                 body: state::AnswerBody::new(b"{}".to_vec()).unwrap(),
@@ -131,7 +131,7 @@ fn each_key_answers(root: &Path) {
     for octet in [1, 2, 3] {
         assert!(
             control
-                .stored_record_change(&key(octet), NOW)
+                .stored_record_change(&key(octet), UnixSeconds::new(NOW))
                 .unwrap()
                 .is_some(),
             "key {octet} has no row"
@@ -155,7 +155,9 @@ fn no_key_answers(root: &Path, archived: u64) {
     assert_eq!(control.check_record_change_era().unwrap(), archived + 1);
     for octet in [1, 2, 3] {
         assert_eq!(
-            control.stored_record_change(&key(octet), NOW).unwrap(),
+            control
+                .stored_record_change(&key(octet), UnixSeconds::new(NOW))
+                .unwrap(),
             None
         );
     }
@@ -501,7 +503,7 @@ fn three_rows_from(root: &Path, base: u8) {
         panic!("no start of key {owed}")
     };
     control
-        .settle_record_change(&key(owed), &command, NOW, |_| {
+        .settle_record_change(&key(owed), &command, UnixSeconds::new(NOW), |_| {
             state::RecordSettlement::Applied {
                 version: None,
                 body: state::AnswerBody::new(b"{}".to_vec()).unwrap(),
@@ -531,7 +533,7 @@ fn three_rows_from(root: &Path, base: u8) {
 fn answer(root: &Path, octet: u8) -> &'static str {
     let control = state::ControlStore::open(root).unwrap();
     if control
-        .stored_record_change(&key(octet), NOW)
+        .stored_record_change(&key(octet), UnixSeconds::new(NOW))
         .unwrap()
         .is_some()
     {

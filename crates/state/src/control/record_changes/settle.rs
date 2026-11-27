@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use rusqlite::{OptionalExtension as _, params};
-use tadoru_core::{CommandId, CommandState};
+use tadoru_core::{CommandId, CommandState, UnixSeconds};
 
 use super::super::{ControlStore, MAX_TEXT, hex, truncated};
 use super::kinds::{
@@ -140,9 +140,10 @@ impl ControlStore {
         &self,
         key: &RecordKey,
         command: &CommandId,
-        now: i64,
+        now: UnixSeconds,
         settle: impl FnOnce(&RecordChange) -> RecordSettlement,
     ) -> Result<SettledRecordChange, StoreError> {
+        let now = now.value();
         let failed =
             |error: rusqlite::Error| StoreError::failed("settling a record change", &error);
         let refused = |problem: &str| StoreError::Refused {
@@ -373,8 +374,9 @@ impl ControlStore {
         &self,
         key: &RecordKey,
         command: &CommandId,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<(), StoreError> {
+        let now = now.value();
         let failed =
             |error: rusqlite::Error| StoreError::failed("repairing a record change", &error);
         let refused = |problem: &str| StoreError::Refused {

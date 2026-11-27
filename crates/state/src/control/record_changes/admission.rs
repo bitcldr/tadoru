@@ -8,6 +8,7 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
+use tadoru_core::{Revision, UnixSeconds};
 
 use dns_proto::Serial;
 
@@ -52,7 +53,7 @@ fn request(octet: u8, zone: &'static str) -> RecordRequest<'static> {
         caller: "alice",
         fingerprint: [0x11; 32],
         precondition: None,
-        revision: 4,
+        revision: Revision::new(4),
         zone,
         user: "operator",
         summary: "zone records",
@@ -180,7 +181,7 @@ fn rows(store: &ControlStore) -> Vec<String> {
 /// `(octet, base)`, to its end: journal 3 of zone b-test, every other of zone a-test.
 fn bases(entries: &[(u8, u64)]) -> JournalBases {
     JournalBases {
-        revision: 4,
+        revision: Revision::new(4),
         bases: entries
             .iter()
             .map(|(journal, base)| {
@@ -215,43 +216,70 @@ fn the_pinned_commands_of_a_zone_hold_its_journal_starts() {
         zone_pinned: bound(count),
         ..WIDE
     };
-    let went = store.start_record_change(&request(10, "a-test"), &limits(3), &named, 100, |_| {
-        pending(1, 6)
-    });
+    let went = store.start_record_change(
+        &request(10, "a-test"),
+        &limits(3),
+        &named,
+        UnixSeconds::new(100),
+        |_| pending(1, 6),
+    );
     assert!(matches!(went, Ok(RecordStarted::New(_))), "{went:?}");
     // Now three, with the pending row.
     let before = rows(&store);
-    let held = store.start_record_change(&request(11, "a-test"), &limits(3), &named, 100, |_| {
-        pending(1, 7)
-    });
+    let held = store.start_record_change(
+        &request(11, "a-test"),
+        &limits(3),
+        &named,
+        UnixSeconds::new(100),
+        |_| pending(1, 7),
+    );
     assert_eq!(held.unwrap(), RecordStarted::PinnedZone);
     assert_eq!(rows(&store), before);
-    let quiet = store.start_record_change(&request(12, "a-test"), &limits(3), &named, 100, |_| {
-        unchanged()
-    });
+    let quiet = store.start_record_change(
+        &request(12, "a-test"),
+        &limits(3),
+        &named,
+        UnixSeconds::new(100),
+        |_| unchanged(),
+    );
     assert!(matches!(quiet, Ok(RecordStarted::New(_))), "{quiet:?}");
-    let elsewhere =
-        store.start_record_change(&request(13, "b-test"), &limits(3), &named, 100, |_| {
-            pending(3, 1)
-        });
+    let elsewhere = store.start_record_change(
+        &request(13, "b-test"),
+        &limits(3),
+        &named,
+        UnixSeconds::new(100),
+        |_| pending(3, 1),
+    );
     assert!(
         matches!(elsewhere, Ok(RecordStarted::New(_))),
         "{elsewhere:?}"
     );
     // Zone b-test has its pending row alone, though the places of a-test share its journals.
-    let again = store.start_record_change(&request(15, "b-test"), &limits(2), &named, 100, |_| {
-        pending(3, 2)
-    });
+    let again = store.start_record_change(
+        &request(15, "b-test"),
+        &limits(2),
+        &named,
+        UnixSeconds::new(100),
+        |_| pending(3, 2),
+    );
     assert!(matches!(again, Ok(RecordStarted::New(_))), "{again:?}");
     // The bases move past every place of the zone: the pending row alone counts, one.
     let later = bases(&[(1, 9), (2, 1), (3, 0)]);
-    let held = store.start_record_change(&request(14, "a-test"), &limits(1), &later, 100, |_| {
-        pending(1, 8)
-    });
+    let held = store.start_record_change(
+        &request(14, "a-test"),
+        &limits(1),
+        &later,
+        UnixSeconds::new(100),
+        |_| pending(1, 8),
+    );
     assert_eq!(held.unwrap(), RecordStarted::PinnedZone);
-    let went = store.start_record_change(&request(14, "a-test"), &limits(2), &later, 100, |_| {
-        pending(1, 8)
-    });
+    let went = store.start_record_change(
+        &request(14, "a-test"),
+        &limits(2),
+        &later,
+        UnixSeconds::new(100),
+        |_| pending(1, 8),
+    );
     assert!(matches!(went, Ok(RecordStarted::New(_))), "{went:?}");
 }
 
@@ -268,18 +296,26 @@ fn the_places_of_other_commands_count_not() {
         zone_pinned: bound(2),
         ..WIDE
     };
-    let went = store.start_record_change(&request(10, "a-test"), &limits, &named, 100, |_| {
-        pending(1, 100)
-    });
+    let went = store.start_record_change(
+        &request(10, "a-test"),
+        &limits,
+        &named,
+        UnixSeconds::new(100),
+        |_| pending(1, 100),
+    );
     assert!(matches!(went, Ok(RecordStarted::New(_))), "{went:?}");
     // The control: three commands of record changes in the same journal.
     let (_dir, store) = fresh();
     for (id, sequence) in [(1, 1), (2, 2), (3, 3)] {
         placed(&store, id, "a-test", 1, sequence, 1);
     }
-    let held = store.start_record_change(&request(10, "a-test"), &limits, &named, 100, |_| {
-        pending(1, 100)
-    });
+    let held = store.start_record_change(
+        &request(10, "a-test"),
+        &limits,
+        &named,
+        UnixSeconds::new(100),
+        |_| pending(1, 100),
+    );
     assert_eq!(held.unwrap(), RecordStarted::PinnedZone);
 }
 
@@ -319,7 +355,7 @@ fn a_place_that_does_not_read_counts_as_pinned() {
                 &request(10, "a-test"),
                 &limits,
                 &bases(&[]),
-                100,
+                UnixSeconds::new(100),
                 |_| pending(1, 9),
             );
             assert_eq!(held.unwrap(), refused, "{damage}");
@@ -338,17 +374,25 @@ fn the_pinned_commands_of_the_server_hold_every_journal_start() {
         server_pinned: bound(2),
         ..WIDE
     };
-    let held = store.start_record_change(&request(10, "c-test"), &limits, &named, 100, |_| {
-        pending(4, 1)
-    });
+    let held = store.start_record_change(
+        &request(10, "c-test"),
+        &limits,
+        &named,
+        UnixSeconds::new(100),
+        |_| pending(4, 1),
+    );
     assert_eq!(held.unwrap(), RecordStarted::PinnedServer);
     let wider = RecordLimits {
         server_pinned: bound(3),
         ..WIDE
     };
-    let went = store.start_record_change(&request(10, "c-test"), &wider, &named, 100, |_| {
-        pending(4, 1)
-    });
+    let went = store.start_record_change(
+        &request(10, "c-test"),
+        &wider,
+        &named,
+        UnixSeconds::new(100),
+        |_| pending(4, 1),
+    );
     assert!(matches!(went, Ok(RecordStarted::New(_))), "{went:?}");
 }
 
@@ -372,15 +416,23 @@ fn a_start_makes_room_in_the_audit_or_finds_it_full() {
     };
     // Base 2: the place of command 1 is folded, so it can go; command 2 is pinned.
     let named = bases(&[(1, 2)]);
-    let went = store.start_record_change(&request(10, "a-test"), &limits, &named, NOW, |_| {
-        unchanged()
-    });
+    let went = store.start_record_change(
+        &request(10, "a-test"),
+        &limits,
+        &named,
+        UnixSeconds::new(NOW),
+        |_| unchanged(),
+    );
     assert!(matches!(went, Ok(RecordStarted::New(_))), "{went:?}");
     assert_eq!(audit_count(&store), 2);
     let before = rows(&store);
-    let full = store.start_record_change(&request(11, "a-test"), &limits, &named, NOW, |_| {
-        unchanged()
-    });
+    let full = store.start_record_change(
+        &request(11, "a-test"),
+        &limits,
+        &named,
+        UnixSeconds::new(NOW),
+        |_| unchanged(),
+    );
     assert!(
         matches!(full, Ok(RecordStarted::AuditFull { .. })),
         "{full:?}"
@@ -396,38 +448,51 @@ fn the_time_of_a_full_audit_is_when_enough_can_go() {
     // Only an applied command whose place is pinned is in the way: its row leaves the window, and
     // it is pinned still, so no time is known.
     let (_dir, store) = fresh();
-    let started = store.start_record_change(&request(1, "a-test"), &WIDE, &bases(&[]), NOW, |_| {
-        pending(1, 1)
-    });
+    let started = store.start_record_change(
+        &request(1, "a-test"),
+        &WIDE,
+        &bases(&[]),
+        UnixSeconds::new(NOW),
+        |_| pending(1, 1),
+    );
     let Ok(RecordStarted::New(command)) = started else {
         panic!("{started:?}")
     };
     store
-        .settle_record_change(&request(1, "a-test").key, &command, NOW, |_| {
-            RecordSettlement::Applied {
+        .settle_record_change(
+            &request(1, "a-test").key,
+            &command,
+            UnixSeconds::new(NOW),
+            |_| RecordSettlement::Applied {
                 version: None,
                 body: AnswerBody::new(b"{}".to_vec()).unwrap(),
-            }
-        })
+            },
+        )
         .unwrap();
     let one = RecordLimits {
         audit_rows: bound(1),
         ..WIDE
     };
-    let full =
-        store.start_record_change(&request(2, "a-test"), &one, &bases(&[(1, 0)]), NOW, |_| {
-            unchanged()
-        });
+    let full = store.start_record_change(
+        &request(2, "a-test"),
+        &one,
+        &bases(&[(1, 0)]),
+        UnixSeconds::new(NOW),
+        |_| unchanged(),
+    );
     assert_eq!(
         full.unwrap(),
         RecordStarted::AuditFull { retry_after: None }
     );
     // The same command not pinned, its journal folded past its place: its row leaves the window
     // in a day, and then it can go.
-    let full =
-        store.start_record_change(&request(2, "a-test"), &one, &bases(&[(1, 5)]), NOW, |_| {
-            unchanged()
-        });
+    let full = store.start_record_change(
+        &request(2, "a-test"),
+        &one,
+        &bases(&[(1, 5)]),
+        UnixSeconds::new(NOW),
+        |_| unchanged(),
+    );
     assert_eq!(
         full.unwrap(),
         RecordStarted::AuditFull {
@@ -440,10 +505,13 @@ fn the_time_of_a_full_audit_is_when_enough_can_go() {
         audit_rows: bound(2),
         ..WIDE
     };
-    let full =
-        store.start_record_change(&request(2, "a-test"), &two, &bases(&[(1, 5)]), NOW, |_| {
-            unchanged()
-        });
+    let full = store.start_record_change(
+        &request(2, "a-test"),
+        &two,
+        &bases(&[(1, 5)]),
+        UnixSeconds::new(NOW),
+        |_| unchanged(),
+    );
     assert_eq!(
         full.unwrap(),
         RecordStarted::AuditFull {
@@ -466,9 +534,13 @@ fn the_time_of_a_full_audit_is_when_enough_can_go() {
         }
         connection.execute_batch("COMMIT").unwrap();
     }
-    let full = store.start_record_change(&request(2, "a-test"), &one, &bases(&[]), NOW, |_| {
-        unchanged()
-    });
+    let full = store.start_record_change(
+        &request(2, "a-test"),
+        &one,
+        &bases(&[]),
+        UnixSeconds::new(NOW),
+        |_| unchanged(),
+    );
     assert_eq!(
         full.unwrap(),
         RecordStarted::AuditFull { retry_after: None }
@@ -484,19 +556,26 @@ fn the_quotas_come_before_the_bounds_of_the_audit() {
     placed(&store, 1, "a-test", 1, 1, 1);
     placed(&store, 2, "a-test", 1, 2, 2);
     // A settled journal row of alice in the window, which counts against her journal quota.
-    let started = store.start_record_change(&request(9, "b-test"), &WIDE, &bases(&[]), NOW, |_| {
-        pending(7, 1)
-    });
+    let started = store.start_record_change(
+        &request(9, "b-test"),
+        &WIDE,
+        &bases(&[]),
+        UnixSeconds::new(NOW),
+        |_| pending(7, 1),
+    );
     let Ok(RecordStarted::New(command)) = started else {
         panic!("{started:?}")
     };
     store
-        .settle_record_change(&request(9, "b-test").key, &command, NOW, |_| {
-            RecordSettlement::Unknown {
+        .settle_record_change(
+            &request(9, "b-test").key,
+            &command,
+            UnixSeconds::new(NOW),
+            |_| RecordSettlement::Unknown {
                 problem: "a test".into(),
                 body: AnswerBody::new(b"{}".to_vec()).unwrap(),
-            }
-        })
+            },
+        )
         .unwrap();
     let all = RecordLimits {
         caller_journal: bound(1),
@@ -522,9 +601,13 @@ fn the_quotas_come_before_the_bounds_of_the_audit() {
         .iter()
         .map(|limits| {
             store
-                .start_record_change(&request(10, "a-test"), limits, &named, NOW, |_| {
-                    pending(1, 3)
-                })
+                .start_record_change(
+                    &request(10, "a-test"),
+                    limits,
+                    &named,
+                    UnixSeconds::new(NOW),
+                    |_| pending(1, 3),
+                )
                 .unwrap()
         })
         .collect();
@@ -546,9 +629,14 @@ fn the_quotas_come_before_the_bounds_of_the_audit() {
 fn bases_of_another_revision_are_refused() {
     let (_dir, store) = fresh();
     let before = rows(&store);
-    let other = JournalBases::new(3);
-    let refused =
-        store.start_record_change(&request(1, "a-test"), &WIDE, &other, 100, |_| unchanged());
+    let other = JournalBases::new(Revision::new(3));
+    let refused = store.start_record_change(
+        &request(1, "a-test"),
+        &WIDE,
+        &other,
+        UnixSeconds::new(100),
+        |_| unchanged(),
+    );
     assert!(
         matches!(refused, Err(StoreError::Refused { .. })),
         "{refused:?}"
@@ -632,15 +720,27 @@ fn two_stores_at(
     let (first, second, named) = (&first, &second, &named);
     let (started, after) = std::thread::scope(|scope| {
         let writer = scope.spawn(move || {
-            first.start_record_change(&request(1, zones.0), &limits, named, 100, |_| {
-                inside.send(()).unwrap();
-                released.recv().unwrap();
-                pending(1, 1)
-            })
+            first.start_record_change(
+                &request(1, zones.0),
+                &limits,
+                named,
+                UnixSeconds::new(100),
+                |_| {
+                    inside.send(()).unwrap();
+                    released.recv().unwrap();
+                    pending(1, 1)
+                },
+            )
         });
         waiting.recv().unwrap();
         let reader = scope.spawn(move || {
-            second.start_record_change(&request(2, zones.1), &limits, named, 100, |_| pending(2, 1))
+            second.start_record_change(
+                &request(2, zones.1),
+                &limits,
+                named,
+                UnixSeconds::new(100),
+                |_| pending(2, 1),
+            )
         });
         while !waited.load(Ordering::SeqCst) && !reader.is_finished() {
             std::thread::yield_now();
@@ -713,26 +813,36 @@ fn a_full_audit_gives_no_time_for_a_row_that_no_window_releases() {
     ];
     for case in cases {
         let (_dir, store) = fresh();
-        let started =
-            store.start_record_change(&request(1, "a-test"), &WIDE, &bases(&[]), NOW, |_| {
-                pending(1, 1)
-            });
+        let started = store.start_record_change(
+            &request(1, "a-test"),
+            &WIDE,
+            &bases(&[]),
+            UnixSeconds::new(NOW),
+            |_| pending(1, 1),
+        );
         let Ok(RecordStarted::New(command)) = started else {
             panic!("{started:?}")
         };
         store
-            .settle_record_change(&request(1, "a-test").key, &command, NOW, |_| {
-                RecordSettlement::Failed {
+            .settle_record_change(
+                &request(1, "a-test").key,
+                &command,
+                UnixSeconds::new(NOW),
+                |_| RecordSettlement::Failed {
                     status: super::kinds::ProblemStatus::new(422).unwrap(),
                     problem: "a test".into(),
                     body: AnswerBody::new(b"{}".to_vec()).unwrap(),
-                }
-            })
+                },
+            )
             .unwrap();
         // The control: a day, once the row leaves the window.
-        let full = store.start_record_change(&request(2, "a-test"), &one, &bases(&[]), NOW, |_| {
-            unchanged()
-        });
+        let full = store.start_record_change(
+            &request(2, "a-test"),
+            &one,
+            &bases(&[]),
+            UnixSeconds::new(NOW),
+            |_| unchanged(),
+        );
         assert_eq!(
             full.unwrap(),
             RecordStarted::AuditFull {
@@ -740,9 +850,13 @@ fn a_full_audit_gives_no_time_for_a_row_that_no_window_releases() {
             }
         );
         damage(&store, 1, case);
-        let full = store.start_record_change(&request(2, "a-test"), &one, &bases(&[]), NOW, |_| {
-            unchanged()
-        });
+        let full = store.start_record_change(
+            &request(2, "a-test"),
+            &one,
+            &bases(&[]),
+            UnixSeconds::new(NOW),
+            |_| unchanged(),
+        );
         assert_eq!(
             full.unwrap(),
             RecordStarted::AuditFull { retry_after: None },
@@ -766,7 +880,7 @@ fn the_pinned_count_reads_a_cut_through_its_point() {
         through,
     };
     let chain = JournalBases {
-        revision: 4,
+        revision: Revision::new(4),
         bases: [([1; 16], span(40, Some(50))), ([2; 16], span(40, None))]
             .into_iter()
             .collect(),
@@ -775,13 +889,21 @@ fn the_pinned_count_reads_a_cut_through_its_point() {
         zone_pinned: bound(count),
         ..WIDE
     };
-    let held = store.start_record_change(&request(10, "a-test"), &limits(2), &chain, 100, |_| {
-        pending(2, 70)
-    });
+    let held = store.start_record_change(
+        &request(10, "a-test"),
+        &limits(2),
+        &chain,
+        UnixSeconds::new(100),
+        |_| pending(2, 70),
+    );
     assert_eq!(held.unwrap(), RecordStarted::PinnedZone);
-    let went = store.start_record_change(&request(10, "a-test"), &limits(3), &chain, 100, |_| {
-        pending(2, 70)
-    });
+    let went = store.start_record_change(
+        &request(10, "a-test"),
+        &limits(3),
+        &chain,
+        UnixSeconds::new(100),
+        |_| pending(2, 70),
+    );
     assert!(matches!(went, Ok(RecordStarted::New(_))), "{went:?}");
 }
 
@@ -891,25 +1013,35 @@ fn admission_ledger() -> (tempfile::TempDir, ControlStore) {
             [id_of(FREE)],
         )
         .unwrap();
-    let started = store.start_record_change(&request(9, "b-test"), &WIDE, &bases(&[]), NOW, |_| {
-        pending(7, 1)
-    });
+    let started = store.start_record_change(
+        &request(9, "b-test"),
+        &WIDE,
+        &bases(&[]),
+        UnixSeconds::new(NOW),
+        |_| pending(7, 1),
+    );
     let Ok(RecordStarted::New(command)) = started else {
         panic!("{started:?}")
     };
     store
-        .settle_record_change(&request(9, "b-test").key, &command, NOW, |_| {
-            RecordSettlement::Unknown {
+        .settle_record_change(
+            &request(9, "b-test").key,
+            &command,
+            UnixSeconds::new(NOW),
+            |_| RecordSettlement::Unknown {
                 problem: "a test".into(),
                 body: AnswerBody::new(b"{}".to_vec()).unwrap(),
-            }
-        })
+            },
+        )
         .unwrap();
     let old = NOW - RECORD_CHANGE_WINDOW - 10;
-    let started =
-        store.start_record_change(&request(10, "a-test"), &WIDE, &bases(&[]), old, |_| {
-            unchanged()
-        });
+    let started = store.start_record_change(
+        &request(10, "a-test"),
+        &WIDE,
+        &bases(&[]),
+        UnixSeconds::new(old),
+        |_| unchanged(),
+    );
     assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
     (dir, store)
 }
@@ -955,18 +1087,27 @@ fn the_admission_gives_the_bound_that_the_start_meets() {
                             let request = request(10, "a-test");
                             let before = rows(&store);
                             let admitted = store
-                                .admit_record_change(&request, class, &limits, &named, NOW)
+                                .admit_record_change(
+                                    &request,
+                                    class,
+                                    &limits,
+                                    &named,
+                                    UnixSeconds::new(NOW),
+                                )
                                 .unwrap();
                             assert_eq!(rows(&store), before, "{limits:?} {class:?}");
-                            let started =
-                                store
-                                    .start_record_change(&request, &limits, &named, NOW, |_| {
-                                        match class {
-                                            RecordClass::Journal => pending(1, 9),
-                                            RecordClass::Quiet => unchanged(),
-                                        }
-                                    })
-                                    .unwrap();
+                            let started = store
+                                .start_record_change(
+                                    &request,
+                                    &limits,
+                                    &named,
+                                    UnixSeconds::new(NOW),
+                                    |_| match class {
+                                        RecordClass::Journal => pending(1, 9),
+                                        RecordClass::Quiet => unchanged(),
+                                    },
+                                )
+                                .unwrap();
                             match admitted {
                                 RecordAdmission::Bound(bound) => {
                                     assert_eq!(started, bound.into(), "{limits:?} {class:?}");
@@ -1024,16 +1165,20 @@ fn an_admission_that_prunes_the_audit_writes_nothing() {
             RecordClass::Quiet,
             &limits,
             &named,
-            NOW,
+            UnixSeconds::new(NOW),
         )
         .unwrap();
     assert_eq!(admitted, RecordAdmission::Admitted);
     assert_eq!(rows(&store), before);
     assert_eq!(audit_count(&store), count);
     assert!(holds_command(&store, &id_of(FREE)));
-    let started = store.start_record_change(&request(10, "a-test"), &limits, &named, NOW, |_| {
-        unchanged()
-    });
+    let started = store.start_record_change(
+        &request(10, "a-test"),
+        &limits,
+        &named,
+        UnixSeconds::new(NOW),
+        |_| unchanged(),
+    );
     assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
     assert!(!holds_command(&store, &id_of(FREE)));
 }
@@ -1055,20 +1200,27 @@ fn the_admission_holds_a_held_key_and_refuses_an_owed_one() {
         RecordClass::Journal,
         &none,
         &bases(&[]),
-        NOW,
+        UnixSeconds::new(NOW),
     );
     let Ok(RecordAdmission::Held(row)) = held else {
         panic!("{held:?}")
     };
-    let started = store.start_record_change(&request(9, "b-test"), &none, &bases(&[]), NOW, |_| {
-        pending(7, 2)
-    });
+    let started = store.start_record_change(
+        &request(9, "b-test"),
+        &none,
+        &bases(&[]),
+        UnixSeconds::new(NOW),
+        |_| pending(7, 2),
+    );
     assert_eq!(started.unwrap(), RecordStarted::Held(row));
     assert_eq!(rows(&store), before);
-    let started =
-        store.start_record_change(&request(11, "a-test"), &WIDE, &bases(&[]), NOW, |_| {
-            pending(1, 9)
-        });
+    let started = store.start_record_change(
+        &request(11, "a-test"),
+        &WIDE,
+        &bases(&[]),
+        UnixSeconds::new(NOW),
+        |_| pending(1, 9),
+    );
     assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
     store
         .lock_for_tests()
@@ -1080,7 +1232,7 @@ fn the_admission_holds_a_held_key_and_refuses_an_owed_one() {
         RecordClass::Journal,
         &WIDE,
         &bases(&[]),
-        NOW,
+        UnixSeconds::new(NOW),
     );
     assert!(
         matches!(owed, Err(StoreError::RecoveryOwed { .. })),
@@ -1091,8 +1243,8 @@ fn the_admission_holds_a_held_key_and_refuses_an_owed_one() {
         &request(12, "a-test"),
         RecordClass::Journal,
         &WIDE,
-        &JournalBases::new(3),
-        NOW,
+        &JournalBases::new(Revision::new(3)),
+        UnixSeconds::new(NOW),
     );
     assert!(
         matches!(other, Err(StoreError::Refused { .. })),
@@ -1127,7 +1279,7 @@ fn an_admission_waits_for_a_start_and_reads_what_it_wrote() {
                 RecordClass::Journal,
                 &limits,
                 &named,
-                NOW,
+                UnixSeconds::new(NOW),
             )
             .unwrap(),
         RecordAdmission::Admitted
@@ -1137,11 +1289,17 @@ fn an_admission_waits_for_a_start_and_reads_what_it_wrote() {
     let (first, second, named, limits) = (&first, &second, &named, &limits);
     let (started, admitted) = std::thread::scope(|scope| {
         let writer = scope.spawn(move || {
-            first.start_record_change(&request(20, "a-test"), limits, named, NOW, |_| {
-                inside.send(()).unwrap();
-                released.recv().unwrap();
-                pending(1, 20)
-            })
+            first.start_record_change(
+                &request(20, "a-test"),
+                limits,
+                named,
+                UnixSeconds::new(NOW),
+                |_| {
+                    inside.send(()).unwrap();
+                    released.recv().unwrap();
+                    pending(1, 20)
+                },
+            )
         });
         waiting.recv().unwrap();
         let admission = scope.spawn(move || {
@@ -1150,7 +1308,7 @@ fn an_admission_waits_for_a_start_and_reads_what_it_wrote() {
                 RecordClass::Journal,
                 limits,
                 named,
-                NOW,
+                UnixSeconds::new(NOW),
             )
         });
         while !WAITED_AT_THE_ADMISSION.load(Ordering::SeqCst) && !admission.is_finished() {
@@ -1173,7 +1331,7 @@ fn an_admission_waits_for_a_start_and_reads_what_it_wrote() {
                 RecordClass::Journal,
                 limits,
                 named,
-                NOW,
+                UnixSeconds::new(NOW),
             )
             .unwrap(),
         RecordAdmission::Bound(super::insert::RecordBound::PinnedZone)
@@ -1209,7 +1367,7 @@ fn a_failure_in_the_step_of_the_key_names_its_operation() {
         RecordClass::Quiet,
         &WIDE,
         &bases(&[]),
-        NOW,
+        UnixSeconds::new(NOW),
     );
     assert!(
         matches!(
@@ -1221,10 +1379,13 @@ fn a_failure_in_the_step_of_the_key_names_its_operation() {
         ),
         "{admitted:?}"
     );
-    let started =
-        store.start_record_change(&request(10, "a-test"), &WIDE, &bases(&[]), NOW, |_| {
-            unchanged()
-        });
+    let started = store.start_record_change(
+        &request(10, "a-test"),
+        &WIDE,
+        &bases(&[]),
+        UnixSeconds::new(NOW),
+        |_| unchanged(),
+    );
     assert!(
         matches!(
             started,
@@ -1247,10 +1408,13 @@ fn the_commands_of_record_changes_are_found_by_their_rows() {
     let (_dir, store) = fresh();
     let mut named = Vec::new();
     for (octet, build) in [(1, pending(1, 1)), (2, unchanged()), (3, pending(1, 2))] {
-        let started =
-            store.start_record_change(&request(octet, "a-test"), &WIDE, &bases(&[]), NOW, |_| {
-                build
-            });
+        let started = store.start_record_change(
+            &request(octet, "a-test"),
+            &WIDE,
+            &bases(&[]),
+            UnixSeconds::new(NOW),
+            |_| build,
+        );
         let Ok(RecordStarted::New(command)) = started else {
             panic!("{started:?}")
         };
@@ -1272,7 +1436,7 @@ fn the_commands_of_record_changes_are_found_by_their_rows() {
     drop(connection);
     assert!(
         matches!(
-            store.stored_record_change(&RecordKey::new([3; 16]), NOW),
+            store.stored_record_change(&RecordKey::new([3; 16]), UnixSeconds::new(NOW)),
             Err(StoreError::Unreadable { .. })
         ),
         "the row of key 3 does not read"

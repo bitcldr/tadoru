@@ -2,6 +2,7 @@
 //! ledger did not take is written again, where the zone owes it, before a writer of its journal
 //! goes on. Each writer calls it.
 
+use tadoru_core::UnixSeconds;
 use tadoru_core::{CommandId, CommandState};
 
 use super::super::ConfigManager;
@@ -218,8 +219,12 @@ impl crate::command::Locked<'_> {
         let now = clock();
         let call = || {
             ledger_call()?;
-            self.control
-                .settle_record_change(&result.key, &result.command, now, |_| ledger.clone())
+            self.control.settle_record_change(
+                &result.key,
+                &result.command,
+                UnixSeconds::new(now),
+                |_| ledger.clone(),
+            )
         };
         let found = match self.found(result, call()) {
             Found::Unsure => self.found(result, call()),
@@ -407,14 +412,15 @@ impl ConfigManager {
         if ledger_call().is_err() {
             return Found::Unsure;
         }
-        let settled = self
-            .control
-            .settle_record_change(&result.key, &result.command, at, |row| {
-                state::RecordSettlement::Applied {
-                    version: version.map(|(_, octets)| octets),
-                    body: outcomes_of(row).and_then(body_of).unwrap_or(read_body),
-                }
-            });
+        let settled = self.control.settle_record_change(
+            &result.key,
+            &result.command,
+            UnixSeconds::new(at),
+            |row| state::RecordSettlement::Applied {
+                version: version.map(|(_, octets)| octets),
+                body: outcomes_of(row).and_then(body_of).unwrap_or(read_body),
+            },
+        );
         self.found(result, settled)
     }
 
@@ -663,6 +669,7 @@ mod tests {
     };
     use super::*;
     use crate::command::journal::updates::ZoneState;
+    use tadoru_core::UnixSeconds;
 
     /// The kinds that a test owes.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -758,7 +765,7 @@ mod tests {
         match row
             .manager
             .control
-            .stored_record_change(&row.sent.key(), 2000)
+            .stored_record_change(&row.sent.key(), UnixSeconds::new(2000))
             .unwrap()
             .unwrap()
             .result()
@@ -787,7 +794,7 @@ mod tests {
         };
         row.manager
             .control
-            .settle_record_change(&row.sent.key(), &row.command, 125, |_| {
+            .settle_record_change(&row.sent.key(), &row.command, UnixSeconds::new(125), |_| {
                 state::RecordSettlement::Failed {
                     status,
                     problem,
@@ -978,7 +985,12 @@ mod tests {
             let settled_by_hand = |settlement: state::RecordSettlement| {
                 row.manager
                     .control
-                    .settle_record_change(&row.sent.key(), &row.command, 125, |_| settlement)
+                    .settle_record_change(
+                        &row.sent.key(),
+                        &row.command,
+                        UnixSeconds::new(125),
+                        |_| settlement,
+                    )
                     .unwrap();
             };
             let failed = |problem: String| match &owed.kind {
@@ -1073,7 +1085,7 @@ mod tests {
             };
             row.manager
                 .control
-                .settle_record_change(&row.sent.key(), &row.command, 125, |_| {
+                .settle_record_change(&row.sent.key(), &row.command, UnixSeconds::new(125), |_| {
                     state::RecordSettlement::Failed {
                         status,
                         problem: problem.clone(),
@@ -1107,7 +1119,7 @@ mod tests {
         };
         row.manager
             .control
-            .settle_record_change(&row.sent.key(), &row.command, 125, |_| {
+            .settle_record_change(&row.sent.key(), &row.command, UnixSeconds::new(125), |_| {
                 state::RecordSettlement::Applied {
                     version: Some(version),
                     body,
@@ -1193,7 +1205,7 @@ mod tests {
         let stored = row
             .manager
             .control
-            .stored_record_change(&row.sent.key(), 2000)
+            .stored_record_change(&row.sent.key(), UnixSeconds::new(2000))
             .unwrap()
             .unwrap();
         match stored.result() {
@@ -1361,12 +1373,15 @@ mod tests {
             let applied = |version: [u8; 16], body: Vec<u8>| {
                 row.manager
                     .control
-                    .settle_record_change(&row.sent.key(), &row.command, 125, |_| {
-                        state::RecordSettlement::Applied {
+                    .settle_record_change(
+                        &row.sent.key(),
+                        &row.command,
+                        UnixSeconds::new(125),
+                        |_| state::RecordSettlement::Applied {
                             version: Some(state::RecordsVersion::new(version)),
                             body: state::AnswerBody::new(body).unwrap(),
-                        }
-                    })
+                        },
+                    )
                     .unwrap();
             };
             let octets = crate::command::journal::record_submit::version_octets(&version).unwrap();

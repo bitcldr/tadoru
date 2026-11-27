@@ -3,7 +3,7 @@
 use std::num::NonZeroU64;
 
 use rusqlite::{OptionalExtension as _, params};
-use tadoru_core::{ChangeOrigin, CommandId, CommandState};
+use tadoru_core::{ChangeOrigin, CommandId, CommandState, Revision, UnixSeconds};
 
 use super::super::{ControlStore, MAX_TEXT, hex, truncated};
 use super::audit::{JournalBases, audit_room, current_era, pinned_count};
@@ -26,7 +26,7 @@ pub struct RecordRequest<'a> {
     /// The field lines of `If-Match` joined with `, `, where the request sent one.
     pub precondition: Option<&'a str>,
     /// The revision of the live snapshot that the change read, from 1.
-    pub revision: u64,
+    pub revision: Revision,
     /// The zone whose journal the change writes, for `command_zones`.
     pub zone: &'a str,
     /// The audit name: the account name, or `uid:<n>` for a peer of the socket.
@@ -282,9 +282,10 @@ impl ControlStore {
         request: &RecordRequest<'_>,
         limits: &RecordLimits,
         bases: &JournalBases,
-        now: i64,
+        now: UnixSeconds,
         start: impl FnOnce(&CommandId) -> RecordStart,
     ) -> Result<RecordStarted, StoreError> {
+        let now = now.value();
         #[cfg(all(debug_assertions, feature = "test-support"))]
         if let Some(octets) = crate::control::testing::drawn() {
             return self.start_record_change_drawing(
@@ -320,8 +321,9 @@ impl ControlStore {
         class: RecordClass,
         limits: &RecordLimits,
         bases: &JournalBases,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<RecordAdmission, StoreError> {
+        let now = now.value();
         const OPERATION: &str = "admitting a record change";
         revision_of(request, bases)?;
         let failed = |error: rusqlite::Error| StoreError::failed(OPERATION, &error);
@@ -511,7 +513,7 @@ fn revision_of(request: &RecordRequest<'_>, bases: &JournalBases) -> Result<i64,
     if request.zone.is_empty() {
         return Err(kept_not("zone"));
     }
-    let revision = i64::try_from(request.revision)
+    let revision = i64::try_from(request.revision.value())
         .ok()
         .filter(|revision| *revision >= 1)
         .ok_or_else(|| kept_not("revision"))?;
@@ -848,6 +850,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     use std::time::Duration;
+    use tadoru_core::{Revision, UnixSeconds};
 
     use rusqlite::OptionalExtension as _;
     use tadoru_core::CommandId;
@@ -880,7 +883,7 @@ mod tests {
             caller: "account-1",
             fingerprint: [0x11; 32],
             precondition: Some("\"5f0c\", \"77aa\""),
-            revision: 4,
+            revision: Revision::new(4),
             zone: "example-test",
             user: "operator",
             summary: "zone records example-test: 1 add",
@@ -1007,8 +1010,8 @@ mod tests {
         let started = store.start_record_change(
             &request(1),
             &WIDE,
-            &crate::JournalBases::new(4),
-            100,
+            &crate::JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(100),
             |_| pending(),
         );
         let id = new_id(started.unwrap());
@@ -1060,8 +1063,8 @@ mod tests {
             let started = store.start_record_change(
                 &request,
                 &WIDE,
-                &crate::JournalBases::new(4),
-                100,
+                &crate::JournalBases::new(Revision::new(4)),
+                UnixSeconds::new(100),
                 |id| {
                     let start = build(id);
                     built = Some(start.clone());
@@ -1085,7 +1088,7 @@ mod tests {
             );
             assert_eq!(command_row(&store, id.as_str()), Some(row), "{state}");
             let read = store
-                .stored_record_change(&request.key, 100)
+                .stored_record_change(&request.key, UnixSeconds::new(100))
                 .unwrap()
                 .unwrap();
             assert_eq!(read.command(), &id);
@@ -1117,16 +1120,22 @@ mod tests {
             summary: &summary,
             ..request(1)
         };
-        let started =
-            store.start_record_change(&cut, &WIDE, &crate::JournalBases::new(4), 100, |id| {
-                refused(id, &excerpt, &problem)
-            });
+        let started = store.start_record_change(
+            &cut,
+            &WIDE,
+            &crate::JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(100),
+            |id| refused(id, &excerpt, &problem),
+        );
         let id = new_id(started.unwrap());
         let (_, problem, _, actor, summary, ..) = command_row(&store, id.as_str()).unwrap();
         assert_eq!(problem.unwrap(), "p".repeat(MAX_TEXT - 1));
         assert_eq!(actor.unwrap(), "u".repeat(MAX_TEXT - 1));
         assert_eq!(summary, "s".repeat(MAX_TEXT - 1));
-        let read = store.stored_record_change(&cut.key, 100).unwrap().unwrap();
+        let read = store
+            .stored_record_change(&cut.key, UnixSeconds::new(100))
+            .unwrap()
+            .unwrap();
         let RecordResult::Settled {
             settled: RecordSettled::Refused { refusal, .. },
             ..
@@ -1148,7 +1157,7 @@ mod tests {
                 ..request(2)
             },
             RecordRequest {
-                revision: 0,
+                revision: Revision::new(0),
                 ..request(2)
             },
             RecordRequest {
@@ -1160,8 +1169,8 @@ mod tests {
             let refused = store.start_record_change(
                 &request,
                 &WIDE,
-                &crate::JournalBases::new(4),
-                100,
+                &crate::JournalBases::new(Revision::new(4)),
+                UnixSeconds::new(100),
                 unchanged,
             );
             assert!(
@@ -1188,8 +1197,8 @@ mod tests {
             let refused = store.start_record_change(
                 &request(2),
                 &WIDE,
-                &crate::JournalBases::new(4),
-                100,
+                &crate::JournalBases::new(Revision::new(4)),
+                UnixSeconds::new(100),
                 start,
             );
             assert!(
@@ -1221,7 +1230,13 @@ mod tests {
             let request = request(octet);
             let first = new_id(
                 store
-                    .start_record_change(&request, &WIDE, &crate::JournalBases::new(4), 100, build)
+                    .start_record_change(
+                        &request,
+                        &WIDE,
+                        &crate::JournalBases::new(Revision::new(4)),
+                        UnixSeconds::new(100),
+                        build,
+                    )
                     .unwrap(),
             );
             let before = counts(&store);
@@ -1229,8 +1244,8 @@ mod tests {
             let held = store.start_record_change(
                 &request,
                 &WIDE,
-                &crate::JournalBases::new(4),
-                end - 1,
+                &crate::JournalBases::new(Revision::new(4)),
+                UnixSeconds::new(end - 1),
                 |_| {
                     called = true;
                     pending()
@@ -1244,14 +1259,18 @@ mod tests {
             assert_eq!(counts(&store), before, "a held key writes nothing");
             let second = new_id(
                 store
-                    .start_record_change(&request, &WIDE, &crate::JournalBases::new(4), end, |_| {
-                        pending()
-                    })
+                    .start_record_change(
+                        &request,
+                        &WIDE,
+                        &crate::JournalBases::new(Revision::new(4)),
+                        UnixSeconds::new(end),
+                        |_| pending(),
+                    )
                     .unwrap(),
             );
             assert_ne!(second, first);
             let row = store
-                .stored_record_change(&request.key, end)
+                .stored_record_change(&request.key, UnixSeconds::new(end))
                 .unwrap()
                 .unwrap();
             assert_eq!(row.command(), &second);
@@ -1264,8 +1283,8 @@ mod tests {
                 .start_record_change(
                     &pending_request,
                     &WIDE,
-                    &crate::JournalBases::new(4),
-                    100,
+                    &crate::JournalBases::new(Revision::new(4)),
+                    UnixSeconds::new(100),
                     |_| pending(),
                 )
                 .unwrap(),
@@ -1274,8 +1293,8 @@ mod tests {
         let held = store.start_record_change(
             &pending_request,
             &WIDE,
-            &crate::JournalBases::new(4),
-            later,
+            &crate::JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(later),
             unchanged,
         );
         assert!(matches!(held, Ok(RecordStarted::Held(row)) if row.command() == &first));
@@ -1292,8 +1311,8 @@ mod tests {
                     .start_record_change(
                         &request,
                         &WIDE,
-                        &crate::JournalBases::new(4),
-                        settled,
+                        &crate::JournalBases::new(Revision::new(4)),
+                        UnixSeconds::new(settled),
                         unchanged,
                     )
                     .unwrap(),
@@ -1301,8 +1320,8 @@ mod tests {
             let again = store.start_record_change(
                 &request,
                 &WIDE,
-                &crate::JournalBases::new(4),
-                i64::MAX,
+                &crate::JournalBases::new(Revision::new(4)),
+                UnixSeconds::new(i64::MAX),
                 unchanged,
             );
             assert_eq!(
@@ -1317,7 +1336,13 @@ mod tests {
         let broken = request(7);
         new_id(
             store
-                .start_record_change(&broken, &WIDE, &crate::JournalBases::new(4), 100, unchanged)
+                .start_record_change(
+                    &broken,
+                    &WIDE,
+                    &crate::JournalBases::new(Revision::new(4)),
+                    UnixSeconds::new(100),
+                    unchanged,
+                )
                 .unwrap(),
         );
         let unreadable = request(8);
@@ -1326,8 +1351,8 @@ mod tests {
                 .start_record_change(
                     &unreadable,
                     &WIDE,
-                    &crate::JournalBases::new(4),
-                    100,
+                    &crate::JournalBases::new(Revision::new(4)),
+                    UnixSeconds::new(100),
                     unchanged,
                 )
                 .unwrap(),
@@ -1347,8 +1372,8 @@ mod tests {
             let unread = store.start_record_change(
                 &request,
                 &WIDE,
-                &crate::JournalBases::new(4),
-                end - 1,
+                &crate::JournalBases::new(Revision::new(4)),
+                UnixSeconds::new(end - 1),
                 |_| pending(),
             );
             assert!(
@@ -1358,8 +1383,8 @@ mod tests {
             let replaced = store.start_record_change(
                 &request,
                 &WIDE,
-                &crate::JournalBases::new(4),
-                end,
+                &crate::JournalBases::new(Revision::new(4)),
+                UnixSeconds::new(end),
                 |_| pending(),
             );
             assert!(
@@ -1393,7 +1418,7 @@ mod tests {
         let started = store.start_record_change_drawing(
             &request,
             &WIDE,
-            &crate::JournalBases::new(4),
+            &crate::JournalBases::new(Revision::new(4)),
             100,
             &mut draw,
             unchanged,
@@ -1402,7 +1427,7 @@ mod tests {
         let drawn = request.key.command([0xbb; 16]).unwrap();
         assert_eq!(id, drawn);
         let read = store
-            .stored_record_change(&request.key, 100)
+            .stored_record_change(&request.key, UnixSeconds::new(100))
             .unwrap()
             .unwrap();
         let RecordResult::Settled { body: stored, .. } = read.result() else {
@@ -1420,7 +1445,7 @@ mod tests {
         let refused = store.start_record_change_drawing(
             &request,
             &WIDE,
-            &crate::JournalBases::new(4),
+            &crate::JournalBases::new(Revision::new(4)),
             100,
             &mut same,
             unchanged,
@@ -1493,8 +1518,8 @@ mod tests {
                     first.start_record_change(
                         &request,
                         &WIDE,
-                        &crate::JournalBases::new(4),
-                        100,
+                        &crate::JournalBases::new(Revision::new(4)),
+                        UnixSeconds::new(100),
                         |id| {
                             inside.send(()).unwrap();
                             released.recv().unwrap();
@@ -1507,8 +1532,8 @@ mod tests {
                     second.start_record_change(
                         &request,
                         &WIDE,
-                        &crate::JournalBases::new(4),
-                        100,
+                        &crate::JournalBases::new(Revision::new(4)),
+                        UnixSeconds::new(100),
                         |_| pending(),
                     )
                 });
@@ -1613,8 +1638,8 @@ mod tests {
             let replaced = store.start_record_change(
                 &request(*octet),
                 &WIDE,
-                &crate::JournalBases::new(4),
-                end,
+                &crate::JournalBases::new(Revision::new(4)),
+                UnixSeconds::new(end),
                 |_| pending(),
             );
             assert!(

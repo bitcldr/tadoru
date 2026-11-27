@@ -26120,7 +26120,7 @@ fn a_zone_that_owes_a_result_takes_no_prune() {
 fn settled_at(manager: &ConfigManager, key: &state::RecordKey) -> Option<i64> {
     match manager
         .control
-        .stored_record_change(key, 9_999)
+        .stored_record_change(key, UnixSeconds::new(9_999))
         .unwrap()
         .unwrap()
         .result()
@@ -26191,12 +26191,12 @@ fn the_prune_leaves_a_zone_that_its_try_stops() {
     let key = manager.owe_refused_change_for_tests(&example_test(), "k0");
     let row = manager
         .control
-        .stored_record_change(&key, 130)
+        .stored_record_change(&key, UnixSeconds::new(130))
         .unwrap()
         .unwrap();
     manager
         .control
-        .settle_record_change(&key, row.command(), 125, |_| {
+        .settle_record_change(&key, row.command(), UnixSeconds::new(125), |_| {
             state::RecordSettlement::Failed {
                 status: state::ProblemStatus::new(500).unwrap(),
                 problem: String::from("another writer refused it"),

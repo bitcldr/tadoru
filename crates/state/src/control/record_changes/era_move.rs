@@ -157,6 +157,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     use std::time::Duration;
+    use tadoru_core::{Revision, UnixSeconds};
 
     use tadoru_core::CommandId;
 
@@ -187,7 +188,7 @@ mod tests {
             caller: "alice",
             fingerprint: [fingerprint; 32],
             precondition: None,
-            revision: 4,
+            revision: Revision::new(4),
             zone: "a-test",
             user: "operator",
             summary: "zone records",
@@ -232,8 +233,8 @@ mod tests {
         store.start_record_change(
             &request(octet, fingerprint),
             &WIDE,
-            &JournalBases::new(4),
-            100,
+            &JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(100),
             build,
         )
     }
@@ -265,12 +266,15 @@ mod tests {
             panic!("no start")
         };
         store
-            .settle_record_change(&RecordKey::new([3; 16]), &command, 100, |_| {
-                RecordSettlement::Applied {
+            .settle_record_change(
+                &RecordKey::new([3; 16]),
+                &command,
+                UnixSeconds::new(100),
+                |_| RecordSettlement::Applied {
                     version: None,
                     body: AnswerBody::new(b"{}".to_vec()).unwrap(),
-                }
-            })
+                },
+            )
             .unwrap();
         super::super::tests::without_the_prefix_rule(store);
         let connection = store.lock_for_tests();
@@ -317,7 +321,7 @@ mod tests {
             for octet in [1, 2, 3] {
                 assert_eq!(
                     store
-                        .stored_record_change(&RecordKey::new([octet; 16]), 100)
+                        .stored_record_change(&RecordKey::new([octet; 16]), UnixSeconds::new(100))
                         .unwrap(),
                     None
                 );
@@ -557,7 +561,7 @@ mod tests {
             let store = ControlStore::open(dir.path()).unwrap();
             assert!(
                 store
-                    .stored_record_change(&RecordKey::new([1; 16]), 100)
+                    .stored_record_change(&RecordKey::new([1; 16]), UnixSeconds::new(100))
                     .unwrap()
                     .is_some()
             );
@@ -565,7 +569,7 @@ mod tests {
             assert_eq!(store.advance_record_change_era().unwrap(), 2);
             assert_eq!(
                 store
-                    .stored_record_change(&RecordKey::new([1; 16]), 100)
+                    .stored_record_change(&RecordKey::new([1; 16]), UnixSeconds::new(100))
                     .unwrap(),
                 None
             );

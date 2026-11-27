@@ -2,6 +2,7 @@
 //! process owes, the stop of a zone whose row and journal disagree, and the one settlement helper.
 
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use tadoru_core::CommandId;
@@ -643,14 +644,16 @@ impl crate::command::Locked<'_> {
         // Step 14.
         let summary = submission.change().summary();
         let request = request_of(submission, revision, &summary);
-        let started = self
-            .control
-            .start_record_change(&request, limits, bases, now, |_| {
-                state::RecordStart::Pending {
-                    place,
-                    outcomes: outcomes.clone(),
-                }
-            });
+        let started = self.control.start_record_change(
+            &request,
+            limits,
+            bases,
+            UnixSeconds::new(now),
+            |_| state::RecordStart::Pending {
+                place,
+                outcomes: outcomes.clone(),
+            },
+        );
         let command = match started {
             Ok(state::RecordStarted::New(command)) => command,
             Ok(started) => return self.start_answer(started, submission),
@@ -793,7 +796,10 @@ impl crate::command::Locked<'_> {
         // names, so the row must name the place after the journal before it, under its revision.
         // A row that names no place of it disagrees. A read that fails owes the result.
         if let Settlement::Applied { served, .. } = &settlement {
-            match self.control.stored_record_change(&of.key, now) {
+            match self
+                .control
+                .stored_record_change(&of.key, UnixSeconds::new(now))
+            {
                 Ok(Some(row))
                     if row.command() == of.command
                         && (row.revision() != of.before.revision()
@@ -823,9 +829,12 @@ impl crate::command::Locked<'_> {
                 }
                 _ => {}
             }
-            let settled = self
-                .control
-                .settle_record_change(&of.key, of.command, now, |_| ledger.clone());
+            let settled = self.control.settle_record_change(
+                &of.key,
+                of.command,
+                UnixSeconds::new(now),
+                |_| ledger.clone(),
+            );
             #[cfg(test)]
             if let (Some(Fault::AfterCommit), true, Ok(_)) = (fault, first, &settled) {
                 return Err(fault_error());
@@ -1288,6 +1297,7 @@ mod tests {
     use super::*;
     use crate::command::journal::updates::ZoneState;
     use crate::command::journal::updates::tests::{add, command as update};
+    use tadoru_core::UnixSeconds;
 
     impl Pending {
         fn of(&self) -> Settling<'_> {
@@ -1329,7 +1339,7 @@ mod tests {
         fn row(&self) -> state::RecordChange {
             self.manager
                 .control
-                .stored_record_change(&self.sent.key(), 130)
+                .stored_record_change(&self.sent.key(), UnixSeconds::new(130))
                 .unwrap()
                 .unwrap()
         }
@@ -1520,7 +1530,12 @@ mod tests {
                     let refused = row.refused("first").of_ledger();
                     row.manager
                         .control
-                        .settle_record_change(&row.sent.key(), &row.command, 115, |_| refused)
+                        .settle_record_change(
+                            &row.sent.key(),
+                            &row.command,
+                            UnixSeconds::new(115),
+                            |_| refused,
+                        )
                         .unwrap();
                     let served = row.land();
                     (row.applied(served), None, served.place())
@@ -1538,7 +1553,12 @@ mod tests {
                     let kept = row.refused("another reason").of_ledger();
                     row.manager
                         .control
-                        .settle_record_change(&row.sent.key(), &row.command, 115, |_| kept)
+                        .settle_record_change(
+                            &row.sent.key(),
+                            &row.command,
+                            UnixSeconds::new(115),
+                            |_| kept,
+                        )
                         .unwrap();
                     (
                         row.refused("this reason"),
@@ -1555,7 +1575,12 @@ mod tests {
                     let applied = row.applied(served).of_ledger();
                     row.manager
                         .control
-                        .settle_record_change(&row.sent.key(), &row.command, 115, |_| applied)
+                        .settle_record_change(
+                            &row.sent.key(),
+                            &row.command,
+                            UnixSeconds::new(115),
+                            |_| applied,
+                        )
                         .unwrap();
                     (
                         row.refused("the journal refused it"),
@@ -1796,7 +1821,7 @@ mod landing {
     fn command_of(manager: &ConfigManager, sent: &RecordSubmission) -> CommandId {
         manager
             .control
-            .stored_record_change(&sent.key(), 1_000)
+            .stored_record_change(&sent.key(), UnixSeconds::new(1_000))
             .unwrap()
             .unwrap()
             .command()
@@ -1906,7 +1931,7 @@ mod landing {
             assert!(matches!(
                 manager
                     .control
-                    .stored_record_change(&sent.key(), 210)
+                    .stored_record_change(&sent.key(), UnixSeconds::new(210))
                     .unwrap()
                     .unwrap()
                     .result(),
@@ -1981,7 +2006,7 @@ mod landing {
             assert!(matches!(
                 manager
                     .control
-                    .stored_record_change(&sent.key(), 210)
+                    .stored_record_change(&sent.key(), UnixSeconds::new(210))
                     .unwrap()
                     .unwrap()
                     .result(),
@@ -2258,7 +2283,7 @@ mod landing {
                     assert!(
                         manager
                             .control
-                            .stored_record_change(&sent.key(), 210)
+                            .stored_record_change(&sent.key(), UnixSeconds::new(210))
                             .unwrap()
                             .is_none()
                     );
@@ -2598,7 +2623,7 @@ mod landing {
         assert!(matches!(
             manager
                 .control
-                .stored_record_change(&sent.key(), 210)
+                .stored_record_change(&sent.key(), UnixSeconds::new(210))
                 .unwrap()
                 .unwrap()
                 .result(),

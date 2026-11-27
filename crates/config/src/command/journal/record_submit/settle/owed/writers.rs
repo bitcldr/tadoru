@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
+use tadoru_core::UnixSeconds;
 
 use super::{LEDGER_CALLS, LEDGER_FAILS, TRIED_UNDER_LOCK};
 use crate::ConfigManager;
@@ -75,12 +76,12 @@ fn owing(stops: bool) -> Owing {
     if stops {
         let row = manager
             .control
-            .stored_record_change(&key, 130)
+            .stored_record_change(&key, UnixSeconds::new(130))
             .unwrap()
             .unwrap();
         manager
             .control
-            .settle_record_change(&key, row.command(), 125, |_| {
+            .settle_record_change(&key, row.command(), UnixSeconds::new(125), |_| {
                 state::RecordSettlement::Failed {
                     status: state::ProblemStatus::new(500).unwrap(),
                     problem: String::from("another writer refused it"),
@@ -111,7 +112,7 @@ impl Owing {
         match self
             .manager
             .control
-            .stored_record_change(&self.key, 9_999)
+            .stored_record_change(&self.key, UnixSeconds::new(9_999))
             .unwrap()
             .unwrap()
             .result()
@@ -385,7 +386,7 @@ fn a_freeze_tries_again_at_its_second_lock() {
                 let key = key.borrow().unwrap();
                 let row = manager
                     .control
-                    .stored_record_change(&key, 9_999)
+                    .stored_record_change(&key, UnixSeconds::new(9_999))
                     .unwrap()
                     .unwrap();
                 assert!(
@@ -725,7 +726,7 @@ fn the_tick_tries_every_owed_result_right_after_its_lock() {
     assert!(manager.owed_barrier(&other).is_none());
     let row = manager
         .control
-        .stored_record_change(&key, 9_999)
+        .stored_record_change(&key, UnixSeconds::new(9_999))
         .unwrap()
         .unwrap();
     assert!(

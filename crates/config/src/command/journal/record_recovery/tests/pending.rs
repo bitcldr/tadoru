@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use dns_proto::Serial;
+use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 use tadoru_core::{CommandId, CommandState};
 
@@ -728,7 +729,7 @@ pub(super) fn pending_in(
         caller: "acct-1",
         fingerprint: sent.change().fingerprint(),
         precondition: None,
-        revision,
+        revision: Revision::new(revision),
         zone,
         user: "op",
         counts_shared_quotas: true,
@@ -741,7 +742,7 @@ pub(super) fn pending_in(
             &request,
             &crate::command::journal::record_submit::RECORD_LIMITS,
             &manager.journal_bases(revision).unwrap(),
-            210,
+            UnixSeconds::new(210),
             |_| state::RecordStart::Pending { place, outcomes },
         )
         .unwrap();
@@ -820,7 +821,7 @@ fn a_pending_row_is_decided_after_the_thaw_of_its_zone() {
         caller: "acct-1",
         fingerprint: sent.change().fingerprint(),
         precondition: None,
-        revision,
+        revision: Revision::new(revision),
         zone: "example-test",
         user: "op",
         counts_shared_quotas: true,
@@ -831,8 +832,8 @@ fn a_pending_row_is_decided_after_the_thaw_of_its_zone() {
         .start_record_change(
             &request,
             &crate::command::journal::record_submit::RECORD_LIMITS,
-            &state::JournalBases::new(revision),
-            450,
+            &state::JournalBases::new(Revision::new(revision)),
+            UnixSeconds::new(450),
             |_| state::RecordStart::Pending { place, outcomes },
         )
         .unwrap();
@@ -878,7 +879,7 @@ fn a_change_that_waits_holds_back_the_prune_of_its_journal() {
         caller: "acct-1",
         fingerprint: sent.change().fingerprint(),
         precondition: None,
-        revision,
+        revision: Revision::new(revision),
         zone: "example-test",
         user: "op",
         counts_shared_quotas: true,
@@ -891,7 +892,7 @@ fn a_change_that_waits_holds_back_the_prune_of_its_journal() {
             &request,
             &crate::command::journal::record_submit::RECORD_LIMITS,
             &manager.journal_bases(revision).unwrap(),
-            450,
+            UnixSeconds::new(450),
             |_| state::RecordStart::Pending { place, outcomes },
         )
         .unwrap();

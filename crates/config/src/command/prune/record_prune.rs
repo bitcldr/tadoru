@@ -8,6 +8,7 @@
 
 use super::prune_rounds::{Batch, PruneFailure};
 use crate::command::ConfigManager;
+use tadoru_core::UnixSeconds;
 
 /// The rows of `record_changes` that one batch of the window deletes at most.
 pub const WINDOW_BATCH: usize = 100;
@@ -29,7 +30,7 @@ impl ConfigManager {
         let now = clock();
         let outcome = self
             .control
-            .prune_record_changes(now, WINDOW_BATCH)
+            .prune_record_changes(UnixSeconds::new(now), WINDOW_BATCH)
             .map_err(|error| PruneFailure::Store(error.to_string()));
         let more = matches!(outcome, Ok(rows) if rows >= WINDOW_BATCH);
         *done = Some(Batch {
@@ -50,6 +51,7 @@ pub(in crate::command) mod tests {
     use std::time::Instant;
 
     use dns_proto::Serial;
+    use tadoru_core::Revision;
 
     use super::*;
     use crate::command::journal::record_change::{
@@ -78,7 +80,7 @@ pub(in crate::command) mod tests {
             caller: "alice",
             fingerprint: [0x11; 32],
             precondition: None,
-            revision: 1,
+            revision: Revision::new(1),
             zone: "a-test",
             user: "operator",
             summary: "zone records",
@@ -108,8 +110,8 @@ pub(in crate::command) mod tests {
         let started = manager.control.start_record_change(
             &request(key),
             &WIDE,
-            &state::JournalBases::new(1),
-            at,
+            &state::JournalBases::new(Revision::new(1)),
+            UnixSeconds::new(at),
             |_| state::RecordStart::Unchanged {
                 outcomes: outcomes(false),
                 version: state::RecordsVersion::new([5; 16]),
@@ -127,8 +129,8 @@ pub(in crate::command) mod tests {
         let started = manager.control.start_record_change(
             &request([octet; 16]),
             &WIDE,
-            &state::JournalBases::new(1),
-            at,
+            &state::JournalBases::new(Revision::new(1)),
+            UnixSeconds::new(at),
             |_| state::RecordStart::Pending {
                 place: state::RecordPlace::new(state::JournalPlace {
                     journal: [octet; 16],
@@ -147,7 +149,7 @@ pub(in crate::command) mod tests {
     fn stored(manager: &ConfigManager, octet: u8, now: i64) -> bool {
         manager
             .control
-            .stored_record_change(&state::RecordKey::new([octet; 16]), now)
+            .stored_record_change(&state::RecordKey::new([octet; 16]), UnixSeconds::new(now))
             .unwrap()
             .is_some()
     }

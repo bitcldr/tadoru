@@ -3,6 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
+use tadoru_core::{Revision, UnixSeconds};
 
 use tadoru_core::CommandId;
 
@@ -34,7 +35,7 @@ fn request(octet: u8) -> RecordRequest<'static> {
         caller: "account-1",
         fingerprint: [0x11; 32],
         precondition: None,
-        revision: 4,
+        revision: Revision::new(4),
         zone: "example-test",
         user: "operator",
         summary: "zone records example-test: 1 add",
@@ -62,13 +63,16 @@ fn outcomes() -> RecordOutcomes {
 /// Start a pending record change of the key of `octet` at `now`, at the place of `journal`.
 fn pending_at(store: &ControlStore, octet: u8, journal: u8, now: i64) -> (RecordKey, CommandId) {
     let request = request(octet);
-    let started =
-        store.start_record_change(&request, &WIDE, &crate::JournalBases::new(4), now, |_| {
-            RecordStart::Pending {
-                place: place(journal),
-                outcomes: outcomes(),
-            }
-        });
+    let started = store.start_record_change(
+        &request,
+        &WIDE,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(now),
+        |_| RecordStart::Pending {
+            place: place(journal),
+            outcomes: outcomes(),
+        },
+    );
     let Ok(RecordStarted::New(command)) = started else {
         panic!("{started:?}")
     };
@@ -134,7 +138,10 @@ fn rows(store: &ControlStore) -> Vec<String> {
 }
 
 fn command_of(store: &ControlStore, key: &RecordKey) -> (String, Option<String>, Option<i64>) {
-    let row = store.stored_record_change(key, 200).unwrap().unwrap();
+    let row = store
+        .stored_record_change(key, UnixSeconds::new(200))
+        .unwrap()
+        .unwrap();
     store
         .lock_for_tests()
         .query_row(
@@ -212,7 +219,7 @@ fn each_settlement_writes_its_row_its_command_and_its_witnesses() {
     for (octet, settlement, state, problem, witnessed) in cases {
         let (key, command) = pending(&store, octet);
         let mut seen = None;
-        let how = store.settle_record_change(&key, &command, 200, |row| {
+        let how = store.settle_record_change(&key, &command, UnixSeconds::new(200), |row| {
             seen = Some(row.result().clone());
             settlement.clone()
         });
@@ -261,7 +268,7 @@ fn the_witness_of_applied_holds_its_place() {
     let (key, command) = pending(&store, 1);
     held_by_other(&store, 1);
     let before = rows(&store);
-    let held = store.settle_record_change(&key, &command, 200, |_| applied(None));
+    let held = store.settle_record_change(&key, &command, UnixSeconds::new(200), |_| applied(None));
     assert!(
         matches!(&held, Err(StoreError::PlaceHeld { holder, sequence: 3, .. }) if holder == "other"),
         "{held:?}"
@@ -287,7 +294,8 @@ fn the_witness_of_applied_holds_its_place() {
                     .unwrap();
             }
         }
-        let how = store.settle_record_change(&own, &command, 200, |_| applied(None));
+        let how =
+            store.settle_record_change(&own, &command, UnixSeconds::new(200), |_| applied(None));
         assert!(matches!(how, Ok(SettledRecordChange::Now(_))), "{how:?}");
         let raised = highest.map_or(3, |highest: i64| highest.max(3));
         assert_eq!(places(&store, octet), (1, Some(raised)), "{highest:?}");
@@ -307,7 +315,7 @@ fn failed_and_unknown_settle_beside_another_command_at_the_place() {
         (3, unknown("lost the place")),
     ] {
         let (key, command) = pending_at(&store, octet, 1, 100);
-        let how = store.settle_record_change(&key, &command, 200, |_| settlement);
+        let how = store.settle_record_change(&key, &command, UnixSeconds::new(200), |_| settlement);
         assert!(matches!(how, Ok(SettledRecordChange::Now(_))), "{how:?}");
         let witnesses: i64 = store
             .lock_for_tests()
@@ -340,7 +348,8 @@ fn a_second_settlement_compares_and_writes_nothing() {
     let store = ControlStore::open(dir.path()).unwrap();
     let long = format!("{}é", "p".repeat(MAX_TEXT));
     let (key, command) = pending(&store, 1);
-    let first = store.settle_record_change(&key, &command, 200, |_| unknown(&long));
+    let first =
+        store.settle_record_change(&key, &command, UnixSeconds::new(200), |_| unknown(&long));
     assert!(
         matches!(first, Ok(SettledRecordChange::Now(_))),
         "{first:?}"
@@ -350,7 +359,7 @@ fn a_second_settlement_compares_and_writes_nothing() {
     assert!(problem.starts_with("the outcome is not known: "));
     assert_eq!(problem.len(), MAX_TEXT);
     let before = rows(&store);
-    let again = store.settle_record_change(&key, &command, 300, |row| {
+    let again = store.settle_record_change(&key, &command, UnixSeconds::new(300), |row| {
         assert!(matches!(row.result(), RecordResult::Settled { .. }));
         unknown(&long)
     });
@@ -373,7 +382,8 @@ fn a_second_settlement_compares_and_writes_nothing() {
         },
     ];
     for other in others {
-        let otherwise = store.settle_record_change(&key, &command, 300, |_| other.clone());
+        let otherwise =
+            store.settle_record_change(&key, &command, UnixSeconds::new(300), |_| other.clone());
         assert!(
             matches!(&otherwise, Ok(SettledRecordChange::Otherwise(row)) if row.key() == key),
             "{other:?}: {otherwise:?}"
@@ -383,14 +393,15 @@ fn a_second_settlement_compares_and_writes_nothing() {
 
     let (key, command) = pending(&store, 2);
     store
-        .settle_record_change(&key, &command, 200, |_| applied(None))
+        .settle_record_change(&key, &command, UnixSeconds::new(200), |_| applied(None))
         .unwrap();
-    let again = store.settle_record_change(&key, &command, 300, |_| applied(None));
+    let again =
+        store.settle_record_change(&key, &command, UnixSeconds::new(300), |_| applied(None));
     assert!(
         matches!(again, Ok(SettledRecordChange::Already(_))),
         "{again:?}"
     );
-    let other = store.settle_record_change(&key, &command, 300, |_| {
+    let other = store.settle_record_change(&key, &command, UnixSeconds::new(300), |_| {
         applied(Some(RecordsVersion::new([5; 16])))
     });
     assert!(
@@ -398,8 +409,12 @@ fn a_second_settlement_compares_and_writes_nothing() {
         "{other:?}"
     );
 
-    let none =
-        store.settle_record_change(&RecordKey::new([9; 16]), &command, 200, |_| applied(None));
+    let none = store.settle_record_change(
+        &RecordKey::new([9; 16]),
+        &command,
+        UnixSeconds::new(200),
+        |_| applied(None),
+    );
     assert_eq!(none.unwrap(), SettledRecordChange::Gone);
 }
 
@@ -413,20 +428,26 @@ fn a_settlement_of_another_command_is_gone() {
     let store = ControlStore::open(dir.path()).unwrap();
     let (key, first) = pending(&store, 1);
     store
-        .settle_record_change(&key, &first, 200, |_| applied(None))
+        .settle_record_change(&key, &first, UnixSeconds::new(200), |_| applied(None))
         .unwrap();
     let (again, second) = pending_at(&store, 1, 2, 200 + RECORD_CHANGE_WINDOW);
     assert_eq!(again, key);
     assert_ne!(first, second);
     let before = rows(&store);
     for command in [&first, &key.command([0xab; 16]).unwrap()] {
-        let late = store.settle_record_change(&key, command, 300, |_| -> RecordSettlement {
-            panic!("the builder runs for another command")
-        });
+        let late = store.settle_record_change(
+            &key,
+            command,
+            UnixSeconds::new(300),
+            |_| -> RecordSettlement { panic!("the builder runs for another command") },
+        );
         assert_eq!(late.unwrap(), SettledRecordChange::Gone);
         assert_eq!(rows(&store), before);
     }
-    let row = store.stored_record_change(&key, 300).unwrap().unwrap();
+    let row = store
+        .stored_record_change(&key, UnixSeconds::new(300))
+        .unwrap()
+        .unwrap();
     assert_eq!(row.command(), &second);
     assert!(matches!(row.result(), RecordResult::Pending { .. }));
     assert_eq!(places(&store, 2), (0, None));
@@ -453,7 +474,8 @@ fn an_abort_at_each_statement_writes_nothing() {
                      BEGIN SELECT RAISE(ABORT, 'aborted for the test'); END;"
             ))
             .unwrap();
-        let aborted = store.settle_record_change(&key, &command, 200, |_| applied(None));
+        let aborted =
+            store.settle_record_change(&key, &command, UnixSeconds::new(200), |_| applied(None));
         assert!(
             matches!(aborted, Err(StoreError::Failed { .. })),
             "{table}: {aborted:?}"
@@ -464,7 +486,7 @@ fn an_abort_at_each_statement_writes_nothing() {
             .execute_batch("DROP TRIGGER abort_here")
             .unwrap();
     }
-    let how = store.settle_record_change(&key, &command, 200, |_| applied(None));
+    let how = store.settle_record_change(&key, &command, UnixSeconds::new(200), |_| applied(None));
     assert!(matches!(how, Ok(SettledRecordChange::Now(_))), "{how:?}");
 }
 
@@ -492,15 +514,16 @@ fn a_second_store_waits_and_finds_the_settlement() {
     let (first, second, command) = (&first, &second, &command);
     let (settled, again) = std::thread::scope(|scope| {
         let writer = scope.spawn(move || {
-            first.settle_record_change(&key, command, 200, |_| {
+            first.settle_record_change(&key, command, UnixSeconds::new(200), |_| {
                 inside.send(()).unwrap();
                 released.recv().unwrap();
                 applied(None)
             })
         });
         waiting.recv().unwrap();
-        let reader =
-            scope.spawn(move || second.settle_record_change(&key, command, 200, |_| applied(None)));
+        let reader = scope.spawn(move || {
+            second.settle_record_change(&key, command, UnixSeconds::new(200), |_| applied(None))
+        });
         while !BUSY_REACHED.load(Ordering::SeqCst) && !reader.is_finished() {
             std::thread::yield_now();
         }
@@ -540,7 +563,7 @@ fn a_late_settlement_beside_a_start_of_its_key_is_gone() {
         .unwrap();
     let (key, old) = pending(&first, 1);
     first
-        .settle_record_change(&key, &old, 200, |_| applied(None))
+        .settle_record_change(&key, &old, UnixSeconds::new(200), |_| applied(None))
         .unwrap();
     let (inside, waiting) = mpsc::channel();
     let (go, released) = mpsc::channel::<()>();
@@ -551,8 +574,8 @@ fn a_late_settlement_beside_a_start_of_its_key_is_gone() {
             first.start_record_change(
                 &request(1),
                 &WIDE,
-                &crate::JournalBases::new(4),
-                later,
+                &crate::JournalBases::new(Revision::new(4)),
+                UnixSeconds::new(later),
                 |_| {
                     inside.send(()).unwrap();
                     released.recv().unwrap();
@@ -564,8 +587,9 @@ fn a_late_settlement_beside_a_start_of_its_key_is_gone() {
             )
         });
         waiting.recv().unwrap();
-        let settler =
-            scope.spawn(move || second.settle_record_change(&key, old, later, |_| applied(None)));
+        let settler = scope.spawn(move || {
+            second.settle_record_change(&key, old, UnixSeconds::new(later), |_| applied(None))
+        });
         while !RACE_BUSY.load(Ordering::SeqCst) && !settler.is_finished() {
             std::thread::yield_now();
         }
@@ -576,7 +600,10 @@ fn a_late_settlement_beside_a_start_of_its_key_is_gone() {
         panic!("{started:?}")
     };
     assert_eq!(late.unwrap(), SettledRecordChange::Gone);
-    let row = first.stored_record_change(&key, later).unwrap().unwrap();
+    let row = first
+        .stored_record_change(&key, UnixSeconds::new(later))
+        .unwrap()
+        .unwrap();
     assert_eq!(row.command(), &new);
     assert!(matches!(row.result(), RecordResult::Pending { .. }));
     assert_eq!(places(first, 2), (0, None));
@@ -668,7 +695,9 @@ fn the_repair_moves_a_command_that_stayed_at_received() {
     for (octet, settlement, _, _) in &settlements {
         let (key, command) = pending(&store, *octet);
         store
-            .settle_record_change(&key, &command, 200, |_| settlement.clone())
+            .settle_record_change(&key, &command, UnixSeconds::new(200), |_| {
+                settlement.clone()
+            })
             .unwrap();
     }
     let [(octet, quiet), ..] = quiet_starts();
@@ -676,8 +705,8 @@ fn the_repair_moves_a_command_that_stayed_at_received() {
         .start_record_change(
             &request(octet),
             &WIDE,
-            &crate::JournalBases::new(4),
-            100,
+            &crate::JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(100),
             |_| quiet,
         )
         .unwrap();
@@ -692,7 +721,7 @@ fn the_repair_moves_a_command_that_stayed_at_received() {
     );
     let other = key(1).command([0xab; 16]).unwrap();
     for other in [other.clone(), command(&store, &key(2))] {
-        let refused = store.repair_record_change(&key(1), &other, 300);
+        let refused = store.repair_record_change(&key(1), &other, UnixSeconds::new(300));
         assert!(
             matches!(refused, Err(StoreError::Refused { .. })),
             "{refused:?}"
@@ -701,25 +730,26 @@ fn the_repair_moves_a_command_that_stayed_at_received() {
     for (octet, _, state, problem) in &settlements {
         let command = command(&store, &key(*octet));
         store
-            .repair_record_change(&key(*octet), &command, 300)
+            .repair_record_change(&key(*octet), &command, UnixSeconds::new(300))
             .unwrap();
         assert_eq!(
             command_of(&store, &key(*octet)),
             (state.to_string(), problem.map(str::to_string), Some(300))
         );
-        let again = store.repair_record_change(&key(*octet), &command, 300);
+        let again = store.repair_record_change(&key(*octet), &command, UnixSeconds::new(300));
         assert!(
             matches!(again, Err(StoreError::Refused { .. })),
             "{again:?}"
         );
     }
     assert_eq!(owed_keys(&store), [Ok(waiting)]);
-    let pending_refused = store.repair_record_change(&waiting, &command(&store, &waiting), 300);
+    let pending_refused =
+        store.repair_record_change(&waiting, &command(&store, &waiting), UnixSeconds::new(300));
     assert!(
         matches!(pending_refused, Err(StoreError::Refused { .. })),
         "{pending_refused:?}"
     );
-    let none = store.repair_record_change(&key(9), &other, 300);
+    let none = store.repair_record_change(&key(9), &other, UnixSeconds::new(300));
     assert!(matches!(none, Err(StoreError::Refused { .. })), "{none:?}");
 }
 
@@ -737,10 +767,14 @@ fn a_second_settlement_compares_the_state_of_its_command() {
     ] {
         let (key, command) = pending(&store, octet);
         store
-            .settle_record_change(&key, &command, 200, |_| settlement.clone())
+            .settle_record_change(&key, &command, UnixSeconds::new(200), |_| {
+                settlement.clone()
+            })
             .unwrap();
         let before = rows(&store);
-        let again = store.settle_record_change(&key, &command, 300, |_| settlement.clone());
+        let again = store.settle_record_change(&key, &command, UnixSeconds::new(300), |_| {
+            settlement.clone()
+        });
         assert!(
             matches!(again, Ok(SettledRecordChange::Already(_))),
             "{octet}: {again:?}"
@@ -748,7 +782,9 @@ fn a_second_settlement_compares_the_state_of_its_command() {
         assert_eq!(rows(&store), before);
         left_received(&store, &key);
         let before = rows(&store);
-        let again = store.settle_record_change(&key, &command, 300, |_| settlement.clone());
+        let again = store.settle_record_change(&key, &command, UnixSeconds::new(300), |_| {
+            settlement.clone()
+        });
         assert!(
             matches!(again, Ok(SettledRecordChange::Otherwise(_))),
             "{octet}: {again:?}"
@@ -804,20 +840,23 @@ fn a_quiet_row_at_received_does_not_read() {
     let mut named = vec![Ok(waiting)];
     for (octet, start) in quiet_starts() {
         let request = request(octet);
-        let started =
-            store.start_record_change(&request, &WIDE, &crate::JournalBases::new(4), 100, |_| {
-                start
-            });
+        let started = store.start_record_change(
+            &request,
+            &WIDE,
+            &crate::JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(100),
+            |_| start,
+        );
         let Ok(RecordStarted::New(command)) = started else {
             panic!("{started:?}")
         };
         left_received(&store, &request.key);
-        let read = store.stored_record_change(&request.key, 100);
+        let read = store.stored_record_change(&request.key, UnixSeconds::new(100));
         assert!(
             matches!(read, Err(StoreError::Unreadable { .. })),
             "{octet}: {read:?}"
         );
-        let repaired = store.repair_record_change(&request.key, &command, 300);
+        let repaired = store.repair_record_change(&request.key, &command, UnixSeconds::new(300));
         assert!(
             matches!(repaired, Err(StoreError::Unreadable { .. })),
             "{octet}: {repaired:?}"
@@ -836,7 +875,7 @@ fn a_damaged_row_hides_no_other_owed_row() {
     let store = ControlStore::open(dir.path()).unwrap();
     let (key, command) = pending(&store, 2);
     store
-        .settle_record_change(&key, &command, 200, |_| applied(None))
+        .settle_record_change(&key, &command, UnixSeconds::new(200), |_| applied(None))
         .unwrap();
     left_received(&store, &key);
     let (first, _) = pending(&store, 3);
@@ -844,7 +883,7 @@ fn a_damaged_row_hides_no_other_owed_row() {
     // An applied row whose command is activated, so it is owed nothing while it reads.
     let (done, finished) = pending(&store, 4);
     store
-        .settle_record_change(&done, &finished, 200, |_| applied(None))
+        .settle_record_change(&done, &finished, UnixSeconds::new(200), |_| applied(None))
         .unwrap();
     assert_eq!(owed_keys(&store), [Ok(last), Ok(key), Ok(first)]);
     store
@@ -854,7 +893,7 @@ fn a_damaged_row_hides_no_other_owed_row() {
                  DELETE FROM journal_places;",
         )
         .unwrap();
-    let repaired = store.repair_record_change(&key, &command, 300);
+    let repaired = store.repair_record_change(&key, &command, UnixSeconds::new(300));
     assert!(
         matches!(repaired, Err(StoreError::Unreadable { .. })),
         "{repaired:?}"
@@ -931,7 +970,7 @@ fn the_read_holds_the_command_to_its_result() {
     ] {
         let (key, command) = pending(&store, octet);
         store
-            .settle_record_change(&key, &command, 200, |_| settlement)
+            .settle_record_change(&key, &command, UnixSeconds::new(200), |_| settlement)
             .unwrap();
         keys.push((result, key));
     }
@@ -941,9 +980,13 @@ fn the_read_holds_the_command_to_its_result() {
     {
         let request = request(10 + keys.len() as u8);
         store
-            .start_record_change(&request, &WIDE, &crate::JournalBases::new(4), 100, |_| {
-                start
-            })
+            .start_record_change(
+                &request,
+                &WIDE,
+                &crate::JournalBases::new(Revision::new(4)),
+                UnixSeconds::new(100),
+                |_| start,
+            )
             .unwrap();
         keys.push((result, request.key));
     }
@@ -988,7 +1031,7 @@ fn the_read_holds_the_command_to_its_result() {
                 "UPDATE commands SET state = ?2, problem = ?3 WHERE id = ?1",
                 rusqlite::params![command.as_str(), state, problem],
             );
-            let read = store.stored_record_change(key, 200);
+            let read = store.stored_record_change(key, UnixSeconds::new(200));
             let shown = problem
                 .as_ref()
                 .map(|problem| &problem[..problem.len().min(30)]);
@@ -1017,7 +1060,7 @@ fn the_read_holds_the_command_to_its_result() {
         "UPDATE commands SET problem = x'61' WHERE id = ?1",
         [command(&store, &key).as_str()],
     );
-    let read = store.stored_record_change(&key, 200);
+    let read = store.stored_record_change(&key, UnixSeconds::new(200));
     assert!(
         matches!(read, Err(StoreError::Unreadable { .. })),
         "{read:?}"
@@ -1040,15 +1083,15 @@ fn a_start_keeps_a_row_that_waits_for_the_repair() {
     ] {
         let (key, command) = pending(&store, octet);
         store
-            .settle_record_change(&key, &command, 200, |_| settlement)
+            .settle_record_change(&key, &command, UnixSeconds::new(200), |_| settlement)
             .unwrap();
         left_received(&store, &key);
         let before = rows(&store);
         let owed = store.start_record_change(
             &request(octet),
             &WIDE,
-            &crate::JournalBases::new(4),
-            later,
+            &crate::JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(later),
             |_| -> RecordStart { panic!("the builder runs for a row that waits for the repair") },
         );
         let hex = format!("{octet:02x}").repeat(16);
@@ -1057,12 +1100,14 @@ fn a_start_keeps_a_row_that_waits_for_the_repair() {
             "{octet}: {owed:?}"
         );
         assert_eq!(rows(&store), before);
-        store.repair_record_change(&key, &command, later).unwrap();
+        store
+            .repair_record_change(&key, &command, UnixSeconds::new(later))
+            .unwrap();
         let started = store.start_record_change(
             &request(octet),
             &WIDE,
-            &crate::JournalBases::new(4),
-            later,
+            &crate::JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(later),
             |_| RecordStart::Pending {
                 place: place(octet + 10),
                 outcomes: outcomes(),
@@ -1096,7 +1141,13 @@ fn an_import_starts_settles_and_lists_with_its_counts() {
     let counted =
         |added, removed| RecordOutcomes::counted(counts(added, removed), dns_proto::Serial::new(7));
     let start = |request: &RecordRequest<'_>, start: RecordStart| {
-        store.start_record_change(request, &WIDE, &crate::JournalBases::new(4), 100, |_| start)
+        store.start_record_change(
+            request,
+            &WIDE,
+            &crate::JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(100),
+            |_| start,
+        )
     };
     let columns = |octet: u8| -> (String, Option<i64>, Option<i64>, Option<i64>, Option<i64>) {
         store
@@ -1127,7 +1178,10 @@ fn an_import_starts_settles_and_lists_with_its_counts() {
         panic!("a pending import is refused")
     };
     let key = import(1).key;
-    let row = store.stored_record_change(&key, 100).unwrap().unwrap();
+    let row = store
+        .stored_record_change(&key, UnixSeconds::new(100))
+        .unwrap()
+        .unwrap();
     assert_eq!(row.kind(), RecordKind::Import);
     assert_eq!(
         row.result(),
@@ -1141,7 +1195,7 @@ fn an_import_starts_settles_and_lists_with_its_counts() {
         panic!("{placed:?}")
     };
     assert_eq!((placed.change(), placed.command()), (&row, &command));
-    let how = store.settle_record_change(&key, &command, 200, |_| applied(None));
+    let how = store.settle_record_change(&key, &command, UnixSeconds::new(200), |_| applied(None));
     let Ok(SettledRecordChange::Now(row)) = how else {
         panic!("{how:?}")
     };
@@ -1170,11 +1224,13 @@ fn an_import_starts_settles_and_lists_with_its_counts() {
         columns(2),
         ("import".into(), Some(3), Some(2), Some(5), Some(1))
     );
-    let how = store.settle_record_change(&import(2).key, &command, 200, |_| failed("a test"));
+    let how = store.settle_record_change(&import(2).key, &command, UnixSeconds::new(200), |_| {
+        failed("a test")
+    });
     assert!(matches!(how, Ok(SettledRecordChange::Now(_))), "{how:?}");
     assert_eq!(columns(2), ("import".into(), None, None, None, None));
     let row = store
-        .stored_record_change(&import(2).key, 200)
+        .stored_record_change(&import(2).key, UnixSeconds::new(200))
         .unwrap()
         .unwrap();
     assert_eq!(row.kind(), RecordKind::Import);
@@ -1215,7 +1271,7 @@ fn an_import_starts_settles_and_lists_with_its_counts() {
         Ok(RecordStarted::New(_))
     ));
     let row = store
-        .stored_record_change(&import(6).key, 100)
+        .stored_record_change(&import(6).key, UnixSeconds::new(100))
         .unwrap()
         .unwrap();
     let RecordResult::Settled {
@@ -1258,7 +1314,12 @@ fn an_import_starts_settles_and_lists_with_its_counts() {
             matches!(refused, Err(StoreError::Refused { .. })),
             "{refused:?}"
         );
-        assert_eq!(store.stored_record_change(&request.key, 100).unwrap(), None);
+        assert_eq!(
+            store
+                .stored_record_change(&request.key, UnixSeconds::new(100))
+                .unwrap(),
+            None
+        );
     }
     assert_eq!(store.placed_record_changes().unwrap().len(), before);
 }

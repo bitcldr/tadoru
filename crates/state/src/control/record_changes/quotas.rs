@@ -6,6 +6,7 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
+use tadoru_core::{Revision, UnixSeconds};
 
 use dns_proto::Serial;
 
@@ -45,7 +46,7 @@ fn request<'a>(octet: u8, caller: &'a str, zone: &'a str, shared: bool) -> Recor
         caller,
         fingerprint: [0x11; 32],
         precondition: None,
-        revision: 4,
+        revision: Revision::new(4),
         zone,
         user: "operator",
         summary: "zone records: 1 line",
@@ -84,27 +85,35 @@ fn unchanged() -> RecordStart {
 /// A journal row of `request`, settled at `at`: a pending start, settled `unknown`.
 fn journal_row(store: &ControlStore, request: &RecordRequest<'_>, at: i64) {
     let octet = request.key.octets()[0];
-    let started =
-        store.start_record_change(request, &WIDE, &crate::JournalBases::new(4), at, |_| {
-            pending(octet)
-        });
+    let started = store.start_record_change(
+        request,
+        &WIDE,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(at),
+        |_| pending(octet),
+    );
     let Ok(RecordStarted::New(command)) = started else {
         panic!("{started:?}")
     };
     store
-        .settle_record_change(&request.key, &command, at, |_| RecordSettlement::Unknown {
-            problem: "a test".into(),
-            body: AnswerBody::new(b"{}".to_vec()).unwrap(),
+        .settle_record_change(&request.key, &command, UnixSeconds::new(at), |_| {
+            RecordSettlement::Unknown {
+                problem: "a test".into(),
+                body: AnswerBody::new(b"{}".to_vec()).unwrap(),
+            }
         })
         .unwrap();
 }
 
 /// A quiet row of `request`, settled at `at`.
 fn quiet_row(store: &ControlStore, request: &RecordRequest<'_>, at: i64) {
-    let started =
-        store.start_record_change(request, &WIDE, &crate::JournalBases::new(4), at, |_| {
-            unchanged()
-        });
+    let started = store.start_record_change(
+        request,
+        &WIDE,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(at),
+        |_| unchanged(),
+    );
     assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
 }
 
@@ -140,26 +149,29 @@ fn each_quota_holds_at_its_limit() {
     let next = store.start_record_change(
         &request(3, "alice", "a-test", true),
         &limits,
-        &crate::JournalBases::new(4),
-        now,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(now),
         |_| pending(3),
     );
     let Ok(RecordStarted::New(command)) = next else {
         panic!("{next:?}")
     };
     store
-        .settle_record_change(&RecordKey::new([3; 16]), &command, 200, |_| {
-            RecordSettlement::Unknown {
+        .settle_record_change(
+            &RecordKey::new([3; 16]),
+            &command,
+            UnixSeconds::new(200),
+            |_| RecordSettlement::Unknown {
                 problem: "a test".into(),
                 body: AnswerBody::new(b"{}".to_vec()).unwrap(),
-            }
-        })
+            },
+        )
         .unwrap();
     let past = store.start_record_change(
         &request(4, "alice", "a-test", true),
         &limits,
-        &crate::JournalBases::new(4),
-        now,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(now),
         |_| pending(4),
     );
     assert_eq!(over(&past), Some((RecordQuota::CallerJournal, retry(100))));
@@ -167,8 +179,8 @@ fn each_quota_holds_at_its_limit() {
     let other = store.start_record_change(
         &request(5, "bob", "a-test", true),
         &limits,
-        &crate::JournalBases::new(4),
-        now,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(now),
         |_| pending(5),
     );
     assert!(matches!(other, Ok(RecordStarted::New(_))), "{other:?}");
@@ -183,8 +195,8 @@ fn each_quota_holds_at_its_limit() {
     let past = store.start_record_change(
         &request(2, "alice", "a-test", true),
         &limits,
-        &crate::JournalBases::new(4),
-        now,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(now),
         |_| unchanged(),
     );
     assert_eq!(over(&past), Some((RecordQuota::CallerQuiet, retry(300))));
@@ -201,16 +213,16 @@ fn each_quota_holds_at_its_limit() {
     let past = store.start_record_change(
         &request(4, "dave", "a-test", true),
         &limits,
-        &crate::JournalBases::new(4),
-        now,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(now),
         |_| pending(4),
     );
     assert_eq!(over(&past), Some((RecordQuota::ZoneJournal, retry(100))));
     let elsewhere = store.start_record_change(
         &request(5, "dave", "b-test", true),
         &limits,
-        &crate::JournalBases::new(4),
-        now,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(now),
         |_| pending(5),
     );
     assert!(
@@ -229,8 +241,8 @@ fn each_quota_holds_at_its_limit() {
     let past = store.start_record_change(
         &request(3, "carol", "c-test", true),
         &limits,
-        &crate::JournalBases::new(4),
-        now,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(now),
         |_| pending(3),
     );
     assert_eq!(over(&past), Some((RecordQuota::ServerJournal, retry(100))));
@@ -255,8 +267,8 @@ fn each_row_counts_against_its_own_quotas() {
     let journal = store.start_record_change(
         &request(2, "alice", "a-test", true),
         &limits,
-        &crate::JournalBases::new(4),
-        now,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(now),
         |_| pending(2),
     );
     assert!(
@@ -267,8 +279,8 @@ fn each_row_counts_against_its_own_quotas() {
     let again = store.start_record_change(
         &request(3, "alice", "a-test", true),
         &limits,
-        &crate::JournalBases::new(4),
-        now,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(now),
         |_| pending(3),
     );
     assert!(
@@ -281,8 +293,8 @@ fn each_row_counts_against_its_own_quotas() {
     let shared = store.start_record_change(
         &request(2, "bob", "a-test", true),
         &limits,
-        &crate::JournalBases::new(4),
-        now,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(now),
         |_| pending(2),
     );
     assert!(
@@ -293,8 +305,8 @@ fn each_row_counts_against_its_own_quotas() {
     let alone = store.start_record_change(
         &request(4, "uid:0", "a-test", false),
         &limits,
-        &crate::JournalBases::new(4),
-        now,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(now),
         |_| pending(4),
     );
     assert_eq!(
@@ -304,8 +316,8 @@ fn each_row_counts_against_its_own_quotas() {
     let free = store.start_record_change(
         &request(5, "uid:1", "a-test", false),
         &limits,
-        &crate::JournalBases::new(4),
-        now,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(now),
         |_| pending(5),
     );
     assert!(
@@ -331,8 +343,8 @@ fn the_release_is_the_latest_and_a_held_key_is_not_counted() {
     let past = store.start_record_change(
         &request(3, "alice", "c-test", true),
         &limits,
-        &crate::JournalBases::new(4),
-        now,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(now),
         |_| pending(3),
     );
     assert_eq!(
@@ -343,8 +355,8 @@ fn the_release_is_the_latest_and_a_held_key_is_not_counted() {
     let held = store.start_record_change(
         &request(1, "alice", "a-test", true),
         &limits,
-        &crate::JournalBases::new(4),
-        now,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(now),
         |_| pending(1),
     );
     assert!(matches!(held, Ok(RecordStarted::Held(_))), "{held:?}");
@@ -357,8 +369,8 @@ fn the_release_is_the_latest_and_a_held_key_is_not_counted() {
     let past = store.start_record_change(
         &request(3, "alice", "c-test", true),
         &limits,
-        &crate::JournalBases::new(4),
-        now,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(now),
         |_| pending(3),
     );
     assert_eq!(
@@ -376,8 +388,8 @@ fn the_release_is_the_latest_and_a_held_key_is_not_counted() {
     let past = store.start_record_change(
         &request(2, "alice", "a-test", true),
         &limits,
-        &crate::JournalBases::new(4),
-        late,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(late),
         |_| pending(2),
     );
     assert_eq!(over(&past), Some((RecordQuota::CallerJournal, None)));
@@ -399,8 +411,8 @@ fn the_release_is_the_latest_and_a_held_key_is_not_counted() {
     let past = store.start_record_change(
         &request(3, "alice", "c-test", true),
         &limits,
-        &crate::JournalBases::new(4),
-        late,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(late),
         |_| pending(3),
     );
     assert_eq!(over(&past), Some((RecordQuota::CallerJournal, None)));
@@ -514,12 +526,16 @@ impl Case {
         now: i64,
     ) -> Result<RecordStarted, StoreError> {
         let request = self.request(octet);
-        store.start_record_change(&request, limits, &crate::JournalBases::new(4), now, |_| {
-            match self.class {
+        store.start_record_change(
+            &request,
+            limits,
+            &crate::JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(now),
+            |_| match self.class {
                 RecordClass::Journal => pending(octet),
                 RecordClass::Quiet => unchanged(),
-            }
-        })
+            },
+        )
     }
 }
 
@@ -541,8 +557,8 @@ fn each_quota_counts_its_era_and_its_window_alone() {
                 &case.request(3),
                 case.class,
                 &limits,
-                &crate::JournalBases::new(4),
-                now,
+                &crate::JournalBases::new(Revision::new(4)),
+                UnixSeconds::new(now),
             )
             .unwrap();
         assert_eq!(checked, RecordAdmission::Admitted, "{:?}", case.quota);
@@ -560,8 +576,8 @@ fn each_quota_counts_its_era_and_its_window_alone() {
                 &case.request(5),
                 case.class,
                 &limits,
-                &crate::JournalBases::new(4),
-                now,
+                &crate::JournalBases::new(Revision::new(4)),
+                UnixSeconds::new(now),
             )
             .unwrap();
         let past = case.start(&store, 5, &limits, now);
@@ -685,15 +701,23 @@ fn row_of(store: &ControlStore, result: &str, octet: u8, caller: &str, zone: &st
         _ => None,
     };
     if let Some(start) = quiet {
-        let started =
-            store.start_record_change(&request, &WIDE, &crate::JournalBases::new(4), at, |_| start);
+        let started = store.start_record_change(
+            &request,
+            &WIDE,
+            &crate::JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(at),
+            |_| start,
+        );
         assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
         return;
     }
-    let started =
-        store.start_record_change(&request, &WIDE, &crate::JournalBases::new(4), at, |_| {
-            pending(octet)
-        });
+    let started = store.start_record_change(
+        &request,
+        &WIDE,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(at),
+        |_| pending(octet),
+    );
     let Ok(RecordStarted::New(command)) = started else {
         panic!("{started:?}")
     };
@@ -716,7 +740,7 @@ fn row_of(store: &ControlStore, result: &str, octet: u8, caller: &str, zone: &st
         },
     };
     store
-        .settle_record_change(&request.key, &command, at, |_| settlement)
+        .settle_record_change(&request.key, &command, UnixSeconds::new(at), |_| settlement)
         .unwrap();
 }
 
@@ -767,8 +791,8 @@ fn a_start_over_a_quota_writes_nothing() {
     let past = store.start_record_change(
         &key,
         &limits,
-        &crate::JournalBases::new(4),
-        100 + RECORD_CHANGE_WINDOW,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(100 + RECORD_CHANGE_WINDOW),
         |_| unchanged(),
     );
     assert_eq!(
@@ -941,17 +965,27 @@ fn two_stores_hold_a_quota_together() {
     let (first, second) = (&first, &second);
     let (started, after) = std::thread::scope(|scope| {
         let writer = scope.spawn(move || {
-            first.start_record_change(&one, &limits, &crate::JournalBases::new(4), 100, |_| {
-                inside.send(()).unwrap();
-                released.recv().unwrap();
-                unchanged()
-            })
+            first.start_record_change(
+                &one,
+                &limits,
+                &crate::JournalBases::new(Revision::new(4)),
+                UnixSeconds::new(100),
+                |_| {
+                    inside.send(()).unwrap();
+                    released.recv().unwrap();
+                    unchanged()
+                },
+            )
         });
         waiting.recv().unwrap();
         let reader = scope.spawn(move || {
-            second.start_record_change(&two, &limits, &crate::JournalBases::new(4), 100, |_| {
-                unchanged()
-            })
+            second.start_record_change(
+                &two,
+                &limits,
+                &crate::JournalBases::new(Revision::new(4)),
+                UnixSeconds::new(100),
+                |_| unchanged(),
+            )
         });
         while !BUSY_REACHED.load(Ordering::SeqCst) && !reader.is_finished() {
             std::thread::yield_now();

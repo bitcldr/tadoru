@@ -184,7 +184,7 @@ impl ConfigManager {
             row.key(),
             row.command().clone(),
             id.clone(),
-            (row.revision(), row.place()),
+            (row.revision().value(), row.place()),
             waits,
         );
         self.owed

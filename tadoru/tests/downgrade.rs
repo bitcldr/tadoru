@@ -22,6 +22,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
+use tadoru_core::{Revision, UnixSeconds};
 
 use dns_proto::Serial;
 
@@ -431,7 +432,7 @@ fn seeded(
         caller: &caller,
         fingerprint: [0x24; 32],
         precondition: None,
-        revision,
+        revision: Revision::new(revision),
         zone: "home",
         user: &caller,
         counts_shared_quotas: false,
@@ -460,8 +461,8 @@ fn seeded(
         .start_record_change(
             &request,
             &limits,
-            &state::JournalBases::new(revision),
-            now,
+            &state::JournalBases::new(Revision::new(revision)),
+            UnixSeconds::new(now),
             |_| start(&key),
         )
         .unwrap();
@@ -470,7 +471,7 @@ fn seeded(
     };
     if let Some(settlement) = settle {
         store
-            .settle_record_change(&key, &command, now, |_| settlement)
+            .settle_record_change(&key, &command, UnixSeconds::new(now), |_| settlement)
             .unwrap();
     }
 }

@@ -188,7 +188,7 @@ pub(super) fn start_on(
         caller: "acct-1",
         fingerprint: sent.change().fingerprint(),
         precondition: None,
-        revision,
+        revision: Revision::new(revision),
         zone: sent.change().zone().as_str(),
         user: "op",
         counts_shared_quotas: true,
@@ -197,7 +197,7 @@ pub(super) fn start_on(
     };
     let bases = manager.journal_bases(revision).unwrap();
     store
-        .start_record_change(&request, limits, &bases, now, make)
+        .start_record_change(&request, limits, &bases, UnixSeconds::new(now), make)
         .unwrap()
 }
 
@@ -314,7 +314,7 @@ fn each_refusal_of_the_gates_is_stored_under_the_key() {
     assert!(
         manager
             .control
-            .stored_record_change(&key, 120)
+            .stored_record_change(&key, UnixSeconds::new(120))
             .unwrap()
             .is_none()
     );
@@ -330,7 +330,7 @@ fn each_refusal_of_the_gates_is_stored_under_the_key() {
     assert!(
         manager
             .control
-            .stored_record_change(&key, 120)
+            .stored_record_change(&key, UnixSeconds::new(120))
             .unwrap()
             .is_none()
     );
@@ -442,7 +442,7 @@ fn an_empty_if_match_list_is_a_stored_version_moved() {
     );
     let row = manager
         .control
-        .stored_record_change(&empty.key(), 210)
+        .stored_record_change(&empty.key(), UnixSeconds::new(210))
         .unwrap()
         .unwrap();
     assert_eq!(row.precondition(), Some(","));
@@ -598,7 +598,7 @@ fn a_stored_line_is_one_excerpt_in_the_row_and_the_body() {
     );
     let row = manager
         .control
-        .stored_record_change(&sent.key(), 100)
+        .stored_record_change(&sent.key(), UnixSeconds::new(100))
         .unwrap()
         .unwrap();
     let state::RecordResult::Settled {
@@ -649,7 +649,7 @@ fn a_bound_of_the_audit_stores_nothing() {
     assert!(
         manager
             .control
-            .stored_record_change(&key, 110)
+            .stored_record_change(&key, UnixSeconds::new(110))
             .unwrap()
             .is_none()
     );
@@ -966,7 +966,7 @@ fn a_header_that_does_not_read_gives_no_bases() {
     assert!(
         manager
             .control
-            .stored_record_change(&sent.key(), 200)
+            .stored_record_change(&sent.key(), UnixSeconds::new(200))
             .unwrap()
             .is_none()
     );
@@ -1045,7 +1045,7 @@ fn a_journal_that_cannot_be_looked_at_holds_the_change_back() {
     assert!(
         manager
             .control
-            .stored_record_change(&sent.key(), 200)
+            .stored_record_change(&sent.key(), UnixSeconds::new(200))
             .unwrap()
             .is_none()
     );
@@ -1084,7 +1084,7 @@ fn a_header_of_another_zone_gives_no_bases() {
     assert!(
         manager
             .control
-            .stored_record_change(&sent.key(), 200)
+            .stored_record_change(&sent.key(), UnixSeconds::new(200))
             .unwrap()
             .is_none()
     );
@@ -1208,7 +1208,7 @@ fn a_refusal_past_the_quota_of_the_caller_stores_nothing() {
     assert!(
         manager
             .control
-            .stored_record_change(&key, 200)
+            .stored_record_change(&key, UnixSeconds::new(200))
             .unwrap()
             .is_none()
     );
@@ -1491,7 +1491,7 @@ fn the_lookup_alone_answers_a_settled_row_and_holds_nothing() {
     );
     let row = manager
         .control
-        .stored_record_change(&sent.key(), 140)
+        .stored_record_change(&sent.key(), UnixSeconds::new(140))
         .unwrap()
         .unwrap();
     manager
@@ -1549,7 +1549,7 @@ fn an_unsettled_head_stores_nothing() {
     assert!(
         manager
             .control
-            .stored_record_change(&key, 110)
+            .stored_record_change(&key, UnixSeconds::new(110))
             .unwrap()
             .is_none()
     );
@@ -1718,7 +1718,7 @@ fn the_gates_answer_in_their_order() {
     assert!(
         manager
             .control
-            .stored_record_change(&sent.key(), 100)
+            .stored_record_change(&sent.key(), UnixSeconds::new(100))
             .unwrap()
             .is_none()
     );
@@ -1750,7 +1750,7 @@ fn a_bare_wildcard_reads_no_version() {
     assert!(
         manager
             .control
-            .stored_record_change(&sent.key(), 100)
+            .stored_record_change(&sent.key(), UnixSeconds::new(100))
             .unwrap()
             .is_none()
     );
@@ -1899,7 +1899,7 @@ fn an_unreadable_zone_holds_back_every_record_change() {
     assert!(
         manager
             .control
-            .stored_record_change(&sent.key(), 200)
+            .stored_record_change(&sent.key(), UnixSeconds::new(200))
             .unwrap()
             .is_none(),
         "no zone-listed is stored"
@@ -2168,7 +2168,7 @@ fn a_long_line_is_stored_with_one_excerpt() {
     assert_eq!(value["excerpt"], text[..end]);
     let row = manager
         .control
-        .stored_record_change(&sent.key(), 100)
+        .stored_record_change(&sent.key(), UnixSeconds::new(100))
         .unwrap()
         .unwrap();
     let state::RecordResult::Settled {
@@ -2252,7 +2252,7 @@ fn a_failure_of_the_engine_is_stored_or_answered() {
     assert!(
         manager
             .control
-            .stored_record_change(&other.key(), 110)
+            .stored_record_change(&other.key(), UnixSeconds::new(110))
             .unwrap()
             .is_none()
     );
@@ -2572,7 +2572,7 @@ fn a_change_that_lands_reaches_the_append() {
     assert!(
         manager
             .control
-            .stored_record_change(&landing.key(), 100)
+            .stored_record_change(&landing.key(), UnixSeconds::new(100))
             .unwrap()
             .is_none()
     );
@@ -2628,7 +2628,7 @@ fn the_room_of_a_change_is_held() {
     assert!(
         manager
             .control
-            .stored_record_change(&growing("k2").key(), 110)
+            .stored_record_change(&growing("k2").key(), UnixSeconds::new(110))
             .unwrap()
             .is_none()
     );
@@ -2737,7 +2737,7 @@ fn a_set_past_the_room_notes_the_zones_with_updates_due() {
     assert!(
         manager
             .control
-            .stored_record_change(&sent.key(), 200)
+            .stored_record_change(&sent.key(), UnixSeconds::new(200))
             .unwrap()
             .is_none()
     );
@@ -2779,7 +2779,7 @@ fn a_bound_that_drifted_is_counted_again() {
     assert!(
         manager
             .control
-            .stored_record_change(&sent.key(), 110)
+            .stored_record_change(&sent.key(), UnixSeconds::new(110))
             .unwrap()
             .is_none()
     );
@@ -2911,7 +2911,7 @@ fn a_start_passes_over_a_change_of_records_by_its_row() {
     assert!(
         manager
             .control
-            .stored_record_change(&pending_row.key(), 200)
+            .stored_record_change(&pending_row.key(), UnixSeconds::new(200))
             .unwrap()
             .is_some(),
         "the pending row stays"
@@ -3529,7 +3529,7 @@ fn a_change_past_a_bound_makes_no_journal() {
         assert!(
             manager
                 .control
-                .stored_record_change(&sent.key(), 200)
+                .stored_record_change(&sent.key(), UnixSeconds::new(200))
                 .unwrap()
                 .is_none(),
             "{key}: no row"
@@ -4021,7 +4021,7 @@ fn a_zone_at_its_pinned_bound_is_noted_due_at_its_journal() {
     assert!(
         manager
             .control
-            .stored_record_change(&sent.key(), 200)
+            .stored_record_change(&sent.key(), UnixSeconds::new(200))
             .unwrap()
             .is_none()
     );
@@ -4091,7 +4091,7 @@ fn a_journal_at_the_highest_sequence_takes_no_change() {
     assert!(
         manager
             .control
-            .stored_record_change(&sent.key(), 200)
+            .stored_record_change(&sent.key(), UnixSeconds::new(200))
             .unwrap()
             .is_none()
     );

@@ -1,5 +1,6 @@
 use dns_proto::Serial;
 use tadoru_core::CommandId;
+use tadoru_core::{Revision, UnixSeconds};
 
 use super::super::super::{ControlStore, JournalPlace};
 use super::super::insert::{RecordLimits, RecordRequest, RecordStart, RecordStarted};
@@ -54,17 +55,20 @@ fn start(
         caller: "account-1",
         fingerprint: [0x11; 32],
         precondition: None,
-        revision: 4,
+        revision: Revision::new(4),
         zone,
         user: "operator",
         summary: "zone records: 1 add",
         counts_shared_quotas: true,
         kind: crate::RecordKind::Change,
     };
-    let started =
-        store.start_record_change(&request, &WIDE, &crate::JournalBases::new(4), 100, |_| {
-            start
-        });
+    let started = store.start_record_change(
+        &request,
+        &WIDE,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(100),
+        |_| start,
+    );
     let Ok(RecordStarted::New(command)) = started else {
         panic!("{started:?}")
     };
@@ -99,7 +103,7 @@ fn settled(
 ) -> (RecordKey, CommandId) {
     let (key, command) = pending(store, octet, zone, at);
     store
-        .settle_record_change(&key, &command, 200, |_| settlement)
+        .settle_record_change(&key, &command, UnixSeconds::new(200), |_| settlement)
         .unwrap();
     (key, command)
 }

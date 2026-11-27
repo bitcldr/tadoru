@@ -3,6 +3,7 @@
 //! the hold of each command that waits.
 
 use std::collections::BTreeMap;
+use tadoru_core::UnixSeconds;
 
 use state::PlacedRecordChange;
 use tadoru_core::CommandId;
@@ -117,7 +118,10 @@ impl crate::command::Locked<'_> {
                 held.push((Some(zone), command));
                 continue;
             }
-            match self.control.repair_record_change(&key, &command, now) {
+            match self
+                .control
+                .repair_record_change(&key, &command, UnixSeconds::new(now))
+            {
                 Ok(()) => {
                     tracing::warn!(%command, %zone, "the start moved on the command of a settled change of records, which agrees with its journal");
                     repaired.push(command);

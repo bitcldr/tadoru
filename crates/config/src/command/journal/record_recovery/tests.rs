@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use zone::journal::Header;
@@ -340,7 +341,7 @@ pub(super) fn settled_by_another(
 ) {
     let settled = manager
         .control
-        .settle_record_change(key, command, 150, |_| settlement)
+        .settle_record_change(key, command, UnixSeconds::new(150), |_| settlement)
         .unwrap();
     assert!(
         matches!(settled, state::SettledRecordChange::Now(_)),

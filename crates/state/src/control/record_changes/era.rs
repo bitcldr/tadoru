@@ -4,6 +4,7 @@
 
 use dns_proto::Serial;
 use tadoru_core::CommandId;
+use tadoru_core::{Revision, UnixSeconds};
 
 use super::super::{ControlStore, Durability, FILE, JournalPlace, MIGRATIONS, open};
 use super::insert::{RecordRequest, RecordStart, RecordStarted};
@@ -32,7 +33,7 @@ fn request(octet: u8, shared: bool) -> RecordRequest<'static> {
         caller: "alice",
         fingerprint: [0x11; 32],
         precondition: None,
-        revision: 4,
+        revision: Revision::new(4),
         zone: "a-test",
         user: "operator",
         summary: "zone records: 1 line",
@@ -72,8 +73,8 @@ fn start(store: &ControlStore, octet: u8, at: i64, start: RecordStart) -> Comman
     let started = store.start_record_change(
         &request(octet, true),
         &WIDE,
-        &crate::JournalBases::new(4),
-        at,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(at),
         |_| start,
     );
     let Ok(RecordStarted::New(command)) = started else {
@@ -138,13 +139,23 @@ fn a_row_of_an_earlier_era_answers_no_more() {
     let waiting = start(&store, 2, 100, pending(2));
     next_era(&store);
     let key = |octet: u8| RecordKey::new([octet; 16]);
-    assert_eq!(store.stored_record_change(&key(1), 100).unwrap(), None);
-    assert_eq!(store.stored_record_change(&key(2), 100).unwrap(), None);
+    assert_eq!(
+        store
+            .stored_record_change(&key(1), UnixSeconds::new(100))
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        store
+            .stored_record_change(&key(2), UnixSeconds::new(100))
+            .unwrap(),
+        None
+    );
     let replaced = store.start_record_change(
         &request(1, true),
         &WIDE,
-        &crate::JournalBases::new(4),
-        100,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(100),
         |_| unchanged(),
     );
     assert!(
@@ -155,8 +166,8 @@ fn a_row_of_an_earlier_era_answers_no_more() {
     let owed = store.start_record_change(
         &request(2, true),
         &WIDE,
-        &crate::JournalBases::new(4),
-        100,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(100),
         |_| -> RecordStart { panic!("the builder runs for a pending row of an earlier era") },
     );
     assert!(
@@ -171,11 +182,12 @@ fn a_row_of_an_earlier_era_answers_no_more() {
         .map(|row| row.unwrap().key())
         .collect();
     assert_eq!(listed, [key(2)]);
-    let settled =
-        store.settle_record_change(&key(2), &waiting, 200, |_| RecordSettlement::Unknown {
+    let settled = store.settle_record_change(&key(2), &waiting, UnixSeconds::new(200), |_| {
+        RecordSettlement::Unknown {
             problem: "the server stopped".into(),
             body: AnswerBody::new(b"{}".to_vec()).unwrap(),
-        });
+        }
+    });
     assert!(
         matches!(settled, Ok(SettledRecordChange::Now(_))),
         "{settled:?}"
@@ -183,8 +195,8 @@ fn a_row_of_an_earlier_era_answers_no_more() {
     let started = store.start_record_change(
         &request(2, true),
         &WIDE,
-        &crate::JournalBases::new(4),
-        200,
+        &crate::JournalBases::new(Revision::new(4)),
+        UnixSeconds::new(200),
         |_| unchanged(),
     );
     assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
@@ -226,7 +238,7 @@ fn migration_11_keeps_the_rows_of_migration_10() {
         .unwrap();
     assert_eq!(found, (1, 1, 1));
     let row = store
-        .stored_record_change(&RecordKey::new([1; 16]), 1)
+        .stored_record_change(&RecordKey::new([1; 16]), UnixSeconds::new(1))
         .unwrap()
         .unwrap();
     assert!(matches!(row.result(), RecordResult::Settled { .. }));
@@ -255,20 +267,27 @@ fn the_era_of_a_row_and_the_current_era_hold() {
     refused("DELETE FROM record_change_era");
     refused("INSERT INTO record_change_era (id, era) VALUES (2, 2)");
     store
-        .settle_record_change(&RecordKey::new([1; 16]), &command, 200, |_| {
-            RecordSettlement::Unknown {
+        .settle_record_change(
+            &RecordKey::new([1; 16]),
+            &command,
+            UnixSeconds::new(200),
+            |_| RecordSettlement::Unknown {
                 problem: "a test".into(),
                 body: AnswerBody::new(b"{}".to_vec()).unwrap(),
-            }
-        })
+            },
+        )
         .unwrap();
     next_era(&store);
     // A start copies the current era, and the flag of its request.
     let later = request(2, false);
     store
-        .start_record_change(&later, &WIDE, &crate::JournalBases::new(4), 300, |_| {
-            unchanged()
-        })
+        .start_record_change(
+            &later,
+            &WIDE,
+            &crate::JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(300),
+            |_| unchanged(),
+        )
         .unwrap();
     let eras: Vec<(i64, i64)> = {
         let connection = store.lock_for_tests();
@@ -293,13 +312,13 @@ fn the_era_of_a_row_and_the_current_era_hold() {
         assert_eq!(era_of(&store), 2, "{replace}");
         assert!(
             store
-                .stored_record_change(&later.key, 300)
+                .stored_record_change(&later.key, UnixSeconds::new(300))
                 .unwrap()
                 .is_some()
         );
         assert_eq!(
             store
-                .stored_record_change(&RecordKey::new([1; 16]), 300)
+                .stored_record_change(&RecordKey::new([1; 16]), UnixSeconds::new(300))
                 .unwrap(),
             None
         );
@@ -361,7 +380,7 @@ fn a_row_with_an_era_or_a_flag_it_cannot_have_does_not_read() {
         start(&store, octet, 100, unchanged());
         damage(&store, octet, sql);
         let key = RecordKey::new([octet; 16]);
-        let read = store.stored_record_change(&key, 100);
+        let read = store.stored_record_change(&key, UnixSeconds::new(100));
         assert!(
             matches!(read, Err(StoreError::Unreadable { .. })),
             "{sql}: {read:?}"
@@ -370,8 +389,8 @@ fn a_row_with_an_era_or_a_flag_it_cannot_have_does_not_read() {
         let again = store.start_record_change(
             &request(octet, true),
             &WIDE,
-            &crate::JournalBases::new(4),
-            100,
+            &crate::JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(100),
             |_| unchanged(),
         );
         assert!(
@@ -384,12 +403,17 @@ fn a_row_with_an_era_or_a_flag_it_cannot_have_does_not_read() {
     for octet in [1, 2] {
         let key = RecordKey::new([octet; 16]);
         let past = 100 + RECORD_CHANGE_WINDOW;
-        assert_eq!(store.stored_record_change(&key, past).unwrap(), None);
+        assert_eq!(
+            store
+                .stored_record_change(&key, UnixSeconds::new(past))
+                .unwrap(),
+            None
+        );
         let replaced = store.start_record_change(
             &request(octet, true),
             &WIDE,
-            &crate::JournalBases::new(4),
-            past,
+            &crate::JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(past),
             |_| unchanged(),
         );
         assert!(
@@ -406,7 +430,7 @@ fn a_row_with_an_era_or_a_flag_it_cannot_have_does_not_read() {
     let later = 100 + 10 * RECORD_CHANGE_WINDOW;
     for octet in [5, 6] {
         let key = RecordKey::new([octet; 16]);
-        let read = store.stored_record_change(&key, later);
+        let read = store.stored_record_change(&key, UnixSeconds::new(later));
         assert!(
             matches!(read, Err(StoreError::Unreadable { .. })),
             "{octet}: {read:?}"
@@ -414,8 +438,8 @@ fn a_row_with_an_era_or_a_flag_it_cannot_have_does_not_read() {
         let again = store.start_record_change(
             &request(octet, true),
             &WIDE,
-            &crate::JournalBases::new(4),
-            later,
+            &crate::JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(later),
             |_| unchanged(),
         );
         assert!(
@@ -509,7 +533,7 @@ fn an_era_or_a_flag_of_another_class_does_not_read() {
             .unwrap();
         assert_ne!(class, "integerinteger", "{sql}");
         let key = RecordKey::new([octet; 16]);
-        let read = store.stored_record_change(&key, 100);
+        let read = store.stored_record_change(&key, UnixSeconds::new(100));
         assert!(
             matches!(read, Err(StoreError::Unreadable { .. })),
             "{sql}: {read:?}"
@@ -518,8 +542,8 @@ fn an_era_or_a_flag_of_another_class_does_not_read() {
         let again = store.start_record_change(
             &request(octet, true),
             &WIDE,
-            &crate::JournalBases::new(4),
-            100,
+            &crate::JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(100),
             |_| unchanged(),
         );
         assert!(
@@ -531,12 +555,17 @@ fn an_era_or_a_flag_of_another_class_does_not_read() {
     let past = 100 + RECORD_CHANGE_WINDOW;
     for octet in [1, 2, 3, 11] {
         let key = RecordKey::new([octet; 16]);
-        assert_eq!(store.stored_record_change(&key, past).unwrap(), None);
+        assert_eq!(
+            store
+                .stored_record_change(&key, UnixSeconds::new(past))
+                .unwrap(),
+            None
+        );
         let replaced = store.start_record_change(
             &request(octet, true),
             &WIDE,
-            &crate::JournalBases::new(4),
-            past,
+            &crate::JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(past),
             |_| unchanged(),
         );
         assert!(

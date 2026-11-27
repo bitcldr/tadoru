@@ -3,7 +3,7 @@
 //! the table keeps.
 
 use dns_proto::Serial;
-use tadoru_core::CommandId;
+use tadoru_core::{CommandId, Revision};
 
 use super::super::{JournalPlace, truncated};
 
@@ -466,7 +466,7 @@ pub struct RecordChange {
     pub(super) caller: String,
     pub(super) fingerprint: [u8; 32],
     pub(super) precondition: Option<String>,
-    pub(super) revision: u64,
+    pub(super) revision: Revision,
     pub(super) kind: RecordKind,
     pub(super) result: RecordResult,
 }
@@ -495,7 +495,7 @@ impl RecordChange {
     }
 
     /// The revision of the live snapshot that the change read.
-    pub fn revision(&self) -> u64 {
+    pub fn revision(&self) -> Revision {
         self.revision
     }
 

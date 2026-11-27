@@ -10,6 +10,8 @@ use super::super::tests::{
     command_of, insert_command, key, row_sql, whole, without_the_prefix_rule,
 };
 use crate::error::StoreError;
+use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 /// Write the row of `octet` at `result` through SQL, after its command, as the triggers let
 /// it in: a result past pending goes in pending, then settles with its witnesses in one
@@ -225,7 +227,7 @@ fn each_result_reads_back_in_its_window() {
     for (octet, result, extra, expected) in cases {
         written(&store, octet, result, &extra);
         let row = store
-            .stored_record_change(&record_key(octet), 100)
+            .stored_record_change(&record_key(octet), UnixSeconds::new(100))
             .unwrap()
             .unwrap();
         assert_eq!(row.result(), &expected, "{result} {extra:?}");
@@ -237,17 +239,21 @@ fn each_result_reads_back_in_its_window() {
                 row.precondition(),
                 row.revision()
             ),
-            ("account-1", [0x11; 32], None, 4)
+            ("account-1", [0x11; 32], None, Revision::new(4))
         );
         let late = store
-            .stored_record_change(&record_key(octet), end - 1)
+            .stored_record_change(&record_key(octet), UnixSeconds::new(end - 1))
             .unwrap();
         assert!(late.is_some(), "{result}");
-        let past = store.stored_record_change(&record_key(octet), end).unwrap();
+        let past = store
+            .stored_record_change(&record_key(octet), UnixSeconds::new(end))
+            .unwrap();
         assert_eq!(past.is_some(), result == "pending", "{result}");
     }
     assert_eq!(
-        store.stored_record_change(&record_key(10), 100).unwrap(),
+        store
+            .stored_record_change(&record_key(10), UnixSeconds::new(100))
+            .unwrap(),
         None
     );
 
@@ -261,7 +267,7 @@ fn each_result_reads_back_in_its_window() {
         .execute(&row_sql(11, "unchanged", &columns), [])
         .unwrap();
     let row = store
-        .stored_record_change(&record_key(11), 100)
+        .stored_record_change(&record_key(11), UnixSeconds::new(100))
         .unwrap()
         .unwrap();
     assert_eq!(row.precondition(), Some("\"5f0c\", \"77aa\""));
@@ -341,14 +347,17 @@ fn a_row_that_breaks_a_rule_is_unreadable_and_none_past_its_window() {
         columns.push((column, value.clone()));
         let sql = row_sql(octet, result, &columns);
         store.lock_for_tests().execute(&sql, []).unwrap();
-        let read = store.stored_record_change(&record_key(octet), 100);
+        let read = store.stored_record_change(&record_key(octet), UnixSeconds::new(100));
         let unreadable = matches!(
             &read,
             Err(StoreError::Unreadable { table: "record_changes", problem: found, .. })
                 if found.starts_with(problem)
         );
         assert!(unreadable, "{result} {column} {value}: {read:?}");
-        let past = store.stored_record_change(&record_key(octet), 100 + RECORD_CHANGE_WINDOW);
+        let past = store.stored_record_change(
+            &record_key(octet),
+            UnixSeconds::new(100 + RECORD_CHANGE_WINDOW),
+        );
         assert_eq!(past.unwrap(), None, "{result} {column}");
     }
     // A pending row has no window, so a broken one is unreadable at every time.
@@ -359,7 +368,7 @@ fn a_row_that_breaks_a_rule_is_unreadable_and_none_past_its_window() {
         .lock_for_tests()
         .execute(&row_sql(200, "pending", &columns), [])
         .unwrap();
-    let read = store.stored_record_change(&record_key(200), i64::MAX);
+    let read = store.stored_record_change(&record_key(200), UnixSeconds::new(i64::MAX));
     assert!(
         matches!(read, Err(StoreError::Unreadable { .. })),
         "{read:?}"
@@ -485,7 +494,7 @@ fn a_row_that_breaks_a_rule_of_its_tables_is_unreadable() {
             }
         }
         drop(connection);
-        let read = store.stored_record_change(&record_key(octet), 100);
+        let read = store.stored_record_change(&record_key(octet), UnixSeconds::new(100));
         let related = matches!(
             &read,
             Err(StoreError::Unreadable { problem, .. })
@@ -525,9 +534,10 @@ fn a_row_past_its_window_is_none_before_its_values_are_read() {
             .set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 1000)
             .unwrap();
     }
-    let past = store.stored_record_change(&record_key(1), 100 + RECORD_CHANGE_WINDOW);
+    let past =
+        store.stored_record_change(&record_key(1), UnixSeconds::new(100 + RECORD_CHANGE_WINDOW));
     assert_eq!(past.unwrap(), None);
-    let inside = store.stored_record_change(&record_key(1), 100);
+    let inside = store.stored_record_change(&record_key(1), UnixSeconds::new(100));
     let bounded = matches!(
         &inside,
         Err(StoreError::Unreadable { problem, .. }) if problem == "a column past its bound"
@@ -546,7 +556,9 @@ fn the_read_by_key_takes_any_window_and_any_era() {
     written(&store, 1, "unchanged", &[]);
     let past = 100 + RECORD_CHANGE_WINDOW;
     assert_eq!(
-        store.stored_record_change(&record_key(1), past).unwrap(),
+        store
+            .stored_record_change(&record_key(1), UnixSeconds::new(past))
+            .unwrap(),
         None
     );
     let row = store.record_change_of(&record_key(1)).unwrap().unwrap();
@@ -563,7 +575,9 @@ fn the_read_by_key_takes_any_window_and_any_era() {
     );
     store.advance_record_change_era().unwrap();
     assert_eq!(
-        store.stored_record_change(&record_key(1), 100).unwrap(),
+        store
+            .stored_record_change(&record_key(1), UnixSeconds::new(100))
+            .unwrap(),
         None
     );
     assert_eq!(store.record_change_of(&record_key(1)).unwrap(), Some(row));
@@ -633,7 +647,9 @@ fn the_probes_and_the_read_share_one_snapshot() {
         "{read:?}"
     );
     assert_eq!(
-        store.stored_record_change(&record_key(1), 100).unwrap(),
+        store
+            .stored_record_change(&record_key(1), UnixSeconds::new(100))
+            .unwrap(),
         None
     );
 }
@@ -659,7 +675,9 @@ fn a_settled_row_whose_command_stayed_received_still_reads() {
             )
             .unwrap();
     }
-    let read = store.stored_record_change(&record_key(1), 100).unwrap();
+    let read = store
+        .stored_record_change(&record_key(1), UnixSeconds::new(100))
+        .unwrap();
     let pending = matches!(
         read.as_ref().map(|row| row.result()),
         Some(RecordResult::Pending { .. })
@@ -673,7 +691,9 @@ fn a_settled_row_whose_command_stayed_received_still_reads() {
                    settled_at = 100;"
         ))
         .unwrap();
-    let read = store.stored_record_change(&record_key(1), 100).unwrap();
+    let read = store
+        .stored_record_change(&record_key(1), UnixSeconds::new(100))
+        .unwrap();
     let applied = matches!(
         read.as_ref().map(|row| row.result()),
         Some(RecordResult::Settled {
@@ -747,7 +767,7 @@ fn a_current_era_of_another_type_gives_no_row() {
             ),
             "{label}: {read:?}"
         );
-        let repeat = store.stored_record_change(&record_key(1), 100);
+        let repeat = store.stored_record_change(&record_key(1), UnixSeconds::new(100));
         assert!(!matches!(repeat, Ok(Some(_))), "{label}: {repeat:?}");
     }
 }
@@ -857,7 +877,7 @@ fn an_import_reads_back_with_its_kind_its_counts_and_its_file_line() {
     for (octet, result, extra, expected) in cases {
         written_of(&store, "import", octet, result, &extra);
         let row = store
-            .stored_record_change(&record_key(octet), 100)
+            .stored_record_change(&record_key(octet), UnixSeconds::new(100))
             .unwrap()
             .unwrap();
         assert_eq!(row.result(), &expected, "{result}");
@@ -880,7 +900,7 @@ fn an_import_reads_back_with_its_kind_its_counts_and_its_file_line() {
     }
     written(&store, 8, "unchanged", &[]);
     let row = store
-        .stored_record_change(&record_key(8), 100)
+        .stored_record_change(&record_key(8), UnixSeconds::new(100))
         .unwrap()
         .unwrap();
     assert_eq!(row.kind(), RecordKind::Change);
@@ -988,7 +1008,7 @@ fn a_row_that_breaks_the_pairing_of_its_kind_is_unreadable() {
         columns.extend(extra.iter().map(|(name, value)| (*name, value.to_string())));
         let sql = row_sql(octet, result, &columns);
         store.lock_for_tests().execute(&sql, []).unwrap();
-        let read = store.stored_record_change(&record_key(octet), 100);
+        let read = store.stored_record_change(&record_key(octet), UnixSeconds::new(100));
         let unreadable = matches!(
             &read,
             Err(StoreError::Unreadable { table: "record_changes", problem: found, .. })

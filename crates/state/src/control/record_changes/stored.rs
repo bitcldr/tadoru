@@ -7,7 +7,8 @@
 use dns_proto::Serial;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension as _};
-use tadoru_core::CommandId;
+use tadoru_core::Revision;
+use tadoru_core::{CommandId, UnixSeconds};
 
 use super::super::{ControlStore, JournalPlace, hex};
 use super::kinds::{
@@ -28,8 +29,9 @@ impl ControlStore {
     pub fn stored_record_change(
         &self,
         key: &RecordKey,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Option<RecordChange>, StoreError> {
+        let now = now.value();
         self.stored_record_change_between(key, now, &mut || {})
     }
 
@@ -587,10 +589,12 @@ impl Raw {
                 .try_into()
                 .map_err(|_| "a fingerprint that is not 32 octets")?,
             precondition: self.precondition,
-            revision: u64::try_from(self.revision)
-                .ok()
-                .filter(|revision| *revision >= 1)
-                .ok_or("a revision below 1")?,
+            revision: Revision::new(
+                u64::try_from(self.revision)
+                    .ok()
+                    .filter(|revision| *revision >= 1)
+                    .ok_or("a revision below 1")?,
+            ),
             kind,
             result,
         })

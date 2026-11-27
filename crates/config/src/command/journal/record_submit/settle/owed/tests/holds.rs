@@ -1,6 +1,7 @@
 //! The tests of a try that meets what a hold left.
 
 use super::*;
+use tadoru_core::UnixSeconds;
 
 /// A refused append whose head a hold made `Unsettled` before the try gets its head back
 /// before the append, so the next change of records of the zone is not refused for it.
@@ -24,7 +25,7 @@ fn a_try_puts_back_the_head_of_a_refusal_that_a_hold_left() {
     let stored = row
         .manager
         .control
-        .stored_record_change(&next.key(), 2000)
+        .stored_record_change(&next.key(), UnixSeconds::new(2000))
         .unwrap()
         .unwrap();
     assert!(

@@ -8,6 +8,7 @@
 use super::prune_rounds::{Batch, PruneFailure};
 use crate::command::ConfigManager;
 use crate::command::journal::record_submit::{RECORD_LIMITS, RecordChangeAnswer};
+use tadoru_core::UnixSeconds;
 
 /// The commands of the audit that one batch deletes at most. The audit takes one batch a tick, so
 /// the bases of every zone are built once a tick.
@@ -71,7 +72,7 @@ impl ConfigManager {
             hook(self);
         }
         self.control
-            .prune_record_audit(now, &RECORD_LIMITS, &bases, AUDIT_BATCH)
+            .prune_record_audit(UnixSeconds::new(now), &RECORD_LIMITS, &bases, AUDIT_BATCH)
             .map_err(|error| PruneFailure::Store(error.to_string()))
     }
 }
@@ -92,6 +93,8 @@ thread_local! {
 mod tests {
     use std::cell::RefCell;
     use std::time::Instant;
+    use tadoru_core::Revision;
+    use tadoru_core::UnixSeconds;
 
     use tadoru_core::CommandId;
 
@@ -512,32 +515,34 @@ mod tests {
             caller: "alice",
             fingerprint: [0x11; 32],
             precondition: None,
-            revision,
+            revision: Revision::new(revision),
             zone: "other-zone",
             user: "operator",
             summary: "zone records",
             counts_shared_quotas: true,
             kind: state::RecordKind::Change,
         };
-        let started = manager
-            .control
-            .start_record_change(&request, &limits, &bases, OLD, |_| {
-                state::RecordStart::Pending {
-                    place: state::RecordPlace::new(state::JournalPlace {
-                        journal: [0x62; 16],
-                        sequence: 1,
-                    })
-                    .unwrap(),
-                    outcomes: state::RecordOutcomes::new(
-                        vec![state::RecordOutcome {
-                            list: state::RecordList::Add,
-                            acted: true,
-                        }],
-                        dns_proto::Serial::new(1),
-                    )
-                    .unwrap(),
-                }
-            });
+        let started = manager.control.start_record_change(
+            &request,
+            &limits,
+            &bases,
+            UnixSeconds::new(OLD),
+            |_| state::RecordStart::Pending {
+                place: state::RecordPlace::new(state::JournalPlace {
+                    journal: [0x62; 16],
+                    sequence: 1,
+                })
+                .unwrap(),
+                outcomes: state::RecordOutcomes::new(
+                    vec![state::RecordOutcome {
+                        list: state::RecordList::Add,
+                        acted: true,
+                    }],
+                    dns_proto::Serial::new(1),
+                )
+                .unwrap(),
+            },
+        );
         assert!(
             matches!(started, Ok(state::RecordStarted::PinnedServer)),
             "{started:?}"

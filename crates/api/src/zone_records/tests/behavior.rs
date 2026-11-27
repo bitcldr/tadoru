@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
+use tadoru_core::{Revision, UnixSeconds};
 
 use axum::http::StatusCode;
 use dns_proto::Serial;
@@ -175,7 +176,7 @@ fn pending_of_another_writer(
         caller: "uid:998",
         fingerprint: submission.change().fingerprint(),
         precondition: None,
-        revision,
+        revision: Revision::new(revision),
         zone: "static-zone",
         user: "uid:998",
         counts_shared_quotas: false,
@@ -197,8 +198,8 @@ fn pending_of_another_writer(
         .start_record_change(
             &request,
             &config::command::record_submit::RECORD_LIMITS,
-            &state::JournalBases::new(revision),
-            config_now(),
+            &state::JournalBases::new(Revision::new(revision)),
+            UnixSeconds::new(config_now()),
             |_| state::RecordStart::Pending { place, outcomes },
         )
         .unwrap();

@@ -29,6 +29,7 @@
 //! 17. The settlement, and the version after the change.
 
 use std::num::NonZeroU64;
+use tadoru_core::{Revision, UnixSeconds};
 
 use dns_proto::Serial;
 use tadoru_core::CommandId;
@@ -159,7 +160,7 @@ fn request_of<'a>(
         caller: change.caller().as_str(),
         fingerprint: change.fingerprint(),
         precondition: submission.precondition().map(|text| text.as_str()),
-        revision,
+        revision: Revision::new(revision),
         zone: change.zone().as_str(),
         user: submission.user(),
         counts_shared_quotas: matches!(submission.scope(), QuotaScope::Shared),
@@ -441,7 +442,7 @@ impl ConfigManager {
             }
             Err(error) => return Err(again(error.to_string())),
         };
-        let mut bases = state::JournalBases::new(revision);
+        let mut bases = state::JournalBases::new(Revision::new(revision));
         for zone in published
             .zones
             .iter()
@@ -632,7 +633,10 @@ impl ConfigManager {
         let answered = RecordChangeOutcome::Answered;
         let change = submission.change();
         let (caller, fingerprint) = (change.caller().as_str(), change.fingerprint());
-        let lookup = |now: i64| self.control.stored_record_change(&submission.key(), now);
+        let lookup = |now: i64| {
+            self.control
+                .stored_record_change(&submission.key(), UnixSeconds::new(now))
+        };
         // Before the lock: a settled row answers, and a pending one, of this request or another,
         // waits for the lookup under the lock, which holds its zone.
         match lookup(clock()) {
@@ -1125,7 +1129,7 @@ impl ConfigManager {
             state::RecordClass::Journal,
             limits,
             bases,
-            now,
+            UnixSeconds::new(now),
         );
         match admission {
             Ok(state::RecordAdmission::Admitted) => None,
@@ -1273,13 +1277,17 @@ impl ConfigManager {
         if let Some(before) = BEFORE_ADMISSION.with(|hook| hook.borrow_mut().take()) {
             before(self);
         }
-        let started = self
-            .control
-            .start_record_change(&request, limits, &bases, now, |command| {
+        let started = self.control.start_record_change(
+            &request,
+            limits,
+            &bases,
+            UnixSeconds::new(now),
+            |command| {
                 let body = body(command).unwrap_or_else(|| stand_in.clone());
                 kept.replace(Some(body.clone()));
                 make(body)
-            });
+            },
+        );
         match started {
             Err(error) => self.locked_ledger(&error),
             Ok(state::RecordStarted::New(_)) => match kept.into_inner() {
@@ -1359,7 +1367,7 @@ impl ZonesHandle<'_> {
         match self
             .manager
             .control
-            .stored_record_change(&submission.key(), now)
+            .stored_record_change(&submission.key(), UnixSeconds::new(now))
         {
             Err(error) => Some(store_answer(&error)),
             Ok(row) => answer_of(repeat_of(
@@ -1380,7 +1388,7 @@ impl ZonesHandle<'_> {
         let Ok(row) = self
             .manager
             .control
-            .stored_record_change(&submission.key(), now)
+            .stored_record_change(&submission.key(), UnixSeconds::new(now))
         else {
             return RecordRepeat::Continue;
         };

@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
+use tadoru_core::{Revision, UnixSeconds};
 
 use state::{
     ControlStore, JournalBases, JournalSpan, RecordAdmission, RecordBound, RecordClass, RecordKey,
@@ -16,7 +17,7 @@ use state::{
 /// The bases of revision 4 with one span of journal 1, of zone a-test.
 fn one_span(base: u64, through: Option<u64>) -> JournalBases {
     JournalBases {
-        revision: 4,
+        revision: Revision::new(4),
         bases: BTreeMap::from([([1; 16], JournalSpan::new("a-test", base, through).unwrap())]),
     }
 }
@@ -70,7 +71,7 @@ fn a_span_from_outside_the_crate_pins_what_it_reads() {
         caller: "alice",
         fingerprint: [0x11; 32],
         precondition: None,
-        revision: 4,
+        revision: Revision::new(4),
         zone: "a-test",
         user: "operator",
         summary: "zone records",
@@ -79,7 +80,13 @@ fn a_span_from_outside_the_crate_pins_what_it_reads() {
     };
     let admit = |bases: &JournalBases| {
         store
-            .admit_record_change(&request, RecordClass::Journal, &limits, bases, 100)
+            .admit_record_change(
+                &request,
+                RecordClass::Journal,
+                &limits,
+                bases,
+                UnixSeconds::new(100),
+            )
             .unwrap()
     };
     let pinned = RecordAdmission::Bound(RecordBound::PinnedZone);
@@ -87,5 +94,8 @@ fn a_span_from_outside_the_crate_pins_what_it_reads() {
     assert_eq!(admit(&one_span(5, Some(5))), pinned);
     assert_eq!(admit(&one_span(6, None)), RecordAdmission::Admitted);
     assert_eq!(admit(&one_span(0, Some(4))), RecordAdmission::Admitted);
-    assert_eq!(admit(&JournalBases::new(4)), RecordAdmission::Admitted);
+    assert_eq!(
+        admit(&JournalBases::new(Revision::new(4))),
+        RecordAdmission::Admitted
+    );
 }

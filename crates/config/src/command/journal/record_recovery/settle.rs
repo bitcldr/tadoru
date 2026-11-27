@@ -2,6 +2,7 @@
 //! after an error, and what the ledger answered.
 
 use tadoru_core::CommandId;
+use tadoru_core::UnixSeconds;
 
 use crate::command::ConfigManager;
 
@@ -58,7 +59,7 @@ impl ConfigManager {
             }
             match self
                 .control
-                .settle_record_change(key, command, now, settlement)
+                .settle_record_change(key, command, UnixSeconds::new(now), settlement)
             {
                 Ok(state::SettledRecordChange::Now(_) | state::SettledRecordChange::Already(_)) => {
                     return StartSettled::Done;

@@ -572,7 +572,7 @@ fn the_version_of_a_settled_change_is_the_version_of_its_landing() {
         };
         assert_eq!(file.journal() != place.journal, cut);
         let given = manager
-            .historical_version(&id(), revision, place, &file)
+            .historical_version(&id(), revision.value(), place, &file)
             .unwrap();
         assert_eq!(
             given,

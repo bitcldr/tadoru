@@ -4,7 +4,7 @@
 
 use rusqlite::OptionalExtension as _;
 use rusqlite::types::ValueRef;
-use tadoru_core::CommandId;
+use tadoru_core::{CommandId, Revision};
 
 use super::super::{ControlStore, JournalPlace, hex};
 use super::kinds::{RecordChange, RecordKey, RecordResult, RecordSettled};
@@ -57,7 +57,7 @@ impl PlacedRecordChange {
     }
 
     /// The revision of the live snapshot that the change read.
-    pub fn revision(&self) -> u64 {
+    pub fn revision(&self) -> Revision {
         self.change.revision()
     }
 

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use rusqlite::Connection;
+use tadoru_core::{Revision, UnixSeconds};
 
 use super::super::{ControlStore, JournalPlace};
 use super::insert::{RecordBound, RecordLimits, release};
@@ -56,14 +57,26 @@ impl JournalSpan {
 pub struct JournalBases {
     /// The running revision that the spans are of. A start refuses spans of another revision than
     /// the one that its request read.
-    pub revision: u64,
+    pub revision: Revision,
     /// What the running revision reads of each journal, by its id.
     pub bases: BTreeMap<[u8; 16], JournalSpan>,
 }
 
 impl JournalBases {
     /// The bases of the revision `revision`, which reads no journal yet.
-    pub fn new(revision: u64) -> Self {
+    ///
+    /// The revision is a [`Revision`], so a bare number is refused:
+    ///
+    /// ```compile_fail,E0308
+    /// let _ = state::JournalBases::new(7_u64);
+    /// ```
+    ///
+    /// The same call with a revision builds:
+    ///
+    /// ```
+    /// let _ = state::JournalBases::new(tadoru_core::Revision::new(7));
+    /// ```
+    pub fn new(revision: Revision) -> Self {
         Self {
             revision,
             bases: BTreeMap::new(),
@@ -337,11 +350,12 @@ impl ControlStore {
     /// again while a batch is full.
     pub fn prune_record_audit(
         &self,
-        now: i64,
+        now: UnixSeconds,
         limits: &RecordLimits,
         bases: &JournalBases,
         limit: usize,
     ) -> Result<usize, StoreError> {
+        let now = now.value();
         let failed = |error: rusqlite::Error| {
             StoreError::failed("pruning the audit of record changes", &error)
         };
@@ -382,6 +396,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     use std::time::Duration;
+    use tadoru_core::Revision;
     use tadoru_core::UnixSeconds;
 
     use super::super::super::{ControlStore, JournalPlace};
@@ -485,7 +500,7 @@ mod tests {
     /// The spans of the journal of each `(octet, base, through)`, of zone a-test.
     fn spans_of(entries: &[(u8, u64, Option<u64>)]) -> JournalBases {
         JournalBases {
-            revision: 7,
+            revision: Revision::new(7),
             bases: entries
                 .iter()
                 .map(|(journal, base, through)| {
@@ -523,7 +538,7 @@ mod tests {
             caller: "alice",
             fingerprint: [0x11; 32],
             precondition: None,
-            revision: 4,
+            revision: Revision::new(4),
             zone: "a-test",
             user: "operator",
             summary: "zone records",
@@ -533,8 +548,8 @@ mod tests {
         let held = store.start_record_change(
             &request,
             &limits(u64::MAX),
-            &crate::JournalBases::new(4),
-            1,
+            &crate::JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(1),
             |_| RecordStart::NotHeld {
                 problem: "the zone is not held".into(),
                 body: super::super::kinds::AnswerBody::new(b"{}".to_vec()).unwrap(),
@@ -543,7 +558,12 @@ mod tests {
         let Ok(RecordStarted::New(held)) = held else {
             panic!("{held:?}")
         };
-        let pruned = store.prune_record_audit(NOW, &limits(u64::MAX), &floors(&[(9, 10)]), 10);
+        let pruned = store.prune_record_audit(
+            UnixSeconds::new(NOW),
+            &limits(u64::MAX),
+            &floors(&[(9, 10)]),
+            10,
+        );
         assert_eq!(pruned.unwrap(), 1);
         assert_eq!(ids(&store), [edge, held.as_str().to_string()]);
         assert_eq!(
@@ -575,17 +595,32 @@ mod tests {
         audit(&store, &id_of(1, 0), NOW - KEEP - 1, None);
         let bound = limits(3);
         let none = floors(&[]);
-        assert_eq!(store.prune_record_audit(NOW, &bound, &none, 1).unwrap(), 1);
+        assert_eq!(
+            store
+                .prune_record_audit(UnixSeconds::new(NOW), &bound, &none, 1)
+                .unwrap(),
+            1
+        );
         assert_eq!(
             ids(&store),
             [id_of(2, 0), id_of(3, 0), id_of(4, 0), id_of(5, 0)]
         );
-        assert_eq!(store.prune_record_audit(NOW, &bound, &none, 10).unwrap(), 1);
-        assert_eq!(ids(&store), [id_of(3, 0), id_of(4, 0), id_of(5, 0)]);
-        assert_eq!(store.prune_record_audit(NOW, &bound, &none, 10).unwrap(), 0);
         assert_eq!(
             store
-                .prune_record_audit(NOW, &limits(u64::MAX), &none, 10)
+                .prune_record_audit(UnixSeconds::new(NOW), &bound, &none, 10)
+                .unwrap(),
+            1
+        );
+        assert_eq!(ids(&store), [id_of(3, 0), id_of(4, 0), id_of(5, 0)]);
+        assert_eq!(
+            store
+                .prune_record_audit(UnixSeconds::new(NOW), &bound, &none, 10)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            store
+                .prune_record_audit(UnixSeconds::new(NOW), &limits(u64::MAX), &none, 10)
                 .unwrap(),
             0
         );
@@ -607,13 +642,17 @@ mod tests {
         let snapshot = floors(&[(1, 5)]);
         let all = limits(u64::MAX);
         assert_eq!(
-            store.prune_record_audit(NOW, &all, &snapshot, 10).unwrap(),
+            store
+                .prune_record_audit(UnixSeconds::new(NOW), &all, &snapshot, 10)
+                .unwrap(),
             2
         );
         assert_eq!(ids(&store), [id_of(2, 0), id_of(3, 0)]);
         let further = floors(&[(1, 6)]);
         assert_eq!(
-            store.prune_record_audit(NOW, &all, &further, 10).unwrap(),
+            store
+                .prune_record_audit(UnixSeconds::new(NOW), &all, &further, 10)
+                .unwrap(),
             1
         );
         assert_eq!(ids(&store), [id_of(3, 0)]);
@@ -625,7 +664,7 @@ mod tests {
         audit(&store, &id_of(3, 0), young + 2, None);
         assert_eq!(
             store
-                .prune_record_audit(NOW, &limits(2), &floors(&[(1, 5)]), 10)
+                .prune_record_audit(UnixSeconds::new(NOW), &limits(2), &floors(&[(1, 5)]), 10)
                 .unwrap(),
             1
         );
@@ -648,13 +687,13 @@ mod tests {
         let none = floors(&[]);
         assert_eq!(
             store
-                .prune_record_audit(NOW, &all, &none, usize::MAX)
+                .prune_record_audit(UnixSeconds::new(NOW), &all, &none, usize::MAX)
                 .unwrap(),
             MAX_PRUNE_ROWS
         );
         assert_eq!(
             store
-                .prune_record_audit(NOW, &all, &none, usize::MAX)
+                .prune_record_audit(UnixSeconds::new(NOW), &all, &none, usize::MAX)
                 .unwrap(),
             2
         );
@@ -711,7 +750,12 @@ mod tests {
                  BEGIN SELECT RAISE(ABORT, 'aborted for the test'); END;",
             )
             .unwrap();
-        let aborted = store.prune_record_audit(NOW, &limits(u64::MAX), &floors(&[(1, 9)]), 10);
+        let aborted = store.prune_record_audit(
+            UnixSeconds::new(NOW),
+            &limits(u64::MAX),
+            &floors(&[(1, 9)]),
+            10,
+        );
         assert!(
             matches!(aborted, Err(StoreError::Failed { .. })),
             "{aborted:?}"
@@ -744,7 +788,7 @@ mod tests {
             caller: "alice",
             fingerprint: [0x11; 32],
             precondition: None,
-            revision: 4,
+            revision: Revision::new(4),
             zone: "a-test",
             user: "operator",
             summary: "zone records",
@@ -762,8 +806,8 @@ mod tests {
         let started = first.start_record_change(
             &request,
             &limits(u64::MAX),
-            &crate::JournalBases::new(4),
-            2,
+            &crate::JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(2),
             |_| RecordStart::Pending {
                 place: RecordPlace::new(JournalPlace {
                     journal: [5; 16],
@@ -781,7 +825,7 @@ mod tests {
         let (first, second, command) = (&first, &second, &command);
         let (settled, pruned) = std::thread::scope(|scope| {
             let writer = scope.spawn(move || {
-                first.settle_record_change(&request.key, command, NOW, |_| {
+                first.settle_record_change(&request.key, command, UnixSeconds::new(NOW), |_| {
                     inside.send(()).unwrap();
                     released.recv().unwrap();
                     RecordSettlement::Unknown {
@@ -792,7 +836,12 @@ mod tests {
             });
             waiting.recv().unwrap();
             let pruner = scope.spawn(move || {
-                second.prune_record_audit(NOW, &limits(u64::MAX), &JournalBases::default(), 10)
+                second.prune_record_audit(
+                    UnixSeconds::new(NOW),
+                    &limits(u64::MAX),
+                    &JournalBases::default(),
+                    10,
+                )
             });
             while !BUSY_REACHED.load(Ordering::SeqCst) && !pruner.is_finished() {
                 std::thread::yield_now();
@@ -824,7 +873,12 @@ mod tests {
                 )
                 .unwrap();
         }
-        let pruned = store.prune_record_audit(NOW, &limits(u64::MAX), &floors(&[(1, 9)]), 10);
+        let pruned = store.prune_record_audit(
+            UnixSeconds::new(NOW),
+            &limits(u64::MAX),
+            &floors(&[(1, 9)]),
+            10,
+        );
         assert_eq!(pruned.unwrap(), 0);
         assert_eq!(ids(&store), [id]);
     }
@@ -855,7 +909,7 @@ mod tests {
         let chain = spans_of(&[(1, 40, Some(50)), (2, 40, Some(70)), (6, 40, None)]);
         assert_eq!(
             store
-                .prune_record_audit(NOW, &limits(u64::MAX), &chain, 20)
+                .prune_record_audit(UnixSeconds::new(NOW), &limits(u64::MAX), &chain, 20)
                 .unwrap(),
             6
         );
@@ -990,7 +1044,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             store
-                .prune_record_audit(NOW, &limits(1), &floors(&[]), 10)
+                .prune_record_audit(UnixSeconds::new(NOW), &limits(1), &floors(&[]), 10)
                 .unwrap(),
             1
         );
@@ -1009,7 +1063,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             store
-                .prune_record_audit(NOW, &limits(1), &floors(&[]), 10)
+                .prune_record_audit(UnixSeconds::new(NOW), &limits(1), &floors(&[]), 10)
                 .unwrap(),
             0
         );
@@ -1062,7 +1116,7 @@ mod tests {
             caller: "alice",
             fingerprint: [0x11; 32],
             precondition: None,
-            revision: 4,
+            revision: Revision::new(4),
             zone: "a-test",
             user: "operator",
             summary: "zone records",
@@ -1072,8 +1126,8 @@ mod tests {
         let started = store.start_record_change(
             &request,
             &limits(u64::MAX),
-            &JournalBases::new(4),
-            1,
+            &JournalBases::new(Revision::new(4)),
+            UnixSeconds::new(1),
             |_| RecordStart::Unchanged {
                 outcomes: RecordOutcomes::new(
                     vec![RecordOutcome {
@@ -1090,11 +1144,16 @@ mod tests {
         assert!(matches!(started, Ok(RecordStarted::New(_))), "{started:?}");
         assert_eq!(exact(&store), 3);
         // The prune of the window takes the unchanged row with its command.
-        assert_eq!(store.prune_record_changes(NOW, 10).unwrap(), 1);
+        assert_eq!(
+            store
+                .prune_record_changes(UnixSeconds::new(NOW), 10)
+                .unwrap(),
+            1
+        );
         assert_eq!(exact(&store), 2);
         assert_eq!(
             store
-                .prune_record_audit(NOW, &limits(u64::MAX), &floors(&[]), 10)
+                .prune_record_audit(UnixSeconds::new(NOW), &limits(u64::MAX), &floors(&[]), 10)
                 .unwrap(),
             2
         );
@@ -1186,7 +1245,12 @@ mod tests {
             bulk(&store, pinned, 1, 2, 2, 0);
             let steps = walk(&store);
             let pruned = store
-                .prune_record_audit(NOW, &limits(u64::MAX), &floors(&[(1, 50)]), 10)
+                .prune_record_audit(
+                    UnixSeconds::new(NOW),
+                    &limits(u64::MAX),
+                    &floors(&[(1, 50)]),
+                    10,
+                )
                 .unwrap();
             (steps, pruned)
         };

@@ -2,6 +2,7 @@
 
 use dns_proto::Serial;
 use rusqlite::{OptionalExtension, params};
+use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
 use super::super::{ControlStore, FILE};
@@ -192,7 +193,7 @@ fn with_record_changes(store: &ControlStore) {
             caller: "alice",
             fingerprint: [0x11; 32],
             precondition: None,
-            revision: 1,
+            revision: Revision::new(1),
             zone: "example-test",
             user: "operator",
             summary: "zone records",
@@ -221,9 +222,9 @@ fn with_record_changes(store: &ControlStore) {
                 body,
             },
         };
-        let bases = crate::JournalBases::new(1);
+        let bases = crate::JournalBases::new(Revision::new(1));
         store
-            .start_record_change(&request, &limits, &bases, NOW, start)
+            .start_record_change(&request, &limits, &bases, UnixSeconds::new(NOW), start)
             .unwrap();
     }
 }
