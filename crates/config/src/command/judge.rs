@@ -17,7 +17,7 @@ impl crate::command::Locked<'_> {
     /// For a save it keeps what the save keeps in memory: the room check notes each zone due for
     /// room where it refuses or warns, and keeps the bound of each text that it counts. A dry run
     /// keeps neither. The preflight is the save's, after this. A dry run runs
-    /// [`ConfigManager::check_judged`] in its place.
+    /// [`ConfigManager::check_judged`](crate::command::ConfigManager::check_judged) in its place.
     pub(in crate::command) fn judge(
         &self,
         command: &Command,

@@ -1,4 +1,5 @@
-//! It compiles: two gates, where a turn of each changes its own state and not the other's.
+//! It compiles: two gates, and a turn of each that writes the state of its own gate. The second
+//! doctest of the module checks the values: each turn changes its own state and not the other's.
 
 use std::sync::Mutex;
 

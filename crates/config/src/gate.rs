@@ -149,11 +149,14 @@ impl<W> Gate<W> {
         }
     }
 
-    /// Whether a holder has the gate now, or a panic of a holder left its mutex poisoned, as a
-    /// test of the applier asks.
+    /// Whether a holder has the gate now, as a test of the applier asks. A mutex that a panic left
+    /// poisoned with no holder is not held.
     #[cfg(test)]
     pub(crate) fn held_for_tests(&self) -> bool {
-        self.open.try_lock().is_err()
+        matches!(
+            self.open.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
     }
 }
 

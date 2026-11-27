@@ -451,13 +451,14 @@ impl ConfigManager {
     /// Whether the prune leaves zone `id` alone now, as its plan says, for a test.
     #[cfg(test)]
     pub(in crate::command) fn prune_leaves_for_tests(&self, id: &zone::ZoneId) -> bool {
-        Held::take(self).is_some_and(|held| {
-            held.locked().plans(Some(id)).is_ok_and(|reads| {
-                reads
-                    .iter()
-                    .filter(|read| &read.id == id)
-                    .all(|read| matches!(read.plan, Plan::Left(_)))
-            })
+        let Some(held) = Held::take(self) else {
+            panic!("the applier is closed, so no plan is read");
+        };
+        held.locked().plans(Some(id)).is_ok_and(|reads| {
+            reads
+                .iter()
+                .filter(|read| &read.id == id)
+                .all(|read| matches!(read.plan, Plan::Left(_)))
         })
     }
 

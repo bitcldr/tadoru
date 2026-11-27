@@ -410,7 +410,7 @@ pub use crate::command::journal::updates::{
     Replayed, UpdateDone, UpdateFailed, ZoneState, update_command,
 };
 pub use crate::command::journal::{acme, record_answer, record_change, record_submit};
-pub(crate) use applying::Locked;
+pub(in crate::command) use applying::Locked;
 pub use payload::Payload;
 pub use prune::audit_prune::AUDIT_BATCH;
 pub use prune::journal_prune::Pruned;
@@ -552,8 +552,8 @@ pub struct ConfigManager {
     at_files: view::Counted<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
     /// The freeze that stands of each zone, read from its journal at the start and kept for each
     /// generation.
-    /// It stays out of the book of the zones: the read of a zone through the API reaches it with
-    /// no gate, through the trace of its journal.
+    /// It stays out of the book of the zones: [`ConfigManager::stubs_at_restore`] reaches it with no
+    /// gate, with the server stopped, through the trace of a journal.
     frozen: Mutex<std::collections::HashMap<zone::ZoneId, zone::journal::Frozen>>,
     /// The state of each zone with the live snapshot, which the applier publishes as it lets its
     /// lock go, so a reader of the zones takes no lock (`command/view.rs`).
@@ -562,8 +562,8 @@ pub struct ConfigManager {
     /// Whether a replay filled [`ConfigManager::frozen`]: the replay of the start, or the check of
     /// a generation. From then on the map is what a writer of the files of a zone reads, rather
     /// than the journal (`command/zone_files/freeze.rs`).
-    /// It stays out of the book of the zones: the read of a zone through the API reaches it with
-    /// no gate, through the trace of its journal.
+    /// It stays out of the book of the zones: [`ConfigManager::stubs_at_restore`] reaches it with no
+    /// gate, with the server stopped, through the trace of a journal.
     frozen_read: std::sync::atomic::AtomicBool,
     /// Each wait of the files of a zone that a pass of the watcher logged, by the zone and what
     /// they wait for: the sequence of a freeze, a journal that did not say, or a doubt of the
@@ -606,8 +606,8 @@ pub struct ConfigManager {
     /// `None` until [`ConfigManager::open_witness`].
     witness_serials: std::sync::Arc<arc_swap::ArcSwapOption<witness::Serials>>,
     /// What the start and the generations of this process found of the freeze state of each zone
-    /// that they read (`command/witness/freeze.rs`). It stays out of the book of the witness: the
-    /// read of a zone through the API reads the trace of its journal, which reads this, with no gate.
+    /// that they read (`command/witness/freeze.rs`). It stays out of the book: `stubs_at_restore`
+    /// reaches it with no gate, with the server stopped, through the trace of a journal.
     freeze_doubts: Mutex<witness::FreezeDoubts>,
     /// Whether each publish keeps the differences of its zones (`command/witness/lists.rs`).
     difference_lists: DifferenceLists,
