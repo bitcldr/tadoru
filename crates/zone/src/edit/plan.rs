@@ -246,19 +246,111 @@ pub(crate) fn plan(
     now: SystemTime,
 ) -> Result<Plan, EditRefusal> {
     let ranked = edit.ranked();
+    outside_zone(zone, edit, &ranked)?;
+    let before = Before::of(zone, edit);
+
+    // The table of each list.
+    let mut acts = table(edit, &ranked, &before)?;
+    let Taken {
+        replaced,
+        taken,
+        taken_keys,
+        taken_by,
+    } = taken_by_replaces(edit, &ranked, &before);
+    let ends = ends_of(edit, &before, &acts, &taken);
+    let set_ttl = set_ttls(edit, &ranked, &before, &ends, &mut acts)?;
+
+    // The lifetime of each set that an add or a turn on names, as the request leaves it. A set that
+    // no replace names takes a set_ttl item, else the lifetime that the zone served the set with,
+    // else the lifetimes of its adds and turns on, which must agree, else the default of its type.
+    // A replaced set takes a set_ttl item, else the lifetime of its adds that state one, which the
+    // request alone made agree, else the lifetime served, else the default.
+    let Stated {
+        stated,
+        stated_in_replaced,
+    } = stated_lifetimes(edit, &ranked, &before, &acts, &replaced, &set_ttl)?;
+    let lifetime = |set: &SetKey| -> Ttl {
+        set_ttl
+            .get(set)
+            .or_else(|| stated_in_replaced.get(set))
+            .or_else(|| before.sets.get(set).map(|(_, ttl)| ttl))
+            .or_else(|| stated.get(set))
+            .copied()
+            .unwrap_or_else(|| lifetimes.of(set.1))
+    };
+    adds_at_lifetime(edit, &ranked, &before, &acts, &lifetime)?;
+    let gone = gone_of(edit, &acts, &taken_keys);
+    let retimed = retimed_of(&before, &replaced, &set_ttl, &gone, &lifetime);
+    replace_outcomes(&ranked, &taken_by, &retimed, &mut acts);
+    replaces_record(edit, &ranked, &before, &acts, &gone)?;
+    let notes = notes_left(zone, edit, &ranked, &before, &acts, &taken_keys)?;
+    let NotesAfter {
+        after_notes,
+        expiry_after,
+        first_timed,
+    } = judged_notes(zone, edit, &notes, &mut acts, now)?;
+
+    // The NS set of the apex, as the request leaves it.
+    let apex_ns = (key_of(zone.apex()), RecordType::NS);
+    if ends.get(&apex_ns).copied().unwrap_or(0) == 0 {
+        return Err(EditRefusal::LastApexNs);
+    }
+    if let Some(left) = untimed_apex_ns(zone, edit, (&before, &acts), &taken_keys, &expiry_after) {
+        // The note of the lowest rank that gives a time to an NS that the apex serves after the
+        // request and that had none, where one does. A note that
+        // keeps or moves a time takes no NS without a time away.
+        let line = notes.iter().copied().find(|line| {
+            first_timed.contains(line)
+                && line_key(edit, *line).is_some_and(|key| left.contains(&key))
+        });
+        return Err(EditRefusal::ApexNsExpiry { line });
+    }
+
+    let steps = steps_of(edit, &acts, &taken_by, &retimed, &lifetime);
+    let noted = noted_of(
+        edit,
+        &ranked,
+        &before,
+        &acts,
+        &notes,
+        &after_notes,
+        &lifetime,
+    );
+    let outcomes = outcomes_of(edit, &acts, taken.len());
+    Ok(Plan {
+        outcomes,
+        steps,
+        noted: noted.into_iter().map(|(_, noted)| noted).collect(),
+    })
+}
+
+/// The identity of the record that `line` names, or `None` past its list or for a line that names
+/// no record.
+fn line_key(edit: &Edit, line: EditLine) -> Option<RecordKey> {
+    edit.item(line).map(Item::key)
+}
+
+/// `outside-zone` for the line of the lowest rank that names a record outside the zone.
+fn outside_zone(zone: &Zone, edit: &Edit, ranked: &[EditLine]) -> Result<(), EditRefusal> {
     if let Some(line) = ranked.iter().find(|line| {
         named(edit, **line).is_some_and(|(owner, _)| !owner.is_subdomain_of(zone.apex()))
     }) {
         return Err(EditRefusal::OutsideZone { line: *line });
     }
-    let before = Before::of(zone, edit);
-    let key = |line: EditLine| edit.item(line).map(Item::key);
+    Ok(())
+}
 
-    // The table of each list.
+/// The table of each list: whether each line of a record acts, judged against the zone before
+/// the request, or `turned-off` and `absent`.
+fn table(
+    edit: &Edit,
+    ranked: &[EditLine],
+    before: &Before<'_>,
+) -> Result<HashMap<EditLine, bool>, EditRefusal> {
     let mut acts: HashMap<EditLine, bool> = HashMap::new();
-    for line in &ranked {
+    for line in ranked {
         let line = *line;
-        let acting = match (line.list(), key(line)) {
+        let acting = match (line.list(), line_key(edit, line)) {
             (EditList::SetTtl | EditList::Replace | EditList::Notes, _) | (_, None) => continue,
             (list, Some(key)) => {
                 let served = before.served.contains(&key);
@@ -282,13 +374,25 @@ pub(crate) fn plan(
         };
         acts.insert(line, acting);
     }
+    Ok(acts)
+}
 
+/// What the replaces of a request take: the set of each replace, the served records that each
+/// takes, their identities, and the records grouped by the replace that takes them.
+struct Taken<'z> {
+    replaced: HashMap<SetKey, EditLine>,
+    taken: Vec<(EditLine, &'z Record<'static>)>,
+    taken_keys: HashSet<RecordKey>,
+    taken_by: HashMap<EditLine, Vec<&'z Record<'static>>>,
+}
+
+fn taken_by_replaces<'z>(edit: &Edit, ranked: &[EditLine], before: &Before<'z>) -> Taken<'z> {
     // The served records that each replace takes: those of its set that no record line names,
     // whether that line acts or not.
     let named_records: HashSet<RecordKey> = edit
         .each()
         .filter(|line| names_a_record(*line))
-        .filter_map(key)
+        .filter_map(|line| line_key(edit, line))
         .collect();
     let mut replaced: HashMap<SetKey, EditLine> = HashMap::new();
     let mut taken: Vec<(EditLine, &Record<'static>)> = Vec::new();
@@ -314,14 +418,27 @@ pub(crate) fn plan(
     for (line, record) in &taken {
         taken_by.entry(*line).or_default().push(*record);
     }
+    Taken {
+        replaced,
+        taken,
+        taken_keys,
+        taken_by,
+    }
+}
 
-    // How many records each named set holds after the request.
+/// How many records each named set holds after the request.
+fn ends_of(
+    edit: &Edit,
+    before: &Before<'_>,
+    acts: &HashMap<EditLine, bool>,
+    taken: &[(EditLine, &Record<'static>)],
+) -> HashMap<SetKey, usize> {
     let mut ends: HashMap<SetKey, usize> = before
         .sets
         .iter()
         .map(|(set, (count, _))| (set.clone(), *count))
         .collect();
-    for (line, acting) in &acts {
+    for (line, acting) in acts {
         let Some(set) = set_of(edit, *line).filter(|_| *acting) else {
             continue;
         };
@@ -329,18 +446,32 @@ pub(crate) fn plan(
         match line.list() {
             EditList::Add | EditList::TurnOn => *count += 1,
             EditList::TurnOff => *count = count.saturating_sub(1),
-            EditList::Remove if key(*line).is_some_and(|key| before.served.contains(&key)) => {
+            EditList::Remove
+                if line_key(edit, *line).is_some_and(|key| before.served.contains(&key)) =>
+            {
                 *count = count.saturating_sub(1);
             }
             _ => {}
         }
     }
-    for (_, record) in &taken {
+    for (_, record) in taken {
         let count = ends
             .entry((key_of(&record.name), record.record_type()))
             .or_insert(0);
         *count = count.saturating_sub(1);
     }
+    ends
+}
+
+/// The lifetime of each `set_ttl` item by its set, `absent` for one whose set ends empty, and the
+/// outcome of each in `acts`.
+fn set_ttls(
+    edit: &Edit,
+    ranked: &[EditLine],
+    before: &Before<'_>,
+    ends: &HashMap<SetKey, usize>,
+    acts: &mut HashMap<EditLine, bool>,
+) -> Result<HashMap<SetKey, Ttl>, EditRefusal> {
     let set_ttl: HashMap<SetKey, Ttl> = edit
         .lists()
         .set_ttl
@@ -362,25 +493,48 @@ pub(crate) fn plan(
             .is_some_and(|(_, served)| *served == ttl);
         acts.insert(*line, !same);
     }
+    Ok(set_ttl)
+}
 
-    // The lifetime of each set that an add or a turn on names, as the request leaves it. A set that
-    // no replace names takes a set_ttl item, else the lifetime that the zone served the set with,
-    // else the lifetimes of its adds and turns on, which must agree, else the default of its type.
-    // A replaced set takes a set_ttl item, else the lifetime of its adds that state one, which the
-    // request alone made agree, else the lifetime served, else the default.
-    let given = |line: EditLine| -> Option<Ttl> {
-        match line.list() {
-            EditList::Add => edit
-                .lists()
-                .add
-                .get(line.index())
-                .and_then(|sent| sent.item.lifetime),
-            EditList::TurnOn if acts.get(&line) == Some(&true) => key(line)
-                .and_then(|key| before.off.get(&key))
-                .map(|record| record.ttl),
-            _ => None,
-        }
-    };
+/// The lifetime that `line` states for its set: that of an add, or that of the record turned off
+/// that a turn on that acts brings back.
+fn given(
+    edit: &Edit,
+    before: &Before<'_>,
+    acts: &HashMap<EditLine, bool>,
+    line: EditLine,
+) -> Option<Ttl> {
+    match line.list() {
+        EditList::Add => edit
+            .lists()
+            .add
+            .get(line.index())
+            .and_then(|sent| sent.item.lifetime),
+        EditList::TurnOn if acts.get(&line) == Some(&true) => line_key(edit, line)
+            .and_then(|key| before.off.get(&key))
+            .map(|record| record.ttl),
+        _ => None,
+    }
+}
+
+/// The lifetimes that the adds and the turns on of a request state for their sets: of a set that
+/// no replace names and that no `set_ttl` item or served set gives one, and the first that an add
+/// states of each replaced set.
+struct Stated {
+    stated: HashMap<SetKey, Ttl>,
+    stated_in_replaced: HashMap<SetKey, Ttl>,
+}
+
+/// The lifetimes that the request states, or `two-lifetimes` where the adds and the turns on of
+/// a new set disagree.
+fn stated_lifetimes(
+    edit: &Edit,
+    ranked: &[EditLine],
+    before: &Before<'_>,
+    acts: &HashMap<EditLine, bool>,
+    replaced: &HashMap<SetKey, EditLine>,
+    set_ttl: &HashMap<SetKey, Ttl>,
+) -> Result<Stated, EditRefusal> {
     let mut stated: HashMap<SetKey, Ttl> = HashMap::new();
     let mut stated_in_replaced: HashMap<SetKey, Ttl> = HashMap::new();
     for line in ranked
@@ -391,7 +545,9 @@ pub(crate) fn plan(
             continue;
         };
         if replaced.contains_key(&set) {
-            if let Some(ttl) = given(*line).filter(|_| line.list() == EditList::Add) {
+            if let Some(ttl) =
+                given(edit, before, acts, *line).filter(|_| line.list() == EditList::Add)
+            {
                 stated_in_replaced.entry(set).or_insert(ttl);
             }
             continue;
@@ -399,30 +555,42 @@ pub(crate) fn plan(
         if set_ttl.contains_key(&set) || before.sets.contains_key(&set) {
             continue;
         }
-        let Some(ttl) = given(*line) else {
+        let Some(ttl) = given(edit, before, acts, *line) else {
             continue;
         };
         if *stated.entry(set).or_insert(ttl) != ttl {
             return Err(EditRefusal::TwoLifetimes { line: *line });
         }
     }
-    let lifetime = |set: &SetKey| -> Ttl {
-        set_ttl
-            .get(set)
-            .or_else(|| stated_in_replaced.get(set))
-            .or_else(|| before.sets.get(set).map(|(_, ttl)| ttl))
-            .or_else(|| stated.get(set))
-            .copied()
-            .unwrap_or_else(|| lifetimes.of(set.1))
-    };
+    Ok(Stated {
+        stated,
+        stated_in_replaced,
+    })
+}
+
+/// `lifetime-differs` for an add whose lifetime is not that of its set as the request leaves it.
+fn adds_at_lifetime(
+    edit: &Edit,
+    ranked: &[EditLine],
+    before: &Before<'_>,
+    acts: &HashMap<EditLine, bool>,
+    lifetime: &impl Fn(&SetKey) -> Ttl,
+) -> Result<(), EditRefusal> {
     for line in ranked.iter().filter(|line| line.list() == EditList::Add) {
-        if let (Some(ttl), Some(set)) = (given(*line), set_of(edit, *line))
+        if let (Some(ttl), Some(set)) = (given(edit, before, acts, *line), set_of(edit, *line))
             && ttl != lifetime(&set)
         {
             return Err(EditRefusal::LifetimeDiffers { line: *line });
         }
     }
+    Ok(())
+}
 
+fn gone_of(
+    edit: &Edit,
+    acts: &HashMap<EditLine, bool>,
+    taken_keys: &HashSet<RecordKey>,
+) -> HashSet<RecordKey> {
     // What leaves the zone or goes off: the removals and the turns off that act, and the records
     // that a replace takes.
     let gone: HashSet<RecordKey> = acts
@@ -430,15 +598,24 @@ pub(crate) fn plan(
         .filter(|(line, acting)| {
             **acting && matches!(line.list(), EditList::Remove | EditList::TurnOff)
         })
-        .filter_map(|(line, _)| key(*line))
+        .filter_map(|(line, _)| line_key(edit, *line))
         .chain(taken_keys.iter().cloned())
         .collect();
+    gone
+}
 
+fn retimed_of(
+    before: &Before<'_>,
+    replaced: &HashMap<SetKey, EditLine>,
+    set_ttl: &HashMap<SetKey, Ttl>,
+    gone: &HashSet<RecordKey>,
+    lifetime: &impl Fn(&SetKey) -> Ttl,
+) -> HashSet<EditLine> {
     // The retime of a replaced set whose served record stays, at another lifetime than the zone
     // served it with, where no set_ttl item names it. Then each outcome of a
     // replace: it acts where it takes a record or retimes its set.
     let mut retimed: HashSet<EditLine> = HashSet::new();
-    for (set, line) in &replaced {
+    for (set, line) in replaced {
         let Some((_, served)) = before.sets.get(set) else {
             continue;
         };
@@ -454,6 +631,16 @@ pub(crate) fn plan(
             retimed.insert(*line);
         }
     }
+    retimed
+}
+
+/// The outcome of each replace: it acts where it takes a record or retimes its set.
+fn replace_outcomes(
+    ranked: &[EditLine],
+    taken_by: &HashMap<EditLine, Vec<&Record<'static>>>,
+    retimed: &HashSet<EditLine>,
+    acts: &mut HashMap<EditLine, bool>,
+) {
     for line in ranked
         .iter()
         .filter(|line| line.list() == EditList::Replace)
@@ -461,7 +648,15 @@ pub(crate) fn plan(
         let takes = taken_by.contains_key(line);
         acts.insert(*line, takes || retimed.contains(line));
     }
+}
 
+fn replaces_record(
+    edit: &Edit,
+    ranked: &[EditLine],
+    before: &Before<'_>,
+    acts: &HashMap<EditLine, bool>,
+    gone: &HashSet<RecordKey>,
+) -> Result<(), EditRefusal> {
     // An add or a turn on of a CNAME, a DNAME or a WKS record that replaces a record that the zone
     // serves and that the request does not remove, turn off or take by a replace. Two lines of the
     // request that replace each other are refused alone.
@@ -522,19 +717,31 @@ pub(crate) fn plan(
             return Err(EditRefusal::ReplacesRecord { line: *line });
         }
     }
+    Ok(())
+}
 
+/// The notes of the request in rank order, or `absent` for a note of a record that the request
+/// does not leave, and `expiry-off` for a time in a zone without `record_expiry`.
+fn notes_left(
+    zone: &Zone,
+    edit: &Edit,
+    ranked: &[EditLine],
+    before: &Before<'_>,
+    acts: &HashMap<EditLine, bool>,
+    taken_keys: &HashSet<RecordKey>,
+) -> Result<Vec<EditLine>, EditRefusal> {
     // The notes, each rule over every note in rank order: a record that the
     // request does not leave, served or off; a time in a zone without `record_expiry`; and a time
     // that the note changes to one at or before `now`.
     let added: HashSet<RecordKey> = ranked
         .iter()
         .filter(|line| line.list() == EditList::Add)
-        .filter_map(|line| key(*line))
+        .filter_map(|line| line_key(edit, *line))
         .collect();
     let removed: HashSet<RecordKey> = acts
         .iter()
         .filter(|(line, acting)| **acting && line.list() == EditList::Remove)
-        .filter_map(|(line, _)| key(*line))
+        .filter_map(|(line, _)| line_key(edit, *line))
         .chain(taken_keys.iter().cloned())
         .collect();
     let left = |key: &RecordKey| {
@@ -549,7 +756,7 @@ pub(crate) fn plan(
     let checked = |line: EditLine| edit.noted(line.index()).map(|noted| (line, noted));
     if let Some(line) = notes
         .iter()
-        .find(|line| key(**line).is_none_or(|key| !left(&key)))
+        .find(|line| line_key(edit, **line).is_none_or(|key| !left(&key)))
     {
         return Err(EditRefusal::Absent { line: *line });
     }
@@ -560,6 +767,28 @@ pub(crate) fn plan(
     {
         return Err(EditRefusal::ExpiryOff { line: *line });
     }
+    Ok(notes)
+}
+
+/// The notes as the request leaves them: the notes after of each note, the expiry time after of
+/// each noted record, and the notes that give a record a time where it had none, which
+/// `apex-ns-expiry` can name.
+struct NotesAfter {
+    after_notes: HashMap<EditLine, Option<Notes>>,
+    expiry_after: HashMap<RecordKey, Option<Expiry>>,
+    first_timed: HashSet<EditLine>,
+}
+
+/// Each note judged against the notes of its record, with its outcome in `acts`, or
+/// `expiry-time` for a time that the note changes to one at or before `now`.
+fn judged_notes(
+    zone: &Zone,
+    edit: &Edit,
+    notes: &[EditLine],
+    acts: &mut HashMap<EditLine, bool>,
+    now: SystemTime,
+) -> Result<NotesAfter, EditRefusal> {
+    let checked = |line: EditLine| edit.noted(line.index()).map(|noted| (line, noted));
     let seconds = now
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
@@ -568,7 +797,7 @@ pub(crate) fn plan(
     // The notes that give a record a time where it had none, which `apex-ns-expiry` can name.
     let mut first_timed: HashSet<EditLine> = HashSet::new();
     for (line, (comment, expiry)) in notes.iter().filter_map(|line| checked(*line)) {
-        let Some(key) = key(line) else {
+        let Some(key) = line_key(edit, line) else {
             continue;
         };
         let had = zone.notes.get(&key);
@@ -588,22 +817,22 @@ pub(crate) fn plan(
         acts.insert(line, acting);
         after_notes.insert(line, notes_after);
     }
+    Ok(NotesAfter {
+        after_notes,
+        expiry_after,
+        first_timed,
+    })
+}
 
-    // The NS set of the apex, as the request leaves it.
-    let apex_ns = (key_of(zone.apex()), RecordType::NS);
-    if ends.get(&apex_ns).copied().unwrap_or(0) == 0 {
-        return Err(EditRefusal::LastApexNs);
-    }
-    if let Some(left) = untimed_apex_ns(zone, edit, (&before, &acts), &taken_keys, &expiry_after) {
-        // The note of the lowest rank that gives a time to an NS that the apex serves after the
-        // request and that had none, where one does. A note that
-        // keeps or moves a time takes no NS without a time away.
-        let line = notes.iter().copied().find(|line| {
-            first_timed.contains(line) && key(*line).is_some_and(|key| left.contains(&key))
-        });
-        return Err(EditRefusal::ApexNsExpiry { line });
-    }
-
+/// The steps of the engine, one for each line that acts, in the order of the fingerprint, and a
+/// removal for each record that a replace takes.
+fn steps_of(
+    edit: &Edit,
+    acts: &HashMap<EditLine, bool>,
+    taken_by: &HashMap<EditLine, Vec<&Record<'static>>>,
+    retimed: &HashSet<EditLine>,
+    lifetime: &impl Fn(&SetKey) -> Ttl,
+) -> Vec<Step> {
     let mut steps = Vec::new();
     for line in edit.each() {
         if acts.get(&line) != Some(&true) {
@@ -662,17 +891,29 @@ pub(crate) fn plan(
             _ => {}
         }
     }
+    steps
+}
+
+fn noted_of<'e>(
+    edit: &'e Edit,
+    ranked: &[EditLine],
+    before: &Before<'_>,
+    acts: &HashMap<EditLine, bool>,
+    notes: &[EditLine],
+    after_notes: &HashMap<EditLine, Option<Notes>>,
+    lifetime: &impl Fn(&SetKey) -> Ttl,
+) -> Vec<(&'e [u8], Noted)> {
     // Each note that acts, with its record as the zone after holds it: a served record at the
     // lifetime of its set as the request leaves it, and a record off as the list holds it. In the
     // order of the octets of the notes.
-    let turned_on: HashSet<RecordKey> = acting_keys(&acts, edit, EditList::TurnOn);
+    let turned_on: HashSet<RecordKey> = acting_keys(acts, edit, EditList::TurnOn);
     let added_items: HashMap<RecordKey, &Item> = ranked
         .iter()
         .filter(|line| line.list() == EditList::Add)
         .filter_map(|line| edit.item(*line))
         .map(|item| (item.key(), item))
         .collect();
-    let turned_off: HashSet<RecordKey> = acting_keys(&acts, edit, EditList::TurnOff);
+    let turned_off: HashSet<RecordKey> = acting_keys(acts, edit, EditList::TurnOff);
     // Each served record at the names of the request by its identity, built once, so a note finds
     // its record without a walk of its set.
     let served_by_key: HashMap<RecordKey, &Record<'static>> = before
@@ -725,7 +966,13 @@ pub(crate) fn plan(
         ));
     }
     noted.sort_by(|left, right| left.0.cmp(right.0));
-    let outcomes = Outcomes {
+    noted
+}
+
+/// The outcome of each line, in the order of the fingerprint, and how many served records the
+/// replace items take.
+fn outcomes_of(edit: &Edit, acts: &HashMap<EditLine, bool>, taken: usize) -> Outcomes {
+    Outcomes {
         lines: edit
             .each()
             .map(|line| {
@@ -736,13 +983,8 @@ pub(crate) fn plan(
                 (line.list(), outcome)
             })
             .collect(),
-        taken: taken.len(),
-    };
-    Ok(Plan {
-        outcomes,
-        steps,
-        noted: noted.into_iter().map(|(_, noted)| noted).collect(),
-    })
+        taken,
+    }
 }
 
 /// The identities of the lines of `list` that act.
