@@ -263,9 +263,40 @@ fn a_cached_alias_meets_the_zones_in_force() {
     assert_eq!(refused, 10);
 }
 
-/// A stale answer meets the zones in force as well. Its upstream is gone, so the stale answer
-/// is served where the zone is unchanged, and refused where the target of its CNAME turned
-/// private meanwhile, twice, because the stale entry stays. The query log says `stale`.
+/// A forwarder target that answers the first query with `records` and then keeps its socket and
+/// stays silent. A refresh that finds nobody home times out instead of meeting a socket that
+/// closed, whose port another test of the process may take for its own server and answer with
+/// its own records.
+async fn answering_once_then_silent(records: Vec<Record<'static>>) -> Upstream {
+    let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+    let local = socket.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut buffer = vec![0u8; 4096];
+        let mut records = Some(records);
+        while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+            if crate::not_a_query(&buffer[..len]) {
+                continue;
+            }
+            let Some(answers) = records.take() else {
+                continue;
+            };
+            let Ok(query) = Message::parse(&buffer[..len]).map(Message::into_owned) else {
+                continue;
+            };
+            let mut reply = Message::response_to(&query, 4096).into_owned();
+            reply.answers = answers;
+            let mut out = Vec::new();
+            reply.write(&mut out).unwrap();
+            let _ = socket.send_to(&out, from).await;
+        }
+    });
+    Upstream::udp([local])
+}
+
+/// A stale answer meets the zones in force as well. Its upstream no longer answers, so the
+/// stale answer is served where the zone is unchanged, and refused where the target of its
+/// CNAME turned private meanwhile, twice, because the stale entry stays. The query log says
+/// `stale`.
 #[tokio::test]
 async fn a_stale_alias_meets_the_zones_in_force() {
     let ttl = Ttl::new(1).expect("a lifetime");
@@ -291,7 +322,7 @@ async fn a_stale_alias_meets_the_zones_in_force() {
     ] {
         let dir = tempfile::tempdir().expect("a directory");
         let telemetry = query_log(dir.path());
-        let service = stale::serving_stale(answering_once(records.clone()).await, true)
+        let service = stale::serving_stale(answering_once_then_silent(records.clone()).await, true)
             .with_query_log(telemetry.log.clone());
         let settings = service.settings();
         service.reload(
