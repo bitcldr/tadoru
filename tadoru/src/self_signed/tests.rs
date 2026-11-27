@@ -1561,11 +1561,16 @@ fn a_prune_removes_the_rest_after_a_removal_that_fails() {
 /// A backup of the store, beside the changes of the store.
 mod backup;
 
-/// A shared hold of `lock`, as a backup takes it, until the file drops.
+/// A shared hold of `lock`, as a backup takes it, until the file drops. The hold waits for an
+/// exclusive flock that is still there, within [`AT_MOST`]: a change of the test dropped its
+/// `Locked`, but a child that another test forks in that moment holds a copy of the descriptor
+/// until its `exec`, and a loaded machine stretches that gap.
 fn shared_hold(root: &Path) -> std::fs::File {
     let file = std::fs::File::open(store_of(root).join("lock")).unwrap();
-    rustix::fs::flock(&file, FlockOperation::NonBlockingLockShared).unwrap();
-    file
+    within(move || {
+        rustix::fs::flock(&file, FlockOperation::LockShared).unwrap();
+        file
+    })
 }
 
 /// Run `work` on its own thread, and give its result within [`AT_MOST`], or fail the test.
@@ -1576,6 +1581,27 @@ fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     });
     got.recv_timeout(AT_MOST)
         .expect("the work ends without a wait")
+}
+
+/// A shared hold that meets an exclusive flock still held waits for it to go, and then holds. The
+/// straggler is a second descriptor that goes after a delay of the test, which forces the gap
+/// that a forked child leaves. Break: a hold that fails at the first refusal.
+#[test]
+fn a_shared_hold_waits_for_an_exclusive_flock_that_is_still_there() {
+    let root = tempfile::tempdir().unwrap();
+    let key = rcgen::KeyPair::generate().unwrap();
+    let (store, _) = Store::open(root.path()).unwrap();
+    drop(commit(&store, 1, &key, A));
+    let straggler = store.try_lock().unwrap().unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(200));
+        drop(straggler);
+    });
+    let hold = shared_hold(root.path());
+    release.join().unwrap();
+    assert!(store.try_lock().unwrap().is_none(), "the hold holds");
+    drop(hold);
+    assert!(store.try_lock().unwrap().is_some());
 }
 
 /// A change waits for a shared hold, as a backup's, until its one deadline, then gives `Busy`.
