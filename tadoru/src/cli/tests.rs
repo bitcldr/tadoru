@@ -1,0 +1,541 @@
+//! Tests of what the commands share, the fixtures that the tests of more than one command read,
+//! and the test files that are the children of this module.
+
+use tadoru_core::{Revision, UnixSeconds};
+/// A server on a socket in `runtime` that answers each request with what `answer` gives for its
+/// method, and keeps the text of each request. A connection that sends nothing, as the probe
+/// of `answering` does, is passed over.
+pub(super) fn fake_server(
+    runtime: &Path,
+    answer: fn(&str) -> String,
+) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+    fake_server_of(runtime, move |request| {
+        answer(request.split_whitespace().next().unwrap_or_default())
+    })
+}
+
+/// The same, where `answer` reads the whole text of each request, its path included.
+pub(super) fn fake_server_of(
+    runtime: &Path,
+    answer: impl Fn(&str) -> String + Send + 'static,
+) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+    use std::io::{Read as _, Write as _};
+    let listener =
+        std::os::unix::net::UnixListener::bind(runtime.join(crate::socket::SOCKET)).unwrap();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = std::sync::Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut bytes = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let request = loop {
+                let Ok(read) = stream.read(&mut chunk) else {
+                    break None;
+                };
+                if read == 0 {
+                    break None;
+                }
+                bytes.extend_from_slice(&chunk[..read]);
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                let Some(end) = text.find("\r\n\r\n") else {
+                    continue;
+                };
+                let length = text[..end]
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().ok())?
+                    })
+                    .unwrap_or(0);
+                if bytes.len() >= end + 4 + length {
+                    break Some(text);
+                }
+            };
+            let Some(request) = request else { continue };
+            let answered = answer(&request);
+            kept.lock().unwrap().push(request);
+            let _ = stream.write_all(answered.as_bytes());
+        }
+    });
+    seen
+}
+
+/// An answer of the fake server, with this status line, these headers and this body.
+pub(super) fn http(status: &str, headers: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// A problem document of the fake server.
+pub(super) fn problem(status: &str, kind: &str, detail: &str) -> String {
+    http(
+        status,
+        "Content-Type: application/problem+json\r\n",
+        &serde_json::json!({"type": format!("/problems/{kind}"), "title": "t", "detail": detail})
+            .to_string(),
+    )
+}
+
+/// The roots of a test whose runtime directory is `dir`, where the fake server listens.
+pub(super) fn fake_roots(dir: &Path) -> Roots {
+    let decided = |path: &Path| config::Decided {
+        path: path.to_path_buf(),
+        source: Source::Flag,
+    };
+    Roots {
+        config: decided(&dir.join("config")),
+        state: decided(&dir.join("state")),
+        runtime: decided(dir),
+    }
+}
+
+/// The revision of an entity tag is the number before its dot, or the whole of a bare
+/// revision, and nothing for a tag that does not start with one.
+#[test]
+fn the_revision_of_a_tag_is_its_number() {
+    assert_eq!(
+        super::revision_of_tag("5.0123456789abcdef0123456789abcdef"),
+        Some(5)
+    );
+    assert_eq!(super::revision_of_tag("5"), Some(5));
+    // As the `ETag` header carries it, in its quotes, which is how the read keeps it.
+    assert_eq!(
+        super::revision_of_tag("\"5.0123456789abcdef0123456789abcdef\""),
+        Some(5)
+    );
+    for none in ["", ".0123", "x.0123", "five"] {
+        assert_eq!(super::revision_of_tag(none), None, "{none}");
+    }
+}
+
+/// The `Idempotency-Key` of a request the fake server kept, lowercased.
+pub(super) fn key_of(request: &str) -> Option<String> {
+    request
+        .to_ascii_lowercase()
+        .lines()
+        .find_map(|line| line.strip_prefix("idempotency-key: ").map(str::to_owned))
+}
+
+/// The server that answers on the socket of the fake roots in `dir`.
+pub(super) fn fake_running(dir: &Path) -> crate::socket::Running {
+    super::answering(&fake_roots(dir))
+        .unwrap()
+        .expect("the fake server answers")
+}
+
+use super::*;
+use config::{Decided, Source};
+
+/// `zone import` with no serial scheme, as every test of the import before `--serial` runs it.
+pub(super) fn import_zone(
+    roots: &Roots,
+    zone: &str,
+    name: Option<&str>,
+    from: &str,
+) -> Result<(), String> {
+    super::import_zone(roots, zone, name, None, from)
+}
+
+/// A backup takes the query log only from the state root.
+mod backup_query_log;
+/// A backup reports its wait for the store of the certificate that the node makes.
+mod backup_self_signed;
+/// `blocklist import` against a running server, and the choice of the path.
+mod blocklist_import;
+/// The options of `zone change` that replace a set and set the notes of a record.
+mod change_notes;
+mod change_run;
+/// `config apply`, `edit` and `validate` of `blocking.toml` and `clients.toml`.
+mod config_files;
+/// `zone import --name --serial`.
+mod import_serial;
+/// `zone import --merge`.
+mod merge_run;
+/// The routes of `server.toml` in `config check`, `apply` and `edit`.
+mod proxy_routes;
+/// A restore against the commands that can run beside it.
+mod restore_accounts;
+/// What a restore leaves of the sessions of its archive.
+mod restore_credentials;
+/// The era of record changes that a restore moves.
+mod restore_era;
+/// The frozen journals here held to the rows of the serial witness after a restore.
+mod restore_frozen;
+mod restore_ledger;
+/// A restore and the MAC of its archive.
+mod restore_mac;
+/// The notes of records and the zone clock over a backup and a restore.
+mod restore_notes;
+/// The restore of an archive with a forwarder under onion that an older build took.
+mod restore_onion;
+/// The order of the report of a restore against its steps, and of its refusals before the mark.
+mod restore_order;
+/// The record of the lists that a pass owes, which a restore deletes, and its way out.
+mod restore_pending;
+/// Its hooks exist only with debug assertions, so a release build of the tests leaves it out.
+#[cfg(debug_assertions)]
+mod restore_query_log;
+/// A restore takes the query log only into the state root.
+mod restore_query_log_place;
+/// The serial witness of a restore after the call: the dry run, the limit, and a stop at each
+/// step.
+mod restore_runs;
+/// The side files of a database that an archive must not hold.
+mod restore_side_files;
+mod restore_stub;
+/// The times of records that a restore deletes and a backup leaves out.
+mod restore_times;
+/// The frozen journals that the dry run of a restore leaves unjudged past a refusal of the run.
+mod restore_unjudged;
+/// The serial witness of a restore: the ledger that it puts in place, and the claim of its dry
+/// run.
+mod restore_witness;
+/// The commands of `tadoru zone witness` and `zone journal settle-freeze`.
+mod witness_commands;
+/// The crashes of an audited command of the witness. Its seam exists only with debug
+/// assertions, so a release build of the tests leaves it out.
+#[cfg(debug_assertions)]
+mod witness_crashes;
+
+/// In a test build, `Held::open` names the state root by a descriptor number of 7 or more,
+/// whatever other threads hold, because a test sandbox refuses a file made under
+/// `/proc/self/fd/5` and `/proc/self/fd/6`. Break: take the `fcntl_dupfd_cloexec` out of
+/// `Held::open`. The test then fails when it runs alone (`--exact`), where the root is the
+/// first free number, 3 or 4. In a run of many tests the plain number can be 7 or more by
+/// chance, so only the run alone shows the break.
+#[test]
+fn a_held_root_is_named_by_a_descriptor_of_seven_or_more() {
+    let dir = tempfile::tempdir().unwrap();
+    let decided = |name: &str| Decided {
+        path: dir.path().join(name),
+        source: Source::Flag,
+    };
+    let roots = Roots {
+        config: decided("config"),
+        state: decided("state"),
+        runtime: decided("run"),
+    };
+    let held = Held::open(&roots).unwrap();
+    let name = held.roots.state.path.display().to_string();
+    let number: i32 = name
+        .strip_prefix("/proc/self/fd/")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(number >= 7, "{name}");
+}
+
+/// A data directory with one adopted generation, the way a first start
+/// leaves it.
+pub(super) fn adopted() -> (tempfile::TempDir, Roots) {
+    let dir = tempfile::tempdir().unwrap();
+    let decided = |name: &str| Decided {
+        path: dir.path().join(name),
+        source: Source::Flag,
+    };
+    let roots = Roots {
+        config: decided("config"),
+        state: decided("state"),
+        runtime: decided("run"),
+    };
+    config::prepare(&roots).unwrap();
+    let manager = ConfigManager::open(&roots).unwrap();
+    manager.adopt(100).unwrap();
+    (dir, roots)
+}
+
+/// A `blocking.toml` change with the setting `enabled` as given, submitted as the filesystem.
+pub(super) fn blocking_revision(manager: &ConfigManager, id: &str, enabled: bool, at: i64) -> u64 {
+    let command = config::Command {
+        id: config::CommandId::new(id).unwrap(),
+        origin: config::ChangeOrigin::Filesystem,
+        revision: None,
+        payload: Payload::ReplaceFile {
+            path: PathBuf::from("blocking.toml"),
+            content: format!("enabled = {enabled}\n"),
+        },
+    };
+    manager.submit(command, at).unwrap().revision
+}
+
+/// The preflight of the command line refuses an outbound address that the machine does not
+/// hold as a refusal of the node, and an encrypted forwarder where the trust store gave no root
+/// as a refusal of the trust store. A revision with neither passes. The offline rollback below
+/// shows that the command line installs it. Break: swap the variants of `StoppedChecks`.
+#[test]
+fn the_checks_of_the_command_line_refuse_by_cause() {
+    let checks = StoppedChecks {
+        root: PathBuf::from("/etc/tadoru"),
+        trust: crate::trust_store::TrustStore::Empty {
+            unparsed: 0,
+            errors: Vec::new(),
+        },
+    };
+    let snapshot = |node: &str, server: &str| {
+        let node: config::raw::Node = toml::from_str(node).unwrap();
+        let server: config::raw::Server = toml::from_str(server).unwrap();
+        config::Snapshot::new(
+            2,
+            config::Node::validate(node, Path::new("node.toml")).unwrap(),
+            config::Server::validate(server, Path::new("server.toml")).unwrap(),
+            config::Blocking::default(),
+            config::clients::Checked::default(),
+            std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
+        )
+    };
+    use config::command::Preflight as _;
+    match checks.preflight(&snapshot("outbound_addresses = [\"192.0.2.1\"]\n", "")) {
+        Err(config::MachineRefusal::Node(words)) => assert!(
+            words.starts_with(
+                "node.toml: outbound_addresses names 192.0.2.1, and this machine cannot \
+                 send from it: "
+            ),
+            "{words}"
+        ),
+        other => panic!("not a refusal of the node: {other:?}"),
+    }
+    match checks.preflight(&snapshot(
+        "",
+        "forwarders = [\"tls://dns.quad9.net (9.9.9.9)\"]\n",
+    )) {
+        Err(config::MachineRefusal::TrustStore(words)) => assert_eq!(
+            words,
+            "server.toml: forwarders[0] is encrypted, and the trust store of this machine \
+             holds no certificate this build can use, so no certificate of a forwarder can be \
+             checked. Certificates that did not parse: 0. Install the CA bundle of the \
+             system, such as the ca-certificates package, and restart the server"
+        ),
+        other => panic!("not a refusal of the trust store: {other:?}"),
+    }
+    assert_eq!(checks.preflight(&snapshot("", "")), Ok(()));
+}
+
+/// `blocking.toml` with this text, through the write path, so the config root and the
+/// configuration hold the same file.
+pub(super) fn applied(roots: &Roots, text: &str) {
+    submitted(roots, config::blocking::FILE, text);
+}
+
+/// The words clap hands over, as the two forms read them.
+pub(super) fn words(said: &[&str]) -> Vec<String> {
+    said.iter().map(|word| (*word).to_string()).collect()
+}
+
+/// One config file through the write path, so the generation holds it.
+pub(super) fn submitted(roots: &Roots, name: &str, text: &str) {
+    let manager = open(roots).unwrap();
+    submit(&manager, name, text.to_string()).unwrap();
+}
+
+/// A script that stands in for `$EDITOR`, writing `text` into whatever file
+/// it is given.
+pub(super) fn editor_writing(dir: &Path, text: &str) -> PathBuf {
+    let path = dir.join(format!("editor-{}.sh", text.len()));
+    std::fs::write(&path, format!("#!/bin/sh\nprintf '%s' '{text}' > \"$1\"\n")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path
+}
+
+/// The body of a request that the fake server kept.
+pub(super) fn body_of(request: &str) -> &str {
+    request
+        .find("\r\n\r\n")
+        .map_or("", |end| &request[end + 4..])
+}
+
+/// A socket file that nobody listens on, left by a server that stopped, or a regular file
+/// of that name, reads the file alone and names the reason.
+#[test]
+fn validate_reads_alone_beside_a_stale_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = fake_roots(dir.path());
+    let socket = dir.path().join(crate::socket::SOCKET);
+    blocklist_import::stale_socket(&socket);
+    assert!(socket.exists());
+    let file = dir.path().join("server.toml");
+    std::fs::write(&file, "max_retries = 900\n").unwrap();
+    let problem = validate(&file, &roots, false, false)
+        .problem()
+        .unwrap_or_default();
+    assert!(
+        problem.ends_with(&format!(
+            "was read alone, because no server answers on {}",
+            socket.display()
+        )),
+        "{problem}"
+    );
+
+    std::fs::remove_file(&socket).unwrap();
+    std::fs::write(&socket, b"not a socket").unwrap();
+    let problem = validate(&file, &roots, false, false)
+        .problem()
+        .unwrap_or_default();
+    assert!(problem.contains("max_retries"), "{problem}");
+    // `ECONNREFUSED` or `ENOTSOCK`, by the platform: no server, or one that cannot be asked.
+    assert!(
+        problem.contains(&format!(
+            "read alone, because no server answers on {}",
+            socket.display()
+        )) || problem.contains("read alone, because the running server could not be asked"),
+        "{problem}"
+    );
+}
+
+/// The sha-256 of each file under `root`, by its path, to show that nothing was written.
+pub(super) fn digests_under(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = std::collections::BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(at) = stack.pop() {
+        for entry in std::fs::read_dir(&at).unwrap().flatten() {
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                stack.push(path);
+            } else {
+                found.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    found
+}
+
+/// The records of the zones these tests import, in the layout an operator writes.
+pub(super) const ZONE: &str = "$TTL 300\n; the house\n@    IN SOA ns admin ( 1 3600 600 604800 300 )\n\
+                    @    IN NS  ns\nns   IN A   192.168.1.1\nnas  IN A   192.168.1.10\n";
+
+/// A master file in the directory of the test, to import.
+pub(super) fn zone_file(dir: &tempfile::TempDir, name: &str, text: &str) -> String {
+    let path = dir.path().join(name);
+    std::fs::write(&path, text).unwrap();
+    path.to_str().unwrap().to_string()
+}
+
+/// [`adopted`] of a config root that holds the zone `home-arpa` at `home.arpa`, with no update
+/// rule and with `records` as its `records.zone`, as a first boot takes it.
+pub(super) fn adopted_with_zone(records: &str) -> (tempfile::TempDir, Roots) {
+    let dir = tempfile::tempdir().unwrap();
+    let decided = |name: &str| Decided {
+        path: dir.path().join(name),
+        source: Source::Flag,
+    };
+    let roots = Roots {
+        config: decided("config"),
+        state: decided("state"),
+        runtime: decided("run"),
+    };
+    config::prepare(&roots).unwrap();
+    let zone = roots.config.path.join("zones/home-arpa");
+    std::fs::create_dir_all(&zone).unwrap();
+    std::fs::write(
+        zone.join("zone.toml"),
+        "name = \"home.arpa\"\nkind = \"primary\"\n",
+    )
+    .unwrap();
+    std::fs::write(zone.join("records.zone"), records).unwrap();
+    let adopted = ConfigManager::open(&roots).unwrap().adopt(100).unwrap();
+    assert_eq!(adopted, Some(1), "a first boot takes such a file");
+    (dir, roots)
+}
+
+/// The words of the refusal of a new text that ends in a backslash that escapes nothing.
+pub(super) const DANGLING: &str = "the file ends in a backslash that escapes nothing. Remove it if it was \
+                        not meant, or write \"\" for an empty word or \\\\ for a backslash";
+
+/// What the active revision holds at `path`, as text.
+pub(super) fn held(roots: &Roots, path: &str) -> Option<String> {
+    let manager = open(roots).unwrap();
+    running_bytes(&manager, path)
+        .unwrap()
+        .map(|bytes| String::from_utf8(bytes).unwrap())
+}
+
+/// The zone `id` of the name `name`, with a policy and three updates in its journal, as a
+/// started server would leave it.
+pub(super) fn journaled(roots: &Roots, id: &str, name: &str) {
+    let live = std::sync::Arc::new(config::Live::starting());
+    let manager = open(roots).unwrap().with_live(live);
+    let files = |file: &str, content: &str| config::Payload::CreateFile {
+        path: std::path::PathBuf::from(format!("zones/{id}/{file}")),
+        content: content.into(),
+    };
+    manager
+        .submit(
+            config::Command {
+                id: config::CommandId::new(format!("{id}-add-zone")).unwrap(),
+                origin: config::ChangeOrigin::Filesystem,
+                revision: None,
+                payload: config::Payload::Batch(vec![
+                    files(
+                        "zone.toml",
+                        &format!(
+                            "name = \"{name}\"\nkind = \"primary\"\nquery_from = [\"0.0.0.0/0\", \"::/0\"]\n[[update.allow]]\n\
+                             from = [\"192.0.2.1\"]\nnames = [\"*.{name}\"]\ntypes = [\"A\"]\n"
+                        ),
+                    ),
+                    files("records.zone", ZONE),
+                ]),
+            },
+            150,
+        )
+        .unwrap();
+    let mut wire = Vec::new();
+    for label in name.split('.') {
+        wire.push(u8::try_from(label.len()).unwrap());
+        wire.extend_from_slice(label.as_bytes());
+    }
+    wire.push(0);
+    for (text, label, last) in [("u1", "a", 1u8), ("u2", "b", 2), ("u3", "c", 3)] {
+        let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
+        bytes.extend_from_slice(&wire);
+        bytes.extend_from_slice(&[0, 6, 0, 1, 1]);
+        bytes.extend_from_slice(label.as_bytes());
+        bytes.extend_from_slice(&wire);
+        bytes.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last]);
+        let update = dns_proto::Update::parse(&bytes).unwrap().into_owned();
+        manager
+            .zones()
+            .submit_update(
+                config::Command {
+                    id: config::CommandId::new(format!("{id}-{text}")).unwrap(),
+                    origin: config::ChangeOrigin::DynamicUpdate { zone: id.into() },
+                    revision: None,
+                    payload: config::Payload::ZoneUpdate {
+                        zone: zone::ZoneId::new(id).unwrap(),
+                        update,
+                        sender: std::net::IpAddr::from([192, 0, 2, 1]),
+                        transport: tadoru_core::Transport::Tcp,
+                    },
+                },
+                200,
+            )
+            .unwrap();
+    }
+}
+
+/// The header `name` of the request `request`, as the fake server kept it.
+pub(super) fn header_of(request: &str, name: &str) -> Option<String> {
+    request.lines().find_map(|line| {
+        let (field, value) = line.split_once(':')?;
+        field
+            .eq_ignore_ascii_case(name)
+            .then(|| value.trim().to_string())
+    })
+}
+
+/// A journal of three updates for the zone `id` of the name `name`, the last frame damaged.
+/// A manager with a live pointer serves the zone, as a started server would.
+pub(super) fn damaged_journal(roots: &Roots, id: &str, name: &str) {
+    journaled(roots, id, name);
+    let journal = roots.state.path.join(format!("zones/{id}/updates.jnl"));
+    let mut bytes = std::fs::read(&journal).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&journal, &bytes).unwrap();
+}

@@ -10,6 +10,9 @@ use super::{
     random_key, revision_of, revision_of_tag, say, submit_payload, when, whoami,
 };
 
+#[cfg(test)]
+use super::zone_change;
+
 pub(in crate::cli) mod zone_convert;
 
 /// What a zone command asks for.
@@ -2292,3 +2295,8 @@ pub(super) fn cut_journal(roots: &Roots, zone: &str, at: Option<u64>) -> Result<
 pub(super) fn zone_id(zone: &str) -> Result<zone::ZoneId, String> {
     zone::ZoneId::new(zone).map_err(|problem| format!("{zone} is not a zone id, because {problem}"))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "tests/zone.rs"]
+mod tests;

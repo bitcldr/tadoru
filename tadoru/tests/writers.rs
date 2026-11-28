@@ -110,7 +110,7 @@ const WRITES: &[Write] = &[
                 "a hook in the tests of the expiry sweep: the next new journal fails",
             ),
             (
-                "tadoru/src/cli.rs",
+                "tadoru/src/cli/tests/zone.rs",
                 "a hook in a test of the command line: the next new journal fails",
             ),
         ],
