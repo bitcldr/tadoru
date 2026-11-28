@@ -423,8 +423,8 @@ fn the_code_goes_on_past_a_test_module_of_its_own_file() {
 }
 
 /// The scan of `src/command.rs` reaches its writes of `toml_edit` documents, past the modules of
-/// tests of their own files that come first in it, and the scan of `tadoru/src/cli.rs` reaches its
-/// last production item. Break: end the code at the first `mod name;` behind `#[cfg(test)]`, and
+/// tests of their own files that come first in it, the scan of `tadoru/src/cli.rs` reaches its
+/// last production item, and the scan reads `tadoru/src/cli/config.rs` as production code. Break: end the code at the first `mod name;` behind `#[cfg(test)]`, and
 /// the code of `command.rs` ends at its first lines.
 #[test]
 fn the_scan_reaches_the_code_after_the_test_modules_of_their_own_files() {
@@ -438,6 +438,28 @@ fn the_scan_reaches_the_code_after_the_test_modules_of_their_own_files() {
     assert!(
         code_of(&cli).contains("impl config::command::Preflight for StoppedChecks"),
         "the scan ends before the last item of cli.rs"
+    );
+    // The command `tadoru config` writes toml text, and its file is read too, as production code.
+    let mut files = Vec::new();
+    rust_files(&root.join("../../tadoru/src/cli"), &mut files);
+    let sources: Vec<(PathBuf, String)> = files
+        .into_iter()
+        .map(|file| {
+            let text = fs::read_to_string(&file).expect("source file");
+            (file, text)
+        })
+        .collect();
+    let config = normalize(
+        &root
+            .join("../../tadoru/src/cli/config.rs")
+            .to_string_lossy(),
+    );
+    assert!(
+        sources
+            .iter()
+            .any(|(file, _)| normalize(&file.to_string_lossy()) == config)
+            && !test_only(&sources).files.contains(&config),
+        "the scan does not read tadoru/src/cli/config.rs"
     );
 }
 
