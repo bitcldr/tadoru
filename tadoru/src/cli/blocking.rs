@@ -27,8 +27,8 @@ pub enum BlockingCommand {
 
 /// Turn blocking off for a while, or on again, on a server that is running.
 ///
-/// No offline path, unlike every other command in this file: the switch is runtime state with
-/// no file behind it, so a server that is not running has nothing for this to reach.
+/// No offline path: the switch is runtime state with no file behind it, so a server that is not
+/// running has nothing for this to reach.
 pub fn blocking(command: BlockingCommand, roots: &Roots) -> std::process::ExitCode {
     let outcome = match answering(roots) {
         Ok(Some(server)) => blocking_online(&server, command),

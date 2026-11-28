@@ -826,8 +826,8 @@ fn rollback_keyed(runtime: &Path, to: u64, key: &str) -> (u16, u64, String) {
 /// The rule of the server that `tadoru config rollback` counts on: a rollback sent again with the
 /// key of its first send gets the answer of the first, and makes no second revision. The same key
 /// with another revision is a command of its own. Then the command itself lands through the
-/// server. This holds the server, not the command: the tests of `cli.rs` hold that each run sends
-/// one key at each of its tries.
+/// server. This holds the server, not the command: the tests of the command in
+/// `cli/tests/config.rs` hold that each run sends one key at each of its tries.
 #[test]
 fn a_rollback_sent_again_with_its_key_makes_one_revision() {
     let dir = tempfile::tempdir().expect("a temporary directory");

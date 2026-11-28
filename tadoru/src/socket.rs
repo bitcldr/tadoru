@@ -6,7 +6,7 @@
 //! this command.
 //!
 //! What lives here is the client and nothing else. Which command uses it, and what it sends, is
-//! `cli.rs`.
+//! in the file of each command under `cli/`.
 
 use std::path::{Path, PathBuf};
 

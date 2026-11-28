@@ -52,7 +52,7 @@ mod rewrite;
 mod secret;
 mod witness;
 mod zone_change;
-// Named apart from the crate `zone`, which the code of this file reaches as `zone::`.
+// Named apart from the crate `zone`, which the files of `cli` reach as `zone::`.
 #[path = "cli/zone.rs"]
 mod zone_command;
 mod zone_merge;

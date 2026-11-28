@@ -3046,7 +3046,7 @@ const MAX_FILES_READ: usize = 10_000;
 /// that did not change.
 ///
 /// Public because a restore reads a staged generation into memory as well, one at a time, and it
-/// must hold the same bound (`tadoru::cli::usable`).
+/// must hold the same bound (`tadoru::cli::restore_usable::usable`).
 pub const MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 
 /// How large one file in it may be, from the crate root so every reader uses one rule.
@@ -3056,10 +3056,10 @@ use crate::{kind_of_file, max_bytes_of};
 ///
 /// [`collect_into`] applies them while it walks a directory, because a walk must stop before it
 /// reads too much. A command applies them to the set it is about to write, and a restore applies
-/// them to a generation it is about to serve (`tadoru::cli::usable`). All three refuse the same
-/// sets, or one of them installs a config root that the next pass cannot read. A restore that
-/// checked only the bytes accepted an archive of twenty thousand files, and then every change an
-/// operator made was refused. Review found it.
+/// them to a generation it is about to serve (`tadoru::cli::restore_usable::usable`). All three
+/// refuse the same sets, or one of them installs a config root that the next pass cannot read. A
+/// restore that checked only the bytes accepted an archive of twenty thousand files, and then every
+/// change an operator made was refused. Review found it.
 ///
 /// The count here is that of a set already recorded ([`MAX_FILES_READ`]). A new set meets the lower
 /// count of [`MAX_FILES`] as well: in the judgment of a command ([`ConfigManager::admit_files`]),
@@ -3237,9 +3237,9 @@ pub fn admit_restored(
 /// writes into. Found by review: the first version walked without a limit, and
 /// its comment claimed a depth it did not enforce.
 ///
-/// Public because a restore checks a staged generation with it (`tadoru::cli::usable`). The
-/// files on disk rather than the archive's own list of them: the two can disagree, and what the
-/// server reads after the restore is the disk.
+/// Public because a restore checks a staged generation with it
+/// (`tadoru::cli::restore_usable::usable`). The files on disk rather than the archive's own list of
+/// them: the two can disagree, and what the server reads after the restore is the disk.
 pub fn read_set(directory: &std::path::Path) -> Result<FileSet, ConfigError> {
     let mut files = FileSet::new();
     walk_set(directory, |path, contents, scope| {
