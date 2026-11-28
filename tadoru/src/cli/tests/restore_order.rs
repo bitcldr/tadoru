@@ -167,6 +167,54 @@ fn each_step_of_a_restore_comes_after_the_same_lines_of_its_report() {
     }
 }
 
+/// Each step of a dry run and of a run with `--yes` comes right after the step before it: for each
+/// two steps that follow each other, a restore that runs a hook at the first and stops at the
+/// second has run the hook. So the whole sequence of the steps holds, and two steps that swap fail
+/// it even where they come after the same lines of the report, as "after the sessions" and "after
+/// the manager" do. Break run: call `manager_opened` before `sessions_ended`, and the pair "after
+/// the sessions", "after the manager" fails.
+#[test]
+fn each_step_of_a_restore_comes_in_its_order() {
+    let dry = ["after the claim", "before the dry run"];
+    let run = [
+        "after the claim",
+        "after the preflight",
+        "after the mark",
+        "before the owed lists",
+        "before the files",
+        "after the era",
+        "after the merge",
+        "after the sessions",
+        "after the manager",
+        "after the witness",
+        "after the adoption",
+        "after the reconcile",
+    ];
+    for (yes, steps) in [(false, &dry[..]), (true, &run[..])] {
+        for pair in steps.windows(2) {
+            let (first, then) = (pair[0], pair[1]);
+            let (_dir, roots, archive) = archived();
+            let hit = Rc::new(RefCell::new(false));
+            let at = Rc::clone(&hit);
+            let run: Box<dyn FnMut()> = Box::new(move || *at.borrow_mut() = true);
+            super::super::restore::RESTORE_RUNS_AT
+                .with(|runs| *runs.borrow_mut() = Some((first, run)));
+            super::super::restore::RESTORE_STOPS_AT.with(|stop| stop.set(Some(then)));
+            let done =
+                restore_reporting(&roots, &archive, None, yes, "0.1.0", &mut std::io::sink());
+            super::super::restore::RESTORE_STOPS_AT.with(|stop| stop.set(None));
+            super::super::restore::RESTORE_RUNS_AT.with(|runs| *runs.borrow_mut() = None);
+            let stopped = done.expect_err("the restore stops at the second step");
+            assert_eq!(
+                stopped,
+                format!("a test stopped the restore {then}"),
+                "{yes} {then}"
+            );
+            assert!(*hit.borrow(), "{yes}: \"{first}\" comes before \"{then}\"");
+        }
+    }
+}
+
 /// A restore with `--yes` that a stub zone refuses before its mark, and one whose mark cannot be
 /// written, write the report up to the line of the config root, and no line of the plan of the
 /// query log, which a run prints only once its mark stands. The control is the run of the test
