@@ -11,7 +11,6 @@ use serde::Serialize;
 use tadoru_core::UnixSeconds;
 
 use super::login::{busy_hashing, waiting_to_hash};
-use super::tokens::refuse_setup;
 use super::{AccountRole, Held, now_seconds};
 use crate::guard::Charge;
 use crate::problem::Problem;
@@ -342,6 +341,17 @@ fn unreadable_setup() -> Problem {
     )
 }
 
+/// The one answer every failed redemption gives.
+fn refuse_setup() -> Problem {
+    Problem::new(
+        StatusCode::UNAUTHORIZED,
+        "unauthenticated",
+        "This server does not know that token",
+        "the setup token is the one in the state root, it works once, and it lasts \
+         a day",
+    )
+}
+
 /// The longest label a token can carry.
 ///
 /// Long enough for a sentence about what the token is for, and far short of what the
@@ -353,15 +363,6 @@ pub const LABEL_LENGTH: usize = 200;
 /// Twelve, and no rules about which characters. Length is what makes a password
 /// hard to guess, and a rule about punctuation mostly makes people write it down.
 pub const PASSWORD_LENGTH: usize = 12;
-
-/// Why a login could not be decided, once its account was read.
-///
-/// A verifier this build cannot read is a damaged row: it is logged, and answered as a wrong
-/// password, so the answer does not tell a stranger which names have an account.
-#[derive(Debug)]
-pub(super) enum Checked {
-    Damaged { account: String, problem: String },
-}
 
 /// Why the credential could not be written.
 #[derive(Debug)]

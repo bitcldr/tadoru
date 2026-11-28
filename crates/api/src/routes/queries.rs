@@ -723,9 +723,9 @@ fn scanning_busy() -> axum::response::Response {
 const NOTHING_TO_READ: &str = "the query log is not running, so there is nothing to read. Its \
                                database could not be opened, and the log says why";
 const NOTHING_TO_CLEAR: &str = "the query log is not running, so there is nothing to clear";
-pub(super) const NOTHING_TO_AGGREGATE: &str = "the query log is not running, so there is nothing to \
-                                    aggregate. Its database could not be opened, and the log \
-                                    says why";
+pub(super) const NOTHING_TO_AGGREGATE: &str = "the query log is not running, so there is \
+                                               nothing to aggregate. Its database could not \
+                                               be opened, and the log says why";
 
 #[cfg(test)]
 #[path = "queries_tests.rs"]

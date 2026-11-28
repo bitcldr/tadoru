@@ -7,7 +7,6 @@ use axum::response::IntoResponse;
 use tadoru_core::UnixSeconds;
 
 use super::accounts::forgetting;
-use super::first_admin::Checked;
 use super::login::{ABSENT_VERIFIER, busy_hashing, failed_login, waiting_to_hash};
 use super::{AccountRole, Identity, now_seconds};
 use crate::problem::Problem;
@@ -30,6 +29,15 @@ impl std::fmt::Debug for Login {
             .field("password", &"<redacted>")
             .finish()
     }
+}
+
+/// Why a login could not be decided, once its account was read.
+///
+/// A verifier this build cannot read is a damaged row: it is logged, and answered as a wrong
+/// password, so the answer does not tell a stranger which names have an account.
+#[derive(Debug)]
+enum Checked {
+    Damaged { account: String, problem: String },
 }
 
 /// Log in, and get a session cookie.

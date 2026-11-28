@@ -32,6 +32,16 @@ const FILES: &[&str] = &[
 /// The levels of an event of `tracing`.
 const LEVELS: [&str; 5] = ["trace", "debug", "info", "warn", "error"];
 
+/// The macros of `tracing` that take a target as their first argument: an event of each level,
+/// `event!`, `span!` and a span of each level, such as `info_span!`.
+fn macros() -> Vec<String> {
+    let mut names: Vec<String> = LEVELS.iter().map(|level| (*level).to_owned()).collect();
+    names.push("event".to_owned());
+    names.push("span".to_owned());
+    names.extend(LEVELS.iter().map(|level| format!("{level}_span")));
+    names
+}
+
 /// The text of `file` under `src/`, with each line that is a comment blanked.
 fn source(file: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -48,12 +58,13 @@ fn source(file: &str) -> String {
         .join("\n")
 }
 
-/// Each event of `text` as its line number and the text after its opening bracket. An event is
-/// `info!(` and the like, with or without `tracing::` before it, and its arguments can span lines.
+/// Each event or span of `text` as its line number and the text after its opening bracket. An
+/// event is `info!(` and the like, `event!(`, `span!(` or `info_span!(` and the like, with or
+/// without `tracing::` before it, and its arguments can span lines.
 fn events(text: &str) -> Vec<(usize, &str)> {
     let mut found = Vec::new();
-    for level in LEVELS {
-        let call = format!("{level}!(");
+    for name in macros() {
+        let call = format!("{name}!(");
         for (at, _) in text.match_indices(&call) {
             let before = text[..at].chars().next_back();
             if before.is_some_and(|c| c.is_alphanumeric() || c == '_') {
@@ -67,8 +78,24 @@ fn events(text: &str) -> Vec<(usize, &str)> {
     found
 }
 
-/// Every event of the files of the routes names `target: "api::routes"` first. Break: drop the
-/// literal from any one event of these files.
+/// Each `#[instrument]` of `text`, with or without `tracing::`, as its line number and its text up
+/// to the closing bracket, which can span lines.
+fn instruments(text: &str) -> Vec<(usize, &str)> {
+    let mut found = Vec::new();
+    for head in ["#[instrument", "#[tracing::instrument"] {
+        for (at, _) in text.match_indices(head) {
+            let rest = &text[at..];
+            let end = rest.find(']').map_or(rest.len(), |end| end + 1);
+            found.push((text[..at].matches('\n').count() + 1, &rest[..end]));
+        }
+    }
+    found.sort_by_key(|(line, _)| *line);
+    found
+}
+
+/// Every event and span of the files of the routes names `target: "api::routes"` first, and every
+/// `#[instrument]` names `target = "api::routes"`. Break: drop the literal from any one event of
+/// these files.
 #[test]
 fn each_event_of_the_routes_names_the_target_of_routes() {
     let literal = format!("target: \"{TARGET}\",");
@@ -85,6 +112,11 @@ fn each_event_of_the_routes_names_the_target_of_routes() {
                 faults.push(format!("src/{file}:{line}"));
             }
         }
+        for (line, attribute) in instruments(&text) {
+            if !attribute.contains(&format!("target = \"{TARGET}\"")) {
+                faults.push(format!("src/{file}:{line}"));
+            }
+        }
     }
     assert!(
         faults.is_empty(),
@@ -93,7 +125,8 @@ fn each_event_of_the_routes_names_the_target_of_routes() {
 }
 
 /// The scan finds an event that spans lines and one with no `tracing::`, and passes over a word
-/// that only ends like a level.
+/// that only ends like a level. It finds `event!`, `span!` and a span of a level too, and each
+/// `#[instrument]`.
 #[test]
 fn the_scan_reads_each_form_of_an_event() {
     let text = "tracing::info!(\n    target: \"api::routes\",\n    \"a\"\n);\nwarn!(%e, \"b\");\nnot_info!(x);\n";
@@ -103,6 +136,18 @@ fn the_scan_reads_each_form_of_an_event() {
     assert!(found[0].1.starts_with("target: \"api::routes\","));
     assert_eq!(found[1].0, 5);
     assert!(found[1].1.starts_with("%e"));
+    let text = "tracing::event!(Level::INFO, \"a\");\nspan!(Level::INFO, \"b\");\n\
+                let _s = tracing::info_span!(target: \"api::routes\", \"c\");\n";
+    let found = events(text);
+    let lines: Vec<usize> = found.iter().map(|(line, _)| *line).collect();
+    assert_eq!(lines, [1, 2, 3], "{found:?}");
+    assert!(found[2].1.starts_with("target: \"api::routes\","));
+    let text = "#[instrument(skip(state))]\nfn a() {}\n#[tracing::instrument(\n    target = \"api::routes\"\n)]\nfn b() {}\n";
+    let found = instruments(text);
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!((found[0].0, found[1].0), (1, 3));
+    assert!(!found[0].1.contains("target"));
+    assert!(found[1].1.contains("target = \"api::routes\""));
 }
 
 /// The target of each line of the captured JSON log whose message is `message`.

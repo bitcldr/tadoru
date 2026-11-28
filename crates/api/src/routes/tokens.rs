@@ -285,17 +285,6 @@ pub(super) async fn revoke_token(
     }
 }
 
-/// The one answer every failed redemption gives.
-pub(super) fn refuse_setup() -> Problem {
-    Problem::new(
-        StatusCode::UNAUTHORIZED,
-        "unauthenticated",
-        "This server does not know that token",
-        "the setup token is the one in the state root, it works once, and it lasts \
-         a day",
-    )
-}
-
 #[cfg(test)]
 #[path = "tokens_tests.rs"]
 mod tests;
