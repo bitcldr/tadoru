@@ -424,8 +424,9 @@ fn the_code_goes_on_past_a_test_module_of_its_own_file() {
 
 /// The scan of `src/command.rs` reaches its writes of `toml_edit` documents, past the modules of
 /// tests of their own files that come first in it, the scan of `tadoru/src/cli.rs` reaches its
-/// last production item, and the scan reads `tadoru/src/cli/config.rs` as production code. Break: end the code at the first `mod name;` behind `#[cfg(test)]`, and
-/// the code of `command.rs` ends at its first lines.
+/// last production item, and the scan reads `tadoru/src/cli/config.rs` as production code.
+/// Break: end the code at the first `mod name;` behind `#[cfg(test)]`, and the code of
+/// `command.rs` ends at its first lines.
 #[test]
 fn the_scan_reaches_the_code_after_the_test_modules_of_their_own_files() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
