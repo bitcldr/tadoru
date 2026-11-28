@@ -1,0 +1,506 @@
+//! What a restore says of the frozen journals and of the stub zones of the state root here, in its
+//! dry run and in its run with `--yes`.
+
+use super::{ConfigManager, Path, Roots, Serial, restored_directory};
+
+/// One line of a restore with `--yes` about a frozen journal of the state root: a warning where
+/// the restore goes on over it, and a refusal where a thaw takes it ([`frozen_lines`]).
+pub(super) struct FrozenLine {
+    /// The zone of the journal, or `None` for the warning that the state root does not say which
+    /// zone a frozen journal holds.
+    zone: Option<zone::ZoneId>,
+    pub(super) refuses: bool,
+    pub(super) line: String,
+}
+
+/// The lines of a restore with `--yes` about the frozen journals that `classified` judges
+/// ([`config::StoppedHandle::frozen_at_restore`]), or about why the manager did not judge them: one
+/// warning, and the restore goes on. The run and its dry run take their lines from here, so the dry
+/// run says what `--yes` does with each journal. `classified` holds the running revision too.
+/// `restored` is the revision that the restore puts back, which the start after it serves.
+fn frozen_lines(classified: Result<Classified, String>, restored: &Restored) -> Vec<FrozenLine> {
+    use zone_store::journal::FrozenAtRestore;
+    let (running, journals) = match classified {
+        Ok(classified) => classified,
+        Err(why) => {
+            return vec![FrozenLine {
+                zone: None,
+                refuses: false,
+                line: format!(
+                    "warning: a journal here ends in a freeze, and the state root does not say \
+                     which zone it holds ({why}). The restore goes on, and the freeze stays in the \
+                     journal"
+                ),
+            }];
+        }
+    };
+    journals
+        .into_iter()
+        .map(|(zone, at)| {
+            let (refuses, line) = match at {
+                FrozenAtRestore::Held(freeze) => (
+                    true,
+                    format!(
+                        "zone {zone} is frozen at serial {}, and a restore would leave its files \
+                         apart from the revision it puts back: thaw it first with tadoru zone thaw \
+                         {zone}, then restore",
+                        freeze.serial
+                    ),
+                ),
+                FrozenAtRestore::Orphan(freeze) => (
+                    false,
+                    orphan(&zone, freeze.serial, restored.zones.contains(&zone)),
+                ),
+                FrozenAtRestore::HeldStub(freeze) => (
+                    false,
+                    held_stub(&zone, freeze.serial, restored.zones.contains(&zone)),
+                ),
+                FrozenAtRestore::Damaged(freeze) => (
+                    false,
+                    damaged(&zone, freeze.serial, restored.zones.contains(&zone)),
+                ),
+                FrozenAtRestore::Waiting(freeze) => {
+                    (false, waiting(&zone, freeze.serial, running, restored))
+                }
+            };
+            FrozenLine {
+                zone: Some(zone),
+                refuses,
+                line,
+            }
+        })
+        .collect()
+}
+
+/// The running revision of `manager`, and how a restore takes each frozen journal of its state
+/// root ([`config::StoppedHandle::frozen_at_restore`]).
+fn classify(manager: &ConfigManager) -> Result<Classified, config::CommandError> {
+    let running = manager
+        .generations()
+        .current()
+        .map_err(config::CommandError::Invalid)?;
+    Ok((running, manager.stopped().frozen_at_restore()?))
+}
+
+/// How the dry run of a restore judges the frozen journals of the state root.
+pub(super) enum Judged<'a> {
+    /// Over the scratch copy of the ledger in this directory, as the run judges them.
+    Over(&'a Path),
+    /// Not at all: a refusal named above stops the run with `--yes` before it judges them.
+    StoppedAbove,
+    /// Not at all: the dry run could not write its scratch copies of the stores, which the run
+    /// makes none of.
+    Unwritten,
+}
+
+/// What the dry run of a restore says of the frozen journals of the state root, written to
+/// `report`. It judges them as the run does, with a manager over the files of the node and the
+/// scratch copy of the ledger that `judged` names, which the dry run of the witness settled, so it
+/// opens no database of the node. A journal that the dry run of the witness refused already, by its
+/// zone in `refused`, is not named again.
+///
+/// The run with `--yes` judges no frozen journal past a refusal. So where a refusal named above
+/// stops the run before this check, and where one journal refuses, each journal that does not
+/// refuse is named from its file with words that say so, and none with the warning that the restore
+/// goes on. The refusals come first, so "above" holds. Where the dry run could not write its copy
+/// of the ledger, each journal is named from its file with words that say the dry run could not
+/// judge it.
+pub(super) fn frozen_preview(
+    roots: &Roots,
+    judged: Judged<'_>,
+    refused: &std::collections::BTreeSet<zone::ZoneId>,
+    restored: &Restored,
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    let journals = zone_store::journal::frozen_zones(&roots.state.path);
+    if journals.is_empty() {
+        return Ok(());
+    }
+    let say = |report: &mut dyn std::io::Write, line: &str| {
+        writeln!(report, "{line}").map_err(|error| format!("the preview failed: {error}"))
+    };
+    let serials: Vec<(zone::ZoneId, Serial)> = journals
+        .into_iter()
+        .filter(|(zone, _)| !refused.contains(zone))
+        .map(|(zone, journal)| {
+            let (zone_store::journal::FrozenJournal::Whole(freeze)
+            | zone_store::journal::FrozenJournal::Damaged(freeze)) = journal;
+            (zone, freeze.serial)
+        })
+        .collect();
+    let unjudged = |zone: &zone::ZoneId, serial: Serial| {
+        format!(
+            "zone {zone} is frozen at serial {serial} by its journal here. With --yes, the \
+             refusal above stops this restore before it judges that journal. Once that refusal \
+             is gone, a dry run says whether --yes refuses the restore for it"
+        )
+    };
+    let ledger = match judged {
+        Judged::Over(ledger) => ledger,
+        Judged::StoppedAbove => {
+            for (zone, serial) in &serials {
+                say(report, &unjudged(zone, *serial))?;
+            }
+            return Ok(());
+        }
+        Judged::Unwritten => {
+            for (zone, serial) in &serials {
+                say(
+                    report,
+                    &format!(
+                        "zone {zone} is frozen at serial {serial} by its journal here. The dry \
+                         run could not write its scratch copies in the staging directory, a \
+                         folder under TMPDIR that the restore removes, so it could not judge that \
+                         journal. Free space on the disk of TMPDIR, or run the dry run with TMPDIR \
+                         on a larger disk, to see whether --yes refuses the restore for it"
+                    ),
+                )?;
+            }
+            return Ok(());
+        }
+    };
+    // A refusal names the files of the node, and no path of their copies.
+    let here = |why: String| {
+        why.replace(
+            &ledger.display().to_string(),
+            &roots.state.path.display().to_string(),
+        )
+    };
+    let classified = ConfigManager::open_beside_ledger_at(roots, ledger)
+        .and_then(|manager| classify(&manager))
+        .map_err(|error| here(error.to_string()));
+    let lines: Vec<FrozenLine> = frozen_lines(classified, restored)
+        .into_iter()
+        .filter(|frozen| {
+            frozen
+                .zone
+                .as_ref()
+                .is_none_or(|zone| !refused.contains(zone))
+        })
+        .collect();
+    if !lines.iter().any(|frozen| frozen.refuses) {
+        for frozen in &lines {
+            say(report, &frozen.line)?;
+        }
+        return Ok(());
+    }
+    for frozen in lines.iter().filter(|frozen| frozen.refuses) {
+        say(
+            report,
+            &format!("with --yes, this restore is refused: {}", frozen.line),
+        )?;
+    }
+    for (zone, serial) in &serials {
+        let refuses = lines
+            .iter()
+            .any(|frozen| frozen.refuses && frozen.zone.as_ref() == Some(zone));
+        if !refuses {
+            say(report, &unjudged(zone, *serial))?;
+        }
+    }
+    Ok(())
+}
+
+/// The warning of a restore over the stub `zone` of the running revision, over a whole journal
+/// that ends in the freeze at `serial`. A restore that changes the stub is refused
+/// before this, for its trace of a journal ([`stub_lines`]), so the restored revision drops it, or
+/// holds it as it is where `restored` says that it holds the zone. A thaw takes no stub, so the
+/// way out of a refusal is its deletion, and the restore of such a stub goes on.
+fn held_stub(zone: &zone::ZoneId, serial: Serial, restored: bool) -> String {
+    let what = format!(
+        "warning: zone {zone} is a stub zone over a journal that ends in the freeze at serial \
+         {serial}"
+    );
+    match restored {
+        true => format!(
+            "{what}, and the restored revision holds the stub as it is. A stub reads no journal, \
+             so the journal stays. The restore goes on"
+        ),
+        false => format!(
+            "{what}, and the restored revision holds no such zone, so the journal stays, and a \
+             primary made again at that id is published frozen. The restore goes on"
+        ),
+    }
+}
+
+/// The lines of a restore about the stub zones of the running revision that `stubs` judges
+/// ([`config::StoppedHandle::stubs_at_restore`]): a refusal for each stub that holds the journal of a
+/// primary zone and that the restore changes, or why the manager could not judge them, as one
+/// warning, after which the restore goes on. Where `retry` says that the mark of this archive is
+/// here, each refusal is a warning: the first run passed the check before its mark, or a build
+/// without it started that restore, and the server does not start under the mark.
+pub(super) fn stub_lines(
+    stubs: Result<Vec<(zone::ZoneId, config::StubAtRestore)>, String>,
+    retry: bool,
+) -> Vec<FrozenLine> {
+    let stubs = match stubs {
+        Ok(stubs) => stubs,
+        // A first run refuses what it cannot judge, as it refuses a stub that it judges; a run
+        // again of the same archive goes on, as for a judged one.
+        Err(why) => {
+            let cannot = format!(
+                "this restore cannot tell which zones of the running revision are stub zones that \
+                 hold the journal of a primary zone ({why})"
+            );
+            return vec![FrozenLine {
+                zone: None,
+                refuses: !retry,
+                line: match retry {
+                    false => format!(
+                        "{cannot}, so it is refused. Make the record and the files of the running \
+                         revision read, or roll back with tadoru config rollback to a revision whose \
+                         record reads, then restore"
+                    ),
+                    true => format!(
+                        "warning: {cannot}. A restore of this archive started here and did not \
+                         finish, so this run goes on"
+                    ),
+                },
+            }];
+        }
+    };
+    stubs
+        .into_iter()
+        .filter_map(|(zone, at)| {
+            let config::StubAtRestore::Changed { trace, primary } = at else {
+                return None;
+            };
+            let how = match primary {
+                true => "makes it a primary zone",
+                false => "changes it",
+            };
+            let refusal = format!(
+                "zone {zone} is a stub zone that holds the journal of a primary zone (found: \
+                 {trace}), and this restore {how}. Delete the stub first: start the server, delete \
+                 it with tadoru zone delete {zone} and stop the server, or with the server stopped \
+                 roll back with tadoru config rollback to a revision that does not hold it. Then \
+                 restore"
+            );
+            let line = match retry {
+                false => refusal,
+                true => format!(
+                    "warning: {refusal}. A restore of this archive started here and did not \
+                     finish, and its first run judged the stub zones before its mark, so this run \
+                     goes on"
+                ),
+            };
+            Some(FrozenLine {
+                zone: Some(zone),
+                refuses: !retry,
+                line,
+            })
+        })
+        .collect()
+}
+
+/// What a restore with `--yes` says of the stub zones of the running revision ([`stub_lines`]):
+/// the first refusal is the one it gives back, and where none is, each warning goes on `report`.
+/// It opens the state root beside its owner, as [`frozen_at_restore`] does.
+pub(super) fn stubs_at_restore(
+    roots: &Roots,
+    staged: &state::backup::Staged,
+    retry: bool,
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    let stubs = ConfigManager::open_beside(roots)
+        .and_then(|mgr| mgr.stopped().stubs_at_restore(&restored_directory(staged)))
+        .map_err(|error| error.to_string());
+    let lines = stub_lines(stubs, retry);
+    if let Some(refusal) = lines.iter().find(|line| line.refuses) {
+        return Err(refusal.line.clone());
+    }
+    for line in lines {
+        writeln!(report, "{}", line.line).map_err(|error| format!("the report failed: {error}"))?;
+    }
+    Ok(())
+}
+
+/// What the dry run of a restore says of the stub zones of the running revision, judged over the
+/// scratch copy of the ledger in `ledger` as the run judges them over the ledger here, so it opens
+/// no database of the node. It gives back whether a stub refuses the run with `--yes`, which then
+/// judges no frozen journal.
+pub(super) fn stubs_preview(
+    roots: &Roots,
+    staged: &state::backup::Staged,
+    ledger: &Path,
+    retry: bool,
+    report: &mut dyn std::io::Write,
+) -> Result<bool, String> {
+    let here = |why: String| {
+        why.replace(
+            &ledger.display().to_string(),
+            &roots.state.path.display().to_string(),
+        )
+    };
+    let stubs = ConfigManager::open_beside_ledger_at(roots, ledger)
+        .and_then(|mgr| mgr.stopped().stubs_at_restore(&restored_directory(staged)))
+        .map_err(|error| here(error.to_string()));
+    let mut refuses = false;
+    for line in stub_lines(stubs, retry) {
+        refuses |= line.refuses;
+        let line = match line.refuses {
+            true => format!("with --yes, this restore is refused: {}", line.line),
+            false => line.line,
+        };
+        writeln!(report, "{line}").map_err(|error| format!("the preview failed: {error}"))?;
+    }
+    Ok(refuses)
+}
+
+/// The warning of a restore over the journal of `zone`, which ends in the freeze at `serial` before
+/// a damaged frame. The start after the restore reads the journal of each zone of the restored
+/// revision, so it stops the zone where `restored` says that revision holds it. Else no start reads
+/// the journal, which stays, until a zone is made again at that id, and the check of that
+/// generation stops it.
+fn damaged(zone: &zone::ZoneId, serial: Serial, restored: bool) -> String {
+    match restored {
+        true => format!(
+            "warning: the journal of zone {zone} ends in the freeze at serial {serial} before a \
+             damaged frame, so the start stops the zone. The restore goes on"
+        ),
+        false => format!(
+            "warning: the journal of zone {zone} ends in the freeze at serial {serial} before a \
+             damaged frame, and the restored revision holds no such zone. The restore goes on, \
+             the journal stays, and a zone made again at that id stops"
+        ),
+    }
+}
+
+/// The warning of a restore over the whole journal of `zone`, which ends in the freeze at `serial`,
+/// of a zone that the running revision does not hold, so no thaw takes it. The start after the
+/// restore reads the journal of each zone of the restored revision, so where `restored` says that
+/// revision holds it, the start serves it frozen or stops it ([`frozen_after`]). Else the journal
+/// stays for a zone made again at that id.
+fn orphan(zone: &zone::ZoneId, serial: Serial, restored: bool) -> String {
+    match restored {
+        true => format!(
+            "warning: the journal of zone {zone} ends in the freeze at serial {serial}, and the \
+             running revision holds no such zone, so no thaw takes it. The restored revision holds \
+             the zone: {}. The restore goes on",
+            frozen_after(zone, "the start after the restore serves it")
+        ),
+        false => format!(
+            "warning: the journal of zone {zone} ends in the freeze at serial {serial}, and \
+             neither the running revision nor the restored one holds such a zone. The restore goes \
+             on, and the journal stays: {}",
+            frozen_after(zone, "a zone made again at that id is served")
+        ),
+    }
+}
+
+/// What a start does with a whole journal that ends in a freeze, for the zone that `served` names.
+/// The start holds the journal to the history that the ledger records of it, and the ledger in
+/// place after a restore is the archive's, or the one here where the archive carries none, so which
+/// of the two it does is not known before the restore.
+fn frozen_after(zone: &zone::ZoneId, served: &str) -> String {
+    format!(
+        "{served} frozen where the restored ledger holds the history of that journal, and else \
+         the start stops the zone until tadoru zone journal settle-freeze {zone} states its freeze"
+    )
+}
+
+/// The warning of a restore over the journal of `zone`, frozen at `serial`, whose thaw the running
+/// revision `running` records and the journal does not hold yet. The thaw is in the record of that
+/// revision, which the restore replaces. A restored revision whose own record holds a thaw that no
+/// journal here holds refuses the restore before its mark, so this line meets only a restored
+/// revision with no such thaw: the start after the restore finds the journal frozen, as for an
+/// orphan. Whether the restore puts back that revision is the answer of that check, and not the
+/// number of the revision, which repeats.
+fn waiting(
+    zone: &zone::ZoneId,
+    serial: Serial,
+    running: Option<u64>,
+    restored: &Restored,
+) -> String {
+    let waits = format!("warning: a thaw of zone {zone} from the freeze at serial {serial}");
+    match (running, restored.zones.contains(zone)) {
+        (running, true) => format!(
+            "{waits} waits for the start in {}, which the restore replaces. The restored revision \
+             holds the zone and not that thaw: {}. The restore goes on",
+            revision_words(running),
+            frozen_after(zone, "the start after the restore serves it")
+        ),
+        (running, false) => format!(
+            "{waits} waits for the start in {}, which the restore replaces, and the restored \
+             revision holds no such zone. The restore goes on, and the journal stays: {}",
+            revision_words(running),
+            frozen_after(zone, "a zone made again at that id is served")
+        ),
+    }
+}
+
+/// `revision N`, or the words of no revision.
+fn revision_words(revision: Option<u64>) -> String {
+    match revision {
+        Some(revision) => format!("revision {revision}"),
+        None => String::from("the running revision"),
+    }
+}
+
+/// The running revision, and how a restore takes each frozen journal of the state root.
+type Classified = (
+    Option<u64>,
+    Vec<(zone::ZoneId, zone_store::journal::FrozenAtRestore)>,
+);
+
+/// The zones of the revision that a restore puts back.
+pub(super) struct Restored {
+    zones: std::collections::BTreeSet<zone::ZoneId>,
+}
+
+/// The revision that `manifest` puts back, and its zones, by the `zone.toml` of each under
+/// `generations/<revision>/zones/`.
+pub(super) fn restored_of(manifest: &state::backup::Manifest) -> Restored {
+    Restored {
+        zones: restored_zones(manifest),
+    }
+}
+
+/// The zones of the revision that `manifest` puts back, by the `zone.toml` of each under
+/// `generations/<revision>/zones/`.
+fn restored_zones(manifest: &state::backup::Manifest) -> std::collections::BTreeSet<zone::ZoneId> {
+    let zones = Path::new("generations")
+        .join(manifest.revision.to_string())
+        .join(zone_store::zones::DIR);
+    manifest
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            let inside = entry.path.strip_prefix(&zones).ok()?;
+            let mut parts = inside.components();
+            let id = parts.next()?.as_os_str().to_str()?;
+            let meta = parts.next()?.as_os_str();
+            (meta == config::zones::META && parts.next().is_none())
+                .then(|| zone::ZoneId::new(id).ok())
+                .flatten()
+        })
+        .collect()
+}
+
+/// What a restore with `--yes` says of the frozen journals of the state root: the first one that a
+/// thaw takes is the refusal it gives back, and where none is, each one that no thaw takes is a
+/// warning on `report`, which says that the restore goes on. A refusal writes no warning, so no
+/// line says that a refused restore goes on. It opens the state root beside its owner
+/// ([`ConfigManager::open_beside`]), so it sweeps no staging directory and records no first boot.
+/// The opening of `control.sqlite` can apply a migration, which the restore then replaces.
+pub(super) fn frozen_at_restore(
+    roots: &Roots,
+    restored: &Restored,
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    if zone_store::journal::frozen_zones(&roots.state.path).is_empty() {
+        return Ok(());
+    }
+    let classified = ConfigManager::open_beside(roots)
+        .and_then(|manager| classify(&manager))
+        .map_err(|error| error.to_string());
+    let lines = frozen_lines(classified, restored);
+    if let Some(refusal) = lines.iter().find(|frozen| frozen.refuses) {
+        return Err(refusal.line.clone());
+    }
+    for frozen in lines {
+        writeln!(report, "{}", frozen.line)
+            .map_err(|error| format!("the report failed: {error}"))?;
+    }
+    Ok(())
+}

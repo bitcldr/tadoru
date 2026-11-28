@@ -1,0 +1,445 @@
+//! `tadoru backup`, which writes an archive of the state root, and the dispatch of the commands
+//! of an archive, whose restore is in `restore.rs`.
+
+use super::restore::restore_checking;
+use super::{ConfigManager, Outcome, Path, PathBuf, Roots, answering, open};
+
+/// What a backup or a restore is asked for.
+#[derive(Debug, Clone, clap::Subcommand)]
+pub enum ArchiveCommand {
+    /// Write one archive holding what a rebuilt server needs.
+    Backup {
+        /// Where to write it. The default is a name with the date in the current
+        /// directory.
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
+        /// Include the query log, which is the one an operator sometimes wants and
+        /// never needs.
+        #[arg(long)]
+        include_telemetry: bool,
+        /// A file holding the passphrase for the secrets. Needed only when this
+        /// state root holds any.
+        ///
+        /// A file rather than an argument, because an argument is in the process
+        /// list and in the shell's history.
+        #[arg(long, value_name = "PATH")]
+        passphrase_file: Option<PathBuf>,
+    },
+    /// Put an archive back, replacing what is there.
+    Restore {
+        /// The archive to read.
+        archive: PathBuf,
+        /// A file holding the passphrase. Without it the configuration is restored
+        /// and the secrets are not.
+        #[arg(long, value_name = "PATH")]
+        passphrase_file: Option<PathBuf>,
+        /// Do it. Without this, the files that would be replaced are listed and
+        /// nothing is written.
+        #[arg(long)]
+        yes: bool,
+        /// With a passphrase, restore an archive that carries no MAC, such as one that an older
+        /// version wrote. Use it only for an archive whose origin you know. A MAC that the
+        /// archive carries is checked all the same.
+        #[arg(long)]
+        without_mac: bool,
+    },
+}
+
+/// The version that a backup and a restore name: the one of `Cargo.toml`, never the release name of
+/// `crate::RELEASE_VERSION`, so a build of main and the release of its version read each other's
+/// archives.
+///
+/// The field is private, and [`ArchiveVersion::DECLARED`] is the one value, so the caller of
+/// [`archive`] cannot hand it the release name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArchiveVersion(&'static str);
+
+impl ArchiveVersion {
+    /// The version of `Cargo.toml`.
+    pub const DECLARED: Self = Self(env!("CARGO_PKG_VERSION"));
+
+    /// The version as text.
+    pub const fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
+/// Run a backup or a restore.
+pub fn archive(
+    command: ArchiveCommand,
+    roots: &Roots,
+    version: ArchiveVersion,
+) -> std::process::ExitCode {
+    let version = version.as_str();
+    let outcome = match command {
+        ArchiveCommand::Backup {
+            output,
+            include_telemetry,
+            passphrase_file,
+        } => backup(
+            roots,
+            output,
+            include_telemetry,
+            passphrase_file.as_deref(),
+            version,
+        )
+        .into(),
+        ArchiveCommand::Restore {
+            archive,
+            passphrase_file,
+            yes,
+            without_mac,
+        } => restore_checking(
+            roots,
+            &archive,
+            passphrase_file.as_deref(),
+            yes,
+            version,
+            match without_mac {
+                true => state::backup::WithoutMac::Accept,
+                false => state::backup::WithoutMac::Refuse,
+            },
+            &mut std::io::stdout(),
+        )
+        .into(),
+    };
+
+    match outcome {
+        Outcome::Done => std::process::ExitCode::SUCCESS,
+        Outcome::Failed(problem) => {
+            eprintln!("tadoru: {problem}");
+            std::process::ExitCode::FAILURE
+        }
+        Outcome::FailedQuietly => std::process::ExitCode::FAILURE,
+    }
+}
+
+/// Write one archive.
+///
+/// It takes the state root's lock where that is free, and runs beside the server where it
+/// is not. What it needs is not stillness: each database goes through SQLite's own
+/// backup interface, and a generation directory never changes after it is written.
+pub(super) fn backup(
+    roots: &Roots,
+    output: Option<PathBuf>,
+    telemetry: bool,
+    passphrase_file: Option<&Path>,
+    version: &str,
+) -> Result<(), String> {
+    backup_reporting(
+        roots,
+        output,
+        telemetry,
+        passphrase_file,
+        version,
+        &mut std::io::stdout(),
+    )
+}
+
+/// Everything `backup` does, with its report written to `report`, so a test reads it.
+pub(super) fn backup_reporting(
+    roots: &Roots,
+    output: Option<PathBuf>,
+    telemetry: bool,
+    passphrase_file: Option<&Path>,
+    version: &str,
+    report: &mut dyn std::io::Write,
+) -> Result<(), String> {
+    config::make_roots(roots).map_err(|error| error.to_string())?;
+
+    // The lock when nothing holds it, and no lock when a server does. A backup does not
+    // change anything, so it does not need the state root to itself: the databases are
+    // copied through SQLite's own backup interface, which is consistent against a live
+    // one, and a generation directory never changes after it is written.
+    //
+    // With the lock, this carries the whole generation store. Without it, it carries the
+    // revisions it checked, because nothing is holding the store still.
+    let (_claim, online) = match state::Owner::take(&roots.state.path) {
+        Ok(claim) => (Some(claim), false),
+        // Contention, and a server answering on the socket, is what makes a refusal
+        // expected. Any other reason for it is a reason to stop: a state root this
+        // cannot lock and cannot explain is not one to read.
+        Err(state::StoreError::Owned { .. }) => match answering(roots)? {
+            Some(_) => (None, true),
+            None => {
+                return Err(String::from(
+                    "the state root is locked and no server answers on the socket, \
+                     so something else holds it",
+                ));
+            }
+        },
+        // A damaged lock file or a permission problem is not a running server, and a
+        // socket that answers does not make it one. This used to start an online backup
+        // on any failure at all. Found by review.
+        Err(refused) => return Err(refused.to_string()),
+    };
+
+    // Not from a state root that is part one installation and part another. An
+    // archive of a mixture carries the mixture and leaves the warning behind, and it
+    // starts wherever it is restored. Found by review.
+    if state::backup::unfinished(&roots.state.path) {
+        return Err(format!(
+            "a restore of this state root started and did not finish, so an archive of \
+             it would carry part of one installation and part of another. Finish the \
+             restore first. The mark is {}",
+            state::backup::unfinished_path(&roots.state.path).display()
+        ));
+    }
+
+    // Beside a running server this opens the store as a reader, which is what keeps it
+    // from sweeping the staging directory of a change that server is writing right now.
+    // Found by a test that ran a change and a backup together.
+    let manager = if online {
+        config::make_roots(roots).map_err(|error| error.to_string())?;
+        ConfigManager::open_beside(roots).map_err(|error| error.to_string())?
+    } else {
+        open(roots)?
+    };
+    // The generation the pointer names, checked against what was recorded for it. Two
+    // reasons, and both are about the archive being restorable. A start refuses a
+    // generation that does not match its record, so an archive of
+    // one replaces a working installation with one that cannot start. And a state root
+    // that has adopted nothing has nothing to carry: the restore would replace the
+    // databases and find no configuration to serve. Both leave the restore's mark behind.
+    // `verified_current` answers the first with an error and the second with `None`.
+    // Found by review, twice.
+    let Some(revision) = manager
+        .verified_current()
+        .map_err(|error| error.to_string())?
+    else {
+        return Err(String::from(
+            "this state root has adopted no configuration, so there is nothing to back \
+             up yet. Start the server once, which writes the default files and adopts \
+             them, and take the backup after that",
+        ));
+    };
+
+    let passphrase = read_passphrase(passphrase_file)?;
+    let archive = output.unwrap_or_else(|| {
+        PathBuf::from(format!(
+            "tadoru-backup-{}.tar.gz",
+            state::backup::stamp(state::backup::now())
+        ))
+    });
+
+    // Which generations this archive carries. With the lock, all of them. Without it,
+    // the ones whose content is what was recorded for them: a generation being staged
+    // right now is not recorded yet, and one the server refused does not match, and a
+    // restore refuses either of those anyway.
+    let carry = if online {
+        let checked = manager
+            .verified_revisions()
+            .map_err(|error| error.to_string())?;
+        // Each revision travels with the files it was recorded as holding. That is what
+        // says a generation in the archive is whole: pruning deletes a directory file by
+        // file, and a reader can find the same subset twice. Found by review.
+        let mut wanted = Vec::with_capacity(checked.len());
+        for revision in checked {
+            let files = manager
+                .recorded_files(revision)
+                .map_err(|error| error.to_string())?;
+            if let Some(files) = files {
+                let revision = tadoru_core::Revision::new(revision);
+                wanted.push(state::backup::Wanted { revision, files });
+            }
+        }
+        state::backup::Carry::These(wanted)
+    } else {
+        state::backup::Carry::Everything
+    };
+    // What it is about to try, which is not always what the archive ends up holding.
+    let asked = match &carry {
+        state::backup::Carry::These(revisions) => Some(revisions.len()),
+        state::backup::Carry::Everything => None,
+    };
+
+    let what = state::backup::What {
+        state_root: roots.state.path.clone(),
+        carry,
+        telemetry,
+        passphrase,
+        revision: tadoru_core::Revision::new(revision),
+        version: version.to_string(),
+        // The copy of the serial witness, `witness-copy/serials.sqlite`, after the generations,
+        // which a restore merges into the witness of its node.
+        witness: true,
+    };
+    // A change of the certificate that the node makes holds its store for a moment, and the
+    // backup waits for it, and says so here: the command logs nothing, since no subscriber of the
+    // log runs before a start.
+    let backed = state::backup::write_reporting(&what, &archive, &mut |lock| {
+        let _ = writeln!(
+            report,
+            "a change of the certificate that the node makes holds {}. The backup waits for it to \
+             finish",
+            lock.display()
+        );
+    })
+    .map_err(|error| error.to_string())?;
+
+    // The revision this archive says it carries has to be in it. Pruning never deletes the
+    // generation the pointer names, and this one stopped being that the moment a change
+    // landed, so ten more changes during one backup can take it. An archive whose pointer
+    // names a generation it does not carry is one a restore refuses, and a refusal now is
+    // better than a refusal on the day somebody needs it.
+    let carried_the_pointer = backed.manifest.entries.iter().any(|entry| {
+        entry
+            .path
+            .starts_with(std::path::Path::new("generations").join(revision.to_string()))
+    });
+    if !carried_the_pointer {
+        let _ = std::fs::remove_file(&archive);
+        return Err(format!(
+            "revision {revision} was the one running when this started, and it is no \
+             longer on disk, so the archive would carry a pointer to nothing. The archive \
+             was deleted. Run it again"
+        ));
+    }
+
+    // A mark that appeared while this ran means a restore started beside it, and half of
+    // what this copied can be from before that restore and half from after. Found by
+    // review, about the first version of the online path.
+    if state::backup::unfinished(&roots.state.path) {
+        let _ = std::fs::remove_file(&archive);
+        return Err(String::from(
+            "a restore of this state root started while this backup ran, so what it \
+             copied is part of one installation and part of another. The archive was \
+             deleted. Finish the restore and run this again",
+        ));
+    }
+
+    let mut say = |line: String| {
+        writeln!(report, "{line}").map_err(|error| format!("the report failed: {error}"))
+    };
+    say(format!("wrote {}", backed.archive.display()))?;
+    say(format!(
+        "revision {}, {} files, {} of them encrypted",
+        backed.manifest.revision,
+        backed.manifest.entries.len(),
+        backed
+            .manifest
+            .entries
+            .iter()
+            .filter(|entry| entry.encrypted)
+            .count()
+    ))?;
+    // The revisions the archive holds, from the archive rather than from the list this
+    // asked for. Pruning can take one while the copy runs, and a generation copied part
+    // way through a delete is left out whole, so the two counts differ. Reporting the
+    // list this asked for said the archive carried a revision that is not in it. Found by
+    // review.
+    if let Some(revisions) = &backed.carried {
+        let carried = revisions.len();
+        let plural = if carried == 1 {
+            "revision"
+        } else {
+            "revisions"
+        };
+        say(format!(
+            "taken beside a running server, carrying {carried} {plural} of the \
+             configuration. One it left out is one a restore of this archive cannot roll \
+             back to"
+        ))?;
+        if let Some(asked) = asked
+            && asked > carried
+        {
+            say(format!(
+                "{} more changed while this ran and are not in the archive. The server \
+                 deletes old revisions as changes land, and a revision this leaves out \
+                 is one a restore of this archive cannot roll back to",
+                asked - carried
+            ))?;
+        }
+    }
+    // A revision in the archive whose record names a file under a name that the walk of the
+    // config root skips, which an older build could write. It verifies, so it travels with its
+    // history, and a rollback to it is refused before and after a restore, with these words.
+    for revision in archived_revisions(&backed.manifest) {
+        if let Some(refused) = manager
+            .skipped_refusal(revision)
+            .map_err(|error| error.to_string())?
+        {
+            say(format!(
+                "revision {revision} is in the archive with its history, and a rollback to it \
+                 is refused, after a restore too: {refused}"
+            ))?;
+        }
+    }
+    // A file at the name of the witness that a restore could not read stays out, and the archive
+    // restores as one of a node with no witness.
+    if let Some(why) = &backed.witness_left_out {
+        say(format!(
+            "the archive carries no copy of the serial witness, because {} is no witness that \
+             a restore can read: {why}. A restore of this archive keeps the witness of its node, \
+             and merges no row into it",
+            roots.state.path.join(state::witness::FILE).display()
+        ))?;
+    }
+    // A name of the store of the certificate that the node makes in another case, which is not
+    // the store, stays out.
+    for path in &backed.self_signed_left_out {
+        say(format!(
+            "{} has the name of the store of the certificate that the node makes, pki/self-signed, \
+             in another case, and is not that store. The archive does not carry it",
+            path.display()
+        ))?;
+    }
+    // A copy of the ACME store whose `current` names no whole certificate, as the store stood when
+    // the backup read it.
+    if let Some(current) = &backed.acme_unserved {
+        say(format!(
+            "the archive holds a copy of {} that names no ACME certificate whose files the copy \
+             holds, as the store stood when the backup read it. A server restored from this \
+             archive serves no ACME certificate until its next order works",
+            current.display()
+        ))?;
+    }
+    // The query log only in the state root.
+    if let Some(why) = &backed.telemetry_left_out {
+        say(format!("{why}. The archive carries no query log"))?;
+    }
+    if backed.manifest.encryption.is_some() {
+        say(String::from(
+            "the secrets are encrypted with the passphrase you gave, and a restore with it \
+             refuses the archive where it changed. It is not stored, and an archive whose \
+             passphrase is lost is a backup of the configuration and not of the secrets",
+        ))?;
+    }
+    Ok(())
+}
+
+/// The revisions whose generations `manifest` carries, oldest first.
+fn archived_revisions(manifest: &state::backup::Manifest) -> std::collections::BTreeSet<u64> {
+    manifest
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            let mut parts = entry.path.components();
+            (parts.next()?.as_os_str() == "generations")
+                .then(|| parts.next()?.as_os_str().to_str()?.parse().ok())
+                .flatten()
+        })
+        .collect()
+}
+
+/// The passphrase from a file, with the whitespace at the ends taken off.
+///
+/// From a file rather than from an argument, because an argument is in the process
+/// list and in the shell's history.
+pub(super) fn read_passphrase(file: Option<&Path>) -> Result<Option<tadoru_core::Secret>, String> {
+    let Some(file) = file else {
+        return Ok(None);
+    };
+    let text =
+        std::fs::read_to_string(file).map_err(|error| format!("{}: {error}", file.display()))?;
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(format!("{} is empty", file.display()));
+    }
+    Ok(Some(tadoru_core::Secret::new(text)))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "tests/archive.rs"]
+mod tests;
