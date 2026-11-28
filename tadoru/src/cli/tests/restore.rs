@@ -1619,8 +1619,8 @@ fn a_restore_gives_each_held_add_a_line() {
     let records = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\
                    ns IN A 192.0.2.1\n_acme-challenge 60 IN TXT \"left-over\"\n";
     {
-        let node = "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
-                    acme_challenge = \"http-01\"\nacme_http_listen = [\"127.0.0.1:8080\"]\n\
+        let node = "tls_listen = [\"192.0.2.1:8853\"]\nacme_terms_agreed = true\n\
+                    acme_challenge = \"http-01\"\nacme_http_listen = [\"192.0.2.1:8080\"]\n\
                     acme_names = [\"example.test\"]\n";
         let file = |path: &str, content: &str| Payload::CreateFile {
             path: PathBuf::from(path),

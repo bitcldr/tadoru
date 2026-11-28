@@ -55,7 +55,7 @@ const ALLOWED: [(&str, &str, &str); 4] = [
 
 /// The test files whose `listen` settings are text that a parser, a command or a client reads, and
 /// that no server of the test binds, each with why. The binds of these files are still scanned.
-const PARSED: [(&str, &str); 7] = [
+const PARSED: [(&str, &str); 6] = [
     (
         "crates/api/tests/regressions.rs",
         "settings that the API stores and reads back; no server serves them",
@@ -79,10 +79,6 @@ const PARSED: [(&str, &str); 7] = [
     (
         "tadoru/src/cli/tests/proxy_routes.rs",
         "the node file of a check of the proxy routes, read as text",
-    ),
-    (
-        "tadoru/src/cli/tests/restore.rs",
-        "the node file of a restore that records the challenges, read as text; no server serves it",
     ),
 ];
 
