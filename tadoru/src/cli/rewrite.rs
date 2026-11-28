@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use config::Roots;
 use state::rewrite::{AutoVacuum, Look, Root, Store, size_in_words};
 
-use super::accounts_lock;
+use super::restore::accounts_lock;
 
 /// A store, as `--only` names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -559,7 +559,7 @@ mod tests {
             BEFORE_THE_CHECK.with(|hook| {
                 *hook.borrow_mut() = Some(Box::new(move || restore_the_parent(&back)));
             });
-            super::super::RESTORE_WAITS.with(|told| *told.borrow_mut() = Some(waits));
+            super::super::restore::RESTORE_WAITS.with(|told| *told.borrow_mut() = Some(waits));
             rewrite_reporting(&roots, &[RewriteStore::Auth])
         }));
         if let Err(words) = told_or_why(&waited, &mut rewrite) {

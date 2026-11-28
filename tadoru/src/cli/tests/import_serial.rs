@@ -49,8 +49,14 @@ fn each_scheme_writes_its_key_with_the_server_stopped() {
     for (word, scheme) in SCHEMES {
         let (dir, roots) = adopted();
         let file = zone_file(&dir, "home.zone", ZONE);
-        crate::cli::import_zone(&roots, "home-arpa", Some("home.arpa"), Some(scheme), &file)
-            .unwrap();
+        crate::cli::zone_command::import_zone(
+            &roots,
+            "home-arpa",
+            Some("home.arpa"),
+            Some(scheme),
+            &file,
+        )
+        .unwrap();
         let meta = held(&roots, "zones/home-arpa/zone.toml").expect("zone.toml");
         assert_eq!(
             meta,
@@ -79,7 +85,7 @@ fn each_scheme_goes_as_the_query_of_the_route() {
             )
         });
         let from = file.to_str().unwrap();
-        crate::cli::import_zone(
+        crate::cli::zone_command::import_zone(
             &fake_roots(dir.path()),
             "lab",
             Some("lab.test"),
@@ -91,8 +97,14 @@ fn each_scheme_goes_as_the_query_of_the_route() {
         let route = format!("PUT http://localhost/api/zones/lab/import?name=lab.test{query} ");
         assert!(requests[0].starts_with(&route), "{}", requests[0]);
         if scheme.is_some() {
-            let said = crate::cli::import_zone(&fake_roots(dir.path()), "lab", None, scheme, from)
-                .unwrap_err();
+            let said = crate::cli::zone_command::import_zone(
+                &fake_roots(dir.path()),
+                "lab",
+                None,
+                scheme,
+                from,
+            )
+            .unwrap_err();
             assert!(said.contains("--serial goes with --name"), "{said}");
             assert_eq!(seen.lock().unwrap().len(), 1, "no request for it");
         }

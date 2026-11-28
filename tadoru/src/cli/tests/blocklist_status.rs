@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
+use crate::cli::config_command::{rolled_back_offline, submit_payload};
 use crate::cli::tests::{adopted, submitted};
 use crate::cli::*;
 use config::{Decided, Source};

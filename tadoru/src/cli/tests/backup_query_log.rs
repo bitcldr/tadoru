@@ -1,6 +1,7 @@
 //! `tadoru backup --include-telemetry` takes the query log only from the state root.
 
 use super::*;
+use crate::cli::archive::backup_reporting;
 
 /// With `telemetry.place` naming the runtime root, the backup prints why it carries no query log,
 /// and the archive holds no `telemetry.sqlite`. The control: with the file naming the state root,

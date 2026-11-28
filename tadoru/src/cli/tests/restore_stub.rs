@@ -6,6 +6,11 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
+use crate::cli::archive::backup;
+#[cfg(debug_assertions)]
+use crate::cli::restore::{restore, restore_reporting};
+#[cfg(debug_assertions)]
+use crate::cli::zone_command::{freeze_zone, thaw_zone};
 use dns_proto::Serial;
 use tadoru_core::Revision;
 
@@ -329,9 +334,9 @@ fn a_run_again_of_an_unfinished_restore_skips_the_stub_checks() {
     // running revision is the one of the archive, which the check finds equal.
     for step in ["after the mark", "before the files"] {
         let (_dir, roots, archive) = over(Target::OtherSettings);
-        super::super::RESTORE_STOPS_AT.with(|at| at.set(Some(step)));
+        super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some(step)));
         let stopped = restore(&roots, &archive, None, true, "0.1.0");
-        super::super::RESTORE_STOPS_AT.with(|at| at.set(None));
+        super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
         assert!(stopped.unwrap_err().contains(step), "{step}");
         assert!(state::backup::unfinished(&roots.state.path), "{step}");
         leave(&roots, Trace::File);
@@ -360,9 +365,9 @@ fn a_run_again_of_an_unfinished_restore_skips_the_stub_checks() {
     let with = archive_of(&dir, &roots, "with");
     stub_dropped(&roots, "drop");
     frozen_journal(&roots);
-    super::super::RESTORE_STOPS_AT.with(|at| at.set(Some("after the era")));
+    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some("after the era")));
     let stopped = restore(&roots, &with, None, true, "0.1.0");
-    super::super::RESTORE_STOPS_AT.with(|at| at.set(None));
+    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
     assert!(stopped.is_err());
     restore(&roots, &with, None, true, "0.1.0").unwrap_or_else(|error| panic!("{error}"));
     assert!(!state::backup::unfinished(&roots.state.path));
@@ -433,8 +438,10 @@ fn a_restore_that_cannot_judge_its_stubs_is_refused() {
 
     // Nothing judged the stubs: a first run refuses, and a run again of the same archive warns.
     for retry in [false, true] {
-        let lines =
-            super::super::stub_lines(Err(String::from("a directory that does not list")), retry);
+        let lines = super::super::restore_zones::stub_lines(
+            Err(String::from("a directory that does not list")),
+            retry,
+        );
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].refuses, !retry, "{}", lines[0].line);
         assert!(

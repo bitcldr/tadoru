@@ -5,13 +5,12 @@ use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 
+use super::blocklist_status::when;
+use super::config_command::submit_payload;
 use super::{
     Owner, Roots, answering, asking, bounded_to, claim, journal_settle_freeze, open, problem_type,
-    random_key, revision_of, revision_of_tag, say, submit_payload, when, whoami,
+    random_key, revision_of, revision_of_tag, say, whoami,
 };
-
-#[cfg(test)]
-use super::zone_change;
 
 pub(in crate::cli) mod zone_convert;
 
@@ -729,10 +728,10 @@ fn export_zone(roots: &Roots, zone: &str) -> Result<(), String> {
 /// What `zone export` prints: the text, the owners of the ANAME records in it, and the notes
 /// for standard error about where the text comes from.
 #[derive(Debug)]
-pub(super) struct Exported {
-    pub(super) text: String,
-    pub(super) anames: Vec<String>,
-    pub(super) notes: Vec<String>,
+struct Exported {
+    text: String,
+    anames: Vec<String>,
+    notes: Vec<String>,
 }
 
 /// The text of `zone export`.
@@ -754,7 +753,7 @@ pub(super) struct Exported {
 /// A state root that a restore did not finish is refused under the lock. The command runs as the
 /// user of the server or as root, because the socket, the record of the revisions and the lock
 /// admit them alone.
-pub(super) fn zone_text(roots: &Roots, zone: &str) -> Result<Exported, String> {
+fn zone_text(roots: &Roots, zone: &str) -> Result<Exported, String> {
     let id = zone_id(zone)?;
     if let Some(server) = answering(roots)? {
         return zone_online(&server, &id);
@@ -860,7 +859,7 @@ fn zone_online(server: &crate::socket::Running, id: &zone::ZoneId) -> Result<Exp
 /// holds no ANAME. A read of the whole zone would refuse an export past
 /// [`zone::MAX_TEXT_BYTES`], which a zone that reads can give, and lose the warning with it.
 /// Review found it.
-pub(super) fn aname_owners_in(text: &str) -> Vec<String> {
+fn aname_owners_in(text: &str) -> Vec<String> {
     let mut lines = text.lines();
     let Some(apex) = lines
         .next()
@@ -1183,18 +1182,14 @@ fn import_online(
 
 /// The `Idempotency-Key` of one run of `zone import`: 16 random bytes as hex digits, so no other
 /// run, and no other caller, shares it.
-pub(super) fn import_key() -> Result<String, String> {
+fn import_key() -> Result<String, String> {
     random_key("zone-import")
 }
 
 /// What `zone import` says of a refusal of the server, with the note of what to do next. Each try
 /// of a run sends one key, and a try after one that landed gets the answer of that one, so a
 /// refusal is never of an import of this run that landed.
-pub(super) fn import_refused(
-    answer: &crate::socket::Answer,
-    id: &zone::ZoneId,
-    from: &str,
-) -> String {
+fn import_refused(answer: &crate::socket::Answer, id: &zone::ZoneId, from: &str) -> String {
     let said = answer.problem();
     let note = match (problem_type(answer).as_deref(), answer.status) {
         (Some("/problems/zone-exists"), _) => format!(
@@ -1238,7 +1233,7 @@ fn put_in_root(id: &zone::ZoneId, from: &str, place: &str) -> String {
 
 /// `text` as a value of a query: each octet that is not a letter, a digit, `.`, `-` or `_` as `%`
 /// and two hex digits.
-pub(super) fn query_text(text: &str) -> String {
+fn query_text(text: &str) -> String {
     text.bytes()
         .map(|octet| match octet {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'_' => {
@@ -1255,13 +1250,13 @@ pub(super) const ZONE_JOURNAL_WAY_OUT: &str =
 
 /// What `zone freeze` says where nothing answers on the socket and another command holds the state
 /// root. A running server is asked over its socket instead (`freeze_online`).
-pub(super) const ZONE_FREEZE_WAY_OUT: &str = "Nothing answers on the socket, so another command holds it. \
-                                              Wait for that command to finish, then run this again";
+const ZONE_FREEZE_WAY_OUT: &str = "Nothing answers on the socket, so another command holds it. \
+                                   Wait for that command to finish, then run this again";
 
 /// What `zone thaw` says where nothing answers on the socket and another command holds the state
 /// root. A running server is asked over its socket instead (`thaw_online`).
-pub(super) const ZONE_THAW_WAY_OUT: &str = "Nothing answers on the socket, so another command holds it. \
-                                            Wait for that command to finish, then run this again";
+const ZONE_THAW_WAY_OUT: &str = "Nothing answers on the socket, so another command holds it. \
+                                 Wait for that command to finish, then run this again";
 
 /// The id of a command of the command line that `verb` names, for zone `id`: unique to the
 /// nanosecond, so each run is a command of its own.
@@ -1299,7 +1294,7 @@ pub(super) fn thaw_zone(
 
 /// What `zone thaw` says of the thaw of zone `id`: success where the journal holds the thaw, and a
 /// failure where the revision commits it and the start has to write it.
-pub(super) fn thaw_said(id: &zone::ZoneId, thawed: config::Thaw) -> Result<(), String> {
+fn thaw_said(id: &zone::ZoneId, thawed: config::Thaw) -> Result<(), String> {
     match thawed {
         config::Thaw::Made(applied) => {
             println!(
@@ -1323,12 +1318,12 @@ pub(super) fn thaw_said(id: &zone::ZoneId, thawed: config::Thaw) -> Result<(), S
 
 /// What `zone checkpoint` says where nothing answers on the socket and another command holds the
 /// state root.
-pub(super) const ZONE_CHECKPOINT_WAY_OUT: &str = "Nothing answers on the socket, so another command holds \
-                                                  it. Wait for that command to finish, then run this again";
+const ZONE_CHECKPOINT_WAY_OUT: &str = "Nothing answers on the socket, so another command holds \
+                                       it. Wait for that command to finish, then run this again";
 
 /// `zone checkpoint`, by whether a server answers on the socket: the server makes the checkpoint
 /// where one runs, and the command takes the state root itself where none does.
-pub(super) fn checkpoint_command(roots: &Roots, zone: &str) -> Result<(), String> {
+fn checkpoint_command(roots: &Roots, zone: &str) -> Result<(), String> {
     match answering(roots)? {
         Some(server) => checkpoint_online(&server, zone),
         None => checkpoint_zone(roots, zone),
@@ -1448,7 +1443,7 @@ fn checkpoint_answered(id: &zone::ZoneId, answer: &crate::socket::Answer) -> Res
 /// revision first, as the next start serves it and with nothing written, so the checkpoint counts
 /// the room that the other zones with updates leave, and keeps the layout of the file where it
 /// fits. The audit records the user who ran it.
-pub(super) fn checkpoint_zone(roots: &Roots, zone: &str) -> Result<(), String> {
+fn checkpoint_zone(roots: &Roots, zone: &str) -> Result<(), String> {
     let id = zone_id(zone)?;
     let _claim = claim(roots, ZONE_CHECKPOINT_WAY_OUT)?;
     restore_finished(roots)?;
@@ -1467,7 +1462,7 @@ pub(super) fn checkpoint_zone(roots: &Roots, zone: &str) -> Result<(), String> {
 
 /// What `zone checkpoint` prints for `done`, line by line. A checkpoint that wrote the export says
 /// that the comments of the file are gone, and why where the running revision did not serve.
-pub(super) fn checkpoint_said(id: &zone::ZoneId, done: &config::StoppedCheckpoint) -> Vec<String> {
+fn checkpoint_said(id: &zone::ZoneId, done: &config::StoppedCheckpoint) -> Vec<String> {
     match &done.checkpointed {
         config::Checkpointed::Already { revision } => vec![format!(
             "zone {id} is at its files already in revision {revision}, and this run wrote nothing"
@@ -1681,11 +1676,7 @@ fn landed(answer: &crate::socket::Answer, what: &str) -> Result<u64, String> {
 /// server, and a note for the refusals that a change sent before, whose answer was lost, can
 /// cause, or that the server gives while it writes. These commands send no
 /// `Idempotency-Key`, so the advice of the server to send the same key again does not apply.
-pub(super) fn zone_refused(
-    answer: &crate::socket::Answer,
-    word: &str,
-    id: &zone::ZoneId,
-) -> String {
+fn zone_refused(answer: &crate::socket::Answer, word: &str, id: &zone::ZoneId) -> String {
     let said = answer.problem();
     let stub = format!(
         "Or {id} names a stub zone, which `tadoru zone {word}` does not make: `tadoru zone \
@@ -1750,7 +1741,7 @@ fn list_zones(roots: &Roots, json: bool) -> Result<(), String> {
 /// state, the serial and the count of records, in columns, and what a zone answers where it is not
 /// served as usual. A frozen zone gives the time of its freeze in UTC. A row with no serial and no
 /// count, such as a stub zone, leaves those columns empty.
-pub(super) fn zone_lines(rows: &[serde_json::Value]) -> String {
+fn zone_lines(rows: &[serde_json::Value]) -> String {
     if rows.is_empty() {
         return String::from("no zone\n");
     }
@@ -1816,7 +1807,7 @@ const RECORDS_READS: usize = 3;
 
 /// `zone records`: the records of a zone of the running server (`GET /api/zones/{id}/records`), in
 /// pages, one line each, or the answer as JSON with the records of every page in one list.
-pub(super) fn zone_records(roots: &Roots, zone: &str, json: bool) -> Result<(), String> {
+fn zone_records(roots: &Roots, zone: &str, json: bool) -> Result<(), String> {
     let id = zone_id(zone)?;
     let server = zone_server(roots, "records")?;
     let read = read_records(&server, &id)?;
@@ -1840,7 +1831,7 @@ pub(super) fn zone_records(roots: &Roots, zone: &str, json: bool) -> Result<(), 
 /// came from, and the records of all of them. Each page after the first names the version of the
 /// first, so the pages come from the same records. Where the server answers that the version
 /// moved, the read starts again from the first page, [`RECORDS_READS`] times at most.
-pub(super) fn read_records(
+fn read_records(
     server: &crate::socket::Running,
     id: &zone::ZoneId,
 ) -> Result<serde_json::Value, String> {
@@ -1965,7 +1956,7 @@ pub(super) fn records_refused(
 /// The lines of `zone records`, from the records that [`read_records`] gives: each record as the
 /// server writes it, and a record turned off as its `;off` line. A record with a time ends with
 /// `; changed <time>` in UTC.
-pub(super) fn record_lines(read: &serde_json::Value) -> String {
+fn record_lines(read: &serde_json::Value) -> String {
     let mut lines = String::new();
     for record in read
         .get("records")
@@ -2007,7 +1998,7 @@ fn records_off(records: &str, off: Option<u64>) -> String {
 /// sends no `If-Match` and no key: a zone of that id that exists is refused, so a create whose
 /// answer was lost and that is sent again meets that refusal, and this says that the first can
 /// have landed.
-pub(super) fn create_zone(
+fn create_zone(
     roots: &Roots,
     zone: &str,
     name: &str,
@@ -2035,7 +2026,7 @@ pub(super) fn create_zone(
 /// `zone delete`: `DELETE /api/zones/{id}` over the socket. It sends no `If-Match` and no
 /// key: a zone that is not there is refused, so a delete whose answer was lost and that is sent
 /// again meets that refusal, and this says that the first can have landed.
-pub(super) fn delete_zone(roots: &Roots, zone: &str) -> Result<(), String> {
+fn delete_zone(roots: &Roots, zone: &str) -> Result<(), String> {
     let id = zone_id(zone)?;
     let server = zone_server(roots, "delete")?;
     let answer = asking(server.change("DELETE", &format!("/api/zones/{id}"), "", None))?;
@@ -2055,7 +2046,7 @@ pub(super) fn delete_zone(roots: &Roots, zone: &str) -> Result<(), String> {
 /// was lost, moves the revision, so the server refuses it, and this says so. A stub zone takes the
 /// same change: the server refuses one that holds the journal of a primary zone, and this gives
 /// its words.
-pub(super) fn turn_zone(roots: &Roots, zone: &str, on: bool) -> Result<(), String> {
+fn turn_zone(roots: &Roots, zone: &str, on: bool) -> Result<(), String> {
     let id = zone_id(zone)?;
     let word = if on { "enable" } else { "disable" };
     let server = zone_server(roots, word)?;
@@ -2079,7 +2070,7 @@ pub(super) fn turn_zone(roots: &Roots, zone: &str, on: bool) -> Result<(), Strin
 /// against the revision `before` that its read gave. An answer at a revision no newer than
 /// `before` is a change that changed nothing, as `config apply` reads it: the zone was on or off
 /// already.
-pub(super) fn turned(
+fn turned(
     id: &zone::ZoneId,
     on: bool,
     before: &str,

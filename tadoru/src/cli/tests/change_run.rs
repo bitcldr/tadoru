@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::cli::zone_change as change;
+use crate::cli::zone_command::zone_server;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

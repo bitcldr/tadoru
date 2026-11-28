@@ -3,13 +3,25 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
+use crate::cli::archive::backup;
+#[cfg(debug_assertions)]
+use crate::cli::archive::backup_reporting;
+#[cfg(debug_assertions)]
+use crate::cli::config_command::rollback;
+#[cfg(debug_assertions)]
+use crate::cli::restore_usable::LEDGER_READ_FAILS;
 use crate::cli::tests::{
-    ZONE, adopted, adopted_with_zone, blocking_revision, digests_under, fake_roots, fake_server,
-    http, import_zone, zone_file,
+    ZONE, adopted, adopted_with_zone, blocking_revision, digests_under, fake_roots, import_zone,
+    zone_file,
 };
+#[cfg(debug_assertions)]
+use crate::cli::tests::{fake_server, http};
+use crate::cli::zone_command::{freeze_zone, thaw_zone};
 use crate::cli::*;
 use config::{Decided, Source};
-use tadoru_core::{Revision, UnixSeconds};
+#[cfg(debug_assertions)]
+use tadoru_core::Revision;
+use tadoru_core::UnixSeconds;
 
 /// As root, a restore over a state root that another user owns refuses before it makes a root
 /// or takes the lock: the state root stays as it was, with no `owner.sqlite`, and no other root

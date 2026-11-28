@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
+use crate::cli::archive::backup;
 use crate::cli::tests::adopted;
 use crate::cli::*;
 use config::{Decided, Source};

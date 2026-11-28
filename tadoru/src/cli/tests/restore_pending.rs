@@ -6,6 +6,9 @@
 use state::backup::{PENDING_LISTS, PENDING_LISTS_NEW};
 
 use super::*;
+use crate::cli::archive::backup;
+use crate::cli::config_command::recovered_pending;
+use crate::cli::restore::{deletion_lines, restore, restore_reporting};
 
 /// A list in Latin-1, which is not UTF-8.
 const LATIN: &[u8] = b"caf\xe9.example\n";
@@ -109,9 +112,9 @@ fn a_restore_that_a_crash_cut_short_deletes_the_record_at_its_next_run() {
         "before the files",
     ] {
         let (_dir, roots, archive, aside) = archived();
-        super::super::RESTORE_STOPS_AT.with(|at| at.set(Some(step)));
+        super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some(step)));
         let stopped = restore(&roots, &archive, None, true, "0.1.0");
-        super::super::RESTORE_STOPS_AT.with(|at| at.set(None));
+        super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
         assert!(stopped.unwrap_err().contains(step));
         assert!(state::backup::unfinished(&roots.state.path), "{step}");
         let standing = roots.state.path.join(PENDING_LISTS).exists();

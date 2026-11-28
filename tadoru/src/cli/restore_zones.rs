@@ -1,7 +1,8 @@
 //! What a restore says of the frozen journals and of the stub zones of the state root here, in its
 //! dry run and in its run with `--yes`.
 
-use super::{ConfigManager, Path, Roots, Serial, restored_directory};
+use super::restore_witness::restored_directory;
+use super::{ConfigManager, Path, Roots, Serial};
 
 /// One line of a restore with `--yes` about a frozen journal of the state root: a warning where
 /// the restore goes on over it, and a refusal where a thaw takes it ([`frozen_lines`]).

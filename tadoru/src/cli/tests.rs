@@ -1,6 +1,8 @@
 //! Tests of what the commands share, the fixtures that the tests of more than one command read,
 //! and the test files that are the children of this module.
 
+use super::config_command::submit;
+use super::config_validate::validate;
 use tadoru_core::{Revision, UnixSeconds};
 /// A server on a socket in `runtime` that answers each request with what `answer` gives for its
 /// method, and keeps the text of each request. A connection that sends nothing, as the probe
@@ -137,7 +139,7 @@ pub(super) fn import_zone(
     name: Option<&str>,
     from: &str,
 ) -> Result<(), String> {
-    super::import_zone(roots, zone, name, None, from)
+    super::zone_command::import_zone(roots, zone, name, None, from)
 }
 
 /// A backup takes the query log only from the state root.

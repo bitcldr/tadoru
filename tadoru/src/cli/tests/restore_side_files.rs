@@ -3,6 +3,8 @@
 //! writes no mark, and every file of the installation stays as it was.
 
 use super::*;
+use crate::cli::archive::backup;
+use crate::cli::restore::restore;
 
 /// The bytes of each regular file under `root`, by its path below it.
 fn every_file(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {

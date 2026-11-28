@@ -4,9 +4,10 @@
 
 use std::path::Path;
 
+use super::blocklist_command::{Lines, Place, lines_of};
 use super::revision_of_tag;
 use super::zone_change::{self as change, CHANGE_TRIES, Waits};
-use super::{Lines, Place, Roots, asking, bounded, lines_of, problem_type, random_key};
+use super::{Roots, asking, bounded, problem_type, random_key};
 use super::{list_import, say, was_word};
 use crate::socket::{Answer, Running};
 

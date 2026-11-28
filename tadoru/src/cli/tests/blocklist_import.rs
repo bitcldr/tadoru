@@ -7,6 +7,7 @@
 //! drops it.
 
 use super::*;
+use crate::cli::blocklist_command::{Place, Which, exported, import, import_after};
 use crate::cli::blocklist_import as online;
 use crate::cli::zone_change as change;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

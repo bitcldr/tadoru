@@ -6,6 +6,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use super::*;
+use crate::cli::archive::backup_reporting;
 
 /// How long a test waits for another thread at most, so a test that fails cannot hang.
 const AT_MOST: Duration = Duration::from_secs(10);

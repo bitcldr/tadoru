@@ -9,57 +9,10 @@ use clap::Subcommand;
 use config::list_import::{self, Pattern};
 use config::{ConfigManager, Owner, Payload, Roots};
 use dns_proto::Serial;
-use zone_command::{
-    ZONE_JOURNAL_WAY_OUT, ZoneWitnessCommand, records_refused, restore_finished, zone_id,
-    zone_server,
-};
-#[cfg(test)]
-use zone_command::{ZoneJournalCommand, freeze_zone, import_zone, thaw_zone};
-#[cfg(all(test, debug_assertions))]
-use zone_command::{cut_journal, remake_journal};
 
 use crate::socket::{Answer, Running};
 
-#[cfg(test)]
-use acme_command::rotate_account_key;
-
-use blocklist_command::{Lines, MAX_IMPORT_BYTES, Place, lines_of};
-#[cfg(test)]
-use blocklist_command::{Which, exported, import, import_after};
-use blocklist_status::when;
-#[cfg(test)]
-use blocklist_status::{configured_in, pass_over_offline};
-
-#[cfg(all(test, debug_assertions))]
-use config_command::rollback;
-#[cfg(test)]
-use config_command::{
-    SERVED_FILES, applied_online, apply, apply_online, edit_online_with, edit_with, outcome_of,
-    recovered_pending, rolled_back_offline, root_flags, route_of, shell_quoted, show, submit,
-};
-use config_command::{setting_off_line, submit_payload};
-use config_validate::OWED;
-#[cfg(test)]
-use config_validate::{
-    Alone, UNBOUND, check_file_stopped, deferred_check, node_in_force, passed_lines, validate,
-};
-
-#[cfg(test)]
-use archive::{backup, backup_reporting};
-#[cfg(all(test, debug_assertions))]
-use restore::STAGED_HOOK;
-#[cfg(test)]
-use restore::{
-    RESTORE_RUNS_AT, RESTORE_STOPS_AT, RESTORE_WAITS, deletion_lines, restore, restore_checking,
-    restore_reporting,
-};
-use restore::{accounts_lock, carries_ledger};
-#[cfg(all(test, debug_assertions))]
-use restore_usable::LEDGER_READ_FAILS;
-#[cfg(test)]
-use restore_usable::usable;
-#[cfg(all(test, debug_assertions))]
-use restore_zones::stub_lines;
+use blocklist_command::MAX_IMPORT_BYTES;
 
 pub use acme_command::{AcmeCommand, acme};
 pub use archive::{ArchiveCommand, ArchiveVersion, archive};
@@ -95,7 +48,6 @@ mod restore_query_log;
 mod restore_usable;
 mod restore_witness;
 mod restore_zones;
-use restore_witness::restored_directory;
 mod rewrite;
 mod secret;
 mod witness;

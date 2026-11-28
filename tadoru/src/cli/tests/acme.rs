@@ -1,6 +1,7 @@
 //! Tests of `tadoru acme`.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+use super::rotate_account_key;
 use crate::cli::tests::adopted;
 use crate::cli::*;
 

@@ -4,13 +4,21 @@
 //! ledger arm of config runs it.
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
+#[cfg(debug_assertions)]
 use std::time::{Duration, Instant};
+#[cfg(debug_assertions)]
 use tadoru_core::UnixSeconds;
 
+#[cfg(debug_assertions)]
 use super::restore_era::archive_with_no_ledger;
 #[cfg(debug_assertions)]
 use super::restore_era::the_mark_refuses;
+#[cfg(debug_assertions)]
 use super::*;
+#[cfg(debug_assertions)]
+use crate::cli::archive::backup;
+#[cfg(debug_assertions)]
+use crate::cli::restore::restore;
 
 /// The wall time of the frame of the process after a restore.
 const WALL: i64 = 1_800_000_000;

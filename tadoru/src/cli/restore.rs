@@ -2,13 +2,14 @@
 //! with `--yes` that puts its files in place and records the revision of the restore.
 
 use super::archive::read_passphrase;
+use super::config_command::setting_off_line;
 use super::restore_usable::usable;
 use super::restore_zones::{
     Judged, frozen_at_restore, frozen_preview, restored_of, stubs_at_restore, stubs_preview,
 };
 use super::{
     Path, PathBuf, Payload, RESTORE_WAY_OUT, Roots, claim, open, print_lines, restore_witness,
-    setting_off_line, skipped_names, skipped_names_at_restore,
+    skipped_names, skipped_names_at_restore,
 };
 
 /// Put an archive back.

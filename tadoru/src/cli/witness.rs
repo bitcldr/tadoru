@@ -5,7 +5,8 @@
 //! and an audit row that a command wrote there would settle `unknown` at the next run of the
 //! restore. The words of every line come from `config`, which its tests hold.
 
-use super::{Roots, ZONE_JOURNAL_WAY_OUT, ZoneWitnessCommand, open, restore_finished, zone_id};
+use super::zone_command::{ZONE_JOURNAL_WAY_OUT, ZoneWitnessCommand, restore_finished, zone_id};
+use super::{Roots, open};
 use dns_proto::Serial;
 
 /// The actor of an audited command of the command line: the real uid of the process, as the

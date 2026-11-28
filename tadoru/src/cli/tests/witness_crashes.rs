@@ -6,6 +6,9 @@
 use super::*;
 use dns_proto::Serial;
 
+use crate::cli::archive::backup;
+use crate::cli::restore::restore;
+use crate::cli::zone_command::ZoneWitnessCommand;
 use config::WitnessCommandStop as Stop;
 use state::{AppliedState, AuditState};
 

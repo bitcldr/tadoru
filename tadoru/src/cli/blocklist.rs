@@ -2,9 +2,10 @@
 //! export of the manual entries. The import through a running server is in `blocklist_import.rs`.
 
 use super::blocklist_status::{pass_over, status};
+use super::config_command::submit_payload;
 use super::{
     Path, PathBuf, Pattern, Payload, Roots, Running, Subcommand, answering, blocklist_import,
-    bounded, claim, list_import, open, running_bytes, say, submit_payload, was_word,
+    bounded, claim, list_import, open, running_bytes, say, was_word,
 };
 
 // The doc comments below are what `--help` prints.

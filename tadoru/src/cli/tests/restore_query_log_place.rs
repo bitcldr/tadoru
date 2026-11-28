@@ -1,6 +1,8 @@
 //! A restore takes the query log of an archive only into the state root.
 
 use super::*;
+use crate::cli::archive::backup;
+use crate::cli::restore::restore_reporting;
 
 /// `telemetry.place` naming `root` with the id `0x42…`, and for the runtime root the directory of
 /// that id made in the runtime root, with a file of a store in it.

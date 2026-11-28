@@ -4,6 +4,8 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
+use crate::cli::archive::backup;
+use crate::cli::restore::restore_checking;
 
 /// The archive that `tadoru backup` wrote at b924d293d, before the MAC: alice as a viewer and a
 /// sealed `auth.sqlite` (`crates/state/tests/fixtures/`).
@@ -87,9 +89,9 @@ fn an_archive_with_no_mac_needs_its_flag() {
 fn a_stopped_restore_of_an_old_archive_finishes_with_its_flag() {
     let (dir, roots) = adopted();
     let passphrase = old_passphrase(dir.path());
-    super::super::RESTORE_STOPS_AT.with(|at| at.set(Some("before the files")));
+    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some("before the files")));
     let (stopped, _) = restored(&roots, &old_archive(), Some(&passphrase), true, true);
-    super::super::RESTORE_STOPS_AT.with(|at| at.set(None));
+    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
     assert!(stopped.is_err());
     assert!(state::backup::unfinished(&roots.state.path));
 

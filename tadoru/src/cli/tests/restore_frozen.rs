@@ -6,6 +6,15 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
+#[cfg(debug_assertions)]
+use crate::cli::archive::backup;
+#[cfg(debug_assertions)]
+use crate::cli::config_command::rollback;
+#[cfg(debug_assertions)]
+use crate::cli::restore::{restore, restore_reporting};
+#[cfg(debug_assertions)]
+use crate::cli::zone_command::{freeze_zone, thaw_zone};
+#[cfg(debug_assertions)]
 use dns_proto::Serial;
 
 /// A frozen journal that a restore meets, by what the running configuration makes of it.

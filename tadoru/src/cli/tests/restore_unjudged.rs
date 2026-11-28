@@ -6,6 +6,13 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
+#[cfg(debug_assertions)]
+use crate::cli::archive::backup;
+#[cfg(debug_assertions)]
+use crate::cli::restore::restore;
+use crate::cli::restore::restore_reporting;
+#[cfg(debug_assertions)]
+use crate::cli::zone_command::{freeze_zone, thaw_zone};
 
 /// The words of the frozen journal of `home-arpa` that a refusal above leaves unjudged.
 const UNJUDGED: &str = "zone home-arpa is frozen at serial 1 by its journal here. With --yes, the \
@@ -373,9 +380,9 @@ fn a_dry_run_names_no_unjudged_stub_where_none_can_refuse() {
             _ => {}
         }
         if case == "a run again" {
-            super::super::RESTORE_STOPS_AT.with(|at| at.set(Some("after the mark")));
+            super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some("after the mark")));
             let stopped = restore(&roots, &archive, None, true, "0.1.0");
-            super::super::RESTORE_STOPS_AT.with(|at| at.set(None));
+            super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
             assert!(stopped.unwrap_err().contains("after the mark"));
             assert!(state::backup::unfinished(&roots.state.path));
             corp_trace(&roots);

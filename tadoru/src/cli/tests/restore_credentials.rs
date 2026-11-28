@@ -2,6 +2,8 @@
 //! pages that their end frees hold zeros.
 
 use super::*;
+use crate::cli::archive::backup;
+use crate::cli::restore::{restore, restore_reporting};
 
 /// A restore of an archive that carried 300 sessions ends them, and the restored `auth.sqlite`
 /// holds no forgery token of them, in its file or its write-ahead log, although their end freed
@@ -118,10 +120,11 @@ fn a_restore_whose_cut_a_reader_holds_says_so() {
             readers.borrow_mut().push(reader);
         })
     };
-    super::super::RESTORE_RUNS_AT.with(|at| *at.borrow_mut() = Some(("after the merge", run)));
+    super::super::restore::RESTORE_RUNS_AT
+        .with(|at| *at.borrow_mut() = Some(("after the merge", run)));
     let mut report = Vec::new();
     let restored = restore_reporting(&roots, &archive, None, true, "0.1.0", &mut report);
-    super::super::RESTORE_RUNS_AT.with(|at| *at.borrow_mut() = None);
+    super::super::restore::RESTORE_RUNS_AT.with(|at| *at.borrow_mut() = None);
     restored.unwrap();
     let report = String::from_utf8(report).unwrap();
     assert!(

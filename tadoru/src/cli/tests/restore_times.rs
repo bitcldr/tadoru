@@ -6,6 +6,8 @@ use state::record_times::FILE;
 use state::{RecordTimes, Switch, Timed, TimesFound, TimesHead, TimesPoint, TimesWrite};
 
 use super::*;
+use crate::cli::archive::backup;
+use crate::cli::restore::{deletion_lines, restore, restore_reporting};
 
 /// The paths of the store and its side files under `root`.
 fn names(root: &Path) -> [PathBuf; 4] {
@@ -150,9 +152,9 @@ fn a_preview_keeps_the_times_of_records() {
 fn a_restore_that_a_crash_cut_short_deletes_them_at_its_next_run() {
     for step in ["after the mark", "before the files"] {
         let (_dir, roots, archive) = archived();
-        super::super::RESTORE_STOPS_AT.with(|at| at.set(Some(step)));
+        super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some(step)));
         let stopped = restore(&roots, &archive, None, true, "0.1.0");
-        super::super::RESTORE_STOPS_AT.with(|at| at.set(None));
+        super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
         assert!(stopped.unwrap_err().contains(step));
         assert!(state::backup::unfinished(&roots.state.path), "{step}");
         let standing: Vec<bool> = names(&roots.state.path)

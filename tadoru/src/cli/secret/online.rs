@@ -295,7 +295,10 @@ fn line(entry: &Entry) -> String {
         }
     }
     if let Some(at) = entry.changed_at {
-        line.push_str(&format!(", changed {}", crate::cli::when(at)));
+        line.push_str(&format!(
+            ", changed {}",
+            crate::cli::blocklist_status::when(at)
+        ));
     }
     line
 }

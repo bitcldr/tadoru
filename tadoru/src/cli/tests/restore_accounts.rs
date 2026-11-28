@@ -6,6 +6,8 @@
 
 use super::*;
 use crate::accounts::{AccountCommand, with_store};
+use crate::cli::archive::backup;
+use crate::cli::restore::restore;
 
 /// A state root with alice as a viewer, and an archive of it.
 fn archived() -> (tempfile::TempDir, Roots, PathBuf) {
@@ -55,9 +57,10 @@ fn a_start_reads_the_mark_again_under_its_claim() {
             let (roots, archive) = (roots.clone(), archive.clone());
             crate::BEFORE_THE_CLAIM.with(|hook| {
                 *hook.borrow_mut() = Some(Box::new(move || {
-                    super::super::RESTORE_STOPS_AT.with(|at| at.set(Some("after the sessions")));
+                    super::super::restore::RESTORE_STOPS_AT
+                        .with(|at| at.set(Some("after the sessions")));
                     let stopped = restore(&roots, &archive, None, true, "0.1.0");
-                    super::super::RESTORE_STOPS_AT.with(|at| at.set(None));
+                    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
                     assert!(stopped.is_err(), "the restore stopped");
                 }));
             });
@@ -209,11 +212,11 @@ fn an_account_command_during_a_restore_is_refused() {
         if point == "before the rename" {
             state::backup::stops::run_before_rename(Some((PathBuf::from(state::auth::FILE), run)));
         } else {
-            super::super::RESTORE_RUNS_AT.with(|at| *at.borrow_mut() = Some((point, run)));
+            super::super::restore::RESTORE_RUNS_AT.with(|at| *at.borrow_mut() = Some((point, run)));
         }
         let restored = restore(&roots, &archive, None, true, "0.1.0");
         state::backup::stops::run_before_rename(None);
-        super::super::RESTORE_RUNS_AT.with(|at| *at.borrow_mut() = None);
+        super::super::restore::RESTORE_RUNS_AT.with(|at| *at.borrow_mut() = None);
         restored.unwrap();
         let seen = seen.borrow();
         assert_eq!(seen.len(), 2, "{point}: the commands did not run");
@@ -239,9 +242,9 @@ fn an_account_command_during_a_restore_is_refused() {
 #[test]
 fn an_account_command_after_a_restore_that_stopped_is_refused() {
     let (_dir, roots, archive) = archived();
-    super::super::RESTORE_STOPS_AT.with(|at| at.set(Some("after the sessions")));
+    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some("after the sessions")));
     let stopped = restore(&roots, &archive, None, true, "0.1.0");
-    super::super::RESTORE_STOPS_AT.with(|at| at.set(None));
+    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
     assert!(stopped.unwrap_err().contains("a test stopped the restore"));
     assert!(state::backup::unfinished(&roots.state.path));
     gate_freed(&roots);
@@ -289,7 +292,7 @@ fn a_restore_waits_for_an_account_command_to_end() {
     let restoring = {
         let (roots, archive) = (roots.clone(), archive.clone());
         std::thread::spawn(move || {
-            super::super::RESTORE_WAITS.with(|told| *told.borrow_mut() = Some(waits));
+            super::super::restore::RESTORE_WAITS.with(|told| *told.borrow_mut() = Some(waits));
             restore(&roots, &archive, None, true, "0.1.0")
         })
     };

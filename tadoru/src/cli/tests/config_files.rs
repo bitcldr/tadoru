@@ -2,6 +2,11 @@
 //! and `clients.toml`, against a server on the socket and with the server stopped.
 
 use super::*;
+use crate::cli::config_command::{
+    SERVED_FILES, applied_online, apply_online, edit_online_with, edit_with, outcome_of,
+    root_flags, route_of, shell_quoted, show,
+};
+use crate::cli::config_validate::{UNBOUND, passed_lines};
 
 /// The server on the fake socket in `dir`.
 fn server_in(dir: &Path) -> crate::socket::Running {

@@ -6,7 +6,8 @@
 //! run sends the same key, body and `If-Match`, so a try after one that landed gets the answer of
 //! that one. A new run makes a new key.
 
-use super::{Roots, asking, problem_type, random_key, records_refused, say, zone_id, zone_server};
+use super::zone_command::{records_refused, zone_id, zone_server};
+use super::{Roots, asking, problem_type, random_key, say};
 use crate::socket::{Answer, Running};
 
 /// How many times one run sends its change, or reads the version, the first try included.

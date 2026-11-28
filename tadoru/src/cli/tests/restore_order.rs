@@ -8,6 +8,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::*;
+use crate::cli::archive::backup;
+use crate::cli::restore::{restore, restore_reporting};
 
 /// A report that the test reads while the restore still writes it.
 #[derive(Clone, Default)]
@@ -91,9 +93,9 @@ fn reached(step: &'static str, yes: bool) -> (Option<usize>, String) {
     let seen = Rc::new(RefCell::new(None));
     let (at, copy) = (Rc::clone(&seen), report.clone());
     let run: Box<dyn FnMut()> = Box::new(move || *at.borrow_mut() = Some(copy.lines()));
-    super::super::RESTORE_RUNS_AT.with(|runs| *runs.borrow_mut() = Some((step, run)));
+    super::super::restore::RESTORE_RUNS_AT.with(|runs| *runs.borrow_mut() = Some((step, run)));
     let done = restore_reporting(&roots, &archive, None, yes, "0.1.0", &mut report.clone());
-    super::super::RESTORE_RUNS_AT.with(|runs| *runs.borrow_mut() = None);
+    super::super::restore::RESTORE_RUNS_AT.with(|runs| *runs.borrow_mut() = None);
     done.unwrap_or_else(|error| panic!("{step}: {error}"));
     let lines = *seen.borrow();
     (lines, report.text(dir.path()))

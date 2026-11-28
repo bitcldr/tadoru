@@ -5,11 +5,19 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+#[cfg(debug_assertions)]
+use std::time::Duration;
+use std::time::SystemTime;
 
+#[cfg(debug_assertions)]
 use zone_store::zone_clock::{Found, Reading, SharedClock, ZoneClock};
 
 use super::*;
+use crate::cli::archive::backup;
+use crate::cli::restore::restore;
+use crate::cli::zone_command::ZoneWitnessCommand;
+#[cfg(debug_assertions)]
+use crate::cli::zone_command::remake_journal;
 
 /// The records of `home.arpa`: a comment of the file on `www`, and `api` with no note.
 const RECORDS: &str = "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n\

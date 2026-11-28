@@ -4,7 +4,12 @@
 
 use std::sync::{Arc, Mutex};
 
+#[cfg(debug_assertions)]
 use super::*;
+#[cfg(debug_assertions)]
+use crate::cli::archive::backup;
+#[cfg(debug_assertions)]
+use crate::cli::restore::restore_reporting;
 
 /// The forwarder that an older build took, and this one refuses in a new generation.
 const LISTED_ONION: &str = "forwarders = [\"tls://resolver.onion (192.0.2.1)\"]\n";

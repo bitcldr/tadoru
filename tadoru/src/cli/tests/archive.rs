@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::cli::tests::adopted;
-use crate::cli::*;
 
 /// A backup of a state root with secrets in it needs a passphrase, and the
 /// passphrase comes from a file rather than from an argument.

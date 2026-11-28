@@ -5,6 +5,8 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
+use crate::cli::archive::backup;
+use crate::cli::restore::{restore, restore_reporting};
 use dns_proto::Serial;
 
 /// [`adopted`] with an archive of it taken before its first start of the witness, so the ledger
@@ -93,9 +95,10 @@ fn the_dry_run_runs_under_the_claim_of_the_state_root() {
             Err(error) => error.to_string(),
         });
     });
-    super::super::RESTORE_RUNS_AT.with(|at| *at.borrow_mut() = Some(("before the dry run", run)));
+    super::super::restore::RESTORE_RUNS_AT
+        .with(|at| *at.borrow_mut() = Some(("before the dry run", run)));
     let previewed = restore(&roots, &archive, None, false, "0.1.0");
-    super::super::RESTORE_RUNS_AT.with(|at| *at.borrow_mut() = None);
+    super::super::restore::RESTORE_RUNS_AT.with(|at| *at.borrow_mut() = None);
     previewed.unwrap();
     let taken = taken.borrow().clone().expect("the dry run ran");
     assert_ne!(taken, "taken", "a writer took the claim during the dry run");

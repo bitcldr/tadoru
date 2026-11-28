@@ -808,7 +808,7 @@ fn run_convert(dir: &Path, convert: &zc::Convert, check: bool) -> Result<String,
     let server = super::answering(&fake_roots(dir)).unwrap().unwrap();
     let id = zone::ZoneId::new("lab").unwrap();
     let body = zc::convert_body(convert)?;
-    let waits = super::zone_change::Waits {
+    let waits = crate::cli::zone_change::Waits {
         floor: std::time::Duration::ZERO,
         cap: std::time::Duration::from_secs(1),
     };
@@ -923,7 +923,7 @@ fn a_convert_goes_again_with_the_same_key_after_a_503() {
     let requests = seen.lock().unwrap().clone();
     assert_eq!(
         requests.len(),
-        1 + super::zone_change::CHANGE_TRIES,
+        1 + crate::cli::zone_change::CHANGE_TRIES,
         "{requests:?}"
     );
     let keys: std::collections::BTreeSet<_> = requests[1..].iter().map(|r| key_of(r)).collect();
@@ -1221,7 +1221,10 @@ fn a_refresh_sends_an_empty_object_and_prints_what_the_ask_did() {
     assert!(
         said.starts_with("asked zone corp to refresh: a refresh started\n")
             && said.contains("started: true\nrunning: true\nqueued: false\n")
-            && said.contains(&format!("next refresh at: {}", super::when(1_795_680_060))),
+            && said.contains(&format!(
+                "next refresh at: {}",
+                crate::cli::blocklist_status::when(1_795_680_060)
+            )),
         "{said}"
     );
     let said = zc::refreshed_said(

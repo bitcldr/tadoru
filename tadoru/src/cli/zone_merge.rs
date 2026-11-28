@@ -7,7 +7,8 @@
 //! a try after one that landed gets the answer of that one.
 
 use super::zone_change::{self as change, Waits};
-use super::{Roots, answering, bounded_to, say, zone_id};
+use super::zone_command::zone_id;
+use super::{Roots, answering, bounded_to, say};
 use crate::socket::{Answer, Running};
 
 /// The most that the merge route reads of a body: 1 MiB.

@@ -5,7 +5,10 @@
 use query_log::gate::{self, Reported, Room};
 
 use super::*;
+use crate::cli::archive::backup;
+use crate::cli::restore::{STAGED_HOOK, restore};
 use crate::cli::restore_query_log::{query_log_note, query_log_warning};
+use crate::cli::restore_usable::usable;
 
 /// A staged state root holding a query log at `version` with some rows.
 fn staged_at(version: usize) -> tempfile::TempDir {

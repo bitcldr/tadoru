@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
+use crate::cli::blocklist_status::configured_in;
 use crate::cli::tests::{
     DANGLING, ZONE, adopted, adopted_with_zone, blocking_revision, editor_writing, fake_running,
     fake_server, fake_server_of, header_of, http, key_of, problem, zone_file,

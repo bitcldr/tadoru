@@ -4,6 +4,9 @@
 #![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use super::*;
+#[cfg(debug_assertions)]
+use crate::cli::zone_command::cut_journal;
+use crate::cli::zone_command::{ZoneJournalCommand, ZoneWitnessCommand};
 use dns_proto::Serial;
 
 /// The words of the refusal of a state root that a restore did not finish.

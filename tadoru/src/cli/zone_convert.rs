@@ -2,9 +2,10 @@
 //! server, and ask a stub zone that learns its servers to refresh now.
 
 use super::super::zone_change::{Gave, Waits, tries};
-use super::super::{
-    OWED, Roots, asking, problem_type, random_key, say, when, zone_id, zone_server,
-};
+use super::super::{Roots, asking, problem_type, random_key, say};
+use super::{zone_id, zone_server};
+use crate::cli::blocklist_status::when;
+use crate::cli::config_validate::OWED;
 
 /// The kind that a convert gives a zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]

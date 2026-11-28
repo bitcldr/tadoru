@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 use dns_proto::Serial;
 
 use super::*;
+use crate::cli::archive::backup;
+use crate::cli::restore::{restore, restore_reporting};
+use crate::cli::zone_command::ZoneWitnessCommand;
 
 /// The mode, the inode, the time of the last change in nanoseconds and the octets of an entry, or
 /// no octets for a directory.
@@ -437,9 +440,9 @@ fn a_stop_at_each_step_then_the_same_archive_ends_as_a_run_with_no_stop() {
 
     for step in STEPS {
         let (_dir, roots, archive) = moved_after_the_backup();
-        super::super::RESTORE_STOPS_AT.with(|at| at.set(Some(step)));
+        super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some(step)));
         let stopped = restore(&roots, &archive, None, true, "0.1.0");
-        super::super::RESTORE_STOPS_AT.with(|at| at.set(None));
+        super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
         let stopped = stopped.unwrap_err();
         assert!(stopped.contains(step), "{stopped}");
         restore(&roots, &archive, None, true, "0.1.0")

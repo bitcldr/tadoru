@@ -7,6 +7,9 @@ use std::num::NonZeroU64;
 use dns_proto::Serial;
 
 use super::*;
+use crate::cli::archive::backup;
+use crate::cli::restore::{restore, restore_reporting};
+use crate::cli::zone_command::freeze_zone;
 
 const WIDE: state::RecordLimits = state::RecordLimits {
     caller_journal: NonZeroU64::MAX,
@@ -733,9 +736,9 @@ fn a_restore_that_stops_after_the_era_is_finished_by_a_rerun() {
                 .any(|entry| entry.path == Path::new(state::auth::FILE))
         );
         drop(staged);
-        super::super::RESTORE_STOPS_AT.with(|at| at.set(Some(step)));
+        super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some(step)));
         let stopped = restore(&roots, &archive, None, true, "0.1.0");
-        super::super::RESTORE_STOPS_AT.with(|at| at.set(None));
+        super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
         let stopped = stopped.unwrap_err();
         assert!(stopped.contains(step), "{stopped}");
         // The session of the archive is gone at each stop past the step of the sessions, and still

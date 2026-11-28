@@ -34,7 +34,7 @@ pub(super) fn copy_of(
 /// The directory of the ledger that the restore puts in place: the staged one of an archive that
 /// carries one, and the one of this node otherwise, which stays.
 fn ledger_put_back(roots: &Roots, staged: &state::backup::Staged) -> PathBuf {
-    match super::carries_ledger(&staged.manifest) {
+    match super::restore::carries_ledger(&staged.manifest) {
         true => staged.directory.path().join("state"),
         false => roots.state.path.clone(),
     }
@@ -284,7 +284,7 @@ pub(super) fn preflight(
     let here = state::ControlStore::open(state_root).map_err(|error| {
         format!("the ledger of this state root cannot be opened: {error}. Nothing was replaced")
     })?;
-    let put_back_ledger = match super::carries_ledger(&staged.manifest) {
+    let put_back_ledger = match super::restore::carries_ledger(&staged.manifest) {
         true => Some(
             state::ControlStore::open(&staged.directory.path().join("state"))
                 .map_err(|error| format!("this archive's command log cannot be opened: {error}"))?,
