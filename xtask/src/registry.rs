@@ -646,7 +646,28 @@ mod tests {
         std::fs::set_permissions(&draft, mode).expect("mode");
         let path = dir.path().join("skopeo");
         std::fs::rename(&draft, &path).expect("rename");
+        wait_until_runnable(&path);
         (dir, path)
+    }
+
+    /// Waits until the script can be run. While a test writes the script, another test of the same
+    /// process can fork and hold a copy of the write handle until its own exec, and a run of the
+    /// script then fails with "text file busy" (ETXTBSY) whatever the rename did. Once one run
+    /// starts, no copy is open any more, so no later run can hit it.
+    fn wait_until_runnable(path: &Path) {
+        const TEXT_FILE_BUSY: i32 = 26;
+        let give_up = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            match std::process::Command::new(path).arg("--version").output() {
+                Err(error)
+                    if error.raw_os_error() == Some(TEXT_FILE_BUSY)
+                        && std::time::Instant::now() < give_up =>
+                {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                _ => return,
+            }
+        }
     }
 
     fn read(path: &Path, deadline: Duration) -> Result<ImageTag, Error> {
