@@ -162,12 +162,6 @@ fn print_lines(lines: &[String]) {
     }
 }
 
-/// Show or flush the cache of the server on this runtime directory.
-///
-/// Both go through the socket, with the connection's own uid, so they need no token on the
-/// machine. With no server answering, `flush --all` deletes the snapshot on disk under the state
-/// root's lock, which is the cold start that command asks for. Every other form is refused, because
-/// no cache is in memory.
 /// Run an ACME command. The one there is needs the server stopped.
 pub fn acme(command: AcmeCommand, roots: &Roots) -> std::process::ExitCode {
     let outcome = match command {
@@ -419,6 +413,12 @@ fn node_of(
     }
 }
 
+/// Show or flush the cache of the server on this runtime directory.
+///
+/// Both go through the socket, with the connection's own uid, so they need no token on the
+/// machine. With no server answering, `flush --all` deletes the snapshot on disk under the state
+/// root's lock, which is the cold start that command asks for. Every other form is refused, because
+/// no cache is in memory.
 pub fn cache(command: CacheCommand, roots: &Roots) -> std::process::ExitCode {
     let outcome = match answering(roots) {
         Ok(Some(server)) => cache_online(&server, command),
