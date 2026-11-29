@@ -6,6 +6,10 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+#[path = "../src/runnable.rs"]
+#[allow(dead_code)]
+mod runnable;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
@@ -114,13 +118,9 @@ fn repos() -> Repos {
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::create_dir_all(dir.path().join("gh")).unwrap();
-    // Written under another name and closed before the rename, so no program starts a file that
-    // is still open for writing, which Linux refuses as busy.
-    let draft = bin.join("gh.new");
-    std::fs::write(&draft, FAKE_GH).unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&draft, mode).unwrap();
-    std::fs::rename(&draft, bin.join("gh")).unwrap();
+    // Written under another name and closed before the rename, and run once, so no program
+    // starts a file that is still open for writing, which Linux refuses as busy.
+    runnable::write_script(&bin.join("gh"), FAKE_GH);
     Repos { dir, work }
 }
 
@@ -903,6 +903,7 @@ fn a_changed_helper_is_refused() {
         std::fs::write(&helper, bytes).unwrap();
         let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
         std::fs::set_permissions(&helper, mode).unwrap();
+        runnable::wait_until_runnable(&helper);
         helper
     };
     assert!(

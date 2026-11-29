@@ -4,6 +4,10 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+#[path = "../src/runnable.rs"]
+#[allow(dead_code)]
+mod runnable;
+
 use std::path::Path;
 use std::process::Command;
 
@@ -11,11 +15,8 @@ const HELPER: &str = env!("CARGO_BIN_EXE_xtask");
 
 /// A fake program that marks that it ran.
 fn fake(dir: &Path, name: &str) {
-    let path = dir.join(name);
     let script = format!("#!/bin/sh\ntouch '{}/ran-{name}'\nexit 9\n", dir.display());
-    std::fs::write(&path, script).unwrap();
-    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-    std::fs::set_permissions(&path, mode).unwrap();
+    runnable::write_script(&dir.join(name), &script);
 }
 
 /// Runs `release publish` with `stage`, the flag of the stop on purpose, `event` and `attempt`,

@@ -18,6 +18,8 @@ mod publication;
 mod publish;
 mod registry;
 mod run;
+#[cfg(test)]
+mod runnable;
 mod tools;
 
 use std::path::{Path, PathBuf};

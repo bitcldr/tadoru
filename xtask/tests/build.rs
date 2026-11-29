@@ -9,6 +9,10 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+#[path = "../src/runnable.rs"]
+#[allow(dead_code)]
+mod runnable;
+
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -186,9 +190,8 @@ fn setup() -> Setup {
     let root = std::fs::canonicalize(dir.path()).unwrap();
     for (name, text) in FAKES {
         let path = dir.path().join(name);
-        write(&path, &text.replace("@ROOT@", root.to_str().unwrap()));
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(&path, mode).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        runnable::write_script(&path, &text.replace("@ROOT@", root.to_str().unwrap()));
     }
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/readelf");
     for arch in ["amd64", "arm64"] {

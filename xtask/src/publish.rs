@@ -1817,11 +1817,7 @@ mod tests {
     fn script(body: &str) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().expect("temporary directory");
         let path = dir.path().join("program");
-        let draft = dir.path().join("program.new");
-        std::fs::write(&draft, format!("#!/bin/sh\n{body}")).expect("script");
-        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(&draft, mode).expect("mode");
-        std::fs::rename(&draft, &path).expect("rename");
+        crate::runnable::write_script(&path, &format!("#!/bin/sh\n{body}"));
         (dir, path)
     }
 
