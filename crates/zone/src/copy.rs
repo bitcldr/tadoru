@@ -1,0 +1,145 @@
+//! The copy of a zone that a secondary holds, built from the records of a transfer.
+//!
+//! The reader of a transfer in `dns-proto` holds no rule of a zone. [`Copy::whole`] holds the rest,
+//! in this order:
+//!
+//! 1. A copy that holds a record that a signer makes (RRSIG, NSEC, NSEC3, DNSKEY or NSEC3PARAM) is
+//!    refused whole. This build has no answer path for the proofs of a signed zone, and a copy
+//!    that served without them gives a validator answers that it reads as bogus. The reader of a
+//!    master file refuses those types too, so such a copy could not be written as a master file.
+//! 2. Each set, one owner and one type, takes the lowest lifetime of its records (RFC 2181 section
+//!    5.2), and each record is held once by its identity: the owner in any case, the type and the
+//!    data in canonical form (RFC 4034 section 6.2). A lifetime is a number of 31 bits, and
+//!    `dns_proto::Ttl` reads a lifetime with the top bit set as 0 (RFC 2181 section 8), so no
+//!    copy holds one.
+//! 3. The rules of a zone file that decide what an answer holds refuse the copy, each with the
+//!    first record that breaks it, as the compile of a zone file names it: no SOA or two, no NS at
+//!    the apex, two CNAME records at a name or a CNAME beside other data, data at a cut other than
+//!    its NS set, its DS set and the address of a server that a cut names, data below a cut other
+//!    than such an address, data below the owner of a DNAME, a DNAME beside a CNAME, and the bounds
+//!    of [`MAX_RECORDS`](crate::MAX_RECORDS) and [`MAX_NAMES`](crate::MAX_NAMES). Every other
+//!    refusal of the compile of a zone file stays one too, such as two DNAME records at a name, a
+//!    chain of aliases past its bound, or an address under `localhost` that is not loopback.
+//! 4. A rule that only helps a person who writes a file gives a warning of the zone in place of
+//!    the refusal of a zone file: a cut that no resolver can follow, and an NS, MX, SRV or PTR
+//!    target that is an alias of the copy or below one of its DNAME owners. Every warning of a zone
+//!    file about its records stays a warning.
+
+use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
+
+use dns_proto::{Name, Record, RecordType, Ttl};
+
+use crate::{
+    Zone, ZoneError, ZoneId, ZoneWarning, alias_target_faults, canonical_order, key_of,
+    made_by_a_signer, record_key,
+};
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod property;
+
+/// The rules that the compile of a zone holds its records to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rules {
+    /// The rules of a zone file, which a person writes.
+    File,
+    /// The rules of a copy of a transfer, which its primary decides: a rule that only helps a
+    /// person who writes a file warns rather than refuses.
+    Copy,
+}
+
+/// The copy of a zone that a secondary holds: the records of a transfer, built by the rules of a
+/// copy (the module documentation). [`Copy::zone`] is the zone that it answers from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Copy {
+    zone: Zone,
+}
+
+/// Why [`Copy::whole`] refused the records of a transfer.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CopyError {
+    /// A record that a signer makes, the first in canonical order. This build serves no signed
+    /// zone yet.
+    #[error(
+        "zone {id}: the copy holds a {rtype} record at {name}, which a signer makes, and this \
+         server serves no signed zone yet"
+    )]
+    Signed {
+        id: ZoneId,
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+    /// A rule of a zone that decides what an answer holds, or a bound of a zone.
+    #[error(transparent)]
+    Zone(#[from] ZoneError),
+}
+
+impl Copy {
+    /// The copy of the zone `id` at `apex` that `records` hold, its SOA record among them, in any
+    /// order, by the rules of the module documentation. The zone holds each warning of step 4.
+    pub fn whole(
+        id: ZoneId,
+        apex: Name<'static>,
+        records: Vec<Record<'static>>,
+    ) -> Result<Self, CopyError> {
+        let signed = records
+            .iter()
+            .filter(|record| made_by_a_signer(record.record_type()))
+            .min_by(|one, other| canonical_order(one, other));
+        if let Some(record) = signed {
+            return Err(CopyError::Signed {
+                id,
+                name: record.name.clone(),
+                rtype: record.record_type(),
+            });
+        }
+        let records = one_lifetime(records);
+        let mut zone = Zone::compile_by(id, apex, records, Vec::new(), Rules::Copy)?;
+        let holding = |target: &Name<'_>| target.is_subdomain_of(&zone.apex).then_some(&zone);
+        let mut warnings = Vec::new();
+        alias_target_faults(&zone, holding, |fault| {
+            warnings.extend(ZoneWarning::of_target(fault));
+            ControlFlow::Continue(())
+        });
+        zone.warnings.extend(warnings);
+        Ok(Self { zone })
+    }
+
+    /// The zone that the copy answers from.
+    pub fn zone(&self) -> &Zone {
+        &self.zone
+    }
+
+    /// The zone that the copy answers from, which a set of zones takes.
+    pub fn into_zone(self) -> Zone {
+        self.zone
+    }
+}
+
+/// `records` with each record once by its identity, the first copy in its case and its place, and
+/// each set at the lowest lifetime of every record of it, a copy that goes included.
+fn one_lifetime(records: Vec<Record<'static>>) -> Vec<Record<'static>> {
+    let mut lowest: HashMap<(Vec<u8>, RecordType), Ttl> = HashMap::new();
+    for record in &records {
+        lowest
+            .entry((key_of(&record.name), record.record_type()))
+            .and_modify(|ttl| *ttl = (*ttl).min(record.ttl))
+            .or_insert(record.ttl);
+    }
+    let mut seen = HashSet::with_capacity(records.len());
+    records
+        .into_iter()
+        .filter(|record| seen.insert(record_key(record)))
+        .map(|mut record| {
+            if let Some(ttl) = lowest.get(&(key_of(&record.name), record.record_type())) {
+                record.ttl = *ttl;
+            }
+            record
+        })
+        .collect()
+}

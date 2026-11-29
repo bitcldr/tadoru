@@ -161,6 +161,25 @@ fn warning(warning: &ZoneWarning) -> usize {
         | ZoneWarning::EscapedCrlf { id: zone, file, .. } => {
             sum([id(zone), heap_block(file.capacity())])
         }
+        ZoneWarning::NoGlue { id: zone, cut } => sum([id(zone), cut.heap_bound()]),
+        ZoneWarning::TargetIsAlias {
+            id: zone,
+            name,
+            target,
+            ..
+        } => sum([id(zone), name.heap_bound(), target.heap_bound()]),
+        ZoneWarning::TargetBelowDname {
+            id: zone,
+            name,
+            target,
+            dname,
+            ..
+        } => sum([
+            id(zone),
+            name.heap_bound(),
+            target.heap_bound(),
+            dname.heap_bound(),
+        ]),
     }
 }
 

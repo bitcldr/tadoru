@@ -187,6 +187,49 @@ fn the_warnings_the_policy_the_overrides_and_a_stop_count() {
     assert!(more(&stopped, &base) >= 1_000, "a reason");
 }
 
+/// The warnings of a copy each count the names that they hold. Each warning is charged with its
+/// names about 200 octets long, against the same warning with names of 12 octets, so a warning that
+/// dropped one of its names from the charge would fall below the bound.
+#[test]
+fn the_warnings_of_a_copy_count_their_names() {
+    let long = |first: &str| {
+        let labels = vec!["a".repeat(60); 3].join(".");
+        Name::from_text(&format!("{first}.{labels}.home.arpa")).unwrap()
+    };
+    let short = |first: &str| Name::from_text(&format!("{first}.home.arpa")).unwrap();
+    let id = || ZoneId::new("home-arpa").unwrap();
+    let warnings = |name: &dyn Fn(&str) -> Name<'static>| {
+        [
+            ZoneWarning::NoGlue {
+                id: id(),
+                cut: name("c"),
+            },
+            ZoneWarning::TargetIsAlias {
+                id: id(),
+                name: name("n"),
+                rtype: dns_proto::RecordType::MX,
+                target: name("t"),
+            },
+            ZoneWarning::TargetBelowDname {
+                id: id(),
+                name: name("n"),
+                rtype: dns_proto::RecordType::MX,
+                target: name("t"),
+                dname: name("d"),
+            },
+        ]
+    };
+    let charged = |warning: &ZoneWarning| {
+        let mut warned = zone("");
+        warned.warnings = vec![warning.clone()];
+        warned.footprint()
+    };
+    for ((long, short), names) in warnings(&long).iter().zip(&warnings(&short)).zip([1, 2, 3]) {
+        let more = charged(long).saturating_sub(charged(short));
+        assert!(more >= names * 170, "{long}: {more}");
+    }
+}
+
 /// A map counts its capacity, not its entries: room for 10,000 names is charged though none is
 /// there. Compiling leaves such room where it moves names to the cuts.
 #[test]

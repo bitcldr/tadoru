@@ -34,6 +34,7 @@
 //! ```
 
 mod civil;
+mod copy;
 mod difference;
 mod differences;
 mod digest;
@@ -64,8 +65,10 @@ mod stub_set;
 pub mod testing;
 mod transfer;
 mod update;
+mod warning;
 mod witness;
 
+pub use copy::{Copy, CopyError};
 pub use difference::{DifferenceError, Owners};
 pub use differences::{DIFFERENCES_BUDGET, Differences, MAX_DIFFERENCES};
 pub use digest::ContentDigest;
@@ -111,6 +114,8 @@ pub use update::{
     Applied, Change, Ignored, MAX_UPDATE_RECORDS, NotesError, TimeChangeError, Times, TimesError,
     UpdateError,
 };
+pub use warning::ZoneWarning;
+pub(crate) use warning::more_lines;
 pub use witness::{
     Judgment, MovePlan, MoveReason, MoveStep, RowState, ThawStop, WitnessError, WitnessStop,
     Witnessed, is_inside_bound, thaw_reaches, thaws_past,
@@ -118,9 +123,12 @@ pub use witness::{
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use dns_proto::{LowercaseName, LowercaseSuffix, Name, RData, Record, RecordType, Soa, Ttl};
+
+use copy::Rules;
 
 /// How many zones an operator writes.
 ///
@@ -724,79 +732,6 @@ pub enum ZoneError {
     BuiltIn { apex: String },
 }
 
-/// Something in a zone that compiles but that an operator wants to know about.
-///
-/// The zone is served. The caller that reads the zone for an operator logs each warning, because
-/// this crate does no IO.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ZoneWarning {
-    /// A server of a cut that sits inside the cut and has no address in the zone. A resolver
-    /// reaches the cut through its other servers, and never through this one.
-    #[error(
-        "zone {id} delegates {cut} to {server}, which is inside it and has no address. A resolver \
-         cannot reach that server"
-    )]
-    Unreachable {
-        id: ZoneId,
-        cut: Name<'static>,
-        server: Name<'static>,
-    },
-    /// An SVCB or HTTPS record in AliasMode, priority 0, that holds keys. A client ignores them
-    /// (RFC 9460 section 2.4.2), and the section lets a reader of a zone file warn about them.
-    #[error(
-        "zone {id} holds a {rtype} record at {owner} in AliasMode with keys. A client ignores the \
-         keys of a record with priority 0"
-    )]
-    AliasKeys {
-        id: ZoneId,
-        owner: Name<'static>,
-        rtype: RecordType,
-    },
-    /// A master file of the zone's directory that no `$INCLUDE` reads. Its records are not served,
-    /// and a file that looks like part of the zone and is not misleads whoever reads the directory.
-    #[error("zone {id} holds the file {file}, and no $INCLUDE line reads it")]
-    Unread { id: ZoneId, file: String },
-    /// A master file of the zone that ends in a backslash that escapes nothing, on line `line`.
-    /// The reader drops it, as every build did, so the file keeps loading. A new text of
-    /// the file that keeps it is refused ([`Zone::check_new_text`]).
-    #[error(
-        "zone {id}: the file {file} ends on line {line} in a backslash that escapes nothing, so \
-         the server drops it. Remove it if it was not meant, or write \"\" for an empty word or \
-         \\\\ for a backslash. A new text of the file that keeps it is refused"
-    )]
-    DanglingEscape {
-        id: ZoneId,
-        file: String,
-        line: usize,
-    },
-    /// A master file of the zone with a backslash right before a CRLF line end on `lines` lines, the
-    /// first of them `line`. The backslash escapes the CR, and the word keeps it, as in
-    /// every build, so the file keeps loading. A new text of the file that keeps it is refused
-    /// ([`Zone::check_new_text`]).
-    #[error(
-        "zone {id}: the file {file} has a backslash right before a CRLF line end on line {line}{}, \
-         so the server keeps the CR in the word. Remove the backslash if it was not meant, or write \
-         \\013 for a CR. A new text of the file that keeps it is refused",
-        more_lines(.lines)
-    )]
-    EscapedCrlf {
-        id: ZoneId,
-        file: String,
-        line: usize,
-        lines: usize,
-    },
-}
-
-/// The words of a warning about the lines after the first one of `lines` lines, as ", and on 2
-/// more lines". None for one line.
-pub(crate) fn more_lines(lines: &usize) -> String {
-    match lines.saturating_sub(1) {
-        0 => String::new(),
-        1 => String::from(", and on 1 more line"),
-        more => format!(", and on {more} more lines"),
-    }
-}
-
 /// What the lookup found.
 ///
 /// Four answers rather than an `Option`, because NODATA and NXDOMAIN are different answers
@@ -1276,6 +1211,21 @@ fn check_alias_targets<'a>(
     zone: &'a Zone,
     holding: impl Fn(&Name<'_>) -> Option<&'a Zone>,
 ) -> Result<(), ZoneError> {
+    let mut first = Ok(());
+    alias_target_faults(zone, holding, |fault| {
+        first = Err(fault);
+        ControlFlow::Break(())
+    });
+    first
+}
+
+/// Each refusal of [`check_alias_targets`] in its order, to `found`, until it breaks. A copy of a
+/// transfer takes each as a warning.
+fn alias_target_faults<'a>(
+    zone: &'a Zone,
+    holding: impl Fn(&Name<'_>) -> Option<&'a Zone>,
+    mut found: impl FnMut(ZoneError) -> ControlFlow<()>,
+) {
     let mut owners: Vec<(&Vec<u8>, &Held)> = zone
         .names
         .iter()
@@ -1314,29 +1264,33 @@ fn check_alias_targets<'a>(
         }
         // An alias the zone holds at the target, or one that a wildcard makes for it.
         let key = key_of(target);
-        if holder.chain_alias(target).is_some() {
-            return Err(ZoneError::TargetIsAlias {
+        let fault = if holder.chain_alias(target).is_some() {
+            ZoneError::TargetIsAlias {
                 id: zone.id.clone(),
                 name: record.name.clone(),
                 rtype: record.record_type(),
                 target: target.clone(),
-            });
-        }
-        // The owner of a DNAME is no alias itself, only the names below it.
-        let dname = holder
-            .dname_at_or_above(target)
-            .filter(|dname| key_of(&dname.name) != key);
-        if let Some(dname) = dname {
-            return Err(ZoneError::TargetBelowDname {
+            }
+        } else {
+            // The owner of a DNAME is no alias itself, only the names below it.
+            let dname = holder
+                .dname_at_or_above(target)
+                .filter(|dname| key_of(&dname.name) != key);
+            let Some(dname) = dname else {
+                continue;
+            };
+            ZoneError::TargetBelowDname {
                 id: zone.id.clone(),
                 name: record.name.clone(),
                 rtype: record.record_type(),
                 target: target.clone(),
                 dname: dname.name.clone(),
-            });
+            }
+        };
+        if found(fault).is_break() {
+            return;
         }
     }
-    Ok(())
 }
 
 /// The target of `record` that the alias rule of [`check_alias_targets`] checks: the host of an NS,
@@ -1759,6 +1713,18 @@ impl Zone {
         records: Vec<Record<'static>>,
         anames: Vec<Aname>,
     ) -> Result<Self, ZoneError> {
+        Self::compile_by(id, apex, records, anames, Rules::File)
+    }
+
+    /// [`Zone::compile`] by `rules`. A copy of a transfer takes a cut that no resolver can follow
+    /// with a warning, where a zone file is refused.
+    fn compile_by(
+        id: ZoneId,
+        apex: Name<'static>,
+        records: Vec<Record<'static>>,
+        anames: Vec<Aname>,
+        rules: Rules,
+    ) -> Result<Self, ZoneError> {
         // An ANAME line counts as a record, as it does in the reader.
         if records.len() + anames.len() > MAX_RECORDS {
             return Err(ZoneError::TooManyRecords {
@@ -2020,7 +1986,7 @@ impl Zone {
             cuts,
             glue,
             warnings,
-        } = Self::cuts(&id, &apex, &mut names)?;
+        } = Self::cuts(&id, &apex, &mut names, rules)?;
         // A DS set left in `names` is at no cut, and the apex is none either.
         let misplaced = names
             .iter()
@@ -2246,12 +2212,14 @@ impl Zone {
     /// and the DS set go to the [`Cut`]. At or below it, the address records of a server that a
     /// cut of the zone names go to the glue, and anything else is refused.
     ///
-    /// A cut that no resolver can reach a server of is refused. A server inside a cut with no
-    /// address, beside a server a resolver can reach, is a warning.
+    /// A cut that no resolver can reach a server of is refused by the rules of a zone file, and is
+    /// a warning by those of a copy. A server inside a cut with no address, beside a server a
+    /// resolver can reach, is a warning.
     fn cuts(
         id: &ZoneId,
         apex: &Name<'static>,
         names: &mut HashMap<Vec<u8>, Held>,
+        rules: Rules,
     ) -> Result<Delegations, ZoneError> {
         let apex_key = key_of(apex);
         let owners: HashMap<Vec<u8>, Name<'static>> = names
@@ -2381,24 +2349,28 @@ impl Zone {
                 }
             }
         }
-        if let Some((_, cut)) = cuts
+        let mut unglued: Vec<(&Vec<u8>, &Cut)> = cuts
             .iter()
             .filter(|(key, _)| !reachable.contains(*key))
-            .min_by(|left, right| left.0.cmp(right.0))
-        {
-            return Err(ZoneError::NoGlue {
-                id: id.clone(),
-                cut: cut.name.clone(),
-            });
-        }
-        let warnings = unreached
-            .into_iter()
-            .map(|(cut, server)| ZoneWarning::Unreachable {
-                id: id.clone(),
-                cut,
-                server,
-            })
             .collect();
+        unglued.sort_unstable_by(|left, right| left.0.cmp(right.0));
+        let mut warnings = Vec::new();
+        for (_, cut) in unglued {
+            let (id, cut) = (id.clone(), cut.name.clone());
+            match rules {
+                Rules::File => return Err(ZoneError::NoGlue { id, cut }),
+                Rules::Copy => warnings.push(ZoneWarning::NoGlue { id, cut }),
+            }
+        }
+        warnings.extend(
+            unreached
+                .into_iter()
+                .map(|(cut, server)| ZoneWarning::Unreachable {
+                    id: id.clone(),
+                    cut,
+                    server,
+                }),
+        );
         Ok(Delegations {
             cuts,
             glue,
