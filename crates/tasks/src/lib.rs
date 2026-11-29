@@ -1,6 +1,6 @@
 //! The long-running tasks that keep the zones, the resolver and the cache current. The binary
 //! starts each task, gives it what it reads, and stops it. This crate names neither the listeners,
-//! ACME nor the API, and only the binary names this crate.
+//! ACME nor the API, and only the binary and `front` name this crate.
 
 pub mod aname;
 pub mod anchors;

@@ -1,6 +1,6 @@
 # The crates
 
-The Tadoru workspace has 22 crates and one binary, and each one has one job. The binary, `tadoru`, wires the crates
+The Tadoru workspace has 23 crates and one binary, and each one has one job. The binary, `tadoru`, wires the crates
 together. One more crate, `xtask`, holds the release tasks and is not part of the server. This page says what
 each crate holds.
 
@@ -33,6 +33,7 @@ plain bytes.
 | `crates/outbound`          | The proxy client of the requests of the server: direct, HTTP or SOCKS5, on one socket    |
 | `crates/console-files`     | The built web console: the checks, the types, the policy, the file a path names. Pure    |
 | `crates/tasks`             | The long-running tasks that keep the zones, the resolver and the cache current           |
+| `crates/front`             | Empty yet: the listeners, their certificates and secrets, the update check and ACME glue |
 | `crates/api`               | The management API, and the console files with its feature. It writes nothing itself     |
 | `tadoru`                   | The binary. It wires the crates together, runs, and carries the command line             |
 | `xtask`                    | The release tasks, run as `cargo xtask`. A tool of the repository: it ships nowhere      |
@@ -42,8 +43,12 @@ A pure crate does no input or output. It takes values in and gives values back.
 `crates/tasks` holds the tasks that run for as long as the server does: the ANAME flattening and the refresh of
 learned names, NOTIFY, the zone clock and the expiry sweep, the negative trust anchors and the trust anchors of the
 root, the cache snapshots, the applier of the RFC 2136 updates with the zone checkpoints, the record prune and the cut of the write-ahead log of the account store. The binary starts each
-one, gives it what it reads and stops it. No other crate depends on `tasks`, and it holds no listener and no route of
-the API.
+one, gives it what it reads and stops it. No crate but the binary and `crates/front` can depend on `tasks`, and it
+holds no listener and no route of the API.
+
+`crates/front` gets the listeners with their certificates and secrets, the update check and the glue of ACME. They
+live in the binary today, and move into the crate one part at a time. No crate but the binary can depend on
+`front`.
 
 ## What comes from a library
 

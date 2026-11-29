@@ -1,7 +1,8 @@
-//! The edges of the `tasks` crate. Only the binary names it, so no crate under the binary can reach
-//! it and no cycle can form. It names none of the crates of the listeners, ACME, the sources of the
-//! blocklists, the outbound routes, HTTP/3 and the console files, and it names `api` in its
-//! `[dev-dependencies]` alone, so a build of it builds neither the listeners, ACME nor the API. The
+//! The edges of the `tasks` crate. Only the binary and `front` name it, and it names neither, so no
+//! crate under them can reach it and no cycle can form. It names none of the crates of the
+//! listeners, ACME, the sources of the blocklists, the outbound routes, HTTP/3, the console files
+//! and `front`, and it names `api` in its `[dev-dependencies]` alone, so a build of it builds
+//! neither the listeners, ACME nor the API. The
 //! test reads the manifests of the workspace, in each table and under each `[target.*]`, and
 //! resolves a rename by `package =`, a path and an entry of `[workspace.dependencies]`.
 
@@ -13,13 +14,14 @@ use std::path::{Path, PathBuf};
 const WORKSPACE: &str = include_str!("../../../Cargo.toml");
 
 /// The crates that `tasks` names in no table.
-const REFUSED: [&str; 6] = [
+const REFUSED: [&str; 7] = [
     "server",
     "acme",
     "blocklist-sources",
     "outbound",
     "http3-quic",
     "console-files",
+    "front",
 ];
 
 /// The crate that `tasks` names in `[dev-dependencies]` alone.
@@ -151,11 +153,12 @@ fn tasks_names_no_listener_acme_or_api_in_a_build() {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
-/// Only `tadoru` names `tasks`, and it names it in `[dependencies]` and in `[dev-dependencies]`.
-/// The walk finds the other crates, so it reads what it claims to read. Break: add
-/// `tasks.workspace = true` to the manifest of `crates/pipeline`, and this fails.
+/// Only `tadoru` and `front` name `tasks`. The binary names it in `[dependencies]` and in
+/// `[dev-dependencies]`, and `front` in those two tables alone. The walk finds the other crates,
+/// so it reads what it claims to read. Break: add `tasks.workspace = true` to the manifest of
+/// `crates/pipeline`, or to the `[build-dependencies]` of `crates/front`, and this fails.
 #[test]
-fn only_the_binary_names_tasks() {
+fn only_the_binary_and_front_name_tasks() {
     let mut read = 0;
     for directory in members() {
         let manifest = std::fs::read_to_string(directory.join("Cargo.toml")).unwrap();
@@ -171,6 +174,22 @@ fn only_the_binary_names_tasks() {
         if name == "tasks" {
             continue;
         }
+        let tables: Vec<Table> = edges(&manifest, WORKSPACE, &directory)
+            .into_iter()
+            .filter(|(_, package)| package == "tasks")
+            .map(|(table, _)| table)
+            .collect();
+        if name == "front" {
+            // `front` names `tasks` once a module of it calls a helper of `tasks`, and then in the
+            // normal and the dev table alone.
+            assert!(
+                tables
+                    .iter()
+                    .all(|table| matches!(table, Table::Normal | Table::Dev)),
+                "front names tasks in {tables:?}"
+            );
+            continue;
+        }
         let named = names_tasks(&manifest, WORKSPACE, &directory);
         assert_eq!(
             named,
@@ -183,11 +202,6 @@ fn only_the_binary_names_tasks() {
             }
         );
         if name == "tadoru" {
-            let tables: Vec<Table> = edges(&manifest, WORKSPACE, &directory)
-                .into_iter()
-                .filter(|(_, package)| package == "tasks")
-                .map(|(table, _)| table)
-                .collect();
             assert_eq!(tables, [Table::Normal, Table::Dev]);
         }
     }
