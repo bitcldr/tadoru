@@ -243,7 +243,7 @@ impl Copy {
     /// its own lifetime, and not to the zone, whose sets hold the lowest lifetime. Then the records
     /// meet the rules of [`Copy::whole`], so a copy after an apply is the copy that a whole
     /// transfer of its records gives, and applying two runs one after the other gives the copy
-    /// that the two give in one apply.
+    /// that the two give in one apply, where the copy after the first apply is not refused.
     pub fn apply<'d>(
         &self,
         differences: impl IntoIterator<Item = &'d Difference>,
