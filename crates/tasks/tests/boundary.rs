@@ -142,6 +142,33 @@ fn members() -> Vec<PathBuf> {
     found
 }
 
+/// The fuzz workspaces of the repository: each `crates/*/fuzz` and `tadoru/fuzz` with a manifest.
+fn fuzz_workspaces() -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(root().join("crates"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("fuzz"))
+        .filter(|path| path.join("Cargo.toml").is_file())
+        .collect();
+    let binary = root().join("tadoru/fuzz");
+    if binary.join("Cargo.toml").is_file() {
+        found.push(binary);
+    }
+    found
+}
+
+/// The globs of `members` of the workspace are the ones that [`members`] walks.
+#[test]
+fn the_walk_reads_the_members_of_the_workspace() {
+    let workspace: toml::Table = WORKSPACE.parse().unwrap();
+    let globs: Vec<&str> = workspace["workspace"]["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(toml::Value::as_str)
+        .collect();
+    assert_eq!(globs, ["crates/*", "tadoru", "xtask"]);
+}
+
 /// The manifest of `tasks` names none of the refused crates, and `api` in `[dev-dependencies]`
 /// alone. Break: add `server.workspace = true` to `[dependencies]` of `crates/tasks/Cargo.toml`,
 /// or move `api` out of `[dev-dependencies]`, and this fails.
@@ -153,9 +180,9 @@ fn tasks_names_no_listener_acme_or_api_in_a_build() {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
-/// Only `tadoru` and `front` name `tasks`. The binary names it in `[dependencies]` and in
-/// `[dev-dependencies]`, and `front` in those two tables alone. The walk finds the other crates,
-/// so it reads what it claims to read. Break: add `tasks.workspace = true` to the manifest of
+/// Only `tadoru` and `front` name `tasks`, and no fuzz workspace does. The binary names it in
+/// `[dependencies]` and in `[dev-dependencies]`, and `front` in those two tables alone. The walk
+/// finds the other crates, so it reads what it claims to read. Break: add `tasks.workspace = true` to the manifest of
 /// `crates/pipeline`, or to the `[build-dependencies]` of `crates/front`, and this fails.
 #[test]
 fn only_the_binary_and_front_name_tasks() {
@@ -206,6 +233,17 @@ fn only_the_binary_and_front_name_tasks() {
         }
     }
     assert!(read > 15, "read {read} manifests, so the walk is wrong");
+    let fuzz = fuzz_workspaces();
+    assert!(fuzz.len() > 10, "read {} fuzz workspaces", fuzz.len());
+    for directory in fuzz {
+        let manifest = std::fs::read_to_string(directory.join("Cargo.toml")).unwrap();
+        // A fuzz workspace is a workspace of its own, whose entries do not inherit from the root.
+        assert!(
+            !names_tasks(&manifest, "[workspace]\n", &directory),
+            "{} names tasks",
+            directory.display()
+        );
+    }
 }
 
 /// Each refused edge fails, in each of eight forms that a manifest can hide it in: a plain table,

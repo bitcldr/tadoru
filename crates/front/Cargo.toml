@@ -20,7 +20,8 @@ toml.workspace = true
 [features]
 # The fixtures that the tests of the binary use. A hook needs debug assertions too. A fixture can
 # name normal dependencies alone, because the binary builds this crate as a library, without its
-# dev-dependencies, so the feature turns on the optional ones that the fixtures name.
+# dev-dependencies, so the feature turns on the optional ones that the fixtures name. It turns
+# on none yet.
 test-support = []
 
 [lints]
