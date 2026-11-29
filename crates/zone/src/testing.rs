@@ -31,19 +31,10 @@ thread_local! {
 /// ([`Zone::transferable`]), by its identity, the owner in any case, the type and the canonical
 /// data, in its exact form. A set holds each record once by its identity, so the copy does too.
 /// Two copies are equal where they hold the same records in the same exact forms.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Secondary {
     records: Records,
 }
-
-impl PartialEq for Secondary {
-    fn eq(&self, other: &Self) -> bool {
-        let forms = |copy: &Self| copy.records.iter().map(wire_form).collect::<Vec<_>>();
-        forms(self) == forms(other)
-    }
-}
-
-impl Eq for Secondary {}
 
 impl Secondary {
     /// The copy of `zone` that a whole transfer gives.

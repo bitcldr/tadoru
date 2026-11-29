@@ -1085,6 +1085,90 @@ fn the_records_after_an_apply_meet_the_rules_of_a_copy() {
     );
 }
 
+/// The data and the lifetime of each record of a set.
+type Lifetimes = Vec<(String, u32)>;
+
+/// The data and the lifetime of each A record at `owner` that the copy holds as the
+/// primary sent it, and of each that its zone serves, each sorted.
+fn lifetimes(copy: &Copy, owner: &str) -> (Lifetimes, Lifetimes) {
+    let owner = name(owner);
+    let of = |records: Vec<&Record<'static>>| {
+        let mut found: Vec<(String, u32)> = records
+            .into_iter()
+            .filter(|record| record.name == owner && record.record_type() == RecordType::A)
+            .map(|record| (record.rdata.to_string(), record.ttl.seconds()))
+            .collect();
+        found.sort();
+        found
+    };
+    (
+        of(copy.received().collect()),
+        of(copy.zone().holds().collect()),
+    )
+}
+
+fn pairs(list: &[(&str, u32)]) -> Lifetimes {
+    list.iter()
+        .map(|(data, ttl)| (String::from(*data), *ttl))
+        .collect()
+}
+
+/// A whole transfer of two records of one set at 300 and 60, then a difference that deletes the
+/// one at 60: the copy is the whole copy of the one at 300, and serves it at 300. The copy keeps
+/// each record at the lifetime that the primary sent, and its zone serves the set at the lowest.
+#[test]
+fn a_difference_applies_to_the_lifetimes_that_the_primary_sent() {
+    let copy = whole("www 300 IN A 192.0.2.1\nwww 60 IN A 192.0.2.2\n").unwrap();
+    assert_eq!(
+        lifetimes(&copy, "www.home.arpa"),
+        (
+            pairs(&[("192.0.2.1", 300), ("192.0.2.2", 60)]),
+            pairs(&[("192.0.2.1", 60), ("192.0.2.2", 60)]),
+        )
+    );
+    let applied = copy
+        .apply([&change(1, 2, &["www 60 IN A 192.0.2.2"], &[])])
+        .unwrap();
+    let after = Copy::whole(
+        id(),
+        apex(),
+        read(&format!(
+            "{}www 300 IN A 192.0.2.1\n",
+            HOME.replace("admin 1", "admin 2")
+        )),
+    )
+    .unwrap();
+    assert_eq!(applied, after);
+    assert_eq!(
+        lifetimes(&applied, "www.home.arpa"),
+        (pairs(&[("192.0.2.1", 300)]), pairs(&[("192.0.2.1", 300)]))
+    );
+}
+
+/// Two applies one after the other give the copy that one apply of both gives, the lifetimes
+/// that the primary sent included.
+#[test]
+fn two_applies_give_the_copy_of_one() {
+    let copy = whole("www 300 IN A 192.0.2.1\nwww 60 IN A 192.0.2.2\n").unwrap();
+    let first = change(1, 2, &[], &["www 30 IN A 192.0.2.3"]);
+    let second = change(
+        2,
+        3,
+        &["www 30 IN A 192.0.2.3", "www 60 IN A 192.0.2.2"],
+        &["www 3600 IN A 192.0.2.4"],
+    );
+    let stepped = copy.apply([&first]).unwrap().apply([&second]).unwrap();
+    let once = copy.apply([&first, &second]).unwrap();
+    assert_eq!(stepped, once);
+    assert_eq!(
+        lifetimes(&once, "www.home.arpa"),
+        (
+            pairs(&[("192.0.2.1", 300), ("192.0.2.4", 3600)]),
+            pairs(&[("192.0.2.1", 300), ("192.0.2.4", 300)]),
+        )
+    );
+}
+
 /// The first fault ends the apply: a later difference that would fail otherwise is not reached,
 /// and the fault names the place of the first.
 #[test]
@@ -1149,7 +1233,8 @@ fn the_words_of_each_fault_of_an_apply() {
 /// the differences, each a byte of its older SOA, its steps, and its deleted and added records.
 /// A record added, a chain, a first serial elsewhere, a gap, an older SOA with other fields, a
 /// deletion and an addition that are faults, a change of a lifetime, a record that a signer makes,
-/// data below a cut, and a serial that wraps. Written by
+/// data below a cut, a serial that wraps, and a deletion of the record at 60 of a set at two
+/// lifetimes, after which the set serves at 300. Written by
 /// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer here.
 #[test]
 fn seeds_for_the_copy_apply_target() {
@@ -1176,6 +1261,7 @@ fn seeds_for_the_copy_apply_target() {
         ("signed", [&[0, 2, 0, 0, 1, 0][..], &rrsig].concat()),
         ("below-cut", [&[0, 2, 0, 0, 1, 0][..], &below_cut].concat()),
         ("wrap", vec![1, 0x82, 255, 0, 0, 2, 255, 0, 0]),
+        ("received", vec![0, 2, 0, 1, 2, 8, 0]),
     ];
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/copy_apply");
     for (label, bytes) in seeds {

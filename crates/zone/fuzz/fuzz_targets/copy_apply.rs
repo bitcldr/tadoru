@@ -8,7 +8,9 @@
 //! section 6.2, without the lifetime), and the serial of the copy.
 //!
 //! The input is bytes that the target reads one at a time, and an input that runs out ends there.
-//! The first byte picks one of the zones of `ZONES`. Then up to six differences follow, each:
+//! The first byte picks one of the zones of `ZONES`, whose records the target reads from their
+//! lines itself, so the copy and the model start from the records that a primary sent, one set at
+//! two lifetimes among them. Then up to six differences follow, each:
 //!
 //! - a byte of the older SOA: 0 mod 7 moves its serial past the serial of the copy by 1 and the
 //!   next byte, 1 mod 7 changes its refresh field, else it is the SOA of the copy. Bit 0x80 gives
@@ -35,8 +37,14 @@
 //!   same place: a first serial that is not the copy, a gap, a deleted record that the copy does
 //!   not hold, or an added record that it holds, the record by its identity.
 //! - Where the model takes every difference, `Copy::apply` gives what `Copy::whole` gives for the
-//!   records of the model: the same refusal, or a copy of the same records. That copy holds the
-//!   records of the model, octet for octet, with each set at the lowest lifetime of its records.
+//!   records of the model: the same refusal, or the same copy. That copy holds the records of the
+//!   model as it received them, octet for octet, and its zone holds them with each set at the
+//!   lowest lifetime of its records.
+//! - Where the model takes every difference and each added record is an A, AAAA or TXT record at
+//!   an owner of `PLAIN`, and no deleted record is an NS record of the apex, the apply takes them.
+//! - Each difference applied in its own call gives the copy that one apply of all of them gives,
+//!   where each call takes its difference. Where one apply takes them all, a call can only fail
+//!   for a rule of a copy, which the records between two differences can break.
 //!
 //! The seeds come from `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`.
 
@@ -49,17 +57,22 @@ use libfuzzer_sys::fuzz_target;
 use dns_proto::text::Word;
 use dns_proto::transfer::Difference;
 use dns_proto::{Class, Name, RData, Record, RecordType, Serial, Ttl};
+use zone::ZoneId;
 use zone::copy::{Copy, CopyApplyError};
-use zone::{Zone, ZoneId};
 
 /// The zones that the first byte picks.
 const ZONES: [&str; 2] = [
-    "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n\
-     www IN A 192.0.2.10\nwww IN A 192.0.2.11\nh1 IN TXT \"one\"\nc1 IN CNAME www\n\
-     s1 IN NS ns.s1\nns.s1 IN A 192.0.2.53\nd1 IN DNAME example.net.\n@ IN MX 10 mail\n\
-     mail IN A 192.0.2.25\n*.w1 IN TXT \"wild\"\n",
-    "$TTL 60\n@ IN SOA ns admin 4294967290 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n",
+    "@ 300 IN SOA ns admin 1 3600 600 604800 300\n@ 300 IN NS ns\nns 300 IN A 192.0.2.1\n\
+     www 300 IN A 192.0.2.10\nwww 60 IN A 192.0.2.11\nh1 300 IN TXT \"one\"\n\
+     c1 300 IN CNAME www\ns1 300 IN NS ns.s1\nns.s1 300 IN A 192.0.2.53\n\
+     d1 300 IN DNAME example.net.\n@ 300 IN MX 10 mail\nmail 300 IN A 192.0.2.25\n\
+     *.w1 300 IN TXT \"wild\"\n",
+    "@ 60 IN SOA ns admin 4294967290 3600 600 604800 300\n@ 60 IN NS ns\nns 60 IN A 192.0.2.1\n",
 ];
+
+/// The owners where a drawn A, AAAA or TXT record breaks no rule of a zone: no alias, cut or
+/// DNAME is at them or above them.
+const PLAIN: [&str; 7] = ["home.arpa", "www", "WWW", "h1", "mail", "Mail", "new"];
 
 /// The owners of a drawn record, below home.arpa: names of the zones, two in another case, a name
 /// below a cut, one below a DNAME, a wildcard and a new name.
@@ -117,9 +130,41 @@ fn identity(record: &Record<'_>) -> Vec<u8> {
 
 fn owner(text: &str) -> Name<'static> {
     match text {
-        "home.arpa" => apex(),
+        "home.arpa" | "@" => apex(),
         _ => Name::from_text(&format!("{text}.home.arpa")).expect("an owner"),
     }
+}
+
+/// The records of a seeded zone, read here from its lines of the owner, the lifetime, the class,
+/// the type and the words of the data, and not by the reader of a master file.
+fn seeded(text: &str) -> Vec<Record<'static>> {
+    text.lines()
+        .map(|line| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let rtype = RecordType::parse(words[3]).expect("a type");
+            let data: Vec<Word> = words[4..]
+                .iter()
+                .map(
+                    |word| match word.strip_prefix('"').and_then(|w| w.strip_suffix('"')) {
+                        Some(inner) => Word::new(inner, true),
+                        None => Word::new(*word, false),
+                    },
+                )
+                .collect();
+            let rdata = RData::from_text(rtype, &data, &apex()).expect("the data of a seed");
+            let ttl = Ttl::new(words[1].parse().expect("a lifetime")).expect("a lifetime");
+            Record::new(owner(words[0]), Class::IN, ttl, rdata)
+        })
+        .collect()
+}
+
+/// Whether `record` is an A, AAAA or TXT record at an owner of `PLAIN`, which a copy always takes.
+fn plain(record: &Record<'_>) -> bool {
+    let simple = matches!(
+        record.record_type(),
+        RecordType::A | RecordType::AAAA | RecordType::TXT
+    );
+    simple && PLAIN.iter().any(|text| record.name == owner(text))
 }
 
 /// A drawn record, or `None` where the bytes run out.
@@ -227,17 +272,15 @@ enum Fault {
 }
 
 impl Model {
-    fn of(copy: &Copy) -> Self {
-        let held = copy
-            .zone()
-            .holds()
+    fn of(records: &[Record<'static>]) -> Self {
+        let held = records
+            .iter()
             .map(|record| (identity(record), record.clone()))
             .collect::<BTreeMap<_, _>>();
-        let soa = copy
-            .zone()
-            .holds()
+        let soa = records
+            .iter()
             .find(|record| record.record_type() == RecordType::SOA)
-            .expect("a copy holds its SOA")
+            .expect("a seed holds its SOA")
             .clone();
         Self { held, soa }
     }
@@ -390,19 +433,30 @@ fn difference(bytes: &mut Bytes<'_>, model: &Model) -> Option<Difference> {
     Difference::new(older, newer, deleted, added).ok()
 }
 
+/// The exact forms of `records`, sorted.
+fn exact(records: impl Iterator<Item = Record<'static>>) -> Vec<Vec<u8>> {
+    let mut forms: Vec<Vec<u8>> = records
+        .map(|record| {
+            let mut out = Vec::new();
+            record.write(&mut out).expect("a record that fits");
+            out
+        })
+        .collect();
+    forms.sort_unstable();
+    forms
+}
+
 fuzz_target!(|data: &[u8]| {
     let mut bytes = Bytes(data);
     let Some(pick) = bytes.next() else {
         return;
     };
     let id = ZoneId::new("home-arpa").expect("an id");
-    let zone = Zone::read(id.clone(), apex(), ZONES[usize::from(pick) % ZONES.len()])
-        .expect("a seeded zone");
-    let copy = Copy::whole(id.clone(), apex(), zone.holds().cloned().collect())
-        .expect("a seeded zone is a copy");
+    let records = seeded(ZONES[usize::from(pick) % ZONES.len()]);
+    let copy = Copy::whole(id.clone(), apex(), records.clone()).expect("a seeded zone is a copy");
     // The model after each difference that it takes, so that the next one is drawn over the copy
     // that the apply holds there. After its first fault it keeps the copy before that difference.
-    let mut model = Model::of(&copy);
+    let mut model = Model::of(&records);
     let mut fault = None;
     let mut differences = Vec::new();
     while differences.len() < 6 {
@@ -419,14 +473,44 @@ fuzz_target!(|data: &[u8]| {
         differences.push(next);
     }
     let applied = copy.apply(&differences);
+
+    // Each difference in its own call gives the copy of all of them in one, where each step takes
+    // it. Where one apply takes them all, a step can only fail for a rule of a copy, which the
+    // records between two differences can break.
+    let stepped = differences
+        .iter()
+        .try_fold(copy.clone(), |held, difference| held.apply([difference]));
+    match (&stepped, &applied) {
+        (Ok(stepped), applied) => assert_eq!(Some(stepped), applied.as_ref().ok()),
+        (Err(CopyApplyError::Refused(_)), Ok(_)) | (Err(_), Err(_)) => {}
+        (Err(error), Ok(_)) => panic!("one step failed with {error}, and the run applied"),
+    }
+
+    // A run of plain records, which deletes no NS record of the apex, always applies where the
+    // model takes it.
+    let plain_run = differences.iter().all(|difference| {
+        difference.added().iter().all(plain)
+            && !difference
+                .deleted()
+                .iter()
+                .any(|record| record.record_type() == RecordType::NS && record.name == apex())
+    });
+
     match (fault, applied) {
         (Some(fault), Err(error)) => assert!(same(&fault, &error), "{fault:?} against {error}"),
         (Some(fault), Ok(_)) => panic!("the apply took the fault {fault:?}"),
         (None, applied) => {
             let records = model.records();
+            if plain_run {
+                assert!(applied.is_ok(), "a plain run refused: {applied:?}");
+            }
             match (Copy::whole(id, apex(), records.clone()), applied) {
                 (Ok(whole), Ok(applied)) => {
-                    assert_eq!(applied.zone().transferable(), whole.zone().transferable());
+                    assert_eq!(applied, whole);
+                    assert_eq!(
+                        exact(applied.received().cloned()),
+                        exact(records.iter().cloned())
+                    );
                     assert_eq!(applied.zone().transferable(), lowered(&records));
                 }
                 (Err(refused), Err(CopyApplyError::Refused(error))) => {

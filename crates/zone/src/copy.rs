@@ -10,11 +10,12 @@
 //!    refused whole. This build has no answer path for the proofs of a signed zone, and a copy
 //!    that served without them gives a validator answers that it reads as bogus. The reader of a
 //!    master file refuses those types too, so such a copy could not be written as a master file.
-//! 3. Each set, one owner and one type, takes the lowest lifetime of its records (RFC 2181 section
-//!    5.2), and each record is held once by its identity: the owner in any case, the type and the
-//!    data in canonical form (RFC 4034 section 6.2). A lifetime is a number of 31 bits, and
-//!    `dns_proto::Ttl` reads a lifetime with the top bit set as 0 (RFC 2181 section 8), so no
-//!    copy holds one.
+//! 3. Each record is held once by its identity: the owner in any case, the type and the data in
+//!    canonical form (RFC 4034 section 6.2). The copy keeps each as the primary sent it, at its own
+//!    lifetime ([`Copy::received`]), and in the zone that it serves each set, one owner and one
+//!    type, takes the lowest lifetime of its records (RFC 2181 section 5.2). A lifetime is a
+//!    number of 31 bits, and `dns_proto::Ttl` reads a lifetime with the top bit set as 0 (RFC 2181
+//!    section 8), so no copy holds one.
 //! 4. The rules of a zone file that decide what an answer holds refuse the copy, each with the
 //!    first record that breaks it, as the compile of a zone file names it: no SOA or two, no NS at
 //!    the apex, two CNAME records at a name or a CNAME beside other data, data at a cut other than
@@ -39,12 +40,13 @@
 //! that this server sends and the secondary that takes them hold one rule.
 
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::ops::ControlFlow;
 
 use dns_proto::transfer::Difference;
 use dns_proto::{Class, Name, Record, RecordType, Serial, Ttl};
 
+use crate::digest::wire_form;
 use crate::master::not_record_data;
 use crate::{
     RecordKey, Zone, ZoneError, ZoneId, ZoneWarning, alias_target_faults, canonical_data,
@@ -70,10 +72,14 @@ pub(crate) enum Rules {
 }
 
 /// The copy of a zone that a secondary holds: the records of a transfer, built by the rules of a
-/// copy (the module documentation). [`Copy::zone`] is the zone that it answers from.
+/// copy (the module documentation). [`Copy::zone`] is the zone that it answers from, each set at
+/// the lowest lifetime of its records. [`Copy::received`] is each record as the primary sent it,
+/// once by its identity, at its own lifetime. A difference of the primary applies to those, so
+/// the copy goes on matching its primary, and the zone is built from them again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Copy {
     zone: Zone,
+    received: Records,
 }
 
 /// Why [`Copy::whole`] refused the records of a transfer.
@@ -194,8 +200,9 @@ impl Copy {
                 rtype: record.record_type(),
             });
         }
-        let records = in_canonical_order(one_lifetime(records));
-        let mut zone = Zone::compile_by(id, apex, records, Vec::new(), Rules::Copy)?;
+        let received = received(records);
+        let served = in_canonical_order(lowered(received.values()));
+        let mut zone = Zone::compile_by(id, apex, served, Vec::new(), Rules::Copy)?;
         let holding = |target: &Name<'_>| target.is_subdomain_of(&zone.apex).then_some(&zone);
         let mut warnings = Vec::new();
         alias_target_faults(&zone, holding, |fault| {
@@ -212,7 +219,14 @@ impl Copy {
             });
             zone.warnings.shrink_to_fit();
         }
-        Ok(Self { zone })
+        let serial = zone.soa.serial;
+        Ok(Self {
+            zone,
+            received: Records {
+                held: received,
+                serial,
+            },
+        })
     }
 
     /// The copy after `differences`, the differences of an IXFR answer, applied in order (RFC
@@ -223,13 +237,18 @@ impl Copy {
     /// the owner in any case, the type and the data in canonical form (RFC 4034 section 6.2). The
     /// lifetime is no part of a record, so a deletion takes a record at any lifetime, and a record
     /// in both lists of one difference is a change of its lifetime or of its case. The first fault
-    /// ends the apply, and the copy stays as it was. Then the records meet the rules of
-    /// [`Copy::whole`], so a copy after an apply holds what a whole transfer of its records gives.
+    /// ends the apply, and the copy stays as it was.
+    ///
+    /// The differences apply to the records as the primary sent them ([`Copy::received`]), each at
+    /// its own lifetime, and not to the zone, whose sets hold the lowest lifetime. Then the records
+    /// meet the rules of [`Copy::whole`], so a copy after an apply is the copy that a whole
+    /// transfer of its records gives, and applying two runs one after the other gives the copy
+    /// that the two give in one apply.
     pub fn apply<'d>(
         &self,
         differences: impl IntoIterator<Item = &'d Difference>,
     ) -> Result<Self, CopyApplyError> {
-        let mut records = Records::of(&self.zone);
+        let mut records = self.received.clone();
         for (at, difference) in differences.into_iter().enumerate() {
             records.apply(at, difference)?;
         }
@@ -238,6 +257,12 @@ impl Copy {
             self.zone.apex.clone(),
             records.into_records(),
         )?)
+    }
+
+    /// Each record of the copy as the primary sent it, once by its identity, at its own lifetime,
+    /// in the order of the identities. The SOA record is among them.
+    pub fn received(&self) -> impl Iterator<Item = &Record<'static>> {
+        self.received.held.values()
     }
 
     /// The zone that the copy answers from.
@@ -253,15 +278,33 @@ impl Copy {
 
 /// The records of a copy by their identity, each in the form in which it came, and the serial of
 /// its SOA record: what the strict apply of differences works on. [`Copy::apply`] and the strict
-/// apply of the tests share it, so both hold one rule.
+/// apply of the tests share it, so both hold one rule. Two are equal where they hold the same
+/// records in the same exact forms, the case of each name and the lifetime included.
 #[derive(Debug, Clone)]
 pub(crate) struct Records {
     held: BTreeMap<RecordKey, Record<'static>>,
     serial: Serial,
 }
 
+impl PartialEq for Records {
+    fn eq(&self, other: &Self) -> bool {
+        self.serial == other.serial
+            && self.held.len() == other.held.len()
+            && self
+                .held
+                .iter()
+                .zip(&other.held)
+                .all(|((key, one), (other_key, other))| {
+                    key == other_key && wire_form(one) == wire_form(other)
+                })
+    }
+}
+
+impl Eq for Records {}
+
 impl Records {
     /// The records that `zone` serves, its SOA record among them.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pub(crate) fn of(zone: &Zone) -> Self {
         Self {
             held: zone
@@ -350,21 +393,36 @@ fn in_canonical_order(records: Vec<Record<'static>>) -> Vec<Record<'static>> {
     keyed.into_iter().map(|(_, record)| record).collect()
 }
 
-/// `records` with each record once by its identity, the first copy in its case and its place, and
-/// each set at the lowest lifetime of every record of it, a copy that goes included.
-fn one_lifetime(records: Vec<Record<'static>>) -> Vec<Record<'static>> {
+/// `records` once by their identity, each in the case and the place of its first copy, at the
+/// lowest lifetime of its copies, as the reader of a transfer merges two copies of one record.
+fn received(records: Vec<Record<'static>>) -> BTreeMap<RecordKey, Record<'static>> {
+    let mut held: BTreeMap<RecordKey, Record<'static>> = BTreeMap::new();
+    for record in records {
+        match held.entry(record_key(&record)) {
+            Entry::Vacant(place) => {
+                place.insert(record);
+            }
+            Entry::Occupied(mut place) => {
+                let kept = place.get_mut();
+                kept.ttl = kept.ttl.min(record.ttl);
+            }
+        }
+    }
+    held
+}
+
+/// `records` with each set, one owner and one type, at the lowest lifetime of its records.
+fn lowered<'r>(records: impl Iterator<Item = &'r Record<'static>> + Clone) -> Vec<Record<'static>> {
     let mut lowest: HashMap<(Vec<u8>, RecordType), Ttl> = HashMap::new();
-    for record in &records {
+    for record in records.clone() {
         lowest
             .entry((key_of(&record.name), record.record_type()))
             .and_modify(|ttl| *ttl = (*ttl).min(record.ttl))
             .or_insert(record.ttl);
     }
-    let mut seen = HashSet::with_capacity(records.len());
     records
-        .into_iter()
-        .filter(|record| seen.insert(record_key(record)))
-        .map(|mut record| {
+        .map(|record| {
+            let mut record = record.clone();
             if let Some(ttl) = lowest.get(&(key_of(&record.name), record.record_type())) {
                 record.ttl = *ttl;
             }

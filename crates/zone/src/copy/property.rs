@@ -61,7 +61,8 @@ fn transferred(zone: &Zone, draw: &mut Draw) -> Vec<Record<'static>> {
 }
 
 /// For each seeded zone that the reader of a master file takes, the copy of its records holds the
-/// records of the zone, octet for octet, and the same digest. Its warnings are those of the zone,
+/// records of the zone, octet for octet, as it received them and as it serves them, and the same
+/// digest. Its warnings are those of the zone,
 /// and one for each target that is an alias where the check of the targets refuses the zone.
 #[test]
 fn a_zone_that_a_file_takes_builds_to_the_same_records_as_a_copy() {
@@ -84,6 +85,9 @@ fn a_zone_that_a_file_takes_builds_to_the_same_records_as_a_copy() {
             "seed {seed}"
         );
         assert_eq!(copy.zone().digest(), zone.digest(), "seed {seed}");
+        let mut received: Vec<Vec<u8>> = copy.received().map(crate::digest::wire_form).collect();
+        received.sort_unstable();
+        assert_eq!(received, zone.transferable(), "seed {seed}");
         let warnings = copy.zone().warnings();
         match zone.check_targets() {
             Ok(()) => assert_eq!(warnings, zone.warnings(), "seed {seed}"),
