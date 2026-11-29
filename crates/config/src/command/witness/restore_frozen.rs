@@ -244,14 +244,13 @@ pub fn frozen_past_restore(
             why,
         };
         let path = zones_dir.join(id.as_str()).join(zone_store::journal::FILE);
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+        // Through held directories, so a link, a named pipe or a file past the bound of a journal
+        // at the place does not say, and no read waits on it.
+        let bytes = match zone_store::journal::held::read(state_root, id) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => continue,
             Err(error) => {
-                refused.push(unread(format!(
-                    "{} cannot be read: {error}",
-                    path.display()
-                )));
+                refused.push(unread(error.to_string()));
                 continue;
             }
         };

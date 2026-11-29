@@ -167,6 +167,8 @@ mod restore_credentials;
 mod restore_era;
 /// The frozen journals here held to the rows of the serial witness after a restore.
 mod restore_frozen;
+/// A place of a journal here that cannot be read, which refuses a restore without a wait.
+mod restore_journal_place;
 mod restore_ledger;
 /// A restore and the MAC of its archive.
 mod restore_mac;

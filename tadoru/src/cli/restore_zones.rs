@@ -71,14 +71,30 @@ fn frozen_lines(classified: Result<Classified, String>, restored: &Restored) -> 
         .collect()
 }
 
-/// The running revision of `manager`, and how a restore takes each frozen journal of its state
-/// root ([`config::StoppedHandle::frozen_at_restore`]).
-fn classify(manager: &ConfigManager) -> Result<Classified, config::CommandError> {
+/// The running revision of `manager`, and how a restore takes each frozen journal `journals` of its
+/// state root ([`config::StoppedHandle::frozen_at_restore`]).
+fn classify(
+    manager: &ConfigManager,
+    journals: Vec<(zone::ZoneId, zone_store::journal::FrozenJournal)>,
+) -> Result<Classified, config::CommandError> {
     let running = manager
         .generations()
         .current()
         .map_err(config::CommandError::Invalid)?;
-    Ok((running, manager.stopped().frozen_at_restore()?))
+    Ok((running, manager.stopped().frozen_at_restore(journals)?))
+}
+
+/// The refusal of a restore where a place of a journal of the state root cannot be read, as
+/// `unread` says: a link, anything but a regular file, a file past the bound of a journal, or a
+/// read that fails. Such a place can hold a freeze, so the restore is refused rather than judge
+/// the state root without it.
+fn unread_refusal(unread: &dyn std::fmt::Display) -> String {
+    format!(
+        "a journal here cannot be judged: {unread}. A restore reads each journal of the state root \
+         to see whether it ends in a freeze, and it reads only a regular file within the bound of a \
+         journal, through no link. Put the journal file itself in that place, or move away what \
+         stands there where it is no journal"
+    )
 }
 
 /// How the dry run of a restore judges the frozen journals of the state root.
@@ -103,7 +119,8 @@ pub(super) enum Judged<'a> {
 /// refuse is named from its file with words that say so, and none with the warning that the restore
 /// goes on. The refusals come first, so "above" holds. Where the dry run could not write its copy
 /// of the ledger, each journal is named from its file with words that say the dry run could not
-/// judge it.
+/// judge it. Where a place of a journal cannot be read ([`unread_refusal`]), it names the refusal
+/// of the run with `--yes` alone, since that place can hold a freeze of any zone.
 pub(super) fn frozen_preview(
     roots: &Roots,
     judged: Judged<'_>,
@@ -111,20 +128,31 @@ pub(super) fn frozen_preview(
     staged: &state::backup::Staged,
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
-    let journals = zone_store::journal::frozen_zones(&roots.state.path);
-    if journals.is_empty() {
-        return Ok(());
-    }
     let say = |report: &mut dyn std::io::Write, line: &str| {
         writeln!(report, "{line}").map_err(|error| format!("the preview failed: {error}"))
     };
+    let journals = match zone_store::journal::frozen_zones(&roots.state.path) {
+        Ok(journals) => journals,
+        Err(unread) => {
+            return say(
+                report,
+                &format!(
+                    "with --yes, this restore is refused: {}",
+                    unread_refusal(&unread)
+                ),
+            );
+        }
+    };
+    if journals.is_empty() {
+        return Ok(());
+    }
     let serials: Vec<(zone::ZoneId, Serial)> = journals
-        .into_iter()
+        .iter()
         .filter(|(zone, _)| !refused.contains(zone))
         .map(|(zone, journal)| {
             let (zone_store::journal::FrozenJournal::Whole(freeze)
             | zone_store::journal::FrozenJournal::Damaged(freeze)) = journal;
-            (zone, freeze.serial)
+            (zone.clone(), freeze.serial)
         })
         .collect();
     let unjudged = |zone: &zone::ZoneId, serial: Serial| {
@@ -166,7 +194,7 @@ pub(super) fn frozen_preview(
         )
     };
     let classified = ConfigManager::open_beside_ledger_at(roots, ledger)
-        .and_then(|manager| classify(&manager))
+        .and_then(|manager| classify(&manager, journals))
         .map_err(|error| here(error.to_string()));
     let lines: Vec<FrozenLine> = frozen_lines(classified, &restored_of(staged))
         .into_iter()
@@ -541,17 +569,20 @@ pub(super) fn restored_zones(
 /// warning on `report`, which says that the restore goes on. A refusal writes no warning, so no
 /// line says that a refused restore goes on. It opens the state root beside its owner
 /// ([`ConfigManager::open_beside`]), so it sweeps no staging directory and records no first boot.
-/// The opening of `control.sqlite` can apply a migration, which the restore then replaces.
+/// The opening of `control.sqlite` can apply a migration, which the restore then replaces. A place
+/// of a journal that cannot be read refuses the restore ([`unread_refusal`]).
 pub(super) fn frozen_at_restore(
     roots: &Roots,
     staged: &state::backup::Staged,
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
-    if zone_store::journal::frozen_zones(&roots.state.path).is_empty() {
+    let journals = zone_store::journal::frozen_zones(&roots.state.path)
+        .map_err(|unread| unread_refusal(&unread))?;
+    if journals.is_empty() {
         return Ok(());
     }
     let classified = ConfigManager::open_beside(roots)
-        .and_then(|manager| classify(&manager))
+        .and_then(|manager| classify(&manager, journals))
         .map_err(|error| error.to_string());
     let lines = frozen_lines(classified, &restored_of(staged));
     if let Some(refusal) = lines.iter().find(|frozen| frozen.refuses) {

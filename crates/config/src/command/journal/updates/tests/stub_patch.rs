@@ -671,13 +671,13 @@ fn a_rollback_of_a_stub_with_no_journal_lands() {
 #[test]
 fn a_restore_over_a_frozen_stub_reads_it_as_a_stub() {
     let (_dir, manager, _live) = frozen_stub();
-    let held = manager.stopped().frozen_at_restore().unwrap();
+    let held = super::thaws::at_restore(&manager);
     assert!(
         matches!(held.as_slice(), [(id, zone_store::journal::FrozenAtRestore::HeldStub(_))] if *id == example_test()),
         "{held:?}"
     );
     submitted(&manager, "drop", delete("zone.toml"), 210).unwrap();
-    let orphan = manager.stopped().frozen_at_restore().unwrap();
+    let orphan = super::thaws::at_restore(&manager);
     assert!(
         matches!(
             orphan.as_slice(),

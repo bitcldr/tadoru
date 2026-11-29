@@ -610,6 +610,7 @@ fn an_orphan_or_a_waiting_thaw_says_what_the_restored_revision_does() {
             "{case}: {run}"
         );
         let frozen = zone_store::journal::frozen_zones(&roots.state.path)
+            .unwrap()
             .into_iter()
             .any(|(zone, _)| zone.as_str() == "home-arpa");
         assert!(frozen, "{case}: the journal still ends in the freeze");

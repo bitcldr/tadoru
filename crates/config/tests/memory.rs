@@ -360,7 +360,7 @@ fn the_frozen_journals_hold_no_record() {
                 assert_eq!(reading.transactions.len(), 2);
             })),
             "frozen" => report(peak_of(|| {
-                let frozen = zone_store::journal::frozen_zones(&state);
+                let frozen = zone_store::journal::frozen_zones(&state).unwrap();
                 let [(zone, zone_store::journal::FrozenJournal::Whole(freeze))] = &frozen[..]
                 else {
                     panic!("one frozen journal, whole: {frozen:?}");

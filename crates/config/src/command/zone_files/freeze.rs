@@ -460,7 +460,9 @@ impl ConfigManager {
     /// is read. Before one, as in the pass of the start, the journal says, read as the replay
     /// reads it ([`crate::command::journal::updates::freeze_in`]). Only a journal that is not there says that the
     /// zone is not frozen: a journal that does not read, that holds another zone, that is damaged,
-    /// or whose marks are out of order holds the files, and the replay says what the zone is.
+    /// or whose marks are out of order holds the files, and the replay says what the zone is. So
+    /// does a place that cannot be read through held directories ([`zone_store::journal::held`]):
+    /// a link, anything but a regular file, or a file past the bound of a journal.
     ///
     /// Where the process holds the serial witness, a zone that is not frozen and whose freeze
     /// state is in doubt holds its files too, until a statement of the operator and a start:
@@ -485,17 +487,16 @@ impl ConfigManager {
         }
         #[cfg(test)]
         JOURNAL_READS.with(|reads| reads.set(reads.get() + 1));
-        let path = self.journal_path(zone);
-        if std::fs::symlink_metadata(&path)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-        {
-            return self
-                .gone_before_replay(zone)
-                .map_or(Held::Free, Held::Doubted);
-        }
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) => return Held::Unread(format!("the journal cannot be read: {error}")),
+        // Through held directories, so a link, a named pipe or a file past the bound of a journal
+        // at its place holds the files, and no writer waits on the place for ever.
+        let bytes = match zone_store::journal::held::read(&self.roots.state.path, zone) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => {
+                return self
+                    .gone_before_replay(zone)
+                    .map_or(Held::Free, Held::Doubted);
+            }
+            Err(unread) => return Held::Unread(format!("the journal cannot be read: {unread}")),
         };
         match crate::command::journal::updates::freeze_in(zone, &bytes) {
             Ok(Some(frozen)) => Held::Frozen(frozen),
@@ -672,15 +673,17 @@ impl ConfigManager {
 }
 
 impl StoppedHandle<'_> {
-    /// How a restore takes each frozen journal of the state root ([`zone_store::journal::frozen_zones`]):
-    /// held, where the running revision holds the zone, its journal reads whole and no thaw of the
-    /// running generation waits for it, and else an orphan, a damaged journal or a waiting thaw. An
-    /// error where the running revision has no record to read.
+    /// How a restore takes each frozen journal `journals` of the state root, as
+    /// [`zone_store::journal::frozen_zones`] read them: held, where the running revision holds the
+    /// zone, its journal reads whole and no thaw of the running generation waits for it, and else
+    /// an orphan, a damaged journal or a waiting thaw. The caller reads the journals once, and
+    /// refuses where a place among them cannot be read, so this judges the very journals that it
+    /// read. An error where the running revision has no record to read.
     pub fn frozen_at_restore(
         self,
+        journals: Vec<(zone::ZoneId, zone_store::journal::FrozenJournal)>,
     ) -> Result<Vec<(zone::ZoneId, zone_store::journal::FrozenAtRestore)>, CommandError> {
         use zone_store::journal::{FrozenAtRestore, FrozenJournal};
-        let journals = zone_store::journal::frozen_zones(&self.manager.roots.state.path);
         if journals.is_empty() {
             return Ok(Vec::new());
         }

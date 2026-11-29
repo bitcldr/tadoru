@@ -1354,6 +1354,14 @@ fn a_keyed_freeze_or_thaw_keeps_its_refusal() {
     assert!(manager.control.get(&id("freeze-q")).unwrap().is_none());
 }
 
+/// How a restore takes each frozen journal of the state root of `manager`, as it reads them.
+pub(super) fn at_restore(
+    manager: &ConfigManager,
+) -> Vec<(zone::ZoneId, zone_store::journal::FrozenAtRestore)> {
+    let journals = zone_store::journal::frozen_zones(&manager.roots.state.path).unwrap();
+    manager.stopped().frozen_at_restore(journals).unwrap()
+}
+
 /// How a restore takes each frozen journal: a zone that the running revision holds, whose
 /// journal reads whole, is held; a damaged frame after the freeze, a thaw that waits, and a
 /// zone that the running revision does not hold are not.
@@ -1362,7 +1370,7 @@ fn a_restore_holds_only_a_frozen_zone_that_a_thaw_takes() {
     use zone_store::journal::FrozenAtRestore;
     let (dir, manager, _live, frozen) = frozen_serving();
     assert_eq!(
-        manager.stopped().frozen_at_restore().unwrap(),
+        at_restore(&manager),
         [(example_test(), FrozenAtRestore::Held(frozen))]
     );
     drop(manager);
@@ -1371,7 +1379,7 @@ fn a_restore_holds_only_a_frozen_zone_that_a_thaw_takes() {
     damaged.extend_from_slice(&[0xff; 64]);
     std::fs::write(journal(&dir), &damaged).unwrap();
     assert_eq!(
-        stopped(&dir).stopped().frozen_at_restore().unwrap(),
+        at_restore(&stopped(&dir)),
         [(example_test(), FrozenAtRestore::Damaged(frozen))]
     );
     std::fs::write(journal(&dir), &bytes).unwrap();
@@ -1396,7 +1404,7 @@ fn a_restore_holds_only_a_frozen_zone_that_a_thaw_takes() {
         .unwrap();
     drop(manager);
     assert_eq!(
-        stopped(&dir).stopped().frozen_at_restore().unwrap(),
+        at_restore(&stopped(&dir)),
         [(example_test(), FrozenAtRestore::Waiting(frozen))]
     );
 
@@ -1422,7 +1430,7 @@ fn a_restore_holds_only_a_frozen_zone_that_a_thaw_takes() {
         });
     });
     assert_eq!(
-        manager.stopped().frozen_at_restore().unwrap(),
+        at_restore(&manager),
         [(example_test(), FrozenAtRestore::Orphan(frozen))]
     );
 }

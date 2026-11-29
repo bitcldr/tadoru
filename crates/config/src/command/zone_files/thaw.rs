@@ -1152,8 +1152,9 @@ impl ConfigManager {
 
     /// Each thaw of `record`, the record of `revision`, that the journal of its zone here does not
     /// hold, by [`ConfigManager::thaw_resolved`], with that journal as it reads, where it does. A
-    /// journal that is missing or does not read holds no thaw. One rule for a thaw that waits and
-    /// for the check of a restore.
+    /// journal that is missing or does not read holds no thaw, and so does a place that cannot be
+    /// read through held directories ([`zone_store::journal::held`]), which no read waits on. One
+    /// rule for a thaw that waits and for the check of a restore.
     fn unheld_thaws<'r>(
         &self,
         revision: u64,
@@ -1171,8 +1172,9 @@ impl ConfigManager {
             else {
                 continue;
             };
-            let reading = std::fs::read(self.journal_path(&zone))
+            let reading = zone_store::journal::held::read(&self.roots.state.path, &zone)
                 .ok()
+                .flatten()
                 .and_then(|bytes| zone::journal::outline(&bytes).ok());
             let held = reading
                 .as_ref()

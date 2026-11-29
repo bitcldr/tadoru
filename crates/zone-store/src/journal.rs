@@ -18,6 +18,7 @@ use zone::journal::{
 
 pub mod chain;
 mod copy;
+pub mod held;
 pub mod lost;
 pub mod prune;
 pub mod rewrite;
@@ -83,33 +84,48 @@ pub enum FrozenAtRestore {
 }
 
 /// The zones under `zones/` of the state root `state_root` whose journal holds the zone and whose
-/// whole frames end in a freeze that stands, sorted by zone. A journal that does not read, holds
-/// another zone or holds its marks out of order says nothing. For a command that runs before a
-/// manager can be trusted, such as a restore.
-pub fn frozen_zones(state_root: &Path) -> Vec<(ZoneId, FrozenJournal)> {
-    let Ok(entries) = std::fs::read_dir(state_root.join(crate::zones::DIR)) else {
-        return Vec::new();
+/// whole frames end in a freeze that stands, sorted by zone. A journal that does not read as a
+/// journal, holds another zone or holds its marks out of order says nothing, and so does an entry
+/// under `zones/` that is not a directory. For a command that runs before a manager can be trusted,
+/// such as a restore. Each journal is read through held directories ([`held::read`]), so nothing
+/// at its place makes this wait or follow a link.
+///
+/// # Errors
+///
+/// The first place that cannot be read, in the order of the zones: a link at `zones/`, at the
+/// directory of a zone or at its journal, a journal that is not a regular file or that holds more
+/// than [`held::LONGEST`] octets, and a read that fails. Such a place can hold a freeze, so a
+/// caller that judges the freezes refuses rather than pass over it.
+pub fn frozen_zones(state_root: &Path) -> Result<Vec<(ZoneId, FrozenJournal)>, held::Unread> {
+    let mut ids = match held::zones(state_root) {
+        Ok(ids) => ids,
+        Err(held::Unread::NotDirectory(_)) => return Ok(Vec::new()),
+        Err(unread) => return Err(unread),
     };
-    let mut frozen: Vec<(ZoneId, FrozenJournal)> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let id = ZoneId::new(entry.file_name().to_str()?).ok()?;
-            let bytes = std::fs::read(entry.path().join(FILE)).ok()?;
-            let reading = zone::journal::outline(&bytes).ok()?;
-            if reading.header.zone != id {
-                return None;
-            }
-            let Ok(zone::journal::Freezing::Frozen(freeze)) = reading.state() else {
-                return None;
-            };
-            Some(match reading.end {
-                End::Damaged { .. } => (id, FrozenJournal::Damaged(freeze)),
-                _ => (id, FrozenJournal::Whole(freeze)),
-            })
-        })
-        .collect();
-    frozen.sort_by(|left, right| left.0.cmp(&right.0));
-    frozen
+    ids.sort();
+    let mut frozen = Vec::new();
+    for id in ids {
+        let bytes = match held::read(state_root, &id) {
+            Ok(Some(bytes)) => bytes,
+            // Nothing there, or an entry that is not a directory, which holds no journal.
+            Ok(None) | Err(held::Unread::NotDirectory(_)) => continue,
+            Err(unread) => return Err(unread),
+        };
+        let Ok(reading) = zone::journal::outline(&bytes) else {
+            continue;
+        };
+        if reading.header.zone != id {
+            continue;
+        }
+        let Ok(zone::journal::Freezing::Frozen(freeze)) = reading.state() else {
+            continue;
+        };
+        frozen.push(match reading.end {
+            End::Damaged { .. } => (id, FrozenJournal::Damaged(freeze)),
+            _ => (id, FrozenJournal::Whole(freeze)),
+        });
+    }
+    Ok(frozen)
 }
 
 /// A new random journal id, of 128 random bits, for the caller to put in a new header.
