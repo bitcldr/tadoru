@@ -10,7 +10,7 @@
 
 #![no_main]
 
-use dns_proto::{EXPIRE, Edns, Expire, Message};
+use dns_proto::{EXPIRE, Edns, Message};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -52,21 +52,36 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(again, written, "writing is not idempotent");
 });
 
-/// The EDNS EXPIRE option of any OPT record reads at every length, and writing back what it read
-/// gives the same option, or none for a length that the RFC does not define. Every other option
+/// The EDNS EXPIRE option of any OPT record, written back as it was read, by its bytes. Where the
+/// first option of code 9 has 0 or 4 octets, the record gets exactly one option of that code, last,
+/// with the same octets. Where it has another length, the record gets none. Every other option
 /// keeps its bytes and its order.
+///
+/// The check reads the octets, not the decoded value. A reader and a writer that both take the
+/// wrong byte order, or a writer that keeps the old option, decode to the same value.
 fn expire_rewrites(edns: &Edns<'_>) {
-    let expire = edns.expire();
-    let rewritten = edns.clone().with_expire(expire);
-    let expected = match expire {
-        Some(Expire::Other(_)) => None,
-        other => other,
-    };
-    assert_eq!(
-        rewritten.expire(),
-        expected,
-        "the option changed when written back"
-    );
+    let first = edns
+        .options()
+        .find(|(code, _)| *code == EXPIRE)
+        .map(|(_, value)| value);
+    let rewritten = edns.clone().with_expire(edns.expire());
+    let options: Vec<(u16, &[u8])> = rewritten.options().collect();
+    let written: Vec<&[u8]> = options
+        .iter()
+        .filter(|(code, _)| *code == EXPIRE)
+        .map(|(_, value)| *value)
+        .collect();
+    match first {
+        Some(value) if value.is_empty() || value.len() == 4 => {
+            assert_eq!(written, [value], "the option changed when written back");
+            assert_eq!(
+                options.last().map(|(code, _)| *code),
+                Some(EXPIRE),
+                "the option is not last"
+            );
+        }
+        _ => assert!(written.is_empty(), "an option of code 9 was written"),
+    }
     let others = |edns: &Edns<'_>| -> Vec<(u16, Vec<u8>)> {
         edns.options()
             .filter(|(code, _)| *code != EXPIRE)

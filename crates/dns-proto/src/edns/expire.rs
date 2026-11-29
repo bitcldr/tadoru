@@ -49,28 +49,8 @@ impl Expire {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::edns::tests::{opt_with, option_bytes};
     use crate::{ClientSubnet, Edns, ExtendedError, InfoCode, Message};
-
-    /// An OPT record with payload size 1232, no flags, and `options` as its RDATA. Every fixed
-    /// byte written by hand.
-    fn opt_with(options: &[u8]) -> Vec<u8> {
-        let mut bytes = vec![
-            0x00, // root name
-            0x00, 0x29, // TYPE 41
-            0x04, 0xd0, // CLASS: payload size 1232
-            0x00, 0x00, 0x00, 0x00, // extended rcode 0, version 0, DO clear
-        ];
-        bytes.extend_from_slice(&u16::try_from(options.len()).unwrap().to_be_bytes());
-        bytes.extend_from_slice(options);
-        bytes
-    }
-
-    /// The options of `edns` on the wire, as the writer puts them in RDATA.
-    fn option_bytes(edns: &Edns<'_>) -> Vec<u8> {
-        let mut out = Vec::new();
-        edns.write_with_extended_rcode(&mut out, 0).unwrap();
-        out.split_off(11)
-    }
 
     /// What the reader of the OPT record makes of `options`.
     fn read(options: &[u8]) -> Option<Expire> {

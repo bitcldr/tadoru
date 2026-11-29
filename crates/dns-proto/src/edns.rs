@@ -527,7 +527,7 @@ mod tests {
     }
 
     /// The options on the wire, as the writer puts them in RDATA.
-    fn option_bytes(edns: &Edns<'_>) -> Vec<u8> {
+    pub(super) fn option_bytes(edns: &Edns<'_>) -> Vec<u8> {
         let mut out = Vec::new();
         edns.write_with_extended_rcode(&mut out, 0).unwrap();
         out.split_off(11)
@@ -656,7 +656,7 @@ mod tests {
     }
 
     /// An OPT record with `options` as its RDATA.
-    fn opt_with(options: &[u8]) -> Vec<u8> {
+    pub(super) fn opt_with(options: &[u8]) -> Vec<u8> {
         let mut bytes = OPT.to_vec();
         bytes[9..11].copy_from_slice(&u16::try_from(options.len()).unwrap().to_be_bytes());
         bytes.extend_from_slice(options);
