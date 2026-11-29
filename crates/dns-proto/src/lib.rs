@@ -50,7 +50,7 @@ pub use compress::fuzzing::name_offsets_for_fuzzing;
 pub use dnssec::{Algorithm, DigestType, Dnskey, DnskeyFlags, Ds, Rrsig};
 pub use ecs::{CLIENT_SUBNET, ClientSubnet, SubnetError};
 pub use ede::{EXTENDED_ERROR, ExtendedError, InfoCode, MalformedExtendedError};
-pub use edns::{Edns, EdnsOptions, PADDING};
+pub use edns::{EXPIRE, Edns, EdnsOptions, Expire, PADDING};
 pub use error::{ProtoError, Section};
 pub use flags::{Flags, MessageKind};
 pub use freshness::freshness;

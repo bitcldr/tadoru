@@ -22,6 +22,10 @@ use crate::ede::{EXTENDED_ERROR, ExtendedError, MalformedExtendedError};
 use crate::{Kept, ProtoError, RecordType, Section};
 use std::borrow::Cow;
 
+mod expire;
+
+pub use expire::{EXPIRE, Expire};
+
 /// Bit layout of the 32-bit word that sits where a TTL sits
 /// (RFC 6891 section 6.1.3).
 mod wire {
@@ -244,6 +248,44 @@ impl<'a> Edns<'a> {
         }
         if let Some(subnet) = subnet {
             push_option(&mut options, CLIENT_SUBNET, &subnet.to_value());
+        }
+        Edns {
+            payload_size: self.payload_size,
+            version: self.version,
+            dnssec_ok: self.dnssec_ok,
+            options: Cow::Owned(options),
+            kept: self.kept,
+        }
+    }
+
+    /// The EDNS EXPIRE option, where the record carries one (RFC 7314).
+    ///
+    /// The first option of that code. Every length reads, and a length that is neither 0 nor 4 is
+    /// [`Expire::Other`], which each caller ignores.
+    pub fn expire(&self) -> Option<Expire> {
+        self.options()
+            .find(|(code, _)| *code == EXPIRE)
+            .map(|(_, value)| Expire::from_value(value))
+    }
+
+    /// The same record with `expire` as its only EDNS EXPIRE option, last, or with none. Every
+    /// other option is kept, in its order. [`Expire::Other`] writes no option, as `None` does, so a
+    /// length that the RFC does not define is never written.
+    #[must_use]
+    pub fn with_expire(self, expire: Option<Expire>) -> Edns<'static> {
+        let value = expire.and_then(Expire::to_value);
+        let added = value
+            .as_ref()
+            .map_or(0, |value| OPTION_HEADER_LEN + value.len());
+        let mut options = Vec::with_capacity(self.options.len() + added);
+        for (code, value) in self.options() {
+            if code == EXPIRE {
+                continue;
+            }
+            push_option(&mut options, code, value);
+        }
+        if let Some(value) = value {
+            push_option(&mut options, EXPIRE, &value);
         }
         Edns {
             payload_size: self.payload_size,
