@@ -15,6 +15,9 @@ use tokio::time::Instant;
 use super::{Configurations, Current, Listeners};
 use crate::certificates;
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::listeners::watch";
+
 /// How often the watch reads the metadata of the files.
 const PERIOD: Duration = Duration::from_secs(30);
 
@@ -542,12 +545,13 @@ pub(crate) fn watch_certificates(
             .await;
             match &watched {
                 Ok(Watched::Served) => {
-                    tracing::info!("the TLS certificate changed, and the next handshake serves it")
+                    tracing::info!(target: TARGET, "the TLS certificate changed, and the next handshake serves it")
                 }
                 Ok(Watched::Refused {
                     refusal,
                     first: true,
                 }) => tracing::warn!(
+                    target: TARGET,
                     %refusal,
                     "the TLS certificate did not reload, and the old one keeps serving. The \
                      server reads the files again every 30 seconds"
@@ -555,11 +559,12 @@ pub(crate) fn watch_certificates(
                 Ok(Watched::Refused {
                     refusal,
                     first: false,
-                }) => tracing::debug!(%refusal, "the TLS certificate files are still refused"),
+                }) => tracing::debug!(target: TARGET, %refusal, "the TLS certificate files are still refused"),
                 Ok(Watched::Unserved {
                     refusal,
                     first: true,
                 }) => tracing::warn!(
+                    target: TARGET,
                     %refusal,
                     "the PKCS #12 file did not load, so no TLS certificate serves yet. The \
                      server reads it again every 30 seconds"
@@ -567,7 +572,7 @@ pub(crate) fn watch_certificates(
                 Ok(Watched::Unserved {
                     refusal,
                     first: false,
-                }) => tracing::debug!(%refusal, "the PKCS #12 file is still refused"),
+                }) => tracing::debug!(target: TARGET, %refusal, "the PKCS #12 file is still refused"),
                 Ok(
                     Watched::Quiet
                     | Watched::Same
@@ -575,7 +580,7 @@ pub(crate) fn watch_certificates(
                     | Watched::Superseded
                     | Watched::Busy,
                 ) => {}
-                Err(error) => tracing::error!(error = %crate::ended(error), "the TLS certificate watch stopped a read"),
+                Err(error) => tracing::error!(target: TARGET, error = %crate::ended(error), "the TLS certificate watch stopped a read"),
             }
             if let Ok(watched) = &watched {
                 schedule.after(look, now, watched);

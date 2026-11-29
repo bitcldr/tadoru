@@ -32,6 +32,9 @@ pub(crate) use files::{Cause, Failed, Held, Outcome, Step};
 #[cfg(test)]
 pub(crate) use tests::Hooks;
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::secrets";
+
 /// How many changes wait for the task at most. A write of the API waits for its answer, so the
 /// channel holds little.
 const WAITING: usize = 8;
@@ -446,14 +449,15 @@ pub(crate) fn open(files: &Files) -> Book {
         left,
     } = files.open();
     for secret in removed {
-        tracing::info!(%secret, "removed the temporary file of a write of a secret of the node that stopped");
+        tracing::info!(target: TARGET, %secret, "removed the temporary file of a write of a secret of the node that stopped");
     }
     for (secret, failed) in left {
-        tracing::warn!(%secret, error = %failed, "the temporary file of a write of a secret of the node that stopped stays; the next write removes it");
+        tracing::warn!(target: TARGET, %secret, error = %failed, "the temporary file of a write of a secret of the node that stopped stays; the next write removes it");
     }
     for (secret, held) in NodeSecret::ALL.into_iter().zip(&held) {
         if let Held::Unreadable(fault) = held {
             tracing::warn!(
+                target: TARGET,
                 %secret,
                 file = %format_args!("secrets/node/{secret}"),
                 reason = fault.word(),
@@ -521,7 +525,7 @@ impl Stopper {
     pub(crate) async fn stop(self) {
         let _ = self.stop.send(());
         if let Err(error) = self.task.await {
-            tracing::error!(error = %crate::ended(&error), "the secret task did not stop cleanly");
+            tracing::error!(target: TARGET, error = %crate::ended(&error), "the secret task did not stop cleanly");
         }
     }
 }
@@ -613,7 +617,7 @@ async fn run(inner: Arc<Inner>, mut asks: mpsc::Receiver<Ask>, mut stopped: ones
             Ok(answer) => answer,
             Err(error) => {
                 // No payload: the panic hook writes it, and a value can be in it.
-                tracing::error!(%secret, error = %crate::ended(&error), "a change of a secret of the node ended without its answer");
+                tracing::error!(target: TARGET, %secret, error = %crate::ended(&error), "a change of a secret of the node ended without its answer");
                 let unsettling = Arc::clone(&inner);
                 let _ = tokio::task::spawn_blocking(move || unsettling.unsettle(secret)).await;
                 // Nothing tells how far the work went, so the result is not known.
@@ -625,13 +629,13 @@ async fn run(inner: Arc<Inner>, mut asks: mpsc::Receiver<Ask>, mut stopped: ones
         };
         match &answer {
             Err(Failure::Unwritten(failed)) => {
-                tracing::warn!(%secret, error = %failed, "a change of a secret of the node was not written");
+                tracing::warn!(target: TARGET, %secret, error = %failed, "a change of a secret of the node was not written");
             }
             Err(Failure::Unknown(failed)) => {
-                tracing::warn!(%secret, error = %failed, "a change of a secret of the node ended in a state that is not known; the next change reads the disk again");
+                tracing::warn!(target: TARGET, %secret, error = %failed, "a change of a secret of the node ended in a state that is not known; the next change reads the disk again");
             }
             Ok(Done::Uncertain { failed, .. }) => {
-                tracing::warn!(%secret, error = %failed, "a change of a secret of the node is in place, and the sync after it failed, so a crash can still lose it");
+                tracing::warn!(target: TARGET, %secret, error = %failed, "a change of a secret of the node is in place, and the sync after it failed, so a crash can still lose it");
             }
             _ => {}
         }

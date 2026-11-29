@@ -16,6 +16,9 @@ use tokio::sync::Notify;
 
 use crate::listeners::Listeners;
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::renewal";
+
 /// The ACME tree of this node, and the signal that wakes the task when a revision is published.
 pub(crate) struct Renewal {
     store: acme::store::Store,
@@ -38,7 +41,7 @@ impl Renewal {
     /// ACME entries. Without this, every handshake fails until an order finishes.
     pub(crate) fn after_commit(&self, listeners: &Listeners, node: &config::Node) {
         if listeners.serve_stored(node, &self.store) {
-            tracing::info!("the stored ACME certificate serves");
+            tracing::info!(target: TARGET, "the stored ACME certificate serves");
         }
     }
 

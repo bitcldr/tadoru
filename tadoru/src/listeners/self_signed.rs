@@ -25,6 +25,9 @@ use crate::self_signed::{
     CommitError, Generation, LOCK_BOUND, Locked, Pending, Serial, Store, StoreError,
 };
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::listeners::self_signed";
+
 /// The file the health report names for a certificate that the server made, under the state root.
 pub(super) const SELF_SIGNED_CURRENT: &str = tadoru_core::SELF_SIGNED_FILE;
 
@@ -364,7 +367,7 @@ impl Listeners {
                     }
                     Ok(false) => {}
                     Err(problem) => {
-                        tracing::warn!(%problem, "the new self-signed certificate waits");
+                        tracing::warn!(target: TARGET, %problem, "the new self-signed certificate waits");
                         problem_of(served, Some(problem));
                         *deferred = Some(Deferred {
                             pending,
@@ -421,7 +424,7 @@ impl Listeners {
         #[cfg(test)]
         self.self_signed.run_hook(&self.self_signed.after_lock);
         if let Err(error) = locked.sweep() {
-            tracing::warn!(%error, "the generations that nothing names stay until the next run");
+            tracing::warn!(target: TARGET, %error, "the generations that nothing names stay until the next run");
         }
         let revision = live.revision();
         let look = {
@@ -478,7 +481,7 @@ impl Listeners {
         let (pending, prepared) = match made {
             Ok(made) => made,
             Err(problem) => {
-                tracing::warn!(%problem, "the server could not make a new self-signed certificate, and the old one keeps serving");
+                tracing::warn!(target: TARGET, %problem, "the server could not make a new self-signed certificate, and the old one keeps serving");
                 return note(Some(problem));
             }
         };
@@ -530,7 +533,7 @@ impl Listeners {
             }
             Ok(false) => {}
             Err(problem) => {
-                tracing::warn!(%problem, "the new self-signed certificate waits");
+                tracing::warn!(target: TARGET, %problem, "the new self-signed certificate waits");
                 problem_of(served, Some(problem));
                 *deferred = Some(waiting);
             }
@@ -657,7 +660,7 @@ fn settle(served: &mut Served, store: &Store, candidates: Vec<Prepared>) {
         None => match Prepared::of_generation(&generation) {
             Ok(prepared) => prepared,
             Err(problem) => {
-                tracing::error!(%problem, "the self-signed certificate that the store names cannot serve");
+                tracing::error!(target: TARGET, %problem, "the self-signed certificate that the store names cannot serve");
                 signed.problem = Some(problem);
                 return;
             }
@@ -690,6 +693,7 @@ fn settle(served: &mut Served, store: &Store, candidates: Vec<Prepared>) {
 fn log_fingerprints(reason: &str, serial: &Serial, leaf: &Leaf) {
     let fingerprints = api::routes::CertificateFingerprints::from(&leaf.fingerprints);
     tracing::info!(
+        target: TARGET,
         reason,
         %serial,
         certificate_sha256 = %fingerprints.certificate_sha256,

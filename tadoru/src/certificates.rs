@@ -33,6 +33,9 @@ use tadoru_core::{NodeSecret, Secret, SecretFault};
 use crate::secrets::{Book, Held};
 use zeroize::Zeroize;
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::certificates";
+
 /// The largest file this module reads. A chain of four certificates is under 8 KiB, so a
 /// larger file is not a certificate somebody meant.
 const LARGEST: u64 = 1 << 20;
@@ -310,7 +313,7 @@ pub(crate) struct Loaded {
 /// Log each note of a PKCS #12 file, once its content serves, after the file that it came from.
 pub(crate) fn log_notes(file: &Path, notes: &[LeftOut]) {
     for note in notes {
-        tracing::info!(file = %file.display(), %note, "a certificate of the PKCS #12 file does not serve");
+        tracing::info!(target: TARGET, file = %file.display(), %note, "a certificate of the PKCS #12 file does not serve");
     }
 }
 

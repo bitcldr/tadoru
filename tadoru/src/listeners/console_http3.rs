@@ -15,6 +15,9 @@ use tokio::task::JoinHandle;
 
 use super::Listeners;
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::listeners::console_http3";
+
 /// The name of a UDP door in the log.
 const TRANSPORT: &str = "console over HTTP/3";
 
@@ -37,11 +40,11 @@ impl Listeners {
         // No door starts once the stop of the process began: `close_doors` closes the table under
         // this lock, and the socket of the door drops here.
         if self.udp_places.alternatives().closed() {
-            tracing::debug!(%address, "a door of the console over HTTP/3 did not start at the stop");
+            tracing::debug!(target: TARGET, %address, "a door of the console over HTTP/3 did not start at the stop");
             return None;
         }
         let Some(served) = slots.served.as_mut() else {
-            tracing::error!(%address, "no certificate for a door of the console over HTTP/3");
+            tracing::error!(target: TARGET, %address, "no certificate for a door of the console over HTTP/3");
             return None;
         };
         // quinn starts the task that drives the socket, so this runs inside the runtime.
@@ -50,7 +53,7 @@ impl Listeners {
         let mut live = match api::quic::Live::start(bound, crypto) {
             Ok(live) => live,
             Err(error) => {
-                tracing::error!(%address, %error, "a door of the console over HTTP/3 did not start");
+                tracing::error!(target: TARGET, %address, %error, "a door of the console over HTTP/3 did not start");
                 return None;
             }
         };
@@ -60,7 +63,7 @@ impl Listeners {
         let accepting = live.accepting();
         served.doors.insert(address, live);
         drop(slots);
-        tracing::info!(%address, transport = TRANSPORT, "listening");
+        tracing::info!(target: TARGET, %address, transport = TRANSPORT, "listening");
 
         let (stop, stopping) = tokio::sync::oneshot::channel::<()>();
         let mut api = self.api.subscribe();
@@ -91,7 +94,7 @@ impl Listeners {
                 stopping,
             )
             .await;
-            tracing::debug!(%address, transport = TRANSPORT, "a door stopped");
+            tracing::debug!(target: TARGET, %address, transport = TRANSPORT, "a door stopped");
         });
         Some((task, stop))
     }

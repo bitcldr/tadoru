@@ -1,9 +1,10 @@
 //! Each log event of a background task names its target. A task keeps the target of the path that
 //! its module had in the binary, `tadoru::aname` for one, so the filters of `TADORU_LOG` and the
 //! log ring still match the event after the module moves to another crate, whose default target
-//! would be its own name. The scan reads each file of `crates/tasks/src/`. It refuses an event that
-//! names no target, an event whose target is not a constant of the file, and a constant outside
-//! `tadoru::`.
+//! would be its own name. The scan reads each file of `crates/tasks/src/`, and each production file
+//! of the modules of `KNOT` in `tadoru/src/`, whose constant is the path of the module there. It
+//! refuses an event that names no target, an event whose target is not a constant of the file, and
+//! a constant outside `tadoru::`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -24,6 +25,20 @@ const MACROS: [&str; 12] = [
     "info_span!",
     "warn_span!",
     "error_span!",
+];
+
+/// The modules of the binary that hold the listeners with their certificates and secrets, the
+/// update check and the glue of ACME. They name their targets already, so a move of them to a crate
+/// of their own changes no target.
+const KNOT: [&str; 8] = [
+    "listeners",
+    "certificates",
+    "self_signed",
+    "secrets",
+    "outbound_ways",
+    "release_check",
+    "renewal",
+    "dns01_wait",
 ];
 
 /// The crate folder `tadoru/`.
@@ -181,6 +196,36 @@ fn each_event_of_a_task_names_a_target_in_tadoru() {
         found.extend(refusals(&label, &text, expected.as_deref()));
     }
     assert!(read > 0, "no file of the crate `tasks` is there");
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// Each event of the production code of the knot names the constant `TARGET`, whose value is the
+/// path of its module in the binary. Break: drop `target: TARGET` from an event of
+/// `tadoru/src/secrets/routes.rs`, or give its constant another value, and this fails.
+#[test]
+fn each_event_of_the_knot_names_the_target_of_its_module() {
+    let src = crate_dir().join("src");
+    let mut found = Vec::new();
+    let mut read = 0;
+    for module in KNOT {
+        let mut paths = vec![src.join(format!("{module}.rs"))];
+        sources(&src.join(module), &mut paths);
+        for path in paths {
+            let relative = path
+                .strip_prefix(&src)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            // A file of tests, by its folder or its name, holds no event of the knot.
+            if relative.contains("/tests") {
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap();
+            read += 1;
+            found.extend(refusals(&relative, &text, Some(&module_path(&relative))));
+        }
+    }
+    assert!(read >= KNOT.len(), "read {read} files of the knot");
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 

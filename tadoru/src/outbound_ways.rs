@@ -22,6 +22,9 @@ use tadoru_core::{ProxyKind, Routes};
 
 use crate::secrets::{Held, RunningProxy};
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::outbound_ways";
+
 /// The handles of the run, which every caller of the connector reads.
 #[derive(Clone)]
 pub(crate) struct Ways {
@@ -107,6 +110,7 @@ impl Ways {
 fn warn_misfit(routes: &Routes, password: Option<&Credential>) {
     if let Some(reason) = misfit(routes, password) {
         tracing::warn!(
+            target: TARGET,
             setting = "outbound_proxy_password",
             kind = routes.proxy().map_or("", |proxy| proxy.kind().scheme()),
             reason,

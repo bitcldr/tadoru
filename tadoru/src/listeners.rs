@@ -43,6 +43,9 @@ pub(crate) use device::watch_devices;
 pub(crate) use self_signed::watch as watch_self_signed;
 pub(crate) use watch::watch_certificates;
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::listeners";
+
 /// What a listener answers: plain DNS on UDP and TCP, DNS over TLS, DNS over HTTPS, plain HTTP
 /// from a proxy, plain HTTP from a proxy on `doh.sock`, DNS over QUIC, DNS over HTTPS on HTTP/3,
 /// or the management API on a door of `api_listen` or `console_listen`.
@@ -596,7 +599,7 @@ impl Handles {
             && let Some(handle) = self.tcp.as_ref().and_then(server::handle::WeakTcp::upgrade)
             && let Err(error) = handle.set_backlog(now.backlog)
         {
-            tracing::warn!(%address, %error, "the backlog did not change, and keeps its value");
+            tracing::warn!(target: TARGET, %address, %error, "the backlog did not change, and keeps its value");
         }
     }
 
@@ -1212,6 +1215,7 @@ impl Listeners {
             && !sockets.is_empty()
         {
             tracing::debug!(
+                target: TARGET,
                 revision,
                 addresses = sockets.len(),
                 "gave back sockets bound for a change that was refused"
@@ -1239,6 +1243,7 @@ impl Listeners {
                 revision, sockets, ..
             }) => {
                 tracing::debug!(
+                    target: TARGET,
                     revision,
                     addresses = sockets.len(),
                     "gave back sockets bound for a change that was refused"
@@ -1285,7 +1290,7 @@ impl Listeners {
                 self.http.store(Arc::new(http));
             }
             Err(error) => {
-                tracing::error!(%error, "the HTTP settings of this revision did not apply")
+                tracing::error!(target: TARGET, %error, "the HTTP settings of this revision did not apply")
             }
         }
         // The waits of TCP and TLS, before any listener starts, for each connection from now.
@@ -1332,8 +1337,8 @@ impl Listeners {
             let tasks = match prepared.sockets {
                 Sockets::Plain { udp, tcp, workers } => {
                     udp_workers = Some(workers);
-                    tracing::info!(%address, transport = "UDP", "listening");
-                    tracing::info!(%address, transport = "TCP", "listening");
+                    tracing::info!(target: TARGET, %address, transport = "UDP", "listening");
+                    tracing::info!(target: TARGET, %address, transport = "TCP", "listening");
                     // Each hold owns the lease and strong handles of its sockets before the task
                     // starts, so a lease goes before the last handle closes, however it ends.
                     let udp_hold = Hold::new(lease(Transport::Udp), udp.handles().to_vec());
@@ -1348,20 +1353,20 @@ impl Listeners {
                     // configuration holds, so the certificate is there. The arm stays rather
                     // than a panic, because a socket left unserved is the smaller failure.
                     let Some(lives) = lives.clone() else {
-                        tracing::error!(%address, "no certificate for a TLS listener");
+                        tracing::error!(target: TARGET, %address, "no certificate for a TLS listener");
                         continue;
                     };
-                    tracing::info!(%address, transport = "TLS", "listening");
+                    tracing::info!(target: TARGET, %address, transport = "TLS", "listening");
                     let hold = Hold::new(lease(Transport::Tls), tcp.handle().clone());
                     vec![self.spawn_tls(address, tcp, lives.dot, service.clone(), hold)]
                 }
                 Sockets::Https(tcp) => {
                     // The same reason as TLS: `https_listen` needs both files.
                     let Some(lives) = lives.clone() else {
-                        tracing::error!(%address, "no certificate for an HTTPS listener");
+                        tracing::error!(target: TARGET, %address, "no certificate for an HTTPS listener");
                         continue;
                     };
-                    tracing::info!(%address, transport = "HTTPS", "listening");
+                    tracing::info!(target: TARGET, %address, transport = "HTTPS", "listening");
                     let hold = Hold::new(lease(Transport::Https), tcp.handle().clone());
                     vec![self.spawn_https(address, tcp, lives.doh, service.clone(), hold)]
                 }
@@ -1370,11 +1375,12 @@ impl Listeners {
                         true => "HTTP",
                         false => "ACME http-01",
                     };
-                    tracing::info!(%address, transport, "listening");
+                    tracing::info!(target: TARGET, %address, transport, "listening");
                     vec![self.spawn_http(address, tcp, service.clone())]
                 }
                 Sockets::Socket(socket) => {
                     tracing::info!(
+                        target: TARGET,
                         socket = %self.runtime_dir.join(server::https::SOCKET).display(),
                         transport = "HTTP",
                         "listening"
@@ -1416,10 +1422,10 @@ impl Listeners {
                 Sockets::Door(door, tcp) => {
                     // The same reason as TLS: both lists need a source of a certificate.
                     let Some(lives) = lives.clone() else {
-                        tracing::error!(%address, "no certificate for a door of the API");
+                        tracing::error!(target: TARGET, %address, "no certificate for a door of the API");
                         continue;
                     };
-                    tracing::info!(%address, transport = door.name(), "listening");
+                    tracing::info!(target: TARGET, %address, transport = door.name(), "listening");
                     let (task, stop) = self.spawn_door(address, door, tcp, lives.management);
                     running.insert(
                         (kind, address),
@@ -1524,7 +1530,7 @@ impl Listeners {
                     None => tasks.iter().for_each(JoinHandle::abort),
                 }
                 let (kind, address) = key;
-                tracing::info!(%address, ?kind, "stopped listening");
+                tracing::info!(target: TARGET, %address, ?kind, "stopped listening");
             }
         }
         // The DNS listeners of this revision alone hold UDP ports from here on.
@@ -1541,7 +1547,7 @@ impl Listeners {
             Err(poisoned) => poisoned.into_inner().replace(now),
         };
         if let Some(warning) = backlog_line(before, now, server::handle::somaxconn()) {
-            tracing::warn!("{warning}");
+            tracing::warn!(target: TARGET, "{warning}");
         }
         for (key, applied) in &fresh {
             if let Some(served) = running.get(key) {
@@ -1569,7 +1575,7 @@ impl Listeners {
         };
         for (address, mode) in modes {
             if before.get(address).is_some_and(|was| was != mode) {
-                tracing::info!(%address, serves = serves(*mode), "a served address changed what it serves");
+                tracing::info!(target: TARGET, %address, serves = serves(*mode), "a served address changed what it serves");
             }
         }
         before.clone_from(modes);
@@ -2211,7 +2217,7 @@ impl Listeners {
             Ok(Some(stored)) => stored,
             Ok(None) => return false,
             Err(error) => {
-                tracing::warn!(%error, "the stored ACME certificate could not be read");
+                tracing::warn!(target: TARGET, %error, "the stored ACME certificate could not be read");
                 return false;
             }
         };
@@ -2225,14 +2231,14 @@ impl Listeners {
         let loaded = match certificates::issued(&stored.chain, &stored.key) {
             Ok(loaded) => loaded,
             Err(error) => {
-                tracing::warn!(%error, "the stored ACME certificate cannot serve");
+                tracing::warn!(target: TARGET, %error, "the stored ACME certificate cannot serve");
                 return false;
             }
         };
         // `current` already names it, so there is nothing to write.
         self.publish_issued(generation, loaded, ACME_CURRENT.into(), || Ok(()))
             .unwrap_or_else(|error| {
-                tracing::warn!(%error, "the stored ACME certificate cannot serve");
+                tracing::warn!(target: TARGET, %error, "the stored ACME certificate cannot serve");
                 false
             })
     }
@@ -2371,7 +2377,7 @@ impl Listeners {
             let Some(state) = shared.map(|shared| api::ApiState::clone(&shared)) else {
                 return;
             };
-            tracing::debug!(%address, "a door of the API serves");
+            tracing::debug!(target: TARGET, %address, "a door of the API serves");
             let live = Arc::clone(&state.live);
             let exempt = move |peer| api::guard::trusts(&live.snapshot().node, peer);
             // The loop ends with `Ok` only when it was asked to stop, which is no news.
@@ -2526,7 +2532,7 @@ impl Listeners {
         let mut slots = self.slots();
         let served = &mut slots.served;
         let Some(served) = served.as_mut() else {
-            tracing::error!(%address, "no certificate for a QUIC listener");
+            tracing::error!(target: TARGET, %address, "no certificate for a QUIC listener");
             return None;
         };
         // quinn starts the task that drives the socket, so this runs inside the runtime.
@@ -2536,7 +2542,7 @@ impl Listeners {
         let live = match server::quic::Live::start(bound, protocol, tuning, crypto) {
             Ok(live) => live,
             Err(error) => {
-                tracing::error!(%address, %error, "a QUIC listener did not start");
+                tracing::error!(target: TARGET, %address, %error, "a QUIC listener did not start");
                 return None;
             }
         };
@@ -2544,7 +2550,7 @@ impl Listeners {
         let endpoint = live.accepting();
         let accepting = live.accepting();
         served.endpoints.push(live);
-        tracing::info!(%address, transport = protocol.label(), "listening");
+        tracing::info!(target: TARGET, %address, transport = protocol.label(), "listening");
 
         let stopped = self.stopped.clone();
         let max_udp_payload = self.max_udp_payload;

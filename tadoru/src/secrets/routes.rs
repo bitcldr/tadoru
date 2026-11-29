@@ -21,6 +21,9 @@ use tokio::task::{JoinError, JoinSet};
 
 use super::{Answer, Book, Done, Failure, Held, Secrets};
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::secrets::routes";
+
 /// The stop of the task, which the start holds.
 pub(crate) struct Forwarder {
     stop: oneshot::Sender<()>,
@@ -33,7 +36,7 @@ impl Forwarder {
     pub(crate) async fn stop(self) {
         let _ = self.stop.send(());
         if let Err(error) = self.task.await {
-            tracing::error!(error = %crate::ended(&error), "the task of the routes of the secrets of the node did not stop cleanly");
+            tracing::error!(target: TARGET, error = %crate::ended(&error), "the task of the routes of the secrets of the node did not stop cleanly");
         }
     }
 }
@@ -102,7 +105,7 @@ async fn run(
 /// route reads as 503 `secret-uncertain`.
 fn ended(joined: Result<(), JoinError>) {
     if let Err(error) = joined {
-        tracing::error!(error = %crate::ended(&error), "a change of a secret of the node ended before it was logged");
+        tracing::error!(target: TARGET, error = %crate::ended(&error), "a change of a secret of the node ended before it was logged");
     }
 }
 
@@ -151,7 +154,7 @@ async fn change(secrets: Secrets, ask: ChangeAsk) {
     let answered = tokio::select! {
         answered = &mut work => answered,
         () = reply.closed() => {
-            tracing::debug!(%secret, change = kind.word(), "the caller of a change of a secret of the node went away, and the change goes on");
+            tracing::debug!(target: TARGET, %secret, change = kind.word(), "the caller of a change of a secret of the node went away, and the change goes on");
             work.await
         }
     };
@@ -192,6 +195,7 @@ fn logged(secret: NodeSecret, actor: &str, kind: Kind, answer: &ChangeAnswer) {
             reload,
             durable: true,
         }) => tracing::info!(
+            target: TARGET,
             %secret, caller = %actor, change, reload = reload.word(),
             "a change of a secret of the node is in place"
         ),
@@ -199,15 +203,18 @@ fn logged(secret: NodeSecret, actor: &str, kind: Kind, answer: &ChangeAnswer) {
             reload,
             durable: false,
         }) => tracing::warn!(
+            target: TARGET,
             %secret, caller = %actor, change, reload = reload.word(), result = "uncertain",
             "a change of a secret of the node is in place, and a crash can still lose it"
         ),
         // Unknown: the change may be in place. Every other failure left the value of before.
         Err(failed @ ChangeFailed::Unknown) => tracing::warn!(
+            target: TARGET,
             %secret, caller = %actor, change, result = failed_word(*failed),
             "a change of a secret of the node is not certain"
         ),
         Err(failed) => tracing::warn!(
+            target: TARGET,
             %secret, caller = %actor, change, result = failed_word(*failed),
             "a change of a secret of the node was not made"
         ),

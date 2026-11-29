@@ -27,6 +27,9 @@ use tadoru_core::{
 
 use super::{Kind, Listeners, Running};
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::listeners::device";
+
 /// How often the watch of the devices reads the sockets. It polls, so a change that is undone
 /// within one period can go unseen.
 pub(super) const DEVICE_PERIOD: Duration = Duration::from_secs(10);
@@ -126,10 +129,11 @@ impl Change {
         for line in &self.lines {
             match line {
                 Line::Warn { sockets, words } => tracing::warn!(
+                    target: TARGET,
                     listener = %self.entry, setting = self.setting, sockets = %sockets, "{words}"
                 ),
                 Line::Info { words } => {
-                    tracing::info!(listener = %self.entry, setting = self.setting, "{words}")
+                    tracing::info!(target: TARGET, listener = %self.entry, setting = self.setting, "{words}")
                 }
             }
         }
@@ -306,6 +310,7 @@ fn observe(look: &Look) -> Option<Observed> {
     let read = |protocol: Protocol, held: Option<io::Result<Held>>| {
         if let Some(Err(error)) = &held {
             tracing::debug!(
+                target: TARGET,
                 listener = %entry, transport = transport(look.key.0, protocol == Protocol::Udp),
                 %error,
                 "the device of a socket of this listener did not read, and the watch reads it again"
@@ -397,6 +402,7 @@ pub(crate) fn watch_devices(
                     listeners.passed(at, changes);
                 }
                 Err(error) => tracing::error!(
+                    target: TARGET,
                     %error,
                     "the check of the devices of the listeners failed, and runs again in 10 seconds"
                 ),

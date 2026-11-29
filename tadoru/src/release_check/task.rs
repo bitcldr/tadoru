@@ -20,6 +20,9 @@ use tokio::time::Instant;
 
 use super::{Failure, Feed, Gate, Reason, Way, link};
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::release_check::task";
+
 /// Where a check comes from: the feed, or the script of a test, which does no IO.
 pub(crate) enum Source {
     Feed(Feed),
@@ -234,6 +237,7 @@ impl ReleaseCheck {
             Ok(running) => running.clone(),
             Err(text) => {
                 tracing::warn!(
+                    target: TARGET,
                     version = text.as_str(),
                     "the update check does not run: the version of this server does not read as a \
                  version"
@@ -356,6 +360,7 @@ impl Task {
                         && named.as_ref() != Some(latest.version())
                     {
                         tracing::info!(
+                            target: TARGET,
                             version = %latest.version(),
                             url = %link(latest.version()),
                             "a newer release of Tadoru is out"
@@ -367,6 +372,7 @@ impl Task {
                     let kind = failure.reason().name();
                     if warned != Some(kind) {
                         tracing::warn!(
+                            target: TARGET,
                             reason = kind,
                             message = failure.message(),
                             "the update check failed"

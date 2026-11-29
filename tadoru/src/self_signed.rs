@@ -56,6 +56,9 @@ use rustls::pki_types::pem::PemObject as _;
 
 use crate::certificates;
 
+/// The target of the log events of this module: its path in the crate `tadoru`.
+const TARGET: &str = "tadoru::self_signed";
+
 pub(crate) mod make;
 pub(crate) mod names;
 
@@ -892,7 +895,7 @@ impl Shared {
                     // Content that does not read cannot come back, so `current` loses the line,
                     // and the warning does not come back at each start.
                     Err(error @ StoreError::Damaged { .. }) => {
-                        tracing::warn!(%error, "the generation before the self-signed certificate that serves does not read, and current drops it");
+                        tracing::warn!(target: TARGET, %error, "the generation before the self-signed certificate that serves does not read, and current drops it");
                         repair = Some(Pointer {
                             serving: pointer.serving.clone(),
                             previous: None,
@@ -902,7 +905,7 @@ impl Shared {
                     // A mode, an owner or a failed call can be put right, so the line and the
                     // directory stay.
                     Err(error) => {
-                        tracing::warn!(%error, "the generation before the self-signed certificate that serves does not read, and current keeps it");
+                        tracing::warn!(target: TARGET, %error, "the generation before the self-signed certificate that serves does not read, and current keeps it");
                         opened.unread = Some(error);
                     }
                 }
@@ -919,7 +922,7 @@ impl Shared {
                 // one with both lines names every directory that the other does, so the clean-up
                 // keeps them all.
                 Err(Put::NotChanged(error) | Put::Uncertain(error)) => {
-                    tracing::warn!(%error, "current keeps the generation before the one that serves, which does not read");
+                    tracing::warn!(target: TARGET, %error, "current keeps the generation before the one that serves, which does not read");
                 }
             }
         }
@@ -1058,7 +1061,7 @@ impl Shared {
                         }
                         if !told {
                             told = true;
-                            tracing::warn!(lock = %path.display(), "the store of the self-signed certificate is busy, and this change waits for it");
+                            tracing::warn!(target: TARGET, lock = %path.display(), "the store of the self-signed certificate is busy, and this change waits for it");
                         }
                         std::thread::sleep(LOCK_POLL.min(deadline - now));
                     }
@@ -1422,7 +1425,7 @@ impl Shared {
         let entries = match self.entries(walk) {
             Ok(entries) => entries,
             Err(error) => {
-                tracing::warn!(%error, "an old generation of the self-signed certificate stays until the next commit or start");
+                tracing::warn!(target: TARGET, %error, "an old generation of the self-signed certificate stays until the next commit or start");
                 return;
             }
         };
@@ -1441,12 +1444,12 @@ impl Shared {
             match self.remove_generation(walk, &serial) {
                 Ok(()) => removed = true,
                 Err(error) => {
-                    tracing::warn!(%error, generation = %serial, "an old generation of the self-signed certificate stays until the next commit or start");
+                    tracing::warn!(target: TARGET, %error, generation = %serial, "an old generation of the self-signed certificate stays until the next commit or start");
                 }
             }
         }
         if removed && let Err(error) = self.sync(&walk.store, &walk.store_path, Step::SyncRemoval) {
-            tracing::warn!(%error, "a removal of an old generation may come back after a crash, and the next start removes it again");
+            tracing::warn!(target: TARGET, %error, "a removal of an old generation may come back after a crash, and the next start removes it again");
         }
     }
 
@@ -1457,7 +1460,7 @@ impl Shared {
         let entries = match self.entries(walk) {
             Ok(entries) => entries,
             Err(error) => {
-                tracing::warn!(%error, "the start did not clean the store of the self-signed certificate");
+                tracing::warn!(target: TARGET, %error, "the start did not clean the store of the self-signed certificate");
                 return;
             }
         };
@@ -1467,7 +1470,7 @@ impl Shared {
                 Entry::Temporary => match self.remove_temporary(walk) {
                     Ok(()) => changed = true,
                     Err(error) => {
-                        tracing::warn!(%error, "the next current of a write that stopped stays")
+                        tracing::warn!(target: TARGET, %error, "the next current of a write that stopped stays")
                     }
                 },
                 Entry::Generation(serial) => {
@@ -1476,17 +1479,17 @@ impl Shared {
                     }
                     match self.remove_generation(walk, &serial) {
                         Ok(()) => {
-                            tracing::info!(generation = %serial, "removed a generation of the self-signed certificate that nothing names");
+                            tracing::info!(target: TARGET, generation = %serial, "removed a generation of the self-signed certificate that nothing names");
                             opened.removed.push(serial);
                             changed = true;
                         }
                         Err(error) => {
-                            tracing::warn!(%error, generation = %serial, "a generation of the self-signed certificate that nothing names stays")
+                            tracing::warn!(target: TARGET, %error, generation = %serial, "a generation of the self-signed certificate that nothing names stays")
                         }
                     }
                 }
                 Entry::Other(name, why) => {
-                    tracing::warn!(entry = %walk.store_path.join(&name).display(), why, "left an entry that the store of the self-signed certificate does not make");
+                    tracing::warn!(target: TARGET, entry = %walk.store_path.join(&name).display(), why, "left an entry that the store of the self-signed certificate does not make");
                     opened.left.push((name, why));
                 }
             }
@@ -1494,7 +1497,7 @@ impl Shared {
         opened.removed.sort();
         opened.left.sort();
         if changed && let Err(error) = self.sync(&walk.store, &walk.store_path, Step::SyncRemoval) {
-            tracing::warn!(%error, "a removal of the start may come back after a crash, and the next start removes it again");
+            tracing::warn!(target: TARGET, %error, "a removal of the start may come back after a crash, and the next start removes it again");
         }
     }
 
