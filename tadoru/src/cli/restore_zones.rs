@@ -53,7 +53,7 @@ fn frozen_lines(classified: Result<Classified, String>, restored: &Restored) -> 
                 }
                 FrozenAtRestore::HeldStub(freeze) => (
                     false,
-                    held_stub(&zone, freeze.serial, restored.zones.contains(&zone)),
+                    held_stub(&zone, freeze.serial, restored.holds(&zone)),
                 ),
                 FrozenAtRestore::Damaged(freeze) => {
                     (false, damaged(&zone, freeze.serial, restored.holds(&zone)))
@@ -108,7 +108,7 @@ pub(super) fn frozen_preview(
     roots: &Roots,
     judged: Judged<'_>,
     refused: &std::collections::BTreeSet<zone::ZoneId>,
-    restored: &Restored,
+    staged: &state::backup::Staged,
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     let journals = zone_store::journal::frozen_zones(&roots.state.path);
@@ -168,7 +168,7 @@ pub(super) fn frozen_preview(
     let classified = ConfigManager::open_beside_ledger_at(roots, ledger)
         .and_then(|manager| classify(&manager))
         .map_err(|error| here(error.to_string()));
-    let lines: Vec<FrozenLine> = frozen_lines(classified, restored)
+    let lines: Vec<FrozenLine> = frozen_lines(classified, &restored_of(staged))
         .into_iter()
         .filter(|frozen| {
             frozen
@@ -201,21 +201,28 @@ pub(super) fn frozen_preview(
 }
 
 /// The warning of a restore over the stub `zone` of the running revision, over a whole journal
-/// that ends in the freeze at `serial`. A restore that changes the stub is refused
-/// before this, for its trace of a journal ([`stub_lines`]), so the restored revision drops it, or
-/// holds it as it is where `restored` says that it holds the zone. A thaw takes no stub, so the
-/// way out of a refusal is its deletion, and the restore of such a stub goes on.
-fn held_stub(zone: &zone::ZoneId, serial: Serial, restored: bool) -> String {
+/// that ends in the freeze at `serial`. A first run that changes the stub is refused before this,
+/// for its trace of a journal ([`stub_lines`]), so the restored revision drops it, or holds it as
+/// it is where `restored` says that it holds the zone as a stub. A run again of the same archive
+/// takes that refusal as a warning, so the restored revision can make the zone a primary, whose
+/// journal the start reads: it serves the zone frozen or stops it ([`frozen_after`]). A thaw takes
+/// no stub, so the way out of a refusal is its deletion, and the restore of such a stub goes on.
+fn held_stub(zone: &zone::ZoneId, serial: Serial, restored: Holds) -> String {
     let what = format!(
         "warning: zone {zone} is a stub zone over a journal that ends in the freeze at serial \
          {serial}"
     );
     match restored {
-        true => format!(
+        Holds::Stub => format!(
             "{what}, and the restored revision holds the stub as it is. A stub reads no journal, \
              so the journal stays. The restore goes on"
         ),
-        false => format!(
+        Holds::Primary => format!(
+            "{what}, and the restored revision holds the zone as a primary zone: {}. The restore \
+             goes on",
+            frozen_after(zone, "the start after the restore serves it")
+        ),
+        Holds::None => format!(
             "{what}, and the restored revision holds no such zone, so the journal stays, and a \
              primary made again at that id is published frozen. The restore goes on"
         ),
@@ -468,7 +475,7 @@ type Classified = (
 
 /// The zones of the revision that a restore puts back, and those of them that it holds as stub
 /// zones.
-pub(super) struct Restored {
+struct Restored {
     zones: std::collections::BTreeSet<zone::ZoneId>,
     stubs: std::collections::BTreeSet<zone::ZoneId>,
 }
@@ -499,7 +506,7 @@ impl Restored {
 /// `generations/<revision>/zones/` of its manifest, and its stub zones, read from the staged
 /// generation ([`config::StubAtRestore::stubs_in`]). The dry run and the run with `--yes` both
 /// take it from here, so they say the same of each frozen journal.
-pub(super) fn restored_of(staged: &state::backup::Staged) -> Restored {
+fn restored_of(staged: &state::backup::Staged) -> Restored {
     Restored {
         zones: restored_zones(&staged.manifest),
         stubs: config::StubAtRestore::stubs_in(&restored_directory(staged)),
@@ -537,7 +544,7 @@ pub(super) fn restored_zones(
 /// The opening of `control.sqlite` can apply a migration, which the restore then replaces.
 pub(super) fn frozen_at_restore(
     roots: &Roots,
-    restored: &Restored,
+    staged: &state::backup::Staged,
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     if zone_store::journal::frozen_zones(&roots.state.path).is_empty() {
@@ -546,7 +553,7 @@ pub(super) fn frozen_at_restore(
     let classified = ConfigManager::open_beside(roots)
         .and_then(|manager| classify(&manager))
         .map_err(|error| error.to_string());
-    let lines = frozen_lines(classified, restored);
+    let lines = frozen_lines(classified, &restored_of(staged));
     if let Some(refusal) = lines.iter().find(|frozen| frozen.refuses) {
         return Err(refusal.line.clone());
     }

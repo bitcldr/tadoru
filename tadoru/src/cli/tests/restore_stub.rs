@@ -567,3 +567,43 @@ fn a_restore_drops_a_damaged_stub_over_a_frozen_journal() {
     assert!(!said.contains("thaw it first"), "{said}");
     assert!(!state::backup::unfinished(&roots.state.path));
 }
+
+/// A run again of a restore whose archive makes the running stub `corp` a primary zone, over a
+/// journal of `corp` that ends in a freeze, which came after the first run stopped at its mark. The
+/// run again takes the change of the stub as a warning, so the restored revision holds the zone
+/// as a primary, whose journal the start reads: the warning of the frozen stub says that the start
+/// serves the zone frozen or stops it, and not that the stub reads no journal. The control is the
+/// test of a frozen stub above, whose archive holds the stub as it is and says that the journal
+/// stays. Break: the words of a restored stub for every zone that the restored revision holds.
+#[cfg(debug_assertions)]
+#[test]
+fn a_run_again_that_makes_a_frozen_stub_a_primary_says_what_the_start_does() {
+    let (_dir, roots, archive) = over(Target::Primary);
+    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(Some("after the mark")));
+    let stopped = restore(&roots, &archive, None, true, "0.1.0");
+    super::super::restore::RESTORE_STOPS_AT.with(|at| at.set(None));
+    assert!(stopped.unwrap_err().contains("after the mark"));
+    assert!(state::backup::unfinished(&roots.state.path));
+    frozen_journal(&roots);
+    let mut report = Vec::new();
+    restore_reporting(&roots, &archive, None, true, "0.1.0", &mut report)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let said = String::from_utf8(report).unwrap();
+    let line = said
+        .lines()
+        .find(|line| {
+            line.starts_with(
+                "warning: zone corp is a stub zone over a journal that ends in the freeze at \
+                 serial 1",
+            )
+        })
+        .unwrap_or_else(|| panic!("{said}"));
+    assert!(
+        line.contains(
+            "the restored revision holds the zone as a primary zone: the start after the restore \
+             serves it frozen"
+        ),
+        "{line}"
+    );
+    assert!(!line.contains("reads no journal"), "{line}");
+}

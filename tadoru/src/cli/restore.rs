@@ -5,7 +5,7 @@ use super::archive::read_passphrase;
 use super::config_command::setting_off_line;
 use super::restore_usable::usable;
 use super::restore_zones::{
-    Judged, frozen_at_restore, frozen_preview, restored_of, stubs_at_restore, stubs_preview,
+    Judged, frozen_at_restore, frozen_preview, stubs_at_restore, stubs_preview,
 };
 use super::{
     ConfigManager, Owner, Path, PathBuf, Payload, RESTORE_WAY_OUT, Roots, claim, open, print_lines,
@@ -497,13 +497,7 @@ fn dry_run(
         restore_witness::DryLedger::Refused => Judged::StoppedAbove,
         restore_witness::DryLedger::Unwritten => Judged::Unwritten,
     };
-    frozen_preview(
-        roots,
-        judged,
-        &preview.refused,
-        &restored_of(staged),
-        report,
-    )?;
+    frozen_preview(roots, judged, &preview.refused, staged, report)?;
     // Replaced, rather than written. The roots and the lock file are there by now,
     // which review was right to call a write. Nothing of the installation was
     // touched, and that is what an operator is reading this line for.
@@ -577,7 +571,7 @@ fn preflighted(
     // witness below name journal commands, which take no stub.
     stubs_at_restore(roots, staged, retry, report)?;
     let here = restore_witness::preflight(roots, staged, copy, at)?.here;
-    frozen_at_restore(roots, &restored_of(staged), report)?;
+    frozen_at_restore(roots, staged, report)?;
     restore_step("after the preflight")?;
     Ok(here)
 }
