@@ -465,11 +465,13 @@ the server stopped, run `tadoru zone journal cut` or `tadoru zone journal remake
 zone was frozen. Then restore. For a zone that is not here, or that runs as a stub, the way out is
 the one of the list above. Each refusal names the zone, and comes before anything is replaced.
 
-A restore reads each journal file of the state root to find a freeze. It reads only a regular file
-of at most 1 GiB, and it follows no link at the journal, at the folder of its zone or at `zones`. A
-named pipe, a link or a larger file in the place of a journal refuses the restore with its path,
-before anything is replaced, and the preview names the same refusal. Put the journal file itself
-in that place. Where what stands there is no journal of this node, move it away. Then restore.
+A restore reads each journal file of the state root to find a freeze. It reads only a regular
+file, and it follows no link at the journal, at the folder of its zone or at `zones`. A named pipe,
+a socket, a device or a link in the place of a journal refuses the restore with its path. Put the
+journal file itself in that place. Where what stands there is no journal of this node, move it
+away. A link at the folder of a zone or at `zones` refuses the restore too: put the folder itself
+there. This check comes before every other check of the journals and before anything is replaced,
+and the preview names this refusal alone. Then restore.
 
 A frozen journal inside the reach of a thaw gives a warning, and the restore goes on. The warning
 says whether the restored revision holds the zone of the journal.

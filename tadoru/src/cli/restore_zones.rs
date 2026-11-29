@@ -85,16 +85,27 @@ fn classify(
 }
 
 /// The refusal of a restore where a place of a journal of the state root cannot be read, as
-/// `unread` says: a link, anything but a regular file, a file past the bound of a journal, or a
-/// read that fails. Such a place can hold a freeze, so the restore is refused rather than judge
-/// the state root without it.
-fn unread_refusal(unread: &dyn std::fmt::Display) -> String {
+/// `unread` says, with `way_out`, the way out of that place: a link, anything but a regular file
+/// where the journal belongs, anything but a directory where a directory belongs, or a read that
+/// fails. Such a place can hold a freeze, so the restore is refused rather than judge the state
+/// root without it.
+fn unread_refusal(unread: &dyn std::fmt::Display, way_out: &str) -> String {
     format!(
         "a journal here cannot be judged: {unread}. A restore reads each journal of the state root \
-         to see whether it ends in a freeze, and it reads only a regular file within the bound of a \
-         journal, through no link. Put the journal file itself in that place, or move away what \
-         stands there where it is no journal"
+         to see whether it ends in a freeze, and it reads only a regular file, through no link. \
+         {way_out}. Then restore"
     )
+}
+
+/// The check of a restore that each place of a journal of the state root reads
+/// ([`unread_refusal`]), before any other check of its journals: those of the stub zones, of the
+/// serial witness and of the frozen journals read the same places, and the ways out of their
+/// refusals name commands that read them too. The run with `--yes` and its dry run make it at the
+/// same point.
+pub(super) fn places_readable(roots: &Roots) -> Result<(), String> {
+    zone_store::journal::frozen_zones(&roots.state.path)
+        .map(|_| ())
+        .map_err(|unread| unread_refusal(&unread, unread.way_out()))
 }
 
 /// How the dry run of a restore judges the frozen journals of the state root.
@@ -138,7 +149,7 @@ pub(super) fn frozen_preview(
                 report,
                 &format!(
                     "with --yes, this restore is refused: {}",
-                    unread_refusal(&unread)
+                    unread_refusal(&unread, unread.way_out())
                 ),
             );
         }
@@ -577,7 +588,7 @@ pub(super) fn frozen_at_restore(
     report: &mut dyn std::io::Write,
 ) -> Result<(), String> {
     let journals = zone_store::journal::frozen_zones(&roots.state.path)
-        .map_err(|unread| unread_refusal(&unread))?;
+        .map_err(|unread| unread_refusal(&unread, unread.way_out()))?;
     if journals.is_empty() {
         return Ok(());
     }

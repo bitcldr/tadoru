@@ -19,7 +19,7 @@ use dns_proto::Serial;
 
 /// A frozen journal that a restore meets, by what the running configuration makes of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     /// The running revision holds the zone, and a thaw takes it.
     Held,
     /// The running revision holds no such zone, and the journal stays.
@@ -481,7 +481,7 @@ fn a_dry_run_with_no_room_for_its_copies_judges_nothing() {
 
 /// When the archive of [`orphan_or_waiting`] is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ArchiveAt {
+pub(super) enum ArchiveAt {
     /// At revision 1, before the zone: the restored revision holds no such zone.
     BeforeZone,
     /// At revision 2, with the zone and before the freeze, so its ledger holds no row of the
@@ -498,7 +498,7 @@ enum ArchiveAt {
 /// revision 1 with the frozen journal put back by hand, or a thaw that waits for the start. Its
 /// archive is written at `at`.
 #[cfg(debug_assertions)]
-fn orphan_or_waiting(kind: Kind, at: ArchiveAt) -> (tempfile::TempDir, Roots, PathBuf) {
+pub(super) fn orphan_or_waiting(kind: Kind, at: ArchiveAt) -> (tempfile::TempDir, Roots, PathBuf) {
     let (dir, roots) = adopted();
     let archive = dir.path().join("node.tar.gz");
     let back_up = || backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();

@@ -462,7 +462,7 @@ impl ConfigManager {
     /// zone is not frozen: a journal that does not read, that holds another zone, that is damaged,
     /// or whose marks are out of order holds the files, and the replay says what the zone is. So
     /// does a place that cannot be read through held directories ([`zone_store::journal::held`]):
-    /// a link, anything but a regular file, or a file past the bound of a journal.
+    /// a link, anything but a regular file, or a read that fails.
     ///
     /// Where the process holds the serial witness, a zone that is not frozen and whose freeze
     /// state is in doubt holds its files too, until a statement of the operator and a start:
@@ -487,8 +487,8 @@ impl ConfigManager {
         }
         #[cfg(test)]
         JOURNAL_READS.with(|reads| reads.set(reads.get() + 1));
-        // Through held directories, so a link, a named pipe or a file past the bound of a journal
-        // at its place holds the files, and no writer waits on the place for ever.
+        // Through held directories, so a link, a named pipe or a socket at the place of the
+        // journal holds the files, and no writer waits on the place for ever.
         let bytes = match zone_store::journal::held::read(&self.roots.state.path, zone) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => {

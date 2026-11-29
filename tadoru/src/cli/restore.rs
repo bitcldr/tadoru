@@ -5,7 +5,7 @@ use super::archive::read_passphrase;
 use super::config_command::setting_off_line;
 use super::restore_usable::usable;
 use super::restore_zones::{
-    Judged, frozen_at_restore, frozen_preview, stubs_at_restore, stubs_preview,
+    Judged, frozen_at_restore, frozen_preview, places_readable, stubs_at_restore, stubs_preview,
 };
 use super::{
     ConfigManager, Owner, Path, PathBuf, Payload, RESTORE_WAY_OUT, Roots, claim, open, print_lines,
@@ -470,6 +470,18 @@ fn dry_run(
     // The dry run of the serial witness, on scratch copies of its stores, while the claim of
     // the state root holds every writer of them off.
     restore_step("before the dry run")?;
+    // A place of a journal that does not read stops the run with `--yes` before every check below,
+    // so the dry run names that refusal alone, and none that `--yes` does not give.
+    if let Err(refusal) = places_readable(roots) {
+        reported(
+            report,
+            &format!("with --yes, this restore is refused: {refusal}"),
+        )?;
+        return reported(
+            report,
+            "nothing was replaced. Run it again with --yes to do it",
+        );
+    }
     let preview = restore_witness::preview(roots, staged, copy, at)?;
     // The stub zones first, as the run with `--yes` judges them before the serial witness and
     // the frozen journals: over the copy of the ledger that the dry run settled, or not at all.
@@ -568,7 +580,10 @@ fn preflighted(
     // the running configuration, whose warnings say that the restore goes on, so they come once
     // nothing of the witness refuses it.
     // The stub zones that hold the journal of a primary first: the refusals of the
-    // witness below name journal commands, which take no stub.
+    // witness below name journal commands, which take no stub. Before them, each place of a
+    // journal must read: each check below reads it, and a way out below names a command that
+    // reads it by its path.
+    places_readable(roots)?;
     stubs_at_restore(roots, staged, retry, report)?;
     let here = restore_witness::preflight(roots, staged, copy, at)?.here;
     frozen_at_restore(roots, staged, report)?;

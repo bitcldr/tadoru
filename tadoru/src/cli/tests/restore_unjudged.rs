@@ -491,11 +491,12 @@ const NAMED_TAIL: &str = "With --yes, this restore is refused for it where it ch
 /// directory at the place of the file, and under a zone folder of the state root that is a link.
 /// The primary `home-arpa` has a journal file in each case and is never named. A revision whose
 /// folder is gone gets the line that the zones did not read. Each case runs on a thread with a
-/// deadline. The FIFO case asks the look of the dry run alone, [`config::StubAtRestore::unjudged`],
-/// since a restore reads each journal file of the state root for its frozen journals with a plain
-/// read, which waits on a FIFO before this look runs. Breaks run: drop the look at the journal
-/// file, and the stub with none is named; follow the zone folder that is a link, and it is named as
-/// a file here; open the place of the file to look at it, and the FIFO waits.
+/// deadline. A restore checks first that each place of a journal reads, so over a FIFO, a link, a
+/// directory or a linked zone folder it refuses with that place before it looks at the stubs. Those
+/// cases ask the look of the dry run alone, [`config::StubAtRestore::unjudged`], and the restore
+/// gives the refusal of the place. Breaks run: drop the look at the journal file, and the stub with
+/// none is named; follow the zone folder that is a link, and it is named as a file here; open the
+/// place of the file to look at it, and the FIFO waits.
 #[cfg(debug_assertions)]
 #[test]
 fn a_dry_run_names_each_unjudged_stub_over_a_journal_file() {
@@ -563,7 +564,22 @@ fn a_dry_run_names_each_unjudged_stub_over_a_journal_file() {
             }
             _ => {}
         }
-        if case == "a fifo" {
+        if matches!(
+            case,
+            "a fifo" | "a link" | "a directory" | "a linked zone folder"
+        ) {
+            if case != "a fifo" {
+                let said = previewed(&roots, &archive);
+                let refusal = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+                assert!(
+                    refusal.starts_with("a journal here cannot be judged: "),
+                    "{case}: {refusal}"
+                );
+                assert!(
+                    said.contains(&format!("with --yes, this restore is refused: {refusal}")),
+                    "{case}: {said}"
+                );
+            }
             let (told, said) = std::sync::mpsc::channel();
             let state_root = roots.state.path.clone();
             let run = std::thread::spawn(move || {
@@ -580,9 +596,16 @@ fn a_dry_run_names_each_unjudged_stub_over_a_journal_file() {
             };
             let named: Vec<_> = stubs.iter().map(|stub| stub.zone.as_str()).collect();
             assert_eq!(named, ["corp"], "{case}");
+            let journal = match case {
+                "a linked zone folder" => Some(format!(
+                    "{} is a symbolic link, which this look does not follow",
+                    linked.display()
+                )),
+                _ => None,
+            };
             assert_eq!(
                 (&stubs[0].unread, &stubs[0].journal),
-                (&None, &None),
+                (&None, &journal),
                 "{case}"
             );
             continue;
@@ -614,10 +637,6 @@ fn a_dry_run_names_each_unjudged_stub_over_a_journal_file() {
                 "zone corp can be a stub zone of the running revision, since its zone.toml does \
                  not read",
             ],
-            "a linked zone folder" => vec![
-                "zone corp is a stub zone of the running revision, and the place of its journal \
-                 file cannot be looked at (",
-            ],
             _ => vec![
                 "zone corp is a stub zone of the running revision, and a journal file of that id \
                  is here.",
@@ -626,13 +645,6 @@ fn a_dry_run_names_each_unjudged_stub_over_a_journal_file() {
         assert_eq!(named.len(), expected.len(), "{case}: {said}");
         for (line, start) in named.iter().zip(&expected) {
             assert!(line.starts_with(start), "{case}: {line}");
-        }
-        if case == "a linked zone folder" {
-            let why = format!(
-                "({} is a symbolic link, which this look does not follow)",
-                linked.display()
-            );
-            assert!(named[0].contains(&why), "{case}: {}", named[0]);
         }
         assert!(
             !said.contains("zone home-arpa is a stub zone"),

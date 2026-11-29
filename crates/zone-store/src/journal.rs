@@ -93,9 +93,9 @@ pub enum FrozenAtRestore {
 /// # Errors
 ///
 /// The first place that cannot be read, in the order of the zones: a link at `zones/`, at the
-/// directory of a zone or at its journal, a journal that is not a regular file or that holds more
-/// than [`held::LONGEST`] octets, and a read that fails. Such a place can hold a freeze, so a
-/// caller that judges the freezes refuses rather than pass over it.
+/// directory of a zone or at its journal, a journal that is not a regular file or that changed
+/// while it was read, and a read that fails. Such a place can hold a freeze, so a caller that
+/// judges the freezes refuses rather than pass over it.
 pub fn frozen_zones(state_root: &Path) -> Result<Vec<(ZoneId, FrozenJournal)>, held::Unread> {
     let mut ids = match held::zones(state_root) {
         Ok(ids) => ids,

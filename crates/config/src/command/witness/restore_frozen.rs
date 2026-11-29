@@ -244,8 +244,8 @@ pub fn frozen_past_restore(
             why,
         };
         let path = zones_dir.join(id.as_str()).join(zone_store::journal::FILE);
-        // Through held directories, so a link, a named pipe or a file past the bound of a journal
-        // at the place does not say, and no read waits on it.
+        // Through held directories, so a link, a named pipe or a socket at the place does not
+        // say, and no read waits on it.
         let bytes = match zone_store::journal::held::read(state_root, id) {
             Ok(Some(bytes)) => bytes,
             Ok(None) => continue,

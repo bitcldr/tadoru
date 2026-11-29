@@ -28,8 +28,10 @@ toml.workspace = true
 rand.workspace = true
 # The digest of the history of a journal.
 blake3.workspace = true
-# The boot-time clock of the zone clock, which counts a suspend of the host.
-rustix = { workspace = true, features = ["time"] }
+# The boot-time clock of the zone clock, which counts a suspend of the host (`time`), and the
+# held opens of a journal file of the state root, relative to a directory and with no link
+# followed (`fs`).
+rustix = { workspace = true, features = ["time", "fs"] }
 # The gauge of a zone clock that is held.
 metrics.workspace = true
 # The warning of a copy of a prune that cannot be deleted.

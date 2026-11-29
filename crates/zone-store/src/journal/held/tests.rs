@@ -3,6 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use dns_proto::{Class, Name, RData, Record, Ttl};
+use zone::journal::{Added, Addition, Kind};
+
 use super::*;
 use crate::journal::{FrozenJournal, Header, Journal, Transaction, frozen_zones, new_id};
 
@@ -20,10 +23,35 @@ fn place(root: &Path, id: &str) -> PathBuf {
     directory.join("updates.jnl")
 }
 
-/// A journal of `id` under `root` that ends in a freeze at serial 7.
-fn frozen_journal(root: &Path, id: &str) {
+/// The change at `sequence`, which adds one address.
+fn change(sequence: u64) -> Transaction {
+    let name = Name::from_text(&format!("host{sequence}.home.arpa")).unwrap();
+    let record = Record::new(
+        name,
+        Class::IN,
+        Ttl::new(300).unwrap(),
+        RData::A([192, 0, 2, 5].into()),
+    );
+    Transaction {
+        kind: Kind::Change,
+        sequence,
+        serial_before: dns_proto::Serial::new(7),
+        serial_after: dns_proto::Serial::new(7),
+        time: 1_791_374_400,
+        command: [5; 16],
+        removed: Vec::new(),
+        added: vec![Added {
+            record,
+            refreshed: None,
+            how: Addition::New,
+        }],
+        noted: Vec::new(),
+    }
+}
+
+/// A journal of `id` under `root` of `changes` changes, then a freeze at serial 7.
+fn journal_of(root: &Path, id: &str, changes: u64) {
     std::fs::create_dir_all(root).unwrap();
-    let zones = root.join("zones");
     let header = Header {
         zone: zone(id),
         id: new_id(),
@@ -31,15 +59,23 @@ fn frozen_journal(root: &Path, id: &str) {
         base_checksum: [0; 32],
         replacement: None,
     };
-    let mut journal = Journal::create(&zones, &header).unwrap();
+    let mut journal = Journal::create(&root.join("zones"), &header).unwrap();
+    for sequence in 1..=changes {
+        journal.append(&change(sequence)).unwrap();
+    }
     journal
         .append(&Transaction::freeze(
-            1,
+            changes + 1,
             dns_proto::Serial::new(7),
             1_791_374_400,
             [5; 16],
         ))
         .unwrap();
+}
+
+/// A journal of `id` under `root` that ends in a freeze at serial 7, its one frame.
+fn frozen_journal(root: &Path, id: &str) {
+    journal_of(root, id, 0);
 }
 
 /// A named pipe at `path`. `mkfifo` the command, as rustix does not offer `mkfifoat` on Apple
@@ -62,6 +98,18 @@ fn within_deadline<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) 
     answer
         .recv_timeout(DEADLINE)
         .expect("the read answers, rather than wait for ever")
+}
+
+/// Call `swap` between the look at a journal and its open, on this thread, until the guard drops.
+fn between_look_and_open(swap: impl FnMut() + 'static) -> impl Drop {
+    struct Cleared;
+    impl Drop for Cleared {
+        fn drop(&mut self) {
+            super::hooks::LOOKED.with(|hook| hook.borrow_mut().take());
+        }
+    }
+    super::hooks::LOOKED.with(|hook| *hook.borrow_mut() = Some(Box::new(swap)));
+    Cleared
 }
 
 /// A regular journal reads whole, and a place where nothing stands reads as nothing at each step:
@@ -90,23 +138,32 @@ fn a_journal_reads_whole_and_nothing_reads_as_nothing() {
     );
 }
 
-/// A named pipe at the place is refused at once, with its words, and no read waits for its writer.
-/// The control: a regular file at the same place reads.
-/// Break: drop `O_NONBLOCK`, and the read waits past the deadline; drop the check of the kind of
-/// the descriptor, and the pipe reads as an empty journal.
+/// A named pipe or a socket at the place is refused at once, unopened, with its words, and no read
+/// waits for the writer of the pipe. The control: a regular file at the same place reads.
+/// Breaks run: drop the look before the open alone, and the pipe opens and its descriptor refuses
+/// it, so the test passes; drop `O_NONBLOCK` as well, and the read waits past the deadline; drop
+/// the look and the check of the kind of the descriptor, and the pipe reads as an empty journal.
 #[test]
-fn a_named_pipe_at_the_place_is_refused_and_never_waited_on() {
+fn a_named_pipe_or_a_socket_at_the_place_is_refused_and_never_waited_on() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let path = place(&root, "home-arpa");
-    fifo(&path);
-    let read_root = root.clone();
-    let answer = within_deadline(move || read(&read_root, &zone("home-arpa")));
-    match answer {
-        Err(Unread::NotRegular(at)) => assert_eq!(at, path),
-        other => panic!("{other:?}"),
+    for case in ["pipe", "socket"] {
+        let _socket = match case {
+            "pipe" => {
+                fifo(&path);
+                None
+            }
+            _ => Some(std::os::unix::net::UnixListener::bind(&path).unwrap()),
+        };
+        let read_root = root.clone();
+        let answer = within_deadline(move || read(&read_root, &zone("home-arpa")));
+        match answer {
+            Err(Unread::NotRegular(at)) => assert_eq!(at, path, "{case}"),
+            other => panic!("{case}: {other:?}"),
+        }
+        std::fs::remove_file(&path).unwrap();
     }
-    std::fs::remove_file(&path).unwrap();
     std::fs::write(&path, b"journal").unwrap();
     assert_eq!(
         read(&root, &zone("home-arpa")).unwrap().as_deref(),
@@ -114,11 +171,11 @@ fn a_named_pipe_at_the_place_is_refused_and_never_waited_on() {
     );
 }
 
-/// A link at the place, at the directory of the zone or at `zones` is refused, and the file it
-/// points at is not read, though it is a journal that reads. The control: the same file at the
-/// place reads.
-/// Break: drop `O_NOFOLLOW` from the open of the journal, or from the open of a directory, and the
-/// read takes the file that the link points at.
+/// A link at the place is refused, and so is a link at the directory of the zone or at `zones`,
+/// with the words of a directory, and the file it points at is not read, though it is a journal
+/// that reads. The control: the same file at the place reads.
+/// Break: drop `O_NOFOLLOW` from the open of the journal and its look, or from the open of a
+/// directory, and the read takes the file that the link points at.
 #[test]
 fn a_link_at_each_step_is_refused_and_not_followed() {
     let dir = tempfile::tempdir().unwrap();
@@ -145,7 +202,7 @@ fn a_link_at_each_step_is_refused_and_not_followed() {
     let linked = root.join("zones/home-arpa");
     std::os::unix::fs::symlink(elsewhere.join("zones/home-arpa"), &linked).unwrap();
     match read(&root, &zone("home-arpa")) {
-        Err(Unread::Link(at)) => assert_eq!(at, linked),
+        Err(Unread::DirectoryLink(at)) => assert_eq!(at, linked),
         other => panic!("{other:?}"),
     }
 
@@ -153,65 +210,93 @@ fn a_link_at_each_step_is_refused_and_not_followed() {
     std::fs::create_dir_all(&root).unwrap();
     std::os::unix::fs::symlink(elsewhere.join("zones"), root.join("zones")).unwrap();
     match read(&root, &zone("home-arpa")) {
-        Err(Unread::Link(at)) => assert_eq!(at, root.join("zones")),
+        Err(Unread::DirectoryLink(at)) => assert_eq!(at, root.join("zones")),
         other => panic!("{other:?}"),
     }
     match zones(&root) {
-        Err(Unread::Link(at)) => assert_eq!(at, root.join("zones")),
+        Err(Unread::DirectoryLink(at)) => assert_eq!(at, root.join("zones")),
         other => panic!("{other:?}"),
     }
 }
 
-/// A file of more than [`LONGEST`] octets is refused by its length, before a read: the file is
-/// sparse, so a read of it would take a gibibyte of memory. A file of exactly the bound reads, and
-/// one past it is refused, under a bound of 16 octets.
-/// Breaks run: drop the check of the length of the descriptor alone, and the test still passes, as
-/// the bound of the read refuses the file once it has read a gibibyte; drop both, and the sparse
-/// file and the file of 17 octets read.
+/// A journal swapped between the look and the open is refused: another regular file, which is not
+/// the file of the look, and a pipe, which its descriptor refuses, opened with no wait. The journal
+/// is moved aside, not deleted, so the file swapped in cannot take its inode. The control: with no
+/// swap, the journal reads.
+/// Breaks run: drop the check of the device and the inode, and the other file reads; drop the
+/// check of the kind of the descriptor, and the pipe reads as an empty journal; drop `O_NONBLOCK`,
+/// and the read of the pipe waits past the deadline.
 #[test]
-fn a_file_past_the_bound_is_refused() {
+fn a_journal_swapped_after_its_look_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
     let path = place(&root, "home-arpa");
-    let file = std::fs::File::create(&path).unwrap();
-    file.set_len(1_073_741_825).unwrap();
-    drop(file);
-    let read_root = root.clone();
-    match within_deadline(move || read(&read_root, &zone("home-arpa"))) {
-        Err(Unread::TooLarge { path: at, longest }) => {
-            assert_eq!((at, longest), (path.clone(), 1_073_741_824));
+    std::fs::write(&path, b"journal").unwrap();
+    let other = dir.path().join("other");
+    std::fs::write(&other, b"another file").unwrap();
+    for case in ["file", "pipe"] {
+        let (swapped, from) = (path.clone(), other.clone());
+        let aside = dir.path().join(format!("aside-{case}"));
+        let read_root = root.clone();
+        // The seam is of the thread that reads, which the deadline watches.
+        let answer = within_deadline(move || {
+            let _hook = between_look_and_open(move || {
+                std::fs::rename(&swapped, &aside).unwrap();
+                match case {
+                    "file" => std::fs::copy(&from, &swapped).map(|_| ()).unwrap(),
+                    _ => fifo(&swapped),
+                }
+            });
+            read(&read_root, &zone("home-arpa"))
+        });
+        match (case, answer) {
+            ("file", Err(Unread::Changed(at))) | ("pipe", Err(Unread::NotRegular(at))) => {
+                assert_eq!(at, path, "{case}");
+            }
+            (case, other) => panic!("{case}: {other:?}"),
         }
-        other => panic!("{other:?}"),
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, b"journal").unwrap();
     }
-    std::fs::write(&path, [7; 16]).unwrap();
     assert_eq!(
-        read_within(&root, &zone("home-arpa"), 16).unwrap(),
-        Some(vec![7; 16])
+        read(&root, &zone("home-arpa")).unwrap().as_deref(),
+        Some(&b"journal"[..])
     );
-    std::fs::write(&path, [7; 17]).unwrap();
-    match read_within(&root, &zone("home-arpa"), 16) {
-        Err(Unread::TooLarge { longest: 16, .. }) => {}
-        other => panic!("{other:?}"),
-    }
 }
 
-/// The bound of the read itself holds a file that grew after its length was looked at: one octet
-/// past the bound is read, and refused.
-/// Break: read with no `take`, and the 17 octets read.
+/// A journal has no bound of its own: one of a thousand real frames, of more than 64 KiB, reads
+/// whole, and the frozen zones read it frozen at its last frame.
+/// Break: a bound of 64 KiB on the read, and the journal is refused.
 #[test]
-fn the_read_holds_its_bound_past_the_length_it_was_given() {
+fn a_long_journal_reads_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    journal_of(&root, "home-arpa", 1_000);
+    let bytes = std::fs::read(root.join("zones/home-arpa/updates.jnl")).unwrap();
+    assert!(bytes.len() > 64 * 1024, "{}", bytes.len());
+    assert_eq!(read(&root, &zone("home-arpa")).unwrap(), Some(bytes));
+    let frozen = frozen_zones(&root).unwrap();
+    let [(id, FrozenJournal::Whole(freeze))] = &frozen[..] else {
+        panic!("{frozen:?}");
+    };
+    assert_eq!((id.as_str(), freeze.sequence), ("home-arpa", 1_001));
+}
+
+/// The read holds the length that the descriptor gave: a file that grew past it is refused as
+/// changed, and a file of that length reads.
+/// Break: drop the check of the length after the read, and the 17 octets read.
+#[test]
+fn a_file_that_grew_past_its_length_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("grown");
     std::fs::write(&path, [1; 17]).unwrap();
     let file = std::fs::File::open(&path).unwrap();
-    match bounded(file, &path, 16) {
-        Err(Unread::TooLarge { path: at, longest }) => {
-            assert_eq!((at, longest), (path.clone(), 16))
-        }
+    match whole(file, &path, 16) {
+        Err(Unread::Changed(at)) => assert_eq!(at, path),
         other => panic!("{other:?}"),
     }
     let file = std::fs::File::open(&path).unwrap();
-    assert_eq!(bounded(file, &path, 17).unwrap(), vec![1; 17]);
+    assert_eq!(whole(file, &path, 17).unwrap(), vec![1; 17]);
 }
 
 /// Something that is not a directory where the directory of the zone belongs is said as such.
@@ -227,72 +312,87 @@ fn a_file_where_a_directory_belongs_is_no_directory() {
     }
 }
 
-/// The words of each refusal, which an operator reads.
+/// The words of each refusal and of its way out, which an operator reads.
 #[test]
-fn each_refusal_says_its_place_in_its_words() {
+fn each_refusal_says_its_place_and_its_way_out() {
     let path = PathBuf::from("/state/zones/home-arpa/updates.jnl");
-    let said = [
+    let directory = PathBuf::from("/state/zones/home-arpa");
+    let refusals = [
         Unread::Link(path.clone()),
-        Unread::NotDirectory(PathBuf::from("/state/zones/home-arpa")),
         Unread::NotRegular(path.clone()),
-        Unread::TooLarge {
-            path: path.clone(),
-            longest: 16,
-        },
+        Unread::DirectoryLink(directory.clone()),
+        Unread::NotDirectory(directory),
+        Unread::Changed(path.clone()),
         Unread::Io {
             path,
             source: std::io::Error::other("no"),
         },
-    ]
-    .map(|unread| unread.to_string());
+    ];
+    let said = refusals.each_ref().map(|unread| unread.to_string());
     assert_eq!(
         said,
         [
             "/state/zones/home-arpa/updates.jnl is a symbolic link, which is not followed: a \
              journal is a file that this server writes in its place",
-            "/state/zones/home-arpa is not a directory",
             "/state/zones/home-arpa/updates.jnl is not a regular file, such as a named pipe, a \
              socket or a device, so it is not read",
-            "/state/zones/home-arpa/updates.jnl holds more than 16 bytes, the most that is read \
-             of a journal",
+            "/state/zones/home-arpa is a symbolic link, which is not followed: it must be a \
+             directory of the state root",
+            "/state/zones/home-arpa is not a directory",
+            "/state/zones/home-arpa/updates.jnl changed while it was read: it was replaced, or it \
+             grew",
             "/state/zones/home-arpa/updates.jnl cannot be read: no",
+        ]
+    );
+    let journal = "Put the journal file itself in that place. Where what stands there is no \
+                   journal of this node, move it away";
+    let directory = "That place must be a directory of the state root: put the directory itself \
+                     there";
+    assert_eq!(
+        refusals.each_ref().map(Unread::way_out),
+        [
+            journal,
+            journal,
+            directory,
+            directory,
+            "Run it again once nothing writes that place",
+            "Run it as the user of the server, or fix the permissions of that place",
         ]
     );
 }
 
-/// The frozen zones of a state root with a pipe, a link or a file past the bound at the journal of
-/// one zone give that place as their error, at once, rather than pass over a place that can hold a
-/// freeze. The control: with the place empty, the other zone reads frozen at its serial. An entry
-/// under `zones` that is not a directory, and a name that is no id of a zone, are passed over.
+/// The frozen zones of a state root with a pipe, a link or a socket at the journal of one zone give
+/// that place as their error, at once, rather than pass over a place that can hold a freeze. The
+/// control: with the place empty, the other zone reads frozen at its serial. An entry under `zones`
+/// that is not a directory, and a name that is no id of a zone, are passed over.
 /// Break: pass over a place that does not read, and the frozen zones leave it out.
 #[test]
 fn the_frozen_zones_refuse_a_place_that_cannot_be_read() {
     let dir = tempfile::tempdir().unwrap();
     let elsewhere = dir.path().join("elsewhere");
     frozen_journal(&elsewhere, "lab-arpa");
-    for case in ["pipe", "link", "past the bound"] {
-        let root = dir.path().join(case.replace(' ', "-"));
+    for case in ["pipe", "link", "socket"] {
+        let root = dir.path().join(case);
         frozen_journal(&root, "home-arpa");
         std::fs::write(root.join("zones/a-file"), b"x").unwrap();
         std::fs::create_dir(root.join("zones/Not An Id")).unwrap();
         let path = place(&root, "lab-arpa");
-        match case {
-            "pipe" => fifo(&path),
+        let _socket = match case {
+            "pipe" => {
+                fifo(&path);
+                None
+            }
             "link" => {
                 std::os::unix::fs::symlink(elsewhere.join("zones/lab-arpa/updates.jnl"), &path)
                     .unwrap();
+                None
             }
-            _ => std::fs::File::create(&path)
-                .unwrap()
-                .set_len(1_073_741_825)
-                .unwrap(),
-        }
+            _ => Some(std::os::unix::net::UnixListener::bind(&path).unwrap()),
+        };
         let read_root = root.clone();
         let answer = within_deadline(move || frozen_zones(&read_root));
         match (case, answer) {
-            ("pipe", Err(Unread::NotRegular(at)))
-            | ("link", Err(Unread::Link(at)))
-            | ("past the bound", Err(Unread::TooLarge { path: at, .. })) => {
+            ("pipe" | "socket", Err(Unread::NotRegular(at))) | ("link", Err(Unread::Link(at))) => {
                 assert_eq!(at, path, "{case}");
             }
             (case, other) => panic!("{case}: {other:?}"),
