@@ -2482,7 +2482,7 @@ fn test_reload(runtime: &tokio::runtime::Runtime, config_root: &std::path::Path)
         clock,
         signatures: Arc::default(),
         runtime: runtime.handle().clone(),
-        renewal: renewal::Renewal::new(config_root),
+        renewal: renewal::Renewal::new(config_root, RELEASE_VERSION),
         log: logging::build(None, None, std::io::sink).1,
         file: logging::FileSwitch::none(),
     }

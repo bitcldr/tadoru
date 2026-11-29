@@ -179,24 +179,40 @@ pub(crate) struct Feed {
 
 impl Feed {
     /// The feed of the project, `api.github.com` on port 443, trusting `roots`: the roots of the
-    /// machine, which the client of ACME trusts too.
-    pub(crate) fn github(roots: RootCertStore) -> Self {
+    /// machine, which the client of ACME trusts too. The user agent of each request names
+    /// `version`, the version of this build.
+    pub(crate) fn github(roots: RootCertStore, version: &str) -> Self {
         Self::with(
             HOST,
             443,
             &format!("/repos/{OWNER}/{REPOSITORY}/releases"),
             roots,
             Net::System,
+            version,
         )
     }
 
     /// Another target, which only a test names: no setting can make one.
     #[cfg(test)]
-    pub(crate) fn test(name: &str, port: u16, path: &str, roots: RootCertStore, net: Net) -> Self {
-        Self::with(name, port, path, roots, net)
+    pub(crate) fn test(
+        name: &str,
+        port: u16,
+        path: &str,
+        roots: RootCertStore,
+        net: Net,
+        version: &str,
+    ) -> Self {
+        Self::with(name, port, path, roots, net, version)
     }
 
-    fn with(name: &str, port: u16, path: &str, roots: RootCertStore, net: Net) -> Self {
+    fn with(
+        name: &str,
+        port: u16,
+        path: &str,
+        roots: RootCertStore,
+        net: Net,
+        version: &str,
+    ) -> Self {
         // The provider is named, so no provider of the process is needed. The ring
         // provider has both versions that this asks for, so the fallback is never taken.
         let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -211,7 +227,7 @@ impl Feed {
             port,
             path: String::from(path),
             tls: TlsConnector::from(Arc::new(config)),
-            agent: format!("tadoru/{}", crate::RELEASE_VERSION),
+            agent: format!("tadoru/{version}"),
             net,
             #[cfg(test)]
             pause: None,

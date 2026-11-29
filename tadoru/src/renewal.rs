@@ -23,15 +23,18 @@ const TARGET: &str = "tadoru::renewal";
 pub(crate) struct Renewal {
     store: acme::store::Store,
     wake: Arc<Notify>,
+    /// The version of this build, which the client of ACME names in its user agent.
+    version: &'static str,
 }
 
 impl Renewal {
-    /// The renewal of the node whose state root is `state_root`. Nothing runs until
-    /// [`Renewal::spawn`].
-    pub(crate) fn new(state_root: &std::path::Path) -> Self {
+    /// The renewal of the node whose state root is `state_root`, for a build of the version
+    /// `version`. Nothing runs until [`Renewal::spawn`].
+    pub(crate) fn new(state_root: &std::path::Path, version: &'static str) -> Self {
         Self {
             store: acme::store::Store::new(state_root),
             wake: Arc::default(),
+            version,
         }
     }
 
@@ -66,7 +69,7 @@ impl Renewal {
         let task = acme::task::Task {
             // The way of the run: each commit writes the routes of its revision into it, and the
             // secret task each change of the password, so each request reads both of now.
-            client: acme::client::Client::new(roots, crate::RELEASE_VERSION, way),
+            client: acme::client::Client::new(roots, self.version, way),
             store: self.store.clone(),
             sinks: listeners.acme_sinks((
                 place(Arc::clone(&live)),

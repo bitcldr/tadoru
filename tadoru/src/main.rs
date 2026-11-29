@@ -1195,7 +1195,7 @@ fn build_reload(
     // Off until the first commit applies `update_check`, and on the roots that ACME trusts.
     let updates = release_check(
         opened.runtime.handle().clone(),
-        release_check::Feed::github(trust.roots()),
+        release_check::Feed::github(trust.roots(), RELEASE_VERSION),
         &opened.proxy_ways,
     );
     let reload = Arc::new(Reload {
@@ -1218,7 +1218,7 @@ fn build_reload(
         clock: Arc::clone(&clock),
         signatures: Arc::clone(&signatures),
         runtime: opened.runtime.handle().clone(),
-        renewal: renewal::Renewal::new(&roots.state.path),
+        renewal: renewal::Renewal::new(&roots.state.path, RELEASE_VERSION),
         file: logging::FileSwitch::new(pipe.clone(), roots.state.path.clone()).in_zone(log.zone()),
         log,
         serving: nothing_served(&clock),

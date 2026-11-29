@@ -20,6 +20,8 @@ use crate::release_check::{Failure, Feed, Gate, Way};
 const NAME: &str = "feed.invalid";
 /// The path of the list of releases of the fake feed.
 const PATH: &str = "/repos/owner/name/releases";
+/// The version of the build that the feed of a test names in its user agent.
+const VERSION: &str = "1.2.3";
 /// The wall clock of every test: 2023-11-14 22:13:20 UTC.
 const WALL: u64 = 1_700_000_000;
 
@@ -48,7 +50,14 @@ fn password(text: &str) -> Option<Credential> {
 
 /// A feed of the test, named [`NAME`], at the port of `fake`, with the fixture `lookups`.
 fn feed_of(authority: &Authority, fake: &FakeFeed, lookups: &Arc<Lookups>) -> Feed {
-    Feed::test(NAME, fake.port(), PATH, authority.roots(), lookups.net())
+    Feed::test(
+        NAME,
+        fake.port(),
+        PATH,
+        authority.roots(),
+        lookups.net(),
+        VERSION,
+    )
 }
 
 /// The versions of `releases`, as text.

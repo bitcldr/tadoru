@@ -735,7 +735,7 @@ async fn the_request_tells_its_agent_and_nothing_more() {
     let mut want = vec![
         String::from("accept: application/vnd.github+json"),
         format!("host: {NAME}:{}", fake.port()),
-        format!("user-agent: tadoru/{}", crate::RELEASE_VERSION).to_ascii_lowercase(),
+        format!("user-agent: tadoru/{VERSION}"),
         String::from("x-github-api-version: 2022-11-28"),
     ];
     want.sort();
@@ -758,7 +758,7 @@ fn the_feed_is_the_repository_of_the_project() {
 
 #[test]
 fn the_feed_of_the_project_asks_github() {
-    let feed = Feed::github(tokio_rustls::rustls::RootCertStore::empty());
+    let feed = Feed::github(tokio_rustls::rustls::RootCertStore::empty(), VERSION);
     let request = feed.request(2).unwrap();
     assert_eq!(
         request.uri(),
@@ -809,6 +809,7 @@ async fn a_route_that_the_selector_refuses_is_proxy() {
         PATH,
         authority.roots(),
         lookups.net(),
+        VERSION,
     );
     let failure = feed
         .check(&Way::new(Routes::direct(), None), wall, Gate::Open)

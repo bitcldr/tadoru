@@ -184,7 +184,14 @@ async fn fake_feed(
 ) -> (Authority, FakeFeed, Feed) {
     let authority = Authority::new();
     let fake = FakeFeed::start(&authority, NAME, reply).await;
-    let feed = Feed::test(NAME, fake.port(), PATH, authority.roots(), lookups.net());
+    let feed = Feed::test(
+        NAME,
+        fake.port(),
+        PATH,
+        authority.roots(),
+        lookups.net(),
+        RELEASE_VERSION,
+    );
     (authority, fake, feed)
 }
 
@@ -493,7 +500,7 @@ fn the_check_of_the_start_takes_the_ways_of_the_run() {
     let ways = outbound_ways::Ways::new(&secrets::Held::Unset);
     let check = release_check(
         runtime.handle().clone(),
-        Feed::github(rustls::RootCertStore::empty()),
+        Feed::github(rustls::RootCertStore::empty(), RELEASE_VERSION),
         &ways,
     );
     let routes = outbound_ways::proxy_routes(ProxyKind::Socks5, true);
@@ -583,4 +590,11 @@ fn a_writer_that_commits_during_the_stop_starts_no_check() {
     assert!(lookups.asked().is_empty(), "{:?}", lookups.asked());
     assert_eq!(fake.accepted(), 0);
     assert_eq!(rig.probe.deadlines().len(), 1);
+}
+
+/// The version that this build names reads, so the start, which passes it, never meets the report
+/// of `version`.
+#[test]
+fn the_version_of_this_build_reads() {
+    assert!(Version::parse(RELEASE_VERSION).is_ok());
 }

@@ -11,7 +11,7 @@ use std::thread;
 
 use api::info::Update;
 use serde_json::{Value, json};
-use tadoru_core::{Prereleases, Version};
+use tadoru_core::Prereleases;
 use tokio::time::Instant;
 
 use super::fakes::{
@@ -481,13 +481,6 @@ async fn a_version_that_does_not_read_runs_no_check() {
     assert_eq!(rig.report(), json!({"state": "waiting"}));
 }
 
-/// The version that this build names reads, so the start, which passes it, never meets the report
-/// of `version`.
-#[test]
-fn the_version_of_this_build_reads() {
-    assert!(Version::parse(crate::RELEASE_VERSION).is_ok());
-}
-
 /// A check of the real feed, whose first check starts once the clock passed its first wait. The
 /// clock runs again before the check, so no deadline of a page passes early.
 async fn started(feed: Feed, way: Way) -> Rig {
@@ -735,7 +728,7 @@ async fn a_date_of_retry_after_reads_the_wall_clock_of_the_task() {
 #[tokio::test]
 async fn the_check_of_the_project_starts_off() {
     let way = Way::new(Routes::direct(), None);
-    let feed = Feed::github(tokio_rustls::rustls::RootCertStore::empty());
+    let feed = Feed::github(tokio_rustls::rustls::RootCertStore::empty(), RUNNING);
     let check = ReleaseCheck::new(tokio::runtime::Handle::current(), feed, way, RUNNING);
     assert_eq!(*check.way().routes(), Routes::direct());
     check.apply(Some(Prereleases::Skip));
