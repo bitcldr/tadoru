@@ -27,7 +27,7 @@
 //!
 //! [`Copy::apply`] applies the differences of an incremental transfer to a copy, strictly, and the
 //! records after them meet the same steps. The strict apply of the tests, `testing::apply_strict`,
-//! takes each difference through the same step, [`Records::apply`], so the tests of the differences
+//! takes each difference through the same step, `Records::apply`, so the tests of the differences
 //! that this server sends and the secondary that takes them hold one rule.
 
 use std::collections::btree_map::Entry;

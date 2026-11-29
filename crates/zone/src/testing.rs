@@ -9,9 +9,10 @@
 use dns_proto::Record;
 use dns_proto::transfer::Difference;
 
+use crate::copy::CopyApplyError;
 use crate::copy::Records;
 use crate::digest::wire_form;
-use crate::{CopyApplyError, Zone, record_key};
+use crate::{Zone, record_key};
 
 #[cfg(test)]
 pub(crate) use drawn::*;
@@ -65,7 +66,7 @@ impl Secondary {
 /// that it applied, and `record` the record, as text.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StrictError {
-    /// A fault of the rule of a secondary, [`Copy::apply`](crate::Copy::apply): a first serial
+    /// A fault of the rule of a secondary, [`Copy::apply`](crate::copy::Copy::apply): a first serial
     /// that is not the copy, a gap, a deletion of a record that the copy does not hold, or an
     /// addition of one that it holds, by its identity.
     #[error(transparent)]
@@ -81,7 +82,7 @@ pub enum StrictError {
 }
 
 /// The copy after `differences`, applied in order to `copy` by the rule of a secondary
-/// ([`Copy::apply`](crate::Copy::apply)), and more strictly than a secondary can. Each difference
+/// ([`Copy::apply`](crate::copy::Copy::apply)), and more strictly than a secondary can. Each difference
 /// goes through the step of that rule: the first starts at the serial of the copy and each next
 /// one where the one before ended, the older SOA and the deleted records go, then the newer SOA
 /// and the added records come, each deleted record held and each added one not, by its identity.

@@ -34,7 +34,7 @@
 //! ```
 
 mod civil;
-mod copy;
+pub mod copy;
 mod difference;
 mod differences;
 mod digest;
@@ -68,7 +68,6 @@ mod update;
 mod warning;
 mod witness;
 
-pub use copy::{Copy, CopyApplyError, CopyError};
 pub use difference::{DifferenceError, Owners};
 pub use differences::{DIFFERENCES_BUDGET, Differences, MAX_DIFFERENCES};
 pub use digest::ContentDigest;

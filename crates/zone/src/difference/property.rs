@@ -13,10 +13,10 @@ use std::time::SystemTime;
 use dns_proto::{Class, RData, Record, Ttl, Update};
 
 use super::*;
+use crate::copy::{Copy, CopyApplyError};
 use crate::digest::wire_form;
 use crate::edit::{Edit, Edited, Item, Lists, Sent};
 use crate::testing::{Draw, Secondary, StrictError, apply_strict};
-use crate::{Copy, CopyApplyError};
 use crate::{SerialScheme, ZoneId};
 
 fn name(text: &str) -> Name<'static> {

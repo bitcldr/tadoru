@@ -2,7 +2,7 @@
 //! seeded zone and a run of drawn differences in, and never a panic.
 //!
 //! A secondary applies the differences of an IXFR answer to the copy that it holds
-//! (`zone::Copy::apply`), and its strict rules are its one guard against a primary that sent the
+//! (`zone::copy::Copy::apply`), and its strict rules are its one guard against a primary that sent the
 //! wrong ones. So the target holds the apply to a model of its rules: a map of the records of the
 //! copy by their identity (the owner in any case, the type and the data in canonical form, RFC 4034
 //! section 6.2, without the lifetime), and the serial of the copy.
@@ -49,7 +49,8 @@ use libfuzzer_sys::fuzz_target;
 use dns_proto::text::Word;
 use dns_proto::transfer::Difference;
 use dns_proto::{Class, Name, RData, Record, RecordType, Serial, Ttl};
-use zone::{Copy, CopyApplyError, Zone, ZoneId};
+use zone::copy::{Copy, CopyApplyError};
+use zone::{Zone, ZoneId};
 
 /// The zones that the first byte picks.
 const ZONES: [&str; 2] = [
