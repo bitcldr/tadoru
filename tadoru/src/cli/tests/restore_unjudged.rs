@@ -568,18 +568,26 @@ fn a_dry_run_names_each_unjudged_stub_over_a_journal_file() {
             case,
             "a fifo" | "a link" | "a directory" | "a linked zone folder"
         ) {
-            if case != "a fifo" {
-                let said = previewed(&roots, &archive);
-                let refusal = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
-                assert!(
-                    refusal.starts_with("a journal here cannot be judged: "),
-                    "{case}: {refusal}"
-                );
-                assert!(
-                    said.contains(&format!("with --yes, this restore is refused: {refusal}")),
-                    "{case}: {said}"
-                );
-            }
+            // The restore, on a thread with a deadline, since a FIFO is among these places.
+            let (told, both) = std::sync::mpsc::channel();
+            let (held_roots, held_archive) = (roots.clone(), archive.clone());
+            std::thread::spawn(move || {
+                let said = previewed(&held_roots, &held_archive);
+                let refused = restore(&held_roots, &held_archive, None, true, "0.1.0");
+                let _ = told.send((said, refused));
+            });
+            let (said, refused) = both
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .unwrap_or_else(|_| panic!("{case}: the restore did not end"));
+            let refusal = refused.unwrap_err();
+            assert!(
+                refusal.starts_with("a journal here cannot be judged: "),
+                "{case}: {refusal}"
+            );
+            assert!(
+                said.contains(&format!("with --yes, this restore is refused: {refusal}")),
+                "{case}: {said}"
+            );
             let (told, said) = std::sync::mpsc::channel();
             let state_root = roots.state.path.clone();
             let run = std::thread::spawn(move || {

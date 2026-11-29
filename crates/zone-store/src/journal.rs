@@ -85,30 +85,27 @@ pub enum FrozenAtRestore {
 
 /// The zones under `zones/` of the state root `state_root` whose journal holds the zone and whose
 /// whole frames end in a freeze that stands, sorted by zone. A journal that does not read as a
-/// journal, holds another zone or holds its marks out of order says nothing, and so does an entry
-/// under `zones/` that is not a directory. For a command that runs before a manager can be trusted,
+/// journal, holds another zone or holds its marks out of order says nothing. For a command that
+/// runs before a manager can be trusted,
 /// such as a restore. Each journal is read through held directories ([`held::read`]), so nothing
 /// at its place makes this wait or follow a link.
 ///
 /// # Errors
 ///
 /// The first place that cannot be read, in the order of the zones: a link at `zones/`, at the
-/// directory of a zone or at its journal, a journal that is not a regular file or that changed
-/// while it was read, and a read that fails. Such a place can hold a freeze, so a caller that
-/// judges the freezes refuses rather than pass over it.
+/// directory of a zone or at its journal, something that is not a directory at `zones/` or under
+/// it with the name of a zone, a journal that is not a regular file, that changed while it was
+/// read or that the memory cannot hold, and a read that fails. Such a place can hold a freeze, or
+/// stands where a journal belongs, and every other check of a journal meets it too, so a caller
+/// that judges the freezes refuses rather than pass over it.
 pub fn frozen_zones(state_root: &Path) -> Result<Vec<(ZoneId, FrozenJournal)>, held::Unread> {
-    let mut ids = match held::zones(state_root) {
-        Ok(ids) => ids,
-        Err(held::Unread::NotDirectory(_)) => return Ok(Vec::new()),
-        Err(unread) => return Err(unread),
-    };
+    let mut ids = held::zones(state_root)?;
     ids.sort();
     let mut frozen = Vec::new();
     for id in ids {
         let bytes = match held::read(state_root, &id) {
             Ok(Some(bytes)) => bytes,
-            // Nothing there, or an entry that is not a directory, which holds no journal.
-            Ok(None) | Err(held::Unread::NotDirectory(_)) => continue,
+            Ok(None) => continue,
             Err(unread) => return Err(unread),
         };
         let Ok(reading) = zone::journal::outline(&bytes) else {

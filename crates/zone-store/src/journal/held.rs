@@ -46,6 +46,9 @@ pub enum Unread {
     /// The journal was replaced between the look and the open, or it grew while it was read.
     #[error("{0} changed while it was read: it was replaced, or it grew")]
     Changed(PathBuf),
+    /// The journal holds `length` octets, more than the memory of this process can take at once.
+    #[error("{path} holds {length} bytes, more than this process can hold in its memory")]
+    NoRoom { path: PathBuf, length: u64 },
     /// Any other failure of the file system, such as a permission that the process lacks.
     #[error("{path} cannot be read: {source}")]
     Io {
@@ -66,7 +69,11 @@ impl Unread {
             Self::DirectoryLink(_) | Self::NotDirectory(_) => {
                 "That place must be a directory of the state root: put the directory itself there"
             }
-            Self::Changed(_) => "Run it again once nothing writes that place",
+            Self::Changed(_) => "Make sure nothing writes that place",
+            Self::NoRoom { .. } => {
+                "Free memory for the server, or move the file away where it is no journal of this \
+                 node"
+            }
             Self::Io { .. } => {
                 "Run it as the user of the server, or fix the permissions of that place"
             }
@@ -82,8 +89,8 @@ impl Unread {
 /// # Errors
 ///
 /// A link at `zones`, at the directory of the zone or at the journal; something that is not a
-/// directory where one belongs; a journal that is not a regular file, or that changed while it
-/// was read; and a read that fails.
+/// directory where one belongs; a journal that is not a regular file, that changed while it was
+/// read, or that the memory cannot hold; and a read that fails.
 pub fn read(state_root: &Path, zone: &ZoneId) -> Result<Option<Vec<u8>>, Unread> {
     os::read(state_root, zone)
 }
@@ -109,24 +116,26 @@ fn journal_path(state_root: &Path, zone: &ZoneId) -> PathBuf {
 
 /// The octets of `file`, whose descriptor gives `length`. The buffer is made for that length at
 /// once, and one octet more is read, so a file that grew after its length was looked at is refused
-/// rather than read without an end. A buffer that the memory cannot hold is an error, not an abort.
+/// rather than read without an end. A buffer that the memory cannot hold is a refusal of its own,
+/// not an abort.
 fn whole(file: std::fs::File, path: &Path, length: u64) -> Result<Vec<u8>, Unread> {
     use std::io::Read as _;
-    let failed = |source: std::io::Error| Unread::Io {
+    let no_room = || Unread::NoRoom {
         path: path.to_path_buf(),
-        source,
+        length,
     };
     let room = length
         .checked_add(1)
         .and_then(|room| usize::try_from(room).ok())
-        .ok_or_else(|| failed(std::io::Error::from(std::io::ErrorKind::OutOfMemory)))?;
+        .ok_or_else(no_room)?;
     let mut bytes = Vec::new();
-    bytes
-        .try_reserve_exact(room)
-        .map_err(|_| failed(std::io::Error::from(std::io::ErrorKind::OutOfMemory)))?;
+    bytes.try_reserve_exact(room).map_err(|_| no_room())?;
     file.take(length.saturating_add(1))
         .read_to_end(&mut bytes)
-        .map_err(failed)?;
+        .map_err(|source| Unread::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
     if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > length {
         return Err(Unread::Changed(path.to_path_buf()));
     }

@@ -139,10 +139,12 @@ fn a_journal_reads_whole_and_nothing_reads_as_nothing() {
 }
 
 /// A named pipe or a socket at the place is refused at once, unopened, with its words, and no read
-/// waits for the writer of the pipe. The control: a regular file at the same place reads.
-/// Breaks run: drop the look before the open alone, and the pipe opens and its descriptor refuses
-/// it, so the test passes; drop `O_NONBLOCK` as well, and the read waits past the deadline; drop
-/// the look and the check of the kind of the descriptor, and the pipe reads as an empty journal.
+/// waits for the writer of the pipe. The seam between the look and the open never runs for them, so
+/// the look refused them before any open. The control: a regular file at the same place reads, and
+/// the seam runs for it.
+/// Breaks run: drop the look before the open, and the seam runs for the pipe and the socket; drop
+/// `O_NONBLOCK` as well, and the read waits past the deadline; drop the look and the check of the
+/// kind of the descriptor, and the pipe reads as an empty journal.
 #[test]
 fn a_named_pipe_or_a_socket_at_the_place_is_refused_and_never_waited_on() {
     let dir = tempfile::tempdir().unwrap();
@@ -157,18 +159,29 @@ fn a_named_pipe_or_a_socket_at_the_place_is_refused_and_never_waited_on() {
             _ => Some(std::os::unix::net::UnixListener::bind(&path).unwrap()),
         };
         let read_root = root.clone();
-        let answer = within_deadline(move || read(&read_root, &zone("home-arpa")));
+        let (answer, opened) = within_deadline(move || read_watched(&read_root));
         match answer {
             Err(Unread::NotRegular(at)) => assert_eq!(at, path, "{case}"),
             other => panic!("{case}: {other:?}"),
         }
+        assert!(!opened, "{case}: the seam before the open ran");
         std::fs::remove_file(&path).unwrap();
     }
     std::fs::write(&path, b"journal").unwrap();
-    assert_eq!(
-        read(&root, &zone("home-arpa")).unwrap().as_deref(),
-        Some(&b"journal"[..])
-    );
+    let (answer, opened) = read_watched(&root);
+    assert_eq!(answer.unwrap().as_deref(), Some(&b"journal"[..]));
+    assert!(opened, "the control: the seam before the open ran");
+}
+
+/// The read of the journal of `home-arpa` under `root`, and whether it reached the seam between
+/// the look and the open.
+fn read_watched(root: &Path) -> (Result<Option<Vec<u8>>, Unread>, bool) {
+    let reached = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = std::rc::Rc::clone(&reached);
+    let hook = between_look_and_open(move || seen.set(true));
+    let answer = read(root, &zone("home-arpa"));
+    drop(hook);
+    (answer, reached.get())
 }
 
 /// A link at the place is refused, and so is a link at the directory of the zone or at `zones`,
@@ -299,6 +312,27 @@ fn a_file_that_grew_past_its_length_is_refused() {
     assert_eq!(whole(file, &path, 17).unwrap(), vec![1; 17]);
 }
 
+/// A length that no buffer of this process can hold is a refusal of its own, whose way out names
+/// the memory and not the permissions of the place.
+/// Break: give it as a failure of the file system, and its way out names the permissions.
+#[test]
+fn a_length_that_the_memory_cannot_hold_is_no_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("long");
+    std::fs::write(&path, [1; 4]).unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    let refused = whole(file, &path, u64::MAX).unwrap_err();
+    match &refused {
+        Unread::NoRoom { path: at, length } => assert_eq!((at, *length), (&path, u64::MAX)),
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        !refused.way_out().contains("permissions"),
+        "{}",
+        refused.way_out()
+    );
+}
+
 /// Something that is not a directory where the directory of the zone belongs is said as such.
 #[test]
 fn a_file_where_a_directory_belongs_is_no_directory() {
@@ -323,6 +357,10 @@ fn each_refusal_says_its_place_and_its_way_out() {
         Unread::DirectoryLink(directory.clone()),
         Unread::NotDirectory(directory),
         Unread::Changed(path.clone()),
+        Unread::NoRoom {
+            path: path.clone(),
+            length: 16,
+        },
         Unread::Io {
             path,
             source: std::io::Error::other("no"),
@@ -341,6 +379,8 @@ fn each_refusal_says_its_place_and_its_way_out() {
             "/state/zones/home-arpa is not a directory",
             "/state/zones/home-arpa/updates.jnl changed while it was read: it was replaced, or it \
              grew",
+            "/state/zones/home-arpa/updates.jnl holds 16 bytes, more than this process can hold \
+             in its memory",
             "/state/zones/home-arpa/updates.jnl cannot be read: no",
         ]
     );
@@ -355,28 +395,32 @@ fn each_refusal_says_its_place_and_its_way_out() {
             journal,
             directory,
             directory,
-            "Run it again once nothing writes that place",
+            "Make sure nothing writes that place",
+            "Free memory for the server, or move the file away where it is no journal of this \
+             node",
             "Run it as the user of the server, or fix the permissions of that place",
         ]
     );
 }
 
-/// The frozen zones of a state root with a pipe, a link or a socket at the journal of one zone give
-/// that place as their error, at once, rather than pass over a place that can hold a freeze. The
-/// control: with the place empty, the other zone reads frozen at its serial. An entry under `zones`
-/// that is not a directory, and a name that is no id of a zone, are passed over.
+/// The frozen zones of a state root with a pipe, a link or a socket at the journal of one zone, or a
+/// file where the directory of that zone belongs, give that place as their error, at once, rather
+/// than pass over a place that can hold a freeze. The control: with the place empty, the other zone
+/// reads frozen at its serial. A name under `zones` that is no id of a zone is passed over.
 /// Break: pass over a place that does not read, and the frozen zones leave it out.
 #[test]
 fn the_frozen_zones_refuse_a_place_that_cannot_be_read() {
     let dir = tempfile::tempdir().unwrap();
     let elsewhere = dir.path().join("elsewhere");
     frozen_journal(&elsewhere, "lab-arpa");
-    for case in ["pipe", "link", "socket"] {
+    for case in ["pipe", "link", "socket", "file"] {
         let root = dir.path().join(case);
         frozen_journal(&root, "home-arpa");
-        std::fs::write(root.join("zones/a-file"), b"x").unwrap();
         std::fs::create_dir(root.join("zones/Not An Id")).unwrap();
-        let path = place(&root, "lab-arpa");
+        let path = match case {
+            "file" => root.join("zones/lab-arpa"),
+            _ => place(&root, "lab-arpa"),
+        };
         let _socket = match case {
             "pipe" => {
                 fifo(&path);
@@ -387,12 +431,18 @@ fn the_frozen_zones_refuse_a_place_that_cannot_be_read() {
                     .unwrap();
                 None
             }
-            _ => Some(std::os::unix::net::UnixListener::bind(&path).unwrap()),
+            "socket" => Some(std::os::unix::net::UnixListener::bind(&path).unwrap()),
+            _ => {
+                std::fs::write(&path, b"x").unwrap();
+                None
+            }
         };
         let read_root = root.clone();
         let answer = within_deadline(move || frozen_zones(&read_root));
         match (case, answer) {
-            ("pipe" | "socket", Err(Unread::NotRegular(at))) | ("link", Err(Unread::Link(at))) => {
+            ("pipe" | "socket", Err(Unread::NotRegular(at)))
+            | ("link", Err(Unread::Link(at)))
+            | ("file", Err(Unread::NotDirectory(at))) => {
                 assert_eq!(at, path, "{case}");
             }
             (case, other) => panic!("{case}: {other:?}"),
@@ -411,11 +461,16 @@ fn the_frozen_zones_refuse_a_place_that_cannot_be_read() {
     }
 }
 
-/// A state root with no `zones`, or with a file there, holds no frozen zone.
+/// A state root with no `zones` holds no frozen zone, and one with a file there is refused, since
+/// every check of a journal meets that file.
+/// Break: pass over a place that is no directory, and the file at `zones` holds no frozen zone.
 #[test]
-fn no_directory_of_zones_holds_no_frozen_zone() {
+fn a_file_at_zones_is_refused_and_no_zones_holds_none() {
     let dir = tempfile::tempdir().unwrap();
     assert!(frozen_zones(dir.path()).unwrap().is_empty());
     std::fs::write(dir.path().join("zones"), b"x").unwrap();
-    assert!(frozen_zones(dir.path()).unwrap().is_empty());
+    match frozen_zones(dir.path()) {
+        Err(Unread::NotDirectory(at)) => assert_eq!(at, dir.path().join("zones")),
+        other => panic!("{other:?}"),
+    }
 }

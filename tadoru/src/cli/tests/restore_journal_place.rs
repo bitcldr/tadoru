@@ -178,6 +178,38 @@ fn a_pipe_at_a_witnessed_journal_refuses_the_restore_with_the_place() {
     ended.unwrap_or_else(|error| panic!("the control: {error}"));
 }
 
+/// A regular file where the directory of a zone that the serial witness holds a row for belongs
+/// refuses the restore with that place and the way out of a directory, before the check of the
+/// frozen journals against the witness, whose way out names commands of the journal. The control:
+/// with the file gone, the run with `--yes` goes on.
+/// Break: pass over a place that is no directory in `frozen_zones`, and the refusal of the witness,
+/// with its commands of the journal, comes first.
+#[test]
+fn a_file_at_a_witnessed_zone_folder_refuses_the_restore_with_the_place() {
+    let (dir, roots) = adopted();
+    let file = zone_file(&dir, "home.zone", ZONE);
+    import_zone(&roots, "home-arpa", Some("home.arpa"), &file).unwrap();
+    super::witness_commands::a_start(&roots);
+    let archive = dir.path().join("node.tar.gz");
+    backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+    let folder = roots.state.path.join("zones/home-arpa");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    std::fs::write(&folder, b"not a folder").unwrap();
+    let refusal = format!(
+        "a journal here cannot be judged: {} is not a directory. A restore reads each journal of \
+         the state root to see whether it ends in a freeze, and it reads only a regular file, \
+         through no link. That place must be a directory of the state root: put the directory \
+         itself there. Then restore",
+        folder.display()
+    );
+    refused_with(&roots, &archive, &refusal, "a file at the folder");
+
+    std::fs::remove_file(&folder).unwrap();
+    let (ended, _) = restored(&roots, &archive, true);
+    ended.unwrap_or_else(|error| panic!("the control: {error}"));
+}
+
 /// A named pipe at the journal of a zone whose thaw the revision of the archive records, which the
 /// restore otherwise refuses with "Start the server first", refuses it with the place and its way
 /// out instead: a start reads that journal too.
