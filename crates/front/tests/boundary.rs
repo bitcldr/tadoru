@@ -1,12 +1,12 @@
 //! The edges of the `front` crate. Only the binary can name it, so no crate under the binary can
-//! reach it and no cycle can form. It can name `tasks`, in `[dependencies]` and `[dev-dependencies]`
-//! alone, and none of the crates of the commands, the log, the exporter and the zones outside
-//! `[dev-dependencies]`. No table that a shipped build reads turns on its feature `test-support`,
-//! whose fixtures only tests use: not by the feature itself, not by another feature of `front`
-//! that reaches it, and not by the default features. The same holds for `test-support` of `tasks`
-//! on an edge from `front`. The test reads every manifest of the workspace and of each fuzz
-//! workspace, in each table and under each `[target.*]`, and resolves a rename by `package =`, a
-//! path and an entry of `[workspace.dependencies]`.
+//! reach it and no cycle can form. It can name `tasks`, in `[dependencies]` and
+//! `[dev-dependencies]` alone, and none of the crates of the commands, the log, the exporter and
+//! the zones outside `[dev-dependencies]`. No table that a shipped build reads turns on its feature
+//! `test-support`, whose fixtures only tests use: not by the feature itself, not by another feature
+//! of `front` that reaches it, and not by the default features. The same holds for `test-support`
+//! of `tasks` on an edge from `front`. The test reads every manifest of the workspace and of each
+//! fuzz workspace, in each table and under each `[target.*]`, and resolves a rename by
+//! `package =`, a path and an entry of `[workspace.dependencies]`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -101,10 +101,15 @@ fn default_of(entry: &toml::Value, inherited: Option<&toml::Value>) -> bool {
         })
 }
 
+/// Each dependency of `manifest`, a member of the root workspace. See [`edges_in`].
+fn edges(manifest: &str, workspace: &str, base: &Path) -> Vec<Edge> {
+    edges_in(manifest, workspace, base, &root())
+}
+
 /// Each dependency of `manifest`. A dependency with `workspace = true` takes its `package` and its
 /// `path` from the entry of the same key in `[workspace.dependencies]` of `workspace`, whose paths
-/// are read from the root. A path of the manifest itself is read from `base`.
-fn edges(manifest: &str, workspace: &str, base: &Path) -> Vec<Edge> {
+/// are read from `workspace_base`. A path of the manifest itself is read from `base`.
+fn edges_in(manifest: &str, workspace: &str, base: &Path, workspace_base: &Path) -> Vec<Edge> {
     let workspace: toml::Table = workspace.parse().expect("the manifest of the workspace");
     let inherited = workspace
         .get("workspace")
@@ -139,7 +144,7 @@ fn edges(manifest: &str, workspace: &str, base: &Path) -> Vec<Edge> {
                 .unwrap_or(false);
             let (package, features, default) = match (from_workspace, inherited.get(key)) {
                 (true, Some(entry)) => (
-                    package_of(key, entry, &root()),
+                    package_of(key, entry, workspace_base),
                     features_of(value, Some(entry)),
                     default_of(value, Some(entry)),
                 ),
@@ -216,18 +221,32 @@ fn closure(own: &BTreeMap<String, Vec<String>>, start: &str) -> Vec<String> {
     seen
 }
 
-/// Whether turning on `feature` of `front`, whose features are `of_front`, turns on its
+/// Whether turning on `feature` of a crate whose features are `of_crate` turns on its
 /// `test-support`.
-fn reaches_the_fixtures(of_front: &BTreeMap<String, Vec<String>>, feature: &str) -> bool {
-    closure(of_front, feature)
+fn reaches_the_fixtures(of_crate: &BTreeMap<String, Vec<String>>, feature: &str) -> bool {
+    closure(of_crate, feature)
         .iter()
         .any(|value| value == "test-support")
 }
 
-/// What the features of `front` itself do wrong: a feature but `test-support`, the default ones
-/// included, that turns on `test-support` of `front`, or `test-support` of `tasks` through a key
-/// that names `tasks`.
-fn own_feature_refusals(manifest: &str, workspace: &str, base: &Path) -> Vec<String> {
+/// The feature that `value` turns on in the dependency of one of `keys`, as `key/feature` or
+/// `key?/feature`.
+fn feature_through<'a>(keys: &[String], value: &'a str) -> Option<&'a str> {
+    keys.iter().find_map(|key| {
+        let rest = value.strip_prefix(key.as_str())?;
+        rest.strip_prefix('/').or_else(|| rest.strip_prefix("?/"))
+    })
+}
+
+/// What the features of `front` itself do wrong, where the features of `tasks` are `of_tasks`: a
+/// feature but `test-support`, the default ones included, that turns on `test-support` of `front`,
+/// or a feature of `tasks` that reaches its `test-support`, through a key that names `tasks`.
+fn own_feature_refusals(
+    manifest: &str,
+    workspace: &str,
+    base: &Path,
+    of_tasks: &BTreeMap<String, Vec<String>>,
+) -> Vec<String> {
     let own = features(manifest);
     let tasks_keys: Vec<String> = edges(manifest, workspace, base)
         .into_iter()
@@ -240,13 +259,12 @@ fn own_feature_refusals(manifest: &str, workspace: &str, base: &Path) -> Vec<Str
         if reached.iter().any(|value| value == "test-support") {
             bad.push(format!("its feature {name} turns on test-support"));
         }
-        for key in &tasks_keys {
-            let fixtures = [
-                format!("{key}/test-support"),
-                format!("{key}?/test-support"),
-            ];
-            if reached.iter().any(|value| fixtures.contains(value)) {
-                bad.push(format!("its feature {name} turns on test-support of tasks"));
+        for value in &reached {
+            let feature = feature_through(&tasks_keys, value);
+            if feature.is_some_and(|feature| reaches_the_fixtures(of_tasks, feature)) {
+                bad.push(format!(
+                    "its feature {name} turns on {value}, and so test-support of tasks"
+                ));
             }
         }
     }
@@ -285,10 +303,7 @@ fn ships_the_fixtures(
     }
     for (name, values) in features(manifest) {
         for value in values {
-            let named = keys.iter().find_map(|key| {
-                let rest = value.strip_prefix(key.as_str())?;
-                rest.strip_prefix('/').or_else(|| rest.strip_prefix("?/"))
-            });
+            let named = feature_through(&keys, &value);
             if named.is_some_and(|feature| reaches_the_fixtures(of_front, feature)) {
                 found.push(format!(
                     "its feature {name} turns on {value}, and so test-support of front"
@@ -299,20 +314,35 @@ fn ships_the_fixtures(
     found
 }
 
-/// What the edges from `front` to `tasks` do wrong: an edge outside the dev table that turns on
-/// `test-support` of `tasks`, by its own features or by the entry of the workspace that it
-/// inherits.
-fn tasks_fixture_refusals(manifest: &str, workspace: &str, base: &Path) -> Vec<String> {
-    edges(manifest, workspace, base)
-        .into_iter()
-        .filter(|edge| edge.package == "tasks" && edge.table != Table::Dev)
-        .filter(|edge| {
-            edge.features
-                .iter()
-                .any(|feature| feature == "test-support")
-        })
-        .map(|edge| format!("turns on test-support of tasks in {:?}", edge.table))
-        .collect()
+/// What the edges from `front` to `tasks` do wrong, where the features of `tasks` are `of_tasks`:
+/// an edge outside the dev table whose features, its own and those of the entry of the workspace
+/// that it inherits, or whose default features unless it turns them off, reach `test-support` of
+/// `tasks`.
+fn tasks_fixture_refusals(
+    manifest: &str,
+    workspace: &str,
+    base: &Path,
+    of_tasks: &BTreeMap<String, Vec<String>>,
+) -> Vec<String> {
+    let mut bad = Vec::new();
+    for edge in edges(manifest, workspace, base) {
+        if edge.package != "tasks" || edge.table == Table::Dev {
+            continue;
+        }
+        let mut turned = edge.features.clone();
+        if edge.default {
+            turned.push(String::from("default"));
+        }
+        for feature in turned {
+            if reaches_the_fixtures(of_tasks, &feature) {
+                bad.push(format!(
+                    "turns on {feature} of tasks, and so test-support, in {:?}",
+                    edge.table
+                ));
+            }
+        }
+    }
+    bad
 }
 
 /// The fixed walk of [`members`] covers the members of the workspace: its `members` are these
@@ -351,6 +381,21 @@ fn features_of_front() -> BTreeMap<String, Vec<String>> {
     features(&std::fs::read_to_string(root().join("crates/front/Cargo.toml")).unwrap())
 }
 
+/// The features of `tasks`, from its manifest.
+fn features_of_tasks() -> BTreeMap<String, Vec<String>> {
+    features(&std::fs::read_to_string(root().join("crates/tasks/Cargo.toml")).unwrap())
+}
+
+/// The tables of a fuzz workspace that name `front`. A fuzz workspace is a workspace of its own,
+/// so its entries inherit from its own `[workspace.dependencies]`, with paths read from its folder.
+fn fuzz_tables_of_front(manifest: &str, directory: &Path) -> Vec<Table> {
+    edges_in(manifest, manifest, directory, directory)
+        .into_iter()
+        .filter(|edge| edge.package == "front")
+        .map(|edge| edge.table)
+        .collect()
+}
+
 /// The globs of `members` of the workspace are the ones that [`members`] walks.
 #[test]
 fn the_walk_reads_the_members_of_the_workspace() {
@@ -374,8 +419,13 @@ fn front_names_none_of_the_refused_crates() {
     let directory = root().join("crates/front");
     let manifest = std::fs::read_to_string(directory.join("Cargo.toml")).unwrap();
     let mut bad = refusals(&manifest, WORKSPACE, &directory);
-    bad.extend(own_feature_refusals(&manifest, WORKSPACE, &directory));
-    bad.extend(tasks_fixture_refusals(&manifest, WORKSPACE, &directory));
+    let of_tasks = features_of_tasks();
+    bad.extend(own_feature_refusals(
+        &manifest, WORKSPACE, &directory, &of_tasks,
+    ));
+    bad.extend(tasks_fixture_refusals(
+        &manifest, WORKSPACE, &directory, &of_tasks,
+    ));
     assert!(bad.is_empty(), "{bad:?}");
 }
 
@@ -416,8 +466,7 @@ fn only_the_binary_names_front() {
     assert!(fuzz.len() > 10, "read {} fuzz workspaces", fuzz.len());
     for directory in fuzz {
         let manifest = std::fs::read_to_string(directory.join("Cargo.toml")).unwrap();
-        // A fuzz workspace is a workspace of its own, whose entries do not inherit from the root.
-        let tables = tables_of_front(&manifest, "[workspace]\n", &directory);
+        let tables = fuzz_tables_of_front(&manifest, &directory);
         assert!(tables.is_empty(), "{} names front", directory.display());
     }
 }
@@ -449,6 +498,12 @@ fn a_feature_of_front_that_turns_on_fixtures_is_found() {
                      fixtures = { package = \"tasks\", path = \"crates/tasks\", features = [\"test-support\"] }\n";
     let nowhere = Path::new("/nonexistent");
     let fixtures = "test-support = [\"dep:rcgen\"]\n";
+    let mut of_tasks = BTreeMap::new();
+    of_tasks.insert(
+        String::from("test-support"),
+        vec![String::from("dep:tracing-subscriber")],
+    );
+    of_tasks.insert(String::from("all"), vec![String::from("test-support")]);
     for wrong in [
         format!("[features]\n{fixtures}default = [\"test-support\"]\n"),
         format!("[features]\n{fixtures}console = [\"api/console\", \"test-support\"]\n"),
@@ -459,9 +514,10 @@ fn a_feature_of_front_that_turns_on_fixtures_is_found() {
         String::from(
             "[dependencies]\njobs = { package = \"tasks\", path = \"../tasks\", optional = true }\n[features]\nall = [\"jobs?/test-support\"]\n",
         ),
+        String::from("[dependencies]\ntasks.workspace = true\n[features]\nall = [\"tasks/all\"]\n"),
     ] {
         assert!(
-            !own_feature_refusals(&wrong, workspace, nowhere).is_empty(),
+            !own_feature_refusals(&wrong, workspace, nowhere, &of_tasks).is_empty(),
             "{wrong}"
         );
     }
@@ -470,9 +526,12 @@ fn a_feature_of_front_that_turns_on_fixtures_is_found() {
         String::from(
             "[dependencies]\ntasks.workspace = true\n[features]\ntest-support = [\"tasks/test-support\"]\n",
         ),
+        String::from(
+            "[dependencies]\ntasks.workspace = true\n[features]\nall = [\"tasks/other\"]\n",
+        ),
     ] {
         assert!(
-            own_feature_refusals(&right, workspace, nowhere).is_empty(),
+            own_feature_refusals(&right, workspace, nowhere, &of_tasks).is_empty(),
             "{right}"
         );
     }
@@ -480,9 +539,10 @@ fn a_feature_of_front_that_turns_on_fixtures_is_found() {
         "[dependencies]\ntasks = { workspace = true, features = [\"test-support\"] }\n",
         "[dependencies]\nfixtures.workspace = true\n",
         "[target.'cfg(unix)'.build-dependencies]\ntasks = { path = \"../tasks\", features = [\"test-support\"] }\n",
+        "[dependencies]\ntasks = { workspace = true, features = [\"all\"] }\n",
     ] {
         assert!(
-            !tasks_fixture_refusals(wrong, workspace, nowhere).is_empty(),
+            !tasks_fixture_refusals(wrong, workspace, nowhere, &of_tasks).is_empty(),
             "{wrong}"
         );
     }
@@ -491,15 +551,40 @@ fn a_feature_of_front_that_turns_on_fixtures_is_found() {
         "[dev-dependencies]\ntasks = { workspace = true, features = [\"test-support\"] }\n",
     ] {
         assert!(
-            tasks_fixture_refusals(right, workspace, nowhere).is_empty(),
+            tasks_fixture_refusals(right, workspace, nowhere, &of_tasks).is_empty(),
             "{right}"
         );
     }
+    // The default features of `tasks` count, unless the edge turns them off.
+    of_tasks.insert(String::from("default"), vec![String::from("test-support")]);
+    let defaulted = "[dependencies]\ntasks.workspace = true\n";
+    assert!(!tasks_fixture_refusals(defaulted, workspace, nowhere, &of_tasks).is_empty());
+    let off = "[dependencies]\ntasks = { workspace = true, default-features = false }\n";
+    assert!(tasks_fixture_refusals(off, workspace, nowhere, &of_tasks).is_empty());
+}
+
+/// A fuzz workspace that names `front` through a rename of its own `[workspace.dependencies]` is
+/// found, and one that names other crates is not.
+#[test]
+fn a_fuzz_workspace_that_names_front_is_found() {
+    let directory = Path::new("/nonexistent/fuzz");
+    let renamed = "[package]\nname = \"x-fuzz\"\n[workspace]\n[workspace.dependencies]\n\
+                   listeners = { package = \"front\", path = \"../../crates/front\" }\n\
+                   [dependencies]\nlisteners.workspace = true\n";
+    assert_eq!(fuzz_tables_of_front(renamed, directory), [Table::Normal]);
+    let by_path = "[package]\nname = \"x-fuzz\"\n[workspace]\n[workspace.dependencies]\n\
+                   edge = { path = \"../../front\" }\n[dependencies]\nedge.workspace = true\n";
+    assert_eq!(fuzz_tables_of_front(by_path, directory), [Table::Normal]);
+    let other = "[package]\nname = \"x-fuzz\"\n[workspace]\n[workspace.dependencies]\n\
+                 core = { package = \"tadoru-core\", path = \"../../core\" }\n\
+                 [dependencies]\ncore.workspace = true\nlibfuzzer-sys = \"0.4\"\n";
+    assert!(fuzz_tables_of_front(other, directory).is_empty());
 }
 
 /// Each refused edge fails in each form that a manifest can hide it in: a plain table, a table of
 /// its own, a `package =` rename, a target with a path, the build table and a path rename. In the
-/// dev table it passes. `tasks` in the build table fails, and in the normal or the dev table passes.
+/// dev table it passes. `tasks` in the build table fails, and in the normal or the dev table
+/// passes.
 #[test]
 fn each_refused_edge_of_front_fails_in_each_form() {
     let workspace = "[workspace]\nmembers = []\n[workspace.dependencies]\n\

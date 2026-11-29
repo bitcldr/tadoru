@@ -60,11 +60,21 @@ fn package_of(key: &str, entry: &toml::Value, base: &Path) -> String {
     })
 }
 
+/// Each dependency of `manifest`, a member of the root workspace. See [`edges_in`].
+fn edges(manifest: &str, workspace: &str, base: &Path) -> Vec<(Table, String)> {
+    edges_in(manifest, workspace, base, &root())
+}
+
 /// Each dependency of `manifest`, as the table that holds it and its package name. A dependency
 /// with `workspace = true` takes its `package` and its `path` from the entry of the same key in
-/// `[workspace.dependencies]` of `workspace`, whose paths are read from the root. A path of the
-/// manifest itself is read from `base`.
-fn edges(manifest: &str, workspace: &str, base: &Path) -> Vec<(Table, String)> {
+/// `[workspace.dependencies]` of `workspace`, whose paths are read from `workspace_base`. A path
+/// of the manifest itself is read from `base`.
+fn edges_in(
+    manifest: &str,
+    workspace: &str,
+    base: &Path,
+    workspace_base: &Path,
+) -> Vec<(Table, String)> {
     let workspace: toml::Table = workspace.parse().expect("the manifest of the workspace");
     let inherited = workspace
         .get("workspace")
@@ -98,7 +108,7 @@ fn edges(manifest: &str, workspace: &str, base: &Path) -> Vec<(Table, String)> {
                 .and_then(toml::Value::as_bool)
                 .unwrap_or(false);
             let package = match (from_workspace, inherited.get(key)) {
-                (true, Some(entry)) => package_of(key, entry, &root()),
+                (true, Some(entry)) => package_of(key, entry, workspace_base),
                 _ => package_of(key, value, base),
             };
             found.push((kind, package));
@@ -142,6 +152,14 @@ fn members() -> Vec<PathBuf> {
     found
 }
 
+/// Whether a fuzz workspace names `tasks`. A fuzz workspace is a workspace of its own, so its
+/// entries inherit from its own `[workspace.dependencies]`, with paths read from its folder.
+fn fuzz_names_tasks(manifest: &str, directory: &Path) -> bool {
+    edges_in(manifest, manifest, directory, directory)
+        .iter()
+        .any(|(_, package)| package == "tasks")
+}
+
 /// The fuzz workspaces of the repository: each `crates/*/fuzz` and `tadoru/fuzz` with a manifest.
 fn fuzz_workspaces() -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(root().join("crates"))
@@ -182,8 +200,9 @@ fn tasks_names_no_listener_acme_or_api_in_a_build() {
 
 /// Only `tadoru` and `front` name `tasks`, and no fuzz workspace does. The binary names it in
 /// `[dependencies]` and in `[dev-dependencies]`, and `front` in those two tables alone. The walk
-/// finds the other crates, so it reads what it claims to read. Break: add `tasks.workspace = true` to the manifest of
-/// `crates/pipeline`, or to the `[build-dependencies]` of `crates/front`, and this fails.
+/// finds the other crates, so it reads what it claims to read. Break: add
+/// `tasks.workspace = true` to the manifest of `crates/pipeline`, or to the
+/// `[build-dependencies]` of `crates/front`, and this fails.
 #[test]
 fn only_the_binary_and_front_name_tasks() {
     let mut read = 0;
@@ -237,9 +256,8 @@ fn only_the_binary_and_front_name_tasks() {
     assert!(fuzz.len() > 10, "read {} fuzz workspaces", fuzz.len());
     for directory in fuzz {
         let manifest = std::fs::read_to_string(directory.join("Cargo.toml")).unwrap();
-        // A fuzz workspace is a workspace of its own, whose entries do not inherit from the root.
         assert!(
-            !names_tasks(&manifest, "[workspace]\n", &directory),
+            !fuzz_names_tasks(&manifest, &directory),
             "{} names tasks",
             directory.display()
         );
@@ -325,4 +343,19 @@ fn a_hidden_dependency_on_tasks_is_found() {
         workspace,
         nowhere
     ));
+}
+
+/// A fuzz workspace that names `tasks` through a rename of its own `[workspace.dependencies]` is
+/// found, and one that names other crates is not.
+#[test]
+fn a_fuzz_workspace_that_names_tasks_is_found() {
+    let directory = Path::new("/nonexistent/fuzz");
+    let renamed = "[package]\nname = \"x-fuzz\"\n[workspace]\n[workspace.dependencies]\n\
+                   jobs = { package = \"tasks\", path = \"../../crates/tasks\" }\n\
+                   [dependencies]\njobs.workspace = true\n";
+    assert!(fuzz_names_tasks(renamed, directory));
+    let other = "[package]\nname = \"x-fuzz\"\n[workspace]\n[workspace.dependencies]\n\
+                 core = { package = \"tadoru-core\", path = \"../../core\" }\n\
+                 [dependencies]\ncore.workspace = true\n";
+    assert!(!fuzz_names_tasks(other, directory));
 }
