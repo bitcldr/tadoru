@@ -53,6 +53,10 @@ use crate::{
     canonical_order, key_of, made_by_a_signer, record_key,
 };
 
+mod timers;
+
+pub use timers::{CopyBounds, CopyBoundsError, CopyDeadline, CopyTimers};
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
