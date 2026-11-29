@@ -1,18 +1,17 @@
 //! Helpers of tests: the strict apply of a difference, which the tests of this crate, of `pipeline`
-//! and the fuzz target `zone_differences` share, and the generators that the tests of more than one
+//! and of `config` and the fuzz target `zone_differences` share, and the generators that the tests of more than one
 //! module of this crate share.
 //!
 //! Outside this crate it is behind the feature `test-support`, which a crate turns on in its
 //! `[dev-dependencies]` alone, in a build with debug assertions, as every test hook of the
 //! workspace is (`tadoru/tests/hook_gates.rs`). A fuzz build has them on.
 
-use std::collections::BTreeMap;
-
 use dns_proto::Record;
 use dns_proto::transfer::Difference;
 
+use crate::copy::Records;
 use crate::digest::wire_form;
-use crate::{RecordKey, Zone, record_key};
+use crate::{CopyApplyError, Zone, record_key};
 
 #[cfg(test)]
 pub(crate) use drawn::*;
@@ -29,27 +28,34 @@ thread_local! {
 
 /// The copy of a zone that a secondary holds: each record that a transfer of the zone sends
 /// ([`Zone::transferable`]), by its identity, the owner in any case, the type and the canonical
-/// data, with its exact form. A set holds each record once by its identity, so the copy does too.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// data, in its exact form. A set holds each record once by its identity, so the copy does too.
+/// Two copies are equal where they hold the same records in the same exact forms.
+#[derive(Debug, Clone)]
 pub struct Secondary {
-    records: BTreeMap<RecordKey, Vec<u8>>,
+    records: Records,
 }
+
+impl PartialEq for Secondary {
+    fn eq(&self, other: &Self) -> bool {
+        let forms = |copy: &Self| copy.records.iter().map(wire_form).collect::<Vec<_>>();
+        forms(self) == forms(other)
+    }
+}
+
+impl Eq for Secondary {}
 
 impl Secondary {
     /// The copy of `zone` that a whole transfer gives.
     pub fn of(zone: &Zone) -> Self {
         Self {
-            records: zone
-                .holds()
-                .map(|record| (record_key(record), wire_form(record)))
-                .collect(),
+            records: Records::of(zone),
         }
     }
 
     /// The exact form of each record of the copy, sorted: [`Zone::transferable`] of the zone that
     /// it copies.
     pub fn forms(&self) -> Vec<Vec<u8>> {
-        let mut forms: Vec<Vec<u8>> = self.records.values().cloned().collect();
+        let mut forms: Vec<Vec<u8>> = self.records.iter().map(wire_form).collect();
         forms.sort_unstable();
         forms
     }
@@ -59,27 +65,34 @@ impl Secondary {
 /// that it applied, and `record` the record, as text.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum StrictError {
-    /// A deletion, the older SOA included, of a record that the copy does not hold in exactly
-    /// that form.
-    #[error("difference {at} deletes {record}, which the copy does not hold in that form")]
-    Missing { at: usize, record: String },
-    /// An addition, the newer SOA included, of a record that the copy holds by its identity, in
-    /// any form.
-    #[error("difference {at} adds {record}, which the copy holds")]
-    Present { at: usize, record: String },
+    /// A fault of the rule of a secondary, [`Copy::apply`](crate::Copy::apply): a first serial
+    /// that is not the copy, a gap, a deletion of a record that the copy does not hold, or an
+    /// addition of one that it holds, by its identity.
+    #[error(transparent)]
+    Copy(#[from] CopyApplyError),
+    /// A deletion, the older SOA included, of a record that the copy holds by its identity, but in
+    /// another exact form: another lifetime, or a name in another case.
+    #[error("difference {at} deletes {record}, which the copy holds in another form")]
+    Form { at: usize, record: String },
     /// A deleted record that the copy still holds after the difference, or an added one that it
     /// held before it, in exactly that form.
     #[error("difference {at} both deletes and keeps {record}")]
     Kept { at: usize, record: String },
 }
 
-/// The copy after `differences`, applied in order to `copy` as strictly as a secondary can: a
-/// deletion of a record that the copy does not hold in that exact form, and an addition of one
-/// that it holds by its identity, are refused. Each difference applies in the order of RFC 1995
-/// section 4: the older SOA and the deleted records go, then the newer SOA and the added records
-/// come. A record in both lists by its identity, such as a new lifetime, is legal, because it goes
-/// before it comes. Then each deleted record must be gone from the copy after, and each added one
-/// absent from the copy before, by its exact form.
+/// The copy after `differences`, applied in order to `copy` by the rule of a secondary
+/// ([`Copy::apply`](crate::Copy::apply)), and more strictly than a secondary can. Each difference
+/// goes through the step of that rule: the first starts at the serial of the copy and each next
+/// one where the one before ended, the older SOA and the deleted records go, then the newer SOA
+/// and the added records come, each deleted record held and each added one not, by its identity.
+/// A record in both lists by its identity, such as a new lifetime, is legal, because it goes
+/// before it comes. On top of that rule, each deleted record must be held in its exact form, the
+/// lifetime and the case included, each deleted record must be gone from the copy after, and each
+/// added one absent from the copy before, by its exact form.
+///
+/// The apply takes the records alone, and not the rest of `Copy::apply`, which lowers the
+/// lifetimes of each set: a difference that changed the lifetime of one record of a set alone
+/// would pass there.
 ///
 /// A set apply that takes a deletion of a missing record lets a wrong difference pass, so no test
 /// of a difference applies one any other way.
@@ -87,43 +100,32 @@ pub fn apply_strict<'d>(
     copy: &Secondary,
     differences: impl IntoIterator<Item = &'d Difference>,
 ) -> Result<Secondary, StrictError> {
-    let mut copy = copy.clone();
+    let mut records = copy.records.clone();
     for (at, difference) in differences.into_iter().enumerate() {
-        let before = copy.clone();
+        let before = records.clone();
         let text = |record: &Record<'_>| record.to_string();
         let going = std::iter::once(difference.older()).chain(difference.deleted());
         for record in going {
-            let key = record_key(record);
-            match copy.records.get(&key) {
-                Some(form) if *form == wire_form(record) => {
-                    copy.records.remove(&key);
-                }
-                _ => {
-                    return Err(StrictError::Missing {
-                        at,
-                        record: text(record),
-                    });
-                }
-            }
-        }
-        let coming = std::iter::once(difference.newer()).chain(difference.added());
-        for record in coming {
-            let key = record_key(record);
-            if copy.records.contains_key(&key) {
-                return Err(StrictError::Present {
+            let other = before
+                .get(&record_key(record))
+                .is_some_and(|held| wire_form(held) != wire_form(record));
+            if other {
+                return Err(StrictError::Form {
                     at,
                     record: text(record),
                 });
             }
-            copy.records.insert(key, wire_form(record));
         }
-        let held = |copy: &Secondary, record: &Record<'_>| {
-            copy.records.get(&record_key(record)) == Some(&wire_form(record))
+        records.apply(at, difference)?;
+        let held = |records: &Records, record: &Record<'_>| {
+            records
+                .get(&record_key(record))
+                .is_some_and(|held| wire_form(held) == wire_form(record))
         };
         let kept = difference
             .deleted()
             .iter()
-            .find(|record| held(&copy, record))
+            .find(|record| held(&records, record))
             .or_else(|| {
                 difference
                     .added()
@@ -137,7 +139,7 @@ pub fn apply_strict<'d>(
             });
         }
     }
-    Ok(copy)
+    Ok(Secondary { records })
 }
 
 /// The generators that the property tests of this crate share.

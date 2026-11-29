@@ -1,6 +1,6 @@
 //! The tests of [`apply_strict`]: each refusal with its control.
 
-use dns_proto::{Name, RecordType};
+use dns_proto::{Name, RecordType, Serial};
 
 use super::*;
 use crate::{Owners, ZoneId};
@@ -62,23 +62,33 @@ fn the_difference_of_two_versions_applies() {
     );
 }
 
-/// A deletion of a record that the copy does not hold, and of one that it holds at another
-/// lifetime, are refused. The control deletes the record as held.
+/// A deletion of a record that the copy does not hold is refused by the rule of a secondary, and
+/// one of a record that it holds at another lifetime, or in another case, by the exact form. The
+/// control deletes the record as held.
 #[test]
 fn a_deletion_of_a_record_not_held_in_that_form_is_refused() {
     let before = zone(1, "a 300 IN A 192.0.2.10\n");
     let after = zone(2, "");
     let other = zone(1, "a 60 IN A 192.0.2.10\nz IN A 192.0.2.99\n");
     let copy = Secondary::of(&before);
-    for record in [
-        at(&other, "z.home.arpa")[0].clone(),
-        at(&other, "a.home.arpa")[0].clone(),
-    ] {
+    let missing = by_hand(&before, &after, at(&other, "z.home.arpa"), Vec::new());
+    assert!(
+        matches!(
+            apply_strict(&copy, [&missing]),
+            Err(StrictError::Copy(CopyApplyError::Missing { at: 0, .. }))
+        ),
+        "{missing:?}"
+    );
+    let spelled = Record {
+        name: Name::from_text("A.home.arpa").unwrap(),
+        ..at(&before, "a.home.arpa")[0].clone()
+    };
+    for record in [at(&other, "a.home.arpa")[0].clone(), spelled] {
         let wrong = by_hand(&before, &after, vec![record], Vec::new());
         assert!(
             matches!(
                 apply_strict(&copy, [&wrong]),
-                Err(StrictError::Missing { at: 0, .. })
+                Err(StrictError::Form { at: 0, .. })
             ),
             "{wrong:?}"
         );
@@ -97,7 +107,7 @@ fn an_addition_of_a_record_held_in_any_form_is_refused() {
     let wrong = by_hand(&before, &other, Vec::new(), at(&other, "www.home.arpa"));
     assert!(matches!(
         apply_strict(&copy, [&wrong]),
-        Err(StrictError::Present { at: 0, .. })
+        Err(StrictError::Copy(CopyApplyError::Present { at: 0, .. }))
     ));
     let right = by_hand(
         &before,
@@ -134,7 +144,8 @@ fn a_record_deleted_and_added_in_one_form_is_refused() {
 }
 
 /// Each difference applies to the copy that the one before it left, so a chain applies in its
-/// order and fails swapped, at its first difference: its older SOA is not the SOA of the copy.
+/// order and fails swapped, at its first difference, whose older serial is not the serial of the
+/// copy, and twice, at its second, which starts where no difference ended.
 #[test]
 fn a_chain_applies_in_its_order_alone() {
     let one = zone(1, "a IN A 192.0.2.10\n");
@@ -147,12 +158,19 @@ fn a_chain_applies_in_its_order_alone() {
         apply_strict(&copy, [&first, &second]),
         Ok(Secondary::of(&three))
     );
-    assert!(matches!(
+    assert_eq!(
         apply_strict(&copy, [&second, &first]),
-        Err(StrictError::Missing { at: 0, .. })
-    ));
-    assert!(matches!(
+        Err(StrictError::Copy(CopyApplyError::Start {
+            serial: Serial::new(1),
+            starts: Serial::new(2),
+        }))
+    );
+    assert_eq!(
         apply_strict(&copy, [&first, &first]),
-        Err(StrictError::Missing { at: 1, .. })
-    ));
+        Err(StrictError::Copy(CopyApplyError::Gap {
+            at: 1,
+            ended: Serial::new(2),
+            starts: Serial::new(1),
+        }))
+    );
 }

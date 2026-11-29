@@ -1,7 +1,10 @@
 //! The tests of [`Copy::whole`]: the lifetime of a set, the refusal of a signed copy, each rule of a
-//! zone that refuses a copy, each that warns, and the bounds, each beside its control.
+//! zone that refuses a copy, each that warns, and the bounds, each beside its control. Then those
+//! of [`Copy::apply`]: each fault of the strict apply, the case of a name and a lifetime that
+//! differs, and the rules of a copy after it.
 
-use dns_proto::{Class, RData, Record, RecordType, Ttl};
+use dns_proto::transfer::Difference;
+use dns_proto::{Class, RData, Record, RecordType, Serial, Ttl};
 
 use super::*;
 use crate::{MAX_NAMES, MAX_RECORDS, master};
@@ -591,4 +594,338 @@ fn the_words_of_a_refusal_and_of_each_warning() {
         "zone home-arpa holds a MX record at home.arpa. whose target x.old.home.arpa. is below the \
          DNAME at old.home.arpa., and the copy loads because its primary serves it so"
     );
+}
+
+/// The SOA record of the home zone at `serial`.
+fn soa(serial: u32) -> Record<'static> {
+    read(&format!(
+        "$TTL 300\n@ IN SOA ns admin {serial} 3600 600 604800 300\n"
+    ))
+    .remove(0)
+}
+
+/// The one record of `line`, in the home zone.
+fn one(line: &str) -> Record<'static> {
+    read(&format!("$TTL 300\n{line}\n")).remove(0)
+}
+
+/// The difference from `older` to `newer` that deletes the records of `deleted` and adds those of
+/// `added`, each a line.
+fn change(older: u32, newer: u32, deleted: &[&str], added: &[&str]) -> Difference {
+    Difference::new(
+        soa(older),
+        soa(newer),
+        deleted.iter().map(|line| one(line)).collect(),
+        added.iter().map(|line| one(line)).collect(),
+    )
+    .unwrap()
+}
+
+/// The records that the copy serves, each as its line, sorted.
+fn lines(copy: &Copy) -> Vec<String> {
+    let mut lines: Vec<String> = copy.zone().holds().map(ToString::to_string).collect();
+    lines.sort();
+    lines
+}
+
+/// A chain of two differences applies in its order: the records after it are the records of a
+/// whole copy of the zone after, and the copy before stays as it was.
+#[test]
+fn a_chain_of_differences_applies_in_its_order() {
+    let copy = whole("www IN A 192.0.2.1\nold IN TXT \"gone\"\n").unwrap();
+    let first = change(1, 2, &["old IN TXT \"gone\""], &["new IN A 192.0.2.2"]);
+    let second = change(2, 3, &["www IN A 192.0.2.1"], &["www IN A 192.0.2.3"]);
+    let applied = copy.apply([&first, &second]).unwrap();
+    let after = Copy::whole(
+        id(),
+        apex(),
+        read(&HOME.replace("admin 1", "admin 3").replace(
+            "ns IN A 192.0.2.1\n",
+            "ns IN A 192.0.2.1\nwww IN A 192.0.2.3\nnew IN A 192.0.2.2\n",
+        )),
+    )
+    .unwrap();
+    assert_eq!(applied, after);
+    assert_eq!(applied.zone().soa().serial, Serial::new(3));
+    assert_eq!(
+        copy,
+        whole("www IN A 192.0.2.1\nold IN TXT \"gone\"\n").unwrap()
+    );
+    assert_eq!(
+        copy.apply([]),
+        Ok(copy.clone()),
+        "no difference changes nothing"
+    );
+}
+
+/// A first difference that does not start at the serial of the copy is refused, with both
+/// serials. The control starts at it.
+#[test]
+fn a_first_difference_that_starts_elsewhere_is_refused() {
+    let copy = whole("").unwrap();
+    assert_eq!(
+        copy.apply([&change(2, 3, &[], &[])]),
+        Err(CopyApplyError::Start {
+            serial: Serial::new(1),
+            starts: Serial::new(2),
+        })
+    );
+    assert!(copy.apply([&change(1, 3, &[], &[])]).is_ok());
+}
+
+/// A difference that does not start where the one before it ended is refused at its place, with
+/// both serials. The control closes the gap.
+#[test]
+fn a_gap_between_two_differences_is_refused() {
+    let copy = whole("").unwrap();
+    let first = change(1, 2, &[], &["a IN A 192.0.2.1"]);
+    assert_eq!(
+        copy.apply([&first, &change(3, 4, &[], &[])]),
+        Err(CopyApplyError::Gap {
+            at: 1,
+            ended: Serial::new(2),
+            starts: Serial::new(3),
+        })
+    );
+    assert!(copy.apply([&first, &change(2, 4, &[], &[])]).is_ok());
+}
+
+/// A deletion of a record that the copy does not hold is refused, and names it. So is an older SOA
+/// at the serial of the copy with other fields. The control deletes a record that the copy holds.
+#[test]
+fn a_deletion_of_a_record_that_is_not_there_is_refused() {
+    let copy = whole("www IN A 192.0.2.1\n").unwrap();
+    assert_eq!(
+        copy.apply([&change(1, 2, &["www IN A 192.0.2.9"], &[])]),
+        Err(CopyApplyError::Missing {
+            at: 0,
+            record: Box::new(one("www IN A 192.0.2.9")),
+        })
+    );
+    let other = Difference::new(
+        one("@ IN SOA ns admin 1 7200 600 604800 300"),
+        soa(2),
+        Vec::new(),
+        Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        copy.apply([&other]),
+        Err(CopyApplyError::Missing {
+            at: 0,
+            record: Box::new(one("@ IN SOA ns admin 1 7200 600 604800 300")),
+        })
+    );
+    assert!(
+        copy.apply([&change(1, 2, &["www IN A 192.0.2.1"], &[])])
+            .is_ok()
+    );
+}
+
+/// An addition of a record that the copy holds is refused, and names it, at any lifetime and in any
+/// case of its owner. The control deletes it in the same difference first, which a change of its
+/// lifetime or its case is.
+#[test]
+fn an_addition_of_a_record_that_is_there_is_refused() {
+    let copy = whole("www IN A 192.0.2.1\n").unwrap();
+    for line in ["www IN A 192.0.2.1", "WWW 60 IN A 192.0.2.1"] {
+        assert_eq!(
+            copy.apply([&change(1, 2, &[], &[line])]),
+            Err(CopyApplyError::Present {
+                at: 0,
+                record: Box::new(one(line)),
+            }),
+            "{line}"
+        );
+        assert!(
+            copy.apply([&change(1, 2, &["www IN A 192.0.2.1"], &[line])])
+                .is_ok(),
+            "{line}"
+        );
+    }
+}
+
+/// A deletion takes a record in another case of its owner, or of a name in its data, and at
+/// another lifetime: records compare in canonical form, and the lifetime is no part of one. An
+/// added record keeps its case.
+#[test]
+fn a_deletion_takes_a_record_in_any_case_and_at_any_lifetime() {
+    let copy = whole("www IN MX 10 Mail\n").unwrap();
+    let applied = copy
+        .apply([&change(
+            1,
+            2,
+            &["WWW 60 IN MX 10 mail"],
+            &["Www IN MX 20 mail"],
+        )])
+        .unwrap();
+    assert_eq!(
+        set(&applied, "www.home.arpa", RecordType::MX),
+        [(
+            String::from("Www.home.arpa."),
+            String::from("20 mail.home.arpa."),
+            300
+        )]
+    );
+}
+
+/// A record added at another lifetime than the rest of its set takes the set to the lower one, as
+/// a whole copy does. The control adds it at the lifetime of the set.
+#[test]
+fn an_added_record_at_another_lifetime_lowers_its_set() {
+    let copy = whole("www IN A 192.0.2.1\n").unwrap();
+    let lifetimes = |copy: &Copy| -> Vec<u32> {
+        set(copy, "www.home.arpa", RecordType::A)
+            .into_iter()
+            .map(|(.., ttl)| ttl)
+            .collect()
+    };
+    let lower = copy
+        .apply([&change(1, 2, &[], &["www 60 IN A 192.0.2.2"])])
+        .unwrap();
+    assert_eq!(lifetimes(&lower), [60, 60]);
+    let same = copy
+        .apply([&change(1, 2, &[], &["www 300 IN A 192.0.2.2"])])
+        .unwrap();
+    assert_eq!(lifetimes(&same), [300, 300]);
+}
+
+/// The records after the differences meet the rules of a whole copy: data below a cut, and a record
+/// that a signer makes, are refused with the refusal of a whole copy. The control adds the glue of
+/// the cut.
+#[test]
+fn the_records_after_an_apply_meet_the_rules_of_a_copy() {
+    let copy = whole("sub IN NS ns.sub\nns.sub IN A 192.0.2.53\n").unwrap();
+    assert_eq!(
+        copy.apply([&change(1, 2, &[], &["host.sub IN A 192.0.2.9"])]),
+        Err(CopyApplyError::Refused(CopyError::Zone(
+            ZoneError::BelowCut {
+                id: id(),
+                name: name("host.sub.home.arpa"),
+                cut: name("sub.home.arpa"),
+                rtype: RecordType::A,
+            }
+        )))
+    );
+    let (_, rrsig) = signed().remove(0);
+    let signature = wire("www.home.arpa", RecordType::RRSIG.value(), 300, &rrsig);
+    let signing = Difference::new(soa(1), soa(2), Vec::new(), vec![signature]).unwrap();
+    assert_eq!(
+        copy.apply([&signing]),
+        Err(CopyApplyError::Refused(CopyError::Signed {
+            id: id(),
+            name: name("www.home.arpa"),
+            rtype: RecordType::RRSIG,
+        }))
+    );
+    assert!(
+        copy.apply([&change(1, 2, &[], &["ns.sub IN AAAA 2001:db8::53"])])
+            .is_ok()
+    );
+}
+
+/// The first fault ends the apply: a later difference that would fail otherwise is not reached,
+/// and the fault names the place of the first.
+#[test]
+fn the_first_fault_ends_the_apply() {
+    let copy = whole("").unwrap();
+    let missing = change(1, 2, &["a IN A 192.0.2.1"], &[]);
+    let present = change(2, 3, &[], &["ns IN A 192.0.2.1"]);
+    assert_eq!(
+        copy.apply([&missing, &present]),
+        Err(CopyApplyError::Missing {
+            at: 0,
+            record: Box::new(one("a IN A 192.0.2.1")),
+        })
+    );
+    assert_eq!(
+        lines(&copy),
+        lines(&whole("").unwrap()),
+        "the copy before stays"
+    );
+}
+
+/// The words of each fault, held by a literal.
+#[test]
+fn the_words_of_each_fault_of_an_apply() {
+    let texts = [
+        (
+            CopyApplyError::Start {
+                serial: Serial::new(1),
+                starts: Serial::new(2),
+            },
+            "the first difference starts at the serial 2, and the copy is at 1",
+        ),
+        (
+            CopyApplyError::Gap {
+                at: 1,
+                ended: Serial::new(2),
+                starts: Serial::new(3),
+            },
+            "difference 1 starts at the serial 3, and the difference before it ended at 2",
+        ),
+        (
+            CopyApplyError::Missing {
+                at: 0,
+                record: Box::new(one("www IN A 192.0.2.9")),
+            },
+            "difference 0 deletes www.home.arpa. 300 IN A 192.0.2.9, which the copy does not hold",
+        ),
+        (
+            CopyApplyError::Present {
+                at: 2,
+                record: Box::new(one("www IN A 192.0.2.9")),
+            },
+            "difference 2 adds www.home.arpa. 300 IN A 192.0.2.9, which the copy holds",
+        ),
+    ];
+    for (fault, words) in texts {
+        assert_eq!(fault.to_string(), words);
+    }
+}
+
+/// The seeds of the fuzz target `copy_apply`, in the bytes that it reads: a pick of a zone, then
+/// the differences, each a byte of its older SOA, its steps, and its deleted and added records.
+/// A record added, a chain, a first serial elsewhere, a gap, an older SOA with other fields, a
+/// deletion and an addition that are faults, a change of a lifetime, a record that a signer makes,
+/// data below a cut, and a serial that wraps. Written by
+/// `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds`, and held to that writer here.
+#[test]
+fn seeds_for_the_copy_apply_target() {
+    // A drawn record: the place of its owner, of its lifetime, its kind and its value.
+    let new_address = [13, 2, 0, 7];
+    let below_dname = [9, 2, 0, 9];
+    let below_cut = [7, 2, 0, 9];
+    let rrsig = [1, 2, 7, 0];
+    let seeds: Vec<(&str, Vec<u8>)> = vec![
+        ("add", [&[0, 2, 0, 0, 1, 0][..], &new_address].concat()),
+        (
+            "chain",
+            [&[0, 2, 0, 0, 1, 0][..], &new_address, &[3, 0, 1, 2, 3, 0]].concat(),
+        ),
+        ("start", vec![0, 0, 4, 0, 0, 0]),
+        ("gap", vec![0, 2, 0, 0, 0, 7, 1, 0, 0, 0]),
+        ("soa", vec![0, 1, 0, 0, 0]),
+        (
+            "missing",
+            [&[0, 2, 0, 1, 1, 0][..], &below_dname, &[0]].concat(),
+        ),
+        ("present", vec![0, 2, 0, 0, 1, 1, 2]),
+        ("lifetime", vec![0, 2, 0, 1, 0, 5, 1, 2, 3]),
+        ("signed", [&[0, 2, 0, 0, 1, 0][..], &rrsig].concat()),
+        ("below-cut", [&[0, 2, 0, 0, 1, 0][..], &below_cut].concat()),
+        ("wrap", vec![1, 0x82, 255, 0, 0, 2, 255, 0, 0]),
+    ];
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/copy_apply");
+    for (label, bytes) in seeds {
+        if std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some() {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(label), &bytes).unwrap();
+        }
+        assert_eq!(
+            std::fs::read(dir.join(label)).unwrap(),
+            bytes,
+            "{label} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p zone seeds"
+        );
+    }
 }

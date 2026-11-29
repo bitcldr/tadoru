@@ -116,3 +116,10 @@ path = "fuzz_targets/record_import.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "copy_apply"
+path = "fuzz_targets/copy_apply.rs"
+test = false
+doc = false
+bench = false

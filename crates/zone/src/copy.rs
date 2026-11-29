@@ -24,14 +24,21 @@
 //!    the refusal of a zone file: a cut that no resolver can follow, and an NS, MX, SRV or PTR
 //!    target that is an alias of the copy or below one of its DNAME owners. Every warning of a zone
 //!    file about its records stays a warning.
+//!
+//! [`Copy::apply`] applies the differences of an incremental transfer to a copy, strictly, and the
+//! records after them meet the same steps. The strict apply of the tests, `testing::apply_strict`,
+//! takes each difference through the same step, [`Records::apply`], so the tests of the differences
+//! that this server sends and the secondary that takes them hold one rule.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::ControlFlow;
 
-use dns_proto::{Name, Record, RecordType, Ttl};
+use dns_proto::transfer::Difference;
+use dns_proto::{Name, Record, RecordType, Serial, Ttl};
 
 use crate::{
-    Zone, ZoneError, ZoneId, ZoneWarning, alias_target_faults, canonical_order, key_of,
+    RecordKey, Zone, ZoneError, ZoneId, ZoneWarning, alias_target_faults, canonical_order, key_of,
     made_by_a_signer, record_key,
 };
 
@@ -79,6 +86,40 @@ pub enum CopyError {
     Zone(#[from] ZoneError),
 }
 
+/// Why [`Copy::apply`] refused the differences of an incremental transfer. `at` is the place of the
+/// difference in the list.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CopyApplyError {
+    /// The first difference starts at another serial than the copy.
+    #[error("the first difference starts at the serial {starts}, and the copy is at {serial}")]
+    Start { serial: Serial, starts: Serial },
+    /// A difference that starts at another serial than the one before it ended at.
+    #[error(
+        "difference {at} starts at the serial {starts}, and the difference before it ended at \
+         {ended}"
+    )]
+    Gap {
+        at: usize,
+        ended: Serial,
+        starts: Serial,
+    },
+    /// A deletion, the older SOA record included, of a record that the copy does not hold.
+    #[error("difference {at} deletes {record}, which the copy does not hold")]
+    Missing {
+        at: usize,
+        record: Box<Record<'static>>,
+    },
+    /// An addition of a record that the copy holds, where the difference did not delete it first.
+    #[error("difference {at} adds {record}, which the copy holds")]
+    Present {
+        at: usize,
+        record: Box<Record<'static>>,
+    },
+    /// The records after the differences break a rule of a copy.
+    #[error(transparent)]
+    Refused(#[from] CopyError),
+}
+
 impl Copy {
     /// The copy of the zone `id` at `apex` that `records` hold, its SOA record among them, in any
     /// order, by the rules of the module documentation. The zone holds each warning of step 4.
@@ -110,6 +151,31 @@ impl Copy {
         Ok(Self { zone })
     }
 
+    /// The copy after `differences`, the differences of an IXFR answer, applied in order (RFC
+    /// 1995 section 4), strictly as a secondary must. The first difference starts at the serial of
+    /// the copy, and each next one where the one before it ended. Each difference deletes its
+    /// older SOA record and its deleted records, then adds its newer SOA record and its added
+    /// records. Each deleted record is in the copy, and each added record is not, by its identity:
+    /// the owner in any case, the type and the data in canonical form (RFC 4034 section 6.2). The
+    /// lifetime is no part of a record, so a deletion takes a record at any lifetime, and a record
+    /// in both lists of one difference is a change of its lifetime or of its case. The first fault
+    /// ends the apply, and the copy stays as it was. Then the records meet the rules of
+    /// [`Copy::whole`], so a copy after an apply holds what a whole transfer of its records gives.
+    pub fn apply<'d>(
+        &self,
+        differences: impl IntoIterator<Item = &'d Difference>,
+    ) -> Result<Self, CopyApplyError> {
+        let mut records = Records::of(&self.zone);
+        for (at, difference) in differences.into_iter().enumerate() {
+            records.apply(at, difference)?;
+        }
+        Ok(Self::whole(
+            self.zone.id.clone(),
+            self.zone.apex.clone(),
+            records.into_records(),
+        )?)
+    }
+
     /// The zone that the copy answers from.
     pub fn zone(&self) -> &Zone {
         &self.zone
@@ -118,6 +184,90 @@ impl Copy {
     /// The zone that the copy answers from, which a set of zones takes.
     pub fn into_zone(self) -> Zone {
         self.zone
+    }
+}
+
+/// The records of a copy by their identity, each in the form in which it came, and the serial of
+/// its SOA record: what the strict apply of differences works on. [`Copy::apply`] and the strict
+/// apply of the tests share it, so both hold one rule.
+#[derive(Debug, Clone)]
+pub(crate) struct Records {
+    held: BTreeMap<RecordKey, Record<'static>>,
+    serial: Serial,
+}
+
+impl Records {
+    /// The records that `zone` serves, its SOA record among them.
+    pub(crate) fn of(zone: &Zone) -> Self {
+        Self {
+            held: zone
+                .holds()
+                .map(|record| (record_key(record), record.clone()))
+                .collect(),
+            serial: zone.soa.serial,
+        }
+    }
+
+    /// The record of `key`, in the form in which it came.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub(crate) fn get(&self, key: &RecordKey) -> Option<&Record<'static>> {
+        self.held.get(key)
+    }
+
+    /// Each record, in the order of the identities.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &Record<'static>> {
+        self.held.values()
+    }
+
+    pub(crate) fn into_records(self) -> Vec<Record<'static>> {
+        self.held.into_values().collect()
+    }
+
+    /// Apply `difference`, at the place `at` of its list, by the rules of [`Copy::apply`]. On a
+    /// fault the records are left part way, and the caller drops them.
+    pub(crate) fn apply(
+        &mut self,
+        at: usize,
+        difference: &Difference,
+    ) -> Result<(), CopyApplyError> {
+        let starts = difference.older_serial();
+        if starts != self.serial {
+            return Err(match at {
+                0 => CopyApplyError::Start {
+                    serial: self.serial,
+                    starts,
+                },
+                _ => CopyApplyError::Gap {
+                    at,
+                    ended: self.serial,
+                    starts,
+                },
+            });
+        }
+        for record in std::iter::once(difference.older()).chain(difference.deleted()) {
+            if self.held.remove(&record_key(record)).is_none() {
+                return Err(CopyApplyError::Missing {
+                    at,
+                    record: Box::new(record.clone()),
+                });
+            }
+        }
+        for record in std::iter::once(difference.newer()).chain(difference.added()) {
+            match self.held.entry(record_key(record)) {
+                Entry::Vacant(place) => {
+                    place.insert(record.clone());
+                }
+                Entry::Occupied(_) => {
+                    return Err(CopyApplyError::Present {
+                        at,
+                        record: Box::new(record.clone()),
+                    });
+                }
+            }
+        }
+        self.serial = difference.newer_serial();
+        Ok(())
     }
 }
 

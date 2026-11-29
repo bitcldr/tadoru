@@ -4,9 +4,9 @@
 //!
 //! For each change that moves the serial, the difference over the owners of the change is the
 //! difference over every owner, octet for octet, and applied strictly to the copy of the zone
-//! before, it gives the copy of the zone after. Its control is the difference that the flags of a
-//! frame would give, which counts the time of a record that ages as an add: the strict apply must
-//! refuse it.
+//! before, it gives the copy of the zone after, and so does `Copy::apply`, the apply of a secondary.
+//! Its control is the difference that the flags of a frame would give, which counts the time of a
+//! record that ages as an add: both applies must refuse it.
 
 use std::time::SystemTime;
 
@@ -16,6 +16,7 @@ use super::*;
 use crate::digest::wire_form;
 use crate::edit::{Edit, Edited, Item, Lists, Sent};
 use crate::testing::{Draw, Secondary, StrictError, apply_strict};
+use crate::{Copy, CopyApplyError};
 use crate::{SerialScheme, ZoneId};
 
 fn name(text: &str) -> Name<'static> {
@@ -228,6 +229,22 @@ fn the_difference_of_the_owners_of_a_change_is_the_whole_difference_and_applies(
                 Ok(Secondary::of(after)),
                 "seed {seed}"
             );
+            // The secondary applies the same difference to its copy, and the copy after is the zone
+            // after, record for record.
+            let held = Copy::whole(
+                zone.id().clone(),
+                zone.apex().clone(),
+                zone.holds().cloned().collect(),
+            )
+            .unwrap_or_else(|refusal| panic!("seed {seed}: {refusal}"));
+            let copied = held
+                .apply([&all])
+                .unwrap_or_else(|refusal| panic!("seed {seed}: {refusal}"));
+            assert_eq!(
+                copied.zone().transferable(),
+                after.transferable(),
+                "seed {seed}"
+            );
             let aged = after
                 .holds()
                 .find(|record| record.name == at("m1"))
@@ -246,8 +263,12 @@ fn the_difference_of_the_owners_of_a_change_is_the_whole_difference_and_applies(
             assert!(
                 matches!(
                     apply_strict(&copy, [&flags]),
-                    Err(StrictError::Present { .. })
+                    Err(StrictError::Copy(CopyApplyError::Present { .. }))
                 ),
+                "seed {seed}"
+            );
+            assert!(
+                matches!(held.apply([&flags]), Err(CopyApplyError::Present { .. })),
                 "seed {seed}"
             );
             let cut = |zone: &Zone, owner| zone.cut_at(&at(owner)).is_some();
