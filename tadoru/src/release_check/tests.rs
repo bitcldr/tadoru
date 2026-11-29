@@ -1,7 +1,6 @@
 //! The tests of the check against a fake feed, through fake proxies and a lookup fixture. No test
 //! reaches the network: every name is under `.invalid`, and every lookup goes to the fixture.
 
-pub(crate) mod fakes;
 mod network;
 mod task;
 mod timing;
@@ -13,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use outbound::Credential;
 use tadoru_core::{Proxy as ProxyAddress, ProxyKind, Release, RequestKind, Routes, Secret};
 
-use self::fakes::{Asked, Authority, FakeFeed, Lookups, Reply};
+use super::testing::{Asked, Authority, FakeFeed, Lookups, Reply};
 use crate::release_check::{Failure, Feed, Gate, Way};
 
 /// The name of the fake feed, which the fake proxies map and the fixture can map.

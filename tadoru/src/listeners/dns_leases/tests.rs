@@ -237,7 +237,7 @@ mod through_the_listeners {
     use pipeline::DnsService;
 
     use crate::certificates;
-    use crate::listeners::tests::{free_address, placed_pair};
+    use crate::listeners::testing::{free_address, placed_pair};
     use crate::listeners::{Handles, Kind, Listeners, Running};
 
     /// A snapshot with the lists of `lists`, in the text of `node.toml`.
@@ -334,7 +334,7 @@ mod through_the_listeners {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_listener_on_a_device_has_no_lease() {
-        if !crate::listeners::tests::devices_bind("a_listener_on_a_device_has_no_lease") {
+        if !crate::listeners::testing::devices_bind("a_listener_on_a_device_has_no_lease") {
             return;
         }
         let listeners = new_listeners();

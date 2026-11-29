@@ -16,7 +16,7 @@ use std::time::UNIX_EPOCH;
 use sha2::{Digest as _, Sha256};
 
 use super::*;
-use crate::listeners::tests::free_address;
+use crate::listeners::testing::free_address;
 use crate::self_signed::Step;
 use crate::self_signed::tests::{Fault, listing, listing_of, pointer_text};
 use pipeline::DnsService;
@@ -1019,7 +1019,7 @@ async fn a_busy_store_after_a_switch_to_files_leaves_the_report_of_the_files() {
     let (plain, tls) = (free_address(), free_address());
     node.revision(&signed(1, plain, &[tls], "")).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let (chain, key) = crate::listeners::tests::placed_pair(dir.path(), 0);
+    let (chain, key) = crate::listeners::testing::placed_pair(dir.path(), 0);
     let files = crate::listeners::tests::serving_tls(2, plain, &[tls], &chain, &key);
     node.revision(&files).unwrap();
     let live = config::Live::new(files);

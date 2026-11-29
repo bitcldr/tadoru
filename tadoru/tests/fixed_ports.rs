@@ -2,7 +2,8 @@
 //! two lanes, would take the same port, and one of them would fail with "Address already in use".
 //! A test takes port 0 and reads the port back from the socket that it holds, or, where a
 //! snapshot must name the address before the server binds it, asks `free_address` of the
-//! listener tests, which keeps a lock on each port across processes.
+//! fixtures of the listeners (`listeners::testing`), which keeps a lock on each port across
+//! processes.
 //!
 //! The scan reads each Rust file that git tracks or that is new and not ignored, or walks the tree
 //! where there is no git. It reads by statement: the lines up to the next `;`, `{` or `}` at the end

@@ -935,3 +935,6 @@ pub(crate) fn fit(
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+pub(crate) mod testing;

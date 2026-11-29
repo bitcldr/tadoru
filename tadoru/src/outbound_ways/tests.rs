@@ -3,6 +3,7 @@
 
 use tadoru_core::{ProxyKind, Secret, SecretFault};
 
+use super::testing::proxy_routes;
 use super::*;
 
 /// What `run` logs, as text, with a control line first.

@@ -6,8 +6,8 @@ use std::sync::Mutex;
 use base64::Engine as _;
 use tadoru_core::{Bypass, Version};
 
-use super::fakes::{Act, Proxy, answer, full_page, json, releases};
 use super::*;
+use crate::release_check::testing::{Act, Proxy, answer, full_page, json, releases};
 use crate::release_check::{OWNER, REPOSITORY, Reason, link};
 
 /// A marker of the credential, which no failure and no `Debug` may hold.

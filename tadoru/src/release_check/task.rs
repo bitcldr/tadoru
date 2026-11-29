@@ -27,7 +27,7 @@ const TARGET: &str = "tadoru::release_check::task";
 pub(crate) enum Source {
     Feed(Feed),
     #[cfg(test)]
-    Script(Arc<super::tests::fakes::Script>),
+    Script(Arc<super::testing::Script>),
 }
 
 impl Source {
@@ -105,10 +105,10 @@ pub(crate) struct Parts {
     pub(crate) draws: Draws,
     /// The record of each deadline that the task arms, for a test.
     #[cfg(test)]
-    pub(crate) probe: Option<Arc<super::tests::fakes::Probe>>,
+    pub(crate) probe: Option<Arc<super::testing::Probe>>,
     /// A synchronous pause of a test, before the publish.
     #[cfg(test)]
-    pub(crate) pause: Option<Arc<super::tests::fakes::Pause>>,
+    pub(crate) pause: Option<Arc<super::testing::Pause>>,
 }
 
 /// Whether the check is on, and its task.
@@ -358,7 +358,7 @@ impl Task {
             };
             #[cfg(test)]
             if let Some(pause) = &self.parts.pause {
-                pause.here(super::tests::fakes::Point::Publish);
+                pause.here(super::testing::Point::Publish);
             }
             let Ok(latest) = self.slot.publish(self.epoch, outcome) else {
                 return;

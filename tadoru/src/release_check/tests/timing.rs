@@ -5,9 +5,9 @@
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::fakes::{Act, BOUND, Proxy, answer, full_page, json};
 use super::*;
 use crate::release_check::Reason;
+use crate::release_check::testing::{Act, BOUND, Proxy, answer, full_page, json};
 
 /// The check of `feed` on `way`, in a task of its own, and the time of its start.
 fn spawned(feed: Feed, way: Way) -> (JoinHandle<Result<Vec<Release>, Failure>>, Instant) {
@@ -163,7 +163,7 @@ async fn a_stall_at_any_step_of_a_direct_page_ends_at_30_seconds() {
 async fn a_dead_first_address_gives_way_to_the_next_after_10_seconds() {
     let authority = Authority::new();
     let fake = FakeFeed::start(&authority, NAME, |_: &Asked| {
-        Reply::Bytes(json(&super::fakes::releases(&["v1.2.0"])))
+        Reply::Bytes(json(&crate::release_check::testing::releases(&["v1.2.0"])))
     })
     .await;
     // The first address never answers its socket, as on a broken path of IPv6.

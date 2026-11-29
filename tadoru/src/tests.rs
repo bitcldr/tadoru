@@ -8,6 +8,9 @@ use tadoru_core::UnixSeconds;
 mod damaged_anchor_log;
 /// A start from an expired `stub.zone` answers SERVFAIL through `build_settings`.
 mod expired_start;
+/// The stop of the runtime with a held read of the accounts, through the doors of the listeners.
+#[cfg(debug_assertions)]
+mod held_read;
 /// Each stage of the checks of this machine refuses with the variant of its cause.
 mod machine_refusals;
 /// The task of NOTIFY with the clients that the binary makes for each revision.
@@ -2376,7 +2379,7 @@ fn the_commit_that_installs_the_recorder_shows_the_buffers() {
 #[test]
 #[ignore = "the_commit_that_installs_the_recorder_shows_the_buffers runs it in a child process"]
 fn a_child_that_commits_with_metrics() {
-    use listeners::tests::free_address;
+    use listeners::testing::free_address;
     use server::handle::Direction;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -2385,7 +2388,7 @@ fn a_child_that_commits_with_metrics() {
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let reload = test_reload(&runtime, dir.path());
-    let (chain, key) = listeners::tests::placed_pair(dir.path(), 0);
+    let (chain, key) = listeners::testing::placed_pair(dir.path(), 0);
     let (plain, quic, http3, metrics) = (
         free_address(),
         free_address(),
@@ -2891,7 +2894,7 @@ fn a_commit_writes_what_runs_and_warns_for_what_waits() {
         clock: gate,
         ..test_reload(&runtime, dir.path())
     };
-    let address = listeners::tests::free_address();
+    let address = listeners::testing::free_address();
     let kept = aname::testing::Kept::default();
     // The lines that each commit logged with "needs a restart".
     let commit = |revision: u64, lines: &str| {
@@ -2966,7 +2969,7 @@ fn a_commit_keeps_the_place_of_the_query_log_that_the_start_asked_for() {
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let reload = test_reload(&runtime, dir.path());
-    let address = listeners::tests::free_address();
+    let address = listeners::testing::free_address();
     let kept = aname::testing::Kept::default();
     let commit = |revision: u64, lines: &str| {
         let text = format!("listen = [\"{address}\"]\nmetrics_listen = \"\"\n{lines}");
@@ -3023,7 +3026,7 @@ fn a_commit_keeps_the_place_of_the_query_log_that_the_start_asked_for() {
 fn a_commit_warns_for_a_new_device_of_a_served_address() {
     // A kernel that refuses `lo` to a process with no capability skips the test, and fails it
     // where TADORU_REQUIRE_DEVICE_TESTS is set.
-    if !listeners::tests::devices_bind("a_commit_warns_for_a_new_device_of_a_served_address") {
+    if !listeners::testing::devices_bind("a_commit_warns_for_a_new_device_of_a_served_address") {
         return;
     }
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -3039,8 +3042,8 @@ fn a_commit_warns_for_a_new_device_of_a_served_address() {
         ..test_reload(&runtime, dir.path())
     };
     let (plain, on_lo) = (
-        listeners::tests::free_address(),
-        listeners::tests::free_address(),
+        listeners::testing::free_address(),
+        listeners::testing::free_address(),
     );
     let kept = aname::testing::Kept::default();
     let commit = |revision: u64, listen: &str| {
@@ -3139,21 +3142,21 @@ fn a_generation_with_a_loose_key_file_is_refused() {
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let reload = test_reload(&runtime, dir.path());
-    let chain = certificates::tests::placed(
+    let chain = certificates::testing::placed(
         dir.path(),
         "chain.pem",
-        &certificates::tests::fixture("p256.crt"),
+        &certificates::testing::fixture("p256.crt"),
         0o644,
     );
-    let key = certificates::tests::placed(
+    let key = certificates::testing::placed(
         dir.path(),
         "key.pem",
-        &certificates::tests::fixture("p256.key"),
+        &certificates::testing::fixture("p256.key"),
         0o644,
     );
     // A port that is free now, because the default listen of 127.0.0.1:5300 collides with
     // whatever else runs here, and the bind of the control at 0600 then fails.
-    let text = node_naming(listeners::tests::free_address(), &chain, &key);
+    let text = node_naming(listeners::testing::free_address(), &chain, &key);
     let raw: config::raw::Node = toml::from_str(&text).unwrap();
     let snapshot = config::Snapshot::new(
         2,
@@ -3217,7 +3220,7 @@ fn a_save_runs_the_check_half_once_and_binds_after_it() {
         .build()
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let first = listeners::tests::free_address();
+    let first = listeners::testing::free_address();
     let roots = roots_with(dir.path(), &format!("listen = [\"{first}\"]\n"));
     let reload = Arc::new(test_reload(&runtime, &roots.config.path));
     let manager = with_hooks(config::ConfigManager::open(&roots).unwrap(), &reload);
@@ -3234,7 +3237,7 @@ fn a_save_runs_the_check_half_once_and_binds_after_it() {
     };
 
     // The save of an address that nothing held before it, so only its own bind holds it.
-    let saved = listeners::tests::free_address();
+    let saved = listeners::testing::free_address();
     assert!(!held(saved));
     let before = checks();
     manager
@@ -3245,8 +3248,8 @@ fn a_save_runs_the_check_half_once_and_binds_after_it() {
 
     // A check alone, of a revision that passes it: it binds nothing, and what the save bound
     // stays bound.
-    let third = listeners::tests::free_address();
-    if let Err(problem) = reload.check_for(&listeners::tests::listening_on(3, &[third])) {
+    let third = listeners::testing::free_address();
+    if let Err(problem) = reload.check_for(&listeners::testing::listening_on(3, &[third])) {
         panic!("the check refused a revision that passes it: {problem}");
     }
     assert_eq!(checks(), before + 2);
@@ -3255,7 +3258,7 @@ fn a_save_runs_the_check_half_once_and_binds_after_it() {
 
     // A save that the check refuses never reaches the bind of its new address, which another
     // socket holds, so a bind before the check would refuse with that bind instead.
-    let second = listeners::tests::free_address();
+    let second = listeners::testing::free_address();
     let _holder = std::net::TcpListener::bind(second).unwrap();
     let missing = dir.path().join("missing.pem");
     let refused = manager
@@ -3282,7 +3285,7 @@ fn a_dry_run_checks_what_a_save_checks_and_binds_nothing() {
         .build()
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let first = listeners::tests::free_address();
+    let first = listeners::testing::free_address();
     let roots = roots_with(dir.path(), &format!("listen = [\"{first}\"]\n"));
     let reload = Arc::new(test_reload(&runtime, &roots.config.path));
     let manager = with_hooks(config::ConfigManager::open(&roots).unwrap(), &reload);
@@ -3310,10 +3313,10 @@ fn a_dry_run_checks_what_a_save_checks_and_binds_nothing() {
 
     // `console_listen` on a network address, which a build without the console refuses, in
     // the same words for the dry run and the save. A build with it serves the console there.
-    let fixture = certificates::tests::fixture;
-    let chain = certificates::tests::placed(dir.path(), "chain.pem", &fixture("p256.crt"), 0o644);
-    let key = certificates::tests::placed(dir.path(), "key.pem", &fixture("p256.key"), 0o600);
-    let console = listeners::tests::free_address();
+    let fixture = certificates::testing::fixture;
+    let chain = certificates::testing::placed(dir.path(), "chain.pem", &fixture("p256.crt"), 0o644);
+    let key = certificates::testing::placed(dir.path(), "key.pem", &fixture("p256.key"), 0o600);
+    let console = listeners::testing::free_address();
     let with_console = || {
         let text = format!(
             "{}console_listen = [\"{console}\"]\n",
@@ -3343,7 +3346,7 @@ fn a_dry_run_checks_what_a_save_checks_and_binds_nothing() {
         saved.expect("the console is served");
     }
 
-    let held_port = listeners::tests::free_address();
+    let held_port = listeners::testing::free_address();
     // The test keeps both sockets of the port to the end, so a bind of it by the dry run or
     // by the save always refuses. No check frees the port and binds it again, so no other
     // process can take it in between.
@@ -3376,12 +3379,12 @@ fn the_recovery_writes_off_a_staged_revision_whose_certificate_does_not_read() {
         .unwrap();
     for unreadable in [true, false] {
         let dir = tempfile::tempdir().unwrap();
-        let address = listeners::tests::free_address();
+        let address = listeners::testing::free_address();
         let roots = roots_with(dir.path(), &format!("listen = [\"{address}\"]\n"));
         let manager = config::ConfigManager::open(&roots).unwrap();
         manager.adopt(100).unwrap();
-        let fixture = certificates::tests::fixture;
-        let placed = certificates::tests::placed;
+        let fixture = certificates::testing::fixture;
+        let placed = certificates::testing::placed;
         let chain = match unreadable {
             true => dir.path().join("missing.pem"),
             false => placed(dir.path(), "chain.pem", &fixture("p256.crt"), 0o644),
@@ -3465,16 +3468,16 @@ fn a_generation_that_puts_the_console_on_the_network_needs_the_feature() {
         .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let reload = test_reload(&runtime, dir.path());
-    let chain = certificates::tests::placed(
+    let chain = certificates::testing::placed(
         dir.path(),
         "chain.pem",
-        &certificates::tests::fixture("p256.crt"),
+        &certificates::testing::fixture("p256.crt"),
         0o644,
     );
-    let key = certificates::tests::placed(
+    let key = certificates::testing::placed(
         dir.path(),
         "key.pem",
-        &certificates::tests::fixture("p256.key"),
+        &certificates::testing::fixture("p256.key"),
         0o600,
     );
 
@@ -3483,7 +3486,7 @@ fn a_generation_that_puts_the_console_on_the_network_needs_the_feature() {
     // the listeners, which no socket bound to port 0 takes: the first version took a port
     // that the kernel lent to such a socket, and another test that bound port 0 could take
     // it before `bind_for` did.
-    let free = listeners::tests::free_address;
+    let free = listeners::testing::free_address;
     let snapshot = |revision: u64, door: &str| {
         let text = format!(
             "listen = [\"{}\"]\n{door} = [\"{}\"]\ntls_certificate_file = {:?}\n\

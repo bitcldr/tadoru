@@ -14,11 +14,11 @@ use serde_json::{Value, json};
 use tadoru_core::Prereleases;
 use tokio::time::Instant;
 
-use super::fakes::{
+use super::*;
+use crate::release_check::testing::{
     Act, BOUND, Pause, Point, Probe, Proxy, Script, Step, answer, fails, flagged, found,
     json as ok, yielding,
 };
-use super::*;
 use crate::release_check::{Draws, Parts, Reason, ReleaseCheck, Source, Wall};
 use tasks::aname::testing::Kept;
 

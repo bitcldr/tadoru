@@ -1,71 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use super::testing::*;
 use super::*;
 use config::{Node, Server, Snapshot};
-use tadoru_core::UnixSeconds;
 
 mod console_http3;
 mod free_port;
-
-#[cfg(target_os = "linux")]
-pub(crate) use super::device::tests::devices_bind;
-
-impl Listeners {
-    /// The two parts of the preflight that this set runs, in the order of `Reload::bind_for`:
-    /// the certificate of `loaded`, then the bind. The metadata of the read is that of the
-    /// paths now.
-    pub(crate) fn bind_for(
-        &self,
-        snapshot: &Snapshot,
-        loaded: Option<certificates::Loaded>,
-    ) -> Result<(), String> {
-        let seen = loaded.map(|loaded| certificates::Seen {
-            observed: certificates::Source::of(&snapshot.node)
-                .map(certificates::Observed::of_source)
-                .unwrap_or_default(),
-            loaded: Ok(loaded),
-            password_generation: None,
-            attempt: self
-                .attempts
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        });
-        let certificate = self.certificate_seen(snapshot, seen)?;
-        self.bind_checked(snapshot, certificate)
-    }
-}
-
-/// A snapshot that listens on these addresses and nothing else.
-///
-/// Built through the validating path, so the addresses go through the same
-/// checks a file's would.
-pub(crate) fn listening_on(revision: u64, addresses: &[SocketAddr]) -> Snapshot {
-    listening_with(revision, addresses, 1)
-}
-
-/// The same, with `workers` UDP workers for each address.
-fn listening_with(revision: u64, addresses: &[SocketAddr], workers: u32) -> Snapshot {
-    let listen = addresses
-        .iter()
-        .map(|address| format!("\"{address}\""))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let raw: config::raw::Node = toml::from_str(&format!(
-        "listen = [{listen}]\nudp_workers = {workers}\nmetrics_listen = \"\"\n"
-    ))
-    .unwrap();
-    let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
-    Snapshot::new(
-        revision,
-        node,
-        Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
-        std::collections::BTreeMap::new(),
-        std::sync::Arc::default(),
-    )
-}
-
-pub(crate) use free_port::free_address;
 
 /// The whole cycle: bind for a snapshot, serve it, then serve one that does
 /// not want it.
@@ -274,47 +214,6 @@ pub(crate) fn serving_tls(
     )
 }
 
-/// The certificate files of `snapshot`, loaded and judged the way the preflight does it.
-fn loaded(snapshot: &Snapshot) -> Option<certificates::Loaded> {
-    snapshot
-        .node
-        .tls_files()
-        .map(|files| certificates::load(files).unwrap())
-}
-
-/// A self-signed certificate for `dns.example.test` and its key, made in memory.
-pub(crate) struct Made {
-    pub(crate) chain: String,
-    pub(crate) key: String,
-    pub(crate) leaf: rustls::pki_types::CertificateDer<'static>,
-}
-
-/// Two certificates, so a test can swap one for the other.
-///
-/// rcgen rather than the `make.sh` of `certificates.rs`. A process that a test spawns keeps a
-/// copy of a socket that a parallel test binds at that moment. The other test then finds
-/// the port it gave back still held until the process ends. Found by the tests of this
-/// file, which failed nearly every run beside a test that ran `make.sh`.
-pub(crate) fn made(which: usize) -> &'static Made {
-    static MADE: std::sync::OnceLock<Vec<Made>> = std::sync::OnceLock::new();
-    let all = MADE.get_or_init(|| {
-        (0..2)
-            .map(|_| {
-                let key = rcgen::KeyPair::generate().unwrap();
-                let params =
-                    rcgen::CertificateParams::new(vec![String::from("dns.example.test")]).unwrap();
-                let certificate = params.self_signed(&key).unwrap();
-                Made {
-                    chain: certificate.pem(),
-                    key: key.serialize_pem(),
-                    leaf: certificate.der().clone(),
-                }
-            })
-            .collect()
-    });
-    &all[which]
-}
-
 /// A certificate that holds `127.0.0.1` beside `dns.example.test`, for a client that found the
 /// server by its address and checks the address rather than a name (RFC 9462 section 4.2).
 /// Apart from [`made`], because the ACME store refuses a certificate whose names are not
@@ -335,18 +234,6 @@ fn made_for_address() -> &'static Made {
             leaf: certificate.der().clone(),
         }
     })
-}
-
-/// Place certificate `which` and its key at the modes certbot leaves.
-pub(crate) fn placed_pair(
-    dir: &std::path::Path,
-    which: usize,
-) -> (std::path::PathBuf, std::path::PathBuf) {
-    let made = made(which);
-    (
-        certificates::tests::placed(dir, &format!("{which}.crt"), made.chain.as_bytes(), 0o644),
-        certificates::tests::placed(dir, &format!("{which}.key"), made.key.as_bytes(), 0o600),
-    )
 }
 
 /// Whether a DNS query over TLS to this address is answered, by a client that trusts both
@@ -642,8 +529,8 @@ async fn a_reload_serves_changed_files_and_keeps_the_old_for_broken_ones() {
     let dir = tempfile::tempdir().unwrap();
     let place = |chain: &[u8], key: &[u8]| {
         (
-            certificates::tests::placed(dir.path(), "chain.pem", chain, 0o644),
-            certificates::tests::placed(dir.path(), "key.pem", key, 0o600),
+            certificates::testing::placed(dir.path(), "chain.pem", chain, 0o644),
+            certificates::testing::placed(dir.path(), "key.pem", key, 0o600),
         )
     };
     let (chain, key) = place(made(0).chain.as_bytes(), made(0).key.as_bytes());
@@ -830,8 +717,8 @@ async fn a_reload_from_before_a_change_to_acme_stores_nothing() {
 async fn a_client_that_found_the_server_by_its_address_gets_an_answer() {
     let dir = tempfile::tempdir().unwrap();
     let made = made_for_address();
-    let chain = certificates::tests::placed(dir.path(), "a.crt", made.chain.as_bytes(), 0o644);
-    let key = certificates::tests::placed(dir.path(), "a.key", made.key.as_bytes(), 0o600);
+    let chain = certificates::testing::placed(dir.path(), "a.crt", made.chain.as_bytes(), 0o644);
+    let key = certificates::testing::placed(dir.path(), "a.key", made.key.as_bytes(), 0o600);
     for (revision, path) in (1..).zip(["/dns-query", "/resolve", "/v1/dns", "/a~b_c.d"]) {
         let (listeners, _stopping) = Listeners::new(
             1232,
@@ -3561,205 +3448,6 @@ async fn the_health_report_follows_the_acme_source() {
     assert_eq!(state(), tadoru_core::CertificateState::WaitingForAcme);
 }
 
-/// A token of the account that [`api_state`] makes.
-const TOKEN: &str = "testtoken.00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
-
-/// The state of an API whose one account holds [`TOKEN`], as the start builds it with nothing
-/// behind the optional parts.
-fn api_state() -> (tempfile::TempDir, api::ApiState) {
-    let dir = tempfile::tempdir().unwrap();
-    let decided = |name: &str| config::Decided {
-        path: dir.path().join(name),
-        source: config::Source::Flag,
-    };
-    let roots = config::Roots {
-        config: decided("config"),
-        state: decided("state"),
-        runtime: decided("run"),
-    };
-    config::prepare(&roots).unwrap();
-    let live = Arc::new(config::Live::starting());
-    let manager = Arc::new(
-        config::ConfigManager::open(&roots)
-            .unwrap()
-            .with_live(Arc::clone(&live)),
-    );
-    manager.adopt(100).unwrap();
-    let auth = state::AuthStore::open(&roots.state.path).unwrap();
-    let by = state::Actor::nobody("test");
-    let account = auth
-        .create_account(
-            "tester",
-            tadoru_core::Role::Viewer,
-            None,
-            None,
-            &by,
-            UnixSeconds::new(100),
-        )
-        .unwrap();
-    let presented = tadoru_core::Presented::parse(TOKEN).unwrap();
-    let token = state::Token {
-        id: presented.id,
-        verifier: tadoru_core::hash_token(&presented.secret),
-        kind: state::TokenKind::Api,
-        label: None,
-        account: Some(account.id),
-        created_at: UnixSeconds::new(100),
-        expires_at: None,
-        spent_at: None,
-    };
-    auth.put_token(&token, None, UnixSeconds::new(100)).unwrap();
-    let state = api::ApiState {
-        config: manager,
-        live,
-        auth: Arc::new(auth),
-        attempts: Arc::default(),
-        auth_reads: Arc::default(),
-        writing: Arc::new(tokio::sync::Semaphore::new(api::WRITING_AT_ONCE)),
-        checking: Arc::new(tokio::sync::Semaphore::new(api::CHECKING_AT_ONCE)),
-        looking: Arc::new(tokio::sync::Semaphore::new(api::LOOKING_AT_ONCE)),
-        hashing: Arc::new(tokio::sync::Semaphore::new(api::HASHING_AT_ONCE)),
-        comparing: Arc::new(tokio::sync::Semaphore::new(
-            api::difference::COMPARING_AT_ONCE,
-        )),
-        scanning: Arc::new(tokio::sync::Semaphore::new(api::SCANNING_AT_ONCE)),
-        bodies: Arc::default(),
-        queries: None,
-        query_log: None,
-        blocking: None,
-        switch: Arc::new(ArcSwap::from_pointee(tadoru_core::Switch::On)),
-        cache: None,
-        search: None,
-        dns_client: None,
-        signatures: None,
-        clock: None,
-        zone_clock: None,
-        expiry: None,
-        lifted: Arc::default(),
-        anchors: None,
-        certificates: None,
-        discovery: None,
-        secrets: None,
-        listener_devices: None,
-        node_secrets: None,
-        stubs_in_force: api::Published::default(),
-        stub_refresh: None,
-        anames: api::Published::default(),
-        info: None,
-        serving: None,
-        logs: None,
-    };
-    (dir, state)
-}
-
-/// A snapshot with one plain address, these doors of the API and of the console, and the two
-/// certificate files.
-fn serving_doors(
-    revision: u64,
-    plain: SocketAddr,
-    api: &[SocketAddr],
-    console: &[SocketAddr],
-    (certificate, key): (&std::path::Path, &std::path::Path),
-) -> Snapshot {
-    let list = |addresses: &[SocketAddr]| {
-        addresses
-            .iter()
-            .map(|address| format!("\"{address}\""))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let raw: config::raw::Node = toml::from_str(&format!(
-        "listen = [\"{plain}\"]\nudp_workers = 1\nmetrics_listen = \"\"\n\
-         api_listen = [{}]\nconsole_listen = [{}]\n\
-         tls_certificate_file = {:?}\ntls_private_key_file = {:?}\n",
-        list(api),
-        list(console),
-        certificate.display().to_string(),
-        key.display().to_string(),
-    ))
-    .unwrap();
-    let node = Node::validate(raw, std::path::Path::new("node.toml")).unwrap();
-    Snapshot::new(
-        revision,
-        node,
-        Server::default(),
-        config::Blocking::default(),
-        config::clients::Checked::default(),
-        std::collections::BTreeMap::new(),
-        std::sync::Arc::default(),
-    )
-}
-
-/// A TLS connection to a door at `address`, over HTTP/1.1, by a client that trusts both
-/// certificates of [`made`]. `None` where the door is not there or the handshake failed.
-async fn door_connection(
-    address: SocketAddr,
-) -> Option<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
-    let mut roots = rustls::RootCertStore::empty();
-    for which in 0..2 {
-        roots.add(made(which).leaf.clone()).unwrap();
-    }
-    let mut config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .unwrap()
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
-    let name = rustls::pki_types::ServerName::try_from("dns.example.test").unwrap();
-    let connected = async {
-        let socket = tokio::net::TcpStream::connect(address).await.ok()?;
-        connector.connect(name, socket).await.ok()
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(5), connected)
-        .await
-        .ok()
-        .flatten()
-}
-
-/// The status of `GET /api/server` with [`TOKEN`] through the door at `address`, and the leaf
-/// that the handshake met.
-async fn read_server(
-    address: SocketAddr,
-) -> Option<(http::StatusCode, rustls::pki_types::CertificateDer<'static>)> {
-    read_path(address, "/api/server")
-        .await
-        .map(|(answer, leaf)| (answer.status(), leaf))
-}
-
-/// The head of the answer of a door at `address` to a GET of `path` with a token, and the
-/// leaf that the door showed.
-async fn read_path(
-    address: SocketAddr,
-    path: &str,
-) -> Option<(
-    http::Response<hyper::body::Incoming>,
-    rustls::pki_types::CertificateDer<'static>,
-)> {
-    let stream = door_connection(address).await?;
-    let leaf = stream.get_ref().1.peer_certificates()?.first()?.clone();
-    let request = http::Request::get(path)
-        .header("host", "dns.example.test")
-        .header("authorization", format!("Bearer {TOKEN}"))
-        .body(http_body_util::Empty::<bytes::Bytes>::new())
-        .unwrap();
-    let asked = async {
-        let (mut sender, connection) =
-            hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream))
-                .await
-                .ok()?;
-        tokio::spawn(connection);
-        sender.send_request(request).await.ok()
-    };
-    let answer = tokio::time::timeout(std::time::Duration::from_secs(5), asked)
-        .await
-        .ok()
-        .flatten()?;
-    Some((answer, leaf))
-}
-
 /// Whether the DNS listener at `address` answers a query for `example.test` within a second,
 /// asked from this thread, so the runtime under test does no part of the asking.
 #[cfg(debug_assertions)]
@@ -3825,82 +3513,6 @@ fn a_held_accounts_store_leaves_dns_answering() {
     for request in waiting {
         assert!(runtime.block_on(request).unwrap().is_some());
     }
-}
-
-/// The stop of the runtime does not wait for a read of the accounts that a held store keeps on
-/// its thread. A child process serves a door, holds the store, sends a request with a
-/// token whose proof waits in its read, and stops with `stop_runtime`. It ends before the
-/// watchdog of 30 seconds. Break: `drop(runtime)` in `stop_runtime`, which waits for the
-/// blocking thread, and the thread waits for the store that the stopping thread holds.
-#[cfg(debug_assertions)]
-#[test]
-fn a_held_read_of_the_accounts_does_not_hold_the_stop() {
-    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "listeners::tests::a_child_that_stops_with_a_held_read",
-            "--ignored",
-            "--test-threads=1",
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let began = std::time::Instant::now();
-    let ended = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break Some(status);
-        }
-        if began.elapsed() > std::time::Duration::from_secs(30) {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            break None;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    };
-    let status = ended.expect("the stop waited for the held read");
-    assert!(status.success(), "{status}");
-}
-
-/// The child of `a_held_read_of_the_accounts_does_not_hold_the_stop`.
-#[cfg(debug_assertions)]
-#[test]
-#[ignore = "a_held_read_of_the_accounts_does_not_hold_the_stop runs it in a child process"]
-fn a_child_that_stops_with_a_held_read() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .unwrap();
-    let entered = runtime.enter();
-    let (listeners, _stopping) = Listeners::new(
-        1232,
-        runtime.handle().clone(),
-        std::env::temp_dir(),
-        crate::secrets::SecretBook::unset(),
-    );
-    let service = DnsService::new();
-    let dir = tempfile::tempdir().unwrap();
-    let (chain, key) = placed_pair(dir.path(), 0);
-    let door = free_address();
-    let serving = serving_doors(1, free_address(), &[door], &[], (&chain, &key));
-    listeners.bind_for(&serving, loaded(&serving)).unwrap();
-    listeners.commit(&serving, &service);
-    let (_state_dir, state) = api_state();
-    let store = Arc::clone(&state.auth);
-    let reads = Arc::clone(&state.auth_reads);
-    listeners.serve_doors(state);
-
-    let held = state::auth::testing::hold(&store);
-    let _request = runtime.spawn(read_server(door));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while reads.in_flight() == 0 && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert_eq!(reads.in_flight(), 1, "the read never waited for the store");
-    drop(entered);
-    crate::stop_runtime(runtime);
-    drop(held);
 }
 
 /// A door of `api_listen` that a commit bound before the API existed serves once it does: a

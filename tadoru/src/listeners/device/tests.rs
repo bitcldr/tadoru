@@ -15,10 +15,9 @@ use config::{Node, Server, Snapshot};
 use pipeline::DnsService;
 
 use super::*;
-use crate::listeners::tests::free_address;
-
-/// Set to `1` where the tests of a device must run, as in CI: a skip then fails.
-const REQUIRE: &str = "TADORU_REQUIRE_DEVICE_TESTS";
+use crate::listeners::testing::free_address;
+#[cfg(target_os = "linux")]
+use crate::listeners::testing::{devices_bind, skip};
 
 /// Set in the child process of [`in_namespace`], which runs the body of the test.
 const CHILD: &str = "TADORU_DEVICE_TEST_CHILD";
@@ -157,34 +156,6 @@ fn runtime() -> tokio::runtime::Runtime {
         .enable_all()
         .build()
         .unwrap()
-}
-
-/// Skip a test with `why`, or fail it where [`REQUIRE`] is set.
-fn skip(test: &str, why: &str) {
-    assert!(
-        std::env::var_os(REQUIRE).is_none(),
-        "{test} cannot run: {why}, and {REQUIRE} is set"
-    );
-    // Past the capture of the test harness, which takes `eprintln!` alone, so a run that skips
-    // says so.
-    let _ = writeln!(std::io::stderr(), "{test} skipped: {why}");
-}
-
-/// Whether this kernel gives a socket the device `lo` for a process with no capability. Where it
-/// refuses, as Linux 5.6 does, the test skips, and fails where [`REQUIRE`] is set.
-pub(crate) fn devices_bind(test: &str) -> bool {
-    let probe = ListenEntry::new(
-        SocketAddr::from(([127, 0, 0, 1], 0)),
-        Some(Device::new("lo").unwrap()),
-    );
-    match server::device::probe_udp(&probe) {
-        Ok(_) => true,
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            skip(test, &error.to_string());
-            false
-        }
-        Err(error) => panic!("{test}: a probe of lo failed: {error}"),
-    }
 }
 
 /// The path of the tool `name`: on the path of the process, or in `/usr/sbin` or `/sbin`, where

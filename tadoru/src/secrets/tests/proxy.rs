@@ -38,7 +38,7 @@ fn proxied(root: &Path, routes: &Routes) -> (Secrets, Stopper, Files) {
 
 /// The routes of a revision in force with a proxy of `kind`, and a user where `user` holds.
 fn running(kind: ProxyKind, user: bool) -> Routes {
-    crate::outbound_ways::proxy_routes(kind, user)
+    crate::outbound_ways::testing::proxy_routes(kind, user)
 }
 
 fn generations(secrets: &Secrets) -> (u64, u64) {

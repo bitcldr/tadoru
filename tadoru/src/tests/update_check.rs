@@ -17,7 +17,7 @@ use tadoru_core::{ProxyKind, Routes, Version};
 use tokio::time::Instant;
 
 use super::*;
-use crate::release_check::tests::fakes::{
+use crate::release_check::testing::{
     Act, Asked, Authority, BOUND, FakeFeed, Lookups, Probe, Proxy, Reply, full_page, json as body,
     releases,
 };
@@ -497,7 +497,7 @@ fn the_check_of_the_start_takes_the_ways_of_the_run() {
         Feed::github(rustls::RootCertStore::empty()),
         &ways,
     );
-    let routes = outbound_ways::proxy_routes(ProxyKind::Socks5, true);
+    let routes = outbound_ways::testing::proxy_routes(ProxyKind::Socks5, true);
     ways.set_routes(&routes);
     assert_eq!(*check.routes(), routes);
     assert_eq!(

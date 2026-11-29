@@ -37,7 +37,7 @@ fn reload_in(dir: &tempfile::TempDir) -> (tokio::runtime::Runtime, Reload) {
 fn an_outbound_address_this_machine_does_not_hold_is_a_refusal_of_the_node() {
     let dir = tempfile::tempdir().unwrap();
     let (_runtime, reload) = reload_in(&dir);
-    let listen = listeners::tests::free_address();
+    let listen = listeners::testing::free_address();
     let snapshot = snapshot_of(
         &format!("listen = [\"{listen}\"]\noutbound_addresses = [\"192.0.2.1\"]\n"),
         "",
@@ -63,7 +63,7 @@ fn an_encrypted_forwarder_with_no_root_is_a_refusal_of_the_trust_store() {
         unparsed: 0,
         errors: Vec::new(),
     };
-    let listen = listeners::tests::free_address();
+    let listen = listeners::testing::free_address();
     let snapshot = snapshot_of(
         &format!("listen = [\"{listen}\"]\n"),
         "forwarders = [\"tls://dns.quad9.net (9.9.9.9)\"]\n",
@@ -88,7 +88,7 @@ fn a_missing_certificate_file_is_a_refusal_of_the_certificate() {
     let chain = dir.path().join("absent-chain.pem");
     let key = dir.path().join("absent-key.pem");
     let snapshot = snapshot_of(
-        &node_naming(listeners::tests::free_address(), &chain, &key),
+        &node_naming(listeners::testing::free_address(), &chain, &key),
         "",
     );
     match reload.check_for(&snapshot) {
@@ -106,7 +106,7 @@ fn a_missing_certificate_file_is_a_refusal_of_the_certificate() {
 fn a_device_that_does_not_exist_is_a_refusal_of_the_device() {
     let dir = tempfile::tempdir().unwrap();
     let (_runtime, reload) = reload_in(&dir);
-    let listen = listeners::tests::free_address();
+    let listen = listeners::testing::free_address();
     let snapshot = snapshot_of(&format!("listen = [\"{listen}@tdr-absent0\"]\n"), "");
     match reload.check_for(&snapshot) {
         Err(config::MachineRefusal::Device(words)) => assert!(
@@ -123,9 +123,9 @@ fn a_device_that_does_not_exist_is_a_refusal_of_the_device() {
 fn an_address_that_another_socket_holds_is_a_refusal_of_the_bind() {
     let dir = tempfile::tempdir().unwrap();
     let (_runtime, reload) = reload_in(&dir);
-    let listen = listeners::tests::free_address();
+    let listen = listeners::testing::free_address();
     let _holder = std::net::TcpListener::bind(listen).unwrap();
-    let snapshot = listeners::tests::listening_on(2, &[listen]);
+    let snapshot = listeners::testing::listening_on(2, &[listen]);
     if let Err(refusal) = reload.check_for(&snapshot) {
         panic!("the check binds nothing, so it passes: {refusal:?}");
     }

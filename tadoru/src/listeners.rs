@@ -2757,3 +2757,6 @@ fn http01_listen(node: &config::Node) -> &[SocketAddr] {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+pub(crate) mod testing;

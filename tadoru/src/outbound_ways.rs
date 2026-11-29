@@ -151,20 +151,9 @@ pub(crate) fn credential(held: &Held) -> Option<Credential> {
     }
 }
 
-/// Routes through a proxy of `kind` at a loopback address for every kind of request, with a user
-/// where `user` holds, as a revision in force writes them into the handles of the run.
-#[cfg(test)]
-#[allow(clippy::expect_used)]
-pub(crate) fn proxy_routes(kind: tadoru_core::ProxyKind, user: bool) -> Routes {
-    let proxy = tadoru_core::Proxy::new(kind, ([127, 0, 0, 1], 9050).into());
-    let kinds = tadoru_core::RequestKind::WORDS
-        .iter()
-        .filter_map(|word| tadoru_core::RequestKind::parse(word))
-        .collect();
-    tadoru_core::Routes::new(proxy, kinds, Vec::new(), user.then(|| String::from("dns")))
-        .expect("routes")
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+pub(crate) mod testing;

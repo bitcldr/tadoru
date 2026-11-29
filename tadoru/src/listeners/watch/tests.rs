@@ -7,8 +7,10 @@ use pipeline::DnsService;
 use rustls::pki_types::CertificateDer;
 
 use super::*;
-use crate::certificates::tests::{fixture, on_open, placed};
-use crate::listeners::tests::{free_address, leaf_over_tls, made, serving_tls};
+use crate::certificates::testing::{fixture, placed};
+use crate::certificates::tests::on_open;
+use crate::listeners::testing::{free_address, made};
+use crate::listeners::tests::{leaf_over_tls, serving_tls};
 
 /// A point of [`Listeners::store_certificate`] where a test can hold a store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
