@@ -540,6 +540,211 @@ fn a_copy_past_the_names_of_a_zone_is_refused() {
     );
 }
 
+/// A null MX beside another MX, a record in AliasMode beside another of its type, and a DS digest
+/// of the wrong length each refuse a zone file, and load as a copy with a warning that names them.
+#[test]
+fn the_rules_that_only_help_a_writer_warn_for_a_copy() {
+    let at = |owner: &str| name(&format!("{owner}.home.arpa"));
+    let cases: Vec<(&str, &str, ZoneError, ZoneWarning)> = vec![
+        (
+            "a null MX beside another MX",
+            "mail IN A 192.0.2.25\n@ IN MX 0 .\n@ IN MX 10 mail\n",
+            ZoneError::NullMxBeside {
+                id: id(),
+                name: apex(),
+            },
+            ZoneWarning::NullMxBeside {
+                id: id(),
+                name: apex(),
+            },
+        ),
+        (
+            "a record in AliasMode beside another",
+            "www IN HTTPS 0 cdn.example.net.\nwww IN HTTPS 1 . alpn=h2\n",
+            ZoneError::AliasModeBeside {
+                id: id(),
+                name: at("www"),
+                rtype: RecordType::HTTPS,
+            },
+            ZoneWarning::AliasModeBeside {
+                id: id(),
+                name: at("www"),
+                rtype: RecordType::HTTPS,
+            },
+        ),
+        (
+            "a DS digest of the wrong length",
+            "sub IN NS ns.example.net.\nsub IN DS 12345 13 2 0011223344\n",
+            ZoneError::DsDigestLength {
+                id: id(),
+                name: at("sub"),
+                digest_type: dns_proto::DigestType::SHA256,
+                bytes: 5,
+                expected: 32,
+            },
+            ZoneWarning::DsDigestLength {
+                id: id(),
+                name: at("sub"),
+                digest_type: dns_proto::DigestType::SHA256,
+                bytes: 5,
+                expected: 32,
+            },
+        ),
+    ];
+    for (label, lines, refusal, warning) in cases {
+        assert_eq!(file(lines), Err(refusal), "{label}: the zone file");
+        let copy = whole(lines).unwrap_or_else(|error| panic!("{label}: {error}"));
+        assert_eq!(copy.zone().warnings(), [warning], "{label}");
+    }
+}
+
+/// Two DNAME records at one name stay a refusal of a copy, as they are of a zone file: they give
+/// two answers to where the names below go. The control holds one.
+#[test]
+fn two_dname_records_at_one_name_refuse_a_copy() {
+    assert!(whole("d IN DNAME a.example.\n").is_ok());
+    assert_eq!(
+        whole("d IN DNAME a.example.\nd IN DNAME b.example.\n"),
+        Err(CopyError::Zone(ZoneError::TwoDnames {
+            id: id(),
+            name: name("d.home.arpa"),
+        }))
+    );
+}
+
+/// Two SOA records below the apex: the refusal names the first in canonical order, in every order
+/// of the transfer.
+#[test]
+fn a_misplaced_soa_is_named_the_same_in_any_order() {
+    let soa_at = |owner: &str| {
+        let mut soa = soa(2);
+        soa.name = name(&format!("{owner}.home.arpa"));
+        soa
+    };
+    let base = records("");
+    for misplaced in [[soa_at("b"), soa_at("a")], [soa_at("a"), soa_at("b")]] {
+        for front in [true, false] {
+            let held: Vec<Record<'static>> = match front {
+                true => misplaced.iter().cloned().chain(base.clone()).collect(),
+                false => base.iter().cloned().chain(misplaced.clone()).collect(),
+            };
+            assert_eq!(
+                Copy::whole(id(), apex(), held),
+                Err(CopyError::Zone(ZoneError::SoaPlace {
+                    id: id(),
+                    apex: apex(),
+                    name: name("a.home.arpa"),
+                }))
+            );
+        }
+    }
+}
+
+/// Two DS digests of the wrong length at one cut, and one at another: the warnings come in the
+/// same order whatever the order of the transfer.
+#[test]
+fn the_warnings_of_a_copy_come_in_one_order_in_any_order() {
+    let lines = "a IN NS ns.example.net.\na IN DS 1 13 2 00\nb IN NS ns.example.net.\n\
+                 b IN DS 2 13 2 0011\nb IN DS 3 13 2 001122\n";
+    let forward = whole(lines).unwrap();
+    let mut held = records(lines);
+    held.reverse();
+    let backward = Copy::whole(id(), apex(), held).unwrap();
+    assert_eq!(forward.zone().warnings().len(), 3);
+    assert_eq!(forward.zone().warnings(), backward.zone().warnings());
+    let bytes: Vec<usize> = forward
+        .zone()
+        .warnings()
+        .iter()
+        .filter_map(|warning| match warning {
+            ZoneWarning::DsDigestLength { bytes, .. } => Some(*bytes),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bytes, [1, 2, 3]);
+}
+
+/// A copy with more warnings than [`Copy::MAX_WARNINGS`] keeps the first ones and counts the rest
+/// in one more, and its charge of memory holds no more than those. Each cut below gives two
+/// warnings. The control is a copy at the bound.
+#[test]
+fn the_warnings_of_a_copy_are_bounded() {
+    let cuts = |count: usize| -> String {
+        (0..count)
+            .map(|n| format!("s{n} IN NS ns.s{n}\n"))
+            .collect()
+    };
+    let at_bound = whole(&cuts(Copy::MAX_WARNINGS / 2)).unwrap();
+    assert_eq!(at_bound.zone().warnings().len(), Copy::MAX_WARNINGS);
+    assert!(
+        !at_bound
+            .zone()
+            .warnings()
+            .iter()
+            .any(|warning| matches!(warning, ZoneWarning::More { .. }))
+    );
+    let mut many = whole(&cuts(1_000)).unwrap().into_zone();
+    let warnings = many.warnings();
+    assert_eq!(warnings.len(), Copy::MAX_WARNINGS + 1);
+    assert_eq!(
+        warnings.last(),
+        Some(&ZoneWarning::More {
+            id: id(),
+            count: 2_000 - Copy::MAX_WARNINGS,
+        })
+    );
+    assert!(many.warnings.capacity() <= Copy::MAX_WARNINGS + 1);
+    let charged = many.footprint();
+    std::mem::take(&mut many.warnings);
+    let spent = charged - many.footprint();
+    let each = size_of::<ZoneWarning>() + 2 * 64;
+    assert!(
+        spent <= (Copy::MAX_WARNINGS + 1) * each,
+        "the warnings charge {spent}"
+    );
+    assert!(
+        spent > Copy::MAX_WARNINGS * size_of::<ZoneWarning>(),
+        "{spent}"
+    );
+}
+
+/// A record of another class than IN, and one of a type that holds no data of a zone, are refused
+/// and named. The control is the same record in class IN, of a type of data.
+#[test]
+fn a_record_of_another_class_or_of_no_data_is_refused() {
+    let record = |class: Class, rtype: u16| {
+        let mut bytes = Vec::new();
+        name("www.home.arpa").write(&mut bytes);
+        bytes.extend_from_slice(&rtype.to_be_bytes());
+        bytes.extend_from_slice(&class.value().to_be_bytes());
+        bytes.extend_from_slice(&[0, 0, 1, 44, 0, 4, 192, 0, 2, 1]);
+        Record::parse(&bytes, 0).unwrap().0.into_owned()
+    };
+    let with = |extra: Record<'static>| {
+        let mut held = records("");
+        held.push(extra);
+        Copy::whole(id(), apex(), held)
+    };
+    assert!(with(record(Class::IN, 1)).is_ok());
+    assert_eq!(
+        with(record(Class::CH, 1)),
+        Err(CopyError::Class {
+            id: id(),
+            name: name("www.home.arpa"),
+            rtype: RecordType::A,
+            class: Class::CH,
+        })
+    );
+    assert_eq!(
+        with(record(Class::IN, 200)),
+        Err(CopyError::NotData {
+            id: id(),
+            name: name("www.home.arpa"),
+            rtype: RecordType::new(200),
+        })
+    );
+}
+
 /// The words that an operator reads, each held by a literal.
 #[test]
 fn the_words_of_a_refusal_and_of_each_warning() {
@@ -593,6 +798,62 @@ fn the_words_of_a_refusal_and_of_each_warning() {
         .to_string(),
         "zone home-arpa holds a MX record at home.arpa. whose target x.old.home.arpa. is below the \
          DNAME at old.home.arpa., and the copy loads because its primary serves it so"
+    );
+    assert_eq!(
+        CopyError::Class {
+            id: id(),
+            name: at("www"),
+            rtype: RecordType::A,
+            class: Class::CH,
+        }
+        .to_string(),
+        "zone home-arpa: the copy holds a A record at www.home.arpa. of the class CH, and a zone \
+         holds class IN alone"
+    );
+    assert_eq!(
+        CopyError::NotData {
+            id: id(),
+            name: at("www"),
+            rtype: RecordType::new(200),
+        }
+        .to_string(),
+        "zone home-arpa: the copy holds a record of the type TYPE200 at www.home.arpa., which \
+         holds no data of a zone"
+    );
+    assert_eq!(
+        ZoneWarning::NullMxBeside {
+            id: id(),
+            name: apex(),
+        }
+        .to_string(),
+        "zone home-arpa holds a null MX at home.arpa. beside another MX, and the copy loads \
+         because its primary serves it so"
+    );
+    assert_eq!(
+        ZoneWarning::AliasModeBeside {
+            id: id(),
+            name: at("www"),
+            rtype: RecordType::HTTPS,
+        }
+        .to_string(),
+        "zone home-arpa holds a HTTPS record in AliasMode at www.home.arpa. beside another HTTPS \
+         record, and the copy loads because its primary serves it so"
+    );
+    assert_eq!(
+        ZoneWarning::DsDigestLength {
+            id: id(),
+            name: at("sub"),
+            digest_type: dns_proto::DigestType::SHA256,
+            bytes: 5,
+            expected: 32,
+        }
+        .to_string(),
+        "zone home-arpa holds a DS record at sub.home.arpa. with a SHA-256 digest of 5 bytes, and \
+         that digest is 32 bytes. The copy loads because its primary serves it so"
+    );
+    assert_eq!(
+        ZoneWarning::More { id: id(), count: 7 }.to_string(),
+        "zone home-arpa holds 7 more warnings, and the copy keeps only the first ones"
     );
 }
 

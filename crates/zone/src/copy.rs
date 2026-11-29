@@ -3,16 +3,19 @@
 //! The reader of a transfer in `dns-proto` holds no rule of a zone. [`Copy::whole`] holds the rest,
 //! in this order:
 //!
-//! 1. A copy that holds a record that a signer makes (RRSIG, NSEC, NSEC3, DNSKEY or NSEC3PARAM) is
+//! 1. A copy that holds a record of another class than IN, or of a type that holds no data of a
+//!    zone, is refused. The reader of a transfer holds both rules, and the copy holds them for each
+//!    other caller.
+//! 2. A copy that holds a record that a signer makes (RRSIG, NSEC, NSEC3, DNSKEY or NSEC3PARAM) is
 //!    refused whole. This build has no answer path for the proofs of a signed zone, and a copy
 //!    that served without them gives a validator answers that it reads as bogus. The reader of a
 //!    master file refuses those types too, so such a copy could not be written as a master file.
-//! 2. Each set, one owner and one type, takes the lowest lifetime of its records (RFC 2181 section
+//! 3. Each set, one owner and one type, takes the lowest lifetime of its records (RFC 2181 section
 //!    5.2), and each record is held once by its identity: the owner in any case, the type and the
 //!    data in canonical form (RFC 4034 section 6.2). A lifetime is a number of 31 bits, and
 //!    `dns_proto::Ttl` reads a lifetime with the top bit set as 0 (RFC 2181 section 8), so no
 //!    copy holds one.
-//! 3. The rules of a zone file that decide what an answer holds refuse the copy, each with the
+//! 4. The rules of a zone file that decide what an answer holds refuse the copy, each with the
 //!    first record that breaks it, as the compile of a zone file names it: no SOA or two, no NS at
 //!    the apex, two CNAME records at a name or a CNAME beside other data, data at a cut other than
 //!    its NS set, its DS set and the address of a server that a cut names, data below a cut other
@@ -20,10 +23,15 @@
 //!    of [`MAX_RECORDS`](crate::MAX_RECORDS) and [`MAX_NAMES`](crate::MAX_NAMES). Every other
 //!    refusal of the compile of a zone file stays one too, such as two DNAME records at a name, a
 //!    chain of aliases past its bound, or an address under `localhost` that is not loopback.
-//! 4. A rule that only helps a person who writes a file gives a warning of the zone in place of
-//!    the refusal of a zone file: a cut that no resolver can follow, and an NS, MX, SRV or PTR
-//!    target that is an alias of the copy or below one of its DNAME owners. Every warning of a zone
-//!    file about its records stays a warning.
+//! 5. A rule that only helps a person who writes a file gives a warning of the zone in place of
+//!    the refusal of a zone file: a cut that no resolver can follow, an NS, MX, SRV or PTR target
+//!    that is an alias of the copy or below one of its DNAME owners, a null MX beside another MX,
+//!    an SVCB or HTTPS record in AliasMode beside another of its type, and a DS digest of the
+//!    wrong length. Every warning of a zone file about its records stays a warning. The copy keeps
+//!    the first [`Copy::MAX_WARNINGS`] and counts the rest.
+//!
+//! Each step takes the records in canonical order, so a refusal names the same record, and the
+//! warnings come in the same order, whatever the order of the transfer.
 //!
 //! [`Copy::apply`] applies the differences of an incremental transfer to a copy, strictly, and the
 //! records after them meet the same steps. The strict apply of the tests, `testing::apply_strict`,
@@ -35,11 +43,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use dns_proto::transfer::Difference;
-use dns_proto::{Name, Record, RecordType, Serial, Ttl};
+use dns_proto::{Class, Name, Record, RecordType, Serial, Ttl};
 
+use crate::master::not_record_data;
 use crate::{
-    RecordKey, Zone, ZoneError, ZoneId, ZoneWarning, alias_target_faults, canonical_order, key_of,
-    made_by_a_signer, record_key,
+    RecordKey, Zone, ZoneError, ZoneId, ZoneWarning, alias_target_faults, canonical_data,
+    canonical_order, key_of, made_by_a_signer, record_key,
 };
 
 #[cfg(test)]
@@ -77,6 +86,29 @@ pub enum CopyError {
          server serves no signed zone yet"
     )]
     Signed {
+        id: ZoneId,
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+    /// A record of another class than IN, the first in canonical order. A zone of this server
+    /// holds class IN alone.
+    #[error(
+        "zone {id}: the copy holds a {rtype} record at {name} of the class {class}, and a zone \
+         holds class IN alone"
+    )]
+    Class {
+        id: ZoneId,
+        name: Name<'static>,
+        rtype: RecordType,
+        class: Class,
+    },
+    /// A record of a type that holds no data of a zone, the first in canonical order: 0, 65535,
+    /// OPT, or a meta type of 128 to 255.
+    #[error(
+        "zone {id}: the copy holds a record of the type {rtype} at {name}, which holds no data of \
+         a zone"
+    )]
+    NotData {
         id: ZoneId,
         name: Name<'static>,
         rtype: RecordType,
@@ -121,13 +153,36 @@ pub enum CopyApplyError {
 }
 
 impl Copy {
+    /// The most warnings that a copy keeps. A primary can send a zone with a warning on each of its
+    /// records, so the copy keeps the first ones and counts the rest in one more warning,
+    /// [`ZoneWarning::More`].
+    pub const MAX_WARNINGS: usize = 100;
+
     /// The copy of the zone `id` at `apex` that `records` hold, its SOA record among them, in any
-    /// order, by the rules of the module documentation. The zone holds each warning of step 4.
+    /// order, by the rules of the module documentation. The zone holds each warning of step 5, up
+    /// to [`Copy::MAX_WARNINGS`]. The steps take the records in canonical order, so each refusal
+    /// and each warning is the same whatever the order of the transfer.
     pub fn whole(
         id: ZoneId,
         apex: Name<'static>,
         records: Vec<Record<'static>>,
     ) -> Result<Self, CopyError> {
+        let foreign = records
+            .iter()
+            .filter(|record| record.class != Class::IN || not_record_data(record.record_type()))
+            .min_by(|one, other| canonical_order(one, other));
+        if let Some(record) = foreign {
+            let (name, rtype) = (record.name.clone(), record.record_type());
+            return Err(match record.class == Class::IN {
+                true => CopyError::NotData { id, name, rtype },
+                false => CopyError::Class {
+                    id,
+                    name,
+                    rtype,
+                    class: record.class,
+                },
+            });
+        }
         let signed = records
             .iter()
             .filter(|record| made_by_a_signer(record.record_type()))
@@ -139,15 +194,24 @@ impl Copy {
                 rtype: record.record_type(),
             });
         }
-        let records = one_lifetime(records);
+        let records = in_canonical_order(one_lifetime(records));
         let mut zone = Zone::compile_by(id, apex, records, Vec::new(), Rules::Copy)?;
         let holding = |target: &Name<'_>| target.is_subdomain_of(&zone.apex).then_some(&zone);
         let mut warnings = Vec::new();
         alias_target_faults(&zone, holding, |fault| {
-            warnings.extend(ZoneWarning::of_target(fault));
+            warnings.extend(ZoneWarning::of_copy(fault).ok());
             ControlFlow::Continue(())
         });
         zone.warnings.extend(warnings);
+        if zone.warnings.len() > Self::MAX_WARNINGS {
+            let count = zone.warnings.len() - Self::MAX_WARNINGS;
+            zone.warnings.truncate(Self::MAX_WARNINGS);
+            zone.warnings.push(ZoneWarning::More {
+                id: zone.id.clone(),
+                count,
+            });
+            zone.warnings.shrink_to_fit();
+        }
         Ok(Self { zone })
     }
 
@@ -269,6 +333,21 @@ impl Records {
         self.serial = difference.newer_serial();
         Ok(())
     }
+}
+
+/// `records` in canonical order (RFC 4034 section 6.3): by owner, then type, then data.
+fn in_canonical_order(records: Vec<Record<'static>>) -> Vec<Record<'static>> {
+    let mut keyed: Vec<(Vec<u8>, Record<'static>)> = records
+        .into_iter()
+        .map(|record| (canonical_data(&record.rdata), record))
+        .collect();
+    keyed.sort_by(|(one_data, one), (other_data, other)| {
+        one.name
+            .canonical_cmp(&other.name)
+            .then_with(|| one.record_type().value().cmp(&other.record_type().value()))
+            .then_with(|| one_data.cmp(other_data))
+    });
+    keyed.into_iter().map(|(_, record)| record).collect()
 }
 
 /// `records` with each record once by its identity, the first copy in its case and its place, and

@@ -98,39 +98,94 @@ pub enum ZoneWarning {
         target: Name<'static>,
         dname: Name<'static>,
     },
+    /// A null MX beside another MX at one name in a copy of a transfer, which a zone file refuses
+    /// ([`ZoneError::NullMxBeside`]).
+    #[error(
+        "zone {id} holds a null MX at {name} beside another MX, and the copy loads because its \
+         primary serves it so"
+    )]
+    NullMxBeside { id: ZoneId, name: Name<'static> },
+    /// An SVCB or HTTPS record in AliasMode beside another of its type in a copy of a transfer,
+    /// which a zone file refuses ([`ZoneError::AliasModeBeside`]).
+    #[error(
+        "zone {id} holds a {rtype} record in AliasMode at {name} beside another {rtype} record, \
+         and the copy loads because its primary serves it so"
+    )]
+    AliasModeBeside {
+        id: ZoneId,
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+    /// A DS record of a copy of a transfer whose digest has another length than its digest type
+    /// makes, which a zone file refuses ([`ZoneError::DsDigestLength`]).
+    #[error(
+        "zone {id} holds a DS record at {name} with a {digest_type} digest of {bytes} bytes, and \
+         that digest is {expected} bytes. The copy loads because its primary serves it so"
+    )]
+    DsDigestLength {
+        id: ZoneId,
+        name: Name<'static>,
+        digest_type: dns_proto::DigestType,
+        bytes: usize,
+        expected: usize,
+    },
+    /// The warnings of a copy of a transfer past the first
+    /// [`Copy::MAX_WARNINGS`](crate::copy::Copy::MAX_WARNINGS), which the copy counts and does
+    /// not keep.
+    #[error("zone {id} holds {count} more warnings, and the copy keeps only the first ones")]
+    More { id: ZoneId, count: usize },
 }
 
 impl ZoneWarning {
-    /// The warning of a copy for a refusal of the alias rule of a target, which a zone file gives
-    /// as an error. `None` for every other refusal, which stays one.
-    pub(crate) fn of_target(refusal: ZoneError) -> Option<Self> {
-        match refusal {
+    /// The warning of a copy for `refusal`, a refusal of a zone file by a rule that only helps a
+    /// person who writes a file: the alias rule of a target, a null MX beside another MX, a record
+    /// in AliasMode beside another, and the length of a DS digest. Every other refusal stays one,
+    /// and comes back as it is.
+    pub(crate) fn of_copy(refusal: ZoneError) -> Result<Self, ZoneError> {
+        Ok(match refusal {
             ZoneError::TargetIsAlias {
                 id,
                 name,
                 rtype,
                 target,
-            } => Some(Self::TargetIsAlias {
+            } => Self::TargetIsAlias {
                 id,
                 name,
                 rtype,
                 target,
-            }),
+            },
             ZoneError::TargetBelowDname {
                 id,
                 name,
                 rtype,
                 target,
                 dname,
-            } => Some(Self::TargetBelowDname {
+            } => Self::TargetBelowDname {
                 id,
                 name,
                 rtype,
                 target,
                 dname,
-            }),
-            _ => None,
-        }
+            },
+            ZoneError::NullMxBeside { id, name } => Self::NullMxBeside { id, name },
+            ZoneError::AliasModeBeside { id, name, rtype } => {
+                Self::AliasModeBeside { id, name, rtype }
+            }
+            ZoneError::DsDigestLength {
+                id,
+                name,
+                digest_type,
+                bytes,
+                expected,
+            } => Self::DsDigestLength {
+                id,
+                name,
+                digest_type,
+                bytes,
+                expected,
+            },
+            refusal => return Err(refusal),
+        })
     }
 }
 

@@ -162,6 +162,10 @@ fn warning(warning: &ZoneWarning) -> usize {
             sum([id(zone), heap_block(file.capacity())])
         }
         ZoneWarning::NoGlue { id: zone, cut } => sum([id(zone), cut.heap_bound()]),
+        ZoneWarning::NullMxBeside { id: zone, name }
+        | ZoneWarning::AliasModeBeside { id: zone, name, .. }
+        | ZoneWarning::DsDigestLength { id: zone, name, .. } => sum([id(zone), name.heap_bound()]),
+        ZoneWarning::More { id: zone, .. } => id(zone),
         ZoneWarning::TargetIsAlias {
             id: zone,
             name,

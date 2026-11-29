@@ -217,6 +217,22 @@ fn the_warnings_of_a_copy_count_their_names() {
                 target: name("t"),
                 dname: name("d"),
             },
+            ZoneWarning::NullMxBeside {
+                id: id(),
+                name: name("m"),
+            },
+            ZoneWarning::AliasModeBeside {
+                id: id(),
+                name: name("s"),
+                rtype: dns_proto::RecordType::HTTPS,
+            },
+            ZoneWarning::DsDigestLength {
+                id: id(),
+                name: name("ds"),
+                digest_type: dns_proto::DigestType::SHA256,
+                bytes: 5,
+                expected: 32,
+            },
         ]
     };
     let charged = |warning: &ZoneWarning| {
@@ -224,7 +240,11 @@ fn the_warnings_of_a_copy_count_their_names() {
         warned.warnings = vec![warning.clone()];
         warned.footprint()
     };
-    for ((long, short), names) in warnings(&long).iter().zip(&warnings(&short)).zip([1, 2, 3]) {
+    for ((long, short), names) in warnings(&long)
+        .iter()
+        .zip(&warnings(&short))
+        .zip([1, 2, 3, 1, 1, 1])
+    {
         let more = charged(long).saturating_sub(charged(short));
         assert!(more >= names * 170, "{long}: {more}");
     }

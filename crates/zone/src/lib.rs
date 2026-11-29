@@ -1829,6 +1829,13 @@ impl Zone {
             return Err(ZoneError::NoApexNs { id, apex });
         }
 
+        // A rule that only helps a person who writes a file refuses a zone file, and is a warning
+        // of a copy.
+        let mut relaxed = Vec::new();
+        let mut relax = |refusal: ZoneError| match rules {
+            Rules::File => Err(refusal),
+            Rules::Copy => ZoneWarning::of_copy(refusal).map(|warning| relaxed.push(warning)),
+        };
         // In the order of the keys, so that a file with two mistakes is refused for the same one on
         // every run.
         let apex_key = key_of(&apex);
@@ -1883,13 +1890,13 @@ impl Zone {
                 if let Some(expected) = ds.digest_type().digest_len()
                     && ds.digest().len() != expected
                 {
-                    return Err(ZoneError::DsDigestLength {
-                        id,
+                    relax(ZoneError::DsDigestLength {
+                        id: id.clone(),
                         name: held.name.clone(),
                         digest_type: ds.digest_type(),
                         bytes: ds.digest().len(),
                         expected,
-                    });
+                    })?;
                 }
             }
             // A null MX is the MX with preference 0 and the host `.`, and it stands alone at its
@@ -1900,10 +1907,10 @@ impl Zone {
                     matches!(&record.rdata, RData::Mx { preference: 0, exchange } if exchange.is_root())
                 })
             {
-                return Err(ZoneError::NullMxBeside {
-                    id,
+                relax(ZoneError::NullMxBeside {
+                    id: id.clone(),
                     name: held.name.clone(),
-                });
+                })?;
             }
             // One name is one alias (RFC 2181 section 10.1). Two CNAME records at it answer a
             // CNAME question with two targets and hand a query one of them, which review
@@ -1938,11 +1945,11 @@ impl Zone {
                         if binding.priority() == 0)
                 });
                 if alias && set.len() > 1 {
-                    return Err(ZoneError::AliasModeBeside {
-                        id,
+                    relax(ZoneError::AliasModeBeside {
+                        id: id.clone(),
                         name: held.name.clone(),
                         rtype,
-                    });
+                    })?;
                 }
             }
             // One answer carries one lifetime (RFC 2181 section 5.2), and the records of one
@@ -2006,6 +2013,7 @@ impl Zone {
             .collect();
         let mut warnings = warnings;
         warnings.extend(Self::alias_keys(&id, &names));
+        warnings.extend(relaxed);
         let anames = Self::aname_owners(&id, &apex, anames)?;
         let empty = Self::empty_names(&id, &names, &cuts, &anames, &apex)?;
         let mut zone = Self {
