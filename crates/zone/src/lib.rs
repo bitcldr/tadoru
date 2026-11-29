@@ -64,6 +64,7 @@ mod stub_set;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub mod testing;
 mod transfer;
+mod unloaded;
 mod update;
 mod warning;
 mod witness;
@@ -1460,6 +1461,9 @@ pub struct Zone {
     /// The comment of the SOA, apart from `notes`, because each move of the serial gives the SOA
     /// another identity. Each change of records carries it to the new SOA.
     soa_comment: Option<RecordComment>,
+    /// Whether the zone is a secondary that holds no copy yet ([`Zone::unloaded`]), whose SOA is a
+    /// stand-in that no reader outside the answer path takes ([`Zone::held_soa`]).
+    unloaded: bool,
 }
 
 /// The values that a zone's `zone.toml` sets in place of `[zones]` of `server.toml`.
@@ -2041,6 +2045,7 @@ impl Zone {
             times: HashMap::new(),
             notes: HashMap::new(),
             soa_comment: None,
+            unloaded: false,
         };
         // `cuts` took names out of `names`, which leaves room and tombstones that the capacity of a
         // map does not report. The charge of the memory of a version reads the capacity, so each
@@ -2770,6 +2775,7 @@ impl Zone {
             times: HashMap::new(),
             notes: HashMap::new(),
             soa_comment: None,
+            unloaded: self.unloaded,
         }
     }
 
