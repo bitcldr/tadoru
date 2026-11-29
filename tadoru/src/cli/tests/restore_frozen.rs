@@ -1109,3 +1109,71 @@ fn a_refusal_for_a_zone_that_is_not_here_names_a_way_out_that_works() {
     );
     assert!(!error.contains("Thaw the zone first"), "{error}");
 }
+
+/// A stub zone of `home.arpa` that learns its servers from one primary.
+#[cfg(debug_assertions)]
+const HOME_STUB: &str = "name = \"home.arpa\"\nkind = \"stub\"\nprimaries = [\"192.0.2.9\"]\n";
+
+/// An archive in `dir` of another node, after one start, whose revision holds `home-arpa` as a
+/// stub zone.
+#[cfg(debug_assertions)]
+fn stub_archive(dir: &Path) -> PathBuf {
+    let (_other, roots) = adopted();
+    let made = config::Payload::CreateFile {
+        path: PathBuf::from("zones/home-arpa/zone.toml"),
+        content: HOME_STUB.to_owned(),
+    };
+    super::restore_unjudged::submitted_as(&roots, "stub", made);
+    super::witness_commands::a_start(&roots);
+    let archive = dir.join("stub.tar.gz");
+    backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+    archive
+}
+
+/// A frozen journal here that no thaw takes, the orphan, the damaged journal and the waiting thaw,
+/// under a zone that the restored revision holds as a stub zone: the warning says that the stub
+/// reads no journal and that the journal stays, never that the start serves the zone frozen or
+/// stops it, and the dry run and `--yes` say the same line. The start after the restore then serves
+/// the revision and leaves the journal byte for byte. The control is the test of each kind above,
+/// whose archive holds the zone as a primary and says that the start reads its journal. Breaks run:
+/// read no stub of the restored revision, and each kind says that the start serves or stops the
+/// zone; take the words of a primary for a restored stub, and so does that kind.
+#[cfg(debug_assertions)]
+#[test]
+fn a_frozen_journal_under_a_restored_stub_stays() {
+    let stub = "holds the zone as a stub zone, which reads no journal";
+    for kind in [Kind::Orphan, Kind::Damaged, Kind::Waiting] {
+        let (dir, roots, _own) = frozen(kind, 1);
+        let archive = stub_archive(dir.path());
+        let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
+        let said = previewed(&roots, &archive);
+        let warned: Vec<&str> = said
+            .lines()
+            .filter(|line| line.starts_with("warning:") && line.contains("zone home-arpa"))
+            .collect();
+        assert_eq!(warned.len(), 1, "{kind:?}: {said}");
+        let line = warned[0];
+        assert!(line.contains(stub), "{kind:?}: {line}");
+        assert!(line.contains("The restore goes on"), "{kind:?}: {line}");
+        assert!(
+            !line.contains("the start after the restore"),
+            "{kind:?}: {line}"
+        );
+        assert!(
+            !line.contains("so the start stops the zone"),
+            "{kind:?}: {line}"
+        );
+        let mut report = Vec::new();
+        restore_reporting(&roots, &archive, None, true, "0.1.0", &mut report)
+            .unwrap_or_else(|error| panic!("{kind:?}: {error}"));
+        let ran = String::from_utf8(report).unwrap();
+        assert!(ran.lines().any(|ran| ran == line), "{kind:?}: {ran}");
+        let bytes = std::fs::read(&journal).unwrap();
+        super::witness_commands::a_start(&roots);
+        assert_eq!(
+            std::fs::read(&journal).unwrap(),
+            bytes,
+            "{kind:?}: the start changed the journal"
+        );
+    }
+}

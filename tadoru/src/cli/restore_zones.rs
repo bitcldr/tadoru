@@ -48,18 +48,16 @@ fn frozen_lines(classified: Result<Classified, String>, restored: &Restored) -> 
                         freeze.serial
                     ),
                 ),
-                FrozenAtRestore::Orphan(freeze) => (
-                    false,
-                    orphan(&zone, freeze.serial, restored.zones.contains(&zone)),
-                ),
+                FrozenAtRestore::Orphan(freeze) => {
+                    (false, orphan(&zone, freeze.serial, restored.holds(&zone)))
+                }
                 FrozenAtRestore::HeldStub(freeze) => (
                     false,
                     held_stub(&zone, freeze.serial, restored.zones.contains(&zone)),
                 ),
-                FrozenAtRestore::Damaged(freeze) => (
-                    false,
-                    damaged(&zone, freeze.serial, restored.zones.contains(&zone)),
-                ),
+                FrozenAtRestore::Damaged(freeze) => {
+                    (false, damaged(&zone, freeze.serial, restored.holds(&zone)))
+                }
                 FrozenAtRestore::Waiting(freeze) => {
                     (false, waiting(&zone, freeze.serial, running, restored))
                 }
@@ -349,17 +347,24 @@ pub(super) fn stubs_preview(
 }
 
 /// The warning of a restore over the journal of `zone`, which ends in the freeze at `serial` before
-/// a damaged frame. The start after the restore reads the journal of each zone of the restored
-/// revision, so it stops the zone where `restored` says that revision holds it. Else no start reads
-/// the journal, which stays, until a zone is made again at that id, and the check of that
-/// generation stops it.
-fn damaged(zone: &zone::ZoneId, serial: Serial, restored: bool) -> String {
+/// a damaged frame. The start after the restore reads the journal of each primary zone of the
+/// restored revision, so it stops the zone where `restored` says that revision holds it as a
+/// primary. A stub reads no journal, and no start reads the journal of a zone that the revision
+/// does not hold, so the journal stays, until a primary zone is made at that id, and the check of
+/// that generation stops it.
+fn damaged(zone: &zone::ZoneId, serial: Serial, restored: Holds) -> String {
     match restored {
-        true => format!(
+        Holds::Primary => format!(
             "warning: the journal of zone {zone} ends in the freeze at serial {serial} before a \
              damaged frame, so the start stops the zone. The restore goes on"
         ),
-        false => format!(
+        Holds::Stub => format!(
+            "warning: the journal of zone {zone} ends in the freeze at serial {serial} before a \
+             damaged frame, and the restored revision holds the zone as a stub zone, which reads \
+             no journal. The restore goes on, the journal stays, and a primary zone made at that \
+             id stops"
+        ),
+        Holds::None => format!(
             "warning: the journal of zone {zone} ends in the freeze at serial {serial} before a \
              damaged frame, and the restored revision holds no such zone. The restore goes on, \
              the journal stays, and a zone made again at that id stops"
@@ -369,18 +374,26 @@ fn damaged(zone: &zone::ZoneId, serial: Serial, restored: bool) -> String {
 
 /// The warning of a restore over the whole journal of `zone`, which ends in the freeze at `serial`,
 /// of a zone that the running revision does not hold, so no thaw takes it. The start after the
-/// restore reads the journal of each zone of the restored revision, so where `restored` says that
-/// revision holds it, the start serves it frozen or stops it ([`frozen_after`]). Else the journal
-/// stays for a zone made again at that id.
-fn orphan(zone: &zone::ZoneId, serial: Serial, restored: bool) -> String {
+/// restore reads the journal of each primary zone of the restored revision, so where `restored`
+/// says that revision holds it as a primary, the start serves it frozen or stops it
+/// ([`frozen_after`]). A stub reads no journal, so where the revision holds it as a stub, and where
+/// it does not hold it, the journal stays for a primary zone made at that id.
+fn orphan(zone: &zone::ZoneId, serial: Serial, restored: Holds) -> String {
     match restored {
-        true => format!(
+        Holds::Primary => format!(
             "warning: the journal of zone {zone} ends in the freeze at serial {serial}, and the \
              running revision holds no such zone, so no thaw takes it. The restored revision holds \
              the zone: {}. The restore goes on",
             frozen_after(zone, "the start after the restore serves it")
         ),
-        false => format!(
+        Holds::Stub => format!(
+            "warning: the journal of zone {zone} ends in the freeze at serial {serial}, and the \
+             running revision holds no such zone, so no thaw takes it. The restored revision holds \
+             the zone as a stub zone, which reads no journal, so the journal stays: {}. The \
+             restore goes on",
+            frozen_after(zone, "a primary zone made at that id is served")
+        ),
+        Holds::None => format!(
             "warning: the journal of zone {zone} ends in the freeze at serial {serial}, and \
              neither the running revision nor the restored one holds such a zone. The restore goes \
              on, and the journal stays: {}",
@@ -405,8 +418,10 @@ fn frozen_after(zone: &zone::ZoneId, served: &str) -> String {
 /// revision, which the restore replaces. A restored revision whose own record holds a thaw that no
 /// journal here holds refuses the restore before its mark, so this line meets only a restored
 /// revision with no such thaw: the start after the restore finds the journal frozen, as for an
-/// orphan. Whether the restore puts back that revision is the answer of that check, and not the
-/// number of the revision, which repeats.
+/// orphan, where the revision holds the zone as a primary. A stub reads no journal, so where it
+/// holds the zone as a stub, no start takes the thaw, and the journal stays. Whether the restore
+/// puts back that revision is the answer of that check, and not the number of the revision, which
+/// repeats.
 fn waiting(
     zone: &zone::ZoneId,
     serial: Serial,
@@ -414,14 +429,21 @@ fn waiting(
     restored: &Restored,
 ) -> String {
     let waits = format!("warning: a thaw of zone {zone} from the freeze at serial {serial}");
-    match (running, restored.zones.contains(zone)) {
-        (running, true) => format!(
+    match (running, restored.holds(zone)) {
+        (running, Holds::Primary) => format!(
             "{waits} waits for the start in {}, which the restore replaces. The restored revision \
              holds the zone and not that thaw: {}. The restore goes on",
             revision_words(running),
             frozen_after(zone, "the start after the restore serves it")
         ),
-        (running, false) => format!(
+        (running, Holds::Stub) => format!(
+            "{waits} waits for the start in {}, which the restore replaces. The restored revision \
+             holds the zone as a stub zone, which reads no journal, so no start takes that thaw. \
+             The restore goes on, and the journal stays: {}",
+            revision_words(running),
+            frozen_after(zone, "a primary zone made at that id is served")
+        ),
+        (running, Holds::None) => format!(
             "{waits} waits for the start in {}, which the restore replaces, and the restored \
              revision holds no such zone. The restore goes on, and the journal stays: {}",
             revision_words(running),
@@ -444,16 +466,43 @@ type Classified = (
     Vec<(zone::ZoneId, zone_store::journal::FrozenAtRestore)>,
 );
 
-/// The zones of the revision that a restore puts back.
+/// The zones of the revision that a restore puts back, and those of them that it holds as stub
+/// zones.
 pub(super) struct Restored {
     zones: std::collections::BTreeSet<zone::ZoneId>,
+    stubs: std::collections::BTreeSet<zone::ZoneId>,
 }
 
-/// The revision that `manifest` puts back, and its zones, by the `zone.toml` of each under
-/// `generations/<revision>/zones/`.
-pub(super) fn restored_of(manifest: &state::backup::Manifest) -> Restored {
+/// How the revision that a restore puts back holds a zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    /// It holds no such zone.
+    None,
+    /// It holds the zone as a primary zone, whose journal the start reads.
+    Primary,
+    /// It holds the zone as a stub zone, which reads no journal.
+    Stub,
+}
+
+impl Restored {
+    /// How the restored revision holds `zone`.
+    fn holds(&self, zone: &zone::ZoneId) -> Holds {
+        match (self.zones.contains(zone), self.stubs.contains(zone)) {
+            (false, _) => Holds::None,
+            (true, true) => Holds::Stub,
+            (true, false) => Holds::Primary,
+        }
+    }
+}
+
+/// The revision that the archive `staged` puts back: its zones, by the `zone.toml` of each under
+/// `generations/<revision>/zones/` of its manifest, and its stub zones, read from the staged
+/// generation ([`config::StubAtRestore::stubs_in`]). The dry run and the run with `--yes` both
+/// take it from here, so they say the same of each frozen journal.
+pub(super) fn restored_of(staged: &state::backup::Staged) -> Restored {
     Restored {
-        zones: restored_zones(manifest),
+        zones: restored_zones(&staged.manifest),
+        stubs: config::StubAtRestore::stubs_in(&restored_directory(staged)),
     }
 }
 

@@ -501,7 +501,7 @@ fn dry_run(
         roots,
         judged,
         &preview.refused,
-        &restored_of(&staged.manifest),
+        &restored_of(staged),
         report,
     )?;
     // Replaced, rather than written. The roots and the lock file are there by now,
@@ -577,7 +577,7 @@ fn preflighted(
     // witness below name journal commands, which take no stub.
     stubs_at_restore(roots, staged, retry, report)?;
     let here = restore_witness::preflight(roots, staged, copy, at)?.here;
-    frozen_at_restore(roots, &restored_of(&staged.manifest), report)?;
+    frozen_at_restore(roots, &restored_of(staged), report)?;
     restore_step("after the preflight")?;
     Ok(here)
 }

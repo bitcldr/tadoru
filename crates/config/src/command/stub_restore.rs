@@ -57,6 +57,25 @@ impl StubAtRestore {
     }
 }
 
+impl StubAtRestore {
+    /// The zones that the generation in the directory `directory` holds as stub zones, read as
+    /// [`StubAtRestore::possible`] reads a revision: from the zones of the directory, each through
+    /// held directories with no link followed, and from a `zone.toml` that is a regular file within
+    /// its bound and says `kind = "stub"`. A restore reads it in the generation that it stages, to
+    /// say that a journal here stays under a zone that the restored revision holds as a stub. A
+    /// zone whose `zone.toml` does not read is not in it, nor is any zone where the directory of
+    /// the generation or of its zones does not read: the check of the staged files refuses such a
+    /// generation before a restore goes on.
+    pub fn stubs_in(directory: &Path) -> std::collections::BTreeSet<zone::ZoneId> {
+        use super::hand_edit::{Running, kind_in_directory};
+        zones_in(directory)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|id| matches!(kind_in_directory(directory, id), Some(Running::Stub)))
+            .collect()
+    }
+}
+
 /// A zone of the running revision that is a stub zone, or can be one, over a journal file of its
 /// id in the state root ([`StubAtRestore::unjudged`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
