@@ -53,8 +53,10 @@ use crate::{
     canonical_order, key_of, made_by_a_signer, record_key,
 };
 
+mod file;
 mod timers;
 
+pub use file::{COPY_FILE, CopyField, CopyHeader, CopyHeaderError, CopyReadError};
 pub use timers::{CopyBounds, CopyBoundsError, CopyDeadline, CopyTimers};
 
 #[cfg(test)]

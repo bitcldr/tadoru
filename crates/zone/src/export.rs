@@ -452,7 +452,7 @@ pub(crate) fn write_data(out: &mut impl fmt::Write, record: &Record<'_>) -> fmt:
 
 /// The generic form of RFC 3597 section 5: `\#`, the length of the data, and its bytes in hex, with
 /// every name inside written in full and in the case it has.
-fn write_generic(out: &mut impl fmt::Write, rdata: &RData<'_>) -> fmt::Result {
+pub(crate) fn write_generic(out: &mut impl fmt::Write, rdata: &RData<'_>) -> fmt::Result {
     let mut wire = Vec::new();
     rdata.write(&mut wire);
     write!(out, "\\# {}", wire.len())?;

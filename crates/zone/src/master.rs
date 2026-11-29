@@ -660,6 +660,12 @@ pub struct Files<'a> {
     record_limit: usize,
     /// Whether the read keeps the line of each record ([`File::lines`]).
     lines: bool,
+    /// The most octets of text that the read takes, in all files: [`crate::MAX_TEXT_BYTES`] for a
+    /// zone, and the bound of the text of a copy for the read of a copy ([`Files::for_copy`]).
+    text_limit: usize,
+    /// Whether the text is the copy of a secondary ([`Files::for_copy`]), whose generic form of
+    /// RFC 3597 reads as the wire reader reads the octets.
+    copy: bool,
 }
 
 impl<'a> Files<'a> {
@@ -674,6 +680,21 @@ impl<'a> Files<'a> {
             record_expiry: false,
             record_limit: crate::MAX_RECORDS,
             lines: false,
+            text_limit: crate::MAX_TEXT_BYTES,
+            copy: false,
+        }
+    }
+
+    /// The text of the copy of a secondary, `secondary.zone`: one file, at most `text_limit`
+    /// octets, the bound of the text of a copy. Its generic form of RFC 3597 reads as the wire
+    /// reader reads the octets: opaque where a type with a variant does not read, and with no rule
+    /// of the type, so a record that the primary sent reads back as itself, byte for byte. A zone
+    /// file keeps the rules of its types.
+    pub(crate) fn for_copy(text: &'a str, text_limit: usize) -> Self {
+        Self {
+            text_limit,
+            copy: true,
+            ..Self::one(text)
         }
     }
 
@@ -963,13 +984,13 @@ fn read_into(
     // The start counts against the text of the zone as an include does. `config` bounds one file
     // at 16 MiB, and this holds the bound for every other caller. The refusal is about the whole
     // file, so it names the first line.
-    if start.len() > crate::MAX_TEXT_BYTES {
+    if start.len() > files.text_limit {
         return Err(InFile {
             file: Files::START.to_owned(),
             refused: Refused {
                 line: 1,
                 problem: Problem::TooMuchText {
-                    limit: crate::MAX_TEXT_BYTES,
+                    limit: files.text_limit,
                 },
             },
         });
@@ -1145,9 +1166,9 @@ impl<'a> Reader<'_, 'a, '_> {
             }));
         }
         self.bytes = self.bytes.saturating_add(text.len());
-        if self.bytes > crate::MAX_TEXT_BYTES {
+        if self.bytes > self.files.text_limit {
             return Err(refuse(Problem::TooMuchText {
-                limit: crate::MAX_TEXT_BYTES,
+                limit: self.files.text_limit,
             }));
         }
         self.reached.insert(file);
@@ -1358,8 +1379,12 @@ impl<'a> Reader<'_, 'a, '_> {
             return Err(refuse(Problem::TypeNotHeld { rtype }));
         }
 
-        let rdata =
-            RData::from_text(rtype, rest, origin).map_err(|problem| refuse(problem.into()))?;
+        let rdata = match rest.split_first() {
+            Some((first, octets)) if self.files.copy && generic(first) => {
+                copied(rtype, octets).map_err(|problem| refuse(problem.into()))?
+            }
+            _ => RData::from_text(rtype, rest, origin).map_err(|problem| refuse(problem.into()))?,
+        };
         // The limit stops the reader here, at the line that passes it, rather than after the
         // whole file is records in memory. A file of any size then costs the text and one
         // entry, which is what review asked for.
@@ -1647,6 +1672,79 @@ fn is_class(text: &str) -> bool {
         }
         None => false,
     }
+}
+
+/// The data of a record of a copy in the generic form of RFC 3597 section 5, from the words after
+/// `\#`: the length in decimal, then the octets in hex across any number of words. The octets read
+/// as the wire reader reads a record of `rtype` ([`RData::parse`]), opaque where a type with a
+/// variant does not read and with no rule of the type, so the record that the primary sent reads
+/// back as itself. They must be what the data writes back: no compressed name.
+fn copied(rtype: RecordType, words: &[Word]) -> Result<RData<'static>, TextError> {
+    let (length, hex) = words
+        .split_first()
+        .ok_or(TextError::MissingWords { rtype })?;
+    let plain = |word: &Word| match (word.quoted(), word.paired()) {
+        (true, _) => Err(TextError::QuotedWord),
+        (_, true) => Err(TextError::PairedWord),
+        (false, false) => Ok(word.text().to_owned()),
+    };
+    let length = plain(length)?;
+    let declared = Some(length.as_str())
+        .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .and_then(|digits| digits.parse::<usize>().ok())
+        .ok_or_else(|| TextError::BadNumber {
+            word: length.chars().take(64).collect(),
+        })?;
+    if declared > RData::MAX_LEN {
+        return Err(TextError::RdataTooLong {
+            bytes: declared,
+            limit: RData::MAX_LEN,
+        });
+    }
+    let mut digits = String::new();
+    for word in hex {
+        let word = plain(word)?;
+        if !word.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(TextError::BadHex {
+                word: word.chars().take(64).collect(),
+            });
+        }
+        // Past the length that the form declares, the rest is refused unread.
+        if digits.len() + word.len() > 2 * declared {
+            return Err(TextError::GenericLength {
+                declared,
+                found: (digits.len() + word.len()) / 2,
+            });
+        }
+        digits.push_str(&word);
+    }
+    if digits.len() != 2 * declared {
+        return Err(TextError::GenericLength {
+            declared,
+            found: digits.len() / 2,
+        });
+    }
+    // Each pair is two hex digits, held to them above.
+    let octets: Vec<u8> = digits
+        .as_bytes()
+        .chunks(2)
+        .filter_map(|pair| {
+            let pair = core::str::from_utf8(pair).ok()?;
+            u8::from_str_radix(pair, 16).ok()
+        })
+        .collect();
+    let not_its_type = |problem: String| TextError::NotItsType { rtype, problem };
+    let rdata = RData::parse(&octets, rtype, 0..octets.len())
+        .map_err(|error| not_its_type(error.to_string()))?
+        .into_owned();
+    let mut written = Vec::with_capacity(octets.len());
+    rdata.write(&mut written);
+    if written != octets {
+        return Err(not_its_type(String::from(
+            "a name in it is compressed, and the generic form holds every name in full",
+        )));
+    }
+    Ok(rdata)
 }
 
 /// Whether a word starts the generic form of RFC 3597: `\#`, unquoted.

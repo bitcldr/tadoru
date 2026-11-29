@@ -105,7 +105,7 @@ pub fn record_line(record: &Record<'_>) -> Result<String, NotAddable> {
 /// Whether `read`, a line as the reader read it, is `record`: a record of the same owner, case
 /// included, the lifetime of `record`, the same type, and the same octets of the data with every
 /// name in full. Octets rather than equality of the data, because a name compares without case.
-fn is_record(read: &Line, record: &Record<'_>) -> bool {
+pub(crate) fn is_record(read: &Line, record: &Record<'_>) -> bool {
     let Line::Record {
         owner,
         lifetime,
