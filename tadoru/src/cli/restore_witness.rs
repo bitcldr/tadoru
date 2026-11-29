@@ -104,14 +104,19 @@ pub(super) struct Preview {
 }
 
 impl Preview {
-    /// Write to `report` the line of a dry run that judged no stub zone, since it holds no copy of
-    /// the ledger: it could not write its copies, or the dry run of the witness refused before it
-    /// made them. No line where `retry`, since a run of the same archive takes every stub as a
-    /// warning, and none where the running revision holds no stub zone. Gives back `false`, the
-    /// answer to whether a stub refuses the run, since it judges none. Whether the revision holds a
-    /// stub is read from its directory alone ([`config::StubAtRestore::possible`]), as no database
-    /// of the node opens here: a zone that the record of the revision holds and its directory lost,
-    /// which the run with `--yes` still judges, gets no line.
+    /// Write to `report` the line of a dry run that judged no stub zone, since it holds no
+    /// copy of the ledger: it could not write its copies, or the dry run of the witness
+    /// refused before it made them. Then a line for each stub zone of the running revision,
+    /// or zone that can be one, with a journal file of its id here
+    /// ([`config::StubAtRestore::unjudged`]), which the run with `--yes` refuses for where
+    /// the restore changes it. No line where `retry`, since a run of the same archive takes
+    /// every stub as a warning, and none where the running revision holds no stub zone.
+    /// Gives back `false`, the answer to whether a stub refuses the run, since it judges
+    /// none. Whether the revision holds a stub is read from its directory alone
+    /// ([`config::StubAtRestore::possible`]), as no database of the node opens here: a zone
+    /// that the record of the revision holds and its directory lost, which the run with
+    /// `--yes` still judges, gets no line, and neither does a stub whose trace of a journal
+    /// only the ledger holds.
     pub(super) fn stubs_unjudged(
         &self,
         roots: &Roots,
@@ -133,10 +138,52 @@ impl Preview {
                  stub zone that this restore changes refuses it before the serial witness",
             ),
         };
-        writeln!(report, "{line}")
-            .map(|()| false)
-            .map_err(|error| format!("the preview failed: {error}"))
+        let mut lines = vec![line];
+        match config::StubAtRestore::unjudged(&roots.state.path) {
+            Ok(stubs) => lines.extend(stubs.iter().map(unjudged_stub)),
+            Err(why) => lines.push(format!(
+                "the dry run could not read the zones of the running revision ({why}), so it names \
+                 no stub zone"
+            )),
+        }
+        for line in lines {
+            writeln!(report, "{line}").map_err(|error| format!("the preview failed: {error}"))?;
+        }
+        Ok(false)
     }
+}
+
+/// The line of a dry run for a stub zone of the running revision, or a zone that can be one, with a
+/// journal file of its id here, which the dry run did not judge. A reason of several lines, such as
+/// the error of a TOML parse, is put on one line, so the report keeps one line for each zone.
+fn unjudged_stub(stub: &config::UnjudgedStub) -> String {
+    let one_line = |why: &str| {
+        why.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let zone = &stub.zone;
+    let what = match &stub.unread {
+        None => format!("zone {zone} is a stub zone of the running revision"),
+        Some(why) => format!(
+            "zone {zone} can be a stub zone of the running revision, since its zone.toml does not \
+             read ({})",
+            one_line(why)
+        ),
+    };
+    let journal = match &stub.journal {
+        None => String::from("a journal file of that id is here"),
+        Some(why) => format!(
+            "the place of its journal file cannot be looked at ({})",
+            one_line(why)
+        ),
+    };
+    format!(
+        "{what}, and {journal}. With --yes, this restore is refused for it where it changes the \
+         stub or makes it a primary zone"
+    )
 }
 
 /// The scratch copy of the ledger of this node, for the judgment of the frozen journals.

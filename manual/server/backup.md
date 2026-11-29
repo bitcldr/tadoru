@@ -420,6 +420,12 @@ judge them, and names each frozen zone from its journal. `--yes` makes no such c
 on the disk of `TMPDIR`, or run the preview with `TMPDIR` on a larger disk, to see what `--yes`
 does.
 
+A preview with no copy of the ledger also judges no stub zone. This happens where it could not
+write its copies, or where the serial witness refused before the copy was made. It then names each
+stub zone of the running configuration that has a journal file here. `--yes` refuses the restore
+for such a stub where the restore changes it. A stub whose only trace of a journal is in the ledger
+gets no line, because the preview opens no database of the node.
+
 A stub zone of the running configuration can hold the journal of a primary zone. Such a stub
 refuses a restore that changes it, or makes it a primary zone. The restore says `is a stub zone that holds
 the journal of a primary zone` and what it found, before anything is replaced. The archive carries

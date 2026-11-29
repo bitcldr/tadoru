@@ -449,7 +449,7 @@ pub use stopped::statement::{
     NextStart, Stated, StatedFlagsError, Statement, StatementDecision, StatementMade,
     stated_from_flags, statement_finished_line,
 };
-pub use stub_restore::StubAtRestore;
+pub use stub_restore::{StubAtRestore, UnjudgedStub};
 pub use witness::lists::DifferenceLists;
 pub(crate) use witness::owed_lists::{OwedLists, lists_of};
 pub use witness::{

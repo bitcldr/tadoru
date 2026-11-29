@@ -394,6 +394,7 @@ fn a_dry_run_names_no_unjudged_stub_where_none_can_refuse() {
             "{case}: {said}"
         );
         assert!(!said.contains(STUBS_UNWRITTEN), "{case}: {said}");
+        assert!(!said.contains(NAMED_TAIL), "{case}: {said}");
         assert!(!said.contains(STUB_REFUSED), "{case}: {said}");
     }
 }
@@ -476,5 +477,161 @@ fn a_dry_run_names_the_unjudged_stubs_where_the_files_do_not_say() {
         );
         assert!(said.contains(STUBS_UNWRITTEN), "{case}: {said}");
         assert!(refused.is_err(), "{case}: the run with --yes went on");
+    }
+}
+
+/// The end of each line that names a stub zone the dry run did not judge.
+const NAMED_TAIL: &str = "With --yes, this restore is refused for it where it changes the stub or \
+                          makes it a primary zone";
+
+/// Where the dry run judged no stub zone, it names each stub zone of the running revision, or zone
+/// that can be one, with a journal file of its id here, read from the files alone, and the run with
+/// `--yes` then refuses for that same zone. The stub `corp`, which the restore changes, over a
+/// journal file, over none, over a `zone.toml` that does not read, over a link, a FIFO and a
+/// directory at the place of the file, and under a zone folder of the state root that is a link.
+/// The primary `home-arpa` has a journal file in each case and is never named. A revision whose
+/// folder is gone gets the line that the zones did not read. Each case runs on a thread with a
+/// deadline. The FIFO case asks the look of the dry run alone, [`config::StubAtRestore::unjudged`],
+/// since a restore reads each journal file of the state root for its frozen journals with a plain
+/// read, which waits on a FIFO before this look runs. Breaks run: drop the look at the journal
+/// file, and the stub with none is named; follow the zone folder that is a link, and it is named as
+/// a file here; open the place of the file to look at it, and the FIFO waits.
+#[cfg(debug_assertions)]
+#[test]
+fn a_dry_run_names_each_unjudged_stub_over_a_journal_file() {
+    use std::sync::mpsc::RecvTimeoutError;
+    for case in [
+        "a journal file",
+        "no journal file",
+        "a zone.toml that does not read",
+        "a link",
+        "a fifo",
+        "a directory",
+        "a linked zone folder",
+        "no generation",
+    ] {
+        let (dir, roots, archive) = frozen_damaged(true);
+        let journal = roots
+            .state
+            .path
+            .join("zones/corp")
+            .join(zone_store::journal::FILE);
+        let generations = config::Generations::new(&roots.state.path);
+        let generation = generations.directory(generations.current().unwrap().unwrap());
+        match case {
+            "a journal file" => corp_trace(&roots),
+            "a zone.toml that does not read" => {
+                let meta = generation.join("zones/corp").join(config::zones::META);
+                std::fs::write(meta, "kind = [\n").unwrap();
+                corp_trace(&roots);
+            }
+            "a link" => {
+                std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(dir.path().join("nowhere"), &journal).unwrap();
+            }
+            "a fifo" => {
+                std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+                let made = std::process::Command::new("mkfifo")
+                    .arg(&journal)
+                    .status()
+                    .unwrap();
+                assert!(made.success(), "mkfifo");
+            }
+            "a directory" => std::fs::create_dir_all(&journal).unwrap(),
+            "a linked zone folder" => {
+                let aside = dir.path().join("corp-aside");
+                std::fs::create_dir(&aside).unwrap();
+                std::fs::write(aside.join(zone_store::journal::FILE), b"not a journal").unwrap();
+                std::fs::create_dir_all(roots.state.path.join("zones")).unwrap();
+                std::os::unix::fs::symlink(&aside, roots.state.path.join("zones/corp")).unwrap();
+            }
+            "no generation" => {
+                corp_trace(&roots);
+                std::fs::remove_dir_all(&generation).unwrap();
+            }
+            _ => {}
+        }
+        if case == "a fifo" {
+            let (told, said) = std::sync::mpsc::channel();
+            let state_root = roots.state.path.clone();
+            let run = std::thread::spawn(move || {
+                let _ = told.send(config::StubAtRestore::unjudged(&state_root));
+                drop(dir);
+            });
+            let stubs = match said.recv_timeout(std::time::Duration::from_secs(60)) {
+                Ok(stubs) => stubs.unwrap(),
+                Err(RecvTimeoutError::Timeout) => panic!("{case}: the look did not end"),
+                Err(RecvTimeoutError::Disconnected) => match run.join() {
+                    Err(panic) => std::panic::resume_unwind(panic),
+                    Ok(()) => panic!("{case}: the thread ended with no answer"),
+                },
+            };
+            let named: Vec<_> = stubs.iter().map(|stub| stub.zone.as_str()).collect();
+            assert_eq!(named, ["corp"], "{case}");
+            assert_eq!(
+                (&stubs[0].unread, &stubs[0].journal),
+                (&None, &None),
+                "{case}"
+            );
+            continue;
+        }
+        let (told, said) = std::sync::mpsc::channel();
+        let run = std::thread::spawn(move || {
+            super::super::restore_witness::NO_ROOM.with(|no| no.set(Some("here")));
+            let previewed = previewed(&roots, &archive);
+            let refused = restore(&roots, &archive, None, true, "0.1.0");
+            let _ = told.send((previewed, refused));
+            drop(dir);
+        });
+        let (said, refused) = match said.recv_timeout(std::time::Duration::from_secs(60)) {
+            Ok(both) => both,
+            Err(RecvTimeoutError::Timeout) => panic!("{case}: the restore did not end"),
+            Err(RecvTimeoutError::Disconnected) => match run.join() {
+                Err(panic) => std::panic::resume_unwind(panic),
+                Ok(()) => panic!("{case}: the thread ended with no answer"),
+            },
+        };
+        assert!(said.contains(STUBS_UNWRITTEN), "{case}: {said}");
+        let named: Vec<&str> = said
+            .lines()
+            .filter(|line| line.ends_with(NAMED_TAIL))
+            .collect();
+        let expected = match case {
+            "no journal file" | "no generation" => vec![],
+            "a zone.toml that does not read" => vec![
+                "zone corp can be a stub zone of the running revision, since its zone.toml does \
+                 not read",
+            ],
+            "a linked zone folder" => vec![
+                "zone corp is a stub zone of the running revision, and the place of its journal \
+                 file cannot be looked at",
+            ],
+            _ => vec![
+                "zone corp is a stub zone of the running revision, and a journal file of that id \
+                 is here.",
+            ],
+        };
+        assert_eq!(named.len(), expected.len(), "{case}: {said}");
+        for (line, start) in named.iter().zip(&expected) {
+            assert!(line.starts_with(start), "{case}: {line}");
+        }
+        assert!(
+            !said.contains("zone home-arpa is a stub zone"),
+            "{case}: {said}"
+        );
+        assert_eq!(
+            said.contains("the dry run could not read the zones of the running revision"),
+            case == "no generation",
+            "{case}: {said}"
+        );
+        let refused = refused.err().unwrap_or_default();
+        match case {
+            "no journal file" => assert!(!refused.contains("zone corp is a stub"), "{refused}"),
+            "no generation" => assert!(!refused.is_empty(), "{case}: the run with --yes went on"),
+            _ => assert!(
+                refused.starts_with("zone corp is a stub zone"),
+                "{case}: {refused}"
+            ),
+        }
     }
 }

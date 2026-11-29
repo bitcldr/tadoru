@@ -57,6 +57,88 @@ impl StubAtRestore {
     }
 }
 
+/// A zone of the running revision that is a stub zone, or can be one, over a journal file of its
+/// id in the state root ([`StubAtRestore::unjudged`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnjudgedStub {
+    pub zone: zone::ZoneId,
+    /// Why its `zone.toml` does not read, where it can be a stub; `None` for a stub.
+    pub unread: Option<String>,
+    /// Why the place of its journal file cannot be looked at; `None` where a file stands there.
+    pub journal: Option<String>,
+}
+
+impl StubAtRestore {
+    /// Each zone of the running revision of the state root `state_root` that is a stub zone, or can
+    /// be one, read from its directory as [`StubAtRestore::possible`] reads it, and that has a
+    /// journal file in the state root: an entry of any kind at its place, `zones/<id>/updates.jnl`,
+    /// looked at through held directories with no link followed. A place that cannot be looked at,
+    /// such as a link where a directory of it belongs, counts, with the reason. The dry run of a
+    /// restore names these where it holds no copy of the ledger to judge the stubs over, and opens
+    /// no database. A trace of a journal that only the ledger holds, which the run with `--yes`
+    /// also reads, is not here. Nothing where no revision runs; an error where the directory of the
+    /// revision or of its zones does not read.
+    pub fn unjudged(state_root: &Path) -> Result<Vec<UnjudgedStub>, String> {
+        use super::hand_edit::{Running, kind_in_directory};
+        let generations = crate::generation::Generations::new(state_root);
+        let revision = match generations.current() {
+            Ok(Some(revision)) => revision,
+            Ok(None) => return Ok(Vec::new()),
+            Err(error) => return Err(error.to_string()),
+        };
+        let directory = generations.directory(revision);
+        let ids = zones_in(&directory).map_err(|error| error.to_string())?;
+        let mut stubs = Vec::new();
+        for id in ids {
+            let unread = match kind_in_directory(&directory, &id) {
+                None | Some(Running::Primary) => continue,
+                Some(Running::Stub) => None,
+                Some(Running::Unread(why)) => Some(why),
+            };
+            let journal = match journal_file(state_root, &id) {
+                JournalFile::Absent => continue,
+                JournalFile::There => None,
+                JournalFile::Unknown(why) => Some(why),
+            };
+            stubs.push(UnjudgedStub {
+                zone: id,
+                unread,
+                journal,
+            });
+        }
+        Ok(stubs)
+    }
+}
+
+/// What stands at the place of the journal file of a zone in the state root.
+enum JournalFile {
+    Absent,
+    There,
+    /// The place cannot be looked at, for this reason.
+    Unknown(String),
+}
+
+/// The look at `zones/<id>/updates.jnl` of the state root `state_root`: the directories through
+/// held opens with no link followed, and the entry by a look that does not follow it, so a link, a
+/// pipe or a directory there counts as a file and nothing blocks.
+fn journal_file(state_root: &Path, id: &zone::ZoneId) -> JournalFile {
+    use crate::walk::{Directory, Refused};
+    let unknown = |refused: Refused| JournalFile::Unknown(refused.into_config("zones").to_string());
+    let zone = Directory::root(state_root)
+        .and_then(|root| root.open(std::ffi::OsStr::new(crate::zones::DIR)))
+        .and_then(|zones| zones.open(std::ffi::OsStr::new(id.as_str())));
+    let zone = match zone {
+        Ok(zone) => zone,
+        Err(Refused::Missing(_)) => return JournalFile::Absent,
+        Err(refused) => return unknown(refused),
+    };
+    match zone.kind(std::ffi::OsStr::new(zone_store::journal::FILE)) {
+        Ok(_) => JournalFile::There,
+        Err(Refused::Missing(_)) => JournalFile::Absent,
+        Err(refused) => unknown(refused),
+    }
+}
+
 impl StoppedHandle<'_> {
     /// Each stub zone of the running revision that the restore of the generation in the directory
     /// `restored` drops, leaves as it is, or changes while a trace of a journal stands under its id
