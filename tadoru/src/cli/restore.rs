@@ -475,7 +475,7 @@ fn dry_run(
     // the frozen journals: over the copy of the ledger that the dry run settled, or not at all.
     let stub_refuses = match &preview.settled {
         Some(ledger) => stubs_preview(roots, staged, ledger, *retry, report)?,
-        None => preview.stubs_unjudged(roots, *retry, report)?,
+        None => preview.stubs_unjudged(roots, staged, *retry, report)?,
     };
     for line in &preview.lines {
         reported(report, line)?;

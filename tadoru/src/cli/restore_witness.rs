@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 use config::{ConfigManager, Roots};
 
+use super::restore_zones::restored_zones;
+
 /// The copy of the serial witness of the archive, from its manifest entry alone, opened once and
 /// before anything else opens it: an open makes the `-wal` and the `-shm` of the copy beside it.
 /// `None` where the archive carries none, as one of an older build.
@@ -104,28 +106,31 @@ pub(super) struct Preview {
 }
 
 impl Preview {
-    /// Write to `report` the line of a dry run that judged no stub zone, since it holds no
-    /// copy of the ledger: it could not write its copies, or the dry run of the witness
-    /// refused before it made them. Then a line for each stub zone of the running revision,
-    /// or zone that can be one, with a journal file of its id here
-    /// ([`config::StubAtRestore::unjudged`]), which the run with `--yes` refuses for where
-    /// the restore changes it. No line where `retry`, since a run of the same archive takes
-    /// every stub as a warning, and none where the running revision holds no stub zone.
-    /// Gives back `false`, the answer to whether a stub refuses the run, since it judges
-    /// none. Whether the revision holds a stub is read from its directory alone
-    /// ([`config::StubAtRestore::possible`]), as no database of the node opens here: a zone
-    /// that the record of the revision holds and its directory lost, which the run with
-    /// `--yes` still judges, gets no line, and neither does a stub whose trace of a journal
-    /// only the ledger holds.
+    /// Write to `report` the line of a dry run that judged no stub zone, since it holds no copy of
+    /// the ledger: it could not write its copies, or the dry run of the witness refused before it
+    /// made them. Then a line for each stub zone of the running revision, or zone that can be one,
+    /// with a journal file of its id here, which the restored revision of `staged` holds
+    /// ([`config::StubAtRestore::unjudged`]): the run with `--yes` refuses for it where the
+    /// restore changes it, and a stub that the restore drops refuses nothing. No line where
+    /// `retry`, since a run of the same archive takes every stub as a warning, and none where the
+    /// running revision can hold no stub zone. Gives back `false`, the answer to whether a stub
+    /// refuses the run, since it judges none. The revision is read from its directory alone, as no
+    /// database of the node opens here: a zone that the record of the revision holds and its
+    /// directory lost, which the run with `--yes` still judges, gets no line, and neither does a
+    /// stub whose trace of a journal only the ledger holds.
     pub(super) fn stubs_unjudged(
         &self,
         roots: &Roots,
+        staged: &state::backup::Staged,
         retry: bool,
         report: &mut dyn std::io::Write,
     ) -> Result<bool, String> {
-        if retry || !config::StubAtRestore::possible(&roots.state.path) {
+        if retry {
             return Ok(false);
         }
+        let Some(unjudged) = config::StubAtRestore::unjudged(&roots.state.path) else {
+            return Ok(false);
+        };
         let line = match self.ledger {
             DryLedger::Unwritten => String::from(
                 "the dry run could not write its scratch copies, so it judged no stub zone of the \
@@ -139,8 +144,16 @@ impl Preview {
             ),
         };
         let mut lines = vec![line];
-        match config::StubAtRestore::unjudged(&roots.state.path) {
-            Ok(stubs) => lines.extend(stubs.iter().map(unjudged_stub)),
+        match unjudged {
+            Ok(stubs) => {
+                let restored = restored_zones(&staged.manifest);
+                lines.extend(
+                    stubs
+                        .iter()
+                        .filter(|stub| restored.contains(&stub.zone))
+                        .map(unjudged_stub),
+                );
+            }
             Err(why) => lines.push(format!(
                 "the dry run could not read the zones of the running revision ({why}), so it names \
                  no stub zone"

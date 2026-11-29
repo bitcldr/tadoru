@@ -508,7 +508,9 @@ pub(super) fn restored_of(staged: &state::backup::Staged) -> Restored {
 
 /// The zones of the revision that `manifest` puts back, by the `zone.toml` of each under
 /// `generations/<revision>/zones/`.
-fn restored_zones(manifest: &state::backup::Manifest) -> std::collections::BTreeSet<zone::ZoneId> {
+pub(super) fn restored_zones(
+    manifest: &state::backup::Manifest,
+) -> std::collections::BTreeSet<zone::ZoneId> {
     let zones = Path::new("generations")
         .join(manifest.revision.to_string())
         .join(zone_store::zones::DIR);

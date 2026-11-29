@@ -23,43 +23,8 @@ pub enum StubAtRestore {
 }
 
 impl StubAtRestore {
-    /// Whether the running revision of the state root `state_root` can hold a stub zone, read as
-    /// [`StoppedHandle::stubs_at_restore`] reads a revision whose record it cannot read: from the
-    /// zones of its directory, each through held directories with no link followed, and from a
-    /// `zone.toml` that is a regular file within its bound. A zone whose `zone.toml` does not read
-    /// can be a stub, and so can each zone where the directory of the revision or of its zones does
-    /// not read. It opens no database, so the dry run of a restore asks it where it holds no copy of
-    /// the ledger to judge the stubs over. `false` where no revision runs, or its directory holds
-    /// no `zones`.
-    ///
-    /// It reads the directory alone. Where the ledger reads, the check takes the zones of the record
-    /// of the revision instead, with the digest of each file. So a zone that the record holds and
-    /// the directory lost, or a `zone.toml` of a stub that was written over to read as another kind,
-    /// is no stub here and one there. Without a database, nothing here can know it.
-    pub fn possible(state_root: &Path) -> bool {
-        use super::hand_edit::{Running, kind_in_directory};
-        let generations = crate::generation::Generations::new(state_root);
-        let revision = match generations.current() {
-            Ok(Some(revision)) => revision,
-            Ok(None) => return false,
-            Err(_) => return true,
-        };
-        let directory = generations.directory(revision);
-        let Ok(ids) = zones_in(&directory) else {
-            return true;
-        };
-        ids.iter().any(|id| {
-            !matches!(
-                kind_in_directory(&directory, id),
-                None | Some(Running::Primary)
-            )
-        })
-    }
-}
-
-impl StubAtRestore {
     /// The zones that the generation in the directory `directory` holds as stub zones, read as
-    /// [`StubAtRestore::possible`] reads a revision: from the zones of the directory, each through
+    /// [`StubAtRestore::unjudged`] reads a revision: from the zones of the directory, each through
     /// held directories with no link followed, and from a `zone.toml` that is a regular file within
     /// its bound and says `kind = "stub"`. A restore reads it in the generation that it stages, to
     /// say that a journal here stays under a zone that the restored revision holds as a stub. A
@@ -88,25 +53,40 @@ pub struct UnjudgedStub {
 }
 
 impl StubAtRestore {
-    /// Each zone of the running revision of the state root `state_root` that is a stub zone, or can
-    /// be one, read from its directory as [`StubAtRestore::possible`] reads it, and that has a
-    /// journal file in the state root: an entry of any kind at its place, `zones/<id>/updates.jnl`,
-    /// looked at through held directories with no link followed. A place that cannot be looked at,
-    /// such as a link where a directory of it belongs, counts, with the reason. The dry run of a
-    /// restore names these where it holds no copy of the ledger to judge the stubs over, and opens
-    /// no database. A trace of a journal that only the ledger holds, which the run with `--yes`
-    /// also reads, is not here. Nothing where no revision runs; an error where the directory of the
-    /// revision or of its zones does not read.
-    pub fn unjudged(state_root: &Path) -> Result<Vec<UnjudgedStub>, String> {
+    /// What the dry run of a restore can say of the stub zones of the running revision of the state
+    /// root `state_root` where it holds no copy of the ledger to judge them over. It opens no
+    /// database, and reads the revision as [`StoppedHandle::stubs_at_restore`] reads one whose
+    /// record it cannot read: from the zones of its directory, each through held directories with
+    /// no link followed, and from a `zone.toml` that is a regular file within its bound.
+    ///
+    /// `None` where the revision can hold no stub zone: no revision runs, its directory
+    /// holds no `zones`, or each zone reads as a primary. Else each zone that is a stub, or
+    /// can be one because its `zone.toml` does not read, and that has a journal file in the
+    /// state root: an entry of any kind at `zones/<id>/updates.jnl`, looked at through held
+    /// directories with a look that opens nothing ([`crate::walk::there_below`]). A place
+    /// that cannot be looked at counts, with the reason. An error where the directory of
+    /// the revision or of its zones does not read, where any zone can be a stub.
+    ///
+    /// It reads the directory alone. Where the ledger reads, the check of the run takes the zones
+    /// of the record of the revision instead, with the digest of each file, and each trace of a
+    /// journal that the ledger holds. So a zone that the record holds and the directory lost, a
+    /// `zone.toml` of a stub that was written over to read as another kind, and a stub whose trace
+    /// only the ledger holds are named there and not here. Without a database, nothing here can
+    /// know them.
+    pub fn unjudged(state_root: &Path) -> Option<Result<Vec<UnjudgedStub>, String>> {
         use super::hand_edit::{Running, kind_in_directory};
         let generations = crate::generation::Generations::new(state_root);
         let revision = match generations.current() {
             Ok(Some(revision)) => revision,
-            Ok(None) => return Ok(Vec::new()),
-            Err(error) => return Err(error.to_string()),
+            Ok(None) => return None,
+            Err(error) => return Some(Err(error.to_string())),
         };
         let directory = generations.directory(revision);
-        let ids = zones_in(&directory).map_err(|error| error.to_string())?;
+        let ids = match zones_in(&directory) {
+            Ok(ids) => ids,
+            Err(error) => return Some(Err(error.to_string())),
+        };
+        let mut possible = false;
         let mut stubs = Vec::new();
         for id in ids {
             let unread = match kind_in_directory(&directory, &id) {
@@ -114,10 +94,14 @@ impl StubAtRestore {
                 Some(Running::Stub) => None,
                 Some(Running::Unread(why)) => Some(why),
             };
-            let journal = match journal_file(state_root, &id) {
-                JournalFile::Absent => continue,
-                JournalFile::There => None,
-                JournalFile::Unknown(why) => Some(why),
+            possible = true;
+            let place = Path::new(crate::zones::DIR)
+                .join(id.as_str())
+                .join(zone_store::journal::FILE);
+            let journal = match crate::walk::there_below(state_root, &place) {
+                Ok(false) => continue,
+                Ok(true) => None,
+                Err(refused) => Some(look_refused(refused)),
             };
             stubs.push(UnjudgedStub {
                 zone: id,
@@ -125,36 +109,26 @@ impl StubAtRestore {
                 journal,
             });
         }
-        Ok(stubs)
+        possible.then_some(Ok(stubs))
     }
 }
 
-/// What stands at the place of the journal file of a zone in the state root.
-enum JournalFile {
-    Absent,
-    There,
-    /// The place cannot be looked at, for this reason.
-    Unknown(String),
-}
-
-/// The look at `zones/<id>/updates.jnl` of the state root `state_root`: the directories through
-/// held opens with no link followed, and the entry by a look that does not follow it, so a link, a
-/// pipe or a directory there counts as a file and nothing blocks.
-fn journal_file(state_root: &Path, id: &zone::ZoneId) -> JournalFile {
-    use crate::walk::{Directory, Refused};
-    let unknown = |refused: Refused| JournalFile::Unknown(refused.into_config("zones").to_string());
-    let zone = Directory::root(state_root)
-        .and_then(|root| root.open(std::ffi::OsStr::new(crate::zones::DIR)))
-        .and_then(|zones| zones.open(std::ffi::OsStr::new(id.as_str())));
-    let zone = match zone {
-        Ok(zone) => zone,
-        Err(Refused::Missing(_)) => return JournalFile::Absent,
-        Err(refused) => return unknown(refused),
-    };
-    match zone.kind(std::ffi::OsStr::new(zone_store::journal::FILE)) {
-        Ok(_) => JournalFile::There,
-        Err(Refused::Missing(_)) => JournalFile::Absent,
-        Err(refused) => unknown(refused),
+/// Why the look at the place of a journal file did not answer, in the words of that look, which
+/// follows no link and opens no file.
+fn look_refused(refused: crate::walk::Refused) -> String {
+    use crate::walk::Refused;
+    match refused {
+        Refused::Link(path) => format!(
+            "{} is a symbolic link, which this look does not follow",
+            path.display()
+        ),
+        Refused::NotDirectory(path) => format!("{} is not a directory", path.display()),
+        Refused::Io(path, error) => format!("{} cannot be looked at: {error}", path.display()),
+        Refused::Missing(path)
+        | Refused::NotRegular(path)
+        | Refused::TooLarge { path, .. }
+        | Refused::Changed(path)
+        | Refused::NotInside(path) => format!("{} cannot be looked at", path.display()),
     }
 }
 

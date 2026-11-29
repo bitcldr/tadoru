@@ -509,19 +509,21 @@ fn a_dry_run_names_each_unjudged_stub_over_a_journal_file() {
         "a directory",
         "a linked zone folder",
         "no generation",
+        "a stub that the archive drops",
     ] {
-        let (dir, roots, archive) = frozen_damaged(true);
+        let (dir, roots, archive) = frozen_damaged(case != "a stub that the archive drops");
         let journal = roots
             .state
             .path
             .join("zones/corp")
             .join(zone_store::journal::FILE);
+        let linked = roots.state.path.join("zones/corp");
         let generations = config::Generations::new(&roots.state.path);
-        let generation = generations.directory(generations.current().unwrap().unwrap());
+        let generation = || generations.directory(generations.current().unwrap().unwrap());
         match case {
             "a journal file" => corp_trace(&roots),
             "a zone.toml that does not read" => {
-                let meta = generation.join("zones/corp").join(config::zones::META);
+                let meta = generation().join("zones/corp").join(config::zones::META);
                 std::fs::write(meta, "kind = [\n").unwrap();
                 corp_trace(&roots);
             }
@@ -547,7 +549,17 @@ fn a_dry_run_names_each_unjudged_stub_over_a_journal_file() {
             }
             "no generation" => {
                 corp_trace(&roots);
-                std::fs::remove_dir_all(&generation).unwrap();
+                std::fs::remove_dir_all(generation()).unwrap();
+            }
+            // The archive holds no `corp`, so the restore drops the stub and refuses nothing
+            // for it.
+            "a stub that the archive drops" => {
+                let made = config::Payload::CreateFile {
+                    path: PathBuf::from("zones/corp/zone.toml"),
+                    content: STUB.to_owned(),
+                };
+                submitted_as(&roots, "stub", made);
+                corp_trace(&roots);
             }
             _ => {}
         }
@@ -559,7 +571,7 @@ fn a_dry_run_names_each_unjudged_stub_over_a_journal_file() {
                 drop(dir);
             });
             let stubs = match said.recv_timeout(std::time::Duration::from_secs(60)) {
-                Ok(stubs) => stubs.unwrap(),
+                Ok(stubs) => stubs.expect("a stub can be here").unwrap(),
                 Err(RecvTimeoutError::Timeout) => panic!("{case}: the look did not end"),
                 Err(RecvTimeoutError::Disconnected) => match run.join() {
                     Err(panic) => std::panic::resume_unwind(panic),
@@ -597,14 +609,14 @@ fn a_dry_run_names_each_unjudged_stub_over_a_journal_file() {
             .filter(|line| line.ends_with(NAMED_TAIL))
             .collect();
         let expected = match case {
-            "no journal file" | "no generation" => vec![],
+            "no journal file" | "no generation" | "a stub that the archive drops" => vec![],
             "a zone.toml that does not read" => vec![
                 "zone corp can be a stub zone of the running revision, since its zone.toml does \
                  not read",
             ],
             "a linked zone folder" => vec![
                 "zone corp is a stub zone of the running revision, and the place of its journal \
-                 file cannot be looked at",
+                 file cannot be looked at (",
             ],
             _ => vec![
                 "zone corp is a stub zone of the running revision, and a journal file of that id \
@@ -614,6 +626,13 @@ fn a_dry_run_names_each_unjudged_stub_over_a_journal_file() {
         assert_eq!(named.len(), expected.len(), "{case}: {said}");
         for (line, start) in named.iter().zip(&expected) {
             assert!(line.starts_with(start), "{case}: {line}");
+        }
+        if case == "a linked zone folder" {
+            let why = format!(
+                "({} is a symbolic link, which this look does not follow)",
+                linked.display()
+            );
+            assert!(named[0].contains(&why), "{case}: {}", named[0]);
         }
         assert!(
             !said.contains("zone home-arpa is a stub zone"),
@@ -626,7 +645,12 @@ fn a_dry_run_names_each_unjudged_stub_over_a_journal_file() {
         );
         let refused = refused.err().unwrap_or_default();
         match case {
-            "no journal file" => assert!(!refused.contains("zone corp is a stub"), "{refused}"),
+            "no journal file" | "a stub that the archive drops" => {
+                assert!(
+                    !refused.contains("zone corp is a stub"),
+                    "{case}: {refused}"
+                )
+            }
             "no generation" => assert!(!refused.is_empty(), "{case}: the run with --yes went on"),
             _ => assert!(
                 refused.starts_with("zone corp is a stub zone"),
