@@ -46,37 +46,71 @@ fn crate_dir() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// The source above the first inline test module, with the lines of comments blanked: an event
-/// of a test has the target of its test module and is not a task event.
+/// The production source of a file, line for line, with the lines of comments and of each inline
+/// test module blank, so the line of an event stays its line in the file. An inline test module is
+/// a `mod name {` block after a run of attributes that holds `#[cfg(test)]`, to the `}` at the indent
+/// of its `mod` line. A declaration such as `#[cfg(test)] mod tests;` hides nothing: its file is a
+/// file of tests, which the scans skip. An event of a test has the target of its test module and is
+/// not a task event.
 fn production_code(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
-    let mut end = lines.len();
-    for (at, line) in lines.iter().enumerate() {
-        if line.trim() != "#[cfg(test)]" {
+    let mut blank = vec![false; lines.len()];
+    let mut at = 0;
+    while at < lines.len() {
+        if lines[at].trim() != "#[cfg(test)]" {
+            at += 1;
             continue;
         }
-        let next = lines[at + 1..]
+        let Some(offset) = lines[at + 1..]
             .iter()
-            .find(|line| !line.trim_start().starts_with("#["));
-        let opens_module = next.is_some_and(|line| {
-            let line = line.trim_start();
-            let line = line.strip_prefix("pub(crate) ").unwrap_or(line);
-            let line = line.strip_prefix("pub ").unwrap_or(line);
-            line.starts_with("mod ")
-        });
-        if opens_module {
-            end = at;
+            .position(|line| !line.trim_start().starts_with("#["))
+        else {
             break;
+        };
+        let open = at + 1 + offset;
+        let line = lines[open];
+        if !opens_inline_module(line.trim_start()) {
+            at = open;
+            continue;
         }
+        let indent = &line[..line.len() - line.trim_start().len()];
+        let closing = format!("{indent}}}");
+        let close = if line.trim_end().ends_with('}') {
+            open
+        } else {
+            lines[open + 1..]
+                .iter()
+                .position(|line| line.trim_end() == closing)
+                .map_or(lines.len() - 1, |offset| open + 1 + offset)
+        };
+        for skipped in &mut blank[at..=close] {
+            *skipped = true;
+        }
+        at = close + 1;
     }
     let mut out = String::new();
-    for line in &lines[..end] {
-        if !line.trim_start().starts_with("//") {
+    for (line, skipped) in lines.iter().zip(blank) {
+        if !skipped && !line.trim_start().starts_with("//") {
             out.push_str(line);
         }
         out.push('\n');
     }
     out
+}
+
+/// Whether `line`, with its indent gone, opens an inline module: `mod name {`, after a `pub` or a
+/// `pub(..)` if it has one.
+fn opens_inline_module(line: &str) -> bool {
+    let line = match line.strip_prefix("pub") {
+        Some(rest) if rest.starts_with('(') => rest
+            .find(')')
+            .map_or(rest, |end| &rest[end + 1..])
+            .trim_start(),
+        Some(rest) if rest.starts_with(' ') => rest.trim_start(),
+        _ => line,
+    };
+    line.strip_prefix("mod ")
+        .is_some_and(|rest| rest.contains('{'))
 }
 
 /// The value of the constant `TARGET` of the code, if it has one.
@@ -259,6 +293,28 @@ fn a_target_outside_tadoru_fails_the_scan() {
     let drift = "const TARGET: &str = \"tadoru::other\";\nfn run() { tracing::warn!(target: TARGET, \"x\"); }\n";
     let found = refusals("drift.rs", drift, Some("tadoru::drift"));
     assert_eq!(found.len(), 1, "{found:?}");
+}
+
+/// A test module that a file declares above an event hides nothing below it: the event that names
+/// no target is still refused. Break: stop the scan at the declaration `#[cfg(test)] mod tests;`.
+#[test]
+fn a_test_module_declared_above_an_event_hides_nothing() {
+    let text = "const TARGET: &str = \"tadoru::a\";\n#[cfg(test)]\nmod tests;\nfn run() { tracing::warn!(\"names no target\"); }\n";
+    let found = refusals("a.rs", text, Some("tadoru::a"));
+    assert_eq!(found, ["a.rs:4: `warn!` names no target"]);
+}
+
+/// The scan skips an inline test module, also one behind `pub(crate)` or `pub(super)`, and reads on
+/// after its closing brace. Break: stop at the first inline test module.
+#[test]
+fn an_event_after_an_inline_test_module_is_read() {
+    for visibility in ["", "pub ", "pub(crate) ", "pub(super) "] {
+        let text = format!(
+            "const TARGET: &str = \"tadoru::a\";\n#[cfg(test)]\n#[allow(dead_code)]\n{visibility}mod tests {{\n    fn t() {{ tracing::warn!(\"in a test\"); }}\n}}\nfn run() {{ tracing::info!(\"after\"); }}\n"
+        );
+        let found = refusals("a.rs", &text, Some("tadoru::a"));
+        assert_eq!(found, ["a.rs:7: `info!` names no target"], "{visibility}");
+    }
 }
 
 #[test]
