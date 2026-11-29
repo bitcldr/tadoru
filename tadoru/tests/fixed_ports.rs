@@ -203,12 +203,15 @@ fn names_a_fixed_listen(line: &str) -> bool {
     setting && has_fixed_address(line)
 }
 
-/// Whether the file `path` is a test file, whose settings are read.
+/// Whether the file `path` is a test file, whose settings are read: a test, or a module of the
+/// fixtures that tests share (`testing.rs` and the files under `testing/`).
 fn is_test_file(path: &str) -> bool {
     path.starts_with("tadoru/tests/")
         || path.contains("/tests/")
         || path.ends_with("/tests.rs")
         || path.ends_with("_tests.rs")
+        || path.ends_with("/testing.rs")
+        || path.contains("/testing/")
 }
 
 /// Whether `line` ends a statement: with `;`, or with an opening or a closing brace.
@@ -324,6 +327,7 @@ fn the_matcher_reads_binds_and_nothing_else() {
         for path in [
             "tadoru/tests/start.rs",
             "tadoru/src/listeners/tests/doors.rs",
+            "tadoru/src/listeners/testing.rs",
             "crates/config/tests/regressions.rs",
             "crates/api/src/tests.rs",
         ] {

@@ -89,8 +89,8 @@ pub(crate) struct Made {
 ///
 /// rcgen rather than the `make.sh` of `certificates.rs`. A process that a test spawns keeps a
 /// copy of a socket that a parallel test binds at that moment. The other test then finds
-/// the port it gave back still held until the process ends. Found by the tests of this
-/// file, which failed nearly every run beside a test that ran `make.sh`.
+/// the port it gave back still held until the process ends. Found by the tests of the
+/// listeners, which failed nearly every run beside a test that ran `make.sh`.
 pub(crate) fn made(which: usize) -> &'static Made {
     static MADE: std::sync::OnceLock<Vec<Made>> = std::sync::OnceLock::new();
     let all = MADE.get_or_init(|| {

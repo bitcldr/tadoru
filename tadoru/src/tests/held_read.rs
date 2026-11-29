@@ -13,7 +13,6 @@ use pipeline::DnsService;
 /// token whose proof waits in its read, and stops with `stop_runtime`. It ends before the
 /// watchdog of 30 seconds. Break: `drop(runtime)` in `stop_runtime`, which waits for the
 /// blocking thread, and the thread waits for the store that the stopping thread holds.
-#[cfg(debug_assertions)]
 #[test]
 fn a_held_read_of_the_accounts_does_not_hold_the_stop() {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
@@ -44,7 +43,6 @@ fn a_held_read_of_the_accounts_does_not_hold_the_stop() {
 }
 
 /// The child of `a_held_read_of_the_accounts_does_not_hold_the_stop`.
-#[cfg(debug_assertions)]
 #[test]
 #[ignore = "a_held_read_of_the_accounts_does_not_hold_the_stop runs it in a child process"]
 fn a_child_that_stops_with_a_held_read() {
