@@ -66,7 +66,7 @@ pub(crate) enum Net {
     System,
     /// A table of names and sockets that a test counts.
     #[cfg(test)]
-    Fixture(Arc<super::testing::Lookups>),
+    Fixture(Arc<super::hooks::Lookups>),
 }
 
 impl Net {
@@ -175,7 +175,7 @@ pub(crate) struct Feed {
     net: Net,
     /// A synchronous pause of a test, after TLS and before the hand-off of the request.
     #[cfg(test)]
-    pause: Option<Arc<super::testing::Pause>>,
+    pause: Option<Arc<super::hooks::Pause>>,
 }
 
 impl Feed {
@@ -228,7 +228,7 @@ impl Feed {
 
     /// The feed, with `pause` before the hand-off of each request.
     #[cfg(test)]
-    pub(crate) fn paused(mut self, pause: Arc<super::testing::Pause>) -> Self {
+    pub(crate) fn paused(mut self, pause: Arc<super::hooks::Pause>) -> Self {
         self.pause = Some(pause);
         self
     }
@@ -307,7 +307,7 @@ impl Feed {
         let request = self.request(page)?;
         #[cfg(test)]
         if let Some(pause) = &self.pause {
-            pause.here(super::testing::Point::Request);
+            pause.here(super::hooks::Point::Request);
         }
         // `send_request` puts the request in the queue of the connection at the call, with no IO,
         // so under the gate no request goes into it once the check is off.

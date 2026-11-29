@@ -157,7 +157,7 @@ enum Found {
 pub(crate) struct Files {
     root: Root,
     #[cfg(test)]
-    pub(crate) faults: std::sync::Arc<tests::Faults>,
+    pub(crate) faults: std::sync::Arc<hooks::Faults>,
 }
 
 /// How an operation finds the state root.
@@ -675,3 +675,7 @@ pub(crate) fn judge_file(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub(crate) mod hooks;

@@ -27,7 +27,7 @@ use files::Opened;
 // `tadoru secret` with the server stopped writes through the same files, and words their
 // results (`cli/secret.rs`).
 #[cfg(test)]
-pub(crate) use files::tests::{INJECTED, When};
+pub(crate) use files::hooks::{INJECTED, When};
 pub(crate) use files::{Cause, Failed, Held, Outcome, Step};
 #[cfg(test)]
 pub(crate) use tests::Hooks;

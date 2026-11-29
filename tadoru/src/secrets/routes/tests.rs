@@ -12,7 +12,7 @@ use http_body_util::BodyExt as _;
 use tadoru_core::{Refusal, Reload, ReloadFailure, Secret};
 
 use super::super::files::Step;
-use super::super::files::tests::When;
+use super::super::files::hooks::When;
 use super::super::tests::{Running, on_disk, started, started_proxied};
 use super::*;
 

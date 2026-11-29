@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use tadoru_core::ReloadFailure;
 
-use super::files::tests::When;
+use super::files::hooks::When;
 use super::files::{Cause, Step};
 use super::*;
 
@@ -159,7 +159,7 @@ fn put(root: &Path, bytes: &[u8], mode: u32) {
 fn injected(step: Step) -> Failed {
     Failed {
         step,
-        cause: Cause::System(Some(files::tests::INJECTED)),
+        cause: Cause::System(Some(files::hooks::INJECTED)),
     }
 }
 

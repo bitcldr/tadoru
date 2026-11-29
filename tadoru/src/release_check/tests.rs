@@ -12,7 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use outbound::Credential;
 use tadoru_core::{Proxy as ProxyAddress, ProxyKind, Release, RequestKind, Routes, Secret};
 
-use super::testing::{Asked, Authority, FakeFeed, Lookups, Reply};
+use super::hooks::Lookups;
+use super::testing::{Asked, Authority, FakeFeed, Reply};
 use crate::release_check::{Failure, Feed, Gate, Way};
 
 /// The name of the fake feed, which the fake proxies map and the fixture can map.

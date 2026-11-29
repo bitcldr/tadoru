@@ -17,9 +17,9 @@ use tadoru_core::{ProxyKind, Routes, Version};
 use tokio::time::Instant;
 
 use super::*;
+use crate::release_check::hooks::{Lookups, Probe};
 use crate::release_check::testing::{
-    Act, Asked, Authority, BOUND, FakeFeed, Lookups, Probe, Proxy, Reply, full_page, json as body,
-    releases,
+    Act, Asked, Authority, BOUND, FakeFeed, Proxy, Reply, full_page, json as body, releases,
 };
 use crate::release_check::{Draws, Feed, Parts, ReleaseCheck, Source, Wall};
 
