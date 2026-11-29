@@ -61,8 +61,10 @@ The upgrade to this build runs these steps, in this order:
 An hour that the server counted before the upgrade has none of the three lists. It has no bands of
 time either. They come with the next new row of that hour.
 
-On a test machine with a network disk, a full log of 450 MiB took 42 seconds to be ready at its
-first start. That time includes the give-back of the pages that the copy freed.
+On a test machine with a network disk, a full log of 450 MiB took 43 to 57 seconds to be ready at
+its first start, and 45 seconds in the middle of five runs. That time includes the check of the
+whole file and the give-back of the pages that the copy freed. The file was in the memory of the
+system. A file that the system must first read from the disk takes longer.
 Meanwhile 4096 rows wait. A server that answers more than about 100 queries a second loses some
 of them, and counts them.
 
@@ -1073,11 +1075,29 @@ the same machine, at a load average of 15 to 23. The file was over its size, and
 as real names do. With both indexes, the log wrote 383 of 1,000 queries a second. Without them it
 kept every row, with a fold in the trial.
 
-The target of the server is 100,000 cached queries a second. On the disk the query log keeps every
-row only far below that, so on a busy server run it in memory with `telemetry_storage = "memory"`.
-A full measure on a quiet machine gives the highest rate that it keeps.
+A full measure of this build ran on the same machine while no test ran beside it, at a load average
+of 0.3 to 3.2. The file was full: its size was set 4 MiB under its data, at 544 to 567 MiB, a little
+over the default `retention_mib`. So the prune by size ran from the start. Each trial ran for 390
+seconds. The figures at 1,500, 1,750 and 12,000 queries a second held in 3 trials of 3, and the
+others are of one trial.
+
+- On the disk, the log kept every row and its hourly counts at 1,500 queries a second. At 1,750 a
+  second it dropped about 7 percent of the rows. The build before kept every row only at 250 a
+  second, and dropped some at 500.
+- On a tmpfs, the log kept every row at 12,000 queries a second. In one trial at 16,000 a second it
+  dropped about 8 percent. But from 3,000 a second up, the fold of the hour stopped at the room of
+  its write-ahead log, so the counts of that hour waited until the rate fell.
+
+The tmpfs figures are of the file on a tmpfs, with the writer as on the disk. A log with
+`telemetry_storage = "memory"` takes 256 rows a turn and has a guard of memory, and it was not
+measured.
+
+The target of the server is 100,000 cached queries a second. The query log keeps every row only
+far below that: up to about 1,500 queries a second on the disk of that machine, and about 12,000 on
+a tmpfs. On a busy server run it in memory with `telemetry_storage = "memory"`, or keep one
+question in N as a row with `keep_one_row_in`.
 
 You see the dropped rows in `dns_querylog_dropped_total{reason="queue_full"}`, and a read of a
 range says how many rows it dropped. If that counter grows on a busy server, run the log in memory
-with `telemetry_storage = "memory"`. In the first measure above, the log on a tmpfs kept every row
-up to 2,000 queries a second.
+with `telemetry_storage = "memory"`, or raise `keep_one_row_in`. In the full measure above, the log
+on a tmpfs kept every row up to 12,000 queries a second.
