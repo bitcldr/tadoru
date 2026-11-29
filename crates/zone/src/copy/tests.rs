@@ -613,7 +613,8 @@ fn two_dname_records_at_one_name_refuse_a_copy() {
 }
 
 /// Two SOA records below the apex: the refusal names the first in canonical order, in every order
-/// of the transfer.
+/// of the transfer. `aa` comes before `b` in canonical order, and after it where a label is read
+/// with its length first.
 #[test]
 fn a_misplaced_soa_is_named_the_same_in_any_order() {
     let soa_at = |owner: &str| {
@@ -622,7 +623,7 @@ fn a_misplaced_soa_is_named_the_same_in_any_order() {
         soa
     };
     let base = records("");
-    for misplaced in [[soa_at("b"), soa_at("a")], [soa_at("a"), soa_at("b")]] {
+    for misplaced in [[soa_at("b"), soa_at("aa")], [soa_at("aa"), soa_at("b")]] {
         for front in [true, false] {
             let held: Vec<Record<'static>> = match front {
                 true => misplaced.iter().cloned().chain(base.clone()).collect(),
@@ -633,7 +634,7 @@ fn a_misplaced_soa_is_named_the_same_in_any_order() {
                 Err(CopyError::Zone(ZoneError::SoaPlace {
                     id: id(),
                     apex: apex(),
-                    name: name("a.home.arpa"),
+                    name: name("aa.home.arpa"),
                 }))
             );
         }
