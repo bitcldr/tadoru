@@ -5,15 +5,12 @@
 //! write handle until its own exec, and a run of the script then fails with "text file busy"
 //! (ETXTBSY) whatever a rename did. Once one run starts, no copy is open any more, so no later run
 //! can hit it. The probe run must not do what the script does: a script written here ends at once
-//! when its environment has `TADORU_PROBE`, and a program that is not a script is run with
-//! `--version` and must tolerate that.
+//! when its environment has `TADORU_PROBE`.
 
 #![allow(clippy::expect_used)]
 
 use std::path::Path;
 use std::time::{Duration, Instant};
-
-const TEXT_FILE_BUSY: i32 = 26;
 
 /// The variable that makes a script written by `write_script` end at once.
 const PROBE: &str = "TADORU_PROBE";
@@ -28,9 +25,12 @@ pub fn wait_until_runnable(path: &Path) {
             .stdin(std::process::Stdio::null())
             .output()
         {
-            Err(error)
-                if error.raw_os_error() == Some(TEXT_FILE_BUSY) && Instant::now() < give_up =>
-            {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                assert!(
+                    Instant::now() < give_up,
+                    "still busy after 30 s: {}",
+                    path.display()
+                );
                 std::thread::sleep(Duration::from_millis(1));
             }
             _ => return,

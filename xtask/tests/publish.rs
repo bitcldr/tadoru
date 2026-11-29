@@ -5,7 +5,6 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 #[path = "../src/runnable.rs"]
-#[allow(dead_code)]
 mod runnable;
 
 use std::path::Path;

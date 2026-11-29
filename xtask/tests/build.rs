@@ -10,7 +10,6 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 #[path = "../src/runnable.rs"]
-#[allow(dead_code)]
 mod runnable;
 
 use std::io::Read;
@@ -726,7 +725,7 @@ fn an_output_inside_the_checkout_or_with_files_or_another_commit_is_refused_befo
 fn a_tool_of_another_version_than_its_pin_is_refused_before_any_step() {
     let setup = setup();
     let root = setup.dir.path();
-    write(&root.join("tools/zig"), "#!/bin/sh\necho 0.15.2\n");
+    runnable::write_script(&root.join("tools/zig"), "#!/bin/sh\necho 0.15.2\n");
     let (passed, text) = build(&setup, &root.join("out"));
     assert!(
         !passed && text.contains("reports \"0.15.2\", and the release needs 0.17.0"),

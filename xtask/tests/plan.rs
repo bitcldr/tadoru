@@ -7,7 +7,6 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
 #[path = "../src/runnable.rs"]
-#[allow(dead_code)]
 mod runnable;
 
 use std::path::{Path, PathBuf};
@@ -903,7 +902,6 @@ fn a_changed_helper_is_refused() {
         std::fs::write(&helper, bytes).unwrap();
         let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
         std::fs::set_permissions(&helper, mode).unwrap();
-        runnable::wait_until_runnable(&helper);
         helper
     };
     assert!(
