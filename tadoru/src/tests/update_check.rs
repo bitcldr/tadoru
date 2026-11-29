@@ -184,14 +184,7 @@ async fn fake_feed(
 ) -> (Authority, FakeFeed, Feed) {
     let authority = Authority::new();
     let fake = FakeFeed::start(&authority, NAME, reply).await;
-    let feed = Feed::test(
-        NAME,
-        fake.port(),
-        PATH,
-        authority.roots(),
-        lookups.net(),
-        RELEASE_VERSION,
-    );
+    let feed = Feed::test(NAME, fake.port(), PATH, authority.roots(), lookups.net());
     (authority, fake, feed)
 }
 
@@ -492,15 +485,16 @@ fn a_commit_stops_the_check_before_the_routes_and_starts_it_after() {
 }
 
 /// The check that the start builds takes the way that each commit writes, and the version that
-/// this build names. Break: a way of its own with no proxy, or `CARGO_PKG_VERSION` in a build of
-/// the tests with `TADORU_RELEASE_VERSION=0.1.0-dev.1`.
+/// this build names, which the user agent of its feed names too. Break: a way of its own with no
+/// proxy, `CARGO_PKG_VERSION` in a build of the tests with `TADORU_RELEASE_VERSION=0.1.0-dev.1`,
+/// or a feed that `ReleaseCheck::new` does not give the version.
 #[test]
 fn the_check_of_the_start_takes_the_ways_of_the_run() {
     let runtime = runtime();
     let ways = outbound_ways::Ways::new(&secrets::Held::Unset);
     let check = release_check(
         runtime.handle().clone(),
-        Feed::github(rustls::RootCertStore::empty(), RELEASE_VERSION),
+        Feed::github(rustls::RootCertStore::empty()),
         &ways,
     );
     let routes = outbound_ways::proxy_routes(ProxyKind::Socks5, true);
@@ -509,6 +503,11 @@ fn the_check_of_the_start_takes_the_ways_of_the_run() {
     assert_eq!(
         check.running(),
         Version::parse(RELEASE_VERSION).ok().as_ref()
+    );
+    let request = check.feed().unwrap().request(1).unwrap();
+    assert_eq!(
+        request.headers()["user-agent"],
+        format!("tadoru/{RELEASE_VERSION}").as_str()
     );
 }
 

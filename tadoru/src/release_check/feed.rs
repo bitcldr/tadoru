@@ -169,7 +169,8 @@ pub(crate) struct Feed {
     /// The path of the list of releases, with no query.
     path: String,
     tls: TlsConnector,
-    /// `tadoru/<version>`, the one thing of the node that the request tells.
+    /// `tadoru/<version>`, the one thing of the node that the request tells. Plain `tadoru` until
+    /// [`Feed::for_version`] names the version.
     agent: String,
     net: Net,
     /// A synchronous pause of a test, after TLS and before the hand-off of the request.
@@ -179,40 +180,24 @@ pub(crate) struct Feed {
 
 impl Feed {
     /// The feed of the project, `api.github.com` on port 443, trusting `roots`: the roots of the
-    /// machine, which the client of ACME trusts too. The user agent of each request names
-    /// `version`, the version of this build.
-    pub(crate) fn github(roots: RootCertStore, version: &str) -> Self {
+    /// machine, which the client of ACME trusts too.
+    pub(crate) fn github(roots: RootCertStore) -> Self {
         Self::with(
             HOST,
             443,
             &format!("/repos/{OWNER}/{REPOSITORY}/releases"),
             roots,
             Net::System,
-            version,
         )
     }
 
     /// Another target, which only a test names: no setting can make one.
     #[cfg(test)]
-    pub(crate) fn test(
-        name: &str,
-        port: u16,
-        path: &str,
-        roots: RootCertStore,
-        net: Net,
-        version: &str,
-    ) -> Self {
-        Self::with(name, port, path, roots, net, version)
+    pub(crate) fn test(name: &str, port: u16, path: &str, roots: RootCertStore, net: Net) -> Self {
+        Self::with(name, port, path, roots, net)
     }
 
-    fn with(
-        name: &str,
-        port: u16,
-        path: &str,
-        roots: RootCertStore,
-        net: Net,
-        version: &str,
-    ) -> Self {
+    fn with(name: &str, port: u16, path: &str, roots: RootCertStore, net: Net) -> Self {
         // The provider is named, so no provider of the process is needed. The ring
         // provider has both versions that this asks for, so the fallback is never taken.
         let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -227,11 +212,18 @@ impl Feed {
             port,
             path: String::from(path),
             tls: TlsConnector::from(Arc::new(config)),
-            agent: format!("tadoru/{version}"),
+            agent: String::from("tadoru"),
             net,
             #[cfg(test)]
             pause: None,
         }
+    }
+
+    /// The feed, whose requests name `version`, the version of the build, in their user agent.
+    /// [`super::ReleaseCheck::new`] gives it the version that it checks against, so the two are one.
+    pub(crate) fn for_version(mut self, version: &str) -> Self {
+        self.agent = format!("tadoru/{version}");
+        self
     }
 
     /// The feed, with `pause` before the hand-off of each request.
@@ -333,7 +325,7 @@ impl Feed {
     }
 
     /// The request of page `page`: `GET`, with the four headers and nothing else.
-    pub(super) fn request(&self, page: u32) -> Result<hyper::Request<Empty<Bytes>>, Failure> {
+    pub(crate) fn request(&self, page: u32) -> Result<hyper::Request<Empty<Bytes>>, Failure> {
         let host = match self.port {
             443 => self.name.clone(),
             port => format!("{}:{port}", self.name),

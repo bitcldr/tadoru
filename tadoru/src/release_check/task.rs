@@ -136,10 +136,11 @@ pub(crate) struct ReleaseCheck {
 }
 
 impl ReleaseCheck {
-    /// The check of the feed of the project on `way`, for a binary of the version `running`.
+    /// The check of the feed of the project on `way`, for a binary of the version `running`, which
+    /// the user agent of each request of `feed` names too.
     pub(crate) fn new(runtime: Handle, feed: Feed, way: Way, running: &str) -> Self {
         let parts = Parts {
-            source: Arc::new(Source::Feed(feed)),
+            source: Arc::new(Source::Feed(feed.for_version(running))),
             way,
             wall: Wall::System,
             draws: Draws::Random,
@@ -279,6 +280,15 @@ impl ReleaseCheck {
     #[cfg(test)]
     pub(crate) fn routes(&self) -> Arc<tadoru_core::Routes> {
         self.parts.way.routes()
+    }
+
+    /// The feed that the check asks, for a test of the wiring of the start: `None` for a script.
+    #[cfg(test)]
+    pub(crate) fn feed(&self) -> Option<&Feed> {
+        match &*self.parts.source {
+            Source::Feed(feed) => Some(feed),
+            Source::Script(_) => None,
+        }
     }
 
     /// The running version that the check compares with, for a test of the wiring of the start.

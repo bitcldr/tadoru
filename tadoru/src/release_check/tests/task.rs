@@ -728,7 +728,7 @@ async fn a_date_of_retry_after_reads_the_wall_clock_of_the_task() {
 #[tokio::test]
 async fn the_check_of_the_project_starts_off() {
     let way = Way::new(Routes::direct(), None);
-    let feed = Feed::github(tokio_rustls::rustls::RootCertStore::empty(), RUNNING);
+    let feed = Feed::github(tokio_rustls::rustls::RootCertStore::empty());
     let check = ReleaseCheck::new(tokio::runtime::Handle::current(), feed, way, RUNNING);
     assert_eq!(*check.way().routes(), Routes::direct());
     check.apply(Some(Prereleases::Skip));

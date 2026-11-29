@@ -48,16 +48,10 @@ fn password(text: &str) -> Option<Credential> {
     Some(Credential::Password(Secret::new(text)))
 }
 
-/// A feed of the test, named [`NAME`], at the port of `fake`, with the fixture `lookups`.
+/// A feed of the test, named [`NAME`], at the port of `fake`, with the fixture `lookups`, for a
+/// build of [`VERSION`].
 fn feed_of(authority: &Authority, fake: &FakeFeed, lookups: &Arc<Lookups>) -> Feed {
-    Feed::test(
-        NAME,
-        fake.port(),
-        PATH,
-        authority.roots(),
-        lookups.net(),
-        VERSION,
-    )
+    Feed::test(NAME, fake.port(), PATH, authority.roots(), lookups.net()).for_version(VERSION)
 }
 
 /// The versions of `releases`, as text.
