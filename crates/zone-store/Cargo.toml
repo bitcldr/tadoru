@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "The files of the zones in the state root: the journal of each zone with its side files, what the stub zones learned, and the zone clock. It never names the configuration, and it holds no command and no lock of the writer that calls it."
+description = "The files of the zones in the state root: the journal of each zone with its side files, what the stub zones learned, the copy of each secondary zone and its last check, and the zone clock. It never names the configuration, and it holds no command and no lock of the writer that calls it."
 
 # Rule: never depends on `config`, and `state` never depends on it. Only `config` calls the writes of
 # a journal, under its gate or with the server stopped.
