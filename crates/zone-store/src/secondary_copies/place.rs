@@ -182,6 +182,11 @@ impl Directory {
         self.kind(name).is_some()
     }
 
+    /// Whether a directory stands at `name` in this directory, with no link followed.
+    pub(super) fn holds_directory(&self, name: &str) -> bool {
+        self.kind(name) == Some(FileType::Directory)
+    }
+
     /// What `name` is in this directory, with no link followed, where a look can say.
     fn kind(&self, name: &str) -> Option<FileType> {
         rustix::fs::statat(&self.held, name, AtFlags::SYMLINK_NOFOLLOW)

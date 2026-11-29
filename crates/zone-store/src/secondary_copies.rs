@@ -1,10 +1,612 @@
-//! The files of the copy of a secondary zone in `STATE_ROOT/zones/<zone-id>/`.
+//! The files of the copy of a secondary zone in `STATE_ROOT/zones/<zone-id>/`:
+//!
+//! - `secondary.zone`, the copy as its transfer gave it, with header lines that name its serial,
+//!   its primary, the time of its transfer and the deadline that its load set
+//!   ([`zone::copy::Copy`] writes and reads the text);
+//! - `secondary.checked`, the last check that worked, a small TOML file that each such check
+//!   writes, so the copy is not written again for a check ([`Checked`]);
+//! - the temporary file of each, `.secondary.zone.<pid>.<n>.tmp` and
+//!   `.secondary.checked.<pid>.<n>.tmp`, written and synced before its rename;
+//! - `secondary.zone.damaged`, a copy that a start could not read, moved aside for a person.
+//!
+//! A load writes the temporary file of the copy first, outside the lock of its writer, with
+//! [`stage`], and puts it in place under that lock with [`Staged::install`]: a rename and a sync of
+//! the directory. A check that worked writes `secondary.checked` with [`write_checked`]. A start
+//! reads both with [`read`]. The deadline of the copy is the `expires` of `secondary.checked`
+//! where that file names the serial of the copy and a check at or after its transfer, and else the
+//! `expires` of the header of the copy. So each deadline is one that a load or a check of this copy
+//! set, and a restart never moves it. A check of an older copy at the same serial never counts:
+//! the install of a copy and its move aside delete `secondary.checked` first.
 //!
 //! Each file of the state root opens through the held directories of [`place`]: no link is
-//! followed, nothing waits on a named pipe, and only a regular file is read.
+//! followed, nothing waits on a named pipe, and only a regular file is read. The files are node
+//! state: no cluster converges on them, no archive holds them, and the copy comes back from the
+//! primaries.
 
-// The files of a secondary, which come in the next step, are the callers of these primitives.
-#[cfg_attr(not(test), allow(dead_code))]
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use dns_proto::{Name, Serial};
+use file_io::file_error::FileError;
+use zone::ZoneId;
+use zone::copy::{Copy, CopyHeader, CopyReadError};
+
 mod place;
 
 pub use place::PlaceError;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;
+
+/// The name of the copy in the directory of its zone.
+pub const COPY: &str = zone::copy::COPY_FILE;
+
+/// The name of the last check that worked in the directory of its zone.
+pub const CHECKED: &str = "secondary.checked";
+
+/// The name of a copy that a start could not read, moved aside.
+pub const DAMAGED: &str = "secondary.zone.damaged";
+
+/// The end of the name of a directory that stood where `secondary.checked` or
+/// `secondary.zone.damaged` belongs, moved aside for a person: `secondary.checked.aside`, then
+/// `.aside.2` and on.
+pub const ASIDE: &str = "aside";
+
+/// The most names that a directory moved aside tries, past which the move is refused.
+const ASIDE_NAMES: usize = 1_000;
+
+/// The form of `secondary.checked` that this build writes and reads.
+const CHECKED_FORM: i64 = 1;
+
+/// The most octets of `secondary.checked`, which holds five short lines.
+const CHECKED_LONGEST: u64 = 64 * 1024;
+
+/// Why the copy of a secondary did not read at a start.
+#[derive(Debug, thiserror::Error)]
+pub enum CopyUnread {
+    /// The place of the copy, or a directory on the way to it.
+    #[error(transparent)]
+    Place(#[from] PlaceError),
+    /// The octets are not UTF-8.
+    #[error("{0} is not UTF-8 text")]
+    NotText(PathBuf),
+    /// The text is no copy, or its records break a rule of a copy.
+    #[error("{path}: {source}")]
+    Copy {
+        path: PathBuf,
+        #[source]
+        source: Box<CopyReadError>,
+    },
+}
+
+impl CopyUnread {
+    /// Whether what stands at the place of the copy is what failed: a file past the most text that
+    /// a copy can hold ([`Copy::MAX_TEXT`]), a text that is not UTF-8, one that is no copy, or a
+    /// directory, which no load can rename over. Such a place goes aside to
+    /// `secondary.zone.damaged` ([`set_aside`]). A place that failed otherwise, such as a link, a
+    /// read that the system refused or a file that the memory cannot hold, keeps what stands
+    /// there, and the next load renames over it.
+    pub fn damaged(&self) -> bool {
+        matches!(
+            self,
+            Self::NotText(_)
+                | Self::Copy { .. }
+                | Self::Place(PlaceError::TooLarge { .. } | PlaceError::Directory(_))
+        )
+    }
+}
+
+/// Why a `secondary.checked` that stands counts for nothing at a start.
+#[derive(Debug, thiserror::Error)]
+pub enum Unchecked {
+    /// It names another serial than the copy: a crash came between the rename of a new copy and
+    /// its check.
+    #[error("{CHECKED} names the serial {0}, not the serial of the copy")]
+    OtherSerial(Serial),
+    /// It names the serial of the copy, and a check before the transfer of the copy: a check of
+    /// an older copy at the same serial, which a hand or an older build left.
+    #[error("{CHECKED} names a check before the transfer of the copy")]
+    Before(SystemTime),
+    /// Its place did not read.
+    #[error(transparent)]
+    Place(PlaceError),
+    /// Its text did not read.
+    #[error(transparent)]
+    Invalid(FileError),
+}
+
+/// The last check of a copy that worked, as `secondary.checked` holds it: the serial that the check
+/// found, when it worked, the deadline that it set, and the primary that answered. Each time is in
+/// whole seconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    serial: Serial,
+    checked: SystemTime,
+    expires: SystemTime,
+    from: SocketAddr,
+}
+
+impl Checked {
+    /// A check of the serial `serial` that worked at `checked` and set the deadline `expires`, by
+    /// an answer of `from`. The times drop what is past their whole seconds.
+    pub fn new(serial: Serial, checked: SystemTime, expires: SystemTime, from: SocketAddr) -> Self {
+        Self {
+            serial,
+            checked: whole(checked),
+            expires: whole(expires),
+            from,
+        }
+    }
+
+    pub fn serial(&self) -> Serial {
+        self.serial
+    }
+
+    pub fn checked(&self) -> SystemTime {
+        self.checked
+    }
+
+    pub fn expires(&self) -> SystemTime {
+        self.expires
+    }
+
+    pub fn from(&self) -> SocketAddr {
+        self.from
+    }
+
+    /// The text of the file.
+    fn to_text(&self) -> String {
+        let time = file_io::moment::to_datetime;
+        format!(
+            "form = {CHECKED_FORM}\nserial = {}\nchecked = {}\nexpires = {}\nfrom = \"{}\"\n",
+            self.serial.value(),
+            time(self.checked),
+            time(self.expires),
+            self.from,
+        )
+    }
+
+    /// The check that the text of a `secondary.checked` at `path` holds: the form of this build,
+    /// and each key once, with no other key.
+    fn read(path: &Path, bytes: &[u8]) -> Result<Self, FileError> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            form: i64,
+            serial: i64,
+            checked: toml::value::Datetime,
+            expires: toml::value::Datetime,
+            from: String,
+        }
+        let invalid = |setting: &str, problem: &str| FileError::invalid(path, setting, problem);
+        let text = std::str::from_utf8(bytes).map_err(|_| invalid(CHECKED, "it is not UTF-8"))?;
+        let raw: Raw = toml::from_str(text).map_err(|_| {
+            invalid(
+                CHECKED,
+                "it is not TOML, or a key is missing, unknown or of another type",
+            )
+        })?;
+        if raw.form != CHECKED_FORM {
+            return Err(invalid("form", "this build reads the form 1 alone"));
+        }
+        let serial = u32::try_from(raw.serial)
+            .map_err(|_| invalid("serial", "a serial is from 0 to 4294967295"))?;
+        let moment = |setting: &str, datetime: &toml::value::Datetime| {
+            file_io::moment::from_datetime(datetime)
+                .map_err(|unreadable| invalid(setting, unreadable.reason()))
+        };
+        let from = raw
+            .from
+            .parse()
+            .map_err(|_| invalid("from", "it is no address with a port"))?;
+        Ok(Self::new(
+            Serial::new(serial),
+            moment("checked", &raw.checked)?,
+            moment("expires", &raw.expires)?,
+            from,
+        ))
+    }
+}
+
+/// The copy of a secondary that a start read, with its header and its deadline.
+#[derive(Debug)]
+pub struct Stored {
+    copy: Copy,
+    header: CopyHeader,
+    deadline: SystemTime,
+    unchecked: Option<Unchecked>,
+}
+
+impl Stored {
+    /// The copy, built by the rules of a copy, with the warnings of its build.
+    pub fn copy(&self) -> &Copy {
+        &self.copy
+    }
+
+    pub fn into_copy(self) -> Copy {
+        self.copy
+    }
+
+    /// The header lines of the copy.
+    pub fn header(&self) -> &CopyHeader {
+        &self.header
+    }
+
+    /// The deadline of the copy: the `expires` of `secondary.checked` where it names the serial of
+    /// the copy and a check at or after its transfer, and else the `expires` of the header.
+    pub fn deadline(&self) -> SystemTime {
+        self.deadline
+    }
+
+    /// Why a `secondary.checked` that stands counted for nothing, for a warning. `None` where it
+    /// gave the deadline or is not there.
+    pub fn unchecked(&self) -> Option<&Unchecked> {
+        self.unchecked.as_ref()
+    }
+}
+
+/// Where the copy of `id` is, under `state_root`.
+pub fn path(state_root: &Path, id: &ZoneId) -> PathBuf {
+    directory_path(state_root, id).join(COPY)
+}
+
+/// Where the last check of the copy of `id` that worked is, under `state_root`.
+pub fn checked_path(state_root: &Path, id: &ZoneId) -> PathBuf {
+    directory_path(state_root, id).join(CHECKED)
+}
+
+/// Where a copy of `id` that a start could not read goes, under `state_root`.
+pub fn damaged_path(state_root: &Path, id: &ZoneId) -> PathBuf {
+    directory_path(state_root, id).join(DAMAGED)
+}
+
+fn directory_path(state_root: &Path, id: &ZoneId) -> PathBuf {
+    state_root.join(crate::zones::DIR).join(id.as_str())
+}
+
+/// The text of a copy, written to its temporary file and synced, and not yet in place. A drop
+/// before [`Staged::install`] deletes the temporary file.
+#[derive(Debug)]
+pub struct Staged {
+    directory: place::Directory,
+    /// The name of the temporary file, until the rename takes it.
+    temporary: Option<String>,
+}
+
+/// Write the copy `copy` of the zone `id`, which the primary `from` gave in a transfer that ended
+/// at `transferred`, and whose load sets the deadline `expires`, to a temporary file in the
+/// directory of the zone, and sync it. The directories up to the zone are made where they are
+/// missing, each with a sync of the directory above it. Nothing is in place until
+/// [`Staged::install`], so a crash before it leaves the copy that stood, and a stray temporary file
+/// that [`remove_strays`] deletes.
+pub fn stage(
+    state_root: &Path,
+    id: &ZoneId,
+    copy: &Copy,
+    from: SocketAddr,
+    transferred: SystemTime,
+    expires: SystemTime,
+) -> Result<Staged, PlaceError> {
+    let directory = place::made_zone(state_root, id)?;
+    let text = copy.to_text(from, transferred, expires);
+    let length = u64::try_from(text.len()).unwrap_or(u64::MAX);
+    // The text of a copy is at most this bound, so the reader of a start takes every file that a
+    // stage writes. The check holds the writer and the reader to the same bound.
+    if length > Copy::MAX_TEXT {
+        return Err(PlaceError::TooLarge {
+            path: directory.path_of(COPY),
+            length,
+            limit: Copy::MAX_TEXT,
+        });
+    }
+    let temporary = temporary_name(COPY);
+    directory.write_temporary(&temporary, text.as_bytes())?;
+    Ok(Staged {
+        directory,
+        temporary: Some(temporary),
+    })
+}
+
+impl Staged {
+    /// The path of the temporary file.
+    pub fn path(&self) -> PathBuf {
+        self.directory
+            .path_of(self.temporary.as_deref().unwrap_or(COPY))
+    }
+
+    /// Put the copy in place: the deletion of `secondary.checked` and a sync of the directory, so
+    /// no check of the copy before it counts for this one, then the rename of the temporary file
+    /// over `secondary.zone` and a sync of the directory. A directory at `secondary.checked` goes
+    /// aside for a person ([`ASIDE`]). A failure before the rename deletes the temporary file and
+    /// leaves the copy that stood, with no check, unless its deletion is what failed: its deadline
+    /// is then the one of its load, which is no later. A sync that fails after the rename leaves the new copy in
+    /// place, and a power loss can still bring back the one before it. The caller takes each
+    /// failure as a load that failed.
+    pub fn install(mut self) -> Result<(), PlaceError> {
+        let Some(temporary) = self.temporary.take() else {
+            return Ok(());
+        };
+        let renamed =
+            without_check(&self.directory).and_then(|()| self.directory.rename(&temporary, COPY));
+        if let Err(error) = renamed {
+            self.directory.remove(&temporary).ok();
+            return Err(error);
+        }
+        self.directory.sync()
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if let Some(temporary) = self.temporary.take() {
+            self.directory.remove(&temporary).ok();
+        }
+    }
+}
+
+/// Write `checked`, the last check of the copy of `id` that worked, all of it or none of it: a
+/// temporary file, its sync, a rename over `secondary.checked` and a sync of the directory. The
+/// directories up to the zone are made where they are missing. A failure before the rename leaves
+/// the file that stood, and deletes the temporary file. A sync of the directory that fails comes
+/// after the rename, so the new file stands, and a power loss can still bring back the one before
+/// it.
+pub fn write_checked(state_root: &Path, id: &ZoneId, checked: &Checked) -> Result<(), PlaceError> {
+    let directory = place::made_zone(state_root, id)?;
+    let temporary = temporary_name(CHECKED);
+    directory.write_temporary(&temporary, checked.to_text().as_bytes())?;
+    // No file renames over a directory, so one at the name goes aside first.
+    let renamed = match directory.holds_directory(CHECKED) {
+        true => aside(&directory, CHECKED),
+        false => Ok(()),
+    }
+    .and_then(|()| directory.rename(&temporary, CHECKED));
+    if let Err(error) = renamed {
+        directory.remove(&temporary).ok();
+        return Err(error);
+    }
+    directory.sync()
+}
+
+/// The copy of the zone `id` at `apex` under `state_root`, with its header and its deadline, or
+/// `None` where there is no copy. The copy builds by the rules of a copy, so a copy that loaded
+/// with warnings loads again with them. A `secondary.checked` of another serial, or one that does
+/// not read, counts for nothing, and [`Stored::unchecked`] says why.
+///
+/// # Errors
+///
+/// The place of the copy or of a directory on the way to it, and a copy that does not read:
+/// [`CopyUnread::damaged`] says which of them go aside.
+pub fn read(
+    state_root: &Path,
+    id: &ZoneId,
+    apex: &Name<'static>,
+) -> Result<Option<Stored>, CopyUnread> {
+    let Some(directory) = place::zone(state_root, id)? else {
+        return Ok(None);
+    };
+    let Some(bytes) = directory.read(COPY, Copy::MAX_TEXT)? else {
+        return Ok(None);
+    };
+    let path = directory.path_of(COPY);
+    let text = std::str::from_utf8(&bytes).map_err(|_| CopyUnread::NotText(path.clone()))?;
+    let (header, copy) =
+        Copy::read(id.clone(), apex.clone(), text).map_err(|source| CopyUnread::Copy {
+            path,
+            source: Box::new(source),
+        })?;
+    let checked = match directory.read(CHECKED, CHECKED_LONGEST) {
+        Ok(None) => Ok(None),
+        Ok(Some(bytes)) => Checked::read(&directory.path_of(CHECKED), &bytes)
+            .map(Some)
+            .map_err(Unchecked::Invalid),
+        Err(place) => Err(Unchecked::Place(place)),
+    };
+    let (deadline, unchecked) = match checked {
+        Ok(Some(checked))
+            if checked.serial == header.serial() && checked.checked >= header.transferred() =>
+        {
+            (checked.expires, None)
+        }
+        Ok(Some(checked)) if checked.serial == header.serial() => {
+            (header.expires(), Some(Unchecked::Before(checked.checked)))
+        }
+        Ok(Some(checked)) => (
+            header.expires(),
+            Some(Unchecked::OtherSerial(checked.serial)),
+        ),
+        Ok(None) => (header.expires(), None),
+        Err(unchecked) => (header.expires(), Some(unchecked)),
+    };
+    Ok(Some(Stored {
+        copy,
+        header,
+        deadline,
+        unchecked,
+    }))
+}
+
+/// Move the copy of `id` aside to `secondary.zone.damaged`, over an older one, where a start could
+/// not read it: the deletion of `secondary.checked` and of the older one, a sync of the directory,
+/// the rename and a sync again. A directory at the copy goes aside the same way. A directory at
+/// `secondary.checked` or at `secondary.zone.damaged` goes aside for a person first ([`ASIDE`]).
+/// Whether a copy stood.
+pub fn set_aside(state_root: &Path, id: &ZoneId) -> Result<bool, PlaceError> {
+    let Some(directory) = place::zone(state_root, id)? else {
+        return Ok(false);
+    };
+    if !directory.stands(COPY) {
+        return Ok(false);
+    }
+    without_check(&directory)?;
+    cleared(&directory, DAMAGED)?;
+    match directory.rename(COPY, DAMAGED) {
+        Ok(()) => directory.sync().map(|()| true),
+        Err(PlaceError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            Ok(false)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Delete `secondary.checked` from `directory`, or move a directory at its name aside, and sync it
+/// where anything stood.
+fn without_check(directory: &place::Directory) -> Result<(), PlaceError> {
+    cleared(directory, CHECKED)
+}
+
+/// Delete the file `name` from `directory`, or move a directory at its name aside, which no
+/// deletion of a file takes, and sync `directory` where anything stood.
+fn cleared(directory: &place::Directory, name: &str) -> Result<(), PlaceError> {
+    match directory.remove(name) {
+        Ok(true) => directory.sync(),
+        Ok(false) => Ok(()),
+        Err(PlaceError::Directory(_)) => aside(directory, name),
+        Err(error) => Err(error),
+    }
+}
+
+/// Move the directory at `name` to the first free name of `<name>.aside`, `<name>.aside.2` and
+/// on, for a person, and sync `directory`. The server never reads nor deletes what it moved.
+fn aside(directory: &place::Directory, name: &str) -> Result<(), PlaceError> {
+    let free = (1..=ASIDE_NAMES)
+        .map(|at| match at {
+            1 => format!("{name}.{ASIDE}"),
+            _ => format!("{name}.{ASIDE}.{at}"),
+        })
+        .find(|kept| !directory.stands(kept))
+        .ok_or_else(|| PlaceError::Directory(directory.path_of(name)))?;
+    directory.rename(name, &free)?;
+    directory.sync()
+}
+
+/// Delete each temporary file of the files of a secondary in the directory of `id`, which a crash
+/// left, and sync the directory. Only a start calls it, before any write of its run: a staged copy
+/// of this run is a temporary file too. The names that went, in order.
+pub fn remove_strays(state_root: &Path, id: &ZoneId) -> Result<Vec<String>, PlaceError> {
+    let Some(directory) = place::zone(state_root, id)? else {
+        return Ok(Vec::new());
+    };
+    let strays: Vec<String> = directory
+        .names()?
+        .into_iter()
+        .filter(|name| stray(name))
+        .collect();
+    for name in &strays {
+        directory.remove(name)?;
+    }
+    if !strays.is_empty() {
+        directory.sync()?;
+    }
+    Ok(strays)
+}
+
+/// Delete the copy of `id`, its `secondary.checked` and each temporary file of them, and sync the
+/// directory, where the zone is no longer a secondary of the revision, so a zone made again at the
+/// id never takes a stale copy. A file that is gone is no error. A staged copy of the zone then
+/// fails its install. `secondary.zone.damaged` stays for a person. Whether anything went.
+pub fn remove(state_root: &Path, id: &ZoneId) -> Result<bool, PlaceError> {
+    let Some(directory) = place::zone(state_root, id)? else {
+        return Ok(false);
+    };
+    let mut removed = false;
+    for name in directory.names()? {
+        if name == CHECKED && directory.holds_directory(CHECKED) {
+            aside(&directory, CHECKED)?;
+        } else if name == COPY || name == CHECKED || stray(&name) {
+            removed |= directory.remove(&name)?;
+        }
+    }
+    if removed {
+        directory.sync()?;
+    }
+    Ok(removed)
+}
+
+/// What [`remove_all_but`] did: the ids whose files went, and the ids whose files could not go,
+/// each with why, both in order.
+#[derive(Debug, Default)]
+pub struct Swept {
+    removed: Vec<ZoneId>,
+    failed: Vec<(ZoneId, PlaceError)>,
+}
+
+impl Swept {
+    pub fn removed(&self) -> &[ZoneId] {
+        &self.removed
+    }
+
+    pub fn failed(&self) -> &[(ZoneId, PlaceError)] {
+        &self.failed
+    }
+}
+
+/// Delete the files of a secondary of each zone under `state_root` whose id is not in `kept`, the
+/// secondaries of the revision that a start serves, as [`remove`] does. A failure at one zone does
+/// not stop the others: it goes into [`Swept::failed`]. A name under `zones` that is not the id of
+/// a zone, a link or something that is not a directory at the name of a zone, and a directory with
+/// no file of a secondary hold nothing of this module, and are passed over.
+///
+/// # Errors
+///
+/// `zones` itself, where it does not read: a link, something that is not a directory, or a listing
+/// that fails.
+pub fn remove_all_but(state_root: &Path, kept: &BTreeSet<ZoneId>) -> Result<Swept, PlaceError> {
+    let Some(zones) = place::zones(state_root)? else {
+        return Ok(Swept::default());
+    };
+    let mut swept = Swept::default();
+    for name in zones.names()? {
+        let Ok(id) = ZoneId::new(&name) else {
+            continue;
+        };
+        if kept.contains(&id) {
+            continue;
+        }
+        match remove(state_root, &id) {
+            Ok(true) => swept.removed.push(id),
+            Ok(false) | Err(PlaceError::DirectoryLink(_) | PlaceError::NotDirectory(_)) => {}
+            Err(error) => swept.failed.push((id, error)),
+        }
+    }
+    Ok(swept)
+}
+
+/// Whether `name` is a temporary file of `secondary.zone` or of `secondary.checked`, as
+/// [`temporary_name`] makes them: `.<file>.<pid>.<n>.tmp`, each number in decimal digits.
+fn stray(name: &str) -> bool {
+    [COPY, CHECKED].iter().any(|file| {
+        name.strip_prefix('.')
+            .and_then(|rest| rest.strip_prefix(file))
+            .and_then(|rest| rest.strip_prefix('.'))
+            .and_then(|rest| rest.strip_suffix(".tmp"))
+            .and_then(|numbers| numbers.split_once('.'))
+            .is_some_and(|(pid, n)| digits(pid) && digits(n))
+    })
+}
+
+fn digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// A name for a temporary file of `file` that nothing else picks: the process and a counter, as the
+/// atomic write of the server names its own.
+fn temporary_name(file: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!(
+        ".{file}.{}.{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// `at` with what is past its whole seconds dropped, and 1970 for a time before it.
+fn whole(at: SystemTime) -> SystemTime {
+    let seconds = at
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    UNIX_EPOCH + Duration::from_secs(seconds)
+}
