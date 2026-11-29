@@ -128,7 +128,7 @@ const WRITES: &[Write] = &[
                 "a fixture: a stub file that has expired, for the start of the server",
             ),
             (
-                "tadoru/src/main.rs",
+                "tadoru/src/tests.rs",
                 "a fixture in its test module: the stub file of a start",
             ),
         ],
