@@ -664,3 +664,114 @@ fn a_journal_swapped_before_the_open_of_the_writer_is_refused() {
         .unwrap();
     assert_eq!(bytes, b"journal", "the control");
 }
+
+/// The held reader of a file of the directory of a zone, the journal or `updates.jnl.new`, refuses
+/// a pipe, a link and a socket at the place, at once and in the words of the place, and does not
+/// read the target of the link. The control: the regular file opens, syncs with its directory, and
+/// reads whole; nothing at the place opens nothing.
+/// Breaks run: open the file by its path, and the pipe waits past the deadline; take the name of
+/// the journal for `Name::New`, and the control of the new journal reads the journal.
+#[test]
+fn the_reader_refuses_a_pipe_a_link_and_a_socket_at_either_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    frozen_journal(&elsewhere, "home-arpa");
+    let target = elsewhere.join("zones/home-arpa/updates.jnl");
+    let root = dir.path().join("state");
+    let zones = root.join("zones");
+    frozen_journal(&root, "home-arpa");
+    let journal = std::fs::read(&target).unwrap();
+    for (name, file) in [
+        (super::Name::Journal, "updates.jnl"),
+        (super::Name::New, "updates.jnl.new"),
+    ] {
+        let path = zones.join("home-arpa").join(file);
+        let _ = std::fs::remove_file(&path);
+        let at = zones.clone();
+        let nothing = within_deadline(move || reader(&at, &zone("home-arpa"), name).map(|_| ()));
+        assert!(matches!(nothing, Ok(())), "{name:?}: {nothing:?}");
+        assert!(
+            reader(&zones, &zone("home-arpa"), name).unwrap().is_none(),
+            "{name:?}: nothing opens nothing"
+        );
+        for case in ["pipe", "link", "socket"] {
+            let _socket = put(case, &path, &target);
+            let at = zones.clone();
+            let refused =
+                within_deadline(move || reader(&at, &zone("home-arpa"), name).map(|_| ()))
+                    .unwrap_err();
+            match (case, &refused) {
+                ("pipe" | "socket", Unread::NotRegular(at)) | ("link", Unread::Link(at)) => {
+                    assert_eq!(at, &path, "{name:?} {case}");
+                }
+                (case, other) => panic!("{name:?} {case}: {other:?}"),
+            }
+            std::fs::remove_file(&path).unwrap();
+        }
+        std::fs::write(&path, &journal).unwrap();
+        let held = reader(&zones, &zone("home-arpa"), name).unwrap().unwrap();
+        assert_eq!(held.path(), path);
+        held.sync().unwrap();
+        let (_, bytes) = held.take().unwrap();
+        assert_eq!(bytes, journal, "{name:?}: the control reads the file whole");
+    }
+}
+
+/// The read-back of the copy of a cut opens `updates.jnl.new` held: a pipe, a link or a socket
+/// swapped in after the write fails the cut in the words of the place, and the read-back does not
+/// wait on the pipe. The control: with nothing swapped in, the cut writes its new journal, which
+/// reads as the cut.
+/// Break run: `read_back` opens the new journal by its path, and the pipe waits past the deadline.
+#[test]
+fn the_read_back_of_a_cut_refuses_a_place_swapped_in() {
+    for case in ["pipe", "link", "socket", "control"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        journal_of(&root, "home-arpa", 3);
+        let zones = root.join("zones");
+        let source = std::fs::read(zones.join("home-arpa/updates.jnl")).unwrap();
+        let (old, _) = Header::read(&source).unwrap();
+        let header = Header {
+            id: new_id(),
+            replacement: Some(zone::journal::Replacement::Cut {
+                at: 2,
+                from: old.id,
+            }),
+            ..old
+        };
+        let target = dir.path().join("a-journal");
+        std::fs::write(&target, &source).unwrap();
+        let new = zones.join("home-arpa/updates.jnl.new");
+        let shown = new.clone();
+        let id = header.id;
+        let made = within_deadline(move || {
+            let socket = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let held = std::rc::Rc::clone(&socket);
+            if case != "control" {
+                crate::journal::copy::AFTER_COPY.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(move |path: &Path| {
+                        std::fs::remove_file(path).unwrap();
+                        *held.borrow_mut() = put(case, path, &target);
+                    }));
+                });
+            }
+            let made = Journal::copy_new(&zones, &header, &source);
+            drop(socket);
+            made
+        });
+        if case == "control" {
+            made.expect("the cut writes its new journal");
+            let bytes = std::fs::read(&shown).unwrap();
+            let reading = zone::journal::read(&bytes).unwrap();
+            assert_eq!(reading.header.id, id, "the new journal holds the cut");
+            assert_eq!(reading.transactions.len(), 2, "the frames up to the cut");
+            continue;
+        }
+        let refused = made.unwrap_err();
+        assert!(
+            matches!(&refused, JournalFileError::Place { unread }
+                if matches!(unread, Unread::NotRegular(at) | Unread::Link(at) if at == &shown)),
+            "{case}: {refused:?}"
+        );
+    }
+}

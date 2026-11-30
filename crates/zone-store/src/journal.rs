@@ -145,19 +145,47 @@ pub fn open_held(zones: &Path, zone: &ZoneId) -> Result<(File, Vec<u8>), Journal
         )),
         // The failure names the step that failed: the journal, a directory above it, or the read
         // of the journal once it opened.
-        Err(held::WriterFailed::Open(held::Unread::Io { path, source })) => {
+        Err(held::WriterFailed::Open(unread)) => Err(unopened(&journal, unread)),
+        Err(held::WriterFailed::Read(held::Unread::Io { path, source })) => {
+            Err(io(&path, "read the journal", source))
+        }
+        Err(held::WriterFailed::Read(unread)) => Err(JournalFileError::Place { unread }),
+    }
+}
+
+/// The journal file of zone `zone` in its directory under `zones`, opened for reading through
+/// held directories, with no link followed and only where it is a regular file
+/// ([`held::reader`]), and not read yet: for the copy of a prune, which reads it a frame at a
+/// time.
+///
+/// # Errors
+///
+/// Those of [`open_held`].
+pub(crate) fn reader_held(zones: &Path, zone: &ZoneId) -> Result<File, JournalFileError> {
+    let journal = zones.join(zone.as_str()).join(FILE);
+    match held::reader(zones, zone, held::Name::Journal) {
+        Ok(Some(opened)) => Ok(opened.into_file()),
+        Ok(None) => Err(io(
+            &journal,
+            "open the journal",
+            std::io::Error::from(std::io::ErrorKind::NotFound),
+        )),
+        Err(unread) => Err(unopened(&journal, unread)),
+    }
+}
+
+/// The error of a held open of `journal` that failed with `unread`: a failure of the file system
+/// at the journal or at a directory above it, or a place that is not read.
+fn unopened(journal: &Path, unread: held::Unread) -> JournalFileError {
+    match unread {
+        held::Unread::Io { path, source } => {
             let doing = match path == journal {
                 true => "open the journal",
                 false => "open the directory",
             };
-            Err(io(&path, doing, source))
+            io(&path, doing, source)
         }
-        Err(held::WriterFailed::Read(held::Unread::Io { path, source })) => {
-            Err(io(&path, "read the journal", source))
-        }
-        Err(held::WriterFailed::Open(unread) | held::WriterFailed::Read(unread)) => {
-            Err(JournalFileError::Place { unread })
-        }
+        unread => JournalFileError::Place { unread },
     }
 }
 
@@ -969,7 +997,7 @@ fn set_mode(path: &Path, mode: u32) -> Result<(), JournalFileError> {
 /// Flush a directory, so the names in it are on the disk. An error here is an error: a journal
 /// whose name the disk can lose is no promise to the client that an update holds.
 fn sync_directory(directory: &Path) -> Result<(), JournalFileError> {
-    File::open(directory)
+    held::open_directory(directory)
         .and_then(|directory| directory.sync_all())
         .map_err(|source| io(directory, "sync the directory", source))
 }

@@ -3,13 +3,12 @@
 //! kept frame again, so a frame that an older build wrote past `zone::journal::MAX_FRAME` is kept
 //! too.
 
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use zone::journal::{Frames, Header, Replacement};
 
-use super::{FILE, Journal, JournalFileError, io, offset, sync_directory};
+use super::{FILE, Journal, JournalFileError, held, io, offset, sync_directory};
 
 /// The octets that the read-back of a copy compares at a time.
 const CHUNK: usize = 64 * 1024;
@@ -47,7 +46,7 @@ impl Journal {
         let path = zones.join(header.zone.as_str()).join(FILE);
         let kept = kept(&path, header, source)?;
         let mut journal = Self::create_named(zones, header, &format!("{FILE}.new"))?;
-        let written = journal.write_kept(header, kept);
+        let written = journal.write_kept(zones, header, kept);
         if written.is_err() {
             let _ = std::fs::remove_file(&journal.path);
             if let Some(directory) = journal.path.parent() {
@@ -57,8 +56,14 @@ impl Journal {
         written
     }
 
-    /// Write `kept` after the header `header` of this new journal, sync the file, and read it back.
-    fn write_kept(&mut self, header: &Header, kept: &[u8]) -> Result<(), JournalFileError> {
+    /// Write `kept` after the header `header` of this new journal in `zones`, sync the file, and
+    /// read it back.
+    fn write_kept(
+        &mut self,
+        zones: &Path,
+        header: &Header,
+        kept: &[u8],
+    ) -> Result<(), JournalFileError> {
         let path = &self.path;
         self.file
             .seek(SeekFrom::Start(self.end))
@@ -69,9 +74,7 @@ impl Journal {
         if let Some(after) = AFTER_COPY.with(|hook| hook.borrow_mut().take()) {
             after(path);
         }
-        let mut written = Vec::new();
-        header.write(&mut written);
-        read_back(path, &written, kept)
+        read_back(zones, header, path, kept)
     }
 }
 
@@ -128,11 +131,23 @@ fn kept<'a>(path: &Path, header: &Header, source: &'a [u8]) -> Result<&'a [u8], 
     source.get(start..end).ok_or_else(|| short(frames.offset()))
 }
 
-/// Read the file at `path` again, and hold it to `header`, then `kept`, octet for octet, with
-/// nothing after. The read comes from the page cache, so it checks the copy and its writes, and not
-/// the media: the checksum of each frame finds a fault of the media at the next start.
-fn read_back(path: &Path, header: &[u8], kept: &[u8]) -> Result<(), JournalFileError> {
+/// Read the new journal of the zone of `header` in `zones` again, at `path`, and hold it to
+/// `header`, then `kept`, octet for octet, with nothing after. It opens by its name again, held,
+/// so a file swapped in after the write is read and refused, and a link, a named pipe or a socket
+/// there is refused in its words and does not make the cut wait. The read comes from the page
+/// cache, so it checks the copy and its writes, and not the media: the checksum of each frame
+/// finds a fault of the media at the next start.
+fn read_back(
+    zones: &Path,
+    header: &Header,
+    path: &Path,
+    kept: &[u8],
+) -> Result<(), JournalFileError> {
     let doing = "read the new journal again";
+    let zone = &header.zone;
+    let mut written = Vec::new();
+    header.write(&mut written);
+    let header = written.as_slice();
     let unlike = || {
         io(
             path,
@@ -143,7 +158,12 @@ fn read_back(path: &Path, header: &[u8], kept: &[u8]) -> Result<(), JournalFileE
             ),
         )
     };
-    let mut file = File::open(path).map_err(|source| io(path, doing, source))?;
+    let mut file = match held::reader(zones, zone, held::Name::New) {
+        Ok(Some(new)) => new.into_file(),
+        Ok(None) => return Err(io(path, doing, std::io::ErrorKind::NotFound.into())),
+        Err(held::Unread::Io { source, .. }) => return Err(io(path, doing, source)),
+        Err(unread) => return Err(JournalFileError::Place { unread }),
+    };
     let length = file
         .metadata()
         .map_err(|source| io(path, doing, source))?

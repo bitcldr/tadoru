@@ -1,6 +1,12 @@
 //! The read of a journal file of the state root by a reader that must answer whatever stands at its
-//! place: a restore, which holds the claim of the state root while it reads, the start and its
-//! replay, the journal commands and the check of a hand edit.
+//! place: a restore, which holds the claim of the state root while it reads, the start, its scan
+//! and its replay, the journal commands, the check of a hand edit, and each reader of the running
+//! server: a checkpoint, its trigger and the gauge of the journals, a prune and its copy, the
+//! finish of a new journal and the marks of a generation. Outside this module, the code of
+//! `config` and `zone-store` that names the journal, its new journal or the copy of a prune opens
+//! such a file only to make it with `create_new`, which opens nothing that stands at the name. A
+//! test of the sources holds that by the names in each function, and so cannot see a path that a
+//! caller made. The directories on the way open with no wait ([`open_directory`]).
 //!
 //! Each read opens the state root by its path, as the server opens it, so a link at the path of the
 //! state root is followed, and two reads can meet two roots where the path moved between them. A
@@ -105,7 +111,66 @@ pub fn read(state_root: &Path, zone: &ZoneId) -> Result<Option<Vec<u8>>, Unread>
         zones: OsStr::new(crate::zones::DIR),
         shown: state_root.join(crate::zones::DIR),
     };
-    octets(os::open(&at, zone, Access::Read)?)
+    octets(os::open(&at, zone, Name::Journal, Access::Read)?)
+}
+
+/// Which file of the directory of a zone a held open takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Name {
+    /// The journal, `updates.jnl`.
+    Journal,
+    /// The new journal that a cut or a remake writes beside it, `updates.jnl.new`.
+    New,
+    /// The copy of a prune, `updates.jnl.prune`, which the prune reads again before its rename.
+    Prune,
+}
+
+impl Name {
+    /// The name of the file in the directory of its zone.
+    fn file(self) -> std::ffi::OsString {
+        match self {
+            Self::Journal => FILE.into(),
+            Self::New => format!("{FILE}.new").into(),
+            Self::Prune => super::rewrite::PRUNED.into(),
+        }
+    }
+}
+
+/// The directory at `path`, opened by its path to be synced, with no wait: where something that
+/// is not a directory stands there, such as a named pipe, the open fails at once rather than wait
+/// for a writer.
+///
+/// # Errors
+///
+/// An open that fails, and something that is not a directory at `path`.
+pub fn open_directory(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use rustix::fs::{Mode, OFlags};
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        rustix::fs::open(path, flags, Mode::empty())
+            .map(std::fs::File::from)
+            .map_err(std::io::Error::from)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::File::open(path)
+    }
+}
+
+/// The file `name` of zone `zone` in the directory `zones` of a state root, opened for reading
+/// with the look before the open and the check of the descriptor of [`read`], and not read yet:
+/// `None` where nothing stands at its place. The directory above `zones` opens by its path, and
+/// `zones`, the directory of the zone and the file each relative to the one above, with no link
+/// followed.
+///
+/// # Errors
+///
+/// A link at `zones`, at the directory of the zone or at the file; something that is not a
+/// directory where one belongs; a file that is not a regular file, or that was swapped between
+/// the look and the open; and an open that fails.
+pub fn reader(zones: &Path, zone: &ZoneId, name: Name) -> Result<Option<Held>, Unread> {
+    os::open(&Place::of_zones(zones)?, zone, name, Access::Read)
 }
 
 /// The journal file of zone `zone` in the directory `zones` of a state root, opened for reading and
@@ -138,7 +203,7 @@ pub(crate) fn open_writer(
     zone: &ZoneId,
 ) -> Result<Option<(std::fs::File, Vec<u8>)>, WriterFailed> {
     let at = Place::of_zones(zones).map_err(WriterFailed::Open)?;
-    match os::open(&at, zone, Access::Write).map_err(WriterFailed::Open)? {
+    match os::open(&at, zone, Name::Journal, Access::Write).map_err(WriterFailed::Open)? {
         Some(opened) => opened.take().map(Some).map_err(WriterFailed::Read),
         None => Ok(None),
     }
@@ -152,29 +217,67 @@ pub(crate) fn open_writer(
 ///
 /// Those of [`read`].
 pub fn read_in(zones: &Path, zone: &ZoneId) -> Result<Option<Vec<u8>>, Unread> {
-    octets(os::open(&Place::of_zones(zones)?, zone, Access::Read)?)
+    octets(reader(zones, zone, Name::Journal)?)
 }
 
 /// The octets of `opened`, or `None` where nothing was opened.
-fn octets(opened: Option<Opened>) -> Result<Option<Vec<u8>>, Unread> {
+fn octets(opened: Option<Held>) -> Result<Option<Vec<u8>>, Unread> {
     opened
         .map(|opened| opened.take().map(|(_, bytes)| bytes))
         .transpose()
 }
 
-/// A journal held open past the look and the check of its descriptor, not read yet.
-struct Opened {
+/// A file of the directory of a zone held open past the look and the check of its descriptor,
+/// and not read yet ([`reader`]).
+#[derive(Debug)]
+pub struct Held {
     file: std::fs::File,
     path: PathBuf,
     /// The length that the descriptor gave.
     length: u64,
+    /// The directory of the zone, held open, where the platform holds directories open.
+    directory: Option<std::fs::File>,
 }
 
-impl Opened {
-    /// The file with all its octets ([`whole`]), and the file standing after its last octet.
-    fn take(self) -> Result<(std::fs::File, Vec<u8>), Unread> {
+impl Held {
+    /// The path of the file, for the words of an error.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Sync the file and the directory of its zone, as a reader does that must not read a frame
+    /// from the cache alone. The directory is the one that the open held, not one found again by
+    /// its path.
+    ///
+    /// # Errors
+    ///
+    /// A sync that fails, with the path of what it synced.
+    pub fn sync(&self) -> Result<(), Unread> {
+        let failed = |path: PathBuf| move |source| Unread::Io { path, source };
+        self.file.sync_all().map_err(failed(self.path.clone()))?;
+        let directory = self.path.parent().unwrap_or(Path::new("."));
+        match &self.directory {
+            Some(held) => held.sync_all(),
+            None => open_directory(directory).and_then(|opened| opened.sync_all()),
+        }
+        .map_err(failed(directory.to_path_buf()))
+    }
+
+    /// The file with all its octets, as [`read`] reads them, and the file standing after its last
+    /// octet.
+    ///
+    /// # Errors
+    ///
+    /// A file that grew past the length of its descriptor, that the memory cannot hold, or whose
+    /// read fails.
+    pub fn take(self) -> Result<(std::fs::File, Vec<u8>), Unread> {
         let bytes = whole(&self.file, &self.path, self.length)?;
         Ok((self.file, bytes))
+    }
+
+    /// The file, at its first octet, for a reader that reads a part of it.
+    pub fn into_file(self) -> std::fs::File {
+        self.file
     }
 }
 
@@ -209,9 +312,9 @@ impl<'a> Place<'a> {
         self.shown.join(zone.as_str())
     }
 
-    /// The path of the journal of `zone`, for the words of an error.
-    fn journal(&self, zone: &ZoneId) -> PathBuf {
-        self.zone(zone).join(FILE)
+    /// The path of the file `name` of `zone`, for the words of an error.
+    fn file(&self, zone: &ZoneId, name: Name) -> PathBuf {
+        self.zone(zone).join(name.file())
     }
 }
 
@@ -294,7 +397,7 @@ mod os {
     use rustix::io::Errno;
     use zone::ZoneId;
 
-    use super::{Access, FILE, Opened, Place, Unread};
+    use super::{Access, Held, Name, Place, Unread};
 
     /// A directory below the state root: never through a link.
     const BELOW: OFlags = OFlags::RDONLY
@@ -355,10 +458,12 @@ mod os {
     pub(super) fn open(
         at: &Place<'_>,
         zone: &ZoneId,
+        name: Name,
         access: Access,
-    ) -> Result<Option<Opened>, Unread> {
-        let path = at.journal(zone);
-        let file = OsStr::new(FILE);
+    ) -> Result<Option<Held>, Unread> {
+        let path = at.file(zone, name);
+        let name = name.file();
+        let file = name.as_os_str();
         let Some(root) = root(at.above)? else {
             return Ok(None);
         };
@@ -412,10 +517,11 @@ mod os {
             rustix::fs::fcntl_setfl(&held, flags.difference(OFlags::NONBLOCK))
                 .map_err(|errno| io(path.clone(), errno))?;
         }
-        Ok(Some(Opened {
+        Ok(Some(Held {
             file: std::fs::File::from(held),
             path,
             length: u64::try_from(stat.st_size).unwrap_or(0),
+            directory: Some(std::fs::File::from(directory)),
         }))
     }
 
@@ -460,7 +566,7 @@ mod os {
 
     use zone::ZoneId;
 
-    use super::{Access, Opened, Place, Unread};
+    use super::{Access, Held, Name, Place, Unread};
 
     /// Whether a directory stands at `path`: `None` where nothing does.
     fn directory(path: PathBuf) -> Result<Option<PathBuf>, Unread> {
@@ -476,15 +582,16 @@ mod os {
     pub(super) fn open(
         at: &Place<'_>,
         zone: &ZoneId,
+        name: Name,
         access: Access,
-    ) -> Result<Option<Opened>, Unread> {
+    ) -> Result<Option<Held>, Unread> {
         if !at.above.is_dir()
             || directory(at.shown.clone())?.is_none()
             || directory(at.zone(zone))?.is_none()
         {
             return Ok(None);
         }
-        let path = at.journal(zone);
+        let path = at.file(zone, name);
         let length = match std::fs::symlink_metadata(&path) {
             Ok(found) if found.file_type().is_symlink() => return Err(Unread::Link(path)),
             Ok(found) if !found.is_file() => return Err(Unread::NotRegular(path)),
@@ -500,7 +607,12 @@ mod os {
                 path: path.clone(),
                 source,
             })?;
-        Ok(Some(Opened { file, path, length }))
+        Ok(Some(Held {
+            file,
+            path,
+            length,
+            directory: None,
+        }))
     }
 
     pub(super) fn zones(state_root: &Path) -> Result<Vec<ZoneId>, Unread> {

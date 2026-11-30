@@ -22,7 +22,7 @@ use zone::journal::{Frames, Header, HeaderReadError, Stop};
 
 use super::{
     FILE, JournalFileError, Lasting, file_mode, history_start, history_step, io, offset,
-    sync_directory,
+    reader_held, sync_directory,
 };
 
 /// The name of the copy of a prune, in the directory of its zone. It is not `updates.jnl.new`, so
@@ -63,8 +63,10 @@ pub struct Copy {
     end_offset: u64,
     /// The history of the new journal up to that frame.
     history: [u8; 32],
-    /// The journal it prunes.
+    /// The journal it prunes, for the words of an error, and the directory of the zones, which
+    /// each held open of it starts from.
     old: PathBuf,
+    zones: PathBuf,
     file: File,
     path: PathBuf,
     /// Whether the copy took the place of the journal, so its drop keeps the file.
@@ -259,9 +261,9 @@ impl Copy {
         MADE.with(|made| made.set(made.get() + 1));
         let directory = zones.join(zone.as_str());
         let old = directory.join(FILE);
-        let mut source = BufReader::new(
-            File::open(&old).map_err(|source| io(&old, "open the journal", source))?,
-        );
+        // Held, with no link followed and only where it is a regular file, as each read of the
+        // journal below, so nothing at its place makes the prune wait.
+        let mut source = BufReader::new(reader_held(zones, zone)?);
         let header = Header::read_from(&mut source).map_err(|error| match error {
             HeaderReadError::Io(source) => io(&old, "read the journal", source),
             HeaderReadError::Header(source) => JournalFileError::Header {
@@ -320,6 +322,7 @@ impl Copy {
             history: history_start(&header),
             header,
             old,
+            zones: zones.to_path_buf(),
             file,
             path,
             renamed: false,
@@ -410,7 +413,7 @@ impl Copy {
     /// the last hold parsing a tail of any length before it checked the bound.
     pub fn delta_within(&self, most: u64) -> Result<Option<Delta>, JournalFileError> {
         let old = &self.old;
-        let mut file = File::open(old).map_err(|source| io(old, "open the journal", source))?;
+        let mut file = reader_held(&self.zones, &self.zone)?;
         let ceiling = file
             .metadata()
             .map_err(|source| io(old, "measure the journal", source))?
@@ -471,7 +474,7 @@ impl Copy {
             return Err(test_failure(&self.path, "append to the copy of a prune"));
         }
         let old = &self.old;
-        let mut file = File::open(old).map_err(|source| io(old, "open the journal", source))?;
+        let mut file = reader_held(&self.zones, &self.zone)?;
         file.seek(SeekFrom::Start(self.end_offset))
             .map_err(|source| read(old, source))?;
         let mut frames = Frames::new(BufReader::new(file), self.end_offset, self.end.0)
@@ -631,10 +634,11 @@ impl Copy {
 /// check `checked` read it: the same file, with the length of that check, and the header `header`.
 /// It reads the header alone, so the last hold of the lock of the applier stays bounded by the last
 /// delta. [`Copy::check`] read the frames of the same file before. Another file, another length or
-/// another header changed. Last, the name, read with no link followed, must still give the file
-/// that the check opened, so a rename of another file over the name after the open, or a link in
-/// place of it, changed too, on a Unix target. Review found the open file checked and the name
-/// never looked at again.
+/// another header changed. The journal opens held, so a link, a named pipe or a socket at its
+/// place is refused at the open, and nothing there makes the check wait. Last, the name, read with
+/// no link followed, must still give the file that the check opened, so a rename of another file
+/// over the name after the open, or a link in place of it, changed too, on a Unix target. Review
+/// found the open file checked and the name never looked at again.
 pub fn check_renamed(
     zones: &Path,
     zone: &ZoneId,
@@ -646,7 +650,7 @@ pub fn check_renamed(
     if let Some(after) = AFTER_RENAME.with(|hook| hook.borrow_mut().take()) {
         after(&path);
     }
-    let mut file = File::open(&path).map_err(|source| io(&path, "open the journal", source))?;
+    let mut file = reader_held(zones, zone)?;
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     if let Some(after) = AFTER_RENAMED_OPEN.with(|hook| hook.borrow_mut().take()) {
         after(&path);
