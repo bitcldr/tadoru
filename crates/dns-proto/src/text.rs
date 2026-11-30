@@ -12,7 +12,7 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::{
     Algorithm, Apl, AplItem, Caa, Dhcid, DigestType, Ds, Hinfo, Name, Naptr, RData, RecordType, Rp,
-    Serial, ServiceBinding, Soa, Sshfp, SvcbError, Tlsa, TxtData, Uri,
+    Serial, ServiceBinding, Soa, Sshfp, SvcbError, Tlsa, TxtData, Uri, Zonemd,
 };
 
 /// The longest presentation text of a name: 255 octets, each written as `\DDD` at most.
@@ -154,7 +154,7 @@ impl RData<'_> {
     ///
     /// `origin` completes a relative name, and `@` stands for it. A, AAAA, NS, CNAME, PTR, SOA and
     /// TXT read here, and DNAME, DS, DHCID, MX, SRV, HINFO, RP, NAPTR, APL, CAA, TLSA, SSHFP, SVCB,
-    /// HTTPS and URI. Another type is [`TextError::NoTextForm`].
+    /// HTTPS, URI and ZONEMD. Another type is [`TextError::NoTextForm`].
     ///
     /// Every type reads from the generic form of RFC 3597 section 5 as well: `\# <length> <hex>`.
     /// The bytes go through the wire codec of the type, so `TYPE5 \# ...` is a CNAME and is held
@@ -405,6 +405,17 @@ impl RData<'_> {
                 let target = bytes_of(word(2)?, RData::MAX_LEN - 4)?;
                 Ok(RData::Uri(Uri::new(priority, weight, target)))
             }
+            // The serial, the scheme and the algorithm in decimal, then the digest in hex, in any
+            // case, which RFC 8976 section 2.3 lets a file split across words.
+            RecordType::ZONEMD => {
+                let serial = Serial::new(number_of(word(0)?)?);
+                let scheme = small_number_of::<u8>(word(1)?)?;
+                let algorithm = small_number_of::<u8>(word(2)?)?;
+                let digest = hex_of(words.get(3..).unwrap_or_default(), Zonemd::FIELDS)?;
+                Ok(RData::Zonemd(Zonemd::new(
+                    serial, scheme, algorithm, digest,
+                )))
+            }
             RecordType::CAA => {
                 count(3)?;
                 let flags = small_number_of::<u8>(word(0)?)?;
@@ -505,6 +516,7 @@ pub(crate) fn rules_broken(rdata: &RData<'_>) -> Option<&'static str> {
         RData::Sshfp(sshfp) => sshfp.rule_broken(),
         RData::Svcb(binding) | RData::Https(binding) => binding.rule_broken(),
         RData::Uri(uri) => uri.rule_broken(),
+        RData::Zonemd(zonemd) => zonemd.rule_broken(),
         _ => None,
     }
 }

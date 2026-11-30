@@ -1,1 +1,1 @@
-ns.lab.home.arpa. 300 IN A 192.168.5.2
+ns.home.arpa. 300 IN AAAA 2001:db8::1

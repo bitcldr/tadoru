@@ -1863,6 +1863,23 @@ No record holds these as data. Delete the line. Any other type with no text form
 `has no text form in this build`. Write its data in the generic form, `\#` with the length of the data
 and its bytes in hex, as `dig` prints a type it does not know.
 
+A record of type 63, ZONEMD, that a build before this one kept as bytes is refused where its data
+holds fewer than 18 bytes: 6 for the serial, the scheme and the algorithm, and a digest of 12 at
+least. Such a line comes from a hand edit, or from an update under `types = ["*"]` that the older
+build wrote into the file. The next start refuses the file too, with the same message:
+
+```
+tadoru config: ./data/config/zones/home/records.zone, line 5: the generic form holds no ZONEMD record: unexpected end of message at offset 4: needed 2 bytes, 1 available
+```
+
+| The refusal says                              | What to change                                                         |
+| --------------------------------------------- | ---------------------------------------------------------------------- |
+| `the generic form holds no ZONEMD record`     | The data holds fewer than 6 bytes. Delete the line, or write a valid ZONEMD |
+| `a ZONEMD digest holds at least 12 octets`    | Delete the line, or write the ZONEMD with its whole digest             |
+
+An update removes such a record only with a delete of the whole ZONEMD set of its name, because the
+data of one record of it does not read.
+
 ## An `;off` line that is refused
 
 A line that starts with `;off` and a space holds a record turned off. The server reads that record,

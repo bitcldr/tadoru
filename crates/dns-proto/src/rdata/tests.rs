@@ -1179,7 +1179,7 @@ fn each_payload_writes_its_master_file_form() {
             RData::Uri(Uri::new(10, 1, b"ftp://ftp1.example.com/public".to_vec())),
             r#"10 1 "ftp://ftp1.example.com/public""#,
         ),
-        // This build reads no text form of ZONEMD, so the generic form.
+        // The digest as one word of small letters, so the record takes one line.
         (
             RData::Zonemd(Zonemd::new(
                 Serial::new(2_018_031_500),
@@ -1187,7 +1187,17 @@ fn each_payload_writes_its_master_file_form() {
                 1,
                 vec![0xAB; 12],
             )),
-            r"\# 18 7848B78C0101ABABABABABABABABABABABAB",
+            "2018031500 1 1 abababababababababababab",
+        ),
+        // A digest of fewer than 12 octets has no text form that reads back, so the generic form.
+        (
+            RData::Zonemd(Zonemd::new(
+                Serial::new(2_018_031_500),
+                1,
+                1,
+                vec![0xAB; 11],
+            )),
+            r"\# 17 7848B78C0101ABABABABABABABABABABAB",
         ),
         (
             RData::Sshfp(Sshfp::new(4, 2, vec![0x0F; 32])),

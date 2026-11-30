@@ -573,6 +573,73 @@ fn a_held_type_reads_from_the_generic_form() {
     );
 }
 
+/// The ZONEMD of RFC 8976 section 2.4 reads from a zone file as the RFC writes it, over three
+/// lines inside parentheses, here with the digits of the second line in small letters, and the
+/// generic form of the same octets reads to the same record. The fields are written from the text
+/// of the RFC.
+#[test]
+fn a_zonemd_reads_over_several_lines_as_the_rfc_writes_it() {
+    let read = one("@ 86400 IN ZONEMD 2018031500 1 1 (\n\
+         \x20   FEBE3D4CE2EC2FFA4BA99D46CD69D6D29711E55217057BEE\n\
+         \x20   7eb1a7b641a47ba7fed2dd5b97ae499fafa4f22c6bd647de )");
+    assert_eq!(read.name, name("home.arpa"));
+    assert_eq!(read.ttl.seconds(), 86400);
+    let RData::Zonemd(zonemd) = &read.rdata else {
+        panic!("a ZONEMD record: {read:?}");
+    };
+    assert_eq!(zonemd.serial(), dns_proto::Serial::new(2_018_031_500));
+    assert_eq!((zonemd.scheme(), zonemd.algorithm()), (1, 1));
+    let digest: String = zonemd
+        .digest()
+        .iter()
+        .map(|octet| format!("{octet:02X}"))
+        .collect();
+    assert_eq!(
+        digest,
+        "FEBE3D4CE2EC2FFA4BA99D46CD69D6D29711E55217057BEE\
+         7EB1A7B641A47BA7FED2DD5B97AE499FAFA4F22C6BD647DE"
+    );
+    let generic = one(&format!(
+        "@ 86400 IN ZONEMD \\# 54 7848B78C0101{}",
+        digest.to_lowercase()
+    ));
+    assert_eq!(generic, read);
+}
+
+/// A ZONEMD digest of 11 octets is refused in a zone file, in the text form and in the generic
+/// form, with its line and the rule. A digest of 12 octets reads, the control.
+#[test]
+fn a_zonemd_digest_under_twelve_octets_is_refused_in_a_zone_file() {
+    let rule = Problem::BreaksRule {
+        rtype: RecordType::ZONEMD,
+        rule: "a ZONEMD digest holds at least 12 octets",
+    };
+    for line in [
+        "@ IN ZONEMD 1 1 1 000102030405060708090A",
+        "@ IN ZONEMD 1 1 1 ( 0001020304 05060708090A )",
+        "@ IN ZONEMD \\# 17 000000010101000102030405060708090A",
+    ] {
+        let refused = refusal(line);
+        assert_eq!(refused.problem, rule, "{line}");
+        assert_eq!(refused.line, 2, "{line}");
+        assert!(
+            refused
+                .to_string()
+                .contains("a ZONEMD digest holds at least 12 octets"),
+            "{refused}"
+        );
+    }
+    for line in [
+        "@ IN ZONEMD 1 1 1 000102030405060708090A0B",
+        "@ IN ZONEMD \\# 18 000000010101000102030405060708090A0B",
+    ] {
+        assert!(
+            matches!(one(line).rdata, RData::Zonemd(_)),
+            "the control {line}"
+        );
+    }
+}
+
 /// A NAPTR that breaks a rule of RFC 3403 is refused, and the message names the rule.
 #[test]
 fn a_naptr_that_breaks_a_rule_is_refused() {
@@ -2315,7 +2382,7 @@ fn never_panics_on_arbitrary_text() {
 const TYPES: &str = "## The types you can write";
 
 /// The count words, by how many. The page opens its types section with one of them.
-const COUNTS: [&str; 23] = [
+const COUNTS: [&str; 24] = [
     "None",
     "One",
     "Two",
@@ -2339,6 +2406,7 @@ const COUNTS: [&str; 23] = [
     "Twenty",
     "Twenty-one",
     "Twenty-two",
+    "Twenty-three",
 ];
 
 /// The manual page names every type this reader holds, in its table and in its sentence.
@@ -2662,6 +2730,12 @@ fn a_written_record_reads_back_as_the_same_record() {
             (0..32).collect::<Vec<u8>>(),
         )),
         RData::Dhcid(dns_proto::Dhcid::new((0..35).collect::<Vec<u8>>())),
+        RData::Zonemd(dns_proto::Zonemd::new(
+            dns_proto::Serial::new(u32::MAX),
+            240,
+            254,
+            (0..64).collect::<Vec<u8>>(),
+        )),
         RData::Mx {
             preference: 10,
             exchange: odd.clone(),

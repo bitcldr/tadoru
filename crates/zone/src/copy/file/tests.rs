@@ -497,6 +497,93 @@ fn a_record_that_no_text_form_holds_reads_back_in_the_generic_form() {
     assert!(Zone::read(id(), apex(), &text).is_err());
 }
 
+/// A ZONEMD that a primary sends goes on the disk on one line: its text form, with the digest as
+/// one word of small letters, where the digest holds 12 octets or more, and the generic form for a
+/// digest of 11 octets and for data of 5 octets, which no text form holds. Each reads back as
+/// itself. The line of the text form reads back in a zone file too. A zone file refuses the short
+/// digest by the rule of the type, and the data of 5 octets as data that is not a ZONEMD, also
+/// under the number of the type, as an older build wrote it. The reader of a copy takes all three.
+#[test]
+fn a_zonemd_goes_on_one_line_and_a_short_one_reads_back_in_the_generic_form() {
+    let digest = "febe3d4ce2ec2ffa4ba99d46cd69d6d29711e55217057bee\
+                  7eb1a7b641a47ba7fed2dd5b97ae499fafa4f22c6bd647de";
+    let copy = copy_with(vec![
+        wire(
+            "home.arpa",
+            RecordType::ZONEMD,
+            &format!("7848B78C0101{digest}"),
+        ),
+        wire(
+            "a.home.arpa",
+            RecordType::ZONEMD,
+            "000000070101000102030405060708090A",
+        ),
+        wire("b.home.arpa", RecordType::ZONEMD, "0000000701"),
+    ])
+    .unwrap();
+    let text = copy.to_text(from(), transferred(), expires());
+    let full = format!("home.arpa. 300 IN ZONEMD 2018031500 1 1 {digest}\n");
+    let short = "a.home.arpa. 300 IN ZONEMD \\# 17 000000070101000102030405060708090A\n";
+    let opaque = "b.home.arpa. 300 IN ZONEMD \\# 5 0000000701\n";
+    for line in [full.as_str(), short, opaque] {
+        assert!(text.contains(&format!("\n{line}")), "{line:?} in {text}");
+    }
+    assert_eq!(
+        text.lines().filter(|line| line.contains("ZONEMD")).count(),
+        3,
+        "one line each: {text}"
+    );
+    let (_, read) = Copy::read(id(), apex(), &text).unwrap();
+    assert!(read.received().eq(copy.received()), "{text}");
+    assert_eq!(read, copy);
+
+    let at_apex = copy
+        .received()
+        .find(|record| record.record_type() == RecordType::ZONEMD && record.name == apex())
+        .unwrap();
+    assert!(is_record(&read_line(full.trim()).unwrap(), at_apex));
+    let base = copy_with(Vec::new())
+        .unwrap()
+        .to_text(from(), transferred(), expires());
+    assert!(Zone::read(id(), apex(), &format!("{base}{full}")).is_ok());
+    // The older build wrote the same opaque data under the number of the type.
+    let numbered = "b.home.arpa. 300 IN TYPE63 \\# 5 0000000101\n";
+    let refused = |line: &str| match Zone::read(id(), apex(), &format!("{base}{line}")).err() {
+        Some(ZoneError::Line { problem, .. }) => problem,
+        other => panic!("{line}: {other:?}"),
+    };
+    assert_eq!(
+        refused(short),
+        crate::master::Problem::BreaksRule {
+            rtype: RecordType::ZONEMD,
+            rule: "a ZONEMD digest holds at least 12 octets",
+        }
+    );
+    // The words that `manual/server/troubleshooting.md` shows for such a line.
+    for line in [opaque, numbered] {
+        assert_eq!(
+            refused(line).to_string(),
+            "the generic form holds no ZONEMD record: unexpected end of message at offset 4: \
+             needed 2 bytes, 1 available",
+            "{line}"
+        );
+        assert!(
+            matches!(
+                refused(line),
+                crate::master::Problem::NotItsType {
+                    rtype: RecordType::ZONEMD,
+                    ..
+                }
+            ),
+            "{line}"
+        );
+    }
+    for line in [short, opaque, numbered] {
+        let with = format!("{base}{line}");
+        assert!(Copy::read(id(), apex(), &with).is_ok(), "{line}");
+    }
+}
+
 /// More records that a primary can send and no text form holds, each of which a copy builds, read
 /// back as themselves: an opaque DNAME, an SVCB whose parameter runs past its end, a CAA with a NUL
 /// in its value, and a URI with no scheme.

@@ -316,6 +316,8 @@ nets     IN APL   1:192.168.0.0/16 !1:192.168.1.0/24
 svc      IN SVCB  1 svc.example.com. alpn=h2 port=8443
 ftp      IN URI   10 1 "ftp://ftp1.example.com/public"
 dh       IN DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=
+@        IN ZONEMD 2026112901 1 1 ( 000102030405060708090A0B0C0D0E0F
+                                    101112131415161718191a1b1c1d1e1f )
 10.1     IN PTR   a\;b\(c\)\@d\$e
 old      IN DNAME example.net.
 lab      IN NS    ns.lab

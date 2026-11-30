@@ -72,7 +72,7 @@ fn gives(record: &Record<'_>, line: &str) {
 
 /// The data of a record of each type of `HELD`, in octets, with the line that the record gives.
 /// The SOA gives no line, so its row holds the line of the export.
-const EACH_HELD: [(RecordType, &str, &str); 22] = [
+const EACH_HELD: [(RecordType, &str, &str); 23] = [
     (
         RecordType::SOA,
         "026E73076578616D706C65000561646D696E076578616D706C650000000007\
@@ -178,6 +178,11 @@ const EACH_HELD: [(RecordType, &str, &str); 22] = [
         RecordType::DHCID,
         "000201636FC0B8271C82825BB1AC5C41CF5351AA69B4FEBD94E8F17CDB95000DA48C40",
         "x.example. 300 IN DHCID AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=",
+    ),
+    (
+        RecordType::ZONEMD,
+        "7848B78C0101000102030405060708090A0B0C0D",
+        "x.example. 300 IN ZONEMD 2018031500 1 1 000102030405060708090a0b0c0d",
     ),
 ];
 
@@ -418,6 +423,9 @@ fn data_that_no_zone_line_reads_is_data() {
         (RecordType::SSHFP, "040201"),
         // A URI that holds no scheme.
         (RecordType::URI, "000A0001410A"),
+        // A ZONEMD digest of 11 octets, and data too short for the three fields.
+        (RecordType::ZONEMD, "000000010101000102030405060708090A"),
+        (RecordType::ZONEMD, "0000000101"),
     ] {
         let made = record(rtype, hex);
         assert_eq!(record_line(&made), Err(NotAddable::Data), "{rtype} {hex}");
@@ -506,8 +514,6 @@ fn payload_of(rtype: RecordType) -> &'static str {
         24 => "00010D020000012C0000000000000000303900AB",
         // NXT: the root as the next name, then a bitmap.
         30 => "0040",
-        // ZONEMD: a serial, the scheme and the algorithm, then a digest of 12 octets.
-        63 => "000000010101000102030405060708090A0B",
         _ => "010203",
     }
 }

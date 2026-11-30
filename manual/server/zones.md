@@ -174,7 +174,7 @@ file is not served.
 
 ## The types you can write
 
-Twenty-two: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV, HINFO, RP, NAPTR, APL, CAA, TLSA, SSHFP, SVCB, HTTPS, URI and DHCID.
+Twenty-three: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV, HINFO, RP, NAPTR, APL, CAA, TLSA, SSHFP, SVCB, HTTPS, URI, DHCID and ZONEMD.
 
 | Type  | Holds                                         | Example data                                               |
 | ----- | --------------------------------------------- | ---------------------------------------------------------- |
@@ -200,6 +200,7 @@ Twenty-two: SOA, NS, DS, A, AAAA, CNAME, DNAME, PTR, TXT, MX, SRV, HINFO, RP, NA
 | HTTPS | Where and how a browser reaches a web site               | `1 . alpn=h3,h2 ipv4hint=192.0.2.1`            |
 | URI   | A URI where a service runs, with a priority and a weight | `10 1 "ftp://ftp1.example.com/public"`         |
 | DHCID | What a DHCP server keeps beside a name it set, in base64 | `AAIBY2/AuCccgoJbsaxcQc9TUapptP69lOjxfNuVAA2kjEA=` |
+| ZONEMD | A digest of the whole zone, from its publisher, at the apex | `2018031500 1 1 FEBE3D4C...47DE`, with the whole digest |
 
 The SOA numbers are the serial, the refresh, the retry, the expiry, and the minimum, in that order.
 The refresh, the retry and the expiry are for a secondary server that copies the zone. They say how
@@ -283,6 +284,21 @@ The target of a URI record stands in quotes, as RFC 7553 writes it, and a bare t
 has no limit of 255 bytes. It is a URI. It starts with a scheme such as `https:`. It holds the
 characters of a URI alone, with `%` and two hex digits for any other byte, such as `%20` for a
 space. An empty target, or one that is no URI, is a refused revision, in either form.
+
+A ZONEMD record holds a digest of the whole zone, which the publisher of the zone puts at its apex
+(RFC 8976). Its data is the serial of the zone version that the digest covers, the scheme, the hash
+algorithm, and the digest in hex. The digest can stand in one word or several, inside parentheses
+across lines, in capitals or small letters. The scheme 1 is SIMPLE, and the algorithms 1 and 2 are
+SHA-384 and SHA-512. Any number reads. A digest of fewer than 12 bytes is a refused revision, in
+either form. The server writes the record back on one line, with the digest as one word in small
+letters. It serves the record as the file holds it, and makes no ZONEMD of its own.
+
+A build before this one kept type 63 as bytes. So a zone file, or a file that an update of such a
+build wrote, can hold a line such as `TYPE63 \# 5 0000000101`, with fewer than 18 bytes of data:
+the three numbers take 6, and the digest 12 at least. This build refuses that line, at the next start
+too, and the message names the file and the line. Delete the line, or write a valid ZONEMD in its
+place. An update removes such a record only with a delete of the whole ZONEMD set of its name.
+[Troubleshooting](troubleshooting.md#a-record-type-that-a-zone-file-refuses) has the messages.
 
 A zone can also hold ANAME records, which are not a type that travels between servers.
 [A name with the addresses of another name](#a-name-with-the-addresses-of-another-name) says what

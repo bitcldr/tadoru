@@ -28,13 +28,14 @@ pub use line::{Line, LineError, read_line, read_owner};
 ///
 /// The ones a homelab writes by hand, and the two that a delegation and a mapping need: DS beside
 /// the NS set of a cut, and DNAME. The record catalog
-/// adds the types of a real domain, such as MX, SRV and DHCID.
+/// adds the types of a real domain, such as MX, SRV and DHCID, and ZONEMD, which a zone that came
+/// from another server can hold at its apex.
 /// Any other type that is not a signer type or a
 /// meta type reads from the generic form of RFC 3597 alone, as its bytes or as the variant that
 /// `dns-proto` decodes, and its text form is refused with a message that names the
 /// generic form. TXT is in the list rather than beside it, so the reader and `manual/server/zones.md`
 /// read one list.
-pub(crate) const HELD: [RecordType; 22] = [
+pub(crate) const HELD: [RecordType; 23] = [
     RecordType::SOA,
     RecordType::NS,
     RecordType::DS,
@@ -57,6 +58,7 @@ pub(crate) const HELD: [RecordType; 22] = [
     RecordType::HTTPS,
     RecordType::URI,
     RecordType::DHCID,
+    RecordType::ZONEMD,
 ];
 
 /// Whether records of `rtype` come from signing a zone, which a zone file never holds and an update

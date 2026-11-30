@@ -369,7 +369,7 @@ fn a_dohpath_names_the_variable_dns() {
 /// One record of each type that a zone holds, in its text form: the type, a label for the seed
 /// file, and the text. The seeds of the fuzz targets `rdata_parse` and `rdata_text` come from
 /// here, the wire form of each for the first and the text for the second.
-const SAMPLES: [(RecordType, &str, &str); 23] = [
+const SAMPLES: [(RecordType, &str, &str); 24] = [
     (RecordType::A, "a", "192.0.2.1"),
     (RecordType::AAAA, "aaaa", "2001:db8::1"),
     (RecordType::NS, "ns", "ns.example.test."),
@@ -439,6 +439,12 @@ const SAMPLES: [(RecordType, &str, &str); 23] = [
         RecordType::URI,
         "uri",
         r#"10 1 "https://www.example.test/""#,
+    ),
+    (
+        RecordType::ZONEMD,
+        "zonemd",
+        "2018031500 1 1 FEBE3D4CE2EC2FFA4BA99D46CD69D6D29711E55217057BEE \
+         7EB1A7B641A47BA7FED2DD5B97AE499FAFA4F22C6BD647DE",
     ),
     (RecordType::new(65000), "generic", r"\# 4 0A000001"),
 ];
@@ -570,7 +576,7 @@ fn the_heap_bound_of_every_payload_holds_its_octets_and_a_header() {
         );
     }
     assert_eq!(
-        owning, 28,
+        owning, 29,
         "every payload but the two addresses owns octets"
     );
 }
@@ -1461,4 +1467,139 @@ fn a_type_without_a_text_form_says_so() {
 fn a_decimal_escape_past_255_is_refused() {
     let refused = RData::from_text(RecordType::TXT, &[Word::new(r"\256", true)], &origin());
     assert!(matches!(refused, Err(TextError::BadName { .. })));
+}
+
+/// The digest of the ZONEMD record of RFC 8976 section 2.4, as the RFC prints it on two lines.
+const ZONEMD_DIGEST: [&str; 2] = [
+    "FEBE3D4CE2EC2FFA4BA99D46CD69D6D29711E55217057BEE",
+    "7EB1A7B641A47BA7FED2DD5B97AE499FAFA4F22C6BD647DE",
+];
+
+/// The text of RFC 8976 section 2.4 reads into the record of the RFC, with its digest split
+/// across words as the RFC splits it, in capitals, in small letters and in both. The writer gives
+/// the three numbers and one word of small letters, which reads back.
+#[test]
+fn the_zonemd_of_rfc_8976_reads_from_its_text_form() {
+    let digest: Vec<u8> = ZONEMD_DIGEST
+        .concat()
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(core::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect();
+    let want = RData::Zonemd(Zonemd::new(Serial::new(2_018_031_500), 1, 1, digest));
+    let [first, second] = ZONEMD_DIGEST;
+    for text in [
+        format!("2018031500 1 1 {first} {second}"),
+        format!("2018031500 1 1 {}", ZONEMD_DIGEST.concat().to_lowercase()),
+        format!("2018031500 1 1 {} {second}", first.to_lowercase()),
+        format!("2018031500 1 1 {first}{}", second.to_lowercase()),
+    ] {
+        assert_eq!(read(RecordType::ZONEMD, &text), want, "{text}");
+    }
+    let written = want.to_string();
+    assert_eq!(
+        written,
+        format!("2018031500 1 1 {}", ZONEMD_DIGEST.concat().to_lowercase())
+    );
+    assert_eq!(
+        written.split(' ').count(),
+        4,
+        "one word of digest: {written}"
+    );
+    round_trip(RecordType::ZONEMD, &written);
+    // A private scheme and algorithm, and the serial at its top, read as any numbers do.
+    round_trip(
+        RecordType::ZONEMD,
+        "4294967295 240 254 000102030405060708090a0b",
+    );
+}
+
+/// A digest of fewer than 12 octets is refused in both forms, with the words of the rule, and
+/// one of 12 reads, the control. So the generic form cannot step around the rule.
+#[test]
+fn a_zonemd_digest_under_twelve_octets_is_refused_in_both_forms() {
+    let short = RData::from_text(
+        RecordType::ZONEMD,
+        &words("1 1 1 000102030405060708090A"),
+        &origin(),
+    )
+    .unwrap_err();
+    let rule = TextError::BreaksRule {
+        rtype: RecordType::ZONEMD,
+        rule: "a ZONEMD digest holds at least 12 octets",
+    };
+    assert_eq!(short, rule);
+    assert!(
+        short
+            .to_string()
+            .contains("a ZONEMD digest holds at least 12 octets"),
+        "{short}"
+    );
+    assert_eq!(
+        RData::from_text(RecordType::ZONEMD, &words("1 1 1"), &origin()),
+        Err(rule.clone()),
+        "no digest at all"
+    );
+    assert_eq!(
+        RData::from_text(
+            RecordType::ZONEMD,
+            &words(r"\# 17 0000000101010001020304050607 08090A"),
+            &origin()
+        ),
+        Err(rule)
+    );
+    assert!(
+        RData::from_text(
+            RecordType::ZONEMD,
+            &words("1 1 1 000102030405060708090A0B"),
+            &origin()
+        )
+        .is_ok()
+    );
+    assert!(
+        RData::from_text(
+            RecordType::ZONEMD,
+            &words(r"\# 18 000000010101000102030405060708090A0B"),
+            &origin()
+        )
+        .is_ok()
+    );
+}
+
+/// A ZONEMD whose words are too few, or whose numbers do not fit, is refused, and so is a digest
+/// that is not hex. A short digest from the wire, which no text form holds, writes the generic
+/// form, which carries it.
+#[test]
+fn a_zonemd_that_does_not_read_is_refused_and_a_short_one_writes_the_generic_form() {
+    let refused = |text: &str| RData::from_text(RecordType::ZONEMD, &words(text), &origin());
+    assert_eq!(
+        refused("1 1"),
+        Err(TextError::MissingWords {
+            rtype: RecordType::ZONEMD
+        })
+    );
+    for text in [
+        "4294967296 1 1 000102030405060708090A0B",
+        "1 256 1 000102030405060708090A0B",
+        "1 1 256 000102030405060708090A0B",
+        "-1 1 1 000102030405060708090A0B",
+    ] {
+        assert!(
+            matches!(refused(text), Err(TextError::BadNumber { .. })),
+            "{text}"
+        );
+    }
+    assert!(matches!(
+        refused("1 1 1 000102030405060708090A0BXY"),
+        Err(TextError::BadHex { .. })
+    ));
+    assert!(matches!(
+        refused("1 1 1 000102030405060708090A0B0"),
+        Err(TextError::BadHex { .. })
+    ));
+    let short = RData::Zonemd(Zonemd::new(Serial::new(1), 1, 1, vec![0xAB; 11]));
+    assert_eq!(
+        short.to_string(),
+        r"\# 17 000000010101ABABABABABABABABABABAB"
+    );
 }

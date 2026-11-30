@@ -503,9 +503,10 @@ impl fmt::Display for RData<'_> {
             Self::Sshfp(sshfp) => write!(f, "{sshfp}"),
             Self::Svcb(binding) | Self::Https(binding) => write!(f, "{binding}"),
             Self::Uri(uri) => write!(f, "{uri}"),
-            // This build reads no text form of ZONEMD, so the record writes the generic form,
-            // which reads back through its wire codec.
-            Self::Zonemd(_) => write_generic(f, self),
+            // A digest of fewer than 12 octets has no text form that reads back, so the record
+            // writes the generic form, which carries it.
+            Self::Zonemd(zonemd) if zonemd.rule_broken().is_some() => write_generic(f, self),
+            Self::Zonemd(zonemd) => write!(f, "{zonemd}"),
             Self::Unknown(unknown) => write_hex_generic(f, unknown.data()),
         }
     }
