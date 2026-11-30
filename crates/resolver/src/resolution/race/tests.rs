@@ -1237,7 +1237,19 @@ mod racing {
         let c = server(answer(3), 0).await;
         let upstreams = [a.address, b.address, c.address].map(|at| Upstream::udp([at]));
         let health = sampled(&upstreams);
-        let resolution = resolving(UpstreamClient::new(), 2, 0);
+        // The timeout of an attempt is far past any stall of a loaded machine: a member that
+        // timed out would end as a failure, and the pair would end without B.
+        let patient = |retries| {
+            Resolution::new(
+                UpstreamClient::new().with_timeout(Duration::from_secs(60)),
+                RetryPolicy {
+                    deadline: Duration::from_secs(120),
+                    max_retries: retries,
+                    backoff: Duration::ZERO,
+                },
+            )
+        };
+        let resolution = patient(2);
         let request = Request::new(question());
         let mut path = Path::off();
         let mut race = resolution
@@ -1256,7 +1268,11 @@ mod racing {
                 .await
                 .is_err()
         );
-        tokio::time::sleep(Duration::from_millis(80)).await;
+        // Both replies must have left their servers before the race is polled again, so A and B
+        // complete together whatever the clock does. The race is not polled while the test waits.
+        for server in [&a, &b] {
+            server.until(|seen| seen.replied >= 1).await;
+        }
         assert_eq!(every_candidate(&mut race).await, [2]);
         assert_eq!(c.counts(), (0, 0), "no new pair while B waited to be ended");
         assert_eq!(
@@ -1269,7 +1285,7 @@ mod racing {
         let b = server(Act::Code(Rcode::SERVFAIL), 0).await;
         let upstreams = [Upstream::udp([a.address]), Upstream::udp([b.address])];
         let health = sampled(&upstreams);
-        let resolution = resolving(UpstreamClient::new(), 3, 0);
+        let resolution = patient(3);
         let mut race = resolution
             .race(
                 &request,
