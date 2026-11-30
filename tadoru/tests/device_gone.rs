@@ -1,6 +1,6 @@
 //! The server warns where the device of a listener that it serves is gone,
 //! and its health says so. The
-//! unit tests of `tadoru/src/listeners/device/tests.rs` hold the pass and the watch. This test
+//! unit tests of `crates/front/src/listeners/device/tests.rs` hold the pass and the watch. This test
 //! holds the wiring in `start` that runs the watch and hands its report to the API: the binary
 //! runs in a user and network namespace of its own, with a dummy device, and the test deletes that
 //! device.

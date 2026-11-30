@@ -8,7 +8,7 @@
 //! key under RC2 (rule 8). It decrypts each safe and each key. Then it judges the bags: no bag of
 //! another type (rule 11), one key (rule 9), and the chain ordered by the names (rule 10). It hands
 //! on the chain and the key. The reader does no IO, and it judges no certificate:
-//! `tadoru/src/certificates.rs` does that.
+//! `crates/front/src/certificates.rs` does that.
 //!
 //! **The order.** A preflight reads the values of the MAC, the count and type of each safe, the
 //! scheme, salt and iterations of each encrypted safe, and the bags of each plain safe with the

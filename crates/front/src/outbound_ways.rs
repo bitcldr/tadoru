@@ -12,7 +12,7 @@
 //! The start makes it from the book that `secrets::open` read, before the first revision applies.
 //! Each commit of a revision writes the routes ([`Ways::set_routes`]), before any task of the run
 //! wakes to it, and the secret task writes the password at each change of it
-//! ([`Ways::set_password`]), before the change answers. So no handle is written at a spawn alone.
+//! (`Ways::set_password`), before the change answers. So no handle is written at a spawn alone.
 
 use std::sync::Arc;
 

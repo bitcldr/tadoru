@@ -736,8 +736,8 @@ fn the_stored_words_of_a_refusal_name_no_root_after_the_data_moves() {
     std::fs::create_dir_all(&before).unwrap();
     let roots = roots_of_path(&before);
     crate::prepare(&roots).unwrap();
-    // The words of the check of the binary for certificate settings that name each root
-    // itself, and a sibling of a root, as `tadoru/src/certificates.rs` words them.
+    // The words of the check of `front` for certificate settings that name each root
+    // itself, and a sibling of a root, as `crates/front/src/certificates.rs` words them.
     let named = [
         roots.config.path.display().to_string(),
         roots.state.path.display().to_string(),

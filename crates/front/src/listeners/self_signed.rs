@@ -8,7 +8,7 @@
 //! - The commit, under the publishing mutex and the slots, only tries the flock. Where the try
 //!   fails, or the commit of the store fails, the generation waits in the slots as `Deferred`, and
 //!   the renewal task commits it, with the flock taken before the slots.
-//! - Every path ends in [`Listeners::settle`]: the slots serve the generation that the durable
+//! - Every path ends in [`settle`]: the slots serve the generation that the durable
 //!   `current` names, so no path serves an older one than the store.
 //!
 //! The lock order is that of the store: the flock, the publishing mutex, the slots, the mutex of

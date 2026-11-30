@@ -1,6 +1,6 @@
 //! The judgment of the bags of a file, after the MAC and every decryption: no bag of another type
 //! (rule 11), one key (rule 9), and the chain ordered by the names of its certificates (rule 10). No
-//! signature is checked: the judge of `tadoru/src/certificates.rs` and the client do that.
+//! signature is checked: the judge of `crates/front/src/certificates.rs` and the client do that.
 //!
 //! **The names.** Each certificate is read in place with the reader of `der`, and its issuer and its
 //! subject are kept as the bytes of the file. No SET of a name is decoded, sorted or

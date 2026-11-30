@@ -378,7 +378,7 @@ fn report_of<'a>(entries: impl Iterator<Item = &'a DeviceFault>) -> Vec<DeviceFa
     report
 }
 
-/// Watch the devices of the served listeners: one pass every [`DEVICE_PERIOD`], the first one
+/// Watch the devices of the served listeners: one pass every `DEVICE_PERIOD`, the first one
 /// period after the start, on the blocking pool, because a read of the kernel has no bound on its
 /// time. One pass at a time. A pass that fails writes an error, and the watch
 /// goes on. The watch holds the listeners and no socket, and it ends with the runtime.

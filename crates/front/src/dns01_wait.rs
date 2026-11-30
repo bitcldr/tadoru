@@ -1,4 +1,4 @@
-//! The binary's end of the wait for the name servers of a DNS-01 record: the name servers of a zone
+//! The server's end of the wait for the name servers of a DNS-01 record: the name servers of a zone
 //! with their addresses, and the probe of one address.
 //!
 //! The names of the NS set at the apex resolve through the internal path of the flattening task,

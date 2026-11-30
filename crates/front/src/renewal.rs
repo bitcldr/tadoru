@@ -755,7 +755,7 @@ mod tests {
         );
     }
 
-    /// The sinks of the binary over `manager` and `live`, with no listener: the place and the
+    /// The sinks of the server over `manager` and `live`, with no listener: the place and the
     /// channel of DNS-01 records, and tables and a publisher that do nothing.
     fn sinks_of(manager: &Arc<ConfigManager>, live: &Arc<Live>) -> acme::run::Sinks {
         acme::run::Sinks {

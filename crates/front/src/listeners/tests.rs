@@ -451,7 +451,7 @@ async fn a_revision_without_files_forgets_the_certificate() {
 }
 
 /// A revision that drops the files and the TLS addresses shows no stored session: the gauges
-/// of DoT and DoH go to 0, as after a clear. Other tests of this binary serve stores of their
+/// of DoT and DoH go to 0, as after a clear. Other tests of this crate serve stores of their
 /// own at the same time and can take the place of this one, so the test puts a count in its
 /// gauges by hand, as a stored session would, rather than through a handshake.
 #[tokio::test]

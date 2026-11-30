@@ -13,8 +13,8 @@
 //! configuration, which can fail, and the commit swaps one pointer that every TLS listener reads
 //! per handshake.
 //!
-//! This lives in the binary because the binary owns the runtime and because
-//! `config` must not depend on `server`.
+//! This lives in `front` and not in `config`, because `config` must not depend on `server`. The
+//! binary owns the runtime and hands its handle in.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

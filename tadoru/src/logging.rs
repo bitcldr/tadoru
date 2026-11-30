@@ -796,8 +796,9 @@ impl Log {
 /// Keep a second subscriber registered for the whole run of the tests, once. Every capture of a
 /// test of this binary that reads a log calls it first: `logged_as`, `Captured` of this file,
 /// `capture` of `logging/file/tests.rs`, `log_in` of `logging/zone/tests.rs`, the two pipe captures
-/// and `wait_for_warns_once_and_waits_on` of `main.rs`. The captures of `listeners.rs`, and
-/// `aname::testing::Kept` of the crate `tasks`, hold a second subscriber of their own.
+/// and `wait_for_warns_once_and_waits_on` of `main.rs`. `aname::testing::Kept` of the crate
+/// `tasks` holds a second subscriber of its own. The captures of the listeners run in the tests of
+/// the crate `front`, another process.
 ///
 /// `tracing` keeps one interest per log line for the whole process. Where one subscriber alone is
 /// registered, the first thread that meets a line decides that interest by its own subscriber. A

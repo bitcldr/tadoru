@@ -299,7 +299,7 @@ test("the help of a refused read holds with and without a certificate that serve
 
 // A certificate serves, and the password of its PKCS #12 file changes
 // while a revision lands. The server sends reload_failed with expires_at
-// and the problem PASSWORD_MOVED of tadoru/src/listeners.rs.
+// and the problem PASSWORD_MOVED of crates/front/src/listeners.rs.
 // Nothing was refused, so the help names this case too, and asks for a fix
 // only where the words name a refusal.
 test("the help of reload_failed holds for a password that waits for the next read", () => {

@@ -20,8 +20,8 @@ path = "src/main.rs"
 
 [dependencies]
 server.workspace = true
-# The ACME client: the HTTP-01 responder that the listeners bind, and the order task that the binary
-# spawns.
+# The client of ACME, which `tadoru acme` rotates the account key with, and the store of the
+# challenges of DNS-01 that `tadoru restore` holds to the ledger.
 acme.workspace = true
 pipeline.workspace = true
 cache.workspace = true
@@ -38,9 +38,7 @@ zone-store.workspace = true
 # The atomic write of the trust anchor file, its TOML dates, and the line where it stopped reading,
 # and the TOML date of the changed line of the config history that the command line prints.
 file-io.workspace = true
-# The bounded read of the trust store of the machine, for the clients of the encrypted forwarders,
-# and the reader of the PKCS #12 file of `tls_pkcs12_file`, opened with a borrowed
-# `cert_files::Password`.
+# The bounded read of the trust store of the machine, for the clients of the encrypted forwarders.
 cert-files.workspace = true
 metrics.workspace = true
 resolver.workspace = true
@@ -56,9 +54,6 @@ http-body-util.workspace = true
 # pointer the query path reads.
 blocklist-sources.workspace = true
 blocklist.workspace = true
-# `tadoru blocklist import` adds entries to `blocking.toml` and leaves the comments and the
-# layout somebody wrote, which is what a document tree is for.
-toml_edit.workspace = true
 # `trust-anchors.toml`, the RFC 5011 state of the root, which a person reads and this crate alone
 # writes. A key there is DNSKEY text, and the TTL is a DNS TTL.
 toml.workspace = true
@@ -67,34 +62,30 @@ dns-proto.workspace = true
 # The compiled sets the refresh task publishes and the query path reads. One pointer swap, read
 # without a lock.
 arc-swap.workspace = true
-sha2.workspace = true
-# The PEM of the key and of the certificate that the node makes (RFC 7468), in its store.
-base64.workspace = true
-# `raw_value`: the reader of a page of the release feed skips each element by the grammar alone, and
-# builds no tree of it.
+# `raw_value`: the reader of an answer of the routes of the secrets, for `tadoru secret` with the
+# server running, sees each field as it is, so no part of the answer is copied where nothing wipes
+# it.
 serde_json = { workspace = true, features = ["raw_value"] }
 metrics-exporter-prometheus.workspace = true
-# The certificate files of the TLS listeners: the PEM reader, the key ring signs with, the RSA bit
-# count, and the owner and mode of the opened descriptor.
+# The roots of the trust store of the machine, and the PEM reader of the certificate that
+# `tadoru zone tlsa` reads.
 rustls.workspace = true
-# The QUIC form of a TLS configuration, which a change of certificate installs on each endpoint of
-# DNS over QUIC and DNS over HTTP/3.
-quinn.workspace = true
-# The TLS stream of the update check, with ring as the workspace line says, and the connector that
-# takes it through the route of `updates`.
-tokio-rustls.workspace = true
+# The password of the outbound proxy as a request through it takes it, for `tadoru acme`.
 outbound.workspace = true
+# The random bytes of the key of a run of a command and of the epoch of the log, and the hashes of
+# `tadoru zone tlsa`.
 ring.workspace = true
 # The id of a thread in the system, which a panic message names as std does. The mode of a terminal,
 # whose echo `tadoru secret set` turns off while it reads a value, and the poll of that read, which
 # a suspend stops.
 rustix = { workspace = true, features = ["thread", "termios", "event"] }
-# The buffer of a secret of the node that is read from its file, wiped from its allocation onward.
+# The buffer of a value of `tadoru secret`, read from a terminal or a pipe, and of an answer of the
+# socket, wiped from its allocation onward.
 zeroize.workspace = true
 # The offset of the time zone of the machine, for `log_local_time` (`logging/zone.rs`).
 time.workspace = true
 thiserror.workspace = true
-# The expiry date of the leaf, for the health report and the expiry gauge.
+# The SubjectPublicKeyInfo of a certificate, which `tadoru zone tlsa` hashes.
 x509-parser.workspace = true
 # The ANAME records of each owner, which the flattening task looks up, and the local zones of the
 # tests of the designation.
@@ -104,8 +95,6 @@ tasks.workspace = true
 # The listeners with their certificates and secrets, the outbound routes, the update check, and the
 # renewal of ACME with the wait of DNS-01.
 front.workspace = true
-# Whether the leaf holds the host name and the addresses that discovery names.
-webpki.workspace = true
 
 [build-dependencies]
 # The check of `TADORU_RELEASE_VERSION`, by the rule that the release workflow reads too.
@@ -118,8 +107,6 @@ workspace = true
 # The hooks of the ring of the log, which the tests of the thread `log` hold and watch. A debug
 # build only.
 api = { workspace = true, features = ["test-support"] }
-# The small budget of the QUIC listeners, for the test of one budget across revisions.
-server = { workspace = true, features = ["test-support"] }
 # A paused clock, for the tests of the plan of the NOTIFY rounds and of its task.
 tokio = { workspace = true, features = ["io-util", "test-util"] }
 # A record of the `log` crate, for the test that the bridge to `tracing` is installed.
@@ -133,12 +120,14 @@ tempfile.workspace = true
 # A reader that holds `auth.sqlite`, for the tests of the cut of its log that a reader keeps from
 # its end.
 rusqlite.workspace = true
-# The certificates of a DNS over TLS client, for the tests that a TLS address of the listener set
-# answers.
+# The certificates of the tests of the trust store of the machine and of a backup of the
+# certificates of ACME.
 rcgen.workspace = true
-# A DNS over HTTPS request, for the test that the HTTP listeners of the set answer.
-http.workspace = true
-bytes.workspace = true
+# The digest of a list file that a test of a pending restore writes, and the hash of a style of the
+# console in the content security policy.
+sha2.workspace = true
+# The hashes of the styles of the console in the content security policy, as base64.
+base64.workspace = true
 # The signed root of `resolver::testing`, for the tests of the anchor task, the routes of a walk
 # to a server on loopback, for the test of the size that the walk offers, and a socket of a query
 # of the DNS client held open, for the tests of its permit.

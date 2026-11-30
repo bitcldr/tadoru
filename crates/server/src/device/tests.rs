@@ -1,7 +1,7 @@
 //! Tests of the device of a listening socket. The binds take `lo` and `127.0.0.1`, which every
 //! Linux host has, so they need no privilege on Linux 5.7 and later. The tests with a dummy or a
-//! VRF device are in the binary, in a network namespace of their own
-//! (`tadoru/src/listeners/device.rs`).
+//! VRF device are in the crate `front`, in a network namespace of their own
+//! (`crates/front/src/listeners/device.rs`).
 
 use std::io::Write as _;
 

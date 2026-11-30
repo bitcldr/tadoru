@@ -13,7 +13,7 @@ static LEASES: Mutex<Vec<File>> = Mutex::new(Vec::new());
 ///
 /// The ports are from 10000 to 19999. That is below the ports that the kernel gives a socket bound
 /// to port 0 (`ip_local_port_range`, from 32768 by default), so no such socket takes one. It is also
-/// below the ports from 20000 that the tests of `tadoru/src/listeners.rs` take. A port that the
+/// below the ports from 20000 that the tests of `crates/front/src/listeners.rs` take. A port that the
 /// kernel lent to a socket bound to port 0, and that the test then let go, could go to another test
 /// before the server bound it. The server ended on "Address already in use", and the test failed as
 /// a timeout, one run in 25 of `cache_snapshot` beside the other test binaries.

@@ -2,7 +2,7 @@
 //! or from its PKCS #12 file.
 //!
 //! This module reads files and judges them. It builds no TLS configuration and opens no
-//! socket, because `server` does both and reads no file. One judge, [`judge`], checks the chain
+//! socket, because `server` does both and reads no file. One judge, `judge`, checks the chain
 //! and the key of every source: the PEM files, an issuance of ACME and a PKCS #12 file. So rustls
 //! and that judge stay the only code that judges a certificate.
 //!

@@ -1,11 +1,11 @@
 //! The secrets of this node, under `secrets/node/` of the state root, and the secret task: the one
 //! writer of that directory while the server runs.
 //!
-//! [`files`] holds the checks, the read, and the order of a write and of a clear. The task takes
+//! `files` holds the checks, the read, and the order of a write and of a clear. The task takes
 //! one change at a time over a channel, runs its file work on a blocking thread, and keeps the
 //! [`SecretBook`]: each name with what it holds and its generation, which each committed change of
 //! that name moves. A value that a source of the running revision reads is tried on it first,
-//! through [`Readers`], and that source reloads after each commit, also where a sync failed.
+//! through `Readers`, and that source reloads after each commit, also where a sync failed.
 //!
 //! Nothing here keeps a value out of a core dump: a value that is held is in the memory of the
 //! process. The drop of [`Secret`] wipes a value that the process lets go.
@@ -73,7 +73,7 @@ impl Book {
 /// The book behind its lock.
 ///
 /// A reader that publishes something made from a secret, such as the certificate read from a
-/// PKCS #12 file with its password, calls [`SecretBook::while_current`] inside its own guards: the
+/// PKCS #12 file with its password, calls `SecretBook::while_current` inside its own guards: the
 /// lock of the revision first, then the slots of the certificates, then this lock. The task takes
 /// the write lock alone, with no other lock and no file work under it, only to put the next book in
 /// place. So no change of a secret comes between the check of a generation and the publish that it
