@@ -431,4 +431,124 @@ mod tests {
 
         assert_eq!(zone.digest().octets(), *hasher.finalize().as_bytes());
     }
+
+    /// The data of the ZONEMD record of RFC 8976 section 2.4: the serial 2018031500, the scheme
+    /// SIMPLE, the algorithm SHA-384, and a digest of 48 octets.
+    const ZONEMD: &str = "7848B78C0101FEBE3D4CE2EC2FFA4BA99D46CD69D6D29711E55217057BEE\
+                          7EB1A7B641A47BA7FED2DD5B97AE499FAFA4F22C6BD647DE";
+
+    fn octets(hex: &str) -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+            .collect()
+    }
+
+    fn hex(octets: &[u8]) -> String {
+        octets.iter().map(|octet| format!("{octet:02x}")).collect()
+    }
+
+    /// One record of class IN from its wire form, as a transfer gives it.
+    fn wire(owner: &str, rtype: u16, data: &[u8]) -> Record<'static> {
+        let mut bytes = Vec::new();
+        Name::from_text(owner).unwrap().write(&mut bytes);
+        bytes.extend_from_slice(&rtype.to_be_bytes());
+        bytes.extend_from_slice(&dns_proto::Class::IN.value().to_be_bytes());
+        bytes.extend_from_slice(&300u32.to_be_bytes());
+        bytes.extend_from_slice(&u16::try_from(data.len()).unwrap().to_be_bytes());
+        bytes.extend_from_slice(data);
+        Record::parse(&bytes, 0).unwrap().0.into_owned()
+    }
+
+    /// The digest of the witness and the record key of a copy stay the same for a zone that holds
+    /// records of type 63, ZONEMD: the values here were computed by the build that held the type
+    /// as opaque data, before it had a variant of its own. A changed digest at an equal serial is
+    /// a refusal of a secondary, and a changed key is another record of a set. The zone file holds
+    /// an apex ZONEMD of the RFC and one below the apex with a digest of 13 octets. The copy holds
+    /// both, and an apex record of 5 octets, too short for the three fields. The copy text that the
+    /// older build wrote names the type `TYPE63`, and it reads to the same copy.
+    #[test]
+    fn a_zonemd_record_keeps_the_digest_of_the_witness_and_the_key_of_a_copy() {
+        let below = "00000001010142424242424242424242424242";
+        let file = Zone::read(
+            ZoneId::new("home-arpa").unwrap(),
+            Name::from_text("home.arpa").unwrap(),
+            &format!(
+                "{HEAD}@ IN TYPE63 \\# 54 {ZONEMD}\nsub IN TYPE63 \\# {} {below}\n",
+                below.len() / 2
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            file.holds()
+                .filter(|record| record.record_type().value() == 63)
+                .count(),
+            2
+        );
+        assert_eq!(
+            hex(&file.digest().octets()),
+            "172da2d6821044ff871d13153a197b5cf0553ab9baf33616ca4f8e4b31bc98e0"
+        );
+
+        let records = vec![
+            wire(
+                "home.arpa",
+                6,
+                &octets(
+                    "026e7304686f6d650461727061000561646d696e04686f6d650461727061\
+                     000000000100000e100000025800093a800000012c",
+                ),
+            ),
+            wire("home.arpa", 2, &octets("026e7304686f6d65046172706100")),
+            wire("ns.home.arpa", 1, &[192, 168, 1, 2]),
+            wire("home.arpa", 63, &octets(ZONEMD)),
+            wire("home.arpa", 63, &octets("0000000101")),
+            wire("sub.home.arpa", 63, &octets(below)),
+        ];
+        let copy = crate::copy::Copy::whole(
+            ZoneId::new("home-arpa").unwrap(),
+            Name::from_text("home.arpa").unwrap(),
+            records,
+        )
+        .unwrap();
+        assert_eq!(
+            hex(&copy.zone().digest().octets()),
+            "138d32649c6202b8aa18e1d1d4dea744be171a4204bb4d390ecec69804938120"
+        );
+        let keys: Vec<(String, u16, String)> = copy
+            .received()
+            .filter(|record| record.record_type().value() == 63)
+            .map(|record| {
+                let (owner, rtype, data) = crate::record_key(record);
+                (hex(&owner), rtype.value(), hex(&data))
+            })
+            .collect();
+        let key = |owner: &str, data: &str| (owner.to_owned(), 63, data.to_owned());
+        assert_eq!(
+            keys,
+            [
+                key("0373756204686f6d650461727061", below),
+                key("04686f6d650461727061", "0000000101"),
+                key("04686f6d650461727061", &ZONEMD.to_ascii_lowercase()),
+            ]
+        );
+
+        let older = format!(
+            ";tadoru secondary copy, form 1\n;serial=1\n;from=10.0.0.53:53\n\
+             ;transferred=2026-11-29T10:00:00Z\n;expires=2026-12-06T10:00:00Z\n\
+             home.arpa. 300 IN SOA ns.home.arpa. admin.home.arpa. 1 3600 600 604800 300\n\
+             home.arpa. 300 IN NS ns.home.arpa.\nns.home.arpa. 300 IN A 192.168.1.2\n\
+             home.arpa. 300 IN TYPE63 \\# 54 {ZONEMD}\nhome.arpa. 300 IN TYPE63 \\# 5 0000000101\n\
+             sub.home.arpa. 300 IN TYPE63 \\# {} {below}\n",
+            below.len() / 2
+        );
+        let (_, read) = crate::copy::Copy::read(
+            ZoneId::new("home-arpa").unwrap(),
+            Name::from_text("home.arpa").unwrap(),
+            &older,
+        )
+        .unwrap();
+        assert!(read.received().eq(copy.received()));
+        assert_eq!(read.zone().digest(), copy.zone().digest());
+    }
 }

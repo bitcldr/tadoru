@@ -101,6 +101,9 @@ impl RecordType {
     /// The certificate or the key of a TLS server, for DANE
     /// ([RFC 6698](https://datatracker.ietf.org/doc/html/rfc6698)).
     pub const TLSA: Self = Self(52);
+    /// The digest of a zone, at its apex ([RFC 8976](https://datatracker.ietf.org/doc/html/rfc8976)).
+    /// [`RData::Zonemd`](crate::RData::Zonemd) holds the payload.
+    pub const ZONEMD: Self = Self(63);
     /// A service binding: the endpoints of a service and their parameters
     /// ([RFC 9460](https://datatracker.ietf.org/doc/html/rfc9460) section 2).
     /// [`ServiceBinding`](crate::ServiceBinding) reads and writes the payload, which rides as
@@ -172,7 +175,7 @@ impl RecordType {
 /// One table, read by [`RecordType::fmt`] and by [`RecordType::parse`]. Two lists would be
 /// two places to add a type, and a type in one of them is a name that prints and does not
 /// read back.
-const NAMED: [(RecordType, &str); 41] = [
+const NAMED: [(RecordType, &str); 42] = [
     (RecordType::A, "A"),
     (RecordType::NS, "NS"),
     (RecordType::MD, "MD"),
@@ -203,6 +206,7 @@ const NAMED: [(RecordType, &str); 41] = [
     (RecordType::NSEC3, "NSEC3"),
     (RecordType::NSEC3PARAM, "NSEC3PARAM"),
     (RecordType::TLSA, "TLSA"),
+    (RecordType::ZONEMD, "ZONEMD"),
     (RecordType::SVCB, "SVCB"),
     (RecordType::HTTPS, "HTTPS"),
     (RecordType::TKEY, "TKEY"),
@@ -315,6 +319,7 @@ mod tests {
         assert_eq!(RecordType::TLSA.value(), 52);
         assert_eq!(RecordType::URI.value(), 256);
         assert_eq!(RecordType::CAA.value(), 257);
+        assert_eq!(RecordType::ZONEMD.value(), 63);
     }
 
     #[test]
@@ -422,6 +427,7 @@ mod tests {
             (RecordType::TLSA, "TLSA"),
             (RecordType::URI, "URI"),
             (RecordType::CAA, "CAA"),
+            (RecordType::ZONEMD, "ZONEMD"),
         ];
         assert_eq!(named.len(), NAMED.len(), "a type gained or lost a name");
         for (qtype, name) in named {
@@ -435,7 +441,7 @@ mod tests {
     /// The numbers here are ones no name in `NAMED` holds, so the fallback is what answers.
     #[test]
     fn a_type_with_no_name_is_a_number() {
-        for value in [0, 10, 11, 18, 66, 65_535] {
+        for value in [0, 10, 11, 18, 62, 66, 65_535] {
             let qtype = RecordType::new(value);
             assert_eq!(qtype.to_string(), format!("TYPE{value}"));
             assert_eq!(RecordType::parse(&format!("TYPE{value}")), Some(qtype));

@@ -114,7 +114,8 @@ impl RData<'_> {
             Self::Nsec3Param(param) => param.write(out),
             Self::Dhcid(dhcid) => out.extend_from_slice(dhcid.data()),
             // The target of SVCB and HTTPS is off the list of RFC 4034 section 6.2, so it keeps its
-            // case, as it did while the types had no variant.
+            // case, as it did while the types had no variant. ZONEMD holds no name, so its canonical
+            // data is its octets as they came, as while it had no variant.
             Self::Hinfo(_)
             | Self::Apl(_)
             | Self::Caa(_)
@@ -122,7 +123,8 @@ impl RData<'_> {
             | Self::Sshfp(_)
             | Self::Svcb(_)
             | Self::Https(_)
-            | Self::Uri(_) => self.write(out),
+            | Self::Uri(_)
+            | Self::Zonemd(_) => self.write(out),
             // RP folds both names: it is on the list of RFC 4034 section 6.2, which RFC 6840
             // section 5.1 keeps.
             Self::Rp(rp) => {

@@ -968,19 +968,39 @@ fn a_first_word_names_an_owner_where_it_can_be_nothing_else() {
     assert!(!names_an_owner(&Word::new(String::from("www"), true)));
 }
 
+/// The names of types that `dns-proto` learned after the type words froze. Each reads as a type
+/// after an owner, and names an owner as the first word of an entry, as it did before.
+const LEARNED_LATER: [&str; 1] = ["ZONEMD"];
+
 /// The type words of the rule are the names that `RecordType::parse` read at 9d9f03d, and
-/// ANAME. Every name that `dns-proto` prints for a type is one of them, so a name that it learns
-/// later fails here until the list takes it on purpose: a new type word turns an owner of a file
-/// that loads into a type. Each word but ANAME still reads as a type.
+/// ANAME. Every name that `dns-proto` prints for a type is one of them or a name of
+/// `LEARNED_LATER`, so a name that it learns later fails here until one of the two lists takes it
+/// on purpose: a new type word turns an owner of a file that loads into a type. Each word but
+/// ANAME still reads as a type, and each name learned later still names an owner, in a file too,
+/// as the first word after a `(` at the start of its line.
 #[test]
 fn the_type_words_are_frozen() {
     for value in 0..=u16::MAX {
         let printed = RecordType::new(value).to_string();
         if printed != format!("TYPE{value}") {
             assert!(
-                TYPE_WORDS.contains(&printed.as_str()),
+                TYPE_WORDS.contains(&printed.as_str()) || LEARNED_LATER.contains(&printed.as_str()),
                 "{printed} is not frozen"
             );
+        }
+    }
+    for name in LEARNED_LATER {
+        assert!(RecordType::parse(name).is_some(), "{name}");
+        assert!(!TYPE_WORDS.contains(&name), "{name}");
+        for text in [name.to_owned(), name.to_ascii_lowercase()] {
+            assert!(names_an_owner(&Word::new(text.clone(), false)), "{text}");
+            let read = records(&format!(
+                "$TTL 300\nabove IN A 192.0.2.1\n( \n{text} IN AAAA 2001:db8::2 )\n"
+            ))
+            .unwrap_or_else(|refused| panic!("{text}: {refused}"));
+            let owners: Vec<String> = read.iter().map(|record| record.name.to_string()).collect();
+            let owner = format!("{text}.home.arpa.");
+            assert_eq!(owners, ["above.home.arpa.", owner.as_str()], "{text}");
         }
     }
     for word in TYPE_WORDS.iter().filter(|word| **word != "ANAME") {

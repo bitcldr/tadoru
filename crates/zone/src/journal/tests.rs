@@ -1696,6 +1696,7 @@ fn variant(rdata: &RData<'_>) -> &'static str {
         RData::Svcb(_) => "SVCB",
         RData::Https(_) => "HTTPS",
         RData::Uri(_) => "URI",
+        RData::Zonemd(_) => "ZONEMD",
         RData::Unknown(_) => "an unknown type",
     }
 }
@@ -1820,6 +1821,10 @@ fn every_variant() -> Vec<Record<'static>> {
             256,
             [&number(10)[..], &number(1), b"https://home.arpa/"].concat(),
         ),
+        // ZONEMD: the serial, the scheme and the algorithm of RFC 8976 section 2.4, then a digest
+        // of 48 octets. Then data too short for the three fields, which stays opaque.
+        (63, [&[0x78, 0x48, 0xB7, 0x8C, 1, 1][..], &[9; 48]].concat()),
+        (63, vec![0, 0, 0, 1, 1]),
         (65_280, vec![1, 2, 3]),
     ];
     let records: Vec<Record<'static>> = cases
@@ -1837,7 +1842,8 @@ fn every_variant() -> Vec<Record<'static>> {
     records
 }
 
-/// [`every_variant`] holds a record of every variant, and one of each type of a mail name.
+/// [`every_variant`] holds a record of every variant, and one of each type of a mail name. Its two
+/// records of type 63 are a ZONEMD and data of 5 octets, which stays opaque.
 #[test]
 fn the_records_of_every_variant_are_all_there() {
     let records = every_variant();
@@ -1845,7 +1851,13 @@ fn the_records_of_every_variant_are_all_there() {
         .iter()
         .map(|record| variant(&record.rdata))
         .collect();
-    assert_eq!(variants.len(), 30, "{variants:?}");
+    assert_eq!(variants.len(), 31, "{variants:?}");
+    let zonemd: Vec<&str> = records
+        .iter()
+        .filter(|record| record.record_type().value() == 63)
+        .map(|record| variant(&record.rdata))
+        .collect();
+    assert_eq!(zonemd, ["ZONEMD", "an unknown type"]);
     let mail: Vec<u16> = records
         .iter()
         .filter(|record| matches!(record.rdata, RData::MailName(_)))

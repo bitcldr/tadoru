@@ -1030,12 +1030,13 @@ fn variant(rdata: &RData<'_>) -> usize {
         RData::Svcb(_) => 26,
         RData::Https(_) => 27,
         RData::Uri(_) => 28,
-        RData::Unknown(_) => 29,
+        RData::Zonemd(_) => 29,
+        RData::Unknown(_) => 30,
     }
 }
 
 /// How many variants `variant` names.
-const VARIANTS: usize = 30;
+const VARIANTS: usize = 31;
 
 /// Each typed payload writes its master file form, and a type this crate does not parse
 /// writes the generic form of RFC 3597 section 5. Every variant of `RData` has a case, which
@@ -1178,6 +1179,16 @@ fn each_payload_writes_its_master_file_form() {
             RData::Uri(Uri::new(10, 1, b"ftp://ftp1.example.com/public".to_vec())),
             r#"10 1 "ftp://ftp1.example.com/public""#,
         ),
+        // This build reads no text form of ZONEMD, so the generic form.
+        (
+            RData::Zonemd(Zonemd::new(
+                Serial::new(2_018_031_500),
+                1,
+                1,
+                vec![0xAB; 12],
+            )),
+            r"\# 18 7848B78C0101ABABABABABABABABABABABAB",
+        ),
         (
             RData::Sshfp(Sshfp::new(4, 2, vec![0x0F; 32])),
             "4 2 0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F",
@@ -1305,4 +1316,169 @@ fn each_payload_writes_its_master_file_form() {
         seen[variant(&rdata)] = true;
     }
     assert!(seen.iter().all(|&seen| seen), "a variant without a case");
+}
+
+/// The data of the ZONEMD record of RFC 8976 section 2.4, from its wire form: the serial
+/// 2018031500, the scheme SIMPLE, the algorithm SHA-384, and the digest of 48 octets.
+const ZONEMD_EXAMPLE: [u8; 54] = [
+    0x78, 0x48, 0xB7, 0x8C, 0x01, 0x01, 0xFE, 0xBE, 0x3D, 0x4C, 0xE2, 0xEC, 0x2F, 0xFA, 0x4B, 0xA9,
+    0x9D, 0x46, 0xCD, 0x69, 0xD6, 0xD2, 0x97, 0x11, 0xE5, 0x52, 0x17, 0x05, 0x7B, 0xEE, 0x7E, 0xB1,
+    0xA7, 0xB6, 0x41, 0xA4, 0x7B, 0xA7, 0xFE, 0xD2, 0xDD, 0x5B, 0x97, 0xAE, 0x49, 0x9F, 0xAF, 0xA4,
+    0xF2, 0x2C, 0x6B, 0xD6, 0x47, 0xDE,
+];
+
+/// The example of RFC 8976 section 2.4 reads into its four fields, and goes back out as it came.
+/// The fields are written here from the text of the RFC, not from the octets above.
+#[test]
+fn the_zonemd_of_rfc_8976_reads_from_its_wire_form() {
+    let parsed = RData::parse(&ZONEMD_EXAMPLE, RecordType::ZONEMD, 0..54).unwrap();
+    let RData::Zonemd(zonemd) = &parsed else {
+        panic!("{parsed:?}");
+    };
+    assert_eq!(zonemd.serial(), Serial::new(2_018_031_500));
+    assert_eq!((zonemd.scheme(), zonemd.algorithm()), (1, 1));
+    let digest = "FEBE3D4CE2EC2FFA4BA99D46CD69D6D29711E55217057BEE\
+                  7EB1A7B641A47BA7FED2DD5B97AE499FAFA4F22C6BD647DE";
+    let written: String = zonemd
+        .digest()
+        .iter()
+        .map(|octet| format!("{octet:02X}"))
+        .collect();
+    assert_eq!(written, digest);
+    assert_eq!(parsed.record_type(), RecordType::ZONEMD);
+    assert_eq!(RecordType::ZONEMD.value(), 63);
+
+    let mut out = Vec::new();
+    parsed.write(&mut out);
+    assert_eq!(out, ZONEMD_EXAMPLE);
+    assert_eq!(parsed.wire_len(), 54);
+    assert_eq!(parsed.heap_size(), 48);
+    let owned = parsed.clone().into_owned();
+    assert_eq!(owned, parsed);
+    assert!(owned.heap_bound() >= 48, "the owned digest is on the heap");
+    assert_eq!(parsed.heap_bound(), 0, "the borrowed digest is not");
+}
+
+/// Data of fewer than 6 octets has no three fields, so it stays opaque data of type 63, as it was
+/// before the type had a variant. From 6 octets on it reads, a digest of 11 octets and an empty one
+/// included, because the length rules of RFC 8976 belong to a verifier.
+#[test]
+fn a_zonemd_under_six_octets_stays_opaque_and_a_short_digest_reads() {
+    for length in 0..Zonemd::FIELDS {
+        assert_opaque(RecordType::ZONEMD, &ZONEMD_EXAMPLE[..length]);
+    }
+    for length in [6, 7, 17, 18, 53, 54] {
+        let payload = &ZONEMD_EXAMPLE[..length];
+        let parsed = RData::parse(payload, RecordType::ZONEMD, 0..length).unwrap();
+        let RData::Zonemd(zonemd) = &parsed else {
+            panic!("{length}: {parsed:?}");
+        };
+        assert_eq!(zonemd.digest(), &ZONEMD_EXAMPLE[6..length], "{length}");
+        assert_eq!(
+            RData::parse_as_type(payload, RecordType::ZONEMD, 0..length).unwrap(),
+            parsed
+        );
+    }
+    // The control of the opaque case: the same five octets of another type with no variant stay
+    // as they came too, and the type with a variant refuses to be built opaque.
+    assert!(UnknownRdata::new(RecordType::ZONEMD, &ZONEMD_EXAMPLE[..5]).is_none());
+    assert!(UnknownRdata::new(RecordType::new(62), &ZONEMD_EXAMPLE[..5]).is_some());
+}
+
+/// Each field of a ZONEMD goes out and back as itself, at its edges, for every scheme and
+/// algorithm, and the canonical form is the wire form, because the data holds no name.
+#[test]
+fn each_field_of_a_zonemd_round_trips_and_the_canonical_form_is_the_wire_form() {
+    let mut cases = Vec::new();
+    for serial in [0, 1, 2_018_031_500, 0x8000_0000, u32::MAX] {
+        cases.push(Zonemd::new(Serial::new(serial), 1, 1, vec![0xAB; 48]));
+    }
+    for value in 0..=u8::MAX {
+        cases.push(Zonemd::new(Serial::new(7), value, 1, vec![0x5A; 48]));
+        cases.push(Zonemd::new(Serial::new(7), 1, value, vec![0x5A; 64]));
+    }
+    for length in [
+        0,
+        1,
+        11,
+        12,
+        47,
+        48,
+        49,
+        64,
+        RData::MAX_LEN - Zonemd::FIELDS,
+    ] {
+        let digest: Vec<u8> = (0..length).map(|at| (at % 251) as u8).collect();
+        cases.push(Zonemd::new(Serial::new(9), 1, 2, digest));
+    }
+    for zonemd in cases {
+        let rdata = RData::Zonemd(zonemd.clone());
+        let mut wire = Vec::new();
+        rdata.write(&mut wire);
+        assert_eq!(wire.len(), rdata.wire_len());
+        assert_eq!(&wire[..4], &zonemd.serial().value().to_be_bytes());
+        assert_eq!(&wire[4..6], &[zonemd.scheme(), zonemd.algorithm()]);
+        assert_eq!(&wire[6..], zonemd.digest());
+        let parsed = RData::parse(&wire, RecordType::ZONEMD, 0..wire.len()).unwrap();
+        assert_eq!(parsed, rdata);
+        let mut canonical = Vec::new();
+        rdata.write_canonical(&mut canonical).unwrap();
+        assert_eq!(canonical, wire);
+    }
+}
+
+/// A ZONEMD inside a message reads as part of it, and in a class other than IN it stays as the
+/// octets it came as, as every type of that reader does.
+#[test]
+fn a_zonemd_reads_inside_a_message_and_stays_opaque_outside_class_in() {
+    // A response with one answer: the ID 1, QR and AA set, and the four counts.
+    let mut message = b"\x00\x01\x84\x00\x00\x00\x00\x01\x00\x00\x00\x00".to_vec();
+    message.extend_from_slice(b"\x07example\x03com\x00\x00\x3f\x00\x01\x00\x01\x51\x80\x00\x36");
+    message.extend_from_slice(&ZONEMD_EXAMPLE);
+    let parsed = crate::Message::parse(&message).unwrap();
+    let record = &parsed.answers[0];
+    assert!(matches!(&record.rdata, RData::Zonemd(zonemd) if zonemd.digest().len() == 48));
+
+    // The class field sits before the lifetime, the length and the data: CH in place of IN.
+    let mut chaos = message.clone();
+    let class_at = message.len() - 54 - 2 - 4 - 2;
+    chaos[class_at..class_at + 2].copy_from_slice(&[0, 3]);
+    let kept = crate::Message::parse_keeping_classes(&chaos).unwrap();
+    let record = &kept.answers[0];
+    assert_eq!(record.class, crate::Class::CH);
+    assert!(matches!(&record.rdata, RData::Unknown(unknown) if unknown.data() == ZONEMD_EXAMPLE));
+    let typed = crate::Message::parse_keeping_classes(&message).unwrap();
+    assert!(
+        matches!(&typed.answers[0].rdata, RData::Zonemd(_)),
+        "the control in class IN"
+    );
+}
+
+/// The seeds of `rdata_parse` for ZONEMD: the example of RFC 8976 section 2.4, a digest of 11
+/// octets, and data of 5 octets, which stays opaque. `TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p
+/// dns-proto seeds` writes them, and the plain test holds the files to them.
+#[test]
+fn seeds_for_the_rdata_parse_target_of_zonemd() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/seeds/rdata_parse");
+    let write = std::env::var_os("TADORU_WRITE_FUZZ_SEEDS").is_some();
+    for (label, length) in [
+        ("zonemd", 54),
+        ("zonemd_short_digest", 17),
+        ("zonemd_opaque", 5),
+    ] {
+        // Two octets of type, a range from 0 over the whole data, then the data.
+        let mut seed = RecordType::ZONEMD.value().to_be_bytes().to_vec();
+        seed.extend([0, u8::try_from(length).unwrap()]);
+        seed.extend(&ZONEMD_EXAMPLE[..length]);
+        let path = root.join(label);
+        if write {
+            std::fs::write(&path, &seed).unwrap();
+        }
+        assert_eq!(
+            std::fs::read(&path).unwrap_or_default(),
+            seed,
+            "{} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p dns-proto seeds",
+            path.display()
+        );
+    }
 }

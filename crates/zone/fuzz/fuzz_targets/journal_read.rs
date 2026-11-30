@@ -184,6 +184,7 @@ fn variant(rdata: &RData<'_>) -> &'static str {
         RData::Svcb(_) => "SVCB",
         RData::Https(_) => "HTTPS",
         RData::Uri(_) => "URI",
+        RData::Zonemd(_) => "ZONEMD",
         RData::Unknown(_) => "an unknown type",
     }
 }
@@ -195,9 +196,10 @@ fn wire_name(text: &str) -> Vec<u8> {
     out
 }
 
-/// The templates of the records of mode 2: one of each variant of `RData`, and one of each of the
-/// five types of a mail name. Each is its type, the variant it reads as, its data in wire form, and
-/// where it has one, an octet of the data that any value keeps valid.
+/// The templates of the records of mode 2: one of each variant of `RData`, one of each of the
+/// five types of a mail name, and data of type 63 too short for the fields of a ZONEMD. Each is its
+/// type, the variant it reads as, its data in wire form, and where it has one, an octet of the data
+/// that any value keeps valid.
 fn templates() -> Vec<(u16, &'static str, Vec<u8>, Option<usize>)> {
     let name = wire_name;
     let mail = name("Mail.home.arpa");
@@ -239,6 +241,8 @@ fn templates() -> Vec<(u16, &'static str, Vec<u8>, Option<usize>)> {
         (64, "SVCB", svcb.concat(), Some(svcb.concat().len() - 1)),
         (65, "HTTPS", vec![0, 1, 0, 0, 1, 0, 3, 2, b'h', b'3'], Some(9)),
         (256, "URI", [&[0, 10, 0, 1][..], b"https://home.arpa/"].concat(), None),
+        (63, "ZONEMD", [&[0x78, 0x48, 0xB7, 0x8C, 1, 1][..], &[9; 48]].concat(), Some(10)),
+        (63, "an unknown type", vec![0, 0, 0, 1, 1], Some(4)),
         (65_280, "an unknown type", vec![1, 2, 3], Some(1)),
     ]
 }

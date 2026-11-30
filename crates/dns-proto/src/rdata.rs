@@ -22,7 +22,7 @@ use crate::compress::NameOffsets;
 use crate::dnssec::{Algorithm, DigestType, Dnskey, DnskeyFlags, Ds, Rrsig};
 use crate::name::label_kind;
 use crate::nsec::{Nsec, Nsec3, Nsec3Hash, Nsec3Param, TypeBitmap};
-use crate::{Name, ProtoError, RecordType, Serial, ServiceBinding};
+use crate::{Name, ProtoError, RecordType, Serial, ServiceBinding, Zonemd};
 
 /// A resource record's payload, parsed for the types we know and preserved
 /// verbatim for the types we do not.
@@ -107,6 +107,8 @@ pub enum RData<'a> {
     Https(ServiceBinding<'a>),
     /// A URI where a service runs (RFC 7553).
     Uri(Uri<'a>),
+    /// The digest of a zone, which its publisher puts at the apex (RFC 8976).
+    Zonemd(Zonemd<'a>),
     /// Any type we do not parse, and a payload from the wire that does not read as
     /// its type where [`UnknownRdata`] says so. OPT is *not* among them. It is
     /// refused at every construction point, because it is message metadata and
@@ -130,8 +132,8 @@ pub enum RData<'a> {
 /// parser and out through [`RData::write`]. The parser alone keeps a type with a
 /// variant opaque. A DNAME payload that is not one name, with no compression
 /// pointer in it, stays as it arrived, and the query path gives it no target. A
-/// payload of HINFO, APL, CAA, TLSA or SSHFP that does not read as its type stays
-/// as it arrived too, as it did before the type had a variant.
+/// payload of HINFO, APL, CAA, TLSA, SSHFP, SVCB, HTTPS, URI or ZONEMD that does not read as its
+/// type stays as it arrived too, as it did before the type had a variant.
 ///
 /// [`Message::parse_keeping_classes`] keeps the payload of every record outside
 /// class IN opaque, of a typed type too, such as a CH A that holds a name and 16
@@ -277,6 +279,7 @@ const fn opaque_when_unread(rtype: RecordType) -> bool {
             | RecordType::SVCB
             | RecordType::HTTPS
             | RecordType::URI
+            | RecordType::ZONEMD
     )
 }
 
@@ -315,6 +318,7 @@ pub(crate) const fn is_typed(rtype: RecordType) -> bool {
             | RecordType::SVCB
             | RecordType::HTTPS
             | RecordType::URI
+            | RecordType::ZONEMD
     ) || is_mail_name(rtype)
 }
 
@@ -499,6 +503,9 @@ impl fmt::Display for RData<'_> {
             Self::Sshfp(sshfp) => write!(f, "{sshfp}"),
             Self::Svcb(binding) | Self::Https(binding) => write!(f, "{binding}"),
             Self::Uri(uri) => write!(f, "{uri}"),
+            // This build reads no text form of ZONEMD, so the record writes the generic form,
+            // which reads back through its wire codec.
+            Self::Zonemd(_) => write_generic(f, self),
             Self::Unknown(unknown) => write_hex_generic(f, unknown.data()),
         }
     }
@@ -858,6 +865,14 @@ impl<'a> RData<'a> {
                 let weight = reader.u16()?;
                 Self::Uri(Uri::new(priority, weight, reader.rest()))
             }
+            // The serial, the scheme and the algorithm, then the digest, which fills the rest with
+            // no length field (RFC 8976 section 2.2). Any numbers and any digest read: the length
+            // that an algorithm makes is the verifier's to hold.
+            RecordType::ZONEMD => {
+                let serial = Serial::new(reader.u32()?);
+                let [scheme, algorithm] = reader.array::<2>()?;
+                Self::Zonemd(Zonemd::new(serial, scheme, algorithm, reader.rest()))
+            }
             // The flags, a tag after its length byte, and the value, which fills the rest (RFC
             // 8659 section 4.1). The rules on the tag and the value are the zone's to hold.
             RecordType::CAA => {
@@ -969,6 +984,7 @@ impl<'a> RData<'a> {
             Self::Sshfp(sshfp) => sshfp.fingerprint().len(),
             Self::Svcb(binding) | Self::Https(binding) => binding.heap_size(),
             Self::Uri(uri) => uri.target().len(),
+            Self::Zonemd(zonemd) => zonemd.digest().len(),
             Self::Naptr(naptr) => {
                 naptr.flags().len()
                     + naptr.services().len()
@@ -1017,6 +1033,7 @@ impl<'a> RData<'a> {
             Self::Sshfp(sshfp) => sshfp.heap_bound(),
             Self::Svcb(binding) | Self::Https(binding) => binding.heap_bound(),
             Self::Uri(uri) => uri.heap_bound(),
+            Self::Zonemd(zonemd) => zonemd.heap_bound(),
             Self::Unknown(unknown) => bytes_bound(&unknown.data),
         }
     }
@@ -1075,6 +1092,7 @@ impl<'a> RData<'a> {
             Self::Svcb(binding) => RData::Svcb(binding.into_owned()),
             Self::Https(binding) => RData::Https(binding.into_owned()),
             Self::Uri(uri) => RData::Uri(uri.into_owned()),
+            Self::Zonemd(zonemd) => RData::Zonemd(zonemd.into_owned()),
             Self::Unknown(unknown) => RData::Unknown(unknown.into_owned()),
         }
     }
@@ -1111,6 +1129,7 @@ impl<'a> RData<'a> {
             Self::Svcb(_) => RecordType::SVCB,
             Self::Https(_) => RecordType::HTTPS,
             Self::Uri(_) => RecordType::URI,
+            Self::Zonemd(_) => RecordType::ZONEMD,
             Self::Unknown(unknown) => unknown.record_type(),
         }
     }
@@ -1159,6 +1178,7 @@ impl<'a> RData<'a> {
             Self::Sshfp(sshfp) => sshfp.wire_len(),
             Self::Svcb(binding) | Self::Https(binding) => binding.wire_len(),
             Self::Uri(uri) => uri.wire_len(),
+            Self::Zonemd(zonemd) => zonemd.wire_len(),
             Self::Unknown(unknown) => unknown.data().len(),
         }
     }
@@ -1251,6 +1271,7 @@ impl<'a> RData<'a> {
             Self::Sshfp(sshfp) => sshfp.write(out),
             Self::Svcb(binding) | Self::Https(binding) => binding.write(out),
             Self::Uri(uri) => uri.write(out),
+            Self::Zonemd(zonemd) => zonemd.write(out),
             Self::Unknown(unknown) => out.extend_from_slice(unknown.data()),
         }
     }

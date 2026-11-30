@@ -42,6 +42,7 @@ pub mod text;
 pub mod transfer;
 mod ttl;
 mod update;
+mod zonemd;
 
 pub use catalog::{Apl, AplItem, Caa, Dhcid, Hinfo, Naptr, Rp, Sshfp, Tlsa, Uri};
 pub use class::Class;
@@ -78,3 +79,4 @@ pub use svcb::{ServiceBinding, SvcParam, SvcbError};
 pub use transfer::fuzzing::{transfer_pack_for_fuzzing, transfer_read_for_fuzzing};
 pub use ttl::Ttl;
 pub use update::{Prerequisite, Update, UpdateRecord};
+pub use zonemd::Zonemd;

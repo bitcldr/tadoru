@@ -506,6 +506,8 @@ fn payload_of(rtype: RecordType) -> &'static str {
         24 => "00010D020000012C0000000000000000303900AB",
         // NXT: the root as the next name, then a bitmap.
         30 => "0040",
+        // ZONEMD: a serial, the scheme and the algorithm, then a digest of 12 octets.
+        63 => "000000010101000102030405060708090A0B",
         _ => "010203",
     }
 }
