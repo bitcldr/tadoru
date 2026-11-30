@@ -1370,6 +1370,27 @@ fn the_map_of_the_workflows_names_each_file() {
     }
 }
 
+/// The workflow lint holds both installers to POSIX sh, after the lint of the workflows. A shell
+/// that is not bash runs them, so a bashism must fail here.
+#[test]
+fn the_workflow_lint_holds_both_installers_to_posix_sh() {
+    let ci = workflow("ci.yml");
+    let lines: Vec<&str> = ci.lines().map(str::trim).collect();
+    let at = |line: &str| {
+        lines
+            .iter()
+            .position(|found| *found == line)
+            .unwrap_or_else(|| panic!("the workflow lint lacks `{line}`"))
+    };
+    let lint = at("run: '\"$RUNNER_TEMP/jactionlint\" -color .github/workflows/*.yml'");
+    let installers =
+        at("run: shellcheck --shell=sh packaging/install.sh packaging/tadoru-install.sh");
+    assert!(
+        lint < installers,
+        "the installers are checked before the lint of the workflows"
+    );
+}
+
 /// The workflow lint runs a pinned shellcheck, checked by its digest and first on the path, so
 /// jactionlint uses it too, whatever the runner carries. It runs on every script of
 /// `packaging/release/` and on `packaging/runner.sh`, which jactionlint does not read.

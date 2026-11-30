@@ -121,6 +121,11 @@ jobs:
           }
           dig -v
 
+      # `tadoru/tests/installer.rs` runs the install script under dash and under bash. It skips
+      # where one is absent, and TADORU_REQUIRE_SHELLS below makes it fail here instead.
+      - name: Make sure that dash and bash are here for the installer test
+        run: command -v dash && command -v bash
+
       # The device tests run in a user namespace made with `unshare --user`.
       # The hosted image (Ubuntu 24.04) denies that by default, and a test that
       # cannot make the namespace fails here, because TADORU_REQUIRE_DEVICE_TESTS
@@ -141,6 +146,7 @@ jobs:
         env:
           TADORU_REQUIRE_WALK_TESTS: "1"
           TADORU_REQUIRE_DIG: "1"
+          TADORU_REQUIRE_SHELLS: "1"
           TADORU_REQUIRE_DEVICE_TESTS: "1"
 
       # One crate's tests in release as well, because a release build can behave differently and
@@ -477,6 +483,10 @@ jobs:
       # shellcheck here.
       - name: shellcheck of the scripts of the release
         run: shellcheck packaging/release/*.sh packaging/runner.sh
+
+      # The two installers are POSIX sh, and run on shells that are not bash, so hold them to sh.
+      - name: shellcheck of the installers
+        run: shellcheck --shell=sh packaging/install.sh packaging/tadoru-install.sh
 
       # The rules of cookbook/CONTRIBUTING.md that a script can hold: each script passes
       # shellcheck and can run, each recipe has a row in the index, and each row has a recipe.
