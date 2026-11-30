@@ -4,13 +4,17 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Domain types more than one Tadoru crate needs, so that the dependencies point one way: cache keys, secrets, who asked, and what an account can do."
+description = "Domain types more than one Tadoru crate needs, so that the dependencies point one way: cache keys, secrets, the keys of TSIG and their HMAC, who asked, and what an account can do."
 
 [dependencies]
 dns-proto.workspace = true
 argon2.workspace = true
+# The HMAC of TSIG keys. `reset` finalizes through `&mut`, so the state is not moved out to finish,
+# and the drop overwrites the states that it holds.
+hmac = { workspace = true, features = ["reset"] }
 rand.workspace = true
 serde.workspace = true
+sha1.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true

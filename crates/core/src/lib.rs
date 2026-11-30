@@ -1,5 +1,6 @@
 //! Shared domain types: cache keys, access lists, clients, command ids, the clock gate, the
-//! revision of the configuration, times of the wall clock and the destinations of a query.
+//! revision of the configuration, times of the wall clock, the destinations of a query, and the
+//! keys of TSIG with their HMAC.
 //!
 //! This crate exists to keep dependency arrows pointing one way (for example, cache keys live here
 //! so `resolver` can depend on `cache` and never the reverse).
@@ -43,6 +44,7 @@ pub mod subnet;
 pub mod switch;
 pub mod task_ended;
 pub mod transport;
+pub mod tsig;
 pub mod value;
 pub mod verifier;
 pub mod wall_time;
@@ -102,6 +104,7 @@ pub use subnet::{DeclaredNetwork, SendBits, SubnetPolicy};
 pub use switch::Switch;
 pub use task_ended::TaskEnded;
 pub use transport::Transport;
+pub use tsig::{TsigAlgorithm, TsigHmac, TsigKey, TsigKeyProblem, TsigKeys, TsigMac, TsigNotAdded};
 pub use value::{
     BadAnswer, CryptoLimit, Denial, Evidence, Fault, Kept, NegativeAnswer, RecordSet, Undecided,
     Unsigned, Validation, Value,
