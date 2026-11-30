@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use state::JournalPlace;
 use zone::ZoneId;
 use zone_store::journal::FILE;
+use zone_store::journal::held::{self, Name};
 use zone_store::journal::lost::FileReading;
 
 use super::{Judge, Scan};
@@ -16,9 +17,10 @@ use super::{Judge, Scan};
 /// directory before it is read: a frame that the last run wrote and did not sync can be in the
 /// cache and not on the disk, and the ledger must not record a place the disk does not hold.
 /// Review found the scan trusting the cache. What could not be read is in `Scan::unread`, so the
-/// commands that wait are not decided. A zone directory that is a link is still followed here,
-/// though the writer of the journal follows none: this scan reads by the path until it reads
-/// through held directories as the writer does.
+/// commands that wait are not decided. Each journal opens through held directories, with no link
+/// followed and only where it is a regular file, as the writer of the journal opens it: a zone
+/// directory that is a link, and a link, a named pipe or a socket at the journal, leave the zone
+/// unread, and nothing at the place makes the start wait.
 ///
 /// `judge` gives the reason that the scan of a zone is incomplete, or none, from what its file
 /// holds: missing, a header cut short, or a journal of the zone with no damage and its end. A
@@ -33,7 +35,6 @@ pub(in crate::command) fn journaled_commands(
     judge: &Judge<'_>,
     expected: &std::collections::BTreeSet<String>,
 ) -> Scan {
-    use std::io::Read as _;
     let mut scan = Scan::default();
     let unlisted = |scan: &mut Scan, path: &std::path::Path, error: &dyn std::fmt::Display| {
         tracing::error!(path = %path.display(), %error, "the zones cannot be read whole");
@@ -65,10 +66,11 @@ pub(in crate::command) fn journaled_commands(
             return scan;
         }
     };
-    let synced = std::fs::File::open(zones_dir)
+    // Opened with no wait, so something that is no directory there does not hold the start.
+    let synced = held::open_directory(zones_dir)
         .and_then(|directory| directory.sync_all())
         .and_then(|()| match zones_dir.parent() {
-            Some(parent) => std::fs::File::open(parent)?.sync_all(),
+            Some(parent) => held::open_directory(parent)?.sync_all(),
             None => Ok(()),
         });
     if let Err(error) = synced {
@@ -123,31 +125,39 @@ pub(in crate::command) fn journaled_commands(
             tracing::error!(path = %path.display(), %why, "a journal cannot be read at the start");
             scan.unread.insert(name.clone());
         };
-        let mut file = match std::fs::File::open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound && !present(&path) => {
+        // A directory whose name is no zone id holds no journal that this server wrote: anything
+        // at its journal leaves the scan incomplete, unopened.
+        let Ok(id) = ZoneId::new(&name) else {
+            match present(&path) {
+                true => unread(&"the name of its directory is no zone id"),
+                false => {
+                    if let Some(why) = judge(&name, FileReading::Missing, &[]) {
+                        unread(&why);
+                    }
+                }
+            }
+            continue;
+        };
+        let held = match held::reader(zones_dir, &id, Name::Journal) {
+            Ok(Some(held)) => held,
+            Ok(None) => {
                 if let Some(why) = judge(&name, FileReading::Missing, &[]) {
                     unread(&why);
                 }
                 continue;
             }
             Err(error) => {
+                unread(&format_args!("{error}. {}", error.way_out()));
+                continue;
+            }
+        };
+        let bytes = match held.sync().and_then(|()| held.take()) {
+            Ok((_, bytes)) => bytes,
+            Err(error) => {
                 unread(&error);
                 continue;
             }
         };
-        let synced = file
-            .sync_all()
-            .and_then(|()| std::fs::File::open(&directory)?.sync_all());
-        if let Err(error) = synced {
-            unread(&error);
-            continue;
-        }
-        let mut bytes = Vec::new();
-        if let Err(error) = file.read_to_end(&mut bytes) {
-            unread(&error);
-            continue;
-        }
         let reading = match zone::journal::outline(&bytes) {
             Ok(reading) => reading,
             // A create syncs its header before any append, so a header cut short of a journal

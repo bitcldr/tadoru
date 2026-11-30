@@ -182,22 +182,33 @@ impl Drop for Held<'_> {
     }
 }
 
-/// Open the journal at `path` to read its frames up to a base, or the copy of a prune to read it
-/// again whole, a frame at a time, which is never done under the lock of the applier.
-fn open_to_scan(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+/// Count, for a test, a read of a journal or of a copy whole while the lock of the applier is held,
+/// which must never happen.
+fn scanned_whole() {
     #[cfg(test)]
     if LOCKED.with(std::cell::Cell::get) {
         WHOLE_UNDER_LOCK.with(|count| count.set(count.get() + 1));
     }
-    std::fs::File::open(path)
 }
 
-/// The header of the journal at `path`, from its first octets alone.
-pub(in crate::command) fn read_header(path: &std::path::Path) -> Option<Header> {
+/// The journal of zone `id` in `zones`, opened through held directories, with no link followed
+/// and only where it is a regular file, so nothing at its place makes the prune wait. `None`
+/// where nothing is there or the place is not read.
+fn held_journal(zones: &std::path::Path, id: &zone::ZoneId) -> Option<std::fs::File> {
+    zone_store::journal::held::reader(zones, id, zone_store::journal::held::Name::Journal)
+        .ok()?
+        .map(zone_store::journal::held::Held::into_file)
+}
+
+/// The header of the journal of zone `id` in `zones`, from its first octets alone, read held. A
+/// link, a named pipe or a socket at its place gives none, as a header that does not read.
+pub(in crate::command) fn read_header(
+    zones: &std::path::Path,
+    id: &zone::ZoneId,
+) -> Option<Header> {
     use std::io::Read as _;
     let mut head = Vec::new();
-    std::fs::File::open(path)
-        .ok()?
+    held_journal(zones, id)?
         .take(HEADER_READ)
         .read_to_end(&mut head)
         .ok()?;
@@ -379,15 +390,14 @@ impl ConfigManager {
     /// or below `base`, read outside the lock of the applier a frame at a time. A file that does
     /// not read counts none, and a frame that does not read ends the count: the copy of the zone
     /// meets either again.
-    fn octets_through(&self, id: &zone::ZoneId, file_base: u64, base: u64) -> u64 {
-        let path = self
-            .roots
-            .state
-            .path
-            .join(crate::zones::DIR)
-            .join(id.as_str())
-            .join(FILE);
-        let Ok(file) = open_to_scan(&path) else {
+    pub(in crate::command) fn octets_through(
+        &self,
+        id: &zone::ZoneId,
+        file_base: u64,
+        base: u64,
+    ) -> u64 {
+        scanned_whole();
+        let Some(file) = held_journal(&self.roots.state.path.join(crate::zones::DIR), id) else {
             return 0;
         };
         let mut source = std::io::BufReader::new(file);
@@ -629,13 +639,9 @@ impl ConfigManager {
         states: &[(zone::ZoneId, ZoneState, Arc<str>)],
         waiters: &Waiters,
     ) -> Result<(Plan, u64), Unread> {
-        let directory = self
-            .roots
-            .state
-            .path
-            .join(crate::zones::DIR)
-            .join(id.as_str());
-        let Some(header) = read_header(&directory.join(FILE)) else {
+        let zones = self.roots.state.path.join(crate::zones::DIR);
+        let directory = zones.join(id.as_str());
+        let Some(header) = read_header(&zones, id) else {
             return Ok((Plan::Left(Left::Unread), 0));
         };
         let journals = match self
@@ -785,7 +791,7 @@ impl ConfigManager {
             // The copy read again, whole, outside the lock, so the last hold reads only the frames
             // of its last append again. Review found the whole read after the rename under the
             // lock.
-            copy.check(open_to_scan)?;
+            copy.check(scanned_whole)?;
             let Some(held) = Held::take(self) else {
                 return Ok(Pruned::Changed);
             };
@@ -835,7 +841,7 @@ impl ConfigManager {
                 continue;
             }
             copy.append(&delta)?;
-            let checked = copy.check(open_to_scan)?;
+            let checked = copy.check(scanned_whole)?;
             let checksum = copy.base_checksum();
             let new_header = copy.header().clone();
             let (end, history) = (copy.end(), copy.history());

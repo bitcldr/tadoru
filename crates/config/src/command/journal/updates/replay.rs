@@ -7,6 +7,7 @@ use std::path::Path;
 use zone::ZoneId;
 use zone::journal::{Header, Outline, Transaction};
 use zone_store::journal::chain::Chain;
+use zone_store::journal::held::Name;
 use zone_store::journal::lost::{FileReading, Known, Lost, lost, lost_without_ledger};
 use zone_store::journal::{BasePair, Journal, Tail, base_pair};
 
@@ -284,8 +285,6 @@ impl<'a> OneZone<'a> {
     ) -> Result<Option<OneReplay>, Stop> {
         let &Self {
             id,
-            directory,
-            path,
             marks,
             listed,
             reader,
@@ -334,7 +333,7 @@ impl<'a> OneZone<'a> {
                     ));
                 }
                 if reader == ReadFor::Start {
-                    move_aside(directory, path, "torn").map_err(|error| {
+                    move_aside(self.zones_dir, id, Name::Journal, "torn").map_err(|error| {
                         Stop::Failed(format!("a header cut short cannot be moved aside: {error}"))
                     })?;
                 }
@@ -467,8 +466,6 @@ impl<'a> OneZone<'a> {
         let &Self {
             zones_dir,
             id,
-            directory,
-            path,
             marks,
             reader,
             ..
@@ -494,7 +491,7 @@ impl<'a> OneZone<'a> {
                 // else cut short leaves its octets for a person to read. The check of a
                 // generation leaves it for the next start.
                 if reader == ReadFor::Start {
-                    move_aside(directory, path, "torn").map_err(|error| {
+                    move_aside(self.zones_dir, id, Name::Journal, "torn").map_err(|error| {
                         Stop::Failed(format!("a header cut short cannot be moved aside: {error}"))
                     })?;
                 }

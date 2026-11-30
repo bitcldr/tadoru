@@ -65,8 +65,8 @@ fn the_gauge_counts_the_transactions_past_the_base() {
 /// What the gauge cannot count is unknown, and not 0: a journal that does not read, one damaged
 /// before its end, one of another zone, and a journal missing where the ledger knows of one. A
 /// short last frame, a torn append, counts the whole transactions before it. A link at the
-/// journal takes no update: the writer follows no link, so the update fails and the count stays.
-/// A zone that a revision deletes has no count.
+/// journal is unknown, as a start stops such a zone, and it takes no update: the writer follows no
+/// link, so the update fails. A zone that a revision deletes has no count.
 #[test]
 fn the_gauge_says_what_it_cannot_count() {
     use crate::command::JournalCount::{Count, Unknown};
@@ -119,7 +119,11 @@ fn the_gauge_says_what_it_cannot_count() {
     let aside = dir.path().join("aside.jnl");
     std::fs::write(&aside, &whole).unwrap();
     std::os::unix::fs::symlink(&aside, &path).unwrap();
-    assert_eq!(count(), Some(Count(3)));
+    assert_eq!(
+        count(),
+        Some(Unknown),
+        "a link, which the gauge does not follow"
+    );
     let failed = manager
         .zones()
         .submit_update(command("u7", add("h7", 1)), 260)
@@ -131,7 +135,7 @@ fn the_gauge_says_what_it_cannot_count() {
         whole,
         "nothing through the link"
     );
-    assert_eq!(count(), Some(Count(3)), "no update through the link");
+    assert_eq!(count(), Some(Unknown), "no update through the link");
 
     let file = |name: &str| zone_file("example-test", name);
     generation(

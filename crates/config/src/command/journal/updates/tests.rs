@@ -12,6 +12,7 @@ mod first_journal;
 mod freezes;
 mod gauges;
 mod hand_edits;
+pub(in crate::command) mod held_reads;
 mod held_zones;
 mod identifiers;
 mod journal_places;

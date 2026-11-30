@@ -924,8 +924,13 @@ impl ConfigManager {
             ));
         }
         if std::fs::symlink_metadata(&path).is_ok() {
-            crate::command::journal::updates::move_aside(&directory, &path, "replaced")
-                .map_err(|error| work.unfinished(zone, "move its old journal aside", &error))?;
+            crate::command::journal::updates::move_aside(
+                &zones_dir,
+                zone,
+                zone_store::journal::held::Name::Journal,
+                "replaced",
+            )
+            .map_err(|error| work.unfinished(zone, "move its old journal aside", &error))?;
         }
         if last < 4 {
             return Ok(());

@@ -691,21 +691,24 @@ impl ConfigManager {
         read: impl FnOnce(&[u8]) -> Result<T, zone::journal::HeaderError>,
         outline: impl Fn(&T) -> &zone::journal::Outline,
     ) -> Result<T, CommandError> {
-        let path = self
-            .roots
-            .state
-            .path
-            .join(crate::zones::DIR)
-            .join(zone.as_str())
-            .join(FILE);
-        let bytes = std::fs::read(&path).map_err(|error| match error.kind() {
-            std::io::ErrorKind::NotFound => refused(
-                self,
-                zone,
-                "it has no journal, so no update waits to be written into its files",
-            ),
-            _ => refused(self, zone, &format!("its journal cannot be read: {error}")),
-        })?;
+        // Through held directories, so nothing at the place of the journal makes this wait.
+        let bytes = match zone_store::journal::held::read(&self.roots.state.path, zone) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => {
+                return Err(refused(
+                    self,
+                    zone,
+                    "it has no journal, so no update waits to be written into its files",
+                ));
+            }
+            Err(unread) => {
+                return Err(refused(
+                    self,
+                    zone,
+                    &format!("its journal is not read: {unread}. {}", unread.way_out()),
+                ));
+            }
+        };
         let journal = read(&bytes).map_err(|error| {
             refused(
                 self,
@@ -1566,15 +1569,20 @@ impl ConfigManager {
         self.trigger_reading_in(&record, zone, revision, policy)
     }
 
-    /// Whether `zone` has no journal: its read and its metadata both say that the file is not
-    /// there. Any other answer is a journal that does not read. Both scans run under the lock of
-    /// the applier, and every writer of a journal holds it and replaces a journal by rename, so a
-    /// journal is not missing for a moment between the two reads.
+    /// Whether `zone` has no journal: its held open finds nothing at its place. Any other answer,
+    /// a link, a named pipe or a socket there included, is a journal that does not read. Both scans
+    /// run under the lock of the applier, and every writer of a journal holds it and replaces a
+    /// journal by rename, so a journal is not missing for a moment between the two reads.
     fn journal_absent(&self, zone: &zone::ZoneId) -> bool {
-        let path = self.journal_path(zone);
-        let not_found = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
-        std::fs::read(&path).is_err_and(|error| not_found(&error))
-            && std::fs::symlink_metadata(&path).is_err_and(|error| not_found(&error))
+        let zones = self.roots.state.path.join(crate::zones::DIR);
+        matches!(
+            zone_store::journal::held::reader(
+                &zones,
+                zone,
+                zone_store::journal::held::Name::Journal
+            ),
+            Ok(None)
+        )
     }
 
     /// [`ConfigManager::trigger_reading`] with `record`, the record of revision `revision`, read
@@ -1632,16 +1640,11 @@ impl ConfigManager {
         zone: &zone::ZoneId,
         revision: u64,
     ) -> JournalPast {
-        let path = self.journal_path(zone);
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error)
-                if error.kind() == std::io::ErrorKind::NotFound
-                    && std::fs::symlink_metadata(&path)
-                        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
-            {
-                return JournalPast::Absent;
-            }
+        // Held, so a link, a named pipe or a socket at the place is a journal that does not read,
+        // and nothing there makes the trigger wait.
+        let bytes = match zone_store::journal::held::read(&self.roots.state.path, zone) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return JournalPast::Absent,
             Err(_) => return JournalPast::Unread,
         };
         let Ok(reading) = zone::journal::outline(&bytes) else {
@@ -1745,16 +1748,23 @@ impl ConfigManager {
         cached: Option<GaugeEntry>,
         record: &mut Option<Option<ConfigGeneration>>,
     ) -> (JournalCount, Option<GaugeEntry>) {
-        use std::io::Read as _;
         let mut record_of = |manager: &Self| -> Option<ConfigGeneration> {
             record
                 .get_or_insert_with(|| manager.recorded_generation(revision).ok().flatten())
                 .clone()
         };
         let started = std::time::SystemTime::now();
-        let mut file = match std::fs::File::open(self.journal_path(zone)) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        // Held, so a link, a named pipe or a socket at the place counts as unknown, and nothing
+        // there makes the tick wait: the gauge goes on to the next zone.
+        let zones = self.roots.state.path.join(crate::zones::DIR);
+        let opened = zone_store::journal::held::reader(
+            &zones,
+            zone,
+            zone_store::journal::held::Name::Journal,
+        );
+        let (file, bytes) = match opened.map(|held| held.map(|held| held.take())) {
+            Ok(Some(Ok(read))) => read,
+            Ok(None) => {
                 if let Some(GaugeEntry::Absent {
                     revision: at,
                     count,
@@ -1782,12 +1792,8 @@ impl ConfigManager {
                 };
                 return (count, Some(GaugeEntry::Absent { revision, count }));
             }
-            Err(_) => return (JournalCount::Unknown, None),
+            Ok(Some(Err(_))) | Err(_) => return (JournalCount::Unknown, None),
         };
-        let mut bytes = Vec::new();
-        if file.read_to_end(&mut bytes).is_err() {
-            return (JournalCount::Unknown, None);
-        }
         let Ok(found) = file.metadata() else {
             return (JournalCount::Unknown, None);
         };

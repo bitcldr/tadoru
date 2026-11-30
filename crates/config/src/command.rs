@@ -5851,14 +5851,8 @@ impl ConfigManager {
                 zone: Some(zone), ..
             }) => zone == id.as_str(),
             _ => {
-                let path = self
-                    .roots
-                    .state
-                    .path
-                    .join(crate::zones::DIR)
-                    .join(id.as_str())
-                    .join(zone_store::journal::FILE);
-                prune::journal_prune::read_header(&path).is_some_and(|header| {
+                let zones = self.roots.state.path.join(crate::zones::DIR);
+                prune::journal_prune::read_header(&zones, id).is_some_and(|header| {
                     header.zone == *id && header.id == zone::journal::JournalId::new(journal)
                 })
             }

@@ -1727,25 +1727,45 @@ fn a_command_whose_journal_cannot_be_read_waits() {
     assert_eq!(recovered.waiting, [id("u2")]);
 }
 
-/// A zone directory that is a link is followed, as the writer follows it.
+/// A zone directory that is a link is not followed, as the writer of the journal follows none:
+/// the scan leaves the zone unread, and finds no place of the command through the link. The
+/// control: the directory itself back in its place, the scan finds the place.
+/// Break run: the scan reads each journal by its path, and the place is found through the link.
 #[cfg(unix)]
 #[cfg(debug_assertions)]
 #[test]
-fn the_scan_follows_a_link_to_a_zone() {
+fn the_scan_leaves_a_linked_zone_directory_unread() {
     let (dir, _manager) = crate::command::tests::manager();
     let place = journal_naming(&dir, "u1");
     let zones = dir.path().join("state").join(crate::zones::DIR);
     let elsewhere = dir.path().join("elsewhere");
+    let scan = || {
+        journaled_commands(
+            &zones,
+            &wanted(&["u1"]),
+            &|_, _, _| None,
+            &Default::default(),
+        )
+    };
     std::fs::rename(zones.join("example-test"), &elsewhere).unwrap();
     std::os::unix::fs::symlink(&elsewhere, zones.join("example-test")).unwrap();
-    let scan = journaled_commands(
-        &zones,
-        &wanted(&["u1"]),
-        &|_, _, _| None,
-        &Default::default(),
+    let linked = scan();
+    assert!(
+        linked.places_in(&command_digest(&id("u1")), &[]).is_empty(),
+        "no place through the link"
     );
-    assert_eq!(scan.places_in(&command_digest(&id("u1")), &[]), [place]);
-    assert!(scan.complete_for(&[]));
+    assert_eq!(
+        linked.unread.iter().collect::<Vec<_>>(),
+        ["example-test"],
+        "the linked zone is unread"
+    );
+    assert!(!linked.complete_for(&["example-test".to_owned()]));
+
+    std::fs::remove_file(zones.join("example-test")).unwrap();
+    std::fs::rename(&elsewhere, zones.join("example-test")).unwrap();
+    let control = scan();
+    assert_eq!(control.places_in(&command_digest(&id("u1")), &[]), [place]);
+    assert!(control.complete_for(&[]));
 }
 
 /// A command that names no zone, as one from before migration 5, waits for every zone. Found

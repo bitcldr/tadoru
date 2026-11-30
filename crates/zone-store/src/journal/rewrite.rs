@@ -21,7 +21,7 @@ use zone::ZoneId;
 use zone::journal::{Frames, Header, HeaderReadError, Stop};
 
 use super::{
-    FILE, JournalFileError, Lasting, file_mode, history_start, history_step, io, offset,
+    FILE, JournalFileError, Lasting, file_mode, held, history_start, history_step, io, offset,
     reader_held, sync_directory,
 };
 
@@ -507,14 +507,14 @@ impl Copy {
 
     /// Read the copy again from its own file, and hold it to what the copy wrote: the header, then
     /// each frame to the end of the copy with the history that the copy kept, and nothing after.
-    /// The first check reads the file whole, opened by `whole`, and the caller runs it outside the
-    /// lock of the applier. A check after an append reads only the frames past the last check, so
-    /// the check under the lock reads the last delta and no more. A file that does not read so is
-    /// an error, and the drop of the copy deletes it.
-    pub fn check(
-        &mut self,
-        whole: impl FnOnce(&Path) -> std::io::Result<File>,
-    ) -> Result<Checked, JournalFileError> {
+    /// The first check reads the file whole, after a call of `whole`, and the caller runs it
+    /// outside the lock of the applier. A check after an append reads only the frames past the
+    /// last check, so the check under the lock reads the last delta and no more. Each check opens
+    /// the copy by its name, held, so a link, a named pipe or a socket swapped in there is refused
+    /// in its words, and nothing there makes the check wait; its descriptor must then be the file
+    /// that the copy wrote. A file that does not read so is an error, and the drop of the copy
+    /// deletes it.
+    pub fn check(&mut self, whole: impl FnOnce()) -> Result<Checked, JournalFileError> {
         let path = &self.path;
         let unlike = |what: &str| {
             io(
@@ -540,18 +540,26 @@ impl Copy {
                 .metadata()
                 .map_err(|source| io(path, "measure the copy of a prune", source))?,
         );
-        let (file, from) = match self.checked {
+        let mut file = match held::reader(&self.zones, &self.zone, held::Name::Prune) {
+            Ok(Some(copy)) => copy.into_file(),
+            Ok(None) => {
+                let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
+                return Err(io(path, "open the copy of a prune", gone));
+            }
+            Err(held::Unread::Io { source, .. }) => {
+                return Err(io(path, "open the copy of a prune", source));
+            }
+            Err(unread) => return Err(JournalFileError::Place { unread }),
+        };
+        let from = match self.checked {
             None => {
-                let file =
-                    whole(path).map_err(|source| io(path, "open the copy of a prune", source))?;
-                (file, None)
+                whole();
+                None
             }
             Some(checked) => {
-                let mut file = File::open(path)
-                    .map_err(|source| io(path, "open the copy of a prune", source))?;
                 file.seek(SeekFrom::Start(checked.octets))
                     .map_err(|source| io(path, "read the copy of a prune again", source))?;
-                (file, Some(checked))
+                Some(checked)
             }
         };
         let opened = file
@@ -1104,5 +1112,118 @@ mod tests {
         assert!(remove_stray(&zones, &zone()).unwrap());
         assert!(!remove_stray(&zones, &zone()).unwrap());
         assert!(zones.join("example-test").join("updates.jnl.new").exists());
+    }
+
+    /// How long a read may take before a test calls it a hang.
+    const DEADLINE: std::time::Duration = std::time::Duration::from_secs(20);
+
+    /// `run` on a thread of its own, and its answer, or a failure of the test where it does not
+    /// answer within [`DEADLINE`]: a read that waits for the writer of a pipe never answers.
+    fn within_deadline<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> T {
+        let (send, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(run());
+        });
+        answer
+            .recv_timeout(DEADLINE)
+            .expect("the read answers, rather than wait for ever")
+    }
+
+    /// Put `case` at `path`, in place of what stands there: a named pipe, a link to `target`, or a
+    /// socket, which stays bound while the listener that comes back lives.
+    fn put(case: &str, path: &Path, target: &Path) -> Option<std::os::unix::net::UnixListener> {
+        let _ = std::fs::remove_file(path);
+        match case {
+            "pipe" => {
+                let made = std::process::Command::new("mkfifo")
+                    .arg(path)
+                    .status()
+                    .expect("mkfifo runs on every Unix");
+                assert!(made.success(), "mkfifo said {made}");
+                None
+            }
+            "link" => {
+                std::os::unix::fs::symlink(target, path).unwrap();
+                None
+            }
+            _ => Some(std::os::unix::net::UnixListener::bind(path).unwrap()),
+        }
+    }
+
+    /// Whether `error` refuses the place `path` as a pipe, a socket or a link.
+    fn refuses(error: &JournalFileError, path: &Path) -> bool {
+        matches!(error, JournalFileError::Place { unread }
+            if matches!(unread, held::Unread::NotRegular(at) | held::Unread::Link(at) if at == path))
+    }
+
+    /// The make of a copy opens the journal held: a pipe, a link or a socket at the journal fails
+    /// it in the words of the place, makes no copy, and does not wait on the pipe. The control:
+    /// the journal itself is copied.
+    /// Break run: `Copy::make` opens the journal by its path, and the pipe waits past the
+    /// deadline.
+    #[test]
+    fn the_make_of_a_copy_refuses_a_pipe_a_link_and_a_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let zones = dir.path().join("zones");
+        let (id, journal) = journal_of(&zones, 4);
+        drop(journal);
+        let served = served(&zones, 4);
+        let bytes = std::fs::read(path(&zones)).unwrap();
+        let target = dir.path().join("a-journal");
+        std::fs::write(&target, &bytes).unwrap();
+        let make = |zones: PathBuf| {
+            within_deadline(move || Copy::make(&zones, &zone(), id, 2, served).map(drop))
+        };
+        for case in ["pipe", "link", "socket"] {
+            let _socket = put(case, &path(&zones), &target);
+            let refused = make(zones.clone()).unwrap_err();
+            assert!(refuses(&refused, &path(&zones)), "{case}: {refused:?}");
+            assert!(!pruned(&zones).exists(), "{case}");
+        }
+        std::fs::remove_file(path(&zones)).unwrap();
+        std::fs::write(path(&zones), &bytes).unwrap();
+        make(zones).expect("the journal itself is copied");
+    }
+
+    /// The append of a delta opens the journal held again: a pipe, a link or a socket swapped in
+    /// at the journal after the delta was measured fails the append in the words of the place,
+    /// and does not wait on the pipe. The control: with the journal in place, the append takes the
+    /// frame.
+    /// Break run: `Copy::append` opens the journal by its path, and the pipe waits past the
+    /// deadline.
+    #[test]
+    fn the_append_of_a_delta_refuses_a_place_swapped_in() {
+        for case in ["pipe", "link", "socket", "control"] {
+            let dir = tempfile::tempdir().unwrap();
+            let zones = dir.path().join("zones");
+            let (id, mut journal) = journal_of(&zones, 3);
+            let at = path(&zones);
+            let target = dir.path().join("a-journal");
+            let appended = within_deadline(move || {
+                let mut copy = Copy::make(&zones, &zone(), id, 1, served(&zones, 3)).unwrap();
+                journal.append(&transaction(4)).unwrap();
+                std::fs::copy(path(&zones), &target).unwrap();
+                let socket = std::rc::Rc::new(std::cell::RefCell::new(None));
+                let held = std::rc::Rc::clone(&socket);
+                if case != "control" {
+                    DURING_DELTA.with(|hook| {
+                        *hook.borrow_mut() = Some(Box::new(move || {
+                            *held.borrow_mut() = put(case, &path(&zones), &target);
+                        }));
+                    });
+                }
+                let delta = copy.delta().unwrap();
+                let appended = copy.append(&delta).map(|()| copy.end());
+                drop(socket);
+                appended
+            });
+            match case {
+                "control" => assert_eq!(appended.unwrap(), 4),
+                _ => {
+                    let refused = appended.unwrap_err();
+                    assert!(refuses(&refused, &at), "{case}: {refused:?}");
+                }
+            }
+        }
     }
 }

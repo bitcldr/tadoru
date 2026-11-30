@@ -348,14 +348,10 @@ impl ConfigManager {
             .iter()
             .find(|marks| marks.zone == id.as_str())
             .filter(|_| !record.unmarked.iter().any(|listed| listed == id.as_str()))?;
-        let path = self
-            .roots
-            .state
-            .path
-            .join(crate::zones::DIR)
-            .join(id.as_str())
-            .join(zone_store::journal::FILE);
-        let reading = zone::journal::outline(&std::fs::read(path).ok()?).ok()?;
+        // Held, so a link, a named pipe or a socket at the place gives no head, and nothing there
+        // makes the rollback wait.
+        let bytes = zone_store::journal::held::read(&self.roots.state.path, id).ok()??;
+        let reading = zone::journal::outline(&bytes).ok()?;
         if reading.header.zone != *id || reading.header.id.octets() != marks.head.journal {
             return None;
         }
@@ -1299,6 +1295,40 @@ mod tests {
         let manager = super::ConfigManager::open(&super::super::tests::roots_of(&dir)).unwrap();
         manager.recover(310).unwrap();
         (dir, manager, made, at_files, head.value())
+    }
+
+    /// The head that a rollback reads of a journal, read held: a pipe, a link or a socket at the
+    /// journal gives no head, as a journal that does not read, and the read does not wait on the
+    /// pipe. The control: the journal back in its place gives its head.
+    /// Break run: `marked_head` reads the journal by its path, and the pipe waits past the
+    /// deadline.
+    #[test]
+    fn a_rollback_reads_no_head_from_a_journal_place_that_is_not_read() {
+        use crate::command::journal::updates::tests::held_reads::{
+            PLACES, put_at, within_deadline,
+        };
+        let (dir, manager, _, _, head) = three_updates();
+        let running = manager.generations.current().unwrap().unwrap();
+        let record = manager.recorded_generation(running).unwrap().unwrap();
+        let path = crate::command::journal::updates::tests::journal(&dir);
+        let bytes = std::fs::read(&path).unwrap();
+        let mut held = Some((manager, record));
+        let mut read = || {
+            let (manager, record) = held.take().unwrap();
+            let (back, read) = within_deadline("the read of a rollback", move || {
+                let read = manager.marked_head(&record, &example());
+                ((manager, record), read.map(Serial::value))
+            });
+            held = Some(back);
+            read
+        };
+        for place in PLACES {
+            let _socket = put_at(&path, place, &bytes);
+            assert_eq!(read(), None, "{place:?}");
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(read(), Some(head));
     }
 
     fn example() -> zone::ZoneId {

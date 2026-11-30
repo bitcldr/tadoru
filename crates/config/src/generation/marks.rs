@@ -9,7 +9,7 @@ use zone::ZoneId;
 use zone::journal::{End, Header, HeaderError, Outline};
 
 use super::{ConfigGeneration, JournalMark, Marks, ZoneMarks};
-use zone_store::journal::{FILE, chain, lost};
+use zone_store::journal::{FILE, chain, held, lost};
 
 /// Where the files of a new generation come from, which decides what its marks can follow.
 pub enum Lineage<'a> {
@@ -86,22 +86,15 @@ struct ChainFile {
 }
 
 impl ChainFile {
-    fn read(zone: &ZoneId, path: &Path) -> Self {
-        let read = std::fs::read(path);
-        // A link to nothing in place of the journal, of the directory of the zone or of `zones/`
-        // makes a file that does not read, not a missing one: the target can come back
-        // with the journal.
-        let dangling = |at: Option<&Path>| {
-            at.is_some_and(|at| {
-                std::fs::symlink_metadata(at).is_ok() && std::fs::metadata(at).is_err()
-            })
-        };
-        let directory = path.parent();
-        let missing = matches!(&read, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-            && !dangling(Some(path))
-            && !dangling(directory)
-            && !dangling(directory.and_then(Path::parent));
-        let bytes = read.ok();
+    /// The journal of `zone` in `zones_dir`, read through held directories, with no link followed
+    /// and only where it is a regular file. A link in place of the journal, of the directory of
+    /// the zone or of `zones/`, a link to nothing included, makes a file that does not read, not a
+    /// missing one: the target can come back with the journal. So do a named pipe and a socket,
+    /// and none of them makes the read wait.
+    fn read(zones_dir: &Path, zone: &ZoneId) -> Self {
+        let read = held::read_in(zones_dir, zone);
+        let missing = matches!(read, Ok(None));
+        let bytes = read.ok().flatten();
         let reading = bytes
             .as_deref()
             .and_then(|bytes| zone::journal::outline(bytes).ok())
@@ -131,24 +124,20 @@ impl ChainFile {
     }
 }
 
-/// Why the current journal of zone `zone`, at `path`, is lost under the parent, for a rollback
+/// Why the current journal of zone `zone` in `zones_dir` is lost under the parent, for a rollback
 /// that lists such a zone. A ledger that cannot answer over a missing journal of a zone
 /// whose directory is there counts as lost. `None` where it is not lost, where the zone has no
 /// anchor, and where the ledger cannot answer otherwise, which the rollback reads as the rules
 /// of today.
-fn lost_under(zone: &ZoneId, path: &Path, chain_of: &ChainOf<'_>) -> Option<String> {
-    let file = ChainFile::read(zone, path);
+fn lost_under(zones_dir: &Path, zone: &ZoneId, chain_of: &ChainOf<'_>) -> Option<String> {
+    let file = ChainFile::read(zones_dir, zone);
+    let directory = zones_dir.join(zone.as_str());
     let header = file.reading.as_ref().map(|reading| &reading.header);
     let found = match chain_of(zone, None, false, header) {
         Ok(found) => found?,
         // A missing journal of a zone whose directory is there can be one that the ledger knows
         // in place, so it counts as lost, as for a generation that follows the parent.
-        Err(why)
-            if file.missing
-                && path
-                    .parent()
-                    .is_some_and(|at| std::fs::symlink_metadata(at).is_ok()) =>
-        {
+        Err(why) if file.missing && std::fs::symlink_metadata(&directory).is_ok() => {
             return Some(format!(
                 "the ledger cannot say whether the journal is lost: {why}"
             ));
@@ -166,8 +155,8 @@ enum ByChain {
     Nothing,
 }
 
-/// What the chain decides for zone `zone`, whose journal is at `path`, where the parent holds the
-/// zone and does not mark it. `None` where the zone has no anchor under the parent, or the ledger
+/// What the chain decides for zone `zone`, whose journal is in `zones_dir`, where the parent holds
+/// the zone and does not mark it. `None` where the zone has no anchor under the parent, or the ledger
 /// cannot answer: the zone then keeps the rules that the doc of [`marks`] gives for a journal with
 /// no anchor.
 ///
@@ -180,16 +169,17 @@ enum ByChain {
 /// floor, which it must hold, onto records that match the parent's. A journal with nothing past
 /// its floor is marked whatever the records hold, because it replays nothing.
 fn unmarked_by_chain(
+    zones_dir: &Path,
     zone: &ZoneId,
-    path: &Path,
     listed: bool,
     unchanged: &dyn Fn(&ZoneId) -> bool,
     chain_of: &ChainOf<'_>,
 ) -> Option<ByChain> {
-    let chain_file = ChainFile::read(zone, path);
+    let chain_file = ChainFile::read(zones_dir, zone);
     let reading = &chain_file.reading;
     let missing = chain_file.missing;
-    let directory = path.parent();
+    let directory = zones_dir.join(zone.as_str());
+    let path = directory.join(FILE);
     let found = match chain_of(
         zone,
         None,
@@ -201,9 +191,7 @@ fn unmarked_by_chain(
         // in place, and the old rules record nothing for it. So the zone is listed, and takes no
         // update over that journal until a generation reads the ledger. A zone with no directory
         // never had a journal.
-        Err(why)
-            if missing && directory.is_some_and(|at| std::fs::symlink_metadata(at).is_ok()) =>
-        {
+        Err(why) if missing && std::fs::symlink_metadata(&directory).is_ok() => {
             tracing::warn!(
                 path = %path.display(),
                 why = why.to_string(),
@@ -434,7 +422,7 @@ pub fn marks(
         // its files are put back, and its journal holds updates that they can lack.
         if let Lineage::PutBack { chain_of, .. } = &lineage
             && held
-            && let Some(why) = lost_under(zone, &path, chain_of)
+            && let Some(why) = lost_under(zones_dir, zone, chain_of)
         {
             tracing::warn!(
                 path = %path.display(),
@@ -454,7 +442,7 @@ pub fn marks(
             && parent_marks.is_none()
             && held
             && let Some(decided) =
-                unmarked_by_chain(zone, &path, parent_unmarked, *unchanged, chain_of)
+                unmarked_by_chain(zones_dir, zone, parent_unmarked, *unchanged, chain_of)
         {
             match decided {
                 ByChain::Mark(marks) => out.zones.push(marks),
@@ -476,16 +464,18 @@ pub fn marks(
                 None => out.unmarked.push(zone.as_str().to_string()),
             }
         };
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        // Held, so nothing at the place makes the generation wait. A link there, a link to
+        // nothing included, a named pipe and a socket are a journal that cannot be read.
+        let bytes = match held::read_in(zones_dir, zone) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => {
                 if parent_marks.is_some() || parent_unmarked {
                     fail(&mut out, "the journal is missing");
                 }
                 continue;
             }
-            Err(_) => {
-                fail(&mut out, "the journal cannot be read");
+            Err(unread) => {
+                fail(&mut out, &format!("the journal cannot be read: {unread}"));
                 continue;
             }
         };
@@ -737,12 +727,14 @@ mod tests {
         let unread = |_: &ZoneId, _: Option<&ZoneMarks>, _: bool, _: Option<&Header>| {
             Err(ChainError::NoGeneration)
         };
+        let zones = dir.path().join("zones");
+        std::fs::create_dir_all(zones.join(zone().as_str())).unwrap();
         assert_eq!(
-            lost_under(&zone(), &dir.path().join(FILE), &unread).as_deref(),
+            lost_under(&zones, &zone(), &unread).as_deref(),
             Some("the ledger cannot say whether the journal is lost: no generation runs")
         );
-        let gone = dir.path().join("gone").join(FILE);
-        assert_eq!(lost_under(&zone(), &gone, &unread), None);
+        let gone = dir.path().join("gone");
+        assert_eq!(lost_under(&gone, &zone(), &unread), None);
     }
 
     /// The marks of a generation, each case held so that it fails without its own rule.

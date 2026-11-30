@@ -24,6 +24,7 @@ use crate::command::journal::updates::tests::{
 use crate::live::Live;
 use zone_store::journal::{Journal, new_id};
 
+mod held_place;
 mod pending;
 mod replay;
 // Its tests draw the ids of a change through a hook that a release build does not hold.

@@ -4,7 +4,6 @@
 //! against the journal of its zone, and its command repaired or held.
 
 use std::collections::BTreeMap;
-use std::io::Read as _;
 
 use super::reading::{FileOf, Reading};
 use super::rows::RecordsRecovered;
@@ -106,14 +105,7 @@ impl ConfigManager {
             .iter()
             .find(|marks| marks.zone == id.as_str());
         let listed = record.unmarked.iter().any(|zone| zone == id.as_str());
-        let path = self
-            .roots
-            .state
-            .path
-            .join(crate::zones::DIR)
-            .join(id.as_str())
-            .join(zone_store::journal::FILE);
-        let bytes = read_synced(&path);
+        let bytes = read_synced(&self.roots.state.path.join(crate::zones::DIR), id);
         let reading = match &bytes {
             Ok(Some(bytes)) => Some(zone::journal::outline(bytes)),
             _ => None,
@@ -216,27 +208,26 @@ impl ConfigManager {
     }
 }
 
-/// The octets of the file at `path`, synced with its directory before the read, so a frame that
-/// the last run wrote and did not sync is not read from the cache alone, as the scan of the start
-/// reads it. `None` where no file is there.
-fn read_synced(path: &std::path::Path) -> Result<Option<Vec<u8>>, std::io::Error> {
-    let mut file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(error)
-            if error.kind() == std::io::ErrorKind::NotFound
-                && std::fs::symlink_metadata(path).is_err() =>
-        {
-            return Ok(None);
-        }
-        Err(error) => return Err(error),
+/// The octets of the journal of zone `id` in `zones`, synced with its directory before the read,
+/// so a frame that the last run wrote and did not sync is not read from the cache alone, as the
+/// scan of the start reads it. `None` where no file is there. It opens through held directories,
+/// with no link followed and only where it is a regular file, so a link, a named pipe or a socket
+/// at the place is a journal that does not read, in the words of the place and its way out, and
+/// nothing there makes the start wait.
+fn read_synced(zones: &std::path::Path, id: &zone::ZoneId) -> Result<Option<Vec<u8>>, String> {
+    let held = match zone_store::journal::held::reader(
+        zones,
+        id,
+        zone_store::journal::held::Name::Journal,
+    ) {
+        Ok(Some(held)) => held,
+        Ok(None) => return Ok(None),
+        Err(unread) => return Err(format!("{unread}. {}", unread.way_out())),
     };
-    file.sync_all()?;
-    if let Some(directory) = path.parent() {
-        std::fs::File::open(directory)?.sync_all()?;
-    }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(Some(bytes))
+    held.sync()
+        .and_then(|()| held.take())
+        .map(|(_, bytes)| Some(bytes))
+        .map_err(|unread| unread.to_string())
 }
 
 /// Whether `record` holds zone `id`: its marks name the zone, it lists the zone as unmarked, or it

@@ -471,7 +471,10 @@ impl ConfigManager {
                         format!("the journal of zone {id} cannot be looked at: {error}"),
                     ));
                 }
-                Ok(_) => match crate::command::prune::journal_prune::read_header(&path) {
+                Ok(_) => match crate::command::prune::journal_prune::read_header(
+                    &self.roots.state.path.join(crate::zones::DIR),
+                    id,
+                ) {
                     Some(header) if header.zone == *id => Some(header),
                     Some(header) => {
                         return Err(blocked(

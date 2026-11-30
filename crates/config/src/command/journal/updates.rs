@@ -21,9 +21,12 @@ use crate::command::zone_files::{checkpoint, room};
 use crate::command::{Command, CommandError, ConfigManager, Payload, Run, summarize, witness};
 use crate::live::Snapshot;
 use replay::Step;
+mod aside;
+pub(in crate::command) use aside::move_aside;
 pub(in crate::command) use scan::journaled_commands;
 pub(in crate::command) use zone_store::journal::AppendStage;
 use zone_store::journal::chain::{Chain, Standing, chain, named_by, recorded};
+use zone_store::journal::held::{self, Name};
 use zone_store::journal::lost::{FileReading, Known, lost};
 use zone_store::journal::{BasePair, FILE, Journal, Tail, base_pair, new_id};
 
@@ -3579,26 +3582,32 @@ impl ConfigManager {
         revision: u64,
     ) -> Result<Option<[u8; 16]>, UpdateFailed> {
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
-        let directory = zones_dir.join(id.as_str());
-        let path = directory.join(FILE);
-        let new = directory.join(format!("{FILE}.new"));
+        let path = zones_dir.join(id.as_str()).join(FILE);
         let ledger = |error: state::StoreError| UpdateFailed::from(CommandError::from(error));
-        let aside = |at: &std::path::Path| {
-            move_aside(&directory, at, "replaced").map_err(|error| {
+        let aside = |at: Name| {
+            move_aside(&zones_dir, id, at, "replaced").map_err(|error| {
                 UpdateFailed::failed(format!(
                     "a journal of zone {id} cannot be moved aside: {error}"
                 ))
             })
         };
-        // The header alone. A `.new` that no row names can be a copy that a crash cut short, as
-        // long as the journal it copies, and only its header says which journal it holds. A `.new`
-        // of the current journal is read whole as it goes into place.
-        let read =
-            std::fs::File::open(&new).and_then(|mut file| match Header::read_from(&mut file) {
+        // The header alone, held, so nothing at the place of the `.new` makes the writer wait. A
+        // `.new` that no row names can be a copy that a crash cut short, as long as the journal it
+        // copies, and only its header says which journal it holds. A `.new` of the current journal
+        // is read whole as it goes into place. A name that is not a directory, or a link, in place
+        // of the zone or of `zones/` holds no new journal, and `bound` refuses the update for its
+        // own reason.
+        let read = match held::reader(&zones_dir, id, Name::New) {
+            Ok(Some(new)) => match Header::read_from(&mut new.into_file()) {
                 Ok(header) => Ok(Some(header)),
                 Err(zone::journal::HeaderReadError::Header(_)) => Ok(None),
-                Err(zone::journal::HeaderReadError::Io(error)) => Err(error),
-            });
+                Err(zone::journal::HeaderReadError::Io(error)) => Err(error.to_string()),
+            },
+            Ok(None) | Err(held::Unread::NotDirectory(_) | held::Unread::DirectoryLink(_)) => {
+                return Ok(None);
+            }
+            Err(unread) => Err(format!("{unread}. {}", unread.way_out())),
+        };
         match read {
             Ok(header) => {
                 let header = header.filter(|header| header.zone == *id);
@@ -3609,7 +3618,7 @@ impl ConfigManager {
                 match header.filter(|_| current) {
                     Some(header) => {
                         if std::fs::symlink_metadata(&path).is_ok() {
-                            aside(&path)?;
+                            aside(Name::Journal)?;
                         }
                         Journal::place(&zones_dir, id)
                             .map_err(|error| UpdateFailed::failed(error.to_string()))?;
@@ -3624,17 +3633,10 @@ impl ConfigManager {
                             zone = %id,
                             "a new journal that is not the current one, moved aside"
                         );
-                        aside(&new)?;
+                        aside(Name::New)?;
                     }
                 }
             }
-            // A name that is not a directory in place of the zone or of `zones/` holds no new
-            // journal, and `bound` refuses the update for its own reason.
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                ) => {}
             Err(error) => {
                 return Err(UpdateFailed::failed(format!(
                     "a new journal of zone {id} cannot be read: {error}"
@@ -3894,40 +3896,6 @@ impl ConfigManager {
         self.chain_of_zone(id, revision, marks, listed, header)
             .map_err(|error| failed(&error))
     }
-}
-
-/// Move `path` to the first free name of `updates.jnl.<name>`, `updates.jnl.<name>.2` and on in
-/// `directory`, such as `updates.jnl.torn`, then sync the directory. The octets are synced first.
-/// The name is reserved as a new empty file, which fails where the name is taken, so no earlier
-/// file moved aside is replaced. One rename then replaces only that empty file, so a crash leaves
-/// the journal at one of the two names, and at worst an empty reserved file. Review found a second
-/// torn create replacing the octets of the first, and then a hard link, which some file systems
-/// lack.
-pub(in crate::command) fn move_aside(
-    directory: &std::path::Path,
-    path: &std::path::Path,
-    name: &str,
-) -> std::io::Result<()> {
-    std::fs::File::open(path)?.sync_all()?;
-    let mut number = 1u32;
-    let aside = loop {
-        let file = match number {
-            1 => format!("{FILE}.{name}"),
-            _ => format!("{FILE}.{name}.{number}"),
-        };
-        let aside = directory.join(file);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&aside)
-        {
-            Ok(_) => break aside,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => number += 1,
-            Err(error) => return Err(error),
-        }
-    };
-    std::fs::rename(path, &aside)?;
-    std::fs::File::open(directory)?.sync_all()
 }
 
 /// The answer of an update whose identifier the ledger already holds: its first outcome, where the
@@ -4200,7 +4168,7 @@ fn read_without_writes(
         _ => std::path::Path::new("."),
     };
     for opened in [directory.as_path(), zones_dir, state] {
-        std::fs::File::open(opened).map_err(|source| JournalFileError::Io {
+        held::open_directory(opened).map_err(|source| JournalFileError::Io {
             path: opened.to_path_buf(),
             doing: "open the directory",
             source,

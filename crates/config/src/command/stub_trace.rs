@@ -157,8 +157,9 @@ impl ConfigManager {
 
     /// The zone of each journal file of the state root, by the id in its header, read through held
     /// directories: no link is followed, a pipe is not waited on, and only a regular file is read,
-    /// its header alone. A file that is not one, or whose header does not read,
-    /// names nothing. A directory of zones that is not there holds none.
+    /// its header alone. A file that is not one, or whose header does not read, names nothing, and
+    /// so does a directory whose name is no zone id. A directory of zones that is not there holds
+    /// none.
     fn journal_headers(
         &self,
     ) -> Result<std::collections::BTreeMap<[u8; 16], zone::ZoneId>, crate::walk::Refused> {
@@ -169,15 +170,17 @@ impl ConfigManager {
             Err(crate::walk::Refused::Missing(_)) => return Ok(headers),
             Err(refused) => return Err(refused),
         };
+        let zones_dir = self.roots.state.path.join(crate::zones::DIR);
         for name in zones.names()? {
             let name = name?;
-            let Ok(directory) = zones.open(&name) else {
+            let Some(id) = name.to_str().and_then(|name| zone::ZoneId::new(name).ok()) else {
                 continue;
             };
-            let Ok(file) = directory.open_file(std::ffi::OsStr::new(zone_store::journal::FILE))
-            else {
+            let journal = zone_store::journal::held::Name::Journal;
+            let Ok(Some(held)) = zone_store::journal::held::reader(&zones_dir, &id, journal) else {
                 continue;
             };
+            let file = held.into_file();
             let mut bounded = std::io::Read::take(file, zone::journal::Header::OCTETS as u64);
             if let Ok(header) = zone::journal::Header::read_from(&mut bounded) {
                 headers.insert(header.id.octets(), header.zone);

@@ -1159,12 +1159,17 @@ and the `zones` list of the health route names each zone with the reason.
 A zone is `stopped` for its journal, too, where its journal is no regular file: a named pipe, a
 socket, a device or a symbolic link stands at `zones/<zone-id>/updates.jnl`, or a link at the folder
 of the zone or at `zones`, even where no journal is behind the link. The start, an update, the
-journal commands and a hand edit follow no link there and do not wait on what stands there. A start
-after a crash, with an update or a command that did not finish, can still wait at its scan of the
-journals for the commands that wait, until a later release makes that scan read the same way. The
-reason names the path, says `is not a regular file` or `is a symbolic link`, and gives the way out:
-put the journal file itself in that place, or the folder itself, and move away what is no journal of
-this node. `tadoru zone journal cut`, `remake` and `settle-freeze` refuse the zone with the same
+journal commands and a hand edit follow no link there and do not wait on what stands there. Nor do
+the other readers of the journal: the scan of a start after a crash for the commands that did not
+finish, which leaves such a command waiting; a checkpoint, which refuses the zone in the same
+words; the gauge `dns_journal_transactions`, which counts the zone as unknown and goes on to the
+next zone; and the prune of the journal, which leaves the zone alone. Where such a thing stands at
+`updates.jnl.new`, the new journal that a cut or a remake writes beside the journal, each update of
+the zone fails with the same words, and the zone shows `at_files` with the reason `a journal that an
+earlier writer left cannot be finished`. A checkpoint, a freeze, a thaw and `tadoru zone journal
+remake` refuse the zone too. The reason names the path, says `is not a regular file` or `is a
+symbolic link`, and gives the way out: put the journal file itself in that place, or the folder
+itself, and move away what is no journal of this node. `tadoru zone journal cut`, `remake` and `settle-freeze` refuse the zone with the same
 words, after `is not read`. A hand edit of its files is refused too, with the path.
 
 A zone is `stopped` for its journal where an update in it gives a record a refresh time that a zone
