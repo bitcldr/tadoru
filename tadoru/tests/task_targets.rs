@@ -27,9 +27,9 @@ const MACROS: [&str; 12] = [
     "error_span!",
 ];
 
-/// The modules of the binary that hold the listeners with their certificates and secrets, the
-/// update check and the glue of ACME. They name their targets already, so a move of them to a crate
-/// of their own changes no target.
+/// The modules of the knot of the listeners: the listeners with their certificates and secrets,
+/// the update check and the glue of ACME. Each is in `tadoru/src/` or in `crates/front/src/`, and
+/// names the target of its path in the binary in either place, so a move changes no target.
 const KNOT: [&str; 8] = [
     "listeners",
     "certificates",
@@ -234,14 +234,20 @@ fn each_event_of_a_task_names_a_target_in_tadoru() {
 }
 
 /// Each event of the production code of the knot names the constant `TARGET`, whose value is the
-/// path of its module in the binary. Break: drop `target: TARGET` from an event of
-/// `tadoru/src/secrets/routes.rs`, or give its constant another value, and this fails.
+/// path of its module in the binary. The scan reads each module of `KNOT` where it is, and every
+/// file of `crates/front/src/` but its root. Break: drop `target: TARGET` from an event of
+/// `tadoru/src/secrets/routes.rs` or of `crates/front/src/release_check/task.rs`, or give its
+/// constant another value, and this fails.
 #[test]
 fn each_event_of_the_knot_names_the_target_of_its_module() {
-    let src = crate_dir().join("src");
+    let front = crate_dir().join("../crates/front/src");
     let mut found = Vec::new();
     let mut read = 0;
     for module in KNOT {
+        let src = [crate_dir().join("src"), front.clone()]
+            .into_iter()
+            .find(|src| src.join(format!("{module}.rs")).is_file())
+            .unwrap_or_else(|| panic!("the module {module} is in neither crate"));
         let mut paths = vec![src.join(format!("{module}.rs"))];
         sources(&src.join(module), &mut paths);
         for path in paths {
@@ -258,6 +264,23 @@ fn each_event_of_the_knot_names_the_target_of_its_module() {
             read += 1;
             found.extend(refusals(&relative, &text, Some(&module_path(&relative))));
         }
+    }
+    let mut moved = Vec::new();
+    sources(&front, &mut moved);
+    for path in moved {
+        let relative = path
+            .strip_prefix(&front)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let module = relative.split(['/', '.']).next().unwrap_or_default();
+        // The root was never a module of the binary, and the modules of `KNOT` are read above.
+        if relative == "lib.rs" || relative.contains("/tests") || KNOT.contains(&module) {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        read += 1;
+        found.extend(refusals(&relative, &text, Some(&module_path(&relative))));
     }
     assert!(read >= KNOT.len(), "read {read} files of the knot");
     assert!(found.is_empty(), "{}", found.join("\n"));

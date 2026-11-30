@@ -25,12 +25,12 @@ use resolver::upstream::{UpstreamAddress, UpstreamProtocol};
 const PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// The name servers of a zone, from the configuration that runs and through `service`.
-pub(crate) fn name_servers(service: DnsService, live: Arc<config::Live>) -> Arc<NameServers> {
+pub fn name_servers(service: DnsService, live: Arc<config::Live>) -> Arc<NameServers> {
     Arc::new(NameServers { service, live })
 }
 
 /// The name servers of the zones of the configuration that runs, looked up through `service`.
-pub(crate) struct NameServers {
+pub struct NameServers {
     service: DnsService,
     live: Arc<config::Live>,
 }
@@ -130,14 +130,14 @@ async fn servers_of(
 /// What the probes share with the other clients of the run: the servers known to rewrite the case
 /// of a name, and the budget of sockets that every query of the run counts against.
 #[derive(Clone, Default)]
-pub(crate) struct Shared {
-    pub(crate) marks: Arc<resolver::CaseMarks>,
-    pub(crate) sockets: resolver::SocketBudget,
+pub struct Shared {
+    pub marks: Arc<resolver::CaseMarks>,
+    pub sockets: resolver::SocketBudget,
 }
 
 /// The probe of one address on `port`, 53 where the server runs, through a client with the
 /// outbound rules of the revision that runs when the probe goes, and with `shared`.
-pub(crate) fn probe(live: Arc<config::Live>, shared: Shared, port: u16) -> Arc<dyn Dns01Probe> {
+pub fn probe(live: Arc<config::Live>, shared: Shared, port: u16) -> Arc<dyn Dns01Probe> {
     Arc::new(probe_with(
         move || {
             let snapshot = live.snapshot();

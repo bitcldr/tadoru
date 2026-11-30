@@ -201,7 +201,7 @@ fn seeds_are_written_and_hold() {
         assert_eq!(
             std::fs::read(&path).ok().as_deref(),
             Some(text.as_bytes()),
-            "{name} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p tadoru seeds"
+            "{name} is stale: TADORU_WRITE_FUZZ_SEEDS=1 cargo test -p front seeds"
         );
     }
 }

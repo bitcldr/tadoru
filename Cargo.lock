@@ -1089,7 +1089,32 @@ dependencies = [
 name = "front"
 version = "0.1.0"
 dependencies = [
+ "acme",
+ "api",
+ "arc-swap",
+ "base64 0.22.1",
+ "config",
+ "dns-proto",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "outbound",
+ "pipeline",
+ "query-log",
+ "rcgen",
+ "resolver",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tadoru-core",
+ "tasks",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
  "toml",
+ "tracing",
+ "zone",
 ]
 
 [[package]]
@@ -2859,6 +2884,7 @@ dependencies = [
  "config",
  "dns-proto",
  "file-io",
+ "front",
  "http",
  "http-body-util",
  "hyper",

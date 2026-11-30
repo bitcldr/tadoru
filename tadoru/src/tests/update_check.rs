@@ -7,6 +7,11 @@
 //! and runs again before each check, so no deadline of a page passes early. Every wait for the
 //! network is bounded on the real clock. No test reaches the network: the feed is under `.invalid`,
 //! and every lookup goes to the fixture.
+//!
+//! The tests that set a hook of the update check run in a build with debug assertions alone,
+//! because the hooks of `front` are not in a build without them.
+
+#![cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -17,11 +22,14 @@ use tadoru_core::{ProxyKind, Routes, Version};
 use tokio::time::Instant;
 
 use super::*;
+#[cfg(debug_assertions)]
 use crate::release_check::hooks::{Lookups, Probe};
 use crate::release_check::testing::{
     Act, Asked, Authority, BOUND, FakeFeed, Proxy, Reply, full_page, json as body, releases,
 };
-use crate::release_check::{Draws, Feed, Parts, ReleaseCheck, Source, Wall};
+#[cfg(debug_assertions)]
+use crate::release_check::{Draws, Parts, Source, Wall};
+use crate::release_check::{Feed, ReleaseCheck};
 
 /// What a test runs in [`Reload::commit`] just before the routes of the revision are set
 /// (`false`) and just after (`true`).
@@ -49,6 +57,7 @@ const MINUTE: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(3600);
 
 /// A server of the tests with a check of a fake feed, and what the test reads of it.
+#[cfg(debug_assertions)]
 struct Rig {
     /// The commit of a revision, under the publishing lock of `live`, as the write path runs it.
     reload: Reload,
@@ -59,6 +68,7 @@ struct Rig {
     _dir: tempfile::TempDir,
 }
 
+#[cfg(debug_assertions)]
 impl Rig {
     /// A server whose check asks `feed`, for a binary of the version `running`, on the way of the
     /// handles of the run, with a draw of 0 so the first check comes at 1 minute.
@@ -166,6 +176,7 @@ async fn within(done: impl Fn() -> bool, what: &str) {
 
 /// Run the still clock past the deadline `at` of the probe, the wait before a check, and let the
 /// clock run again for the check.
+#[cfg(debug_assertions)]
 async fn to_check(probe: &Probe, at: usize) {
     probe.wait(at + 1).await;
     let deadline = probe.deadlines()[at];
@@ -178,6 +189,7 @@ async fn to_check(probe: &Probe, at: usize) {
 }
 
 /// The fake feed and the parts of a feed of the test on it, with the fixture `lookups`.
+#[cfg(debug_assertions)]
 async fn fake_feed(
     reply: impl Fn(&Asked) -> Reply + Send + Sync + 'static,
     lookups: &Arc<Lookups>,
@@ -211,6 +223,7 @@ async fn proxy_of(kind: ProxyKind, fake: &FakeFeed) -> Proxy {
 }
 
 /// The version that the field names as `latest`, once it reads `ok`.
+#[cfg(debug_assertions)]
 async fn checked(rig: &Rig) -> Value {
     within(|| rig.field()["state"] == "ok", "a good check").await;
     rig.field()["latest"].clone()
@@ -220,6 +233,7 @@ async fn checked(rig: &Rig) -> Value {
 /// waits for a check. The control, on the same server and clock, turns it on and the feed counts
 /// one. Break: give `update_choice` a choice while `update_check` is off, and a deadline is armed
 /// and a request comes.
+#[cfg(debug_assertions)]
 #[test]
 fn an_off_check_asks_nothing() {
     let runtime = runtime();
@@ -253,6 +267,7 @@ fn an_off_check_asks_nothing() {
 /// loaded the snapshot of before the commit reads `waiting`, and past a day the
 /// feed counts no other request. Break: take the call of the check out of `Reload::commit`, and
 /// the field stays and the next check comes.
+#[cfg(debug_assertions)]
 #[test]
 fn a_revision_that_turns_the_check_off_stops_it() {
     let runtime = runtime();
@@ -292,6 +307,7 @@ fn a_revision_that_turns_the_check_off_stops_it() {
 /// holds `updates`. The check reads the feed through the proxy: the fixture looks up no name, and
 /// its one socket goes to the proxy, none to the feed. Break: leave `set_routes` out of the commit,
 /// and the check goes direct, through a fixture that knows no name, and fails.
+#[cfg(debug_assertions)]
 #[test]
 fn the_check_takes_the_proxy_of_the_settings() {
     for kind in [ProxyKind::Socks5, ProxyKind::Http] {
@@ -323,6 +339,7 @@ fn the_check_takes_the_proxy_of_the_settings() {
 
 /// `updates` taken out of `outbound_proxy_for`: the check goes direct, through the fixture, and
 /// the proxy gets nothing. The control of the counters of the test above.
+#[cfg(debug_assertions)]
 #[test]
 fn a_check_that_the_proxy_does_not_cover_goes_direct() {
     let runtime = runtime();
@@ -345,6 +362,7 @@ fn a_check_that_the_proxy_does_not_cover_goes_direct() {
 
 /// A revision that adds the proxy: the next check takes it. Break: read the routes once, when the
 /// check starts, and the second check goes direct again.
+#[cfg(debug_assertions)]
 #[test]
 fn a_revision_that_adds_the_proxy_reaches_the_next_check() {
     let runtime = runtime();
@@ -374,6 +392,7 @@ fn a_revision_that_adds_the_proxy_reaches_the_next_check() {
 
 /// A revision that adds the proxy while page 1 is held: page 1 went direct, and page 2 goes
 /// through the proxy. Break: select the route once for the whole check.
+#[cfg(debug_assertions)]
 #[test]
 fn a_proxy_added_between_two_pages_carries_the_second() {
     let runtime = runtime();
@@ -405,6 +424,7 @@ fn a_proxy_added_between_two_pages_carries_the_second() {
 
 /// A commit changes `update_prereleases`, and the field picks again from the last good check, with
 /// no request. Break: `update_choice` always skips pre-releases, or always counts them.
+#[cfg(debug_assertions)]
 #[test]
 fn a_change_of_the_choice_of_prereleases_picks_again() {
     let runtime = runtime();
@@ -428,6 +448,7 @@ fn a_change_of_the_choice_of_prereleases_picks_again() {
 }
 
 /// A server that runs a pre-release counts pre-releases with `update_prereleases` off.
+#[cfg(debug_assertions)]
 #[test]
 fn a_running_prerelease_counts_prereleases() {
     let runtime = runtime();
@@ -446,6 +467,7 @@ fn a_running_prerelease_counts_prereleases() {
 /// revision that turns the check off and drops the proxy has stopped the check before the routes
 /// change. A revision that turns it on with a proxy starts it only after the routes are its own.
 /// Break: stop the check after `set_routes`, or start it before.
+#[cfg(debug_assertions)]
 #[test]
 fn a_commit_stops_the_check_before_the_routes_and_starts_it_after() {
     let runtime = runtime();
@@ -515,6 +537,7 @@ fn the_check_of_the_start_takes_the_ways_of_the_run() {
 /// the start calls, to a finished check: the commit runs outside any runtime, as at the start, and
 /// the task starts through the handle. Break: spawn the task with `tokio::spawn`, which panics
 /// outside a runtime, or leave the call of the check out of the commit, and no check ends.
+#[cfg(debug_assertions)]
 #[test]
 fn a_start_with_the_check_on_runs_a_check() {
     let runtime = runtime();
@@ -549,6 +572,7 @@ fn a_start_with_the_check_on_runs_a_check() {
 /// stays closed, and past a day it asks nothing. Break: take the close out of `wind_down`, or move
 /// it after the waits, and the revision of the writer finds the check on, and its check asks the
 /// fixture. A commit that never returns fails the wait for the writer within its bound.
+#[cfg(debug_assertions)]
 #[test]
 fn a_writer_that_commits_during_the_stop_starts_no_check() {
     let runtime = runtime();

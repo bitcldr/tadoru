@@ -221,6 +221,7 @@ console-files = { path = "crates/console-files" }
 http3-quic = { path = "crates/http3-quic" }
 zone = { path = "crates/zone" }
 tasks = { path = "crates/tasks" }
+front = { path = "crates/front" }
 file-io = { path = "crates/file-io" }
 cert-files = { path = "crates/cert-files" }
 zone-store = { path = "crates/zone-store" }

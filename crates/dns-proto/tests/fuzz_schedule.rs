@@ -9,9 +9,8 @@
 //!
 //! `ci.yml` and the smoke fuzz of `scheduled.yml` have one row per crate, with its targets in a
 //! folded `targets: >-` value, because one job builds a crate once and runs all its targets.
-//! `ROTATION` holds one word per target, `<directory>:<target>`. The binary has its own workspace,
-//! `tadoru/fuzz/`, which the files name as the crate `tadoru`. `nightly-fuzz.yml` is gone,
-//! and the test makes sure that it does not come back.
+//! `ROTATION` holds one word per target, `<directory>:<target>`. `nightly-fuzz.yml` is gone, and
+//! the test makes sure that it does not come back.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -140,17 +139,6 @@ fn expected() -> Resolved {
         );
         expected.insert(name.clone(), (format!("crates/{name}"), targets));
     }
-    // The binary has its own fuzz workspace, `tadoru/fuzz/`, which the workflows name as the
-    // crate `tadoru`, with a `dir` of `tadoru`.
-    let binary = root.join("tadoru/fuzz/Cargo.toml");
-    let targets = fuzz_targets(&read(&binary));
-    assert!(!targets.is_empty(), "{} names no [[bin]]", binary.display());
-    assert!(
-        expected
-            .insert("tadoru".to_owned(), ("tadoru".to_owned(), targets))
-            .is_none(),
-        "a crate named tadoru has a fuzz workspace too"
-    );
     assert!(
         expected
             .get("dns-proto")

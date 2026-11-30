@@ -13,7 +13,7 @@ mod clock;
 #[cfg(test)]
 mod commit;
 mod designation;
-mod dns01_wait;
+use front::dns01_wait;
 mod dns_client_route;
 use tasks::expiry_sweep;
 mod host_name;
@@ -24,8 +24,8 @@ mod metric_descriptions;
 use tasks::negative;
 use tasks::notify;
 mod outbound_ways;
+use front::release_check;
 use tasks::record_prune;
-mod release_check;
 mod renewal;
 mod search_route;
 mod secrets;

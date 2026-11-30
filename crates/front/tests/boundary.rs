@@ -1,4 +1,4 @@
-//! The edges of the `front` crate. Only the binary can name it, so no crate under the binary can
+//! The edges of the `front` crate. Only the binary names it, so no crate under the binary can
 //! reach it and no cycle can form. It can name `tasks`, in `[dependencies]` and
 //! `[dev-dependencies]` alone, and none of the crates of the commands, the log, the exporter and
 //! the zones outside `[dev-dependencies]`. No table that a shipped build reads turns on its feature
@@ -362,18 +362,13 @@ fn members() -> Vec<PathBuf> {
     found
 }
 
-/// The fuzz workspaces of the repository: each `crates/*/fuzz` and `tadoru/fuzz` with a manifest.
+/// The fuzz workspaces of the repository: each `crates/*/fuzz` with a manifest.
 fn fuzz_workspaces() -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = std::fs::read_dir(root().join("crates"))
+    std::fs::read_dir(root().join("crates"))
         .unwrap()
         .map(|entry| entry.unwrap().path().join("fuzz"))
         .filter(|path| path.join("Cargo.toml").is_file())
-        .collect();
-    let binary = root().join("tadoru/fuzz");
-    if binary.join("Cargo.toml").is_file() {
-        found.push(binary);
-    }
-    found
+        .collect()
 }
 
 /// The features of `front`, from its manifest.
@@ -429,10 +424,10 @@ fn front_names_none_of_the_refused_crates() {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
-/// Only `tadoru` can name `front`, and only in `[dependencies]` and `[dev-dependencies]`, and no
-/// fuzz workspace names it. The walk finds the other crates, so it reads what it claims to read.
-/// Break: add `front.workspace = true` to the manifest of `crates/tasks`, or to the
-/// `[build-dependencies]` of `tadoru`, and this fails.
+/// Only `tadoru` names `front`, in `[dependencies]` and `[dev-dependencies]` both, and no fuzz
+/// workspace names it. The walk finds the other crates, so it reads what it claims to read. Break:
+/// add `front.workspace = true` to the manifest of `crates/tasks`, or move the edge of `tadoru` to
+/// its `[build-dependencies]`, and this fails.
 #[test]
 fn only_the_binary_names_front() {
     let mut read = 0;
@@ -452,12 +447,7 @@ fn only_the_binary_names_front() {
         }
         let tables = tables_of_front(&manifest, WORKSPACE, &directory);
         match name.as_str() {
-            "tadoru" => assert!(
-                tables
-                    .iter()
-                    .all(|table| matches!(table, Table::Normal | Table::Dev)),
-                "tadoru names front in {tables:?}"
-            ),
+            "tadoru" => assert_eq!(tables, [Table::Normal, Table::Dev], "tadoru"),
             _ => assert!(tables.is_empty(), "{name} names front in {tables:?}"),
         }
     }

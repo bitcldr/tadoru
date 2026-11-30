@@ -53,6 +53,20 @@ const ADDITIVE: &[(&str, &str, usize, &str)] = &[
          production calls",
     ),
     (
+        "crates/front/src/release_check.rs",
+        "any(test, feature = \"test-support\")",
+        1,
+        "`testing`, the fakes of the update check: a test authority, a feed over TLS whose answers \
+         a test writes, and proxies on loopback. No path of production calls them",
+    ),
+    (
+        "crates/front/src/release_check/task.rs",
+        "any(test, feature = \"test-support\")",
+        4,
+        "`on`, `routes`, `feed` and `running` of `ReleaseCheck`, which read the state of a check \
+         for a test and which no path of production calls",
+    ),
+    (
         "crates/tasks/src/learned.rs",
         "any(test, feature = \"test-support\")",
         1,

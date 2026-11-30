@@ -61,11 +61,11 @@ pub(crate) fn link(version: &Version) -> String {
 
 /// Where the lookups and the sockets of a check come from: this machine, or the fixture of a test.
 #[derive(Clone)]
-pub(crate) enum Net {
+pub enum Net {
     /// The resolver and the sockets of this machine.
     System,
     /// A table of names and sockets that a test counts.
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     Fixture(Arc<super::hooks::Lookups>),
 }
 
@@ -76,7 +76,7 @@ impl Net {
     async fn lookup(&self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
         match self {
             Self::System => Ok(tokio::net::lookup_host((host, port)).await?.collect()),
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             Self::Fixture(fixture) => fixture.lookup(host, port).await,
         }
     }
@@ -85,7 +85,7 @@ impl Net {
     async fn open(&self, address: SocketAddr) -> std::io::Result<tokio::net::TcpStream> {
         match self {
             Self::System => tokio::net::TcpStream::connect(address).await,
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             Self::Fixture(fixture) => fixture.open(address).await,
         }
     }
@@ -162,7 +162,7 @@ fn stopped() -> Failure {
 }
 
 /// The feed of the releases: the one of the project, or the target of a test.
-pub(crate) struct Feed {
+pub struct Feed {
     /// The name that the route is selected on, that the proxy gets, and that TLS checks.
     name: String,
     port: u16,
@@ -174,14 +174,14 @@ pub(crate) struct Feed {
     agent: String,
     net: Net,
     /// A synchronous pause of a test, after TLS and before the hand-off of the request.
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     pause: Option<Arc<super::hooks::Pause>>,
 }
 
 impl Feed {
     /// The feed of the project, `api.github.com` on port 443, trusting `roots`: the roots of the
     /// machine, which the client of ACME trusts too.
-    pub(crate) fn github(roots: RootCertStore) -> Self {
+    pub fn github(roots: RootCertStore) -> Self {
         Self::with(
             HOST,
             443,
@@ -192,10 +192,16 @@ impl Feed {
     }
 
     /// Another target, which only a test names: no setting can make one.
-    #[cfg(test)]
-    pub(crate) fn test(name: &str, port: u16, path: &str, roots: RootCertStore, net: Net) -> Self {
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn test(name: &str, port: u16, path: &str, roots: RootCertStore, net: Net) -> Self {
         Self::with(name, port, path, roots, net)
     }
+
+    /// A build without debug assertions holds no target of a test. A twin of the name of the hook
+    /// above makes such a build fail to compile where its gate is lost.
+    #[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+    #[allow(dead_code)]
+    fn test() {}
 
     fn with(name: &str, port: u16, path: &str, roots: RootCertStore, net: Net) -> Self {
         // The provider is named, so no provider of the process is needed. The ring
@@ -214,7 +220,7 @@ impl Feed {
             tls: TlsConnector::from(Arc::new(config)),
             agent: String::from("tadoru"),
             net,
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             pause: None,
         }
     }
@@ -227,8 +233,8 @@ impl Feed {
     }
 
     /// The feed, with `pause` before the hand-off of each request.
-    #[cfg(test)]
-    pub(crate) fn paused(mut self, pause: Arc<super::hooks::Pause>) -> Self {
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn paused(mut self, pause: Arc<super::hooks::Pause>) -> Self {
         self.pause = Some(pause);
         self
     }
@@ -305,7 +311,7 @@ impl Feed {
         let mut connection = pin!(connection);
         let mut open = true;
         let request = self.request(page)?;
-        #[cfg(test)]
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         if let Some(pause) = &self.pause {
             pause.here(super::hooks::Point::Request);
         }
@@ -325,7 +331,7 @@ impl Feed {
     }
 
     /// The request of page `page`: `GET`, with the four headers and nothing else.
-    pub(crate) fn request(&self, page: u32) -> Result<hyper::Request<Empty<Bytes>>, Failure> {
+    pub fn request(&self, page: u32) -> Result<hyper::Request<Empty<Bytes>>, Failure> {
         let host = match self.port {
             443 => self.name.clone(),
             port => format!("{}:{port}", self.name),

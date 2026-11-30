@@ -160,18 +160,13 @@ fn fuzz_names_tasks(manifest: &str, directory: &Path) -> bool {
         .any(|(_, package)| package == "tasks")
 }
 
-/// The fuzz workspaces of the repository: each `crates/*/fuzz` and `tadoru/fuzz` with a manifest.
+/// The fuzz workspaces of the repository: each `crates/*/fuzz` with a manifest.
 fn fuzz_workspaces() -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = std::fs::read_dir(root().join("crates"))
+    std::fs::read_dir(root().join("crates"))
         .unwrap()
         .map(|entry| entry.unwrap().path().join("fuzz"))
         .filter(|path| path.join("Cargo.toml").is_file())
-        .collect();
-    let binary = root().join("tadoru/fuzz");
-    if binary.join("Cargo.toml").is_file() {
-        found.push(binary);
-    }
-    found
+        .collect()
 }
 
 /// The globs of `members` of the workspace are the ones that [`members`] walks.

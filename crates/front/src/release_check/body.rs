@@ -288,7 +288,7 @@ impl<'de> Deserialize<'de> for Entry {
 }
 
 /// The rules that `page` must hold on any bytes, which the fuzz target `feed_page` and the replay
-/// of its inputs check (`tadoru/fuzz/`).
+/// of its inputs check (`fuzz/` of this crate).
 #[cfg(test)]
 mod oracle;
 

@@ -128,7 +128,7 @@ jobs:
           # The first call fetches the advisory database. The others read that snapshot, so every
           # lock is checked against the same advisories.
           offline=
-          for manifest in Cargo.toml crates/*/fuzz/Cargo.toml tadoru/fuzz/Cargo.toml; do
+          for manifest in Cargo.toml crates/*/fuzz/Cargo.toml; do
             echo "::group::$manifest"
             cargo metadata --locked --format-version 1 --manifest-path "$manifest" >/dev/null || echo "::error title=stale lock::$manifest: run cargo update --workspace --manifest-path $manifest"
             cargo deny --locked $offline --manifest-path "$manifest" check advisories || {
@@ -517,9 +517,7 @@ jobs:
           - crate: blocklist-sources
             targets: >-
               redirect_beside
-          # The binary `tadoru` has its own fuzz workspace, `tadoru/fuzz/`, and `dir` says where.
-          - crate: tadoru
-            dir: tadoru
+          - crate: front
             targets: >-
               feed_page
     steps:
@@ -722,7 +720,7 @@ jobs:
         crates/api:client_header
         crates/http3-quic:frame_read crates/http3-quic:head_read
         crates/core:presented_parse crates/blocklist-sources:redirect_beside
-        tadoru:feed_page
+        crates/front:feed_page
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -953,7 +951,6 @@ jobs:
           name: crash-rotation-part-${{ matrix.part }}
           path: |
             crates/*/fuzz/artifacts/
-            tadoru/fuzz/artifacts/
             ${{ runner.temp }}/rotation/
           if-no-files-found: warn
 

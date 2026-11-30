@@ -24,9 +24,9 @@ use super::{Failure, Feed, Gate, Reason, Way, link};
 const TARGET: &str = "tadoru::release_check::task";
 
 /// Where a check comes from: the feed, or the script of a test, which does no IO.
-pub(crate) enum Source {
+pub enum Source {
     Feed(Feed),
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     Script(Arc<super::hooks::Script>),
 }
 
@@ -39,7 +39,7 @@ impl Source {
     ) -> Result<Vec<Release>, Failure> {
         match self {
             Self::Feed(feed) => feed.check(way, wall, gate).await,
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             Self::Script(script) => script.check().await,
         }
     }
@@ -48,18 +48,18 @@ impl Source {
 /// The wall clock, which the task reads only for `checked_at`, `good_at` and the date of a
 /// `Retry-After`. No deadline comes from it.
 #[derive(Clone)]
-pub(crate) enum Wall {
+pub enum Wall {
     System,
     /// A wall clock that a test sets, in seconds since 1970.
-    #[cfg(test)]
-    Set(Arc<std::sync::atomic::AtomicU64>),
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    Set(super::hooks::SetWall),
 }
 
 impl Wall {
     fn now(&self) -> SystemTime {
         match self {
             Self::System => SystemTime::now(),
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             Self::Set(seconds) => {
                 UNIX_EPOCH
                     + std::time::Duration::from_secs(
@@ -79,18 +79,18 @@ impl Wall {
 
 /// Where the random part of each wait comes from.
 #[derive(Clone, Copy)]
-pub(crate) enum Draws {
+pub enum Draws {
     Random,
     /// The same draw each time, so a test knows each wait.
-    #[cfg(test)]
-    Fixed(u64),
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    Fixed(super::hooks::FixedDraw),
 }
 
 impl Draws {
     fn draw(self) -> Draw {
         match self {
             Self::Random => Draw::random(),
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             Self::Fixed(bits) => Draw::from_bits(bits),
         }
     }
@@ -98,17 +98,17 @@ impl Draws {
 
 /// What each run of the task takes with it.
 #[derive(Clone)]
-pub(crate) struct Parts {
-    pub(crate) source: Arc<Source>,
-    pub(crate) way: Way,
-    pub(crate) wall: Wall,
-    pub(crate) draws: Draws,
+pub struct Parts {
+    pub source: Arc<Source>,
+    pub way: Way,
+    pub wall: Wall,
+    pub draws: Draws,
     /// The record of each deadline that the task arms, for a test.
-    #[cfg(test)]
-    pub(crate) probe: Option<Arc<super::hooks::Probe>>,
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub probe: Option<Arc<super::hooks::Probe>>,
     /// A synchronous pause of a test, before the publish.
-    #[cfg(test)]
-    pub(crate) pause: Option<Arc<super::hooks::Pause>>,
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub pause: Option<Arc<super::hooks::Pause>>,
 }
 
 /// Whether the check is on, and its task.
@@ -122,7 +122,7 @@ enum Run {
 
 /// The update check of this node: the task that runs it, started and stopped through the handle of
 /// the runtime, and the slot that `GET /api/info` reads.
-pub(crate) struct ReleaseCheck {
+pub struct ReleaseCheck {
     runtime: Handle,
     parts: Parts,
     /// The running version, read once at the start, or its text where it does not read. A version
@@ -138,22 +138,22 @@ pub(crate) struct ReleaseCheck {
 impl ReleaseCheck {
     /// The check of the feed of the project on `way`, for a binary of the version `running`, which
     /// the user agent of each request of `feed` names too.
-    pub(crate) fn new(runtime: Handle, feed: Feed, way: Way, running: &str) -> Self {
+    pub fn new(runtime: Handle, feed: Feed, way: Way, running: &str) -> Self {
         let parts = Parts {
             source: Arc::new(Source::Feed(feed.for_version(running))),
             way,
             wall: Wall::System,
             draws: Draws::Random,
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             probe: None,
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             pause: None,
         };
         Self::with(runtime, parts, running)
     }
 
     /// The check of `parts`, which a test can name.
-    pub(crate) fn with(runtime: Handle, parts: Parts, running: &str) -> Self {
+    pub fn with(runtime: Handle, parts: Parts, running: &str) -> Self {
         Self {
             runtime,
             parts,
@@ -170,7 +170,7 @@ impl ReleaseCheck {
     }
 
     /// The slot of the report, for `GET /api/info`.
-    pub(crate) fn slot(&self) -> Arc<UpdateSlot> {
+    pub fn slot(&self) -> Arc<UpdateSlot> {
         Arc::clone(&self.slot)
     }
 
@@ -189,7 +189,7 @@ impl ReleaseCheck {
     /// - On to on: a new choice, picked again from the last good check, with no request. Where the
     ///   task already ended when this looks, which only a panic does, a new epoch and a new task,
     ///   and the report stays.
-    pub(crate) fn apply(&self, check: Option<Prereleases>) {
+    pub fn apply(&self, check: Option<Prereleases>) {
         let mut run = self.lock();
         *run = match (check, std::mem::replace(&mut *run, Run::Off)) {
             (_, Run::Closed) => Run::Closed,
@@ -220,7 +220,7 @@ impl ReleaseCheck {
     /// on again. So a revision that a writer commits while the stop waits for it starts no check.
     /// A lookup of the name that already runs on the blocking pool can finish
     /// there, and nothing reads its answer.
-    pub(crate) fn close(&self) {
+    pub fn close(&self) {
         // One hold of the lock, so no `apply` of another thread comes between the stop and the
         // latch.
         let mut run = self.lock();
@@ -271,29 +271,30 @@ impl ReleaseCheck {
     }
 
     /// Whether the check is on, for a test of the order of a commit.
-    #[cfg(test)]
-    pub(crate) fn on(&self) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn on(&self) -> bool {
         matches!(&*self.lock(), Run::On(_))
     }
 
     /// The routes that the next page of the check reads, for a test of the wiring of the start.
-    #[cfg(test)]
-    pub(crate) fn routes(&self) -> Arc<tadoru_core::Routes> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn routes(&self) -> Arc<tadoru_core::Routes> {
         self.parts.way.routes()
     }
 
     /// The feed that the check asks, for a test of the wiring of the start: `None` for a script.
-    #[cfg(test)]
-    pub(crate) fn feed(&self) -> Option<&Feed> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn feed(&self) -> Option<&Feed> {
         match &*self.parts.source {
             Source::Feed(feed) => Some(feed),
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             Source::Script(_) => None,
         }
     }
 
     /// The running version that the check compares with, for a test of the wiring of the start.
-    #[cfg(test)]
-    pub(crate) fn running(&self) -> Option<&Version> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn running(&self) -> Option<&Version> {
         self.running.as_ref().ok()
     }
 }
@@ -331,7 +332,7 @@ impl Task {
             let Some(at) = now.checked_add(checked.next_wait(self.parts.draws.draw())) else {
                 return;
             };
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             if let Some(probe) = &self.parts.probe {
                 probe.armed(at);
             }
@@ -356,7 +357,7 @@ impl Task {
                     Outcome::Failed { at, reason }
                 }
             };
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             if let Some(pause) = &self.parts.pause {
                 pause.here(super::hooks::Point::Publish);
             }

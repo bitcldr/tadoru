@@ -17,23 +17,36 @@ mod feed;
 mod task;
 mod way;
 
-pub(crate) use answer::{Failure, Reason};
-pub(crate) use feed::{Feed, Gate, link};
+pub use answer::{Failure, Reason};
+pub use feed::Feed;
+pub(crate) use feed::{Gate, link};
 #[cfg(test)]
 pub(crate) use feed::{OWNER, REPOSITORY};
-pub(crate) use task::ReleaseCheck;
-#[cfg(test)]
-pub(crate) use task::{Draws, Parts, Source, Wall};
-pub(crate) use way::Way;
+pub use task::ReleaseCheck;
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use task::{Draws, Parts, Source, Wall};
+pub use way::Way;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 pub(crate) mod tests;
 
-#[cfg(test)]
+/// The fakes of the update check, which the tests of the binary use too. They only add to the
+/// crate.
+#[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-pub(crate) mod testing;
+// A fake is made one way, so `new` with no argument has no `Default` beside it.
+#[allow(clippy::new_without_default)]
+pub mod testing;
 
-#[cfg(test)]
+/// The hooks of the update check, which change a path of production where a test sets them. The
+/// tests of the binary set them in a build with debug assertions alone.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-pub(crate) mod hooks;
+pub mod hooks;
+
+/// A build without debug assertions holds no hook of the update check. A twin of the name of the
+/// module makes such a build fail to compile where its gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+mod hooks {}

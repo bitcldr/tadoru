@@ -41,7 +41,7 @@ dependency, can leave a fuzz lock behind, and the job then fails with the error 
 every fuzz lock in line:
 
 ```sh
-for m in crates/*/fuzz/Cargo.toml tadoru/fuzz/Cargo.toml; do cargo update --workspace --manifest-path "$m"; done
+for m in crates/*/fuzz/Cargo.toml; do cargo update --workspace --manifest-path "$m"; done
 ```
 
 A fuzz workspace that is added later is read with no edit of the job. A fuzz lock that an advisory names moves with

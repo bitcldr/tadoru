@@ -15,7 +15,7 @@ pub(crate) const BODY_MAX: u64 = 4 * 1024 * 1024;
 
 /// Why a check failed, as `GET /api/info` names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Reason {
+pub enum Reason {
     /// Direct: the lookup failed, gave no address, or no address accepted a connection.
     Connect,
     /// Through a proxy: the proxy refused, or its credential could not go. Also a route that the
@@ -60,7 +60,7 @@ impl Reason {
 
 /// A check that failed: its reason, and a message for the log.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Failure {
+pub struct Failure {
     reason: Reason,
     message: String,
 }

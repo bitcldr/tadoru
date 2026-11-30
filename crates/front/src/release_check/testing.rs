@@ -24,7 +24,7 @@ use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::rustls::{self, RootCertStore};
 
 /// The longest wait of a test for a fake, on the real clock.
-pub(crate) const BOUND: Duration = Duration::from_secs(10);
+pub const BOUND: Duration = Duration::from_secs(10);
 
 /// The longest life of a connection of a fake, on the clock of tokio.
 const LIFE: Duration = Duration::from_secs(600);
@@ -38,13 +38,13 @@ async fn take(semaphore: &Semaphore, what: &str) {
 }
 
 /// A test authority: a root, and the leaves that it signs.
-pub(crate) struct Authority {
+pub struct Authority {
     root: CertificateDer<'static>,
     issuer: rcgen::Issuer<'static, rcgen::KeyPair>,
 }
 
 impl Authority {
-    pub(crate) fn new() -> Self {
+    pub fn new() -> Self {
         let key = rcgen::KeyPair::generate().unwrap();
         let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -63,7 +63,7 @@ impl Authority {
     }
 
     /// The roots that trust this authority alone.
-    pub(crate) fn roots(&self) -> RootCertStore {
+    pub fn roots(&self) -> RootCertStore {
         let mut roots = RootCertStore::empty();
         roots.add(self.root.clone()).unwrap();
         roots
@@ -88,7 +88,7 @@ impl Authority {
 }
 
 /// What the fake feed does with one request.
-pub(crate) enum Reply {
+pub enum Reply {
     /// These bytes, then the end of the stream.
     Bytes(Vec<u8>),
     /// These bytes once the test lets them go ([`FakeFeed::release`]), then the end.
@@ -104,9 +104,9 @@ pub(crate) enum Reply {
 
 /// One request that the feed read: its page and its head as text.
 #[derive(Debug, Clone)]
-pub(crate) struct Asked {
-    pub(crate) page: u32,
-    pub(crate) head: String,
+pub struct Asked {
+    pub page: u32,
+    pub head: String,
 }
 
 type Replies = dyn Fn(&Asked) -> Reply + Send + Sync;
@@ -121,7 +121,7 @@ struct Seen {
 }
 
 /// A feed of releases over TLS on loopback, whose answers the test writes.
-pub(crate) struct FakeFeed {
+pub struct FakeFeed {
     address: SocketAddr,
     seen: Arc<Mutex<Seen>>,
     accepting: JoinHandle<()>,
@@ -137,7 +137,7 @@ pub(crate) struct FakeFeed {
 
 impl FakeFeed {
     /// A feed whose leaf names `name`, answering each request by `script`.
-    pub(crate) async fn start(
+    pub async fn start(
         authority: &Authority,
         name: &str,
         script: impl Fn(&Asked) -> Reply + Send + Sync + 'static,
@@ -146,7 +146,7 @@ impl FakeFeed {
     }
 
     /// A feed that accepts each connection and then says nothing, not even its TLS.
-    pub(crate) async fn silent() -> Self {
+    pub async fn silent() -> Self {
         Self::listen(None, Arc::new(|_: &Asked| Reply::Bytes(Vec::new()))).await
     }
 
@@ -192,51 +192,51 @@ impl FakeFeed {
         }
     }
 
-    pub(crate) fn address(&self) -> SocketAddr {
+    pub fn address(&self) -> SocketAddr {
         self.address
     }
 
-    pub(crate) fn port(&self) -> u16 {
+    pub fn port(&self) -> u16 {
         self.address.port()
     }
 
     /// The connections that the feed accepted.
-    pub(crate) fn accepted(&self) -> usize {
+    pub fn accepted(&self) -> usize {
         self.seen.lock().unwrap().accepted
     }
 
     /// Each request that the feed read, in order.
-    pub(crate) fn asked(&self) -> Vec<Asked> {
+    pub fn asked(&self) -> Vec<Asked> {
         self.seen.lock().unwrap().asked.clone()
     }
 
     /// The pages that the check asked, in order.
-    pub(crate) fn pages(&self) -> Vec<u32> {
+    pub fn pages(&self) -> Vec<u32> {
         self.asked().iter().map(|asked| asked.page).collect()
     }
 
     /// Whether a flood wrote all of its bytes: `None` before it ends.
-    pub(crate) fn flooded(&self) -> Option<bool> {
+    pub fn flooded(&self) -> Option<bool> {
         self.seen.lock().unwrap().flooded
     }
 
     /// Wait until a request arrived (or, for a silent feed, a connection).
-    pub(crate) async fn arrived(&self) {
+    pub async fn arrived(&self) {
         take(&self.arrived, "the request").await;
     }
 
     /// Let one held answer go.
-    pub(crate) fn release(&self) {
+    pub fn release(&self) {
         self.gate.add_permits(1);
     }
 
     /// Wait until the peer closed a connection that the feed waited on.
-    pub(crate) async fn closed(&self) {
+    pub async fn closed(&self) {
         take(&self.closed, "the close of the peer").await;
     }
 
     /// Wait until the feed is done with a connection, whatever came on it.
-    pub(crate) async fn ended(&self) {
+    pub async fn ended(&self) {
         take(&self.ended, "the end of the connection").await;
     }
 }
@@ -342,7 +342,7 @@ impl Serving {
 
 /// What a fake proxy does with a connection.
 #[derive(Clone)]
-pub(crate) enum Act {
+pub enum Act {
     /// It opens the tunnel to the address that its map names.
     Tunnel,
     /// It reads the first message, says so, and then answers nothing.
@@ -351,17 +351,17 @@ pub(crate) enum Act {
 
 /// What a fake proxy was sent.
 #[derive(Debug, Default, Clone)]
-pub(crate) struct Sent {
+pub struct Sent {
     /// Each connection that it accepted.
-    pub(crate) accepted: usize,
+    pub accepted: usize,
     /// Each destination of `CONNECT`, as `host:port`.
-    pub(crate) connects: Vec<String>,
+    pub connects: Vec<String>,
     /// Each user and password of RFC 1929.
-    pub(crate) logins: Vec<(Vec<u8>, Vec<u8>)>,
+    pub logins: Vec<(Vec<u8>, Vec<u8>)>,
     /// Each head of an HTTP `CONNECT`.
-    pub(crate) heads: Vec<String>,
+    pub heads: Vec<String>,
     /// Each byte that it read from a client, in order, before any parse.
-    pub(crate) raw: Vec<u8>,
+    pub raw: Vec<u8>,
 }
 
 /// The socket of a client of a fake proxy, which adds each byte that it reads to `raw` of [`Sent`].
@@ -412,7 +412,7 @@ enum Kind {
 }
 
 /// A fake proxy on loopback.
-pub(crate) struct Proxy {
+pub struct Proxy {
     address: SocketAddr,
     sent: Arc<Mutex<Sent>>,
     accepting: JoinHandle<()>,
@@ -435,12 +435,12 @@ struct Tunnels {
 
 impl Proxy {
     /// A fake SOCKS5 proxy that takes any login, and maps each host of `map`.
-    pub(crate) async fn socks5(map: &[(&str, SocketAddr)], act: Act) -> Self {
+    pub async fn socks5(map: &[(&str, SocketAddr)], act: Act) -> Self {
         Self::start(Kind::Socks5, map, act).await
     }
 
     /// A fake HTTP proxy that maps each host of `map`.
-    pub(crate) async fn http(map: &[(&str, SocketAddr)], act: Act) -> Self {
+    pub async fn http(map: &[(&str, SocketAddr)], act: Act) -> Self {
         Self::start(Kind::Http, map, act).await
     }
 
@@ -488,33 +488,33 @@ impl Proxy {
         }
     }
 
-    pub(crate) fn address(&self) -> SocketAddr {
+    pub fn address(&self) -> SocketAddr {
         self.address
     }
 
     /// What the proxy was sent so far.
-    pub(crate) fn sent(&self) -> Sent {
+    pub fn sent(&self) -> Sent {
         self.sent.lock().unwrap().clone()
     }
 
     /// Stop the proxy: its listener is closed once this returns, so its port refuses.
-    pub(crate) async fn stop(&mut self) {
+    pub async fn stop(&mut self) {
         self.accepting.abort();
         let _ = (&mut self.accepting).await;
     }
 
     /// Wait until a connection reached its stall.
-    pub(crate) async fn stalled(&self) {
+    pub async fn stalled(&self) {
         take(&self.stalled, "the stall of the proxy").await;
     }
 
     /// Wait until the peer closed a stalled connection.
-    pub(crate) async fn closed(&self) {
+    pub async fn closed(&self) {
         take(&self.closed, "the close of the peer").await;
     }
 
     /// Wait until the service of a connection ended.
-    pub(crate) async fn ended(&self) {
+    pub async fn ended(&self) {
         take(&self.ended, "the end of a connection of the proxy").await;
     }
 }
@@ -644,7 +644,7 @@ impl Tunnels {
 }
 
 /// An answer of HTTP/1.1: the status line, the headers, a `content-length`, and the body.
-pub(crate) fn answer(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+pub fn answer(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
     let mut out = format!("HTTP/1.1 {status}\r\n");
     for (name, value) in headers {
         out.push_str(&format!("{name}: {value}\r\n"));
@@ -657,7 +657,7 @@ pub(crate) fn answer(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec
 }
 
 /// A 200 of JSON with `body`, as GitHub answers it.
-pub(crate) fn json(body: &str) -> Vec<u8> {
+pub fn json(body: &str) -> Vec<u8> {
     answer(
         "200 OK",
         &[("content-type", "application/json; charset=utf-8")],
@@ -666,7 +666,7 @@ pub(crate) fn json(body: &str) -> Vec<u8> {
 }
 
 /// A page of releases of these tags, neither drafts nor marked pre-releases.
-pub(crate) fn releases(tags: &[&str]) -> String {
+pub fn releases(tags: &[&str]) -> String {
     let entries: Vec<String> = tags
         .iter()
         .map(|tag| format!(r#"{{"tag_name":"{tag}","draft":false,"prerelease":false}}"#))
@@ -675,7 +675,7 @@ pub(crate) fn releases(tags: &[&str]) -> String {
 }
 
 /// A full page of 30 entries whose tags are outside the grammar.
-pub(crate) fn full_page() -> String {
+pub fn full_page() -> String {
     let tags: Vec<String> = (0..30).map(|at| format!("console-v{at}")).collect();
     let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
     releases(&tags)
@@ -683,7 +683,7 @@ pub(crate) fn full_page() -> String {
 
 /// Wait for `done` through `yield_now` alone, which arms no timer: a paused clock cannot move
 /// under it, and the bound of the loop ends a wait that never comes.
-pub(crate) async fn yielding(done: impl Fn() -> bool, what: &str) {
+pub async fn yielding(done: impl Fn() -> bool, what: &str) {
     for _ in 0..10_000 {
         if done() {
             return;

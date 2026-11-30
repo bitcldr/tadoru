@@ -1,5 +1,5 @@
 [package]
-name = "tadoru-fuzz"
+name = "front-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
@@ -11,9 +11,9 @@ edition = "2024"
 [package.metadata]
 cargo-fuzz = true
 
-# The binary has no library, so the target compiles the reader of a page with `#[path]`, as the
-# fuzz targets of `api` do with their oracles. These are the dependencies of `body.rs`,
-# `answer.rs` and the oracle.
+# The target compiles the reader of a page with `#[path]`, as the fuzz targets of `api` do with
+# their oracles, so a fuzz build does not build `front` with the API and the listeners. These are
+# the dependencies of `body.rs`, `answer.rs` and the oracle.
 [dependencies]
 libfuzzer-sys = "0.4"
 hyper = { version = "1", default-features = false }
@@ -22,7 +22,7 @@ serde = "1"
 serde_json = { version = "1", features = ["raw_value"] }
 
 [dependencies.tadoru-core]
-path = "../../crates/core"
+path = "../../core"
 
 [[bin]]
 name = "feed_page"
