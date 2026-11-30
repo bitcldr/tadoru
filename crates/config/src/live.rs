@@ -68,6 +68,10 @@ pub struct Snapshot {
     /// [`Snapshot::with_stubs`] gives them.
     pub stubs: Arc<zone::Stubs>,
     pub stub_rules: Vec<tadoru_core::StubRule>,
+    /// The ids of the secondary zones of the revision, whose records come from their primaries
+    /// alone, so each journal command onto one is refused. Read in one step under the lock of the
+    /// applier. Empty unless [`Snapshot::with_secondaries`] gives them.
+    pub secondaries: Arc<std::collections::HashSet<zone::ZoneId>>,
 }
 
 impl Snapshot {
@@ -92,6 +96,19 @@ impl Snapshot {
             zones,
             stubs: Arc::default(),
             stub_rules: Vec::new(),
+            secondaries: Arc::default(),
+        }
+    }
+
+    /// The same snapshot with the ids of its secondary zones `secondaries`.
+    #[must_use]
+    pub fn with_secondaries(
+        self,
+        secondaries: Arc<std::collections::HashSet<zone::ZoneId>>,
+    ) -> Self {
+        Self {
+            secondaries,
+            ..self
         }
     }
 
@@ -129,6 +146,8 @@ pub struct Unserved {
     /// The stub zones, checked against the zones at their files, and the rules of their routes.
     pub stubs: Arc<zone::Stubs>,
     pub stub_rules: Vec<tadoru_core::StubRule>,
+    /// The ids of the secondary zones of the revision, by the `kind` of each `zone.toml`.
+    pub secondaries: Arc<std::collections::HashSet<zone::ZoneId>>,
 }
 
 impl Unserved {
@@ -146,6 +165,7 @@ impl Unserved {
             zones,
         )
         .with_stubs(self.stubs, self.stub_rules)
+        .with_secondaries(self.secondaries)
     }
 }
 

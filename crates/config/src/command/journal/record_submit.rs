@@ -42,7 +42,7 @@ mod settle;
 
 pub(in crate::command) use settle::Barrier;
 #[cfg(test)]
-pub(in crate::command) use settle::LEDGER_FAILS;
+pub(in crate::command) use settle::{LEDGER_FAILS, TRIED_UNDER_LOCK};
 
 pub(in crate::command) use settle::OwedResult;
 pub(in crate::command) use settle::settled_words;
@@ -686,6 +686,9 @@ impl ConfigManager {
                     change.zone()
                 )));
             }
+            // A secondary takes no change for as long as it is one, and no try ran: step 5
+            // refuses it, and keeps the refusal under its key, as for a stub.
+            Barrier::Kind { .. } => {}
         }
         // The one time of every step under the lock after the barrier.
         let now = clock();
@@ -715,7 +718,16 @@ impl ConfigManager {
         let store = |refusal: Refusal| {
             answered(self.store_refusal(submission, (published.revision, limits), refusal, now))
         };
-        // Step 5. A stub zone is held, and of another kind: its records are on its servers.
+        // Step 5. A stub zone is held, and of another kind: its records are on its servers. A
+        // secondary is too: its records come from its primaries alone.
+        if published.secondaries.contains(id) {
+            return store(Refusal {
+                rule: "kind",
+                status: 422,
+                detail: ConfigManager::secondary_reason(id),
+                line: None,
+            });
+        }
         let Some(zone) = published
             .zones
             .iter()

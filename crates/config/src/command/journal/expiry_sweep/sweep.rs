@@ -90,6 +90,8 @@ impl ZonesHandle<'_> {
             Barrier::Open => {}
             Barrier::Owed { .. } => return ExpiryOutcome::Passed(PassedOver::Received),
             Barrier::Stopped { .. } => return ExpiryOutcome::Passed(PassedOver::Stopped),
+            // A secondary takes no `record_expiry`, so it turns no expiry time on.
+            Barrier::Kind { .. } => return ExpiryOutcome::Passed(PassedOver::ExpiryOff),
         }
         // A command of the zone that waits at `received`, which no result owes: a sweep or an
         // update whose finish did not take, which the next start settles. A ledger that cannot say

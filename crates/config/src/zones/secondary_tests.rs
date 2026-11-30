@@ -471,3 +471,73 @@ fn the_secondaries_of_a_set_are_listed() {
     assert_eq!(found[1].apex().to_string(), "corp.example.");
     assert_eq!(found[0].bounds(), zone::copy::CopyBounds::DEFAULT);
 }
+
+/// `secondary_ids` gives the id of each `zone.toml` that says `kind = "secondary"`, and no
+/// primary, no stub and no file that does not read, which the read of its entry refuses. Break: a
+/// text that does not read taken for a secondary.
+#[test]
+fn the_ids_of_the_secondaries_of_a_set_come_from_the_kind() {
+    let files = vec![
+        (format!("{DIR}/corp/{META}"), String::from(SECONDARY_TEXT)),
+        (
+            format!("{DIR}/stub/{META}"),
+            String::from("name = \"stub.example\"\nkind = \"stub\"\nprimaries = [\"10.0.0.7\"]\n"),
+        ),
+        (
+            format!("{DIR}/home-arpa/{META}"),
+            String::from("name = \"home.arpa\"\n"),
+        ),
+        (
+            format!("{DIR}/broken/{META}"),
+            String::from("kind = \"secondary\"\nname = \n"),
+        ),
+    ];
+    let ids = secondary_ids(&parts_of(&files));
+    assert_eq!(ids, [ZoneId::new("corp").unwrap()].into_iter().collect());
+}
+
+/// `tadoru config validate` of the folder of a secondary refuses the kind, naming `kind`, as the
+/// write path of this build does, and names a fault of its files first. Break: the refusal of the
+/// kind taken out of the check of one zone.
+#[test]
+fn the_check_of_one_zone_refuses_a_secondary() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join(DIR).join("corp");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join(META), SECONDARY_TEXT).unwrap();
+    let refused = check_one(&directory).expect_err("a secondary");
+    assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
+    assert!(
+        refused.to_string().contains("does not serve yet"),
+        "{refused}"
+    );
+    assert!(
+        refused.to_string().contains("make it again as a primary"),
+        "{refused}"
+    );
+    std::fs::write(
+        directory.join(META),
+        format!("{SECONDARY_TEXT}serial = \"increment\"\n"),
+    )
+    .unwrap();
+    let refused = check_one(&directory).expect_err("a key of a primary");
+    assert_eq!(refused.setting.as_deref(), Some("serial"), "{refused}");
+}
+
+/// The check of the set that a restore makes active refuses a secondary, naming `kind` of its
+/// `zone.toml`, before anything is replaced. A generation of the history keeps it, which the
+/// judge of a rollback refuses. Break: the refusal of the kind taken out of the check of a set.
+#[test]
+fn the_check_of_a_restored_set_refuses_a_secondary() {
+    let meta = format!("{DIR}/corp/{META}");
+    let files = [
+        ("node.toml", ""),
+        ("server.toml", ""),
+        (meta.as_str(), SECONDARY_TEXT),
+    ];
+    let root = Path::new("/staged");
+    let refused = crate::check_set_of_running(root, &files).expect_err("a secondary");
+    assert_eq!(refused.setting.as_deref(), Some("kind"), "{refused}");
+    assert_eq!(refused.file, root.join(&meta));
+    crate::check_set_of_history(root, &files).expect("a secondary in the history");
+}

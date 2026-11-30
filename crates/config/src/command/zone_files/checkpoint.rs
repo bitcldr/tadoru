@@ -190,8 +190,6 @@ impl ConfigManager {
                 (state, ..) => Err(CommandError::Unfinished { id: row.id, state }),
             };
         }
-        // A secondary keeps no journal and no records of this server, so nothing folds.
-        self.refuse_onto_secondary(zone)?;
         let decided = self.waiting_row(zone, None).and_then(|waiting| {
             if let Some(waiting) = waiting {
                 return Err(CommandError::Unfinished {
@@ -463,6 +461,9 @@ impl ConfigManager {
         let Some(revision) = current else {
             return Err(refused(self, zone, "no revision runs"));
         };
+        // A secondary keeps no journal and no records of this server, so nothing folds. Here, so
+        // the checkpoint with the server running and the one with it stopped both refuse it.
+        self.refuse_onto_secondary(zone)?;
         // A person who names a zone hears first that the revision does not hold it, or turns it
         // off, rather than why its journal does not read.
         if asked == Asked::Hand {

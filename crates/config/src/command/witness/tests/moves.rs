@@ -512,3 +512,65 @@ fn a_plain_thaw_with_an_edit_ahead_of_the_row_ends_the_wait() {
         }
     }
 }
+
+/// A move that waits for a secondary zone passes it over: the barrier of its kind drops the wait,
+/// and no journal and no row of the witness appear under its id. The wait is seeded by hand, as no
+/// path of this build queues one for a zone with no copy. Break: the check of the kind taken out
+/// of the barrier, where the move then goes on with the zone that the wait holds.
+#[test]
+fn a_move_that_waits_for_a_secondary_passes_it_over() {
+    let (dir, manager, _live) = serving();
+    drop(manager);
+    // A manager that takes the kind writes the secondary, and the start that follows serves it
+    // with no copy, as a start does not judge the kind.
+    let writer = ConfigManager::open(&roots_of(&dir))
+        .unwrap()
+        .with_secondaries();
+    writer.recover(NOW).unwrap();
+    generation(
+        &writer,
+        "secondary",
+        Payload::CreateFile {
+            path: std::path::PathBuf::from("zones/copy-test/zone.toml"),
+            content: String::from(
+                "name = \"copy.test\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.53\"]\n",
+            ),
+        },
+        NOW + 10,
+    );
+    drop(writer);
+    let (manager, live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+    replayed.unwrap();
+    let id = zone::ZoneId::new("copy-test").unwrap();
+    assert!(live.snapshot().secondaries.contains(&id));
+    let published = live.snapshot();
+    manager
+        .witness_lock()
+        .as_mut()
+        .expect("the witness is open")
+        .waits
+        .insert(
+            id.clone(),
+            crate::command::witness::gate::Wait {
+                kind: crate::command::witness::gate::WaitKind::Move,
+                reason: Arc::from("seeded by the test"),
+                zones: Arc::clone(&published.zones),
+                head: None,
+                revision: published.revision,
+                replayed: None,
+            },
+        );
+    let moved = manager.witness().run_serial_moves(NOW + 150);
+    assert_eq!(moved, [(id.clone(), MoveOutcome::Nothing)]);
+    assert!(
+        manager
+            .witness_lock()
+            .as_ref()
+            .is_some_and(|held| !held.waits.contains_key(&id))
+    );
+    assert_eq!(manager.witness().run_serial_moves(NOW + 160), []);
+    let zone_state = state_root(&dir).join(crate::zones::DIR).join("copy-test");
+    assert!(!zone_state.exists(), "{} appeared", zone_state.display());
+    drop(manager);
+    assert!(row(&rows_of(&dir), "copy.test").is_none());
+}

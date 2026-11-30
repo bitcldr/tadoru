@@ -511,7 +511,9 @@ pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError>
 /// [`check_set`] for the generation that a restore makes active, which is read as the generation
 /// that runs. A forwarder under `onion` with addresses, which a build from before the refusal of a
 /// listed `onion` forwarder took, passes with the warning that a start logs for it, and the next
-/// change that keeps it is refused. Every other check runs, as in [`check_set`].
+/// change that keeps it is refused. Every other check runs, as in [`check_set`], and a secondary
+/// zone is refused, as in it ([`zones::refuse_unserved_kind`]): the start after a restore does
+/// not judge the kind.
 ///
 /// It gives each such entry, so the restore, which runs before any log is open, prints the
 /// warning in its report.
@@ -632,8 +634,15 @@ fn check_set_as(
     // the built-in zones add no refusal of their own, but a check that reads the setting stays
     // right when that stops being true.
     let (stubs, _) = zones::stubs_in(root, &zone_parts)?;
-    zones::secondaries_in(root, &zone_parts, server.zone_defaults())?;
+    let secondaries = zones::secondaries_in(root, &zone_parts, server.zone_defaults())?;
     let zones = zones::assemble(root, zone_parts, server.local_zones())?;
+    // A secondary in the set that a restore makes active is refused here, before the restore
+    // replaces anything: this build serves none, and the start after it does not judge the kind.
+    // A generation of the history keeps it, and the judge of a rollback to it refuses it.
+    if held == Held::Active {
+        let ids: Vec<&zone::ZoneId> = secondaries.iter().map(zones::SecondaryZone::id).collect();
+        zones::refuse_unserved_kind(root, &ids)?;
+    }
     let stubs =
         zone::Stubs::without_zones(stubs).map_err(|error| zones::stub_set_refused(root, &error))?;
     cross_file::check_stubs(root, &server, &stubs)?;

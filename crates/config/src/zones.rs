@@ -1057,6 +1057,51 @@ pub(crate) fn secondaries_in_set(
     secondaries_in(root, &parts, defaults)
 }
 
+/// The ids of the secondary zones of `parts`, by the `kind` of each `zone.toml`, with no other
+/// check: what a revision keeps beside its zones, so each journal command onto a secondary is
+/// refused in one step. A `zone.toml` that does not read is no secondary here, and the read of
+/// its entry refuses it.
+pub(crate) fn secondary_ids(
+    parts: &BTreeMap<ZoneId, Parts<'_>>,
+) -> std::collections::HashSet<ZoneId> {
+    parts
+        .iter()
+        .filter(|(_, parts)| parts.meta.as_deref().is_some_and(says_secondary))
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// Whether the text of a `zone.toml` says `kind = "secondary"`. A text that does not read says
+/// no kind.
+pub(crate) fn says_secondary(meta: &str) -> bool {
+    meta.parse::<toml::Table>()
+        .ok()
+        .is_some_and(|table| table.get("kind").and_then(toml::Value::as_str) == Some(SECONDARY))
+}
+
+/// The refusal of a set that holds the secondary zones `secondaries`, a kind of zone that this
+/// build reads and does not serve yet, naming `kind` of the `zone.toml` of the first under
+/// `root`. A manager that keeps the kind refused, a restore before it replaces anything, and
+/// `tadoru config validate` of a zone each refuse with it. A start does not judge the kind: a
+/// start that refused would take every answer down.
+///
+/// # Errors
+///
+/// Where `secondaries` holds an id.
+pub fn refuse_unserved_kind(root: &Path, secondaries: &[&ZoneId]) -> Result<(), ConfigError> {
+    let Some(first) = secondaries.first() else {
+        return Ok(());
+    };
+    Err(ConfigError::invalid(
+        &root.join(DIR).join(first.as_str()).join(META),
+        "kind",
+        format!(
+            "is {SECONDARY:?}, a kind of zone that this build reads and does not serve yet. \
+             Delete the zone, or make it again as a primary"
+        ),
+    ))
+}
+
 /// Whether the `zone.toml` of `parts` says `kind = "stub"`. A file that does not read is not
 /// judged here: the read of the entry refuses it.
 fn is_a_stub(root: &Path, id: &ZoneId, parts: &Parts<'_>) -> Result<bool, ConfigError> {
@@ -2006,7 +2051,9 @@ fn text_in(
 ///
 /// The set is not checked, because one directory is not the set. Two zones with one name, and
 /// more zones than this build holds, are refusals the write path makes. A target that is an alias
-/// inside the zone is checked here, against the zone alone.
+/// inside the zone is checked here, against the zone alone. The bounds of a secondary are checked
+/// against each other where the file writes both, and against `[zones]` only by the write path,
+/// with the `server.toml` of the set. A secondary is refused, as this build serves none yet.
 ///
 /// An empty directory is half a zone here and no zone to [`read`]. The two answers are both right
 /// for who asks: a sweep over the config root passes a directory an operator made and has not
@@ -2039,6 +2086,11 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
             .map_err(|error| refused(&directory_of.join(file), &error))?;
     }
     let entry = read_entry(root, &id, &parts, false, Logging::Warn, Key::Written)?;
+    // A secondary that reads is still refused, as the write path of this build refuses it, after
+    // every other fault of its files is named.
+    if parts.meta.as_deref().is_some_and(says_secondary) {
+        refuse_unserved_kind(root, &[&id])?;
+    }
     let Entry::Zone(read) = entry else {
         // A stub zone, read and checked with its servers. It holds no records to check.
         return Ok(());
@@ -2428,8 +2480,8 @@ pub(crate) mod tests {
     }
 
     /// `kind` reads as a primary where it is left out or says so, and as a stub where it says so.
-    /// `secondary` is refused with the feature that brings it and without a phase number, and
-    /// another word is refused with the words there are.
+    /// Another word is refused with the words there are, `secondary` among them. The tests of a
+    /// secondary are in `secondary_tests.rs`.
     #[test]
     fn the_kind_of_a_zone_is_read() {
         let kind = |lines: &str| {

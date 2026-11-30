@@ -18,7 +18,7 @@ mod owed;
 
 pub(in crate::command) use owed::Barrier;
 #[cfg(test)]
-pub(in crate::command) use owed::LEDGER_FAILS;
+pub(in crate::command) use owed::{LEDGER_FAILS, TRIED_UNDER_LOCK};
 
 /// A result of a change of records of this process that the ledger does not hold yet: the key
 /// and the command of its row, and what is owed. Only the steps of the change make one, from the

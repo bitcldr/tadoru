@@ -54,6 +54,11 @@ pub(in crate::command) enum Barrier {
     /// The try stopped the zone, as the ledger disagrees: the writer answers as it answers for a
     /// stopped zone, with the reason of the stop.
     Stopped { reason: String },
+    /// The zone is a secondary zone, which keeps no journal, and no try ran. The answer lasts as
+    /// long as the kind: a change of records is refused and the refusal kept under its key, an
+    /// update and the record of an ACME challenge are REFUSED, and the sweep and a move of the
+    /// serial pass the zone over.
+    Kind { reason: String },
 }
 
 /// A step of a try after which a test makes the process crash.
@@ -88,7 +93,7 @@ thread_local! {
     pub(super) static LAST_WARNING: std::cell::Cell<Option<Owing>> =
         const { std::cell::Cell::new(None) };
     /// Whether the last try of this thread ran with the lock of the applier held.
-    pub(super) static TRIED_UNDER_LOCK: std::cell::Cell<Option<bool>> =
+    pub(in crate::command) static TRIED_UNDER_LOCK: std::cell::Cell<Option<bool>> =
         const { std::cell::Cell::new(None) };
     /// What a test runs once in a try of a change with no version known, after its first read of
     /// the row and before the settlement.
@@ -238,15 +243,26 @@ impl crate::command::Locked<'_> {
     /// The barrier of a writer of the journal of zone `id`, right after it takes the lock of the
     /// applier and before any read: the try of what the zone owes, with `clock` read
     /// only where a settlement is tried. A secondary zone keeps no journal, so its barrier is
-    /// closed, as for a stopped zone, with the reason: an update, a change of records, the record
-    /// of a challenge, the expiry sweep and a move of its serial each write nothing.
+    /// [`Barrier::Kind`] before any try: an update, a change of records, the record of a
+    /// challenge, the expiry sweep and a move of its serial each write nothing. Where its kind
+    /// cannot be read, the barrier is closed as for a stopped zone.
     pub(in crate::command) fn tried_barrier(
         &self,
         id: &zone::ZoneId,
         clock: &dyn Fn() -> i64,
     ) -> Barrier {
-        if let Some(reason) = self.secondary_refusal(id) {
-            return Barrier::Stopped { reason };
+        match self.holds_secondary(id) {
+            Ok(false) => {}
+            Ok(true) => {
+                return Barrier::Kind {
+                    reason: ConfigManager::secondary_reason(id),
+                };
+            }
+            Err(error) => {
+                return Barrier::Stopped {
+                    reason: error.to_string(),
+                };
+            }
         }
         match self.try_owed(id, clock) {
             Tried::Clear | Tried::Settled => Barrier::Open,

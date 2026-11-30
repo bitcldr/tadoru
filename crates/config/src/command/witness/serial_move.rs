@@ -113,6 +113,12 @@ impl ConfigManager {
                 self.drop_wait(id);
                 return MoveOutcome::Stopped(reason);
             }
+            // A secondary takes its serial from its primaries alone, so the move is dropped and
+            // writes nothing.
+            Barrier::Kind { .. } => {
+                self.drop_wait(id);
+                return MoveOutcome::Nothing;
+            }
         }
         let Some(live) = self.live.clone() else {
             return MoveOutcome::Failed(String::from("no configuration is published"));

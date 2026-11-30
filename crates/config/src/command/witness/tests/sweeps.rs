@@ -1209,9 +1209,9 @@ fn a_refusal_counts_the_records_that_the_bound_left() {
     assert!(sweeps(&manager).is_empty());
 }
 
-/// The sweep passes a secondary zone over, and writes no journal under its id. The barrier of a
-/// writer of a journal is closed for a secondary, and a secondary takes no `record_expiry`, so the
-/// sweep has nothing to remove there either.
+/// The sweep passes a secondary zone over as a zone whose expiry is off, by the barrier of its
+/// kind, and writes no journal and no row under its id. Break: the arm of the kind in the sweep
+/// falling through, where the zone with no copy is then passed over as stopped.
 #[test]
 fn the_sweep_passes_a_secondary_over() {
     let (dir, manager) = crate::command::tests::manager();
@@ -1225,11 +1225,15 @@ fn the_sweep_passes_a_secondary_over() {
     };
     generation(&manager, "secondary", create, 150);
     let outcome = sweep(&manager, 200);
-    assert!(matches!(outcome, ExpiryOutcome::Passed(_)), "{outcome:?}");
+    assert!(
+        matches!(outcome, ExpiryOutcome::Passed(PassedOver::ExpiryOff)),
+        "{outcome:?}"
+    );
     let journal = dir
         .path()
         .join("state")
         .join(crate::zones::DIR)
         .join("example-test");
     assert!(!journal.exists(), "{} appeared", journal.display());
+    assert!(sweeps(&manager).is_empty());
 }

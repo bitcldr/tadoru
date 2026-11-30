@@ -3951,6 +3951,7 @@ fn validate(
     // read first. The four special names are in it whatever that setting says. The rules of the
     // names run here, and those of the records on the set that the caller serves.
     let (stubs, stub_rules) = crate::zones::stubs_in(&roots.config.path, &zone_parts)?;
+    let secondaries = std::sync::Arc::new(crate::zones::secondary_ids(&zone_parts));
     let zones =
         crate::zones::assemble_unchecked(&roots.config.path, zone_parts, server.local_zones())?;
     // The stub zones against each other and against `server.toml` here, and against the zones
@@ -3973,6 +3974,7 @@ fn validate(
         zones,
         stubs: std::sync::Arc::new(stubs),
         stub_rules,
+        secondaries,
     };
 
     // The files against each other, last, because each one has to be a file before it can disagree
@@ -5740,15 +5742,13 @@ impl ConfigManager {
 impl crate::command::Locked<'_> {
     /// [`ConfigManager::owed_refusal`] after the try of what zone `id` owes, at the wall clock of
     /// the checkpoints, for a writer of its journal right after it takes the lock of the applier.
-    /// A zone that the try stopped goes on to the answer of the writer for a stopped
-    /// zone, which comes before it reads the zone, and is kept under its key as that answer is.
+    /// A zone that the try stopped, and a secondary zone, go on to the writer's own answer for
+    /// such a zone, which comes before it reads the zone and is kept under its key.
     pub(crate) fn tried_refusal(&self, id: &zone::ZoneId) -> Result<(), CommandError> {
+        use crate::command::journal::record_submit::Barrier;
         match self.tried_barrier(id, &|| self.wall_now()) {
-            crate::command::journal::record_submit::Barrier::Open
-            | crate::command::journal::record_submit::Barrier::Stopped { .. } => Ok(()),
-            crate::command::journal::record_submit::Barrier::Owed { reason, .. } => {
-                Err(self.refusal_in_the_way(id, reason))
-            }
+            Barrier::Open | Barrier::Stopped { .. } | Barrier::Kind { .. } => Ok(()),
+            Barrier::Owed { reason, .. } => Err(self.refusal_in_the_way(id, reason)),
         }
     }
 }

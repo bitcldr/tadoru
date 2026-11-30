@@ -1026,20 +1026,7 @@ impl ConfigManager {
             _ => (None, false),
         };
         if let Some(zone) = tried {
-            let refusal = |reason: String| match acme {
-                true => UpdateFailed::Waits { reason },
-                false => UpdateFailed::failed(reason),
-            };
-            match applying.locked().tried_barrier(zone, &|| self.wall_now()) {
-                super::record_submit::Barrier::Open => {}
-                super::record_submit::Barrier::Owed { reason, .. } => return Err(refusal(reason)),
-                // A zone that the try stopped answers as a stopped zone answers below.
-                super::record_submit::Barrier::Stopped { reason } => {
-                    return Err(refusal(format!(
-                        "zone {zone} is stopped, and takes no update in this process: {reason}"
-                    )));
-                }
-            }
+            self.update_barrier(&applying, zone, acme)?;
         }
         if !wanted() {
             return Err(UpdateFailed::Abandoned);
@@ -4884,6 +4871,7 @@ impl OpenJournal {
     }
 }
 
+mod barrier;
 mod replay;
 mod scan;
 #[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]

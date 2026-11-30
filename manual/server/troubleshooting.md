@@ -566,24 +566,29 @@ checked together and land as one revision.
 ## A zone whose kind or keys this build refuses
 
 `zone.toml` names the kind of the zone, and some keys belong to one kind alone. The message names
-the key, and `tadoru config validate` reports a mistake in `zone.toml` before you apply anything.
+the key, and `tadoru config validate` of the folder of the zone reports a mistake in `zone.toml`
+before you apply anything. It reads the zone alone: a bound of a secondary against a bound of
+`[zones]`, such as a `min_refresh` above the `max_refresh` of `[zones]`, is judged only against the
+`server.toml` that runs, when the server takes the change.
 
 | The refusal says                                    | What to change                                                          |
 | --------------------------------------------------- | ----------------------------------------------------------------------- |
-| `that this build reads and does not serve yet`      | Delete the zone, or set `kind = "primary"`. The server serves no secondary zone yet |
+| `that this build reads and does not serve yet`      | Delete the zone, or make it again as a primary. The server serves no secondary zone yet |
 | `is not a kind of zone`                             | Write `primary`, `stub` or `secondary`                                  |
 | `is a key of a stub zone`                           | Delete the key, or set `kind = "stub"`                                  |
 | `is a key of a primary zone`                        | Delete the key, or set `kind = "primary"`                               |
 | `is a key of a secondary zone`                      | Delete the key, or set `kind = "secondary"`                             |
-| `in force, and the refresh of a secondary`          | Write a `min_refresh` at most the `max_refresh` in force, here or in `[zones]` |
-| `in force, and the retry of a secondary`            | Write a `min_retry` at most the `max_retry` in force, here or in `[zones]` |
-| `a secondary zone copies its records`               | Delete `records.zone` and each other master file of the secondary       |
+| `the refresh of a secondary is held between`        | Write a `min_refresh` at most the `max_refresh`, here or in `[zones]`   |
+| `the retry of a secondary is held between`          | Write a `min_retry` at most the `max_retry`, here or in `[zones]`       |
+| `whose records come from its primaries alone`       | Delete the zone, or make it again as a primary. A change of records, an update, a freeze, a thaw and a checkpoint of a secondary zone are refused |
+| `from its primaries and holds`                      | Delete `records.zone` and each other master file of the secondary       |
+| `copies its records from the servers it names`      | Write one to eight primaries in `zone.toml`                             |
 | `a stub zone takes no update`                       | Delete `[update]`, or set `kind = "primary"`                            |
 | `so this command has nothing to read`               | Give the command a primary zone. A stub holds no records of this server |
 | `beside primaries`                                  | Delete `records.zone`, or delete `primaries` to keep the servers there  |
 | `is a master file, and a stub that learns`          | Delete that file, or delete `primaries`                                 |
 | `a stub with no primaries keeps`                    | Write `records.zone`, or write `primaries` in `zone.toml`               |
-| `holds no address` or `addresses, and a stub holds` | Write one to eight primaries                                            |
+| `holds no address`, or `addresses, and a stub holds` or `a secondary holds` | Write one to eight primaries          |
 | `asks its primaries over plain DNS`                 | Write the plain address of the primary, without `tls://` and the like   |
 | `an interval of aging is a time from 1 hour`        | Write a time from `1h` to `365d`, such as `7d` or `36h`                 |
 

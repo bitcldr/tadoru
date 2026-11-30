@@ -386,3 +386,74 @@ fn an_archive_holding_a_note_called_zone_toml_is_restorable() {
     );
     usable(&staged).expect("a note called zone.toml");
 }
+
+/// An archive whose generation holds a secondary zone is refused before anything is replaced,
+/// naming `kind` of its `zone.toml`: this build serves no secondary, and the start after a restore
+/// does not judge the kind, so the adoption of the restore was the first to refuse it, after the
+/// state root was replaced. Break: the refusal of the kind taken out of the check of the set that
+/// a restore makes active.
+#[test]
+fn an_archive_whose_generation_holds_a_secondary_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let decided = |name: &str| Decided {
+        path: dir.path().join(name),
+        source: Source::Flag,
+    };
+    let roots = Roots {
+        config: decided("config"),
+        state: decided("state"),
+        runtime: decided("run"),
+    };
+    config::prepare(&roots).unwrap();
+    // A stub that learns its servers holds `zone.toml` alone, as a secondary does, so the staged
+    // generation differs in that one file.
+    let stub = "name = \"corp.example\"\nkind = \"stub\"\nprimaries = [\"192.0.2.53\"]\n";
+    let zone = roots.config.path.join("zones").join("corp");
+    std::fs::create_dir_all(&zone).unwrap();
+    std::fs::write(zone.join("zone.toml"), stub).unwrap();
+    let manager = ConfigManager::open(&roots).unwrap();
+    manager.adopt(100).unwrap();
+
+    let archive = dir.path().join("backup.tar.gz");
+    let what = state::backup::What {
+        carry: state::backup::Carry::Everything,
+        state_root: roots.state.path.clone(),
+        telemetry: false,
+        passphrase: None,
+        revision: Revision::new(1),
+        version: String::from("0.1.0"),
+        witness: false,
+    };
+    state::backup::write(&what, &archive).unwrap();
+
+    let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
+    let meta = staged
+        .directory
+        .path()
+        .join("state")
+        .join("generations")
+        .join("1")
+        .join("zones")
+        .join("corp")
+        .join("zone.toml");
+    assert!(meta.is_file(), "the archive carries the zone");
+    std::fs::write(
+        &meta,
+        "name = \"corp.example\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.53\"]\n",
+    )
+    .unwrap();
+
+    let refused = usable(&staged).expect_err("a secondary cannot be served");
+    assert!(refused.contains("setting kind"), "{refused}");
+    assert!(refused.contains("does not serve yet"), "{refused}");
+    assert!(refused.contains("nothing was replaced"), "{refused}");
+    let running = roots
+        .state
+        .path
+        .join("generations")
+        .join("1")
+        .join("zones")
+        .join("corp")
+        .join("zone.toml");
+    assert_eq!(std::fs::read_to_string(running).unwrap(), stub);
+}

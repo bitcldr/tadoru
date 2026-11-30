@@ -406,7 +406,9 @@ and in the shell's history.
 A restore checks the MAC of the archive first, where it has the passphrase. It then stages the
 archive and checks every checksum. It reads the configuration inside the archive's generations
 with the server's own reader, and it opens the control database and the credentials database. So a
-configuration or a schema that this build cannot read is refused before anything is replaced.
+configuration or a schema that this build cannot read is refused before anything is replaced. So is
+a secondary zone in the generation that the restore makes active, with `setting kind`, because this
+build reads the kind and serves no secondary zone yet.
 
 A zone frozen on this machine refuses the restore with the name of the zone and
 `tadoru zone thaw`. The archive carries no journal, so the freeze would stay over the restore while
