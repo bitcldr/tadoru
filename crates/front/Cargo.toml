@@ -37,7 +37,6 @@ arc-swap.workspace = true
 # The TLS of the feed of the update check, with ring as the workspace line says.
 rustls.workspace = true
 tokio-rustls.workspace = true
-ring.workspace = true
 # The request and the answer of a page of the release feed.
 hyper.workspace = true
 hyper-util.workspace = true

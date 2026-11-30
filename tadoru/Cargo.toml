@@ -134,7 +134,7 @@ tempfile.workspace = true
 # its end.
 rusqlite.workspace = true
 # The certificates of a DNS over TLS client, for the tests that a TLS address of the listener set
-# answers, and of the fake release feed.
+# answers.
 rcgen.workspace = true
 # A DNS over HTTPS request, for the test that the HTTP listeners of the set answer.
 http.workspace = true

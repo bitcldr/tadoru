@@ -6,5 +6,3 @@ manual/server/api.md text eol=lf
 # their encoding, as it did to a seed of journal_read.
 crates/*/fuzz/seeds/** binary
 crates/*/fuzz/regressions/** binary
-tadoru/fuzz/seeds/** binary
-tadoru/fuzz/regressions/** binary

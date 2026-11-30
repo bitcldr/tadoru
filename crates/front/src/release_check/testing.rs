@@ -4,7 +4,7 @@
 //!
 //! Each proxy maps a name under `.invalid` to the feed on loopback, so a lookup of the name on this
 //! machine would fail: the name reaches the proxy as bytes alone. Each wait of a test for a fake is
-//! bounded by [`BOUND`]. A fake bounds each of its connections by [`LIFE`] of the clock of tokio,
+//! bounded by [`BOUND`]. A fake bounds each of its connections by `LIFE` of the clock of tokio,
 //! which is longer than any bound of the check, so a check with no deadline fails a test with a
 //! wrong reason under a paused clock, and never hangs it.
 

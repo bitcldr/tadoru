@@ -1103,7 +1103,6 @@ dependencies = [
  "query-log",
  "rcgen",
  "resolver",
- "ring",
  "rustls",
  "serde",
  "serde_json",

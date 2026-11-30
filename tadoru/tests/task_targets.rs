@@ -235,7 +235,7 @@ fn each_event_of_a_task_names_a_target_in_tadoru() {
 
 /// Each event of the production code of the knot names the constant `TARGET`, whose value is the
 /// path of its module in the binary. The scan reads each module of `KNOT` where it is, and every
-/// file of `crates/front/src/` but its root. Break: drop `target: TARGET` from an event of
+/// file of `crates/front/src/`, its root among them. Break: drop `target: TARGET` from an event of
 /// `tadoru/src/secrets/routes.rs` or of `crates/front/src/release_check/task.rs`, or give its
 /// constant another value, and this fails.
 #[test]
@@ -274,13 +274,15 @@ fn each_event_of_the_knot_names_the_target_of_its_module() {
             .to_string_lossy()
             .replace('\\', "/");
         let module = relative.split(['/', '.']).next().unwrap_or_default();
-        // The root was never a module of the binary, and the modules of `KNOT` are read above.
-        if relative == "lib.rs" || relative.contains("/tests") || KNOT.contains(&module) {
+        // The modules of `KNOT` are read above.
+        if relative.contains("/tests") || KNOT.contains(&module) {
             continue;
         }
         let text = fs::read_to_string(&path).unwrap();
         read += 1;
-        found.extend(refusals(&relative, &text, Some(&module_path(&relative))));
+        // The root was never a module of the binary, so its constant has no path to match.
+        let expected = (relative != "lib.rs").then(|| module_path(&relative));
+        found.extend(refusals(&relative, &text, expected.as_deref()));
     }
     assert!(read >= KNOT.len(), "read {read} files of the knot");
     assert!(found.is_empty(), "{}", found.join("\n"));

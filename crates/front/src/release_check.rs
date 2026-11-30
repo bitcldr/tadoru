@@ -1,7 +1,7 @@
 //! The update check: the request of the pages of the release feed of the project, and the reader
 //! of its answer.
 //!
-//! [`Feed::check`] asks up to five pages of the releases of `bitcldr/tadoru`, each on the route of
+//! `Feed::check` asks up to five pages of the releases of `bitcldr/tadoru`, each on the route of
 //! the kind `updates` that it selects before the page, and gives the releases whose tag passed the
 //! grammar of `tadoru_core::release`, or one [`Failure`] with its [`Reason`]. It follows no
 //! redirect and sends no token.
