@@ -130,6 +130,8 @@ impl ConfigManager {
         now: i64,
         serial: ThawSerial,
     ) -> Result<Thaw, CommandError> {
+        // A secondary keeps no journal, so it holds no freeze to thaw.
+        self.refuse_onto_secondary(zone)?;
         let locked = tried.locked();
         if let Some(reason) = locked
             .zone_book()

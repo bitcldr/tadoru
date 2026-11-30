@@ -1208,3 +1208,28 @@ fn a_refusal_counts_the_records_that_the_bound_left() {
     assert_eq!(changes(&dir), []);
     assert!(sweeps(&manager).is_empty());
 }
+
+/// The sweep passes a secondary zone over, and writes no journal under its id. The barrier of a
+/// writer of a journal is closed for a secondary, and a secondary takes no `record_expiry`, so the
+/// sweep has nothing to remove there either.
+#[test]
+fn the_sweep_passes_a_secondary_over() {
+    let (dir, manager) = crate::command::tests::manager();
+    let manager = manager
+        .with_live(Arc::new(Live::starting()))
+        .with_secondaries();
+    let meta = "name = \"example.test\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.53\"]\n";
+    let create = Payload::CreateFile {
+        path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+        content: meta.into(),
+    };
+    generation(&manager, "secondary", create, 150);
+    let outcome = sweep(&manager, 200);
+    assert!(matches!(outcome, ExpiryOutcome::Passed(_)), "{outcome:?}");
+    let journal = dir
+        .path()
+        .join("state")
+        .join(crate::zones::DIR)
+        .join("example-test");
+    assert!(!journal.exists(), "{} appeared", journal.display());
+}

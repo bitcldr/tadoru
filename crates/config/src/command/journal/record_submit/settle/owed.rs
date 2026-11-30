@@ -237,12 +237,17 @@ impl crate::command::Locked<'_> {
 impl crate::command::Locked<'_> {
     /// The barrier of a writer of the journal of zone `id`, right after it takes the lock of the
     /// applier and before any read: the try of what the zone owes, with `clock` read
-    /// only where a settlement is tried.
+    /// only where a settlement is tried. A secondary zone keeps no journal, so its barrier is
+    /// closed, as for a stopped zone, with the reason: an update, a change of records, the record
+    /// of a challenge, the expiry sweep and a move of its serial each write nothing.
     pub(in crate::command) fn tried_barrier(
         &self,
         id: &zone::ZoneId,
         clock: &dyn Fn() -> i64,
     ) -> Barrier {
+        if let Some(reason) = self.secondary_refusal(id) {
+            return Barrier::Stopped { reason };
+        }
         match self.try_owed(id, clock) {
             Tried::Clear | Tried::Settled => Barrier::Open,
             Tried::Owed { command, reason } => Barrier::Owed {

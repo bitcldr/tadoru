@@ -190,6 +190,8 @@ impl ConfigManager {
                 (state, ..) => Err(CommandError::Unfinished { id: row.id, state }),
             };
         }
+        // A secondary keeps no journal and no records of this server, so nothing folds.
+        self.refuse_onto_secondary(zone)?;
         let decided = self.waiting_row(zone, None).and_then(|waiting| {
             if let Some(waiting) = waiting {
                 return Err(CommandError::Unfinished {

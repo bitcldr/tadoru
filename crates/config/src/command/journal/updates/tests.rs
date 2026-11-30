@@ -28,6 +28,7 @@ mod rollbacks;
 mod room_of_set;
 mod rules;
 mod secondaries;
+mod secondary_journals;
 mod serials;
 mod states_of_zones;
 mod stops;
