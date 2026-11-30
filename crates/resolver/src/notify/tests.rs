@@ -216,6 +216,34 @@ async fn a_closed_port_is_unreachable() {
     assert_eq!(done.sends, 1);
 }
 
+/// The closed port of `closed_udp` is held: no other socket binds it while the process lives, so
+/// a bind of another test or process cannot turn it into a port that takes datagrams, and a
+/// datagram from any sender is refused. Break: free the socket after the bind (the port can be
+/// taken at once, and a bind to it succeeds).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_closed_port_cannot_be_taken() {
+    use std::io::ErrorKind;
+    let closed = crate::scripted::closed_udp();
+    let taken = std::net::UdpSocket::bind(closed);
+    assert_eq!(
+        taken.as_ref().err().map(std::io::Error::kind),
+        Some(ErrorKind::AddrInUse),
+        "{closed} was free to bind"
+    );
+    let sender = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    sender.connect(closed).unwrap();
+    sender
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut buffer = [0u8; 16];
+    let refused = sender.send(b"probe").and_then(|_| sender.recv(&mut buffer));
+    assert_eq!(
+        refused.err().map(|error| error.kind()),
+        Some(ErrorKind::ConnectionRefused)
+    );
+}
+
 /// The hard errors of ICMP end the round as `Unreachable`: port unreachable, host and network
 /// unreachable, and a filter that refused the datagram. Control: any other error, such as an
 /// address that is gone or a timeout, is a failure.

@@ -79,19 +79,24 @@ pub(crate) fn closed_tcp() -> (tokio::net::TcpSocket, SocketAddr) {
     (socket, address)
 }
 
-/// A port of 127.0.0.1 where nothing is bound over UDP now, so a datagram to it gets an ICMP
-/// refusal.
+/// A port of 127.0.0.1 that refuses a datagram with an ICMP port unreachable, and that no other
+/// socket of the machine can take while the process lives.
 ///
-/// A socket is bound there and dropped. A child that another test of this process starts at that
-/// moment holds a copy of it until its `exec`, and a datagram that lands in the copy gets no
-/// refusal. So a probe goes there until one is refused, within 30 s. The copy closes at the `exec`,
-/// and a closed socket does not open again.
+/// A socket is bound there and kept, connected to a peer that nothing sends from. A connected UDP
+/// socket takes only the datagrams of its peer, so any other sender finds no socket and gets the
+/// refusal, while the port stays taken: a bind to port 0 never picks it, which a port that was
+/// freed would not promise (another test, or another process, could bind it before the datagram
+/// goes). A child that another test of this process starts holds a copy of the socket until its
+/// `exec`, and the copy refuses the same way. The socket stays open to the end of the process.
 pub(crate) fn closed_udp() -> SocketAddr {
     use std::io::ErrorKind;
-    let address = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap();
+    static HELD: std::sync::Mutex<Vec<std::net::UdpSocket>> = std::sync::Mutex::new(Vec::new());
+    let holder = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = holder.local_addr().unwrap();
+    holder.connect((Ipv4Addr::LOCALHOST, 1)).unwrap();
+    HELD.lock()
+        .unwrap_or_else(|held| held.into_inner())
+        .push(holder);
     let probe = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     probe.connect(address).unwrap();
     probe
