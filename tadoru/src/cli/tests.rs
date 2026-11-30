@@ -155,6 +155,8 @@ mod change_run;
 mod config_files;
 /// `zone import --name --serial`.
 mod import_serial;
+/// The journal commands over a place of the journal that cannot be read, refused without a wait.
+mod journal_place;
 /// `zone import --merge`.
 mod merge_run;
 /// The routes of `server.toml` in `config check`, `apply` and `edit`.
