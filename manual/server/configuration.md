@@ -1974,6 +1974,8 @@ Every value of the table acts, with no restart:
 - `transfer` decides who can transfer them.
 - `notify` names the secondaries that hear of each change.
 - `default_ttl` and `ns_ttl` give the lifetime of a record that `POST /api/zones/{id}/records` adds without one.
+- `min_refresh`, `max_refresh`, `min_retry` and `max_retry` bound the timers of a secondary zone.
+  This build reads a secondary zone and does not serve one yet.
 
 The API uses the rest when it creates a primary zone (`POST /api/zones`). `default_ttl`, `name_server`,
 `responsible`, `soa_ttl`, `refresh`, `retry`, `expire` and `minimum` give the SOA record and the NS
@@ -2004,6 +2006,10 @@ query_from = ["192.168.1.0/24", "fd00::/8"]
 | `minimum`        | `300`                                                                                                                | 0 to 2147483647 seconds                   | The lifetime of a negative answer (RFC 2308)             |
 | `query_from`     | `["127.0.0.0/8", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", "fc00::/7"]` | Up to 64 entries                          | The networks whose clients get answers from a zone       |
 | `notify`         | `[]`                                                                                                                 | Up to 16 addresses                        | The secondaries that a zone notifies of a change         |
+| `min_refresh`    | `300`                                                                                                                | 60 to 2147483647 seconds                  | The least time between two checks of a secondary         |
+| `max_refresh`    | `86400`                                                                                                              | `min_refresh` to 2147483647 seconds       | The most time between two checks of a secondary          |
+| `min_retry`      | `60`                                                                                                                 | 10 to 2147483647 seconds                  | The least wait of a secondary after a failed check       |
+| `max_retry`      | `3600`                                                                                                               | `min_retry` to 2147483647 seconds         | The most wait of a secondary after a failed check        |
 | `transfer`       |                                                                                                                      | A table that holds `allow`                | Who can transfer a zone. Without a rule, nobody          |
 | `transfer.allow` |                                                                                                                      | Up to 16 rules                            | The rules, one `[[zones.transfer.allow]]` each           |
 
@@ -2011,6 +2017,12 @@ Each time is a number of seconds, and at most 2147483647, the largest lifetime a
 (RFC 2181). The timers of a SOA are 32-bit numbers, and this table holds them to the same bound by
 choice. So one rule covers every time in it. `refresh` is at least a minute. `expire` is at least `refresh` plus `retry`, because a
 secondary that stops serving the zone before its next check never gets to check it.
+
+`min_refresh`, `max_refresh`, `min_retry` and `max_retry` are the bounds of the timers of each
+secondary zone of this server whose `zone.toml` names none of them. They are the bounds of a stub
+that learns its servers by default, so the two kinds that copy from a primary keep the same pace.
+`max_refresh` is at least `min_refresh`, and `max_retry` at least `min_retry`.
+[A secondary zone](#a-secondary-zone) says what they hold.
 
 `ns_ttl` is the lifetime of an NS set that the server writes. That is the NS set of a primary or of a
 static stub that `POST /api/zones` makes, and a new NS set that `POST /api/zones/{id}/records` adds
@@ -2903,9 +2915,9 @@ kind = "primary"
 | Key                 | Default        | Range                                   | What it does                                   |
 | ------------------- | -------------- | --------------------------------------- | ---------------------------------------------- |
 | `name`              |                | A domain name, not the root             | What this zone answers for. Required           |
-| `kind`              | `"primary"`    | `primary` or `stub`                     | Where the records are                          |
+| `kind`              | `"primary"`    | `primary`, `stub` or `secondary`        | Where the records are                          |
 | `enabled`           | `true`         | `true` or `false`                       | Whether the zone is served                     |
-| `primaries`         |                | 1 to 8 addresses, port 53 when left out | Where a stub learns its name servers           |
+| `primaries`         |                | 1 to 8 addresses, port 53 when left out | Where a stub or a secondary asks               |
 | `dnssec`            | `"validate"`   | `validate` or `insecure`                | Whether the answers under a stub are validated |
 | `rebind_protection` | `true`         | `true` or `false`                       | Whether a stub refuses private addresses       |
 | `default_ttl`       | From `[zones]` | 0 to 2147483647 seconds                 | The lifetime of a record that the API adds     |
@@ -2913,11 +2925,15 @@ kind = "primary"
 | `record_expiry`     | `false`        | `true` or `false`                       | Whether a record takes an expiry time          |
 | `serial`            | From `[zones]` | `increment`, `unixtime` or `date`       | How the server moves the serial of this zone   |
 | `query_from`        | From `[zones]` | Up to 64 entries                        | The networks whose clients get answers here    |
+| `min_refresh`       | From `[zones]` | 60 to 2147483647 seconds                | The least time between two checks of the copy  |
+| `max_refresh`       | From `[zones]` | `min_refresh` to 2147483647 seconds     | The most time between two checks of the copy   |
+| `min_retry`         | From `[zones]` | 10 to 2147483647 seconds                | The least wait after a failed check            |
+| `max_retry`         | From `[zones]` | `min_retry` to 2147483647 seconds       | The most wait after a failed check             |
 
 `default_ttl`, `ns_ttl`, `serial` and `query_from` are the keys of the same names in the `[zones]`
 table of `server.toml`, for this zone alone. The value here wins over the table
 ([Defaults of a zone](#defaults-of-a-zone)). A key you leave out takes the value of the table. They
-are keys of a primary alone.
+are keys of a primary alone, but `query_from` is a key of a secondary too.
 
 `serial` acts on the next dynamic update and the next `zone thaw --serial-bump`. `query_from` acts
 on the next query. `default_ttl` and `ns_ttl` act on the next `POST /api/zones/{id}/records`. A new NS set
@@ -2946,8 +2962,9 @@ that the target reaches through a CNAME or a DNAME of your zones. [An ANAME that
 A `primary` zone holds its records here, in `records.zone`. A `stub` zone is on other servers,
 and this server knows their names. A stub takes its name servers from `primaries`, or, without
 `primaries`, from its `records.zone`. A stub with `primaries` has no `records.zone`.
-`primaries`, `dnssec` and `rebind_protection` are keys of a stub alone, and `[[update.allow]]`,
-`[[transfer.allow]]` and `notify` are keys of a primary alone. `dnssec` and `rebind_protection` work as they do in `[[forward]]`.
+`dnssec` and `rebind_protection` are keys of a stub alone, and `primaries` a key of a stub or a
+secondary. `[[update.allow]]` is a key of a primary alone, and `[[transfer.allow]]` and `notify`
+keys of a primary or a secondary. `dnssec` and `rebind_protection` work as they do in `[[forward]]`.
 
 This build serves both kinds of stub ([Local Zones](zones.md)). A static stub has its servers in
 its `records.zone`. A stub with `primaries` learns them from the first primary that answers, and
@@ -2955,7 +2972,35 @@ keeps them in `STATE_ROOT/zones/<zone-id>/stub.zone`. A primary is asked with th
 of the walk: `upstream_timeout_ms` of `server.toml`, and `outbound_addresses` and `exclude_ports`
 of `node.toml`. A name server on this machine, such as `127.0.0.1:5353`, can be a primary. A stub
 and a `[[forward]]` for one name are refused, and so is a stub at the name of a primary zone.
-`kind = "secondary"` is refused too: zone replication brings it in a later release.
+
+### A secondary zone
+
+A `secondary` zone copies its records from its `primaries` by zone transfer. This build reads and
+checks the kind, and the server does not serve one yet: a change that writes one is refused, a
+hand edit and the first start that adopts the configuration root too. `tadoru config validate`
+takes it.
+
+```toml
+# zones/corp-example/zone.toml: a copy of corp.example from the domain controller
+name = "corp.example"
+kind = "secondary"
+primaries = ["10.0.0.53", "[2001:db8::53]:5300"]
+min_refresh = 300
+```
+
+A secondary holds `zone.toml` alone. A `records.zone` or another master file beside it is
+refused, because its records come from the primaries. It needs `primaries`, 1 to 8 addresses in
+the form of the primaries of a stub. It takes `enabled`, `query_from`, `notify` and
+`[[transfer.allow]]` as a primary does. `[[update.allow]]`, `default_ttl`, `ns_ttl`, `serial` and
+`record_expiry` are keys of a primary, and `dnssec` and `rebind_protection` keys of a stub, so a
+secondary refuses them. A secondary counts toward the 200 zones.
+
+`min_refresh`, `max_refresh`, `min_retry` and `max_retry` bound the timers of the SOA of the copy.
+The refresh is held between `min_refresh` and `max_refresh`. The retry is held between
+`min_retry` and `max_retry`, then to at most the refresh. A key here takes the place of the key of
+[`[zones]`](#defaults-of-a-zone), and the keys you leave out come from the table. So a
+`min_refresh` here above the `max_refresh` of the table is refused, and the refusal names the key
+of this file. A primary and a stub refuse the four keys.
 
 A zone with `enabled = false` stays in the configuration with its journal. Its own records are
 read and checked. The checks between zones, and against `server.toml`, wait until it is turned on,

@@ -59,6 +59,14 @@ impl crate::command::Locked<'_> {
         };
         #[cfg_attr(not(test), allow(unused_mut))]
         let mut checked = validate(files, &self.roots, revision, judged)?;
+        // The secondary zones of the set, with the bounds of their timers beside `[zones]`, and
+        // the refusal of the kind where this manager keeps it refused.
+        let secondaries = crate::zones::secondaries_in_set(
+            &self.roots.config.path,
+            files,
+            checked.server.zone_defaults(),
+        )?;
+        self.refuse_secondaries(&secondaries)?;
         #[cfg(test)]
         if let Some(place) = self.places_for_tests.get()
             && let Some((contents, _)) = files.get(std::path::Path::new(crate::node::FILE))

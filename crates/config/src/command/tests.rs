@@ -5934,7 +5934,7 @@ fn an_unset_reaches_a_key_of_a_table_and_refuses_an_unknown_key() {
     let text = running(&manager, "server.toml");
     assert!(text.contains("\n[zones]\n"), "{text}");
     assert!(text.contains("\n# retry = 900\n"), "{text}");
-    assert!(!text.contains("retry = 60"), "{text}");
+    assert!(!text.contains("\nretry = 60"), "{text}");
     let snapshot = manager.snapshot_of(applied.revision).unwrap();
     assert_eq!(snapshot.server.zone_defaults().soa_times()[2], 900);
     for setting in ["nosuch", "zones.nosuch"] {

@@ -264,6 +264,8 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
     let server = cross_file::routed(server, node.routes(), cross_file::Judged::New)?;
     let parts = zones::parts_under(&roots.config.path)?;
     let (stubs, stub_rules) = zones::stubs_in(&roots.config.path, &parts)?;
+    // The bounds of each secondary against `[zones]`, the one check of a secondary across files.
+    zones::secondaries_in(&roots.config.path, &parts, server.zone_defaults())?;
     let zones = zones::assemble(&roots.config.path, parts, server.local_zones())?;
     // Against each other here, and against the zones in the check across the files.
     let stubs = zone::Stubs::without_zones(stubs)
@@ -630,6 +632,7 @@ fn check_set_as(
     // the built-in zones add no refusal of their own, but a check that reads the setting stays
     // right when that stops being true.
     let (stubs, _) = zones::stubs_in(root, &zone_parts)?;
+    zones::secondaries_in(root, &zone_parts, server.zone_defaults())?;
     let zones = zones::assemble(root, zone_parts, server.local_zones())?;
     let stubs =
         zone::Stubs::without_zones(stubs).map_err(|error| zones::stub_set_refused(root, &error))?;

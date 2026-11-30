@@ -27,6 +27,27 @@ pub const LIFETIME: (u32, u32) = (0, MAX_LIFETIME);
 /// `refresh` has a floor: a secondary that asks more often than once a minute asks for nothing.
 pub const REFRESH: (u32, u32) = (60, MAX_LIFETIME);
 
+/// What `min_refresh` and `max_refresh` of a secondary allow, in seconds: from the floor of
+/// [`zone::copy::CopyBounds`] to the longest lifetime. `max_refresh` is also at least the
+/// `min_refresh` in force, which no keyword says.
+pub const COPY_REFRESH: (u32, u32) = (
+    secs(zone::copy::CopyBounds::LOWEST_REFRESH),
+    secs(zone::copy::CopyBounds::HIGHEST),
+);
+
+/// What `min_retry` and `max_retry` of a secondary allow, in seconds, as [`COPY_REFRESH`] does for
+/// the refresh.
+pub const COPY_RETRY: (u32, u32) = (
+    secs(zone::copy::CopyBounds::LOWEST_RETRY),
+    secs(zone::copy::CopyBounds::HIGHEST),
+);
+
+/// The whole seconds of a bound of [`zone::copy::CopyBounds`], each of which fits 31 bits.
+#[allow(clippy::cast_possible_truncation)]
+const fn secs(bound: std::time::Duration) -> u32 {
+    bound.as_secs() as u32
+}
+
 /// The words of `serial`, in the order the file and the manual name them.
 pub const SERIAL_WORDS: [&str; 3] = ["increment", "unixtime", "date"];
 
@@ -34,7 +55,8 @@ pub const SERIAL_WORDS: [&str; 3] = ["increment", "unixtime", "date"];
 ///
 /// `expire` is at least `refresh` plus `retry`, which no keyword says, so its limit is the fixed
 /// part alone and its description says the rest. That rule also makes the top of `retry` and the
-/// bottom of `expire` ends that no file reaches.
+/// bottom of `expire` ends that no file reaches. So does the rule that `max_refresh` is at least
+/// `min_refresh` and `max_retry` at least `min_retry`, which [`zone::copy::CopyBounds`] holds.
 pub const RULES: &[Rule] = &[
     Rule::of("zones.default_ttl", &[between(LIFETIME)]),
     Rule::of("zones.ns_ttl", &[between(LIFETIME)]),
@@ -54,6 +76,10 @@ pub const RULES: &[Rule] = &[
         "zones.notify",
         &[Limit::MostItems(zone::NotifyTargets::MAX_TARGETS)],
     ),
+    Rule::of("zones.min_refresh", &[between(COPY_REFRESH)]),
+    Rule::of("zones.max_refresh", &[between(COPY_REFRESH)]),
+    Rule::of("zones.min_retry", &[between(COPY_RETRY)]),
+    Rule::of("zones.max_retry", &[between(COPY_RETRY)]),
     // A table: its rules are those of `raw::ZoneTransfer` (`crate::transfer`).
     Rule::of("zones.transfer", &[]),
 ];
@@ -113,6 +139,7 @@ pub struct ZoneDefaults {
     minimum: u32,
     query_from: QueryFrom,
     notify: zone::NotifyTargets,
+    copy_bounds: zone::copy::CopyBounds,
     transfer: zone::TransferRules,
 }
 
@@ -131,6 +158,7 @@ impl Default for ZoneDefaults {
             minimum: 300,
             query_from: QueryFrom::default(),
             notify: zone::NotifyTargets::default(),
+            copy_bounds: zone::copy::CopyBounds::DEFAULT,
             transfer: zone::TransferRules::default(),
         }
     }
@@ -211,6 +239,12 @@ impl ZoneDefaults {
         &self.transfer
     }
 
+    /// The bounds of the timers of a secondary whose `zone.toml` names none of them: the four keys
+    /// of the table, each at [`zone::copy::CopyBounds::DEFAULT`] where the table writes none.
+    pub fn copy_bounds(&self) -> zone::copy::CopyBounds {
+        self.copy_bounds
+    }
+
     /// Apply the defaults to what the file holds, and check every value. A setting is named as
     /// `zones.<key>`, the dotted path of the file.
     pub fn validate(raw: Option<raw::ZoneDefaults>, file: &Path) -> Result<Self, ConfigError> {
@@ -286,6 +320,17 @@ impl ZoneDefaults {
             None => defaults.notify,
             Some(entries) => crate::notify::list_of(file, "zones.notify", &entries)?,
         };
+        let copy_bounds = copy_bounds_of(
+            file,
+            "zones.",
+            [
+                raw.min_refresh,
+                raw.max_refresh,
+                raw.min_retry,
+                raw.max_retry,
+            ],
+            defaults.copy_bounds,
+        )?;
         // No table and a table with no rule mean the same here: no rule.
         let transfer =
             crate::transfer::rules_of(file, "zones.transfer.allow", raw.transfer.as_ref())?
@@ -311,6 +356,7 @@ impl ZoneDefaults {
             minimum: lifetime("minimum", raw.minimum, defaults.minimum, LIFETIME)?,
             query_from,
             notify,
+            copy_bounds,
             transfer,
         })
     }
@@ -452,6 +498,84 @@ pub enum NewZoneError {
         responsible: String,
         apex: dns_proto::Name<'static>,
     },
+}
+
+/// The four bounds of the timers of a secondary, `min_refresh`, `max_refresh`, `min_retry` and
+/// `max_retry` in that order, each checked and each in place of the bound of `under` where it is
+/// written, as one [`zone::copy::CopyBounds`]. `prefix` goes before each key in a refusal:
+/// `zones.` for `[zones]`, and nothing for a `zone.toml`.
+///
+/// Each key is held to its range first, so a refusal names the key that is out of it. Then the
+/// four are held to each other: `max_refresh` at least `min_refresh`, and `max_retry` at least
+/// `min_retry`, which the refusal names by the upper key.
+pub(crate) fn copy_bounds_of(
+    file: &Path,
+    prefix: &str,
+    written: [Option<u32>; 4],
+    under: zone::copy::CopyBounds,
+) -> Result<zone::copy::CopyBounds, ConfigError> {
+    let [min_refresh, max_refresh, min_retry, max_retry] = written;
+
+    let bound = |key: &str,
+                 value: Option<u32>,
+                 range: (u32, u32),
+                 kept: std::time::Duration|
+     -> Result<std::time::Duration, ConfigError> {
+        value.map_or(Ok(kept), |value| {
+            check::in_range(file, &format!("{prefix}{key}"), value, range, " seconds")
+                .map(|value| std::time::Duration::from_secs(u64::from(value)))
+        })
+    };
+    let min_refresh = bound(
+        "min_refresh",
+        min_refresh,
+        COPY_REFRESH,
+        under.min_refresh(),
+    )?;
+    let max_refresh = bound(
+        "max_refresh",
+        max_refresh,
+        COPY_REFRESH,
+        under.max_refresh(),
+    )?;
+    let min_retry = bound("min_retry", min_retry, COPY_RETRY, under.min_retry())?;
+    let max_retry = bound("max_retry", max_retry, COPY_RETRY, under.max_retry())?;
+    zone::copy::CopyBounds::new(min_refresh, max_refresh, min_retry, max_retry).map_err(|error| {
+        // The refusal names the key of the pair that the file writes, the upper one where it
+        // writes both: a `zone.toml` can take the other from `[zones]`.
+        type Bound = (&'static str, std::time::Duration);
+        let order = |what: &str, low: Bound, high: Bound, high_written: bool| {
+            let ((key, value), side, (other, bound)) = if high_written {
+                (high, "below", low)
+            } else {
+                (low, "above", high)
+            };
+            let problem = format!(
+                "is {} seconds, {side} the {other} of {} seconds in force, and the {what} of a \
+                 secondary is held between the two",
+                value.as_secs(),
+                bound.as_secs()
+            );
+            (key, problem)
+        };
+        let (key, problem) = match error {
+            zone::copy::CopyBoundsError::RefreshOrder => order(
+                "refresh",
+                ("min_refresh", min_refresh),
+                ("max_refresh", max_refresh),
+                written[1].is_some(),
+            ),
+            zone::copy::CopyBoundsError::RetryOrder => order(
+                "retry",
+                ("min_retry", min_retry),
+                ("max_retry", max_retry),
+                written[3].is_some(),
+            ),
+            // The ranges above hold the floors and the ceiling.
+            other => ("min_refresh", other.to_string()),
+        };
+        ConfigError::invalid(file, &format!("{prefix}{key}"), problem)
+    })
 }
 
 /// The word of `scheme`, as `serial` of `zone.toml` and `zones.serial` of `server.toml` write it.
@@ -681,6 +805,10 @@ impl From<&ZoneDefaults> for raw::ZoneDefaults {
                     .map(ToString::to_string)
                     .collect(),
             ),
+            min_refresh: Some(secs(zones.copy_bounds.min_refresh())),
+            max_refresh: Some(secs(zones.copy_bounds.max_refresh())),
+            min_retry: Some(secs(zones.copy_bounds.min_retry())),
+            max_retry: Some(secs(zones.copy_bounds.max_retry())),
             // None where no rule is written, so the default file names the rules in prose, and
             // `GET /api/server` answers `null` for them.
             transfer: (!zones.transfer.rules().is_empty()).then(|| raw::ZoneTransfer {

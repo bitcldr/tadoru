@@ -356,6 +356,7 @@ mod applying;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod attempts;
 mod blocks;
+mod builders;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod check_hook_tests;
@@ -398,6 +399,7 @@ pub mod record_times;
 mod rollback;
 mod row_changes;
 mod seams;
+mod secondaries;
 mod set_names;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -630,6 +632,8 @@ pub struct ConfigManager {
     freeze_doubts: Mutex<witness::FreezeDoubts>,
     /// Whether each publish keeps the differences of its zones (`command/witness/lists.rs`).
     difference_lists: DifferenceLists,
+    /// Whether a revision can hold a secondary zone ([`ConfigManager::with_secondaries`]).
+    takes_secondaries: bool,
     /// The commands that this process refused where the ledger did not take the write of `failed`,
     /// so their rows still say `staged` or `received`. Their revisions never ran, so a rollback
     /// and its difference refuse them as they refuse a row that says `failed`
@@ -738,6 +742,7 @@ impl ConfigManager {
             witness_serials: std::sync::Arc::default(),
             freeze_doubts: Mutex::default(),
             difference_lists: DifferenceLists::Off,
+            takes_secondaries: false,
             unwritten_failures: Mutex::default(),
             spent_lists: Mutex::default(),
             owed_unconfirmed: std::sync::atomic::AtomicBool::new(true),
@@ -776,13 +781,6 @@ impl ConfigManager {
             self.places_for_tests.set(place).is_ok(),
             "one reader of the place for each manager"
         );
-    }
-
-    /// Read this gate before a new or changed negative trust anchor is written.
-    #[must_use]
-    pub fn with_clock(mut self, clock: Arc<tadoru_core::ClockGate>) -> Self {
-        self.clock = Some(clock);
-        self
     }
 
     /// Run this after a generation is published, to start serving it.

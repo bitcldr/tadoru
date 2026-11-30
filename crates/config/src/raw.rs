@@ -676,7 +676,9 @@ pub struct Server {
     /// name, such as `zones.default_ttl`. Every key acts with no restart. `serial` acts on each
     /// change that the server makes to a zone, `query_from` on each query, `transfer` on each zone
     /// transfer and `notify` on each change of a serial. `default_ttl` and `ns_ttl` act on each
-    /// record change and on `POST /api/zones`, and the rest on `POST /api/zones`.
+    /// record change and on `POST /api/zones`. `min_refresh`, `max_refresh`, `min_retry` and
+    /// `max_retry` bound the timers of a secondary zone, which this build reads and does not serve
+    /// yet. The rest act on `POST /api/zones`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zones: Option<ZoneDefaults>,
 }
@@ -733,6 +735,22 @@ pub struct ZoneDefaults {
     /// 53, such as `192.0.2.53` or `[2001:db8::53]:5300`. Nobody by default. A NOTIFY goes to
     /// each entry at a change of the serial and at each start, over UDP.
     pub notify: Option<Vec<String>>,
+    /// The least time between two checks of the serial of a secondary zone, in seconds, for each
+    /// secondary whose `zone.toml` names none. The refresh of the SOA of its copy is held to it.
+    /// Between 60 and 2147483647, and 300 by default.
+    pub min_refresh: Option<u32>,
+    /// The most time between two checks of the serial of a secondary zone, in seconds, for each
+    /// secondary whose `zone.toml` names none. At least `min_refresh`, at most 2147483647, and
+    /// 86400 (one day) by default.
+    pub max_refresh: Option<u32>,
+    /// The least time before a secondary zone tries again after a failed check, in seconds, for
+    /// each secondary whose `zone.toml` names none. The retry of the SOA of its copy is held to it.
+    /// Between 10 and 2147483647, and 60 by default.
+    pub min_retry: Option<u32>,
+    /// The most time before a secondary zone tries again after a failed check, in seconds, for
+    /// each secondary whose `zone.toml` names none. At least `min_retry`, at most 2147483647, and
+    /// 3600 by default.
+    pub max_retry: Option<u32>,
     /// Who can transfer a zone that names no rules of its own, as `[[zones.transfer.allow]]`
     /// rules, written after every other key of `[zones]`. No rule by default, so no address can
     /// transfer a zone, loopback included. A client also needs to be inside `query_from`. A
@@ -1226,16 +1244,19 @@ pub struct Zone {
     /// The name this zone answers for, such as `home.arpa`. Required. The root is refused,
     /// because a zone for the root answers every name and nothing would resolve.
     pub name: Option<String>,
-    /// What kind of zone it is: `primary`, which is the default, where the records are here, or
-    /// `stub`, where the zone is on other servers and this server knows its name servers.
-    /// `secondary` is refused. This build reads a stub and does not serve one yet.
+    /// What kind of zone it is: `primary`, which is the default, where the records are here,
+    /// `stub`, where the zone is on other servers and this server knows its name servers, or
+    /// `secondary`, whose records this server copies from its primaries by zone transfer. This
+    /// build reads a secondary and does not serve one yet.
     pub kind: Option<String>,
     /// Whether the zone is served. `false` keeps the zone checked and out of the answers. On
     /// unless set. This build reads `false` and does not serve such a zone yet.
     pub enabled: Option<bool>,
-    /// The servers that a stub learns its name servers from, each an address with a port after it
-    /// or without one for 53, eight at most. Without it, a stub keeps its NS set and the addresses
-    /// in `records.zone`, and with it, the zone has no `records.zone`. On a stub alone.
+    /// The servers that a stub learns its name servers from, or that a secondary copies its
+    /// records from, each an address with a port after it or without one for 53, eight at most.
+    /// Without it, a stub keeps its NS set and the addresses in `records.zone`, and with it, the
+    /// zone has no `records.zone`. A secondary needs one at least, and has no `records.zone`. On a
+    /// stub or a secondary alone.
     pub primaries: Option<Vec<String>>,
     /// Whether the answers under a stub are validated: `validate`, which is the default, or
     /// `insecure`, as in `[[forward]]`. On a stub alone.
@@ -1263,16 +1284,32 @@ pub struct Zone {
     /// `increment`, `unixtime` or `date`. On a primary alone.
     pub serial: Option<String>,
     /// The networks whose clients get answers from this zone, in place of `query_from` of
-    /// `[zones]`, up to 64 entries. On a primary alone.
+    /// `[zones]`, up to 64 entries. On a primary or a secondary.
     pub query_from: Option<Vec<String>>,
     /// The secondaries that this zone notifies when its serial changes, in place of `notify` of
     /// `[zones]` whole. Up to 16 entries, in the forms of `notify` of `[zones]`. `[]` notifies
-    /// nobody. On a primary alone. A NOTIFY goes to each entry at a change of the serial and at
-    /// each start, over UDP.
+    /// nobody. On a primary or a secondary. A NOTIFY goes to each entry at a change of the serial
+    /// and at each start, over UDP.
     pub notify: Option<Vec<String>>,
+    /// The least time between two checks of the serial of a secondary, in seconds, in place of
+    /// `min_refresh` of `[zones]`. The refresh of the SOA of the copy is held to it. Between 60 and
+    /// 2147483647. On a secondary alone.
+    pub min_refresh: Option<u32>,
+    /// The most time between two checks of the serial of a secondary, in seconds, in place of
+    /// `max_refresh` of `[zones]`. At least the `min_refresh` in force, and at most 2147483647. On a
+    /// secondary alone.
+    pub max_refresh: Option<u32>,
+    /// The least time before a secondary tries again after a failed check, in seconds, in place of
+    /// `min_retry` of `[zones]`. The retry of the SOA of the copy is held to it. Between 10 and
+    /// 2147483647. On a secondary alone.
+    pub min_retry: Option<u32>,
+    /// The most time before a secondary tries again after a failed check, in seconds, in place of
+    /// `max_retry` of `[zones]`. At least the `min_retry` in force, and at most 2147483647. On a
+    /// secondary alone.
+    pub max_retry: Option<u32>,
     /// Who can transfer this zone, as `[[transfer.allow]]` rules, in place of those of `[zones]`
-    /// whole. A `[transfer]` table with no rule, or `allow = []`, closes the zone. On a primary
-    /// alone.
+    /// whole. A `[transfer]` table with no rule, or `allow = []`, closes the zone. On a primary or
+    /// a secondary.
     pub transfer: Option<ZoneTransfer>,
 }
 
@@ -1535,6 +1572,10 @@ mod tests {
             minimum: Some(300),
             query_from: Some(vec![String::from("0.0.0.0/0")]),
             notify: Some(vec![String::from("192.0.2.53")]),
+            min_refresh: Some(300),
+            max_refresh: Some(86400),
+            min_retry: Some(60),
+            max_retry: Some(3600),
             transfer: Some(ZoneTransfer { allow: None }),
         };
         let mut out = vec![String::from("zones")];
@@ -1610,6 +1651,10 @@ mod tests {
             serial: Some(String::from("increment")),
             query_from: Some(vec![String::from("192.168.1.0/24")]),
             notify: Some(vec![String::from("192.0.2.53")]),
+            min_refresh: Some(300),
+            max_refresh: Some(86400),
+            min_retry: Some(60),
+            max_retry: Some(3600),
             transfer: Some(ZoneTransfer { allow: None }),
         };
         let rule = UpdateAllow {

@@ -37,6 +37,10 @@ use crate::raw;
 
 pub(crate) use zone_store::zones::DIR;
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod secondary_tests;
+
 /// What one zone is, inside its own directory.
 pub const META: &str = "zone.toml";
 
@@ -53,6 +57,15 @@ pub const KIND: &str = "primary";
 
 /// The word of a stub zone in `kind`.
 pub const STUB: &str = "stub";
+
+/// The word of a secondary zone in `kind`.
+pub const SECONDARY: &str = "secondary";
+
+/// The keys of `zone.toml` that a primary alone takes, which a stub and a secondary refuse.
+const PRIMARY_KEYS: [&str; 5] = ["update", "default_ttl", "ns_ttl", "serial", "record_expiry"];
+
+/// The keys of `zone.toml` that a secondary alone takes, which a primary and a stub refuse.
+const SECONDARY_KEYS: [&str; 4] = ["min_refresh", "max_refresh", "min_retry", "max_retry"];
 
 /// What `zone.toml` says a zone is, checked.
 ///
@@ -80,14 +93,14 @@ impl ZoneMeta {
     }
 
     /// Whether the zone keeps its records in `records.zone`: a primary and a static stub do, and a
-    /// stub that learns its servers does not.
+    /// stub that learns its servers and a secondary do not.
     pub fn has_records(&self) -> bool {
         !matches!(
             self.kind,
             ZoneKind::Stub(Stub {
                 source: StubSource::Learned(_),
                 ..
-            })
+            }) | ZoneKind::Secondary(_)
         )
     }
 }
@@ -99,7 +112,42 @@ pub enum ZoneKind {
     Primary,
     /// The zone is somewhere else, and this server knows its name servers.
     Stub(Stub),
+    /// The records are copied from the primaries of the zone by zone transfer.
+    Secondary(Secondary),
 }
+
+/// What a secondary zone says about where it copies its records from, and the bounds of its
+/// timers that its `zone.toml` writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Secondary {
+    primaries: Primaries,
+    bounds: WrittenBounds,
+}
+
+impl Secondary {
+    /// The servers that the zone copies its records from, in the order of the file.
+    pub fn primaries(&self) -> &Primaries {
+        &self.primaries
+    }
+
+    /// The bounds of the timers of the copy: each key that `zone.toml` writes, in place of the key
+    /// of `[zones]` in `defaults`, which gives the rest. A pair out of order, such as a
+    /// `min_refresh` of the file above the `max_refresh` of `[zones]`, is refused, naming the key
+    /// of the file. `meta` is what a refusal names.
+    pub fn bounds(
+        &self,
+        defaults: &crate::zone_defaults::ZoneDefaults,
+        meta: &Path,
+    ) -> Result<zone::copy::CopyBounds, ConfigError> {
+        crate::zone_defaults::copy_bounds_of(meta, "", self.bounds.0, defaults.copy_bounds())
+    }
+}
+
+/// The four bounds of the timers of a secondary that its `zone.toml` writes, `min_refresh`,
+/// `max_refresh`, `min_retry` and `max_retry`, each `None` where the file writes none, and each
+/// within its range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WrittenBounds([Option<u32>; 4]);
 
 /// What a stub zone says about the route to its servers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,8 +183,8 @@ pub enum StubSource {
     Static,
 }
 
-/// The primaries of a stub zone: one at least, and [`crate::server::Server::MAX_DESTINATIONS`] at
-/// most, in the order the file writes them.
+/// The primaries of a stub zone or a secondary zone: one at least, and
+/// [`crate::server::Server::MAX_DESTINATIONS`] at most, in the order the file writes them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Primaries {
     first: std::net::SocketAddr,
@@ -733,9 +781,22 @@ fn read_entry(
                      the addresses of its servers in {RECORDS}. Write {RECORDS}, or write \
                      primaries in {META} to learn them"
                 ),
-                ZoneKind::Primary => format!("is missing, and a zone is {META} with {RECORDS}"),
+                ZoneKind::Primary | ZoneKind::Secondary(_) => {
+                    format!("is missing, and a zone is {META} with {RECORDS}")
+                }
             };
             return Err(ConfigError::invalid(&records_path, "zones", because));
+        }
+        (false, Some(_)) if matches!(checked.kind(), ZoneKind::Secondary(_)) => {
+            return Err(ConfigError::invalid(
+                &records_path,
+                "zones",
+                format!(
+                    "is here beside kind = {SECONDARY:?} in {META}, and a secondary zone copies \
+                     its records from its primaries and holds no {RECORDS}. Delete {RECORDS}, or \
+                     set kind = {KIND:?} to serve the records of this file"
+                ),
+            ));
         }
         (false, Some(_)) => {
             return Err(ConfigError::invalid(
@@ -750,6 +811,19 @@ fn read_entry(
         }
         (false, None) => None,
     };
+    if let ZoneKind::Secondary(_) = checked.kind()
+        && let Some(name) = parts.included.keys().next()
+    {
+        return Err(ConfigError::invalid(
+            &directory.join(name),
+            "zones",
+            format!(
+                "is a master file, and a secondary zone copies its records from its primaries \
+                 and holds none. Delete it, or set kind = {KIND:?} to serve the records of its \
+                 files"
+            ),
+        ));
+    }
     if !checked.has_records()
         && let Some(name) = parts.included.keys().next()
     {
@@ -808,6 +882,16 @@ fn read_entry(
         let rule =
             tadoru_core::StubRule::new(apex, stub.dnssec().clone(), stub.rebind_protection());
         return Ok(Entry::Stub(zone, rule));
+    }
+    // A secondary is in the set before it holds a copy, so it answers SERVFAIL for its names, and
+    // counts toward the zones of an operator. Its copy comes from its primaries, never from the
+    // configuration.
+    if let ZoneKind::Secondary(_) = checked.kind() {
+        let zone = Zone::unloaded(id.clone(), checked.apex().clone())
+            .with_policy(policy)
+            .with_enabled(checked.enabled())
+            .with_overrides(overrides);
+        return Ok(Entry::Zone(Box::new((zone, None))));
     }
     let Some(records) = records else {
         return Err(ConfigError::invalid(
@@ -884,6 +968,95 @@ pub fn stubs_in(
     Ok((stubs, rules))
 }
 
+/// A secondary zone of a set: its id, its name, its primaries, and the bounds of its timers in
+/// force, from its `zone.toml` and else from `[zones]`. Only [`secondaries_in`] makes one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecondaryZone {
+    id: ZoneId,
+    apex: Name<'static>,
+    primaries: Primaries,
+    bounds: zone::copy::CopyBounds,
+}
+
+impl SecondaryZone {
+    pub fn id(&self) -> &ZoneId {
+        &self.id
+    }
+
+    /// The name the zone answers for.
+    pub fn apex(&self) -> &Name<'static> {
+        &self.apex
+    }
+
+    /// The servers that the zone copies its records from, in the order of the file.
+    pub fn primaries(&self) -> &Primaries {
+        &self.primaries
+    }
+
+    /// The bounds of the timers of its copy in force.
+    pub fn bounds(&self) -> zone::copy::CopyBounds {
+        self.bounds
+    }
+}
+
+/// The secondary zones of a set, in the order of the ids: each entry whose `zone.toml` says
+/// `kind = "secondary"`, with the bounds of its timers taken from it and else from `defaults`, the
+/// `[zones]` of the `server.toml` of the set. A pair of bounds out of order, such as a
+/// `min_refresh` of the zone above the `max_refresh` of `[zones]`, is refused, naming the key of
+/// the `zone.toml`. The rest of the zone, the refusal of a `records.zone` beside it too, is
+/// [`assemble`]'s.
+pub fn secondaries_in(
+    root: &Path,
+    parts: &BTreeMap<ZoneId, Parts<'_>>,
+    defaults: &crate::zone_defaults::ZoneDefaults,
+) -> Result<Vec<SecondaryZone>, ConfigError> {
+    let mut secondaries = Vec::new();
+    for (id, parts) in parts {
+        let Some(meta) = parts.meta.as_deref() else {
+            continue;
+        };
+        let meta_path = root.join(DIR).join(id.as_str()).join(META);
+        let raw: raw::Zone = toml::from_str(meta)
+            .map_err(|error| ConfigError::unparsable(&meta_path, &error, meta))?;
+        let checked = validate_meta(&raw, &meta_path)?;
+        let ZoneKind::Secondary(secondary) = checked.kind() else {
+            continue;
+        };
+        secondaries.push(SecondaryZone {
+            id: id.clone(),
+            apex: checked.apex().clone(),
+            primaries: secondary.primaries().clone(),
+            bounds: secondary.bounds(defaults, &meta_path)?,
+        });
+    }
+    Ok(secondaries)
+}
+
+/// [`secondaries_in`] over the files of a set, as the applier holds them: each `zone.toml` of the
+/// set. A file of a zone that is not text is refused, as the write path refuses it.
+pub(crate) fn secondaries_in_set(
+    root: &Path,
+    files: &crate::generation::FileSet,
+    defaults: &crate::zone_defaults::ZoneDefaults,
+) -> Result<Vec<SecondaryZone>, ConfigError> {
+    let mut parts: BTreeMap<ZoneId, Parts<'_>> = BTreeMap::new();
+    for (path, (contents, _)) in files {
+        let placement = placement_of(path)?;
+        if !matches!(placement, Placement::Part(_, Part::Meta)) {
+            continue;
+        }
+        let text = std::str::from_utf8(contents).map_err(|_| {
+            ConfigError::invalid(
+                &root.join(path),
+                "content",
+                "is not text, so it cannot be a configuration file",
+            )
+        })?;
+        put(&placement, text, &mut parts);
+    }
+    secondaries_in(root, &parts, defaults)
+}
+
 /// Whether the `zone.toml` of `parts` says `kind = "stub"`. A file that does not read is not
 /// judged here: the read of the entry refuses it.
 fn is_a_stub(root: &Path, id: &ZoneId, parts: &Parts<'_>) -> Result<bool, ConfigError> {
@@ -914,8 +1087,9 @@ pub fn stub_set_refused(root: &Path, error: &zone::StubSetError) -> ConfigError 
 /// checks it. A key that the file does not write
 /// leaves the table to decide. A stub takes none of them: it holds no records to add or to remove at
 /// an expiry time, moves no serial, the recursion list already decides who resolves through it,
-/// and it has nothing to transfer. The rules of `[[transfer.allow]]` replace those of `[zones]` whole,
-/// and so does the list of `notify`.
+/// and it has nothing to transfer. A secondary takes `query_from`, `notify` and `transfer`, and
+/// [`validate_meta`] refuses the keys of a primary on it. The rules of `[[transfer.allow]]` replace
+/// those of `[zones]` whole, and so does the list of `notify`.
 pub fn overrides_of(
     raw: &raw::Zone,
     checked: &ZoneMeta,
@@ -1058,24 +1232,22 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigErr
                     ));
                 }
             }
+            refuse_secondary_keys(raw, meta, KIND)?;
             ZoneKind::Primary
         }
-        STUB => ZoneKind::Stub(stub_of(raw, meta)?),
-        "secondary" => {
-            return Err(ConfigError::invalid(
-                meta,
-                "kind",
-                format!(
-                    "\"secondary\" is a kind of zone that zone replication brings in a later \
-                     release. This build reads {KIND:?} and {STUB:?}"
-                ),
-            ));
+        STUB => {
+            refuse_secondary_keys(raw, meta, STUB)?;
+            ZoneKind::Stub(stub_of(raw, meta)?)
         }
+        SECONDARY => ZoneKind::Secondary(secondary_of(raw, meta)?),
         other => {
             return Err(ConfigError::invalid(
                 meta,
                 "kind",
-                format!("{other:?} is not a kind of zone. The kinds are {KIND:?} and {STUB:?}"),
+                format!(
+                    "{other:?} is not a kind of zone. The kinds are {KIND:?}, {STUB:?} and \
+                     {SECONDARY:?}"
+                ),
             ));
         }
     };
@@ -1084,6 +1256,131 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigErr
         kind,
         enabled: raw.enabled.unwrap_or(true),
     })
+}
+
+/// The refusal of a key of a secondary on a zone of the kind `kind`, which reads none of them.
+fn refuse_secondary_keys(raw: &raw::Zone, meta: &Path, kind: &str) -> Result<(), ConfigError> {
+    let written = written_bounds(raw);
+    for (key, value) in SECONDARY_KEYS.iter().zip(written.0) {
+        if value.is_some() {
+            return Err(ConfigError::invalid(
+                meta,
+                key,
+                format!(
+                    "is a key of a secondary zone, and this zone is {kind:?}. Delete it, or set \
+                     kind = {SECONDARY:?}"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The four bounds of a secondary as `zone.toml` writes them, in the order of
+/// [`SECONDARY_KEYS`].
+fn written_bounds(raw: &raw::Zone) -> WrittenBounds {
+    WrittenBounds([
+        raw.min_refresh,
+        raw.max_refresh,
+        raw.min_retry,
+        raw.max_retry,
+    ])
+}
+
+/// The keys of a secondary zone, checked: `primaries`, one at least, and the four bounds of its
+/// timers, each within its range, and each pair in order where the file writes both. The keys of a
+/// primary and of a stub are refused, each with the words of its kind.
+fn secondary_of(raw: &raw::Zone, meta: &Path) -> Result<Secondary, ConfigError> {
+    let primary_keys = [
+        raw.update.is_some(),
+        raw.default_ttl.is_some(),
+        raw.ns_ttl.is_some(),
+        raw.serial.is_some(),
+        raw.record_expiry.is_some(),
+    ];
+    for (key, set) in PRIMARY_KEYS.iter().zip(primary_keys) {
+        if set {
+            return Err(ConfigError::invalid(
+                meta,
+                key,
+                format!(
+                    "is a key of a primary zone, and this zone is {SECONDARY:?}. A secondary \
+                     copies its records and its serial from its primaries. Delete it, or set \
+                     kind = {KIND:?}"
+                ),
+            ));
+        }
+    }
+    for (key, set) in [
+        ("dnssec", raw.dnssec.is_some()),
+        ("rebind_protection", raw.rebind_protection.is_some()),
+    ] {
+        if set {
+            return Err(ConfigError::invalid(
+                meta,
+                key,
+                format!(
+                    "is a key of a stub zone, and this zone is {SECONDARY:?}. Delete it, or set \
+                     kind = {STUB:?}"
+                ),
+            ));
+        }
+    }
+    let Some(written) = raw.primaries.as_deref() else {
+        return Err(ConfigError::invalid(
+            meta,
+            "primaries",
+            "is missing, and a secondary zone copies its records from the servers it names. \
+             Write the addresses of its primaries",
+        ));
+    };
+    if written.is_empty() {
+        return Err(ConfigError::invalid(
+            meta,
+            "primaries",
+            "holds no address, and a secondary zone copies its records from the servers it \
+             names. Write the addresses of its primaries",
+        ));
+    }
+    let primaries = primaries_of(written, meta, "a secondary")?;
+    let bounds = written_bounds(raw);
+    // Each key in its range, and each pair that the file writes whole in order. A key that it
+    // leaves out takes the key of `[zones]`, so such a pair is judged beside `server.toml`
+    // ([`Secondary::bounds`]).
+    let ranges = [
+        crate::zone_defaults::COPY_REFRESH,
+        crate::zone_defaults::COPY_REFRESH,
+        crate::zone_defaults::COPY_RETRY,
+        crate::zone_defaults::COPY_RETRY,
+    ];
+    for ((key, value), range) in SECONDARY_KEYS.iter().zip(bounds.0).zip(ranges) {
+        if let Some(value) = value {
+            crate::check::in_range(meta, key, value, range, " seconds")?;
+        }
+    }
+    let [min_refresh, max_refresh, min_retry, max_retry] = bounds.0;
+    for (what, low, high) in [
+        (
+            "refresh",
+            ("min_refresh", min_refresh),
+            ("max_refresh", max_refresh),
+        ),
+        ("retry", ("min_retry", min_retry), ("max_retry", max_retry)),
+    ] {
+        if let ((low_key, Some(low)), (high_key, Some(high))) = (low, high)
+            && high < low
+        {
+            return Err(ConfigError::invalid(
+                meta,
+                high_key,
+                format!(
+                    "is {high} seconds, below the {low_key} of {low} seconds, and the {what} of a \
+                     secondary is held between the two"
+                ),
+            ));
+        }
+    }
+    Ok(Secondary { primaries, bounds })
 }
 
 /// The keys of a stub zone, checked: `primaries`, `dnssec` and `rebind_protection`.
@@ -1114,49 +1411,7 @@ fn stub_of(raw: &raw::Zone, meta: &Path) -> Result<Stub, ConfigError> {
                 ),
             ));
         }
-        Some(written) => {
-            let most = crate::server::Server::MAX_DESTINATIONS;
-            if written.len() > most {
-                return Err(ConfigError::invalid(
-                    meta,
-                    "primaries",
-                    format!("holds {} addresses, and a stub holds {most}", written.len()),
-                ));
-            }
-            let mut primaries: Vec<std::net::SocketAddr> = Vec::with_capacity(written.len());
-            for (at, text) in written.iter().enumerate() {
-                let setting = format!("primaries[{at}]");
-                // A primary answers the plain questions of a refresh, as the destination of a
-                // `[[forward]]` does. Any text with a scheme is a URL, which can carry a
-                // credential, so it is shown by its scheme and host alone, whatever the scheme and
-                // its case.
-                if text.contains("://") {
-                    return Err(ConfigError::invalid(
-                        meta,
-                        &setting,
-                        format!(
-                            "{} is a URL, and a stub asks its primaries over plain DNS. Write the \
-                             address of the server",
-                            tadoru_core::redact::shown(text)
-                        ),
-                    ));
-                }
-                primaries.push(crate::check::destination(meta, &setting, text, 53)?);
-            }
-            // The refusal of an empty list above is what makes the first one there.
-            let mut primaries = primaries.into_iter();
-            let Some(first) = primaries.next() else {
-                return Err(ConfigError::invalid(
-                    meta,
-                    "primaries",
-                    "holds no address, which the check above refuses",
-                ));
-            };
-            StubSource::Learned(Primaries {
-                first,
-                rest: primaries.collect(),
-            })
-        }
+        Some(written) => StubSource::Learned(primaries_of(written, meta, "a stub")?),
     };
     let dnssec = match raw.dnssec.as_deref() {
         None => tadoru_core::Dnssec::default(),
@@ -1176,6 +1431,52 @@ fn stub_of(raw: &raw::Zone, meta: &Path) -> Result<Stub, ConfigError> {
         dnssec,
         // On unless the file says otherwise, as for a `[[forward]]`.
         rebind_protection: raw.rebind_protection.unwrap_or(true),
+    })
+}
+
+/// The primaries of a stub or a secondary, `kind` in the words of a refusal, such as "a stub":
+/// one address at least and [`crate::server::Server::MAX_DESTINATIONS`] at most, each a plain
+/// address with a port after it, or without one for 53, as the destination of a `[[forward]]`
+/// takes. A caller refuses an empty list with its own words first.
+fn primaries_of(written: &[String], meta: &Path, kind: &str) -> Result<Primaries, ConfigError> {
+    let most = crate::server::Server::MAX_DESTINATIONS;
+    if written.len() > most {
+        return Err(ConfigError::invalid(
+            meta,
+            "primaries",
+            format!("holds {} addresses, and {kind} holds {most}", written.len()),
+        ));
+    }
+    let mut primaries: Vec<std::net::SocketAddr> = Vec::with_capacity(written.len());
+    for (at, text) in written.iter().enumerate() {
+        let setting = format!("primaries[{at}]");
+        // A primary answers the plain questions of a refresh, as the destination of a
+        // `[[forward]]` does. Any text with a scheme is a URL, which can carry a credential, so it
+        // is shown by its scheme and host alone, whatever the scheme and its case.
+        if text.contains("://") {
+            return Err(ConfigError::invalid(
+                meta,
+                &setting,
+                format!(
+                    "{} is a URL, and {kind} asks its primaries over plain DNS. Write the address \
+                     of the server",
+                    tadoru_core::redact::shown(text)
+                ),
+            ));
+        }
+        primaries.push(crate::check::destination(meta, &setting, text, 53)?);
+    }
+    let mut primaries = primaries.into_iter();
+    let Some(first) = primaries.next() else {
+        return Err(ConfigError::invalid(
+            meta,
+            "primaries",
+            "holds no address, which the caller refuses first",
+        ));
+    };
+    Ok(Primaries {
+        first,
+        rest: primaries.collect(),
     })
 }
 
@@ -2147,14 +2448,9 @@ pub(crate) mod tests {
                 rebind_protection: true,
             })
         );
-        let (setting, said) = refusal_of("kind = \"secondary\"\n");
-        assert_eq!(setting.as_deref(), Some("kind"));
-        assert!(said.contains("zone replication"), "{said}");
-        assert!(said.contains("This build reads"), "{said}");
-        assert!(!said.contains("10"), "no phase number: {said}");
         let (setting, said) = refusal_of("kind = \"master\"\n");
         assert_eq!(setting.as_deref(), Some("kind"));
-        assert!(said.contains("\"primary\" and \"stub\""), "{said}");
+        assert!(said.contains("\"stub\" and \"secondary\""), "{said}");
     }
 
     /// The keys of a stub: `primaries` as the addresses of a `[[forward]]`, eight at most,
@@ -2169,7 +2465,7 @@ pub(crate) mod tests {
             .expect("a stub that reads");
             match checked.kind() {
                 ZoneKind::Stub(stub) => stub.clone(),
-                ZoneKind::Primary => panic!("a stub read as a primary"),
+                other => panic!("a stub read as {other:?}"),
             }
         };
         let primaries = |stub: &Stub| -> Vec<std::net::SocketAddr> {
@@ -2895,7 +3191,7 @@ pub(crate) mod tests {
         let refused = set(&[
             (
                 &format!("{DIR}/home-arpa/{META}"),
-                "name = \"home.arpa\"\nkind = \"secondary\"\n",
+                "name = \"home.arpa\"\nkind = \"tertiary\"\n",
             ),
             (&format!("{DIR}/home-arpa/{RECORDS}"), RECORDS_TEXT),
         ])

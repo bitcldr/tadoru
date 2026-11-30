@@ -342,6 +342,8 @@ pub(crate) const fn between_u64((least, most): (u64, u64)) -> Limit {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    mod selectors;
+
     use std::collections::BTreeSet;
     use std::path::Path;
 
@@ -613,8 +615,9 @@ mod tests {
     /// writes with each, at the end of their own range that lets every end of the first pass. So the
     /// test reads no default: `upstream_timeout_ms` and `forwarder_timeout_ms` are at most
     /// `resolution_deadline_ms`, `minimum_ttl` and `prefetch_minimum_ttl` are at most
-    /// `maximum_ttl`, the counts of `stats_retention_days` fit a quarter of `retention_mib`, and
-    /// `zones.expire` is at least `zones.refresh` plus `zones.retry`.
+    /// `maximum_ttl`, the counts of `stats_retention_days` fit a quarter of `retention_mib`,
+    /// `zones.expire` is at least `zones.refresh` plus `zones.retry`, and each upper bound of the
+    /// timers of a secondary is at least its lower bound.
     const BESIDE: &[(&str, &[(&str, End)])] = &[
         (
             "upstream_timeout_ms",
@@ -651,6 +654,10 @@ mod tests {
             "zones.expire",
             &[("zones.refresh", End::Least), ("zones.retry", End::Least)],
         ),
+        ("zones.min_refresh", &[("zones.max_refresh", End::Most)]),
+        ("zones.max_refresh", &[("zones.min_refresh", End::Least)]),
+        ("zones.min_retry", &[("zones.max_retry", End::Most)]),
+        ("zones.max_retry", &[("zones.min_retry", End::Least)]),
     ];
 
     /// The ends that the rule of `zones.expire` takes from every file, with the companions above
@@ -1379,29 +1386,6 @@ mod tests {
                     && rule.limits == [Limit::Tables(crate::clients::MAX_GROUPS)]),
             "the rule of group is the count a file can write"
         );
-    }
-
-    /// The bound of selectors is across the three lists of a client: each list under it and the
-    /// sum over it is refused for `client`, and the sum at it passes.
-    #[test]
-    fn the_selectors_of_a_client_are_counted_together() {
-        let client = |each: [usize; 3]| {
-            let lines: String = ["addresses", "subnets", "arrived_on"]
-                .iter()
-                .zip(each)
-                .map(|(setting, count)| {
-                    let entries: Vec<String> = (0..count).map(|at| entry(setting, at)).collect();
-                    format!("{setting} = [{}]\n", entries.join(", "))
-                })
-                .collect();
-            Table::Client.file(&lines)
-        };
-        let most = crate::clients::MAX_SELECTORS;
-        clients(&client([30, 30, most - 60])).expect("the bound in three lists");
-        let Err(Some(error)) = clients(&client([30, 30, most - 59])) else {
-            panic!("one selector past the bound passes");
-        };
-        assert_eq!(error.setting.as_deref(), Some("client"), "{error}");
     }
 
     /// Every property of `raw::Server`, of `[zones]`, of a `[[forward]]`, of a

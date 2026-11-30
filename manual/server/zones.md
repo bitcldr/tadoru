@@ -75,10 +75,11 @@ This build has no way to delete that journal yet.
   `primaries` learns them ([A stub zone that learns its
   servers](#a-stub-zone-that-learns-its-servers)).
 
-`secondary` is refused, because this build copies no zone from another server. Any other word is
-refused as no kind of zone. A key of the other kind is refused too: `[[update.allow]]` and the
-defaults `default_ttl`, `ns_ttl`, `serial`, `query_from`, `notify` and `transfer` are keys of a
-primary. `primaries`, `dnssec` and `rebind_protection` are keys of a stub. `tadoru zone list` shows
+`secondary` reads, and the server does not serve it yet: a change that writes one is refused
+([A secondary zone](configuration.md#a-secondary-zone)). Any other word is refused as no kind of
+zone. A key of the other kind is refused too: `[[update.allow]]` and the defaults `default_ttl`,
+`ns_ttl`, `serial`, `query_from`, `notify` and `transfer` are keys of a primary.
+`primaries`, `dnssec` and `rebind_protection` are keys of a stub. `tadoru zone list` shows
 the kind of each zone that the server runs. A zone changes its kind, and a stub its source, in one
 revision: [Changing the kind of a zone](#changing-the-kind-of-a-zone).
 

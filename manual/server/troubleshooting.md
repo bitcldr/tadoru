@@ -570,9 +570,14 @@ the key, and `tadoru config validate` reports a mistake in `zone.toml` before yo
 
 | The refusal says                                    | What to change                                                          |
 | --------------------------------------------------- | ----------------------------------------------------------------------- |
-| `that zone replication brings in a later release`   | Set `kind = "primary"`. This build has no secondary zones               |
-| `is not a kind of zone`                             | Write `primary` or `stub`                                               |
+| `that this build reads and does not serve yet`      | Delete the zone, or set `kind = "primary"`. The server serves no secondary zone yet |
+| `is not a kind of zone`                             | Write `primary`, `stub` or `secondary`                                  |
 | `is a key of a stub zone`                           | Delete the key, or set `kind = "stub"`                                  |
+| `is a key of a primary zone`                        | Delete the key, or set `kind = "primary"`                               |
+| `is a key of a secondary zone`                      | Delete the key, or set `kind = "secondary"`                             |
+| `in force, and the refresh of a secondary`          | Write a `min_refresh` at most the `max_refresh` in force, here or in `[zones]` |
+| `in force, and the retry of a secondary`            | Write a `min_retry` at most the `max_retry` in force, here or in `[zones]` |
+| `a secondary zone copies its records`               | Delete `records.zone` and each other master file of the secondary       |
 | `a stub zone takes no update`                       | Delete `[update]`, or set `kind = "primary"`                            |
 | `so this command has nothing to read`               | Give the command a primary zone. A stub holds no records of this server |
 | `beside primaries`                                  | Delete `records.zone`, or delete `primaries` to keep the servers there  |

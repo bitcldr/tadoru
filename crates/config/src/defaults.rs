@@ -1317,6 +1317,32 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # notify = []
 
+#: The four bounds of the timers of a secondary zone, for every secondary whose
+#: zone.toml names none of them. The refresh of the SOA of its copy is held
+#: between min_refresh and max_refresh, and its retry between min_retry and
+#: max_retry, then to at most the refresh. A key of a zone.toml takes the place
+#: of the key here. This build reads a secondary and does not serve one yet.
+#:
+#: The least time between two checks of the serial, in seconds. Between 60 and
+#: 2147483647.
+
+# min_refresh = 300
+
+#: The most time between two checks of the serial, in seconds. At least
+#: min_refresh (60 at the lowest), and at most 2147483647. One day by default.
+
+# max_refresh = 86400
+
+#: The least time before a secondary tries again after a failed check, in
+#: seconds. Between 10 and 2147483647.
+
+# min_retry = 60
+
+#: The most time before a secondary tries again after a failed check, in
+#: seconds. At least min_retry (10 at the lowest), and at most 2147483647.
+
+# max_retry = 3600
+
 #: Who can transfer a zone to a secondary, for every zone whose zone.toml names
 #: no rules of its own. No address can, by default, loopback included. Each rule
 #: is a block with the networks it allows, 1 to 64 entries, and a file holds 16
@@ -2016,8 +2042,8 @@ mod tests {
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`. `zones` is one of the 53, a table, and its own
-        // keys are counted next: ten, without `name_server` and `ns_ttl`, which have no default
-        // either.
+        // keys are counted next: fourteen, without `name_server` and `ns_ttl`, which have no
+        // default either.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
             53
@@ -2038,7 +2064,7 @@ mod tests {
             named, typed,
             "[zones] and its type do not name the same settings"
         );
-        assert_eq!(named.len(), 10);
+        assert_eq!(named.len(), 14);
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),
             "server.toml documents root_hints"

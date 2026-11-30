@@ -27,6 +27,7 @@ mod replay_of_one;
 mod rollbacks;
 mod room_of_set;
 mod rules;
+mod secondaries;
 mod serials;
 mod states_of_zones;
 mod stops;
