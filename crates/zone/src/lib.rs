@@ -33,6 +33,7 @@
 //! assert!(matches!(zone.look_up(&absent, RecordType::A), Found::Missing));
 //! ```
 
+pub mod catalog;
 mod civil;
 pub mod copy;
 mod difference;

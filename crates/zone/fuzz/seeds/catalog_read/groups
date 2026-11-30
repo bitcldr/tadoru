@@ -1,0 +1,14 @@
+$TTL 0
+@ IN SOA invalid. invalid. 7 3600 600 2419200 0
+@ IN NS invalid.
+version IN TXT "2"
+m1.zones IN PTR example.com.
+group.m1.zones IN TXT "z"
+group.m1.zones IN TXT "aa"
+group.m1.zones IN TXT "b"
+group.m1.zones IN TXT "operator-x"
+group.m1.zones IN TXT "c"
+group.m1.zones IN TXT "d"
+group.m1.zones IN TXT "e"
+group.m1.zones IN TXT "f"
+group.m1.zones IN TXT "g"

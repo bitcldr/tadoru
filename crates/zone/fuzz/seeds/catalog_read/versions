@@ -1,0 +1,6 @@
+$TTL 0
+@ IN SOA invalid. invalid. 7 3600 600 2419200 0
+@ IN NS invalid.
+version IN TXT "2"
+version IN TXT "1"
+m1.zones IN PTR example.com.

@@ -491,7 +491,7 @@ jobs:
             targets: >-
               zone_read zone_update journal_read zone_rewrite stub_learn replay_fold zone_edit
               edit_line zone_expire record_expiry zone_differences record_line record_import
-              copy_apply
+              copy_apply catalog_read
           - crate: resolver
             targets: >-
               step_read signature_check plan_denial
@@ -711,7 +711,7 @@ jobs:
         crates/zone:zone_read crates/zone:zone_update crates/zone:journal_read crates/zone:zone_rewrite
         crates/zone:stub_learn crates/zone:replay_fold crates/zone:zone_edit crates/zone:edit_line
         crates/zone:zone_expire crates/zone:record_expiry crates/zone:zone_differences
-        crates/zone:record_line crates/zone:record_import crates/zone:copy_apply
+        crates/zone:record_line crates/zone:record_import crates/zone:copy_apply crates/zone:catalog_read
         crates/resolver:step_read crates/resolver:signature_check crates/resolver:plan_denial
         crates/acme:certificate_read crates/acme:order_step
         crates/config:setting_write crates/config:blocking_read crates/config:clients_read

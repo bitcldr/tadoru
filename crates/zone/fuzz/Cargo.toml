@@ -123,3 +123,10 @@ path = "fuzz_targets/copy_apply.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "catalog_read"
+path = "fuzz_targets/catalog_read.rs"
+test = false
+doc = false
+bench = false
