@@ -1067,7 +1067,10 @@ fn a_zone_with_an_anchor_is_remade_only_where_its_journal_stops_it() {
         ("pending", "pending.jnl"),
         ("not a directory", "not a directory"),
         #[cfg(unix)]
-        ("a link to nothing", "link to nothing"),
+        (
+            "a link to nothing",
+            "is a symbolic link, which is not followed",
+        ),
     ] {
         let error = decide(case).0.expect_err("refused");
         assert!(

@@ -1146,6 +1146,17 @@ and the `zones` list of the health route names each zone with the reason.
 | `unsettled` | With or without the update | An update did not finish: its write to the journal, or the change of the answers after it. The answers can hold that update or not, and come from the files after a later change of the configuration                                                                                                                                                                                                                                                                           |
 | `frozen`    | As before                  | `tadoru zone freeze` or `POST /api/zones/{id}/freeze` froze it, so you can edit its files. It answers REFUSED to an update until its thaw. After a day, the entry carries a `note`, because a freeze that was forgotten refuses every update of a DHCP server. Run `tadoru zone thaw`                                                                                                                                                                                           |
 
+A zone is `stopped` for its journal, too, where its journal is no regular file: a named pipe, a
+socket, a device or a symbolic link stands at `zones/<zone-id>/updates.jnl`, or a link at the folder
+of the zone or at `zones`, even where no journal is behind the link. The start, an update, the
+journal commands and a hand edit follow no link there and do not wait on what stands there. A start
+after a crash, with an update or a command that did not finish, can still wait at its scan of the
+journals for the commands that wait, until a later release makes that scan read the same way. The
+reason names the path, says `is not a regular file` or `is a symbolic link`, and gives the way out:
+put the journal file itself in that place, or the folder itself, and move away what is no journal of
+this node. `tadoru zone journal cut`, `remake` and `settle-freeze` refuse the zone with the same
+words, after `is not read`. A hand edit of its files is refused too, with the path.
+
 A zone is `stopped` for its journal where an update in it gives a record a refresh time that a zone
 cannot hold. The reason names the record and ends in one of these:
 

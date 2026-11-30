@@ -612,11 +612,12 @@ fn the_writer_follows_no_link_to_a_directory() {
 }
 
 /// A journal swapped between the look and the open of the writer is refused as the read refuses
-/// it: another regular file by its device and inode, and a pipe by the kind of its descriptor,
-/// opened with no wait.
+/// it: another regular file by its device and inode, a pipe by the kind of its descriptor, opened
+/// with no wait, and a socket, which does not open, by a second look.
 /// Breaks run: drop the check of the device and the inode, and the writer opens the other file;
 /// drop the check of the kind of the descriptor of the writer, with the look or with `O_NONBLOCK`,
-/// and the pipe is not refused as no regular file.
+/// and the pipe is not refused as no regular file; give the open that fails as a failure of the
+/// file system, and the socket is not refused as no regular file.
 #[test]
 fn a_journal_swapped_before_the_open_of_the_writer_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -625,22 +626,32 @@ fn a_journal_swapped_before_the_open_of_the_writer_is_refused() {
     std::fs::write(&path, b"journal").unwrap();
     let other = dir.path().join("other");
     std::fs::write(&other, b"another file").unwrap();
-    for case in ["file", "pipe"] {
+    for case in ["file", "pipe", "socket"] {
         let (swapped, from) = (path.clone(), other.clone());
         let aside = dir.path().join(format!("aside-{case}"));
         let zones = root.join("zones");
         let answer = within_deadline(move || {
+            // The socket stays bound while the open runs.
+            let bound = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let keep = std::rc::Rc::clone(&bound);
             let _hook = between_look_and_open(move || {
                 std::fs::rename(&swapped, &aside).unwrap();
                 match case {
                     "file" => std::fs::copy(&from, &swapped).map(|_| ()).unwrap(),
-                    _ => fifo(&swapped),
+                    "pipe" => fifo(&swapped),
+                    _ => {
+                        *keep.borrow_mut() =
+                            Some(std::os::unix::net::UnixListener::bind(&swapped).unwrap());
+                    }
                 }
             });
-            open(&zones, &zone("home-arpa")).map(|held| held.map(|(_, bytes)| bytes))
+            let answer = open(&zones, &zone("home-arpa")).map(|held| held.map(|(_, bytes)| bytes));
+            drop(bound);
+            answer
         });
         match (case, answer) {
-            ("file", Err(Unread::Changed(at))) | ("pipe", Err(Unread::NotRegular(at))) => {
+            ("file", Err(Unread::Changed(at)))
+            | ("pipe" | "socket", Err(Unread::NotRegular(at))) => {
                 assert_eq!(at, path, "{case}");
             }
             (case, other) => panic!("{case}: {other:?}"),

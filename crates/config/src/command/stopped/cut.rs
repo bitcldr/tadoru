@@ -10,8 +10,8 @@ use crate::command::journal::updates::ReadFor;
 use crate::command::{CommandError, ConfigManager};
 use crate::generation::ZoneMarks;
 use zone::journal::{Header, JournalId, Replacement};
+use zone_store::journal::Journal;
 use zone_store::journal::chain::Chain;
-use zone_store::journal::{FILE, Journal};
 
 /// A cut of the current journal of a zone, decided before any of its steps.
 ///
@@ -240,19 +240,14 @@ impl ConfigManager {
                 )));
             }
         }
-        let path = read.zones_dir.join(id.as_str()).join(FILE);
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+        let bytes = match zone_store::journal::held::read_in(&read.zones_dir, id) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => {
                 return refused(format!(
                     "zone {id} has no journal file, so no frame is left"
                 ));
             }
-            Err(error) => {
-                return Err(JournalCommandError::Unreadable(format!(
-                    "the journal of zone {id} cannot be read: {error}"
-                )));
-            }
+            Err(unread) => return Err(JournalCommandError::of_place(id, &unread)),
         };
         let digest = *blake3::hash(&bytes).as_bytes();
         let reading = match zone::journal::read(&bytes) {
@@ -521,7 +516,6 @@ impl ConfigManager {
     ) -> Result<[u8; 16], JournalCommandError> {
         let zone = &cut.zone;
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
-        let path = zones_dir.join(zone.as_str()).join(FILE);
         // The file must be the octets that the decision read, so the cut copies only frames that
         // the decision checked.
         let changed = || {
@@ -530,14 +524,10 @@ impl ConfigManager {
                  decided again"
             ))
         };
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(changed()),
-            Err(error) => {
-                return Err(JournalCommandError::Unreadable(format!(
-                    "the journal of zone {zone} cannot be read: {error}"
-                )));
-            }
+        let bytes = match zone_store::journal::held::read_in(&zones_dir, zone) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Err(changed()),
+            Err(unread) => return Err(JournalCommandError::of_place(zone, &unread)),
         };
         if *blake3::hash(&bytes).as_bytes() != cut.digest {
             return Err(changed());

@@ -118,7 +118,21 @@ pub(super) fn torn_cut(
     Ok(cut)
 }
 
+/// The stop of a zone whose journal stands at a place that is not read, such as a named pipe or a
+/// link, in the words of the place and its way out, as [`journal_stop`] gives it where
+/// `chain_unread` says whether the chain could not be read.
+fn place_stop(unread: &zone_store::journal::held::Unread, chain_unread: bool) -> Stop {
+    journal_stop(chain_unread, format!("{unread}. {}", unread.way_out()))
+}
+
 impl<'a> OneZone<'a> {
+    /// The octets of the journal, read through held directories with no link followed and only
+    /// where it is a regular file, so nothing at its place makes the reading wait. `None` where
+    /// nothing stands there.
+    fn held_read(&self) -> Result<Option<Vec<u8>>, zone_store::journal::held::Unread> {
+        zone_store::journal::held::read_in(self.zones_dir, self.id)
+    }
+
     /// Whether the file of the journal is not there.
     pub(super) fn missing(&self) -> bool {
         std::fs::symlink_metadata(self.path)
@@ -153,7 +167,6 @@ impl<'a> OneZone<'a> {
     ) -> Result<Step<(Option<Outline>, bool)>, Stop> {
         let &Self {
             id,
-            path,
             marks,
             thaw,
             reader,
@@ -161,11 +174,17 @@ impl<'a> OneZone<'a> {
         } = self;
         // The reading of a lost journal, where the zone has an anchor. A zone with no anchor keeps
         // the rules below. A file that does not read (damaged, or of another zone) is no reading
-        // here, and the rules below stop the zone with its own reason.
-        let bytes = if missing {
-            None
-        } else {
-            std::fs::read(path).ok()
+        // here, and the rules below stop the zone with its own reason. A place that is not read,
+        // such as a named pipe or a link, stops the zone here with its words, and is never waited
+        // on. So does a link at the folder of the zone or at `zones` where no journal is behind it,
+        // which the look by the path reads as a missing journal: the writer follows no such link.
+        let bytes = match (missing, self.held_read()) {
+            // A read that fails is no reading either, and the rules below give its reason.
+            (_, Err(zone_store::journal::held::Unread::Io { .. })) => None,
+            // The chain is not read yet, and the place stops the zone whatever it says.
+            (_, Err(unread)) => return Err(place_stop(&unread, false)),
+            (true, Ok(_)) => None,
+            (false, Ok(bytes)) => bytes,
         };
         let header = bytes
             .as_deref()
@@ -374,16 +393,29 @@ impl<'a> OneZone<'a> {
 
     /// A listed zone with no anchor: its journal read, not opened.
     pub(super) fn listed_unanchored(&self, chain_unread: bool) -> Result<OneReplay, Stop> {
-        let &Self { id, path, .. } = self;
+        let &Self { id, .. } = self;
         // A listed zone is read, not opened, so nothing is written or cut. Its journal stops the
         // zone where it does not read, belongs to another zone, is damaged, or where the ledger or
         // a head knows a transaction past its end or the ledger cannot say. Otherwise nothing
         // places the files against the journal, and the zone serves them and takes no update.
         // Review found a listed journal that the ledger knew to be short of answered
         // updates served as the files.
-        let bytes = std::fs::read(path).map_err(|error| {
-            journal_stop(chain_unread, format!("the journal cannot be read: {error}"))
-        })?;
+        let bytes = match self.held_read() {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => {
+                return Err(journal_stop(
+                    chain_unread,
+                    "the journal cannot be read: it is not there".to_string(),
+                ));
+            }
+            Err(zone_store::journal::held::Unread::Io { source, .. }) => {
+                return Err(journal_stop(
+                    chain_unread,
+                    format!("the journal cannot be read: {source}"),
+                ));
+            }
+            Err(unread) => return Err(place_stop(&unread, chain_unread)),
+        };
         let reading = zone::journal::outline(&bytes).map_err(|error| {
             journal_stop(
                 chain_unread,

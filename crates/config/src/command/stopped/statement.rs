@@ -18,7 +18,6 @@ use super::remake::{JournalCommandError, Prepared, Work, hex};
 use crate::command::ConfigManager;
 use crate::command::StoppedHandle;
 use crate::command::journal::updates::{Append, Bound, ReadFor, Stop, command_digest};
-use zone_store::journal::FILE;
 
 pub use state::Stated;
 
@@ -144,16 +143,8 @@ impl StoppedHandle<'_> {
             }
         };
         // The reading of the start can cut a torn append, so the file is read again after it.
-        let path = read.zones_dir.join(id.as_str()).join(FILE);
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => Some(bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => {
-                return Err(JournalCommandError::Unreadable(format!(
-                    "the journal of zone {id} cannot be read: {error}"
-                )));
-            }
-        };
+        let bytes = zone_store::journal::held::read_in(&read.zones_dir, id)
+            .map_err(|unread| JournalCommandError::of_place(id, &unread))?;
         let finished = self
             .manager
             .settle_earlier_statements(id, bytes.as_deref(), now)?;
@@ -747,20 +738,15 @@ impl ConfigManager {
             )));
         };
         // The file must be the octets that the decision read, as a cut holds it.
-        let path = self
-            .roots
-            .state
-            .path
-            .join(crate::zones::DIR)
-            .join(id.as_str())
-            .join(FILE);
         let changed = || {
             JournalCommandError::Refused(format!(
                 "the journal of zone {id} changed since the statement was decided, so it must be \
                  decided again"
             ))
         };
-        let bytes = std::fs::read(&path).map_err(|_| changed())?;
+        let bytes = zone_store::journal::held::read(&self.roots.state.path, id)
+            .map_err(|unread| JournalCommandError::of_place(id, &unread))?
+            .ok_or_else(changed)?;
         if Some(*blake3::hash(&bytes).as_bytes()) != statement.digest {
             return Err(changed());
         }

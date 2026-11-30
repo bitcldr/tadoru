@@ -647,7 +647,7 @@ fn a_journal_of_an_anchored_zone_that_does_not_read_keeps_the_anchor() {
         ("a link to nothing", true),
     ];
     for (case, kept) in cases {
-        let (dir, manager, live) = serving();
+        let (dir, manager, _live) = serving();
         let revision = manager.generations.current().unwrap().unwrap();
         let zones = dir.path().join("state").join(crate::zones::DIR);
         let header = Header {
@@ -729,21 +729,10 @@ fn a_journal_of_an_anchored_zone_that_does_not_read_keeps_the_anchor() {
                 )
                 .unwrap();
         }
-        // A link to nothing cannot be opened, so the check of the generation refuses it. The
-        // zone keeps serving. Its marks come from a generation checked against its files alone.
-        if case == "a link to nothing" {
-            let error = manager
-                .submit(crate::command::tests::command("n1", note_at("one")), 300)
-                .expect_err("the journal cannot be opened");
-            assert!(
-                error.to_string().contains("can be submitted again"),
-                "{case}: {error}"
-            );
-            assert_eq!(stop_of(&live), Some(None), "{case}");
-            generation_of_files(&manager, "n1-of-the-files", note_at("one"), 310);
-        } else {
-            generation(&manager, "n1", note_at("one"), 300);
-        }
+        // A link at the journal is no place that is read, wherever it points, so the check of
+        // the generation stops the zone for its journal, as for a damaged one, and the generation
+        // keeps its marks.
+        generation(&manager, "n1", note_at("one"), 300);
         let (journals, unmarked) = running_record(&manager);
         assert!(unmarked.is_empty(), "{case}: {unmarked:?}");
         if !kept {

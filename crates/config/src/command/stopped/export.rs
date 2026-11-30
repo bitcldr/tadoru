@@ -102,8 +102,10 @@ pub fn zone_at_head(
     }
     // The extent keeps nothing of the frames. Its sequence differs from the base exactly where a
     // frame was read, because a frame reads only after the sequence before it.
-    let reading = std::fs::read(&path)
+    // Through held directories, as the replay above read it, so nothing at the place waits.
+    let reading = zone_store::journal::held::read(state_root, id)
         .ok()
+        .flatten()
         .and_then(|bytes| zone::journal::extent(&bytes).ok());
     let zone = snapshot
         .zones

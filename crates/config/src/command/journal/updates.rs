@@ -3441,6 +3441,17 @@ impl ConfigManager {
         }))
     }
 
+    /// Whether the place of the journal of zone `id` is one that the held open of the writer takes,
+    /// before a new journal is made there: `zones` and the folder of the zone directories, not
+    /// links, and the journal, where it stands, a regular file. Otherwise the words of the place
+    /// and its way out, before the file `updates.jnl.new` or a row of the ledger is made.
+    fn held_place(&self, id: &ZoneId) -> Result<(), String> {
+        match zone_store::journal::held::read(&self.roots.state.path, id) {
+            Ok(_) => Ok(()),
+            Err(unread) => Err(format!("{unread}. {}", unread.way_out())),
+        }
+    }
+
     /// Make the first journal of zone `id` in the order of a new journal: the file
     /// `updates.jnl.new`, synced; the row in the ledger, with the zone, the header base and the
     /// first revision `revision`; the move into place; and the record in place. A step that fails
@@ -3462,6 +3473,7 @@ impl ConfigManager {
                 path.display()
             )));
         }
+        self.held_place(id).map_err(UpdateFailed::failed)?;
         let header = Header {
             zone: id.clone(),
             id: new_id(),
@@ -3788,6 +3800,7 @@ impl ConfigManager {
                 "the missing journal of zone {id} cannot be made again: {error}"
             ))
         };
+        self.held_place(id).map_err(|error| failed(&error))?;
         Journal::write_new(&zones_dir, &header).map_err(|error| failed(&error))?;
         self.control
             .record_replacement(
@@ -3851,15 +3864,10 @@ impl ConfigManager {
         revision: u64,
         header: &Header,
     ) -> Result<bool, UpdateFailed> {
-        let path = self
-            .roots
-            .state
-            .path
-            .join(crate::zones::DIR)
-            .join(id.as_str())
-            .join(FILE);
-        let file = std::fs::read(&path)
+        // Through held directories, so a named pipe at the place reads as no journal at once.
+        let file = zone_store::journal::held::read(&self.roots.state.path, id)
             .ok()
+            .flatten()
             .and_then(|bytes| Header::read(&bytes).ok())
             .map(|(file, _)| file)
             .filter(|file| file.zone == *id);
@@ -4185,7 +4193,8 @@ type Opened = ((u64, Tail), zone::journal::Decoded, Option<Journal>);
 
 /// The journal of zone `id` under `zones_dir` as `Journal::open_decoded` reads it, every record
 /// with the outline, for the replay of a generation. It opens the file for
-/// writing and each directory that the start syncs, as the start does. It writes and syncs
+/// writing and each directory that the start syncs, as the start does, through held directories
+/// with no link followed and only where it is a regular file. It writes and syncs
 /// nothing. So it gives no failed write or sync of the start. Those are the cut of a torn append,
 /// a move aside, and the sync of a directory. No journal comes back.
 fn read_without_writes(
@@ -4194,22 +4203,11 @@ fn read_without_writes(
 ) -> Result<Opened, zone_store::journal::JournalFileError> {
     let directory = zones_dir.join(id.as_str());
     let path = &directory.join(FILE);
-    use std::io::Read as _;
     use zone_store::journal::JournalFileError;
     // Opened for writing, as the start opens it, so a file that the start cannot append to fails
-    // here too. Nothing is written, and no directory is synced.
-    let io = |doing: &'static str| {
-        move |source| JournalFileError::Io {
-            path: path.to_path_buf(),
-            doing,
-            source,
-        }
-    };
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-        .map_err(io("open the journal"))?;
+    // here too, and so does a place that the start refuses. Nothing is written, and no directory
+    // is synced.
+    let (_, bytes) = zone_store::journal::open_held(zones_dir, id)?;
     let state = match zones_dir.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => std::path::Path::new("."),
@@ -4221,9 +4219,6 @@ fn read_without_writes(
             source,
         })?;
     }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(io("read the journal"))?;
     let decoded = zone::journal::decode(&bytes).map_err(|source| JournalFileError::Header {
         path: path.to_path_buf(),
         source,

@@ -6,8 +6,8 @@
 //! state root is followed, and two reads can meet two roots where the path moved between them. A
 //! reader that holds the path of `zones` rather than of the state root opens the directory above
 //! `zones` by its path the same way. Each step below the root opens relative to the directory above
-//! it, with `O_NOFOLLOW`: `zones`, the directory of the zone and the journal. So a link at any of them is refused, rather than
-//! followed to a file that is not the journal of this node.
+//! it, with `O_NOFOLLOW`: `zones`, the directory of the zone and the journal. So a link at any of
+//! them is refused, rather than followed to a file that is not the journal of this node.
 //!
 //! The journal is looked at before it opens, with no link followed, and anything but a regular
 //! file is refused unopened: a named pipe, a socket or a device. It then opens with `O_NONBLOCK`
@@ -105,7 +105,7 @@ pub fn read(state_root: &Path, zone: &ZoneId) -> Result<Option<Vec<u8>>, Unread>
         zones: OsStr::new(crate::zones::DIR),
         shown: state_root.join(crate::zones::DIR),
     };
-    os::open(&at, zone, Access::Read).map(|held| held.map(|(_, bytes)| bytes))
+    octets(os::open(&at, zone, Access::Read)?)
 }
 
 /// The journal file of zone `zone` in the directory `zones` of a state root, opened for reading and
@@ -118,7 +118,30 @@ pub fn read(state_root: &Path, zone: &ZoneId) -> Result<Option<Vec<u8>>, Unread>
 ///
 /// Those of [`read`], and a journal that this process may not write.
 pub fn open(zones: &Path, zone: &ZoneId) -> Result<Option<(std::fs::File, Vec<u8>)>, Unread> {
-    os::open(&Place::of_zones(zones)?, zone, Access::Write)
+    open_writer(zones, zone).map_err(|failed| match failed {
+        WriterFailed::Open(unread) | WriterFailed::Read(unread) => unread,
+    })
+}
+
+/// Where the held open of a writer failed ([`open_writer`]): at the open of the journal or of a
+/// directory above it, or at the read of the journal once it opened.
+#[derive(Debug)]
+pub(crate) enum WriterFailed {
+    Open(Unread),
+    Read(Unread),
+}
+
+/// [`open`], with the step that failed, so the error of a writer says whether it could not open
+/// the journal or could not read it.
+pub(crate) fn open_writer(
+    zones: &Path,
+    zone: &ZoneId,
+) -> Result<Option<(std::fs::File, Vec<u8>)>, WriterFailed> {
+    let at = Place::of_zones(zones).map_err(WriterFailed::Open)?;
+    match os::open(&at, zone, Access::Write).map_err(WriterFailed::Open)? {
+        Some(opened) => opened.take().map(Some).map_err(WriterFailed::Read),
+        None => Ok(None),
+    }
 }
 
 /// [`read`], for a reader that holds the path of the directory `zones` of a state root rather
@@ -129,7 +152,30 @@ pub fn open(zones: &Path, zone: &ZoneId) -> Result<Option<(std::fs::File, Vec<u8
 ///
 /// Those of [`read`].
 pub fn read_in(zones: &Path, zone: &ZoneId) -> Result<Option<Vec<u8>>, Unread> {
-    os::open(&Place::of_zones(zones)?, zone, Access::Read).map(|held| held.map(|(_, bytes)| bytes))
+    octets(os::open(&Place::of_zones(zones)?, zone, Access::Read)?)
+}
+
+/// The octets of `opened`, or `None` where nothing was opened.
+fn octets(opened: Option<Opened>) -> Result<Option<Vec<u8>>, Unread> {
+    opened
+        .map(|opened| opened.take().map(|(_, bytes)| bytes))
+        .transpose()
+}
+
+/// A journal held open past the look and the check of its descriptor, not read yet.
+struct Opened {
+    file: std::fs::File,
+    path: PathBuf,
+    /// The length that the descriptor gave.
+    length: u64,
+}
+
+impl Opened {
+    /// The file with all its octets ([`whole`]), and the file standing after its last octet.
+    fn take(self) -> Result<(std::fs::File, Vec<u8>), Unread> {
+        let bytes = whole(&self.file, &self.path, self.length)?;
+        Ok((self.file, bytes))
+    }
 }
 
 /// Where the directory of the zones stands: `zones` in the directory `above`, which opens by its
@@ -248,7 +294,7 @@ mod os {
     use rustix::io::Errno;
     use zone::ZoneId;
 
-    use super::{Access, FILE, Place, Unread, whole};
+    use super::{Access, FILE, Opened, Place, Unread};
 
     /// A directory below the state root: never through a link.
     const BELOW: OFlags = OFlags::RDONLY
@@ -310,7 +356,7 @@ mod os {
         at: &Place<'_>,
         zone: &ZoneId,
         access: Access,
-    ) -> Result<Option<(std::fs::File, Vec<u8>)>, Unread> {
+    ) -> Result<Option<Opened>, Unread> {
         let path = at.journal(zone);
         let file = OsStr::new(FILE);
         let Some(root) = root(at.above)? else {
@@ -366,10 +412,11 @@ mod os {
             rustix::fs::fcntl_setfl(&held, flags.difference(OFlags::NONBLOCK))
                 .map_err(|errno| io(path.clone(), errno))?;
         }
-        let length = u64::try_from(stat.st_size).unwrap_or(0);
-        let held = std::fs::File::from(held);
-        let bytes = whole(&held, &path, length)?;
-        Ok(Some((held, bytes)))
+        Ok(Some(Opened {
+            file: std::fs::File::from(held),
+            path,
+            length: u64::try_from(stat.st_size).unwrap_or(0),
+        }))
     }
 
     pub(super) fn zones(state_root: &Path) -> Result<Vec<ZoneId>, Unread> {
@@ -413,7 +460,7 @@ mod os {
 
     use zone::ZoneId;
 
-    use super::{Access, Place, Unread, whole};
+    use super::{Access, Opened, Place, Unread};
 
     /// Whether a directory stands at `path`: `None` where nothing does.
     fn directory(path: PathBuf) -> Result<Option<PathBuf>, Unread> {
@@ -430,7 +477,7 @@ mod os {
         at: &Place<'_>,
         zone: &ZoneId,
         access: Access,
-    ) -> Result<Option<(std::fs::File, Vec<u8>)>, Unread> {
+    ) -> Result<Option<Opened>, Unread> {
         if !at.above.is_dir()
             || directory(at.shown.clone())?.is_none()
             || directory(at.zone(zone))?.is_none()
@@ -453,8 +500,7 @@ mod os {
                 path: path.clone(),
                 source,
             })?;
-        let bytes = whole(&file, &path, length)?;
-        Ok(Some((file, bytes)))
+        Ok(Some(Opened { file, path, length }))
     }
 
     pub(super) fn zones(state_root: &Path) -> Result<Vec<ZoneId>, Unread> {

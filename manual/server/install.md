@@ -462,6 +462,10 @@ ways, apart from how the new binary arrives.
    ([The first start](#the-first-start) says how long that can take).
 4. Check with the health command of your way below.
 
+The server follows no symbolic link at `zones` in the state root or at the folder of a zone under
+it. Where one of them is a link, make it the directory itself, or a bind mount, before you start
+the new build. Otherwise each zone behind the link stops, and takes no update.
+
 Read [Zones answer the private ranges](#zones-answer-the-private-ranges) below before the first
 upgrade to a build with the narrow default of `query_from`. A zone that answered clients outside
 your network can stop doing so.

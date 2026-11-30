@@ -130,6 +130,35 @@ impl From<state::StoreError> for JournalCommandError {
     }
 }
 
+impl JournalCommandError {
+    /// The refusal of a journal command on zone `id` whose journal stands at a place that is not
+    /// read, such as a named pipe, a socket or a link, in the words of the place and its way out. A
+    /// failure of the file system is a reading that failed. Each read of `updates.jnl` by a journal
+    /// command goes through held directories, with no link followed and no wait
+    /// ([`zone_store::journal::held`]).
+    pub(in crate::command) fn of_place(
+        id: &zone::ZoneId,
+        unread: &zone_store::journal::held::Unread,
+    ) -> Self {
+        use zone_store::journal::held::Unread;
+        // The rule of a regular file is said only where the place breaks it.
+        let rule = match unread {
+            Unread::Link(_) | Unread::NotRegular(_) => {
+                " A journal command reads only a regular file, through no link."
+            }
+            _ => "",
+        };
+        let said = format!(
+            "the journal of zone {id} is not read: {unread}.{rule} {}",
+            unread.way_out()
+        );
+        match unread {
+            zone_store::journal::held::Unread::Io { .. } => Self::Unreadable(said),
+            _ => Self::Refused(said),
+        }
+    }
+}
+
 /// What a journal command makes, which says when the finish of an earlier writer left
 /// its work done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -362,7 +391,9 @@ impl ConfigManager {
             .cloned();
         let listed = record.unmarked.iter().any(|zone| zone == id.as_str());
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
-        let bytes = std::fs::read(zones_dir.join(id.as_str()).join(FILE)).ok();
+        // Through held directories, so a named pipe at the place refuses the command at once.
+        let bytes = zone_store::journal::held::read_in(&zones_dir, id)
+            .map_err(|unread| JournalCommandError::of_place(id, &unread))?;
         let header = start_header(id, bytes.as_deref());
         let anchored = self
             .chain_of_zone(id, revision, marks.as_ref(), listed, header.as_ref())

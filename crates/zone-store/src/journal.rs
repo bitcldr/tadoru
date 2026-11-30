@@ -136,22 +136,28 @@ pub fn frozen_zones(state_root: &Path) -> Result<Vec<(ZoneId, FrozenJournal)>, h
 /// journal that is not there and for a failure of the file system.
 pub fn open_held(zones: &Path, zone: &ZoneId) -> Result<(File, Vec<u8>), JournalFileError> {
     let journal = zones.join(zone.as_str()).join(FILE);
-    match held::open(zones, zone) {
+    match held::open_writer(zones, zone) {
         Ok(Some(opened)) => Ok(opened),
         Ok(None) => Err(io(
             &journal,
             "open the journal",
             std::io::Error::from(std::io::ErrorKind::NotFound),
         )),
-        // The failure names the step that failed: the journal, or a directory above it.
-        Err(held::Unread::Io { path, source }) => {
+        // The failure names the step that failed: the journal, a directory above it, or the read
+        // of the journal once it opened.
+        Err(held::WriterFailed::Open(held::Unread::Io { path, source })) => {
             let doing = match path == journal {
                 true => "open the journal",
                 false => "open the directory",
             };
             Err(io(&path, doing, source))
         }
-        Err(unread) => Err(JournalFileError::Place { unread }),
+        Err(held::WriterFailed::Read(held::Unread::Io { path, source })) => {
+            Err(io(&path, "read the journal", source))
+        }
+        Err(held::WriterFailed::Open(unread) | held::WriterFailed::Read(unread)) => {
+            Err(JournalFileError::Place { unread })
+        }
     }
 }
 

@@ -16,8 +16,9 @@ use super::{Judge, Scan};
 /// directory before it is read: a frame that the last run wrote and did not sync can be in the
 /// cache and not on the disk, and the ledger must not record a place the disk does not hold.
 /// Review found the scan trusting the cache. What could not be read is in `Scan::unread`, so the
-/// commands that wait are not decided. A zone directory that is a link is followed, as the writer
-/// follows it.
+/// commands that wait are not decided. A zone directory that is a link is still followed here,
+/// though the writer of the journal follows none: this scan reads by the path until it reads
+/// through held directories as the writer does.
 ///
 /// `judge` gives the reason that the scan of a zone is incomplete, or none, from what its file
 /// holds: missing, a header cut short, or a journal of the zone with no damage and its end. A

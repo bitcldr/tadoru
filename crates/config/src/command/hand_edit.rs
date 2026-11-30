@@ -887,6 +887,14 @@ impl crate::command::Locked<'_> {
                      and a cut at the freeze does not pass its checks. That is a known dead end, \
                      and restoring from a backup is the way out"
                 ),
+                // The stop of the start for the place gives its words already.
+                FreezeCut::Unread(place) if reason.contains(place.as_str()) => {
+                    format!("zone {id} is stopped ({reason}), so it takes no hand edit")
+                }
+                FreezeCut::Unread(place) => format!(
+                    "zone {id} is stopped ({reason}), so it takes no hand edit, and its journal is \
+                     not read: {place}"
+                ),
                 FreezeCut::NoFreeze => format!(
                     "zone {id} is stopped ({reason}), so it takes no hand edit. Bring its journal \
                      back first, for example with tadoru zone journal cut or tadoru zone journal \
@@ -896,6 +904,16 @@ impl crate::command::Locked<'_> {
                 ),
             };
             return Err(refusal(self, id, &problem));
+        }
+        if let Changes::Place(place) = &journal {
+            return Err(refusal(
+                self,
+                id,
+                &format!(
+                    "zone {id} takes no hand edit: its journal is not read, so nothing says \
+                     whether it holds changes that its files lack: {place}"
+                ),
+            ));
         }
         if let Changes::Unread(why) = &journal {
             return Err(refusal(
@@ -920,7 +938,7 @@ impl crate::command::Locked<'_> {
             ));
         }
         match journal {
-            Changes::None | Changes::Unbound | Changes::Unread(_) => Ok(()),
+            Changes::None | Changes::Unbound | Changes::Unread(_) | Changes::Place(_) => Ok(()),
             Changes::Past => Err(refusal(
                 self,
                 id,
@@ -941,7 +959,11 @@ impl ConfigManager {
     /// ([`ConfigManager::read_journal_command`], [`ReadFor::Generation`]). The cut, run later with
     /// the server stopped, reads it again.
     fn freeze_cut(&self, id: &zone::ZoneId) -> FreezeCut {
-        let bytes = std::fs::read(self.journal_path(id)).ok();
+        // Through held directories, so a named pipe at the place is said at once.
+        let bytes = match zone_store::journal::held::read(&self.roots.state.path, id) {
+            Ok(bytes) => bytes,
+            Err(unread) => return FreezeCut::Unread(place_words(&unread)),
+        };
         let Ok(Some(frozen)) = self.standing_freeze(id, bytes.as_deref()) else {
             return FreezeCut::NoFreeze;
         };
@@ -965,16 +987,17 @@ impl ConfigManager {
         parent: &ConfigGeneration,
         listed: bool,
     ) -> Result<Changes, CommandError> {
-        let path = self.journal_path(id);
-        let reading = if std::fs::symlink_metadata(&path)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-        {
-            None
-        } else {
-            match std::fs::read(&path)
-                .map_err(|error| error.to_string())
-                .and_then(|bytes| zone::journal::outline(&bytes).map_err(|error| error.to_string()))
-            {
+        // Through held directories, so a named pipe at the place refuses the edit at once, in the
+        // words of the place, whatever the ledger says of the zone.
+        let reading = match zone_store::journal::held::read(&self.roots.state.path, id) {
+            // A failure of the file system, such as a permission, says that the journal does not
+            // read, as any reading that fails says it.
+            Err(unread @ zone_store::journal::held::Unread::Io { .. }) => {
+                Some(Err(unread.to_string()))
+            }
+            Err(unread) => return Ok(Changes::Place(place_words(&unread))),
+            Ok(None) => None,
+            Ok(Some(bytes)) => match zone::journal::outline(&bytes) {
                 Ok(reading)
                     if reading.header.zone == *id && reading.end == zone::journal::End::Whole =>
                 {
@@ -983,8 +1006,8 @@ impl ConfigManager {
                 Ok(_) => Some(Err(
                     "it belongs to another zone or does not end whole".to_string()
                 )),
-                Err(why) => Some(Err(why)),
-            }
+                Err(why) => Some(Err(why.to_string())),
+            },
         };
         if listed {
             let marks = parent
@@ -1022,6 +1045,9 @@ enum Changes {
     Past,
     /// The journal does not read, for this reason, so nothing says.
     Unread(String),
+    /// The journal stands at a place that is not read, such as a named pipe or a link, in these
+    /// words with their way out, so nothing says.
+    Place(String),
     /// The zone is listed in `unmarked` with no anchor, so no replay crosses its files.
     Unbound,
 }
@@ -1035,6 +1061,15 @@ enum FreezeCut {
     Keeps,
     /// The journal ends in a freeze, and a cut at it does not pass its checks.
     Refused,
+    /// The journal stands at a place that is not read, in these words with their way out, so
+    /// nothing says whether it ends in a freeze.
+    Unread(String),
+}
+
+/// The words of a journal at a place that is not read, such as a named pipe, a socket or a link,
+/// and its way out. Such a place is never read through or waited on.
+fn place_words(unread: &zone_store::journal::held::Unread) -> String {
+    format!("{unread}. {}", unread.way_out())
 }
 
 /// Every path that `payload` edits as a person does: writes, deletes, sets or unsets, the members of a

@@ -1483,9 +1483,10 @@ fn a_cut_of_a_file_that_changed_makes_nothing() {
             .stopped()
             .make_cut(cut, &command)
             .expect_err("changed");
+        // A directory is no regular file, so its place is not read.
         if case == "a directory" {
             assert!(
-                matches!(error, JournalCommandError::Unreadable(_)),
+                matches!(&error, JournalCommandError::Refused(said) if said.contains("is not a regular file")),
                 "{case}: {error}"
             );
         } else {

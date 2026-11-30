@@ -15,6 +15,7 @@ mod hand_edits;
 mod held_zones;
 mod identifiers;
 mod journal_places;
+mod journal_readers;
 mod marks;
 mod notes_chains;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
