@@ -2,8 +2,9 @@
 //!
 //! The input is eleven octets of choices, an apex, and frames:
 //!
-//! - octet 0: the mode, its low seven bits modulo 3: AXFR, IXFR over TCP, IXFR over UDP. Bit 7
-//!   asks the harness to pass over a frame of another ID, as a transport of many queries does;
+//! - octet 0: the mode, its low six bits modulo 3: AXFR, IXFR over TCP, IXFR over UDP. Bit 6
+//!   reads the stream with `Reader::padded`, as a transport over TLS or QUIC does. Bit 7 asks the
+//!   harness to pass over a frame of another ID, as a transport of many queries does;
 //! - octets 1 to 4: the serial of the client, for IXFR;
 //! - octets 5 and 6: the ID of the query;
 //! - octets 7, 8 and 9: the limits of records, of messages and of octets, where 0 is wide and any
@@ -20,7 +21,8 @@
 //! own serial order. The outcome must be the model's, to the variant and its fields, and the reader
 //! must end at the frame where the model ends. It never panics, and a `Done` must hold each rule
 //! on its own: each message had the ID and the question of the mode, no
-//! message an authority record, the answer ended at its last record, the SOA came first and last,
+//! message an authority record, a message with no answer record only after the first of a padded
+//! stream, the answer ended at its last record, the SOA came first and last,
 //! no record came twice by a rule built apart from the key of the reader, the form of an IXFR
 //! answer, and the limits.
 //!
@@ -33,6 +35,9 @@
 //! per difference and two more, the start at the client, the climb to the server, each boundary in
 //! full, and each list the records of its part of the stream, each once, with no SOA. The model
 //! builds each difference with `Difference::new`, and a refusal there fails the target.
+//!
+//! A padded `Done` also reads the same apart from the model: the frames that the reader took, less
+//! each empty one after the first, give an equal `Done` through a plain reader of the same limits.
 
 use std::collections::BTreeMap;
 
@@ -60,6 +65,7 @@ struct Seen {
 /// The choices of an input, and its frames.
 struct Input<'a> {
     mode: Mode,
+    padded: bool,
     demultiplex: bool,
     id: u16,
     limits: Limits,
@@ -78,7 +84,7 @@ impl<'a> Input<'a> {
     fn read(data: &'a [u8]) -> Option<Self> {
         let (control, rest) = data.split_first_chunk::<11>()?;
         let serial = u32::from_be_bytes([control[1], control[2], control[3], control[4]]);
-        let mode = match (control[0] & 0x7f) % 3 {
+        let mode = match (control[0] & 0x3f) % 3 {
             0 => Mode::Axfr,
             kind => Mode::Ixfr {
                 serial: Serial::new(serial),
@@ -102,6 +108,7 @@ impl<'a> Input<'a> {
         }
         Some(Self {
             mode,
+            padded: control[0] & 0x40 != 0,
             demultiplex: control[0] & 0x80 != 0,
             id: u16::from_be_bytes([control[5], control[6]]),
             limits: Limits {
@@ -130,12 +137,12 @@ struct Fed<'a> {
 
 /// Feed the frames to the reader as a transport does. Gives what it saw and what it fed.
 fn harness<'a>(input: &Input<'a>) -> (Seen, Fed<'a>) {
-    let mut reader = Some(Reader::new(
-        input.id,
-        input.apex.clone(),
-        input.mode,
-        input.limits,
-    ));
+    let reader = Reader::new(input.id, input.apex.clone(), input.mode, input.limits);
+    let mut reader = Some(if input.padded {
+        reader.padded()
+    } else {
+        reader
+    });
     let mut fed = Fed {
         frames: Vec::new(),
         last: None,
@@ -350,12 +357,12 @@ fn model_at(
         if !message.authorities.is_empty() {
             return Err(TransferError::Authority);
         }
-        if message.answers.is_empty() {
-            return Err(if first {
-                TransferError::FirstNotSoa
-            } else {
-                TransferError::Empty
-            });
+        match (message.answers.is_empty(), first, input.padded) {
+            (true, true, _) => return Err(TransferError::FirstNotSoa),
+            (true, false, false) => return Err(TransferError::Empty),
+            // A later message of padding alone: only its counts above change.
+            (true, false, true) => continue,
+            (false, _, _) => {}
         }
         let mut done = false;
         for record in message.answers {
@@ -770,6 +777,11 @@ fn check_done(input: &Input<'_>, fed: &[&[u8]], done: &Transferred) -> Result<()
     if !first_holds || !later_hold {
         return Err("a message holds a question other than the one of the mode".to_owned());
     }
+    if first.answers.is_empty()
+        || (!input.padded && messages.iter().any(|message| message.answers.is_empty()))
+    {
+        return Err("a message with no answer record that the stream may not hold".to_owned());
+    }
     let answers: Vec<&Record<'_>> = messages
         .iter()
         .flat_map(|message| &message.answers)
@@ -825,6 +837,39 @@ fn check_done(input: &Input<'_>, fed: &[&[u8]], done: &Transferred) -> Result<()
         }
     }
     Ok(())
+}
+
+/// A padded stream reads as the same stream without its empty messages: the frames that the reader
+/// took to `done`, less each one after the first with no answer record, fed to a plain reader of
+/// the same query and limits, end in a `Done` equal to `done` at the last frame, and not before.
+/// So an empty message changes nothing but the counts, apart from the model.
+fn same_without_empties(
+    input: &Input<'_>,
+    fed: &[&[u8]],
+    done: &Transferred,
+) -> Result<(), String> {
+    let mut kept = Vec::new();
+    for (at, &bytes) in fed.iter().enumerate() {
+        let message = Message::parse(bytes).map_err(|error| format!("a fed frame: {error}"))?;
+        if at == 0 || !message.answers.is_empty() {
+            kept.push(bytes);
+        }
+    }
+    let mut reader = Reader::new(input.id, input.apex.clone(), input.mode, input.limits);
+    for (at, bytes) in kept.iter().enumerate() {
+        let last = at + 1 == kept.len();
+        match (reader.read(bytes), last) {
+            (Ok(Step::More(next)), false) => reader = next,
+            (Ok(Step::Done(plain)), true) if plain == *done => return Ok(()),
+            (step, _) => {
+                return Err(format!(
+                    "without its empty messages the stream gave {step:?} at frame {at}, and padded \
+                     {done:?}"
+                ));
+            }
+        }
+    }
+    Err("a padded Done with no frame".to_owned())
 }
 
 /// Whether the reader, as the harness saw it, agrees with the model on the frames it fed: the same
@@ -883,6 +928,9 @@ pub fn transfer_read_for_fuzzing(data: &[u8]) -> Result<(), String> {
     agrees(&input, &seen, &fed)?;
     if let Ok(done) = &seen.outcome {
         check_done(&input, &fed.frames, done)?;
+        if input.padded {
+            same_without_empties(&input, &fed.frames, done)?;
+        }
     }
     // A frame of the transfer after its end: worked out from the frames after the last one fed,
     // apart from the flag the harness sets.

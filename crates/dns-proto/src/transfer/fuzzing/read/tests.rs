@@ -1,7 +1,8 @@
 use super::*;
 use crate::transfer::{Difference, Pack};
-use crate::{Class, Edns, Question, Rcode, Soa, Ttl};
+use crate::{Class, Edns, Padding, Question, Rcode, Soa, Ttl};
 use std::net::Ipv4Addr;
+use std::num::NonZeroU16;
 use std::path::Path;
 
 const ID: u16 = 0x1234;
@@ -85,6 +86,20 @@ fn changed(bytes: &[u8], change: impl FnOnce(&mut Message<'_>)) -> Vec<u8> {
     change(&mut message);
     let mut out = Vec::new();
     message.write(&mut out).unwrap();
+    out
+}
+
+/// A message read and written again with an OPT record, padded to the block of an answer, 468
+/// octets, as a primary over TLS or QUIC pads it.
+fn padded(bytes: &[u8]) -> Vec<u8> {
+    let mut message = Message::parse(bytes).unwrap();
+    message.edns.get_or_insert_with(|| Edns::new(65_535));
+    let mut out = Vec::new();
+    let padding = Padding::new(NonZeroU16::new(468).unwrap(), 65_535);
+    message
+        .write_within_padded(&mut out, 65_535, padding)
+        .unwrap();
+    assert_eq!(out.len() % 468, 0);
     out
 }
 
@@ -181,7 +196,113 @@ fn read_seeds() -> Vec<(&'static str, Vec<u8>)> {
         ("tsig-in-the-answer", input(0, 0, [0; 3], &tsig)),
     ];
     seeds.extend(incremental_seeds());
+    seeds.extend(padded_seeds());
     seeds
+}
+
+/// The seeds of a padded stream, bit 6 of the mode, each named for the outcome it reaches. Most
+/// have a twin above or here without the bit, which ends in `Empty`.
+fn padded_seeds() -> Vec<(&'static str, Vec<u8>)> {
+    let axfr = packed(RecordType::AXFR, &zone(), 60);
+    let ixfr = |records: &[Record<'static>]| packed(RecordType::IXFR, records, 60);
+    let blank = changed(&axfr[1], |message| message.answers.clear());
+    let alone = padded(&blank);
+    let mut empty_second = axfr.clone();
+    empty_second[1] = blank.clone();
+    let mut empty_first = axfr.clone();
+    empty_first[0] = padded(&changed(&axfr[0], |message| message.answers.clear()));
+    let mut every: Vec<Vec<u8>> = axfr.iter().map(|bytes| padded(bytes)).collect();
+    for at in (1..every.len()).rev() {
+        every.insert(at, alone.clone());
+    }
+    let lone = ixfr(&[soa(7)]);
+    let mut lone_then_zone = lone.clone();
+    lone_then_zone.push(alone.clone());
+    lone_then_zone.extend(
+        ixfr(&zone()[1..])
+            .into_iter()
+            .map(|bytes| changed(&bytes, |message| message.questions.clear())),
+    );
+    let many = ixfr(&two_changes(soa(6)));
+    let mut incremental = vec![many[0].clone()];
+    for bytes in &many[1..] {
+        incremental.push(alone.clone());
+        incremental.push(padded(bytes));
+    }
+    let mut endless = vec![axfr[0].clone()];
+    endless.extend(std::iter::repeat_n(alone.clone(), 5));
+    let mut trailing = axfr.clone();
+    trailing.push(alone.clone());
+    let part = packed(
+        RecordType::IXFR,
+        &[soa(7), a("www.example.com.", 1)],
+        16_000,
+    );
+    let with_empty = |change: fn(&mut Message<'_>)| {
+        let mut frames = axfr.clone();
+        frames.insert(1, padded(&changed(&blank, change)));
+        frames
+    };
+    let authority = with_empty(|message| {
+        let rdata = RData::Ns(name("ns.example.com."));
+        let ns = Record::new(
+            name("example.com."),
+            Class::IN,
+            Ttl::new(300).unwrap(),
+            rdata,
+        );
+        message.authorities = vec![ns];
+    });
+    let other_class = with_empty(|message| {
+        message.questions = vec![Question {
+            name: name("example.com."),
+            qtype: RecordType::AXFR,
+            qclass: Class::CH,
+        }];
+    });
+    vec![
+        (
+            "padded-empty-second-message",
+            input(0x40, 0, [0; 3], &empty_second),
+        ),
+        (
+            "padded-empty-first-message",
+            input(0x40, 0, [0; 3], &empty_first),
+        ),
+        ("padded-every-message", input(0x40, 0, [0; 3], &every)),
+        ("plain-padding-alone", input(0, 0, [0; 3], &every)),
+        (
+            "ixfr-padded-after-lone-soa",
+            input(0x41, 6, [0; 3], &lone_then_zone),
+        ),
+        (
+            "ixfr-plain-after-lone-soa",
+            input(1, 6, [0; 3], &lone_then_zone),
+        ),
+        (
+            "ixfr-padded-incremental",
+            input(0x41, 5, [0; 3], &incremental),
+        ),
+        (
+            "ixfr-plain-incremental-padded",
+            input(1, 5, [0; 3], &incremental),
+        ),
+        (
+            "padded-empty-messages-bound",
+            input(0x40, 0, [0, 4, 0], &endless),
+        ),
+        (
+            "padded-empty-octets-bound",
+            input(0x40, 0, [0, 0, 3], &endless),
+        ),
+        ("ixfr-udp-padded-unfinished", input(0x42, 6, [0; 3], &part)),
+        ("padded-trailing-empty", input(0xc0, 0, [0; 3], &trailing)),
+        ("padded-empty-authority", input(0x40, 0, [0; 3], &authority)),
+        (
+            "padded-empty-other-class",
+            input(0x40, 0, [0; 3], &other_class),
+        ),
+    ]
 }
 
 fn www(last: u8) -> Record<'static> {
@@ -528,6 +649,51 @@ fn the_seeds_reach_each_form_and_each_end() {
     let trailing = seen("trailing-frame");
     assert!(
         trailing.trailing && trailing.outcome.is_ok(),
+        "{trailing:?}"
+    );
+    the_padded_seeds_reach_each_form_and_each_end();
+}
+
+/// The part of the test above for the seeds of a padded stream.
+fn the_padded_seeds_reach_each_form_and_each_end() {
+    let error = |label: &str| seen(label).outcome.err();
+    for label in [
+        "padded-empty-second-message",
+        "padded-every-message",
+        "ixfr-padded-after-lone-soa",
+    ] {
+        assert!(
+            matches!(seen(label).outcome, Ok(Transferred::Whole { .. })),
+            "{label}: {:?}",
+            seen(label)
+        );
+    }
+    assert!(matches!(
+        seen("ixfr-padded-incremental").outcome,
+        Ok(Transferred::Incremental { ref differences, .. }) if differences.len() == 2
+    ));
+    for (label, expected) in [
+        ("padded-empty-first-message", TransferError::FirstNotSoa),
+        ("plain-padding-alone", TransferError::Empty),
+        ("ixfr-plain-after-lone-soa", TransferError::Empty),
+        ("ixfr-plain-incremental-padded", TransferError::Empty),
+        (
+            "padded-empty-messages-bound",
+            TransferError::TooLarge(Bound::Messages),
+        ),
+        (
+            "padded-empty-octets-bound",
+            TransferError::TooLarge(Bound::Octets),
+        ),
+        ("ixfr-udp-padded-unfinished", TransferError::Unfinished),
+        ("padded-empty-authority", TransferError::Authority),
+        ("padded-empty-other-class", TransferError::Question),
+    ] {
+        assert_eq!(error(label), Some(expected), "{label}");
+    }
+    let trailing = seen("padded-trailing-empty");
+    assert!(
+        trailing.trailing && matches!(trailing.outcome, Ok(Transferred::Whole { .. })),
         "{trailing:?}"
     );
 }
@@ -910,4 +1076,57 @@ fn copies_of_a_name_past_255_octets_stay_two_records() {
         unreachable!()
     };
     assert_eq!(differences[0].deleted().len(), 2);
+}
+
+/// `check_done` holds on its own that a message with no answer record comes only after the first
+/// message of a padded stream. The control is the padded input, which passes; the same frames read
+/// as a plain stream fail.
+#[test]
+fn check_done_holds_where_an_empty_message_may_come() {
+    let (_, bytes) = read_seeds()
+        .into_iter()
+        .find(|(l, _)| *l == "padded-every-message")
+        .unwrap();
+    let input = Input::read(&bytes).unwrap();
+    let (seen, fed) = harness(&input);
+    let done = seen.outcome.unwrap();
+    assert_eq!(check_done(&input, &fed.frames, &done), Ok(()));
+    let plain = Input {
+        padded: false,
+        ..input
+    };
+    assert!(check_done(&plain, &fed.frames, &done).is_err());
+}
+
+/// `same_without_empties` replays a padded stream without its empty messages through a plain
+/// reader. The control is the `Done` of the seed, which the replay gives again. A `Done` with one
+/// record fewer, and one of another form, each fail.
+#[test]
+fn the_replay_without_empty_messages_can_fail() {
+    for label in ["padded-every-message", "ixfr-padded-incremental"] {
+        let (_, bytes) = read_seeds().into_iter().find(|(l, _)| *l == label).unwrap();
+        let input = Input::read(&bytes).unwrap();
+        let (seen, fed) = harness(&input);
+        let done = seen.outcome.unwrap();
+        assert_eq!(
+            same_without_empties(&input, &fed.frames, &done),
+            Ok(()),
+            "{label}"
+        );
+        let forged = match &done {
+            Transferred::Whole { soa, records } => Transferred::Whole {
+                soa: soa.clone(),
+                records: records[1..].to_vec(),
+            },
+            Transferred::Incremental { soa, .. } => Transferred::Whole {
+                soa: soa.clone(),
+                records: Vec::new(),
+            },
+            other => panic!("{label}: {other:?}"),
+        };
+        assert!(
+            same_without_empties(&input, &fed.frames, &forged).is_err(),
+            "{label}"
+        );
+    }
 }

@@ -18,7 +18,10 @@
 //! 7. The question. The first message holds one, the apex in any case, class IN, the type of the
 //!    mode. A later one holds none or that one: `Question`.
 //! 8. A record in the authority section: `Authority`.
-//! 9. No answer record: `FirstNotSoa` in the first message, `Empty` in a later one.
+//! 9. No answer record: `FirstNotSoa` in the first message, `Empty` in a later one. A reader of
+//!    a padded stream ([`Reader::padded`]) takes a later one, and it changes nothing but the counts
+//!    of check 1 (RFC 9103 sections 7.9.1 and 7.10.3). The OPT record with the padding option of
+//!    such a message is in its additional section, which the reader leaves alone in every message.
 //! 10. For each answer record, in order:
 //!     1. The answer ended before it in this message: `AfterEnd`.
 //!     2. The first record of the answer is the SOA of the apex, of class IN: `FirstNotSoa`. Every
@@ -202,6 +205,8 @@ pub struct Reader {
     mode: Mode,
     limits: Limits,
     received: Limits,
+    /// Whether a later message may hold no answer record, as on a stream over TLS or QUIC.
+    padded: bool,
     state: State,
 }
 
@@ -275,7 +280,21 @@ impl Reader {
                 messages: 0,
                 octets: 0,
             },
+            padded: false,
             state: State::Start,
+        }
+    }
+
+    /// The same reader for a padded stream: a later message with no answer record passes check 9,
+    /// in the form of AXFR and in both forms of IXFR, where a primary pads the size of its zone
+    /// (RFC 9103 sections 7.9.1 and 7.10.3). Such a message still counts against the limits of
+    /// messages and octets, so a stream of them ends at a bound. The first message keeps check 9,
+    /// because it must begin with the SOA. A plain stream keeps `Empty`: only a caller that reads
+    /// over TLS or QUIC asks for this.
+    pub fn padded(self) -> Self {
+        Self {
+            padded: true,
+            ..self
         }
     }
 
@@ -323,11 +342,13 @@ impl Reader {
             return Err(TransferError::Authority);
         }
         if parsed.answers.is_empty() {
-            return Err(if first {
-                TransferError::FirstNotSoa
-            } else {
-                TransferError::Empty
-            });
+            return match (first, self.padded) {
+                (true, _) => Err(TransferError::FirstNotSoa),
+                (false, false) => Err(TransferError::Empty),
+                // A later message has a reader only over TCP, TLS or QUIC: over UDP the first
+                // message ends the answer. So the reader waits for the next one.
+                (false, true) => Ok(Step::More(self)),
+            };
         }
 
         let mut ended = false;
