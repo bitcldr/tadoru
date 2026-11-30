@@ -9,7 +9,9 @@
 //! 2. A copy that holds a record that a signer makes (RRSIG, NSEC, NSEC3, DNSKEY or NSEC3PARAM) is
 //!    refused whole. This build has no answer path for the proofs of a signed zone, and a copy
 //!    that served without them gives a validator answers that it reads as bogus. The reader of a
-//!    master file refuses those types too, so such a copy could not be written as a master file.
+//!    zone file refuses those types too. The reader of a copy takes RRSIG, NSEC and DNSKEY in the
+//!    generic form, which the copy of the root holds, and this step refuses them in the copy of a
+//!    secondary.
 //! 3. Each record is held once by its identity: the owner in any case, the type and the data in
 //!    canonical form (RFC 4034 section 6.2). The copy keeps each as the primary sent it, at its own
 //!    lifetime ([`Copy::received`]), and in the zone that it serves each set, one owner and one
@@ -38,9 +40,14 @@
 //! records after them meet the same steps. The strict apply of the tests, `testing::apply_strict`,
 //! takes each difference through the same step, `Records::apply`, so the tests of the differences
 //! that this server sends and the secondary that takes them hold one rule.
+//!
+//! [`RootRecords`] is the copy of the root zone that a local root holds for the walk of the
+//! resolver. It keeps the records that a signer makes and builds no zone, and its sources by
+//! default are [`ROOT_SOURCES`].
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::ops::ControlFlow;
 
 use dns_proto::transfer::Difference;
@@ -54,10 +61,49 @@ use crate::{
 };
 
 mod file;
+mod root;
 mod timers;
 
 pub use file::{COPY_FILE, CopyField, CopyHeader, CopyHeaderError, CopyReadError};
+pub use root::RootRecords;
 pub use timers::{CopyBounds, CopyBoundsError, CopyDeadline, CopyTimers};
+
+/// The servers that offer the root zone by AXFR to anybody (RFC 8806 Appendix A), one IPv4 and one
+/// IPv6 address for each, in the order B, C, D, F, G and K root, then `xfr.cjr.dns.icann.org` and
+/// `xfr.lax.dns.icann.org`. Written on 2026-11-30 from RFC 8806 Appendix B, which checked them in
+/// March 2020, with B root at the addresses of the root hints of 2026-09-24, because it moved
+/// after the RFC. Not yet checked by an AXFR of each address. The manual test of a live copy of
+/// the root does that, and then writes its date here. A local root that names no `primaries`
+/// takes these.
+pub const ROOT_SOURCES: [SocketAddr; 16] = [
+    v4(170, 247, 170, 2),
+    v6([0x2801, 0x1b8, 0x10, 0, 0, 0, 0, 0xb]),
+    v4(192, 33, 4, 12),
+    v6([0x2001, 0x500, 0x2, 0, 0, 0, 0, 0xc]),
+    v4(199, 7, 91, 13),
+    v6([0x2001, 0x500, 0x2d, 0, 0, 0, 0, 0xd]),
+    v4(192, 5, 5, 241),
+    v6([0x2001, 0x500, 0x2f, 0, 0, 0, 0, 0xf]),
+    v4(192, 112, 36, 4),
+    v6([0x2001, 0x500, 0x12, 0, 0, 0, 0, 0xd0d]),
+    v4(193, 0, 14, 129),
+    v6([0x2001, 0x7fd, 0, 0, 0, 0, 0, 0x1]),
+    v4(192, 0, 47, 132),
+    v6([0x2620, 0, 0x2830, 0x202, 0, 0, 0, 0x132]),
+    v4(192, 0, 32, 132),
+    v6([0x2620, 0, 0x2d0, 0x202, 0, 0, 0, 0x132]),
+];
+
+/// The address `a.b.c.d` at port 53.
+const fn v4(a: u8, b: u8, c: u8, d: u8) -> SocketAddr {
+    SocketAddr::new(IpAddr::V4(Ipv4Addr::new(a, b, c, d)), 53)
+}
+
+/// The IPv6 address of `segments` at port 53.
+const fn v6(segments: [u16; 8]) -> SocketAddr {
+    let [a, b, c, d, e, f, g, h] = segments;
+    SocketAddr::new(IpAddr::V6(Ipv6Addr::new(a, b, c, d, e, f, g, h)), 53)
+}
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -125,6 +171,18 @@ pub enum CopyError {
         name: Name<'static>,
         rtype: RecordType,
     },
+    /// A record of NSEC3 or NSEC3PARAM in a copy of the root, the first in canonical order. The
+    /// replies of a copy of the root prove a denial with NSEC alone, and the root is signed with
+    /// NSEC today. The try of a local root names it with the reason `root_nsec3`.
+    #[error(
+        "zone {id}: the copy of the root holds a {rtype} record at {name}, and a copy of the root \
+         proves a denial with NSEC alone"
+    )]
+    RootNsec3 {
+        id: ZoneId,
+        name: Name<'static>,
+        rtype: RecordType,
+    },
     /// A rule of a zone that decides what an answer holds, or a bound of a zone.
     #[error(transparent)]
     Zone(#[from] ZoneError),
@@ -179,22 +237,7 @@ impl Copy {
         apex: Name<'static>,
         records: Vec<Record<'static>>,
     ) -> Result<Self, CopyError> {
-        let foreign = records
-            .iter()
-            .filter(|record| record.class != Class::IN || not_record_data(record.record_type()))
-            .min_by(|one, other| canonical_order(one, other));
-        if let Some(record) = foreign {
-            let (name, rtype) = (record.name.clone(), record.record_type());
-            return Err(match record.class == Class::IN {
-                true => CopyError::NotData { id, name, rtype },
-                false => CopyError::Class {
-                    id,
-                    name,
-                    rtype,
-                    class: record.class,
-                },
-            });
-        }
+        foreign(&id, &records)?;
         let signed = records
             .iter()
             .filter(|record| made_by_a_signer(record.record_type()))
@@ -382,6 +425,28 @@ impl Records {
         self.serial = difference.newer_serial();
         Ok(())
     }
+}
+
+/// Step 1 of a copy: the first record of `records` in canonical order of another class than IN,
+/// or of a type that holds no data of a zone, refuses them.
+fn foreign(id: &ZoneId, records: &[Record<'static>]) -> Result<(), CopyError> {
+    let foreign = records
+        .iter()
+        .filter(|record| record.class != Class::IN || not_record_data(record.record_type()))
+        .min_by(|one, other| canonical_order(one, other));
+    let Some(record) = foreign else {
+        return Ok(());
+    };
+    let (id, name, rtype) = (id.clone(), record.name.clone(), record.record_type());
+    Err(match record.class == Class::IN {
+        true => CopyError::NotData { id, name, rtype },
+        false => CopyError::Class {
+            id,
+            name,
+            rtype,
+            class: record.class,
+        },
+    })
 }
 
 /// `records` in canonical order (RFC 4034 section 6.3): by owner, then type, then data.

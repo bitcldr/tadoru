@@ -688,8 +688,10 @@ impl<'a> Files<'a> {
     /// The text of the copy of a secondary, `secondary.zone`: one file, at most `text_limit`
     /// octets, the bound of the text of a copy. Its generic form of RFC 3597 reads as the wire
     /// reader reads the octets: opaque where a type with a variant does not read, and with no rule
-    /// of the type, so a record that the primary sent reads back as itself, byte for byte. A zone
-    /// file keeps the rules of its types.
+    /// of the type, so a record that the primary sent reads back as itself, byte for byte. It
+    /// also takes RRSIG, NSEC and DNSKEY in the generic form, which the copy of the root holds.
+    /// NSEC3, NSEC3PARAM and the text form of a signer type stay refused here. A zone file keeps
+    /// the rules of its types, and refuses every type that a signer makes.
     pub(crate) fn for_copy(text: &'a str, text_limit: usize) -> Self {
         Self {
             text_limit,
@@ -1362,11 +1364,20 @@ impl<'a> Reader<'_, 'a, '_> {
         })?;
         // OPT and the types 128 to 255 are no data of a record, and a signer makes the DNSSEC types
         // of `SIGNED`. Neither is a type that this build lacks, so each refusal names its
-        // own reason. The type word decides, so `TYPE46 \# ...` is refused as RRSIG is.
+        // own reason. The type word decides, so in a zone file `TYPE46 \# ...` is refused as
+        // RRSIG is. A copy takes RRSIG, NSEC and DNSKEY in the generic form, below.
         if not_record_data(rtype) {
             return Err(refuse(Problem::NotRecordData { rtype }));
         }
-        if SIGNED.contains(&rtype) {
+        // The copy of the root keeps the RRSIG, NSEC and DNSKEY records of its source, and its
+        // writer puts each in the generic form, so the reader of a copy takes those three there.
+        let copied_signer = self.files.copy
+            && matches!(
+                rtype,
+                RecordType::RRSIG | RecordType::NSEC | RecordType::DNSKEY
+            )
+            && rest.first().is_some_and(generic);
+        if SIGNED.contains(&rtype) && !copied_signer {
             return Err(refuse(Problem::SignedType { rtype }));
         }
         if entry.off && rtype == RecordType::SOA {

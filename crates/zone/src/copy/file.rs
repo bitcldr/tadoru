@@ -18,9 +18,12 @@
 //! The data is the text form of [`Zone::master_line`] where that line reads back into the same
 //! record and is no longer than the generic form of RFC 3597 section 5, `\# <length> <hex>`. Else
 //! it is the generic form: a copy holds what its primary sent, such as an HINFO of one string or a
-//! TLSA with an empty hash, which no text form holds. The reader of a copy ([`Copy::read`]) reads
-//! the generic form as the wire reader reads the octets, so each record reads back as itself,
-//! byte for byte, and builds the copy again by the rules of a copy, not by those of a zone file.
+//! TLSA with an empty hash, which no text form holds. A record of a type that a signer makes,
+//! which the copy of the root holds ([`RootRecords`]), is always in the generic form, because a
+//! zone file never holds those types. The reader of a copy ([`Copy::read`],
+//! [`RootRecords::read`]) reads the generic form as the wire reader reads the octets, so each
+//! record reads back as itself, byte for byte, and as the variant of its type, such as
+//! `RData::Rrsig`. It builds the copy again by the rules of a copy, not by those of a zone file.
 //! Each line is then at most [`Copy::MAX_LINE`] octets, and the text at most [`Copy::MAX_TEXT`],
 //! the bound that the writer and the reader of the file share. Pure: `zone-store` writes the file
 //! and reads it.
@@ -31,12 +34,12 @@ use std::time::SystemTime;
 use dns_proto::{Name, Record, Serial};
 
 use super::timers::{moment, whole_seconds};
-use super::{Copy, CopyError};
+use super::{Copy, CopyError, RootRecords};
 use crate::civil::{moment_of, moment_text};
 use crate::export::write_generic;
 use crate::master::{self, Files};
 use crate::record_line::is_record;
-use crate::{Zone, ZoneError, ZoneId, canonical_order, read_line};
+use crate::{Zone, ZoneError, ZoneId, canonical_order, made_by_a_signer, read_line};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -227,21 +230,8 @@ impl Copy {
         transferred: SystemTime,
         expires: SystemTime,
     ) -> String {
-        let header = CopyHeader {
-            serial: self.zone.soa.serial,
-            from,
-            transferred: moment(whole_seconds(transferred)),
-            expires: moment(whole_seconds(expires)),
-        };
-        let mut records: Vec<_> = self.received().collect();
-        records.sort_by(|one, other| canonical_order(one, other));
-        records
-            .into_iter()
-            .fold(header.to_text(), |mut text, record| {
-                text.push_str(&line_of(record));
-                text.push('\n');
-                text
-            })
+        let header = header_of(self.zone.soa.serial, from, transferred, expires);
+        text_of(&header, self.received())
     }
 
     /// The copy of the zone `id` at `apex` that `text`, the text of a `secondary.zone`, holds, with
@@ -254,37 +244,115 @@ impl Copy {
         apex: Name<'static>,
         text: &str,
     ) -> Result<(CopyHeader, Self), CopyReadError> {
-        let header = CopyHeader::read(text)?;
-        let limit = usize::try_from(Self::MAX_TEXT).unwrap_or(usize::MAX);
-        let file = master::read_files(&Files::for_copy(text, limit), &apex).map_err(|in_file| {
-            CopyReadError::Line(ZoneError::Line {
-                id: id.clone(),
-                file: COPY_FILE.to_owned(),
-                line: in_file.refused.line,
-                problem: in_file.refused.problem,
-            })
-        })?;
-        if !file.anames.is_empty() || !file.off.is_empty() {
-            return Err(CopyReadError::NotTransferred);
-        }
-        let copy = Self::whole(id, apex, file.records)?;
-        let soa = copy.zone.soa.serial;
-        if soa != header.serial {
-            return Err(CopyReadError::Serial {
-                header: header.serial,
-                soa,
-            });
-        }
+        let (header, records) = records_of(&id, &apex, text)?;
+        let copy = Self::whole(id, apex, records)?;
+        same_serial(&header, copy.zone.soa.serial)?;
         Ok((header, copy))
     }
 }
 
-/// The line of `record` in the text of a copy, with no line end: the line of [`Zone::master_line`]
-/// where it reads back into the same record, case and lifetime included, and is no longer than the
-/// generic form; else the owner, the lifetime, the class and the type with the data in the generic
-/// form, which the reader of a copy reads back as the same octets.
+impl RootRecords {
+    /// The text of `secondary.zone` for this copy of the root, as [`Copy::to_text`] writes the
+    /// text of a copy: the header lines, then the line of each record in canonical order, each
+    /// record that a signer makes in the generic form. At most [`Copy::MAX_TEXT`] octets, because
+    /// the copy holds at most [`MAX_RECORDS`](crate::MAX_RECORDS) records.
+    pub fn to_text(
+        &self,
+        from: SocketAddr,
+        transferred: SystemTime,
+        expires: SystemTime,
+    ) -> String {
+        let header = header_of(self.serial(), from, transferred, expires);
+        text_of(&header, self.received())
+    }
+
+    /// The copy of the root of the zone `id` that `text`, the text of a `secondary.zone`, holds,
+    /// with its header, as [`Copy::read`] reads a copy, by the rules of [`RootRecords::whole`].
+    /// The records that a signer makes read back from the generic form as the variants of their
+    /// types. The serial of the header must be that of the SOA record.
+    pub fn read(id: ZoneId, text: &str) -> Result<(CopyHeader, Self), CopyReadError> {
+        let (header, records) = records_of(&id, &Name::root(), text)?;
+        let copy = Self::whole(id, records)?;
+        same_serial(&header, copy.serial())?;
+        Ok((header, copy))
+    }
+}
+
+/// The header of a copy at `serial`, each time in whole seconds.
+fn header_of(
+    serial: Serial,
+    from: SocketAddr,
+    transferred: SystemTime,
+    expires: SystemTime,
+) -> CopyHeader {
+    CopyHeader {
+        serial,
+        from,
+        transferred: moment(whole_seconds(transferred)),
+        expires: moment(whole_seconds(expires)),
+    }
+}
+
+/// The text of a copy: the lines of `header`, then the line of each of `records` in canonical
+/// order, each ended by a line feed.
+fn text_of<'r>(header: &CopyHeader, records: impl Iterator<Item = &'r Record<'static>>) -> String {
+    let mut records: Vec<_> = records.collect();
+    records.sort_by(|one, other| canonical_order(one, other));
+    records
+        .into_iter()
+        .fold(header.to_text(), |mut text, record| {
+            text.push_str(&line_of(record));
+            text.push('\n');
+            text
+        })
+}
+
+/// The header of `text`, the text of a `secondary.zone` of the zone `id` at `apex`, and its
+/// records as the reader of a copy reads them, before any rule of a copy.
+fn records_of(
+    id: &ZoneId,
+    apex: &Name<'static>,
+    text: &str,
+) -> Result<(CopyHeader, Vec<Record<'static>>), CopyReadError> {
+    let header = CopyHeader::read(text)?;
+    let limit = usize::try_from(Copy::MAX_TEXT).unwrap_or(usize::MAX);
+    let file = master::read_files(&Files::for_copy(text, limit), apex).map_err(|in_file| {
+        CopyReadError::Line(ZoneError::Line {
+            id: id.clone(),
+            file: COPY_FILE.to_owned(),
+            line: in_file.refused.line,
+            problem: in_file.refused.problem,
+        })
+    })?;
+    if !file.anames.is_empty() || !file.off.is_empty() {
+        return Err(CopyReadError::NotTransferred);
+    }
+    Ok((header, file.records))
+}
+
+/// Refuses a copy whose SOA record holds another serial, `soa`, than its header.
+fn same_serial(header: &CopyHeader, soa: Serial) -> Result<(), CopyReadError> {
+    match soa == header.serial {
+        true => Ok(()),
+        false => Err(CopyReadError::Serial {
+            header: header.serial,
+            soa,
+        }),
+    }
+}
+
+/// The line of `record` in the text of a copy, with no line end: for a type that a signer makes,
+/// the owner, the lifetime, the class and the type with the data in the generic form, which the
+/// reader of a copy reads back as the same octets. For any other type, the line of
+/// [`Zone::master_line`] where it reads back into the same record, case and lifetime included,
+/// and is no longer than the generic form; else the generic form.
 fn line_of(record: &Record<'_>) -> String {
     let generic = generic_line(record);
+    // A guard: no text form of a signer type reads back, so the test below would fall back to
+    // the generic form anyway. This says the rule, and skips the work of the text form.
+    if made_by_a_signer(record.record_type()) {
+        return generic;
+    }
     let text = Zone::master_line(record);
     let reads_back = || read_line(&text).is_ok_and(|read| is_record(&read, record));
     match text.len() <= generic.len() && reads_back() {
