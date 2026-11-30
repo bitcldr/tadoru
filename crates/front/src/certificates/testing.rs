@@ -6,11 +6,14 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tls");
+const FIXTURES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tadoru/tests/fixtures/tls"
+);
 
 /// A file that `make.sh` wrote. The script runs once per test run, into a directory that is
 /// read into memory and deleted, because a key in the repository trips the secret scanner.
-pub(crate) fn fixture(name: &str) -> Vec<u8> {
+pub fn fixture(name: &str) -> Vec<u8> {
     static MADE: std::sync::OnceLock<std::collections::HashMap<String, Vec<u8>>> =
         std::sync::OnceLock::new();
     let made = MADE.get_or_init(|| {
@@ -41,7 +44,7 @@ pub(crate) fn fixture(name: &str) -> Vec<u8> {
 
 /// Write `text` under `dir` with `mode`. A checkout leaves a key readable by everybody, so
 /// every test places its own copy.
-pub(crate) fn placed(dir: &Path, name: &str, text: &[u8], mode: u32) -> PathBuf {
+pub fn placed(dir: &Path, name: &str, text: &[u8], mode: u32) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, text).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();

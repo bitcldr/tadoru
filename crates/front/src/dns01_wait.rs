@@ -25,12 +25,12 @@ use resolver::upstream::{UpstreamAddress, UpstreamProtocol};
 const PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// The name servers of a zone, from the configuration that runs and through `service`.
-pub fn name_servers(service: DnsService, live: Arc<config::Live>) -> Arc<NameServers> {
+pub(crate) fn name_servers(service: DnsService, live: Arc<config::Live>) -> Arc<NameServers> {
     Arc::new(NameServers { service, live })
 }
 
 /// The name servers of the zones of the configuration that runs, looked up through `service`.
-pub struct NameServers {
+pub(crate) struct NameServers {
     service: DnsService,
     live: Arc<config::Live>,
 }
@@ -137,7 +137,7 @@ pub struct Shared {
 
 /// The probe of one address on `port`, 53 where the server runs, through a client with the
 /// outbound rules of the revision that runs when the probe goes, and with `shared`.
-pub fn probe(live: Arc<config::Live>, shared: Shared, port: u16) -> Arc<dyn Dns01Probe> {
+pub(crate) fn probe(live: Arc<config::Live>, shared: Shared, port: u16) -> Arc<dyn Dns01Probe> {
     Arc::new(probe_with(
         move || {
             let snapshot = live.snapshot();

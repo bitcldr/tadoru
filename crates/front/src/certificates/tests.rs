@@ -751,7 +751,7 @@ fn a_refusal_of_the_password_says_how_to_set_it() {
     // so the hint would send the operator the wrong way.
     let two = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../crates/cert-files/testdata/pkcs12/two-passwords.p12"
+        "/../cert-files/testdata/pkcs12/two-passwords.p12"
     ))
     .unwrap();
     let placed_two = placed(dir.path(), "two.p12", &two, 0o600);

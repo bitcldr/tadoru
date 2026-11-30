@@ -277,8 +277,9 @@ fn no_test_binds_a_fixed_port() {
     let root = root();
     let paths = sources(&root);
     assert!(
-        paths.contains(&PathBuf::from("tadoru/src/listeners.rs")),
-        "the list of Rust files lacks tadoru/src/listeners.rs, so the scan would pass over nothing"
+        paths.contains(&PathBuf::from("crates/front/src/listeners.rs")),
+        "the list of Rust files lacks crates/front/src/listeners.rs, so the scan would pass over \
+         nothing"
     );
     let mut found = Vec::new();
     for path in paths {
@@ -326,8 +327,8 @@ fn the_matcher_reads_binds_and_nothing_else() {
     ] {
         for path in [
             "tadoru/tests/start.rs",
-            "tadoru/src/listeners/tests/doors.rs",
-            "tadoru/src/listeners/testing.rs",
+            "crates/front/src/listeners/tests/doors.rs",
+            "crates/front/src/listeners/testing.rs",
             "crates/config/tests/regressions.rs",
             "crates/api/src/tests.rs",
         ] {

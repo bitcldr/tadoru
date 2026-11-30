@@ -2,7 +2,7 @@
 //! its module had in the binary, `tadoru::aname` for one, so the filters of `TADORU_LOG` and the
 //! log ring still match the event after the module moves to another crate, whose default target
 //! would be its own name. The scan reads each file of `crates/tasks/src/`, and each production file
-//! of the modules of `KNOT` in `tadoru/src/`, whose constant is the path of the module there. It
+//! of `crates/front/src/`, whose constant is the path that its module had in the binary. It
 //! refuses an event that names no target, an event whose target is not a constant of the file, and
 //! a constant outside `tadoru::`.
 
@@ -28,8 +28,8 @@ const MACROS: [&str; 12] = [
 ];
 
 /// The modules of the knot of the listeners: the listeners with their certificates and secrets,
-/// the update check and the glue of ACME. Each is in `tadoru/src/` or in `crates/front/src/`, and
-/// names the target of its path in the binary in either place, so a move changes no target.
+/// the update check and the glue of ACME. Each is in `crates/front/src/`, and names the target of
+/// the path that it had in the binary, so the move changed no target.
 const KNOT: [&str; 8] = [
     "listeners",
     "certificates",
@@ -234,20 +234,21 @@ fn each_event_of_a_task_names_a_target_in_tadoru() {
 }
 
 /// Each event of the production code of the knot names the constant `TARGET`, whose value is the
-/// path of its module in the binary. The scan reads each module of `KNOT` where it is, and every
-/// file of `crates/front/src/`, its root among them. Break: drop `target: TARGET` from an event of
-/// `tadoru/src/secrets/routes.rs` or of `crates/front/src/release_check/task.rs`, or give its
-/// constant another value, and this fails.
+/// path of its module in the binary. The scan reads each module of `KNOT` in `crates/front/src/`,
+/// and every other file there, its root among them. Break: drop `target: TARGET` from an event of
+/// `crates/front/src/secrets/routes.rs` or of `crates/front/src/release_check/task.rs`, or give
+/// its constant another value, and this fails.
 #[test]
 fn each_event_of_the_knot_names_the_target_of_its_module() {
     let front = crate_dir().join("../crates/front/src");
     let mut found = Vec::new();
     let mut read = 0;
     for module in KNOT {
-        let src = [crate_dir().join("src"), front.clone()]
-            .into_iter()
-            .find(|src| src.join(format!("{module}.rs")).is_file())
-            .unwrap_or_else(|| panic!("the module {module} is in neither crate"));
+        let src = front.clone();
+        assert!(
+            src.join(format!("{module}.rs")).is_file(),
+            "the module {module} is not in crates/front/src"
+        );
         let mut paths = vec![src.join(format!("{module}.rs"))];
         sources(&src.join(module), &mut paths);
         for path in paths {

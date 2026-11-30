@@ -569,6 +569,40 @@ fn a_reader_runs_only_while_its_generation_holds() {
     assert_eq!(book.while_current(SECRET, 1, |_| ()), Some(()));
 }
 
+/// The log under `run`, at `info`, through the text or the JSON form of `tracing-subscriber`, which
+/// print each field of each event and of its spans. A second subscriber is registered first and
+/// never goes, so a line that a thread of another test met first is not read as never wanted.
+fn logged_as(format: config::LogFormat, run: impl FnOnce()) -> String {
+    #[derive(Clone, Default)]
+    struct Kept(std::sync::Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Kept {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    static BESIDE: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
+        tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
+    });
+    std::sync::LazyLock::force(&BESIDE);
+    let kept = Kept::default();
+    let sink = kept.clone();
+    let builder = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .with_writer(move || sink.clone());
+    let dispatch = match format {
+        config::LogFormat::Json => tracing::Dispatch::new(builder.json().finish()),
+        config::LogFormat::Text => tracing::Dispatch::new(builder.finish()),
+    };
+    tracing::dispatcher::with_default(&dispatch, run);
+    let bytes = kept.0.lock().unwrap().clone();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// A value with a marker, through every way a change can fail or end, is in no answer and no log
 /// line, and a file with a marker is in no line of the start.
 /// Break: put the value in the text of an answer or a log line.
@@ -579,7 +613,7 @@ fn no_answer_and_no_log_line_holds_a_value() {
         let dir = tempfile::tempdir().unwrap();
         put(dir.path(), format!("{MARKER}\n").as_bytes(), 0o600);
         let mut answers = Vec::new();
-        let said = crate::logging::logged_as(format, || {
+        let said = logged_as(format, || {
             // The blocking threads of the file work log through the same capture, so a line
             // written there is seen too.
             let dispatch = tracing::dispatcher::get_default(Clone::clone);

@@ -20,7 +20,7 @@ use crate::listeners::Listeners;
 const TARGET: &str = "tadoru::renewal";
 
 /// The ACME tree of this node, and the signal that wakes the task when a revision is published.
-pub(crate) struct Renewal {
+pub struct Renewal {
     store: acme::store::Store,
     wake: Arc<Notify>,
     /// The version of this build, which the client of ACME names in its user agent.
@@ -30,7 +30,7 @@ pub(crate) struct Renewal {
 impl Renewal {
     /// The renewal of the node whose state root is `state_root`, for a build of the version
     /// `version`. Nothing runs until [`Renewal::spawn`].
-    pub(crate) fn new(state_root: &std::path::Path, version: &'static str) -> Self {
+    pub fn new(state_root: &std::path::Path, version: &'static str) -> Self {
         Self {
             store: acme::store::Store::new(state_root),
             wake: Arc::default(),
@@ -42,7 +42,7 @@ impl Renewal {
     ///
     /// The certificate of `pki/acme/` serves at once, at a start and at a revision back to the same
     /// ACME entries. Without this, every handshake fails until an order finishes.
-    pub(crate) fn after_commit(&self, listeners: &Listeners, node: &config::Node) {
+    pub fn after_commit(&self, listeners: &Listeners, node: &config::Node) {
         if listeners.serve_stored(node, &self.store) {
             tracing::info!(target: TARGET, "the stored ACME certificate serves");
         }
@@ -52,7 +52,7 @@ impl Renewal {
     /// nothing while the source of the certificate is files. Its records of DNS-01 go to
     /// `manager`, the name servers of a zone come through `service`, and the probes of the wait
     /// take `shared` from the other clients of the run.
-    pub(crate) fn spawn(
+    pub fn spawn(
         &self,
         runtime: &tokio::runtime::Handle,
         listeners: &Arc<Listeners>,

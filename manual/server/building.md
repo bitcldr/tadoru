@@ -94,8 +94,9 @@ first and the third starts with `the console in "<directory>":`, so it says whic
 | `"…" is an empty directory, and no console build writes one`           | A directory was emptied, or removed while the build read it. Run `just build-console` again |
 | `csp-hashes.json: "script-src" is not empty, …`                        | A page holds an inline script, which the policy of the server refuses                 |
 
-`cargo test -p tadoru --features console` adds the tests that need the console: each style inside a page must have its
-hash in the policy, and the binary must hold the files of the console.
+`cargo test -p tadoru --features console` and `cargo test -p front --features console` add the tests that need the
+console: each style inside a page must have its hash in the policy, the binary must hold the files of the console, and
+the door of the console must serve them.
 
 ## With just
 

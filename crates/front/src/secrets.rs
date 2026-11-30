@@ -11,7 +11,7 @@
 //! process. The drop of [`Secret`] wipes a value that the process lets go.
 
 mod files;
-pub(crate) mod routes;
+pub mod routes;
 
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -21,14 +21,14 @@ use tadoru_core::{
 };
 use tokio::sync::{mpsc, oneshot};
 
-pub(crate) use files::Files;
+pub use files::Files;
 use files::Opened;
 
 // `tadoru secret` with the server stopped writes through the same files, and words their
 // results (`cli/secret.rs`).
-#[cfg(test)]
-pub(crate) use files::hooks::{INJECTED, When};
-pub(crate) use files::{Cause, Failed, Held, Outcome, Step};
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use files::hooks::{INJECTED, When};
+pub use files::{Cause, Failed, Held, Outcome, Step};
 #[cfg(test)]
 pub(crate) use tests::Hooks;
 
@@ -41,20 +41,20 @@ const WAITING: usize = 8;
 
 /// One name in the book: what it holds, and its generation.
 #[derive(Clone, Debug)]
-pub(crate) struct Entry {
+pub struct Entry {
     /// Moved by each committed change of this name alone, from 0 at each start.
     pub(crate) generation: u64,
-    pub(crate) held: Held,
+    pub held: Held,
 }
 
 /// Each name of [`NodeSecret::ALL`], with its entry.
 #[derive(Clone, Debug)]
-pub(crate) struct Book {
+pub struct Book {
     entries: [Entry; NodeSecret::ALL.len()],
 }
 
 impl Book {
-    pub(crate) fn entry(&self, secret: NodeSecret) -> &Entry {
+    pub fn entry(&self, secret: NodeSecret) -> &Entry {
         &self.entries[secret.index()]
     }
 
@@ -78,17 +78,17 @@ impl Book {
 /// the write lock alone, with no other lock and no file work under it, only to put the next book in
 /// place. So no change of a secret comes between the check of a generation and the publish that it
 /// guards.
-pub(crate) struct SecretBook(RwLock<Arc<Book>>);
+pub struct SecretBook(RwLock<Arc<Book>>);
 
 impl SecretBook {
     /// The book that [`open`] read, behind its lock, for the secret task and for each reader.
-    pub(crate) fn new(book: Book) -> Self {
+    pub fn new(book: Book) -> Self {
         Self(RwLock::new(Arc::new(book)))
     }
 
     /// A book where no secret is set, for a test that reads no secret.
-    #[cfg(test)]
-    pub(crate) fn unset() -> Arc<Self> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn unset() -> Arc<Self> {
         Arc::new(Self::new(Book {
             entries: NodeSecret::ALL.map(|_| Entry {
                 generation: 0,
@@ -104,7 +104,7 @@ impl SecretBook {
     }
 
     /// The book of now.
-    pub(crate) fn load(&self) -> Arc<Book> {
+    pub fn load(&self) -> Arc<Book> {
         Arc::clone(&self.0.read().unwrap_or_else(PoisonError::into_inner))
     }
 
@@ -227,14 +227,14 @@ enum Readers {
 /// The proxy of the revision in force, as its password meets it: the kind of `outbound_proxy`, and
 /// whether `outbound_proxy_user` is set. With no user, no request reads the password.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RunningProxy {
-    pub(crate) kind: ProxyKind,
+pub struct RunningProxy {
+    pub kind: ProxyKind,
     pub(crate) user: bool,
 }
 
 impl RunningProxy {
     /// The proxy of `routes`, or `None` where they set none.
-    pub(crate) fn of(routes: &tadoru_core::Routes) -> Option<Self> {
+    pub fn of(routes: &tadoru_core::Routes) -> Option<Self> {
         routes.proxy().map(|proxy| Self {
             kind: proxy.kind(),
             user: routes.user().is_some(),
@@ -245,9 +245,9 @@ impl RunningProxy {
 /// The listeners and the configuration in force, which the try and the reload of the password of
 /// a PKCS #12 file read.
 #[derive(Clone)]
-pub(crate) struct Certificate {
-    pub(crate) listeners: Arc<crate::listeners::Listeners>,
-    pub(crate) live: Arc<config::Live>,
+pub struct Certificate {
+    pub listeners: Arc<crate::listeners::Listeners>,
+    pub live: Arc<config::Live>,
 }
 
 impl Readers {
@@ -442,7 +442,7 @@ fn answer(reload: Reload, synced: Result<(), Failed>) -> Done {
 /// Read the secrets at a start, under the owner lock and before the first revision applies: each
 /// temporary file of a stopped write removed, and each unreadable secret warned about. Nothing here
 /// stops the start.
-pub(crate) fn open(files: &Files) -> Book {
+pub fn open(files: &Files) -> Book {
     let Opened {
         held,
         removed,
@@ -475,7 +475,7 @@ pub(crate) fn open(files: &Files) -> Book {
 
 /// The handle of the task that sends it changes and reads the book.
 #[derive(Clone)]
-pub(crate) struct Secrets {
+pub struct Secrets {
     asks: mpsc::Sender<Ask>,
     book: Arc<SecretBook>,
 }
@@ -513,7 +513,7 @@ impl Secrets {
 }
 
 /// The stop of the task, which the start holds.
-pub(crate) struct Stopper {
+pub struct Stopper {
     stop: oneshot::Sender<()>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -522,7 +522,7 @@ impl Stopper {
     /// Refuse every change that waits or comes, let the change in progress finish its file work,
     /// and end the task. The start awaits it before the runtime stops and before the owner lock
     /// goes, so no file work of a secret outlives the server.
-    pub(crate) async fn stop(self) {
+    pub async fn stop(self) {
         let _ = self.stop.send(());
         if let Err(error) = self.task.await {
             tracing::error!(target: TARGET, error = %crate::ended(&error), "the secret task did not stop cleanly");
@@ -532,7 +532,7 @@ impl Stopper {
 
 /// Start the task over the book that [`open`] read: the handle, the stop, and the problems of the
 /// health, which the task keeps current.
-pub(crate) fn spawn(
+pub fn spawn(
     runtime: &tokio::runtime::Handle,
     files: Files,
     book: Arc<SecretBook>,

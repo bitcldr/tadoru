@@ -1,6 +1,6 @@
 //! The edges of the `front` crate. Only the binary names it, so no crate under the binary can
-//! reach it and no cycle can form. It can name `tasks`, in `[dependencies]` and
-//! `[dev-dependencies]` alone, and none of the crates of the commands, the log, the exporter and
+//! reach it and no cycle can form. It names `tasks` in exactly `[dependencies]` and
+//! `[dev-dependencies]`, and none of the crates of the commands, the log, the exporter and
 //! the zones outside `[dev-dependencies]`. No table that a shipped build reads turns on its feature
 //! `test-support`, whose fixtures only tests use: not by the feature itself, not by another feature
 //! of `front` that reaches it, and not by the default features. The same holds for `test-support`
@@ -405,14 +405,21 @@ fn the_walk_reads_the_members_of_the_workspace() {
 }
 
 /// The manifest of `front` names none of the refused crates outside the dev table, and `tasks` in
-/// no build table. No feature of it but `test-support` turns on `test-support`, of `front` or of
-/// `tasks`, and no edge to `tasks` outside the dev table turns on the fixtures of `tasks`. Break:
-/// add `clap.workspace = true` to `[dependencies]` of `crates/front/Cargo.toml`, `tasks` to its
-/// `[build-dependencies]`, or `default = ["test-support"]` to its features, and this fails.
+/// exactly the normal and the dev table. No feature of it but `test-support` turns on
+/// `test-support`, of `front` or of `tasks`, and no edge to `tasks` outside the dev table turns on
+/// the fixtures of `tasks`. Break: add `clap.workspace = true` to `[dependencies]` of
+/// `crates/front/Cargo.toml`, `tasks` to its `[build-dependencies]`, drop `tasks` from its
+/// `[dependencies]`, or add `default = ["test-support"]` to its features, and this fails.
 #[test]
 fn front_names_none_of_the_refused_crates() {
     let directory = root().join("crates/front");
     let manifest = std::fs::read_to_string(directory.join("Cargo.toml")).unwrap();
+    let tasks: Vec<Table> = edges(&manifest, WORKSPACE, &directory)
+        .into_iter()
+        .filter(|edge| edge.package == "tasks")
+        .map(|edge| edge.table)
+        .collect();
+    assert_eq!(tasks, [Table::Normal, Table::Dev], "front names tasks");
     let mut bad = refusals(&manifest, WORKSPACE, &directory);
     let of_tasks = features_of_tasks();
     bad.extend(own_feature_refusals(

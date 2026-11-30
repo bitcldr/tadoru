@@ -11,15 +11,15 @@ use super::*;
 use config::{Node, Server, Snapshot};
 use tadoru_core::UnixSeconds;
 
-pub(super) mod free_port;
+pub(crate) mod free_port;
 
-pub(crate) use free_port::free_address;
+pub use free_port::free_address;
 
 impl Listeners {
     /// The two parts of the preflight that this set runs, in the order of `Reload::bind_for`:
     /// the certificate of `loaded`, then the bind. The metadata of the read is that of the
     /// paths now.
-    pub(crate) fn bind_for(
+    pub fn bind_for(
         &self,
         snapshot: &Snapshot,
         loaded: Option<certificates::Loaded>,
@@ -43,12 +43,12 @@ impl Listeners {
 ///
 /// Built through the validating path, so the addresses go through the same
 /// checks a file's would.
-pub(crate) fn listening_on(revision: u64, addresses: &[SocketAddr]) -> Snapshot {
+pub fn listening_on(revision: u64, addresses: &[SocketAddr]) -> Snapshot {
     listening_with(revision, addresses, 1)
 }
 
 /// The same, with `workers` UDP workers for each address.
-pub(crate) fn listening_with(revision: u64, addresses: &[SocketAddr], workers: u32) -> Snapshot {
+pub fn listening_with(revision: u64, addresses: &[SocketAddr], workers: u32) -> Snapshot {
     let listen = addresses
         .iter()
         .map(|address| format!("\"{address}\""))
@@ -71,7 +71,7 @@ pub(crate) fn listening_with(revision: u64, addresses: &[SocketAddr], workers: u
 }
 
 /// The certificate files of `snapshot`, loaded and judged the way the preflight does it.
-pub(crate) fn loaded(snapshot: &Snapshot) -> Option<certificates::Loaded> {
+pub fn loaded(snapshot: &Snapshot) -> Option<certificates::Loaded> {
     snapshot
         .node
         .tls_files()
@@ -79,10 +79,10 @@ pub(crate) fn loaded(snapshot: &Snapshot) -> Option<certificates::Loaded> {
 }
 
 /// A self-signed certificate for `dns.example.test` and its key, made in memory.
-pub(crate) struct Made {
-    pub(crate) chain: String,
-    pub(crate) key: String,
-    pub(crate) leaf: rustls::pki_types::CertificateDer<'static>,
+pub struct Made {
+    pub chain: String,
+    pub key: String,
+    pub leaf: rustls::pki_types::CertificateDer<'static>,
 }
 
 /// Two certificates, so a test can swap one for the other.
@@ -91,7 +91,7 @@ pub(crate) struct Made {
 /// copy of a socket that a parallel test binds at that moment. The other test then finds
 /// the port it gave back still held until the process ends. Found by the tests of the
 /// listeners, which failed nearly every run beside a test that ran `make.sh`.
-pub(crate) fn made(which: usize) -> &'static Made {
+pub fn made(which: usize) -> &'static Made {
     static MADE: std::sync::OnceLock<Vec<Made>> = std::sync::OnceLock::new();
     let all = MADE.get_or_init(|| {
         (0..2)
@@ -112,7 +112,7 @@ pub(crate) fn made(which: usize) -> &'static Made {
 }
 
 /// Place certificate `which` and its key at the modes certbot leaves.
-pub(crate) fn placed_pair(
+pub fn placed_pair(
     dir: &std::path::Path,
     which: usize,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -124,12 +124,12 @@ pub(crate) fn placed_pair(
 }
 
 /// A token of the account that [`api_state`] makes.
-pub(crate) const TOKEN: &str =
+pub const TOKEN: &str =
     "testtoken.00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
 /// The state of an API whose one account holds [`TOKEN`], as the start builds it with nothing
 /// behind the optional parts.
-pub(crate) fn api_state() -> (tempfile::TempDir, api::ApiState) {
+pub fn api_state() -> (tempfile::TempDir, api::ApiState) {
     let dir = tempfile::tempdir().unwrap();
     let decided = |name: &str| config::Decided {
         path: dir.path().join(name),
@@ -217,7 +217,7 @@ pub(crate) fn api_state() -> (tempfile::TempDir, api::ApiState) {
 
 /// A snapshot with one plain address, these doors of the API and of the console, and the two
 /// certificate files.
-pub(crate) fn serving_doors(
+pub fn serving_doors(
     revision: u64,
     plain: SocketAddr,
     api: &[SocketAddr],
@@ -255,7 +255,7 @@ pub(crate) fn serving_doors(
 
 /// A TLS connection to a door at `address`, over HTTP/1.1, by a client that trusts both
 /// certificates of [`made`]. `None` where the door is not there or the handshake failed.
-pub(crate) async fn door_connection(
+pub async fn door_connection(
     address: SocketAddr,
 ) -> Option<tokio_rustls::client::TlsStream<tokio::net::TcpStream>> {
     let mut roots = rustls::RootCertStore::empty();
@@ -284,7 +284,7 @@ pub(crate) async fn door_connection(
 
 /// The status of `GET /api/server` with [`TOKEN`] through the door at `address`, and the leaf
 /// that the handshake met.
-pub(crate) async fn read_server(
+pub async fn read_server(
     address: SocketAddr,
 ) -> Option<(http::StatusCode, rustls::pki_types::CertificateDer<'static>)> {
     read_path(address, "/api/server")
@@ -294,7 +294,7 @@ pub(crate) async fn read_server(
 
 /// The head of the answer of a door at `address` to a GET of `path` with a token, and the
 /// leaf that the door showed.
-pub(crate) async fn read_path(
+pub async fn read_path(
     address: SocketAddr,
     path: &str,
 ) -> Option<(
@@ -325,11 +325,11 @@ pub(crate) async fn read_path(
 
 #[cfg(target_os = "linux")]
 /// Set to `1` where the tests of a device must run, as in CI: a skip then fails.
-pub(crate) const REQUIRE: &str = "TADORU_REQUIRE_DEVICE_TESTS";
+pub const REQUIRE: &str = "TADORU_REQUIRE_DEVICE_TESTS";
 
 #[cfg(target_os = "linux")]
 /// Skip a test with `why`, or fail it where [`REQUIRE`] is set.
-pub(crate) fn skip(test: &str, why: &str) {
+pub fn skip(test: &str, why: &str) {
     assert!(
         std::env::var_os(REQUIRE).is_none(),
         "{test} cannot run: {why}, and {REQUIRE} is set"
@@ -342,7 +342,7 @@ pub(crate) fn skip(test: &str, why: &str) {
 #[cfg(target_os = "linux")]
 /// Whether this kernel gives a socket the device `lo` for a process with no capability. Where it
 /// refuses, as Linux 5.6 does, the test skips, and fails where [`REQUIRE`] is set.
-pub(crate) fn devices_bind(test: &str) -> bool {
+pub fn devices_bind(test: &str) -> bool {
     let probe = tadoru_core::ListenEntry::new(
         SocketAddr::from(([127, 0, 0, 1], 0)),
         Some(tadoru_core::Device::new("lo").unwrap()),

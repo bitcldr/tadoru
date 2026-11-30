@@ -27,7 +27,7 @@ const TARGET: &str = "tadoru::outbound_ways";
 
 /// The handles of the run, which every caller of the connector reads.
 #[derive(Clone)]
-pub(crate) struct Ways {
+pub struct Ways {
     /// The routes of the revision in force.
     routes: Arc<ArcSwap<Routes>>,
     /// The password as the store holds it now, for the warning of a commit.
@@ -41,7 +41,7 @@ pub(crate) struct Ways {
 impl Ways {
     /// The handles with `held`, the password as the store holds it, and the routes of no proxy,
     /// which the first commit of a revision replaces before any request starts.
-    pub(crate) fn new(held: &Held) -> Self {
+    pub fn new(held: &Held) -> Self {
         let password = credential(held);
         Self {
             routes: Arc::new(ArcSwap::from_pointee(Routes::direct())),
@@ -58,7 +58,7 @@ impl Ways {
     /// sends a user and the password of now cannot go with it, a warning says so once for the
     /// commit, with the kind and the reason and never a byte of the value: each request through
     /// the proxy then fails with the same words, and none goes direct.
-    pub(crate) fn set_routes(&self, routes: &Routes) {
+    pub fn set_routes(&self, routes: &Routes) {
         warn_misfit(routes, self.password.load().as_deref());
         self.routes.store(Arc::new(routes.clone()));
         self.acme.set_routes(routes.clone());
@@ -85,22 +85,22 @@ impl Ways {
     }
 
     /// The handle of the password of the forwarders, which the client of each revision holds.
-    pub(crate) fn forwarders(&self) -> &resolver::ProxyPassword {
+    pub fn forwarders(&self) -> &resolver::ProxyPassword {
         &self.forwarders
     }
 
     /// The handle of the password of the lists, which each pass reads before each tunnel.
-    pub(crate) fn lists(&self) -> &blocklist_sources::Password {
+    pub fn lists(&self) -> &blocklist_sources::Password {
         &self.lists
     }
 
     /// The way of ACME, which the renewal task holds.
-    pub(crate) fn acme(&self) -> &acme::client::Way {
+    pub fn acme(&self) -> &acme::client::Way {
         &self.acme
     }
 
     /// The way of the update check, which the start hands to its task.
-    pub(crate) fn updates(&self) -> &crate::release_check::Way {
+    pub fn updates(&self) -> &crate::release_check::Way {
         &self.updates
     }
 }
@@ -143,7 +143,7 @@ fn misfit(routes: &Routes, password: Option<&Credential>) -> Option<String> {
 /// The credential of `held`: the password where it is set, none where it is not, and
 /// [`Credential::Unreadable`] where it does not read, so no request tries an empty password in
 /// its place, and none goes direct.
-pub(crate) fn credential(held: &Held) -> Option<Credential> {
+pub fn credential(held: &Held) -> Option<Credential> {
     match held {
         Held::Set { value, .. } => Some(Credential::Password(value.clone())),
         Held::Unset => None,
@@ -155,5 +155,6 @@ pub(crate) fn credential(held: &Held) -> Option<Credential> {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 pub(crate) mod tests;
 
-#[cfg(test)]
-pub(crate) mod testing;
+/// The routes of the tests, which the tests of the binary use too. They only add to the crate.
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;

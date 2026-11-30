@@ -7,7 +7,7 @@ use super::*;
 
 /// When a fault strikes: before its step, or after the step did its work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum When {
+pub enum When {
     Before,
     After,
 }
@@ -15,7 +15,7 @@ pub(crate) enum When {
 /// The faults of one [`Files`]: the steps that fail, a step that waits for the test, what a test
 /// runs after a step did its work, and every step that was reached.
 #[derive(Default)]
-pub(crate) struct Faults {
+pub struct Faults {
     failing: Mutex<Vec<(Step, When)>>,
     held: Mutex<Option<Hold>>,
     after: Mutex<Option<AfterStep>>,
@@ -36,11 +36,11 @@ struct Hold {
 }
 
 /// The code of an injected failure: EIO.
-pub(crate) const INJECTED: i32 = 5;
+pub const INJECTED: i32 = 5;
 
 impl Faults {
     /// Make `step` fail at `when`, each time it runs, until [`Faults::clear`].
-    pub(crate) fn fail(&self, step: Step, when: When) {
+    pub fn fail(&self, step: Step, when: When) {
         self.failing.lock().unwrap().push((step, when));
     }
 

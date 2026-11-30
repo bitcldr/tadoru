@@ -22,7 +22,7 @@ pub struct Way {
 
 impl Way {
     /// A way of `routes`, with `password` as the store holds it: `None` where it holds none.
-    pub fn new(routes: Routes, password: Option<Credential>) -> Self {
+    pub(crate) fn new(routes: Routes, password: Option<Credential>) -> Self {
         Self {
             routes: Arc::new(ArcSwap::from_pointee(routes)),
             password: Arc::new(ArcSwapOption::new(password.map(Arc::new))),
@@ -30,12 +30,12 @@ impl Way {
     }
 
     /// The routes of a new revision, from the next page on.
-    pub fn set_routes(&self, routes: Routes) {
+    pub(crate) fn set_routes(&self, routes: Routes) {
         self.routes.store(Arc::new(routes));
     }
 
     /// The password of now, from the next page on. A tunnel that is open keeps its own.
-    pub fn set_password(&self, password: Option<Credential>) {
+    pub(crate) fn set_password(&self, password: Option<Credential>) {
         self.password.store(password.map(Arc::new));
     }
 

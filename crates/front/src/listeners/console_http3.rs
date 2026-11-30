@@ -22,7 +22,7 @@ const TARGET: &str = "tadoru::listeners::console_http3";
 const TRANSPORT: &str = "console over HTTP/3";
 
 /// How long the stop of the process gives the close of the UDP doors to reach their clients.
-pub(crate) const CLOSE_FLUSH: std::time::Duration = std::time::Duration::from_secs(1);
+pub const CLOSE_FLUSH: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl Listeners {
     /// Start the UDP door on `bound`, on the certificate that serves now, or with none while ACME
@@ -114,7 +114,7 @@ impl Listeners {
     /// their clients, so a browser learns at once that the door went, rather than at its idle
     /// timeout. The TCP doors name none of them from the start of this call. It drains nothing: the
     /// stop of the process ends what runs.
-    pub(crate) async fn close_doors(&self, bound: std::time::Duration) {
+    pub async fn close_doors(&self, bound: std::time::Duration) {
         // No TCP door names a door from here on, no later commit starts one, and no certificate
         // reaches one: each `Live` drops. Under the lock of the slots, which the start of a door
         // takes too.

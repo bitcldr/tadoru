@@ -33,7 +33,7 @@ plain bytes.
 | `crates/outbound`          | The proxy client of the requests of the server: direct, HTTP or SOCKS5, on one socket    |
 | `crates/console-files`     | The built web console: the checks, the types, the policy, the file a path names. Pure    |
 | `crates/tasks`             | The long-running tasks that keep the zones, the resolver and the cache current           |
-| `crates/front`             | The update check and the wait of DNS-01, and next the listeners and their certificates   |
+| `crates/front`             | The listeners with their certificates and secrets, the update check, and the ACME glue   |
 | `crates/api`               | The management API, and the console files with its feature. It writes nothing itself     |
 | `tadoru`                   | The binary. It wires the crates together, runs, and carries the command line             |
 | `xtask`                    | The release tasks, run as `cargo xtask`. A tool of the repository: it ships nowhere      |
@@ -46,8 +46,9 @@ root, the cache snapshots, the applier of the RFC 2136 updates with the zone che
 one, gives it what it reads and stops it. No crate but the binary and `crates/front` can depend on `tasks`, and it
 holds no listener and no route of the API.
 
-`crates/front` holds the update check and the wait of DNS-01 for a record of ACME. The listeners with their
-certificates and secrets and the renewal of ACME move in from the binary next. Only the binary depends on `front`.
+`crates/front` holds the listeners with their certificates and secrets, the self-signed certificate of the node, the
+outbound routes, the update check, and the renewal of ACME with the wait of DNS-01 for its record. Only the binary
+depends on `front`.
 
 ## What comes from a library
 

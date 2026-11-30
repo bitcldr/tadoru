@@ -518,7 +518,7 @@ fn wider(look: Look, due: Option<Look>) -> Look {
 /// open files. A machine that slept through several periods reads once when it wakes. A look that
 /// the gate of the PKCS #12 file turned away runs when the gate is free, and a commit that kept
 /// what serves because the password moved asks for a read at once.
-pub(crate) fn watch_certificates(
+pub fn watch_certificates(
     runtime: &tokio::runtime::Handle,
     listeners: Arc<Listeners>,
     live: Arc<config::Live>,

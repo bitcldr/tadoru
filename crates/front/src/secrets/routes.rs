@@ -25,7 +25,7 @@ use super::{Answer, Book, Done, Failure, Held, Secrets};
 const TARGET: &str = "tadoru::secrets::routes";
 
 /// The stop of the task, which the start holds.
-pub(crate) struct Forwarder {
+pub struct Forwarder {
     stop: oneshot::Sender<()>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -33,7 +33,7 @@ pub(crate) struct Forwarder {
 impl Forwarder {
     /// Close the intake, answer what waits, and join each change that the task took. The start
     /// awaits it before the stop of the secret task.
-    pub(crate) async fn stop(self) {
+    pub async fn stop(self) {
         let _ = self.stop.send(());
         if let Err(error) = self.task.await {
             tracing::error!(target: TARGET, error = %crate::ended(&error), "the task of the routes of the secrets of the node did not stop cleanly");
@@ -42,7 +42,7 @@ impl Forwarder {
 }
 
 /// Start the task over the handle of the secret task and the binary's end of the channel.
-pub(crate) fn spawn(
+pub fn spawn(
     runtime: &tokio::runtime::Handle,
     secrets: Secrets,
     asks: mpsc::Receiver<SecretAsk>,

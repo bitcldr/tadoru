@@ -382,7 +382,7 @@ fn report_of<'a>(entries: impl Iterator<Item = &'a DeviceFault>) -> Vec<DeviceFa
 /// period after the start, on the blocking pool, because a read of the kernel has no bound on its
 /// time. One pass at a time. A pass that fails writes an error, and the watch
 /// goes on. The watch holds the listeners and no socket, and it ends with the runtime.
-pub(crate) fn watch_devices(
+pub fn watch_devices(
     runtime: &tokio::runtime::Handle,
     listeners: Arc<Listeners>,
 ) -> tokio::task::JoinHandle<()> {
@@ -623,7 +623,7 @@ impl Listeners {
     /// A change of the device of a served address that the revision in force asks for already
     /// passed its probe, and waits for a restart. It is not probed again, so a later revision, such
     /// as an edit of a zone, is not refused for a device that went down since.
-    pub(crate) fn probe_devices(&self, node: &config::Node) -> Result<(), String> {
+    pub fn probe_devices(&self, node: &config::Node) -> Result<(), String> {
         let served = self.devices();
         let asked = match self.asked.lock() {
             Ok(asked) => asked.clone(),

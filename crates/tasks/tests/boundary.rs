@@ -193,11 +193,11 @@ fn tasks_names_no_listener_acme_or_api_in_a_build() {
     assert!(bad.is_empty(), "{bad:?}");
 }
 
-/// Only `tadoru` and `front` name `tasks`, and no fuzz workspace does. The binary names it in
-/// `[dependencies]` and in `[dev-dependencies]`, and `front` in those two tables alone. The walk
-/// finds the other crates, so it reads what it claims to read. Break: add
-/// `tasks.workspace = true` to the manifest of `crates/pipeline`, or to the
-/// `[build-dependencies]` of `crates/front`, and this fails.
+/// Only `tadoru` and `front` name `tasks`, and no fuzz workspace does. Each names it in exactly
+/// `[dependencies]` and `[dev-dependencies]`. The walk finds the other crates, so it reads what it
+/// claims to read. Break: add `tasks.workspace = true` to the manifest of `crates/pipeline`, or to
+/// the `[build-dependencies]` of `crates/front`, or drop it from the `[dependencies]` of
+/// `crates/front`, and this fails.
 #[test]
 fn only_the_binary_and_front_name_tasks() {
     let mut read = 0;
@@ -221,14 +221,7 @@ fn only_the_binary_and_front_name_tasks() {
             .map(|(table, _)| table)
             .collect();
         if name == "front" {
-            // `front` names `tasks` once a module of it calls a helper of `tasks`, and then in the
-            // normal and the dev table alone.
-            assert!(
-                tables
-                    .iter()
-                    .all(|table| matches!(table, Table::Normal | Table::Dev)),
-                "front names tasks in {tables:?}"
-            );
+            assert_eq!(tables, [Table::Normal, Table::Dev], "front");
             continue;
         }
         let named = names_tasks(&manifest, WORKSPACE, &directory);

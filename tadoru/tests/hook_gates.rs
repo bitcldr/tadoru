@@ -53,6 +53,28 @@ const ADDITIVE: &[(&str, &str, usize, &str)] = &[
          production calls",
     ),
     (
+        "crates/front/src/certificates.rs",
+        "any(test, feature = \"test-support\")",
+        2,
+        "`load`, which reads a pair of certificate files for a test, and `testing`, the certificate \
+         files that `make.sh` writes and a file placed at a mode. No path of production calls them",
+    ),
+    (
+        "crates/front/src/listeners.rs",
+        "any(test, feature = \"test-support\")",
+        1,
+        "`testing`, the fixtures of the listeners: a loopback address that no other test run takes, \
+         the snapshots and the certificates that a test serves, the preflight of a reload, the doors \
+         of the API with an account, and the probe of a device. No path of production calls them",
+    ),
+    (
+        "crates/front/src/outbound_ways.rs",
+        "any(test, feature = \"test-support\")",
+        1,
+        "`testing::proxy_routes`, the routes through a proxy on loopback of a test, which no path of \
+         production calls",
+    ),
+    (
         "crates/front/src/release_check.rs",
         "any(test, feature = \"test-support\")",
         1,
@@ -65,6 +87,13 @@ const ADDITIVE: &[(&str, &str, usize, &str)] = &[
         4,
         "`on`, `routes`, `feed` and `running` of `ReleaseCheck`, which read the state of a check \
          for a test and which no path of production calls",
+    ),
+    (
+        "crates/front/src/secrets.rs",
+        "any(test, feature = \"test-support\")",
+        1,
+        "`SecretBook::unset`, a book where no secret is set for a test that reads none, which no \
+         path of production calls",
     ),
     (
         "crates/tasks/src/learned.rs",

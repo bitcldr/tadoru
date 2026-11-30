@@ -295,7 +295,7 @@ impl<'a> Source<'a> {
 
 /// The key that a handshake signs with, and a digest of the files it came from.
 #[derive(Debug)]
-pub(crate) struct Loaded {
+pub struct Loaded {
     pub(crate) key: CertifiedKey,
     /// SHA-256 over the files: the length of the chain, the chain and the key of the two PEM
     /// files, or a tag and the bytes of the one PKCS #12 file. A reload that reads the same
@@ -409,7 +409,7 @@ pub(crate) struct Seen {
 }
 
 /// Read both files and build the key that a handshake signs with.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn load(files: &TlsFiles) -> Result<Loaded, Refusal> {
     see(files).loaded
 }
@@ -936,5 +936,7 @@ pub(crate) fn fit(
 #[cfg(test)]
 pub(crate) mod tests;
 
-#[cfg(test)]
-pub(crate) mod testing;
+/// The certificate files of the tests, which the tests of the binary use too. They only add to the
+/// crate.
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;

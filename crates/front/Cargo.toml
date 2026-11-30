@@ -4,39 +4,63 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "The front of the server: the listeners with their certificates and secrets, the update check, and the glue of ACME. The update check and the wait of DNS-01 are here, and the listeners, their certificates and secrets and the renewal of ACME move in from the binary next. Only the binary can name it, and it never names the commands, the log or the exporter."
+description = "The front of the server: the listeners with their certificates and secrets, the self-signed certificate of the node, the outbound routes, the update check, and the renewal of ACME with the wait of DNS-01. Only the binary can name it, and it never names the commands, the log or the exporter."
 
 # Rule: only the binary names this crate, in `[dependencies]` and `[dev-dependencies]`. This crate
-# names `tasks` in those two tables alone, and none of `clap`, `toml_edit`, `tracing-subscriber`,
+# names `tasks` in exactly those two tables, and none of `clap`, `toml_edit`, `tracing-subscriber`,
 # `metrics-exporter-prometheus`, `zone-store`, `file-io` and `blocklist` outside
 # `[dev-dependencies]`. No table of a build that ships turns on `test-support`. `tests/boundary.rs`
 # holds these rules. Each dependency comes with the first module that uses it, so none is unused.
 [dependencies]
 tadoru-core.workspace = true
-# The names and the records of the DNS-01 wait.
+# The names and the records of the DNS-01 wait and of the renewal.
 dns-proto.workspace = true
-# The revision in force, which the DNS-01 wait reads.
+# The revision in force, which every module here reads.
 config.workspace = true
-# The query path, which the DNS-01 wait asks for the name servers of a zone.
+# The names of the directory and of the lock of the store of the self-signed certificate, which
+# the backup takes too.
+state.workspace = true
+# The query path, which the DNS-01 wait asks for the name servers of a zone, and the names of the
+# metrics that the listeners and the renewal set.
 pipeline.workspace = true
-# The client that the DNS-01 wait probes the name servers with.
+# The client that the DNS-01 wait probes the name servers with, and the password of the proxy of
+# the forwarders.
 resolver.workspace = true
 # The zones of a revision, whose name servers the DNS-01 wait reads.
 zone.workspace = true
-# The seams of a DNS-01 record that the wait serves.
+# Every transport that the listeners bind and serve.
+server.workspace = true
+# The responder of HTTP-01 that the listeners bind, the order task that the renewal spawns, and the
+# seams of a DNS-01 record that the wait serves.
 acme.workspace = true
-# The slot of the update check that `GET /api/info` reads, and its types.
+# The doors of the API that the listeners serve, the slot of the update check that `GET /api/info`
+# reads, and the channel ends of the routes of the secrets of the node.
 api.workspace = true
 # The connector of the requests of the update check: direct, or through a proxy.
 outbound.workspace = true
-# The task of the update check, its timers and its connections.
+# The password of the proxy of the fetch of a list, which the outbound routes keep.
+blocklist-sources.workspace = true
+# The reader of the PKCS #12 file of `tls_pkcs12_file`, opened with a borrowed
+# `cert_files::Password`.
+cert-files.workspace = true
+# The words of a task that ended and the time now, which the tasks share with the binary.
+tasks.workspace = true
+# The tasks of the listeners, of the secrets, of the renewal and of the update check, their timers
+# and their connections.
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tracing.workspace = true
-# The routes and the password of the way of the update check, read without a lock.
+# The gauges of the certificates and of ACME.
+metrics.workspace = true
+# The routes and the password of the way of the update check, the sets of the listeners and the
+# book of the secrets, read without a lock.
 arc-swap.workspace = true
-# The TLS of the feed of the update check, with ring as the workspace line says.
+# The TLS of the listeners and of the feed of the update check, with ring as the workspace line
+# says.
 rustls.workspace = true
 tokio-rustls.workspace = true
+# The QUIC form of a TLS configuration, which a change of certificate installs on each endpoint of
+# DNS over QUIC and DNS over HTTP/3.
+quinn.workspace = true
 # The request and the answer of a page of the release feed.
 hyper.workspace = true
 hyper-util.workspace = true
@@ -45,34 +69,76 @@ http-body-util.workspace = true
 # and builds no tree of it.
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
+# The key that ring signs with, and the RSA bit count of a certificate file.
+ring.workspace = true
+# The fingerprints of a certificate and of its key.
+sha2.workspace = true
+# The PEM of the key and of the certificate that the node makes (RFC 7468), in its store.
+base64.workspace = true
+# The expiry date and the names of a leaf.
+x509-parser.workspace = true
+# Whether the leaf holds the host name and the addresses that discovery names.
+webpki.workspace = true
+# The owner and the mode of an opened descriptor, and the files of the secrets and of the store of
+# the self-signed certificate, written below a held directory.
+rustix.workspace = true
+# The buffer of a secret of the node, and of a key, wiped from its allocation onward.
+zeroize.workspace = true
+thiserror.workspace = true
 # A fixture behind `test-support` can name normal dependencies alone, because the binary builds
 # this crate as a library, without its dev-dependencies. The feature turns these on: the
-# certificates of the fake feed of the update check.
+# certificates of the fakes of the update check and of the listeners, the directories of the
+# certificate files, the settings of a snapshot, and the requests of the doors of the API.
 rcgen = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true }
 
 [dev-dependencies]
-# The manifests that `tests/boundary.rs` reads, and the settings that the tests of the DNS-01 wait
-# write.
+# The manifests that `tests/boundary.rs` reads, and the settings that the tests write.
 toml.workspace = true
-# The fixture of the log that the tests of the update check read.
+# The fixture of the log that the tests of the update check read, as the binary turns it on.
 tasks = { workspace = true, features = ["test-support"] }
 # A paused clock, the fakes on loopback, and the tests on two threads.
 tokio = { workspace = true, features = ["io-util", "rt-multi-thread", "test-util"] }
 # The certificates of the fakes in the tests of this crate.
 rcgen.workspace = true
-# The state root of the tests of the DNS-01 wait.
+# The state roots of the tests.
 tempfile.workspace = true
 # The rows of the query log that the tests of the DNS-01 wait read.
 query-log.workspace = true
 # The header of a proxy with a user, in the tests of the update check.
 base64.workspace = true
+# The small budget of the QUIC listeners, for the test of one budget across revisions, as the
+# binary turns it on.
+server = { workspace = true, features = ["test-support"] }
+# The hooks of `api` that the binary turns on for its tests, so the tests here run against the same
+# build of it.
+api = { workspace = true, features = ["test-support"] }
+# A held reader of the account store, and the points inside the backup of the store of the
+# self-signed certificate.
+state = { workspace = true, features = ["test-support"] }
+# The routes of a walk to a server on loopback, as the binary turns them on.
+resolver = { workspace = true, features = ["test-routes"] }
+# A DNS over HTTPS request, for the tests that the HTTP listeners answer.
+http.workspace = true
+bytes.workspace = true
+# The text and the JSON forms of the log, for the tests that no value of a secret is in a line.
+tracing-subscriber.workspace = true
+# The rendered metrics, for the tests of the gauges of the listeners.
+metrics-exporter-prometheus.workspace = true
+# The network namespace of a thread, for the tests of a device that a peer reaches.
+rustix = { workspace = true, features = ["thread"] }
 
 [features]
-# The fixtures that the tests of the binary use: the fakes of the update check. A hook needs debug
-# assertions too. A fixture can name normal dependencies alone, because the binary builds this
-# crate as a library, without its dev-dependencies, so the feature turns on the optional ones that
-# the fixtures name.
-test-support = ["dep:rcgen", "tokio/io-util"]
+# The web console inside the binary, which the HTTP/3 door of the console serves. Off by default.
+console = ["api/console"]
+# The fixtures that the tests of the binary use: the fakes of the update check, the addresses and
+# the snapshots of the listeners, and the certificate files. A hook needs debug assertions too. A
+# fixture can name normal dependencies alone, because the binary builds this crate as a library,
+# without its dev-dependencies, so the feature turns on the optional ones that the fixtures name.
+test-support = ["dep:rcgen", "dep:tempfile", "dep:toml", "dep:http", "dep:bytes", "tokio/io-util"]
 
 [lints]
 workspace = true

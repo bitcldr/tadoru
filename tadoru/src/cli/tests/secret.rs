@@ -6,6 +6,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use super::*;
+// The faults of the files of the secrets are a hook of `front`, in a build with debug assertions
+// alone.
+#[cfg(debug_assertions)]
 use crate::secrets::{INJECTED, When};
 use config::{Decided, Source};
 use tadoru_core::Secret;
@@ -281,6 +284,7 @@ fn a_clear_removes_the_file_and_a_second_changes_nothing() {
 
 /// The words of a clear whose sync failed, of one whose result is not known, and of one that did
 /// not take, each with its code. Break: a clear that did not sync worded as done.
+#[cfg(debug_assertions)]
 #[test]
 fn a_clear_that_is_not_certain_says_so() {
     let faulted = |faults: &'static [(Step, When)]| {

@@ -327,6 +327,7 @@ fn the_reader_answers_by_the_value_and_its_ending_whatever_the_fragments() {
 /// Each fault of each step of the files, and each refusal of a value: no text of any result holds
 /// a byte of the value, and each kind of result of a write has its words and its code. Break: a
 /// word of a failure that formats the value.
+#[cfg(debug_assertions)]
 #[test]
 fn no_text_of_a_write_holds_its_value() {
     let steps = [

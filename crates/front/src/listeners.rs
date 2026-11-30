@@ -38,10 +38,10 @@ mod watch;
 
 use dns_leases::{DnsLeases, Hold, Lease, Leased};
 
-pub(crate) use console_http3::CLOSE_FLUSH;
-pub(crate) use device::watch_devices;
-pub(crate) use self_signed::watch as watch_self_signed;
-pub(crate) use watch::watch_certificates;
+pub use console_http3::CLOSE_FLUSH;
+pub use device::watch_devices;
+pub use self_signed::watch as watch_self_signed;
+pub use watch::watch_certificates;
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
 const TARGET: &str = "tadoru::listeners";
@@ -160,7 +160,7 @@ impl Prepared {
 
 /// The certificate that the check half of the preflight built, for the bind half of the same
 /// snapshot. Opaque outside this module.
-pub(crate) struct Built(Certificate);
+pub struct Built(Certificate);
 
 /// What the commit does to the certificate the TLS listeners serve.
 enum Certificate {
@@ -1120,7 +1120,7 @@ impl Listeners {
     /// rather than a failed handshake. The judgement of a file belongs to `certificates`, and this
     /// set only serves what passed. The read notes the metadata of what it opened, which the watch
     /// compares with the paths from the commit on.
-    pub(crate) fn certificate_for(&self, snapshot: &Snapshot) -> Result<Built, String> {
+    pub fn certificate_for(&self, snapshot: &Snapshot) -> Result<Built, String> {
         let seen = certificates::Source::of(&snapshot.node).map(|source| {
             // The preflight waits for a read of the file in progress.
             let entered = source.is_pkcs12().then(|| self.pkcs12.enter());
@@ -2002,7 +2002,7 @@ impl Listeners {
 
     /// A reader of the DNS listeners that serve now, which the rule of the target of the DNS client
     /// reads before each socket of a query opens.
-    pub(crate) fn dns_listeners(
+    pub fn dns_listeners(
         &self,
     ) -> tokio::sync::watch::Receiver<Arc<[tadoru_core::destination::DnsListener]>> {
         self.dns.subscribe()
@@ -2145,7 +2145,7 @@ impl Listeners {
     }
 
     /// The generation of the source of the certificate, which an ACME order reads when it starts.
-    pub fn source_generation(&self) -> u64 {
+    pub(crate) fn source_generation(&self) -> u64 {
         self.slots().generation
     }
 
@@ -2153,7 +2153,7 @@ impl Listeners {
     /// `None` where it is another source, or where the commit of `node` has not run yet. The
     /// renewal task reads the generation and its plan from one `node` this way, so an order never
     /// runs under the generation of another source.
-    pub fn acme_generation(&self, node: &config::Node) -> Option<u64> {
+    pub(crate) fn acme_generation(&self, node: &config::Node) -> Option<u64> {
         let key = SourceKey::of(node).filter(|key| matches!(key, SourceKey::Acme(_)))?;
         let slots = self.slots();
         (slots.source.as_ref() == Some(&key)).then_some(slots.generation)
@@ -2162,7 +2162,7 @@ impl Listeners {
     /// Record why the last ACME order failed, for the health report, or clear the problem with
     /// `None`. A failure of an order of an old source generation records nothing, because it
     /// belongs to entries that no longer serve. Nothing happens where the source is not ACME.
-    pub fn set_acme_problem(&self, generation: Option<u64>, problem: Option<String>) {
+    pub(crate) fn set_acme_problem(&self, generation: Option<u64>, problem: Option<String>) {
         let mut slots = self.slots();
         if generation.is_some_and(|generation| generation != slots.generation) {
             return;
@@ -2175,7 +2175,7 @@ impl Listeners {
     }
 
     /// Whether every slot waits for its first ACME certificate.
-    pub fn acme_waiting(&self) -> bool {
+    pub(crate) fn acme_waiting(&self) -> bool {
         self.slots()
             .served
             .as_ref()
@@ -2185,7 +2185,7 @@ impl Listeners {
     /// What the renewal task writes to: the HTTP-01 tokens, the TLS-ALPN-01 table, the channel of
     /// DNS-01 records, `place_dns01` and `submit_dns01`, and the publish of an issued certificate
     /// under the source generation.
-    pub fn acme_sinks(
+    pub(crate) fn acme_sinks(
         self: &Arc<Self>,
         (place_dns01, submit_dns01, name_servers_dns01, probe_dns01): Dns01Hooks,
     ) -> acme::run::Sinks {
@@ -2206,7 +2206,7 @@ impl Listeners {
     /// stored certificate is for the names and the directory of `node`. A restart then serves at
     /// once, and orders nothing while the certificate is inside its renewal time. Returns whether
     /// it served.
-    pub fn serve_stored(&self, node: &config::Node, store: &acme::store::Store) -> bool {
+    pub(crate) fn serve_stored(&self, node: &config::Node, store: &acme::store::Store) -> bool {
         let (Some(generation), Some(acme)) = (self.acme_generation(node), node.acme()) else {
             return false;
         };
@@ -2248,7 +2248,7 @@ impl Listeners {
     /// `pki/acme/`. Returns `Ok(false)` and calls nothing where the source changed after the order
     /// started, so an order that started under ACME never overwrites a certificate that a later
     /// revision published.
-    pub fn publish_issued(
+    pub(crate) fn publish_issued(
         &self,
         generation: u64,
         loaded: certificates::Loaded,
@@ -2758,5 +2758,7 @@ fn http01_listen(node: &config::Node) -> &[SocketAddr] {
 #[cfg(test)]
 pub(crate) mod tests;
 
-#[cfg(test)]
-pub(crate) mod testing;
+/// The fixtures of the listeners, which the tests of the binary use too. They only add to the
+/// crate.
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;

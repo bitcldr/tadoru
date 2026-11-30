@@ -60,7 +60,7 @@ pub(crate) fn lock(directory: &std::path::Path, port: u32) -> bool {
 
 /// A loopback address that no other test run takes while this process lives, and that is free over
 /// TCP and UDP now, because a listener binds both.
-pub(crate) fn free_address() -> SocketAddr {
+pub fn free_address() -> SocketAddr {
     let directory = folder();
     std::fs::create_dir_all(&directory).expect("the folder of the port locks");
     // Each process starts at a place of its own, so two runs seldom reach for the same lock.

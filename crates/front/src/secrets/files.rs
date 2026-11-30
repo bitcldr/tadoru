@@ -27,7 +27,7 @@ const FILE_MODE: u32 = 0o600;
 
 /// What one name holds.
 #[derive(Clone, Debug)]
-pub(crate) enum Held {
+pub enum Held {
     Unset,
     Set {
         value: Secret,
@@ -40,7 +40,7 @@ pub(crate) enum Held {
 
 /// Each step that can fail, for the answer and for the faults of a test.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Step {
+pub enum Step {
     OpenRoot,
     OpenDirectory,
     MakeDirectory,
@@ -83,7 +83,7 @@ impl Step {
 
 /// Why a step failed: the code of the system, or a check that the directory did not pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Cause {
+pub enum Cause {
     System(Option<i32>),
     Judged(SecretFault),
 }
@@ -91,9 +91,9 @@ pub(crate) enum Cause {
 /// A step that failed. It holds a step and a code or a word, so no text of it can hold a byte of a
 /// value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Failed {
-    pub(crate) step: Step,
-    pub(crate) cause: Cause,
+pub struct Failed {
+    pub step: Step,
+    pub cause: Cause,
 }
 
 impl Failed {
@@ -127,7 +127,7 @@ impl std::fmt::Display for Failed {
 /// How a write or a clear ended. Only `Committed` and `Uncommitted` are known. `Unknown` is a step
 /// that failed where a look at the disk could not tell whether it took.
 #[derive(Debug)]
-pub(crate) enum Outcome<T> {
+pub enum Outcome<T> {
     Committed {
         done: T,
         /// The sync after the commit. A failure leaves the change in place, and a crash can still
@@ -154,10 +154,10 @@ enum Found {
 
 /// The files of the secrets of one state root.
 #[derive(Clone)]
-pub(crate) struct Files {
+pub struct Files {
     root: Root,
-    #[cfg(test)]
-    pub(crate) faults: std::sync::Arc<hooks::Faults>,
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub faults: std::sync::Arc<hooks::Faults>,
 }
 
 /// How an operation finds the state root.
@@ -171,19 +171,19 @@ enum Root {
 }
 
 impl Files {
-    pub(crate) fn new(state_root: PathBuf) -> Self {
+    pub fn new(state_root: PathBuf) -> Self {
         Self::of(Root::Path(state_root))
     }
 
     /// The files of the state root that `root` is a descriptor of, whatever its path names later.
-    pub(crate) fn at(root: OwnedFd) -> Self {
+    pub fn at(root: OwnedFd) -> Self {
         Self::of(Root::Opened(std::sync::Arc::new(root)))
     }
 
     fn of(root: Root) -> Self {
         Self {
             root,
-            #[cfg(test)]
+            #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
             faults: std::sync::Arc::default(),
         }
     }
@@ -192,7 +192,7 @@ impl Files {
     /// file that a stopped write left. A directory that fails a check makes every name unreadable
     /// with its word, and nothing is removed from it. `removed` names each temporary file that was
     /// removed, and `left` each that could not be.
-    pub(crate) fn open(&self) -> Opened {
+    pub fn open(&self) -> Opened {
         let mut opened = Opened {
             held: NodeSecret::ALL.map(|_| Held::Unset),
             removed: Vec::new(),
@@ -240,7 +240,7 @@ impl Files {
     }
 
     /// Read one name again, as a start does, with no removal.
-    pub(crate) fn read(&self, secret: NodeSecret) -> Held {
+    pub fn read(&self, secret: NodeSecret) -> Held {
         match self.walk(false) {
             Ok(Found::Missing) => Held::Unset,
             Ok(Found::Walked(walk)) => read(&walk, secret),
@@ -256,7 +256,7 @@ impl Files {
     /// name, which is the commit, then the sync of `node/`, `secrets/` and the state root. The
     /// chain is synced at each write, so a directory that an earlier attempt made is durable before
     /// this one says that it is. `done` is the time of the change of the file.
-    pub(crate) fn write(&self, secret: NodeSecret, value: &Secret) -> Outcome<Option<SystemTime>> {
+    pub fn write(&self, secret: NodeSecret, value: &Secret) -> Outcome<Option<SystemTime>> {
         let walk = match self.walk(true) {
             Ok(Found::Walked(walk)) => walk,
             Ok(Found::Missing) => {
@@ -299,7 +299,7 @@ impl Files {
     /// Remove the secret. The removal is the commit, then `node/` syncs. The sync runs where
     /// nothing was there too, so a retry of a clear whose sync failed ends with an answer that a
     /// crash cannot undo. `done` says whether a file was removed.
-    pub(crate) fn clear(&self, secret: NodeSecret) -> Outcome<bool> {
+    pub fn clear(&self, secret: NodeSecret) -> Outcome<bool> {
         let walk = match self.walk(false) {
             Ok(Found::Walked(walk)) => walk,
             Ok(Found::Missing) => {
@@ -507,23 +507,23 @@ impl Files {
         rustix::fs::fsync(directory).map_err(|errno| Failed::system(step, errno))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     fn before(&self, step: Step) -> Result<(), Failed> {
         self.faults.before(step)
     }
 
-    #[cfg(not(test))]
+    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
     #[inline]
     fn before(&self, _step: Step) -> Result<(), Failed> {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
     fn after(&self, step: Step) -> Result<(), Failed> {
         self.faults.after(step)
     }
 
-    #[cfg(not(test))]
+    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
     #[inline]
     fn after(&self, _step: Step) -> Result<(), Failed> {
         Ok(())
@@ -531,10 +531,10 @@ impl Files {
 }
 
 /// What a start found.
-pub(crate) struct Opened {
+pub struct Opened {
     /// Each name, in the order of [`NodeSecret::ALL`].
-    pub(crate) held: [Held; NodeSecret::ALL.len()],
-    pub(crate) removed: Vec<NodeSecret>,
+    pub held: [Held; NodeSecret::ALL.len()],
+    pub removed: Vec<NodeSecret>,
     pub(crate) left: Vec<(NodeSecret, Failed)>,
 }
 
@@ -676,6 +676,16 @@ pub(crate) fn judge_file(
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 pub(crate) mod tests;
 
-#[cfg(test)]
+/// The faults of the files, which change a path of production where a test sets them. The tests
+/// of the binary set them in a build with debug assertions alone. They call `fail` alone, so outside
+/// the tests of this crate the rest goes unused.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::unwrap_used)]
-pub(crate) mod hooks;
+pub mod hooks;
+
+/// A build without debug assertions holds no fault of the files. A twin of the name of the module
+/// makes such a build fail to compile where its gate is lost.
+#[cfg(all(not(test), not(debug_assertions), feature = "test-support"))]
+#[allow(dead_code)]
+mod hooks {}

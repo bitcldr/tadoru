@@ -231,7 +231,7 @@ pub(super) struct Deferred {
 impl Listeners {
     /// Keep the state root and the clock gate for the store of the certificate that the server
     /// makes. The start calls it once, before its first revision.
-    pub(crate) fn serve_self_signed(
+    pub fn serve_self_signed(
         &self,
         state_root: &std::path::Path,
         gate: Arc<tadoru_core::ClockGate>,
@@ -603,11 +603,7 @@ impl Listeners {
 }
 
 /// Run the renewal task: at once, then after each period or a wake from a commit.
-pub(crate) fn watch(
-    runtime: &tokio::runtime::Handle,
-    listeners: Arc<Listeners>,
-    live: Arc<config::Live>,
-) {
+pub fn watch(runtime: &tokio::runtime::Handle, listeners: Arc<Listeners>, live: Arc<config::Live>) {
     runtime.spawn(async move {
         loop {
             let run = {
