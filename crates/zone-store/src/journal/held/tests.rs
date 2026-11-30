@@ -7,7 +7,9 @@ use dns_proto::{Class, Name, RData, Record, Ttl};
 use zone::journal::{Added, Addition, Kind};
 
 use super::*;
-use crate::journal::{FrozenJournal, Header, Journal, Transaction, frozen_zones, new_id};
+use crate::journal::{
+    FrozenJournal, Header, Journal, JournalFileError, Transaction, frozen_zones, new_id,
+};
 
 /// How long a read may take before the test calls it a hang.
 const DEADLINE: Duration = Duration::from_secs(20);
@@ -304,12 +306,12 @@ fn a_file_that_grew_past_its_length_is_refused() {
     let path = dir.path().join("grown");
     std::fs::write(&path, [1; 17]).unwrap();
     let file = std::fs::File::open(&path).unwrap();
-    match whole(file, &path, 16) {
+    match whole(&file, &path, 16) {
         Err(Unread::Changed(at)) => assert_eq!(at, path),
         other => panic!("{other:?}"),
     }
     let file = std::fs::File::open(&path).unwrap();
-    assert_eq!(whole(file, &path, 17).unwrap(), vec![1; 17]);
+    assert_eq!(whole(&file, &path, 17).unwrap(), vec![1; 17]);
 }
 
 /// A length that no buffer of this process can hold is a refusal of its own, whose way out names
@@ -321,7 +323,7 @@ fn a_length_that_the_memory_cannot_hold_is_no_room() {
     let path = dir.path().join("long");
     std::fs::write(&path, [1; 4]).unwrap();
     let file = std::fs::File::open(&path).unwrap();
-    let refused = whole(file, &path, u64::MAX).unwrap_err();
+    let refused = whole(&file, &path, u64::MAX).unwrap_err();
     match &refused {
         Unread::NoRoom { path: at, length } => assert_eq!((at, *length), (&path, u64::MAX)),
         other => panic!("{other:?}"),
@@ -473,4 +475,181 @@ fn a_file_at_zones_is_refused_and_no_zones_holds_none() {
         Err(Unread::NotDirectory(at)) => assert_eq!(at, dir.path().join("zones")),
         other => panic!("{other:?}"),
     }
+}
+
+/// Put `case` at `path`: a named pipe, a link to `target`, or a socket, which stays bound while the
+/// listener that comes back lives.
+fn put(case: &str, path: &Path, target: &Path) -> Option<std::os::unix::net::UnixListener> {
+    match case {
+        "pipe" => {
+            fifo(path);
+            None
+        }
+        "link" => {
+            std::os::unix::fs::symlink(target, path).unwrap();
+            None
+        }
+        _ => Some(std::os::unix::net::UnixListener::bind(path).unwrap()),
+    }
+}
+
+/// The writer of a journal, which the start opens to replay and append, refuses a pipe, a link and
+/// a socket at the place, at once and with the words of the place and its way out, and the target
+/// of the link is not read, though it is a journal of the zone. The control: the journal itself
+/// opens, takes an append through the descriptor that it read, and reads it back.
+/// Breaks run: open the writer by its path, and the pipe waits past the deadline; drop the look
+/// before the open of the writer and the check of the kind of its descriptor, and the pipe waits
+/// past the deadline; keep `O_NONBLOCK` on the writer, and the check of its flags fails.
+#[test]
+fn the_writer_refuses_a_pipe_a_link_and_a_socket_and_never_waits() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    frozen_journal(&elsewhere, "home-arpa");
+    let target = elsewhere.join("zones/home-arpa/updates.jnl");
+    let root = dir.path().join("state");
+    let path = place(&root, "home-arpa");
+    let zones = root.join("zones");
+    for case in ["pipe", "link", "socket"] {
+        let _socket = put(case, &path, &target);
+        let at = zones.clone();
+        let answer = within_deadline(move || Journal::open(&at, &zone("home-arpa")).map(drop));
+        let refused = answer.unwrap_err();
+        match (case, &refused) {
+            (
+                "pipe" | "socket",
+                JournalFileError::Place {
+                    unread: Unread::NotRegular(at),
+                },
+            )
+            | (
+                "link",
+                JournalFileError::Place {
+                    unread: Unread::Link(at),
+                },
+            ) => assert_eq!(at, &path, "{case}"),
+            (case, other) => panic!("{case}: {other:?}"),
+        }
+        let JournalFileError::Place { unread } = &refused else {
+            unreachable!();
+        };
+        assert_eq!(
+            refused.to_string(),
+            format!("{unread}. {}", unread.way_out()),
+            "{case}"
+        );
+        let at = zones.clone();
+        let held = within_deadline(move || open(&at, &zone("home-arpa")).map(drop));
+        assert!(held.is_err(), "{case}: {held:?}");
+        std::fs::remove_file(&path).unwrap();
+    }
+    std::fs::copy(&target, &path).unwrap();
+    let (mut journal, outline) = Journal::open(&zones, &zone("home-arpa")).unwrap();
+    assert_eq!(outline.sequence(), 1);
+    let flags = rustix::fs::fcntl_getfl(&journal.file).unwrap();
+    assert!(
+        !flags.contains(rustix::fs::OFlags::NONBLOCK),
+        "the writer keeps no flag of the held open: {flags:?}"
+    );
+    journal.append(&change(2)).unwrap();
+    drop(journal);
+    let (_, outline) = Journal::open(&zones, &zone("home-arpa")).unwrap();
+    assert_eq!(outline.sequence(), 2, "the control: the append reads back");
+}
+
+/// The writer holds the directories as the read does: a link at the directory of the zone or at
+/// `zones` is refused with the words of a directory, and so is a file where the directory of the
+/// zone belongs; nothing at the place is a journal that is not there.
+/// Breaks run: drop `O_NOFOLLOW` from the open of a directory, and the writer opens the journal
+/// behind the link; open the writer by its path, and it does too.
+#[test]
+fn the_writer_follows_no_link_to_a_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    frozen_journal(&elsewhere, "home-arpa");
+
+    let root = dir.path().join("zone-link");
+    std::fs::create_dir_all(root.join("zones")).unwrap();
+    let linked = root.join("zones/home-arpa");
+    std::os::unix::fs::symlink(elsewhere.join("zones/home-arpa"), &linked).unwrap();
+    match open(&root.join("zones"), &zone("home-arpa")) {
+        Err(Unread::DirectoryLink(at)) => assert_eq!(at, linked),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(
+        Journal::open(&root.join("zones"), &zone("home-arpa")),
+        Err(JournalFileError::Place {
+            unread: Unread::DirectoryLink(_)
+        })
+    ));
+
+    let root = dir.path().join("zones-link");
+    std::fs::create_dir_all(&root).unwrap();
+    std::os::unix::fs::symlink(elsewhere.join("zones"), root.join("zones")).unwrap();
+    match open(&root.join("zones"), &zone("home-arpa")) {
+        Err(Unread::DirectoryLink(at)) => assert_eq!(at, root.join("zones")),
+        other => panic!("{other:?}"),
+    }
+
+    let root = dir.path().join("file");
+    std::fs::create_dir_all(root.join("zones")).unwrap();
+    std::fs::write(root.join("zones/home-arpa"), b"x").unwrap();
+    match open(&root.join("zones"), &zone("home-arpa")) {
+        Err(Unread::NotDirectory(at)) => assert_eq!(at, root.join("zones/home-arpa")),
+        other => panic!("{other:?}"),
+    }
+
+    let root = dir.path().join("empty");
+    std::fs::create_dir_all(root.join("zones/home-arpa")).unwrap();
+    assert!(
+        open(&root.join("zones"), &zone("home-arpa"))
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        Journal::open(&root.join("zones"), &zone("home-arpa")),
+        Err(JournalFileError::Io { .. })
+    ));
+}
+
+/// A journal swapped between the look and the open of the writer is refused as the read refuses
+/// it: another regular file by its device and inode, and a pipe by the kind of its descriptor,
+/// opened with no wait.
+/// Breaks run: drop the check of the device and the inode, and the writer opens the other file;
+/// drop the check of the kind of the descriptor of the writer, with the look or with `O_NONBLOCK`,
+/// and the pipe is not refused as no regular file.
+#[test]
+fn a_journal_swapped_before_the_open_of_the_writer_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let path = place(&root, "home-arpa");
+    std::fs::write(&path, b"journal").unwrap();
+    let other = dir.path().join("other");
+    std::fs::write(&other, b"another file").unwrap();
+    for case in ["file", "pipe"] {
+        let (swapped, from) = (path.clone(), other.clone());
+        let aside = dir.path().join(format!("aside-{case}"));
+        let zones = root.join("zones");
+        let answer = within_deadline(move || {
+            let _hook = between_look_and_open(move || {
+                std::fs::rename(&swapped, &aside).unwrap();
+                match case {
+                    "file" => std::fs::copy(&from, &swapped).map(|_| ()).unwrap(),
+                    _ => fifo(&swapped),
+                }
+            });
+            open(&zones, &zone("home-arpa")).map(|held| held.map(|(_, bytes)| bytes))
+        });
+        match (case, answer) {
+            ("file", Err(Unread::Changed(at))) | ("pipe", Err(Unread::NotRegular(at))) => {
+                assert_eq!(at, path, "{case}");
+            }
+            (case, other) => panic!("{case}: {other:?}"),
+        }
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, b"journal").unwrap();
+    }
+    let (_, bytes) = open(&root.join("zones"), &zone("home-arpa"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(bytes, b"journal", "the control");
 }

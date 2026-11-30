@@ -1,10 +1,12 @@
-//! The read of a journal file of the state root by a check that must answer whatever stands at its
-//! place, such as a restore, which holds the claim of the state root while it reads.
+//! The read of a journal file of the state root by a reader that must answer whatever stands at its
+//! place: a restore, which holds the claim of the state root while it reads, the start and its
+//! replay, the journal commands and the check of a hand edit.
 //!
 //! Each read opens the state root by its path, as the server opens it, so a link at the path of the
-//! state root is followed, and two reads can meet two roots where the path moved between them.
-//! Each step below the root opens relative to the directory above it, with `O_NOFOLLOW`: `zones`,
-//! the directory of the zone and the journal. So a link at any of them is refused, rather than
+//! state root is followed, and two reads can meet two roots where the path moved between them. A
+//! reader that holds the path of `zones` rather than of the state root opens the directory above
+//! `zones` by its path the same way. Each step below the root opens relative to the directory above
+//! it, with `O_NOFOLLOW`: `zones`, the directory of the zone and the journal. So a link at any of them is refused, rather than
 //! followed to a file that is not the journal of this node.
 //!
 //! The journal is looked at before it opens, with no link followed, and anything but a regular
@@ -13,7 +15,13 @@
 //! never comes, and its descriptor must be the regular file of the look. So a device opens only
 //! where it was swapped in between the look and the open. A hard link reads its target, which is
 //! that file under a second name.
+//!
+//! A writer of the journal, such as the start, which appends to the file it read, opens it the same
+//! way for reading and writing ([`open`]): the same look before the open, and the same check of the
+//! descriptor after it. Opened for reading and writing by its path, a named pipe does not wait at
+//! its open but at its read, which no other writer ever ends, so the look refuses it before that.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use zone::ZoneId;
@@ -92,7 +100,82 @@ impl Unread {
 /// directory where one belongs; a journal that is not a regular file, that changed while it was
 /// read, or that the memory cannot hold; and a read that fails.
 pub fn read(state_root: &Path, zone: &ZoneId) -> Result<Option<Vec<u8>>, Unread> {
-    os::read(state_root, zone)
+    let at = Place {
+        above: state_root,
+        zones: OsStr::new(crate::zones::DIR),
+        shown: state_root.join(crate::zones::DIR),
+    };
+    os::open(&at, zone, Access::Read).map(|held| held.map(|(_, bytes)| bytes))
+}
+
+/// The journal file of zone `zone` in the directory `zones` of a state root, opened for reading and
+/// writing, with all its octets, as [`read`] reads them: `None` where nothing stands at its place.
+/// For a writer of the journal, which appends to the file that it read. The directory above `zones`
+/// opens by its path, and `zones`, the directory of the zone and the journal each relative to the
+/// one above, with no link followed. The file stands after its last octet.
+///
+/// # Errors
+///
+/// Those of [`read`], and a journal that this process may not write.
+pub fn open(zones: &Path, zone: &ZoneId) -> Result<Option<(std::fs::File, Vec<u8>)>, Unread> {
+    os::open(&Place::of_zones(zones)?, zone, Access::Write)
+}
+
+/// [`read`], for a reader that holds the path of the directory `zones` of a state root rather
+/// than the state root: the directory above `zones` opens by its path, and `zones` below it with
+/// no link followed.
+///
+/// # Errors
+///
+/// Those of [`read`].
+pub fn read_in(zones: &Path, zone: &ZoneId) -> Result<Option<Vec<u8>>, Unread> {
+    os::open(&Place::of_zones(zones)?, zone, Access::Read).map(|held| held.map(|(_, bytes)| bytes))
+}
+
+/// Where the directory of the zones stands: `zones` in the directory `above`, which opens by its
+/// path, and the path that the words of an error name it by.
+struct Place<'a> {
+    above: &'a Path,
+    zones: &'a OsStr,
+    shown: PathBuf,
+}
+
+impl<'a> Place<'a> {
+    /// The place of the directory `zones`: its last name in the directory above it. A path with no
+    /// last name, such as `/`, names no directory of the zones.
+    fn of_zones(zones: &'a Path) -> Result<Self, Unread> {
+        let Some(name) = zones.file_name() else {
+            return Err(Unread::NotDirectory(zones.to_path_buf()));
+        };
+        let above = match zones.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        Ok(Self {
+            above,
+            zones: name,
+            shown: zones.to_path_buf(),
+        })
+    }
+
+    /// The path of the directory of `zone`, for the words of an error.
+    fn zone(&self, zone: &ZoneId) -> PathBuf {
+        self.shown.join(zone.as_str())
+    }
+
+    /// The path of the journal of `zone`, for the words of an error.
+    fn journal(&self, zone: &ZoneId) -> PathBuf {
+        self.zone(zone).join(FILE)
+    }
+}
+
+/// How a held open takes the journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// To read it alone.
+    Read,
+    /// To read it and append to it.
+    Write,
 }
 
 /// The ids of the zones that `zones` of the state root `state_root` holds an entry for, of any
@@ -106,19 +189,11 @@ pub fn zones(state_root: &Path) -> Result<Vec<ZoneId>, Unread> {
     os::zones(state_root)
 }
 
-/// The path of the journal of `zone` under `state_root`, for the words of an error.
-fn journal_path(state_root: &Path, zone: &ZoneId) -> PathBuf {
-    state_root
-        .join(crate::zones::DIR)
-        .join(zone.as_str())
-        .join(FILE)
-}
-
 /// The octets of `file`, whose descriptor gives `length`. The buffer is made for that length at
 /// once, and one octet more is read, so a file that grew after its length was looked at is refused
 /// rather than read without an end. A buffer that the memory cannot hold is a refusal of its own,
 /// not an abort.
-fn whole(file: std::fs::File, path: &Path, length: u64) -> Result<Vec<u8>, Unread> {
+fn whole(file: &std::fs::File, path: &Path, length: u64) -> Result<Vec<u8>, Unread> {
     use std::io::Read as _;
     let no_room = || Unread::NoRoom {
         path: path.to_path_buf(),
@@ -165,6 +240,7 @@ mod hooks {
 
 #[cfg(unix)]
 mod os {
+    use std::ffi::OsStr;
     use std::os::fd::{AsFd, OwnedFd};
     use std::path::{Path, PathBuf};
 
@@ -172,7 +248,7 @@ mod os {
     use rustix::io::Errno;
     use zone::ZoneId;
 
-    use super::{FILE, Unread, journal_path, whole};
+    use super::{Access, FILE, Place, Unread, whole};
 
     /// A directory below the state root: never through a link.
     const BELOW: OFlags = OFlags::RDONLY
@@ -181,8 +257,7 @@ mod os {
         .union(OFlags::CLOEXEC);
 
     /// The journal: never through a link, and with no wait on a named pipe.
-    const JOURNAL: OFlags = OFlags::RDONLY
-        .union(OFlags::NOFOLLOW)
+    const JOURNAL: OFlags = OFlags::NOFOLLOW
         .union(OFlags::NONBLOCK)
         .union(OFlags::NOCTTY)
         .union(OFlags::CLOEXEC);
@@ -201,7 +276,7 @@ mod os {
     }
 
     /// The directory `name` in `above`, never through a link. `None` where it is not there.
-    fn below(above: &OwnedFd, name: &str, shown: PathBuf) -> Result<Option<OwnedFd>, Unread> {
+    fn below(above: &OwnedFd, name: &OsStr, shown: PathBuf) -> Result<Option<OwnedFd>, Unread> {
         match rustix::fs::openat(above, name, BELOW, Mode::empty()) {
             Ok(held) => Ok(Some(held)),
             Err(Errno::NOENT) => Ok(None),
@@ -218,7 +293,7 @@ mod os {
 
     /// What `name` in `above` is, with no link followed, and its device and inode, where a look
     /// can say.
-    fn kind(above: &OwnedFd, name: &str) -> Option<(FileType, (u64, u64))> {
+    fn kind(above: &OwnedFd, name: &OsStr) -> Option<(FileType, (u64, u64))> {
         rustix::fs::statat(above, name, AtFlags::SYMLINK_NOFOLLOW)
             .ok()
             .map(|stat| (FileType::from_raw_mode(stat.st_mode), id(&stat)))
@@ -231,21 +306,24 @@ mod os {
         (stat.st_dev as u64, stat.st_ino as u64)
     }
 
-    pub(super) fn read(state_root: &Path, zone: &ZoneId) -> Result<Option<Vec<u8>>, Unread> {
-        let zones_path = state_root.join(crate::zones::DIR);
-        let zone_path = zones_path.join(zone.as_str());
-        let path = journal_path(state_root, zone);
-        let Some(root) = root(state_root)? else {
+    pub(super) fn open(
+        at: &Place<'_>,
+        zone: &ZoneId,
+        access: Access,
+    ) -> Result<Option<(std::fs::File, Vec<u8>)>, Unread> {
+        let path = at.journal(zone);
+        let file = OsStr::new(FILE);
+        let Some(root) = root(at.above)? else {
             return Ok(None);
         };
-        let Some(zones) = below(&root, crate::zones::DIR, zones_path)? else {
+        let Some(zones) = below(&root, at.zones, at.shown.clone())? else {
             return Ok(None);
         };
-        let Some(directory) = below(&zones, zone.as_str(), zone_path)? else {
+        let Some(directory) = below(&zones, OsStr::new(zone.as_str()), at.zone(zone))? else {
             return Ok(None);
         };
         // The look first, so that nothing but a regular file is opened at all.
-        let looked = match rustix::fs::statat(&directory, FILE, AtFlags::SYMLINK_NOFOLLOW) {
+        let looked = match rustix::fs::statat(&directory, file, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => stat,
             Err(Errno::NOENT) => return Ok(None),
             Err(errno) => return Err(io(path, errno)),
@@ -256,14 +334,18 @@ mod os {
             _ => return Err(Unread::NotRegular(path)),
         }
         super::hooks::looked();
-        let held = match rustix::fs::openat(&directory, FILE, JOURNAL, Mode::empty()) {
+        let flags = match access {
+            Access::Read => JOURNAL | OFlags::RDONLY,
+            Access::Write => JOURNAL | OFlags::RDWR,
+        };
+        let held = match rustix::fs::openat(&directory, file, flags, Mode::empty()) {
             Ok(held) => held,
             // Gone between the look and the open.
             Err(Errno::NOENT) => return Err(Unread::Changed(path)),
             // A link gives `ELOOP` on Linux and other errors elsewhere, and a socket gives
             // `ENXIO`: a second look says what was swapped in.
             Err(errno) => {
-                return Err(match kind(&directory, FILE) {
+                return Err(match kind(&directory, file) {
                     Some((FileType::Symlink, _)) => Unread::Link(path),
                     Some((FileType::RegularFile, _)) | None => io(path, errno),
                     Some(_) => Unread::NotRegular(path),
@@ -277,8 +359,17 @@ mod os {
         if id(&stat) != id(&looked) {
             return Err(Unread::Changed(path));
         }
+        if access == Access::Write {
+            // A regular file never waits, so the flag that kept the open from waiting goes, and
+            // the appends of the writer are as they were through an open by the path.
+            let flags = rustix::fs::fcntl_getfl(&held).map_err(|errno| io(path.clone(), errno))?;
+            rustix::fs::fcntl_setfl(&held, flags.difference(OFlags::NONBLOCK))
+                .map_err(|errno| io(path.clone(), errno))?;
+        }
         let length = u64::try_from(stat.st_size).unwrap_or(0);
-        whole(std::fs::File::from(held), &path, length).map(Some)
+        let held = std::fs::File::from(held);
+        let bytes = whole(&held, &path, length)?;
+        Ok(Some((held, bytes)))
     }
 
     pub(super) fn zones(state_root: &Path) -> Result<Vec<ZoneId>, Unread> {
@@ -286,7 +377,7 @@ mod os {
         let Some(root) = root(state_root)? else {
             return Ok(Vec::new());
         };
-        let Some(zones) = below(&root, crate::zones::DIR, zones_path.clone())? else {
+        let Some(zones) = below(&root, OsStr::new(crate::zones::DIR), zones_path.clone())? else {
             return Ok(Vec::new());
         };
         let listing =
@@ -322,7 +413,7 @@ mod os {
 
     use zone::ZoneId;
 
-    use super::{Unread, journal_path, whole};
+    use super::{Access, Place, Unread, whole};
 
     /// Whether a directory stands at `path`: `None` where nothing does.
     fn directory(path: PathBuf) -> Result<Option<PathBuf>, Unread> {
@@ -335,15 +426,18 @@ mod os {
         }
     }
 
-    pub(super) fn read(state_root: &Path, zone: &ZoneId) -> Result<Option<Vec<u8>>, Unread> {
-        let zones = state_root.join(crate::zones::DIR);
-        if !state_root.is_dir()
-            || directory(zones.clone())?.is_none()
-            || directory(zones.join(zone.as_str()))?.is_none()
+    pub(super) fn open(
+        at: &Place<'_>,
+        zone: &ZoneId,
+        access: Access,
+    ) -> Result<Option<(std::fs::File, Vec<u8>)>, Unread> {
+        if !at.above.is_dir()
+            || directory(at.shown.clone())?.is_none()
+            || directory(at.zone(zone))?.is_none()
         {
             return Ok(None);
         }
-        let path = journal_path(state_root, zone);
+        let path = at.journal(zone);
         let length = match std::fs::symlink_metadata(&path) {
             Ok(found) if found.file_type().is_symlink() => return Err(Unread::Link(path)),
             Ok(found) if !found.is_file() => return Err(Unread::NotRegular(path)),
@@ -351,11 +445,16 @@ mod os {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(source) => return Err(Unread::Io { path, source }),
         };
-        let file = std::fs::File::open(&path).map_err(|source| Unread::Io {
-            path: path.clone(),
-            source,
-        })?;
-        whole(file, &path, length).map(Some)
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(access == Access::Write)
+            .open(&path)
+            .map_err(|source| Unread::Io {
+                path: path.clone(),
+                source,
+            })?;
+        let bytes = whole(&file, &path, length)?;
+        Ok(Some((file, bytes)))
     }
 
     pub(super) fn zones(state_root: &Path) -> Result<Vec<ZoneId>, Unread> {

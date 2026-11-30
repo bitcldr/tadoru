@@ -7,7 +7,7 @@
 //! short tail or stops the zone.
 
 use std::fs::{DirBuilder, File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -125,6 +125,36 @@ pub fn frozen_zones(state_root: &Path) -> Result<Vec<(ZoneId, FrozenJournal)>, h
     Ok(frozen)
 }
 
+/// The journal file of zone `zone` in its directory under `zones`, opened for reading and writing
+/// through held directories, with no link followed and only where it is a regular file
+/// ([`held::open`]), and all its octets: the file as the start opens it to replay and append, so
+/// nothing at its place makes the start wait. The file stands after its last octet.
+///
+/// # Errors
+///
+/// [`JournalFileError::Place`] for a place that is not read, and [`JournalFileError::Io`] for a
+/// journal that is not there and for a failure of the file system.
+pub fn open_held(zones: &Path, zone: &ZoneId) -> Result<(File, Vec<u8>), JournalFileError> {
+    let journal = zones.join(zone.as_str()).join(FILE);
+    match held::open(zones, zone) {
+        Ok(Some(opened)) => Ok(opened),
+        Ok(None) => Err(io(
+            &journal,
+            "open the journal",
+            std::io::Error::from(std::io::ErrorKind::NotFound),
+        )),
+        // The failure names the step that failed: the journal, or a directory above it.
+        Err(held::Unread::Io { path, source }) => {
+            let doing = match path == journal {
+                true => "open the journal",
+                false => "open the directory",
+            };
+            Err(io(&path, doing, source))
+        }
+        Err(unread) => Err(JournalFileError::Place { unread }),
+    }
+}
+
 /// A new random journal id, of 128 random bits, for the caller to put in a new header.
 /// Two ids of one zone meet with a chance of one in 2^64 after 2^32 journals.
 pub fn new_id() -> JournalId {
@@ -227,6 +257,11 @@ pub enum JournalFileError {
     /// itself as the journal it replaces. Nothing is made.
     #[error("{path}: the header of the new journal would not read back as it is")]
     Unreadable { path: PathBuf },
+    /// What stands at the place of the journal, or at a directory on the way to it, is not read:
+    /// a link, a named pipe, a socket or a device, or something that is not a directory where one
+    /// belongs. Its words end with what the operator does about it.
+    #[error("{unread}. {}", .unread.way_out())]
+    Place { unread: held::Unread },
     /// The journal changed under the copy of a prune, which gives the copy up: another
     /// journal in place, or a file cut below the end of the copy.
     #[error("{path}: the journal {what}, so the prune gives its copy up")]
@@ -438,7 +473,9 @@ impl Journal {
 
     /// Open the journal of `zone` in its directory under `zones`, and read its outline, which
     /// keeps no record. The journal stands after its last whole transaction, and says what follows
-    /// it. The directory of the zone, `zones` and the directory above it are synced first. A
+    /// it. It opens through held directories with no link followed, and only where it is a regular
+    /// file ([`held::open`]), so a named pipe at its place is refused rather than waited on. The
+    /// directory of the zone, `zones` and the directory above it are synced once it is read. A
     /// create that failed at one of those syncs left a journal whose name is not yet on the disk,
     /// and this puts it there.
     pub fn open(zones: &Path, zone: &ZoneId) -> Result<(Self, Outline), JournalFileError> {
@@ -488,17 +525,10 @@ impl Journal {
     ) -> Result<(Self, T), JournalFileError> {
         let directory = zones.join(zone.as_str());
         let path = directory.join(FILE);
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .map_err(|source| io(&path, "open the journal", source))?;
+        let (file, bytes) = open_held(zones, zone)?;
         sync_directory(&directory)?;
         sync_directory(zones)?;
         sync_directory(parent_of(zones))?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)
-            .map_err(|source| io(&path, "read the journal", source))?;
         let reading = read(&bytes).map_err(|source| JournalFileError::Header {
             path: path.clone(),
             source,
