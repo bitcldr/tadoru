@@ -50,7 +50,7 @@ pub struct ZoneRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// The serial of the SOA record of the zone. Absent for a stub zone, which serves no SOA of
-    /// its own.
+    /// its own, and for a secondary zone that holds no copy yet.
     #[serde(
         skip_serializing_if = "Option::is_none",
         with = "config::serial_number::option"
@@ -90,7 +90,8 @@ pub struct ZoneRow {
     /// for a moment. It can be ahead of `serial`: the row is written before the zone serves its new
     /// serial, and a zone that the witness stops can hold a serial behind its row until its serial
     /// moves. Present on `GET /api/zones/{id}` alone, for a zone whose apex has a row, fenced or
-    /// past the bound too. A row stays after its zone goes, so a zone made again at the apex, under
+    /// past the bound too, and absent for a secondary zone that holds no copy yet, whatever row
+    /// stands at its apex. A row stays after its zone goes, so a zone made again at the apex, under
     /// any id, counts from it.
     #[serde(
         skip_serializing_if = "Option::is_none",
@@ -100,7 +101,7 @@ pub struct ZoneRow {
     pub served_serial: Option<Serial>,
     /// The first serial of the history of the apex in the serial witness: every serial that the
     /// apex serves lies less than 2^31 past it. From the same copy as `served_serial`, and present
-    /// with it alone.
+    /// with it alone, so absent for a secondary zone that holds no copy yet.
     #[serde(
         skip_serializing_if = "Option::is_none",
         with = "config::serial_number::option"
@@ -549,8 +550,9 @@ pub async fn one(
                 });
                 // The row of the apex, from the copy that the witness stores at each change of
                 // its rows, so the read takes no lock that a writer holds through its sync.
-                if let Some((first, served)) =
-                    zone.and_then(|zone| state.config.witness().witness_serials(zone.apex()))
+                if let Some((first, served)) = zone
+                    .filter(|zone| zone.held_soa().is_some())
+                    .and_then(|zone| state.config.witness().witness_serials(zone.apex()))
                 {
                     row.first_serial = Some(first);
                     row.served_serial = Some(served);
@@ -894,7 +896,7 @@ fn row_of(zone: &zone::Zone, serving: Option<(config::ZoneState, &str)>) -> Zone
             config::ZoneState::Unsettled => ZoneState::Unsettled,
         }),
         reason: serving.map(|(_, reason)| reason.to_owned()),
-        serial: Some(zone.soa().serial),
+        serial: zone.held_soa().map(|soa| soa.serial),
         records: zone.stopped().is_none().then(|| zone.records()),
         records_off: zone.stopped().is_none().then(|| zone.turned_off().len()),
         stub: None,

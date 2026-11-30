@@ -157,7 +157,10 @@ impl ConfigManager {
             let Ok(target) = crate::zones::one(root, &id, &parts) else {
                 continue;
             };
-            let restored = target.soa().serial;
+            // A secondary with no copy holds no serial to put back.
+            let Some(restored) = target.held_soa().map(|soa| soa.serial) else {
+                continue;
+            };
             let scheme = target.overrides().serial().unwrap_or(defaults);
             // With the serial witness, the rollback counts from the row of the apex that it puts
             // back, and from what every zone serves at that apex now, whatever its id. With none,
@@ -379,7 +382,7 @@ impl Served<'_> {
         self.live
             .into_iter()
             .chain(self.files.as_ref())
-            .map(|zone| zone.soa().serial)
+            .filter_map(|zone| zone.held_soa().map(|soa| soa.serial))
             .chain(self.head)
             .collect()
     }
@@ -402,14 +405,15 @@ impl Served<'_> {
 
     /// The records that the zone serves now: those of the live snapshot where it answers, and else
     /// those of its files where no transaction of its journal moved past them. A stopped zone holds
-    /// no record.
+    /// no record, and nor does a zone with no copy. The second is a guard: [`Served::serials`]
+    /// already drops a zone with no copy, so no rollback asks for its records today.
     fn records(&self) -> Option<&zone::Zone> {
         match self.live.filter(|zone| zone.stopped().is_none()) {
             Some(zone) => Some(zone),
-            None => self
-                .files
-                .as_ref()
-                .filter(|zone| self.head.is_none_or(|head| head == zone.soa().serial)),
+            None => self.files.as_ref().filter(|zone| {
+                zone.held_soa()
+                    .is_some_and(|soa| self.head.is_none_or(|head| head == soa.serial))
+            }),
         }
     }
 }
@@ -462,11 +466,11 @@ impl<'a> AtApex<'a> {
     fn serials(&self) -> Vec<Serial> {
         self.live
             .iter()
-            .map(|zone| zone.soa().serial)
+            .filter_map(|zone| zone.held_soa().map(|soa| soa.serial))
             .chain(self.running.iter().flat_map(|(files, head)| {
                 files
                     .as_ref()
-                    .map(|zone| zone.soa().serial)
+                    .and_then(|zone| zone.held_soa().map(|soa| soa.serial))
                     .into_iter()
                     .chain(*head)
             }))
@@ -479,11 +483,14 @@ impl<'a> AtApex<'a> {
         self.live
             .iter()
             .copied()
-            .find(|zone| zone.stopped().is_none() && zone.soa().serial == serial)
+            .find(|zone| {
+                zone.stopped().is_none() && zone.held_soa().is_some_and(|soa| soa.serial == serial)
+            })
             .or_else(|| {
                 self.running.iter().find_map(|(files, head)| {
                     files.as_ref().filter(|zone| {
-                        zone.soa().serial == serial && head.is_none_or(|head| head == serial)
+                        zone.held_soa().is_some_and(|soa| soa.serial == serial)
+                            && head.is_none_or(|head| head == serial)
                     })
                 })
             })
@@ -825,6 +832,79 @@ mod tests {
                 .clone(),
         )
         .unwrap()
+    }
+
+    /// A zone made a secondary and rolled back to its primary at 3000000000, with no row of the
+    /// witness, keeps 3000000000 and gives no note: the secondary holds no copy, so it serves no
+    /// serial that the rollback must move past. Break: the serials that the zone serves now read
+    /// from the SOA of each, which takes the stand-in 0 of the secondary, ahead of 3000000000.
+    #[test]
+    fn a_rollback_from_a_secondary_keeps_the_serial_of_its_files() {
+        let (_dir, manager) = manager();
+        let manager = manager.with_secondaries();
+        let file = |name: &str, content: String| Payload::CreateFile {
+            path: zone_file(name),
+            content,
+        };
+        let made = submit(
+            &manager,
+            "made",
+            Payload::Batch(vec![
+                file("zone.toml", META.into()),
+                file("records.zone", records_at(3_000_000_000, OLD)),
+            ]),
+            200,
+        );
+        let secondary = Payload::Batch(vec![
+            Payload::ReplaceFile {
+                path: zone_file("zone.toml"),
+                content: String::from(
+                    "name = \"static.test\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.53\"]\n",
+                ),
+            },
+            Payload::DeleteFile {
+                path: zone_file("records.zone"),
+            },
+        ]);
+        submit(&manager, "secondary", secondary, 210);
+        assert_eq!(notes_of(&manager, made, 300), []);
+        assert_eq!(rolled_back(&manager, made), records_at(3_000_000_000, OLD));
+    }
+
+    /// A rollback to a revision where the zone is a secondary with no copy, over its primary at
+    /// 500, gives no note and writes it no `records.zone`: the secondary holds no serial to put
+    /// back. Break: the skip of a target with no SOA of its own taken out, which judges its
+    /// stand-in 0 behind 500 and notes a serial that it cannot write.
+    #[test]
+    fn a_rollback_to_a_secondary_notes_no_serial() {
+        let (_dir, manager) = manager();
+        let manager = manager.with_secondaries();
+        let made = submit(
+            &manager,
+            "made",
+            Payload::CreateFile {
+                path: zone_file("zone.toml"),
+                content: String::from(
+                    "name = \"static.test\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.53\"]\n",
+                ),
+            },
+            200,
+        );
+        let primary = Payload::Batch(vec![
+            Payload::ReplaceFile {
+                path: zone_file("zone.toml"),
+                content: META.into(),
+            },
+            Payload::CreateFile {
+                path: zone_file("records.zone"),
+                content: records_at(500, OLD),
+            },
+        ]);
+        submit(&manager, "primary", primary, 210);
+        assert_eq!(notes_of(&manager, made, 300), []);
+        let back = submit(&manager, "back", Payload::Rollback { to: made }, 300);
+        let files = manager.files_of(back).unwrap();
+        assert!(!files.contains_key(&zone_file("records.zone")));
     }
 
     /// The notes of a rollback of `manager` to `to` at the time `now`, as it would make them.

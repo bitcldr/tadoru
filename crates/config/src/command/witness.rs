@@ -300,10 +300,11 @@ fn log_arc(zone: &str, apex: &str, first: Serial, serial: Serial) {
     );
 }
 
-/// Whether the witness covers `zone`: a zone of an operator that is turned on. A zone that this
-/// build serves itself has no row, and a zone turned off serves nothing.
+/// Whether the witness covers `zone`: a zone of an operator that is turned on and holds an SOA of
+/// its own. A zone that this build serves itself has no row, a zone turned off serves nothing, and
+/// a secondary with no copy has no serial to witness: its SOA is a stand-in that it never served.
 fn witnessed(zone: &zone::Zone) -> bool {
-    zone.origin() == Origin::Operator && zone.enabled()
+    zone.origin() == Origin::Operator && zone.enabled() && zone.held_soa().is_some()
 }
 
 /// A stop that the witness gives a zone.

@@ -691,3 +691,92 @@ fn a_rollback_counts_past_the_update_of_a_zone_deleted_since() {
         assert_eq!(manager.witness().run_serial_moves(NOW + 60), []);
     }
 }
+
+/// A rollback to a primary at 3000000000, while a secondary with no copy serves its apex, keeps
+/// 3000000000: the stand-in SOA of the secondary is no serial that a secondary of the apex holds.
+/// Break: the serials at the apex read from the SOA of each zone, which takes the stand-in 0,
+/// ahead of 3000000000, and moves the serial past it.
+#[test]
+fn a_rollback_counts_no_serial_of_a_zone_with_no_copy() {
+    let (dir, manager, _live) = serving();
+    drop(manager);
+    let (manager, live) = super::moves::started_taking(&dir, NOW);
+    add_zone(&manager, "lab", 3_000_000_000, NOW + 10);
+    let at = current(&manager);
+    let secondary = Payload::CreateFile {
+        path: std::path::PathBuf::from("zones/copy-test/zone.toml"),
+        content: String::from(
+            "name = \"lab.test\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.53\"]\n",
+        ),
+    };
+    generation(
+        &manager,
+        "secondary",
+        Payload::Batch(match delete_lab() {
+            Payload::Batch(mut gone) => {
+                gone.push(secondary);
+                gone
+            }
+            other => vec![other, secondary],
+        }),
+        NOW + 20,
+    );
+    generation(&manager, "back", Payload::Rollback { to: at }, NOW + 30);
+    assert_eq!(stop_in(&live, "lab-test"), Some(None));
+    assert_eq!(served(&live, "lab-test").0, 3_000_000_000);
+}
+
+/// A rollback to a revision where the zone is a secondary with no copy, beside the row of a primary
+/// that served its apex, keeps it stopped `unloaded` and writes it no `records.zone`: a zone with
+/// no copy holds no serial to put back, so the rollback gives it no note and no stop. Break: the
+/// skip of a target with no SOA of its own taken out of the rollback, which then judges its
+/// stand-in against the row and notes a serial that it cannot write.
+#[test]
+fn a_rollback_to_a_secondary_puts_back_no_serial() {
+    let (dir, manager, _live) = serving();
+    drop(manager);
+    let (manager, live) = super::moves::started_taking(&dir, NOW);
+    add_zone(&manager, "lab", 40, NOW + 10);
+    let secondary = Payload::CreateFile {
+        path: std::path::PathBuf::from("zones/copy-test/zone.toml"),
+        content: String::from(
+            "name = \"lab.test\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.53\"]\n",
+        ),
+    };
+    generation(
+        &manager,
+        "secondary",
+        Payload::Batch(match delete_lab() {
+            Payload::Batch(mut gone) => {
+                gone.push(secondary);
+                gone
+            }
+            other => vec![other, secondary],
+        }),
+        NOW + 20,
+    );
+    let at = current(&manager);
+    generation(
+        &manager,
+        "gone",
+        Payload::DeleteFile {
+            path: std::path::PathBuf::from("zones/copy-test/zone.toml"),
+        },
+        NOW + 30,
+    );
+    // The rollback gives the zone no serial to write and no stop, as its notes say.
+    let (_, notes, stops) = manager.rollback_serials(
+        manager.files_of(at).unwrap(),
+        manager.generations.current().unwrap(),
+        NOW + 40,
+    );
+    assert!(notes.is_empty() && stops.is_empty(), "{notes:?} {stops:?}");
+    generation(&manager, "back", Payload::Rollback { to: at }, NOW + 40);
+    assert_eq!(
+        stop_in(&live, "copy-test"),
+        Some(Some(String::from(zone::Zone::UNLOADED)))
+    );
+    let files = manager.files_of(current(&manager)).unwrap();
+    assert!(!files.contains_key(std::path::Path::new("zones/copy-test/records.zone")));
+    assert!(files.contains_key(std::path::Path::new("zones/copy-test/zone.toml")));
+}

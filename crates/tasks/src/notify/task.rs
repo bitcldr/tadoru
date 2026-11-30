@@ -44,12 +44,14 @@ fn senders(snapshot: &config::Snapshot) -> Vec<Sender> {
                 && zone.anames().is_empty()
         })
         .filter_map(|zone| {
+            // A secondary with no copy holds no SOA of its own, so it has no serial to send.
+            let soa = zone.held_soa()?;
             let targets = config::notify::targets_of(zone, defaults).targets();
             (!targets.is_empty()).then(|| Sender {
                 zone: zone.id().clone(),
                 apex: zone.apex().clone(),
-                serial: zone.soa().serial,
-                refresh: Duration::from_secs(u64::from(zone.soa().refresh)),
+                serial: soa.serial,
+                refresh: Duration::from_secs(u64::from(soa.refresh)),
                 targets: targets.to_vec(),
             })
         })

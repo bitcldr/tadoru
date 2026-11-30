@@ -1320,7 +1320,8 @@ zone can hold. Each of the three commands writes the time until which this node 
 incremental transfer of the apex with the whole zone. That time is the time of the command plus that
 EXPIRE, or the largest EXPIRE that the row served, whichever is later. Left out, `accept` and
 `raise` take the EXPIRE of the SOA of the zone at the apex in the running revision. A `raise` of an
-apex that no zone holds needs the flag, and is refused without it. After a lost witness, no row says
+apex that no zone holds needs the flag, and is refused without it. So does a `raise` of the apex of
+a secondary zone that holds no copy yet, which has no EXPIRE of its own. After a lost witness, no row says
 what EXPIRE this node gave out, so give the largest that any copy of the zone carried. The server
 cannot check it.
 

@@ -768,6 +768,36 @@ async fn one_zone_gives_the_serials_of_its_row_in_the_witness() {
     assert_eq!(row["first_serial"], 7, "{body}");
     let (_, _, body) = call(&router, get("/api/zones")).await;
     assert!(!body.contains("served_serial"), "{body}");
+    // The view hook of the tests builds with debug assertions alone.
+    #[cfg(debug_assertions)]
+    {
+        // The zone at the apex as a secondary with no copy, the row of the apex still standing: the
+        // read gives no serial of the witness for it, nor a serial of its own.
+        let before = manager.zones().zone_view().unwrap();
+        let mut unloaded = (*before.snapshot).clone();
+        unloaded.zones = Arc::new(
+            before
+                .snapshot
+                .zones
+                .with_zone(zone::Zone::unloaded(
+                    zone::ZoneId::new("static-zone").unwrap(),
+                    dns_proto::Name::from_text("static.test.").unwrap(),
+                ))
+                .unwrap(),
+        );
+        config::publish_view_for_tests(
+            &manager,
+            config::command::view::ZoneView::for_tests(
+                Arc::new(unloaded),
+                before.zones().cloned().map_err(Clone::clone),
+                Some(&before),
+            ),
+        );
+        let (status, _, body) = call(&router, get("/api/zones/static-zone")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        absent(&body);
+        assert!(read(&body).get("serial").is_none(), "{body}");
+    }
     assert!(!body.contains("first_serial"), "{body}");
 
     manager
@@ -1756,4 +1786,19 @@ fn a_time_of_the_journal_in_a_zone_without_the_key_is_no_expires_at() {
         .unwrap();
     assert_eq!(line.comment.as_deref(), Some("the web"));
     assert_eq!(line.expires_at, None);
+}
+
+/// A zone with no copy, as a secondary is before its first transfer, shows no serial and no count
+/// of records: its SOA is a stand-in that it never served. Break: the serial read from the SOA of
+/// the zone, which gives the serial of the stand-in.
+#[test]
+fn a_zone_with_no_copy_shows_no_serial() {
+    let zone = zone::Zone::unloaded(
+        zone::ZoneId::new("copy").unwrap(),
+        dns_proto::Name::from_text("copy.test.").unwrap(),
+    );
+    let row = super::row_of(&zone, None);
+    assert_eq!(row.serial, None);
+    assert_eq!((row.records, row.records_off), (None, None));
+    assert_eq!(row.served_serial, None);
 }

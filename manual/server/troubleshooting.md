@@ -580,7 +580,7 @@ before you apply anything. It reads the zone alone: a bound of a secondary again
 | `is a key of a secondary zone`                      | Delete the key, or set `kind = "secondary"`                             |
 | `the refresh of a secondary is held between`        | Write a `min_refresh` at most the `max_refresh`, here or in `[zones]`   |
 | `the retry of a secondary is held between`          | Write a `min_retry` at most the `max_retry`, here or in `[zones]`       |
-| `whose records come from its primaries alone`       | Delete the zone, or make it again as a primary. A change of records, an update, a freeze, a thaw and a checkpoint of a secondary zone are refused |
+| `whose records come from its primaries alone`       | Delete the zone, or make it again as a primary. Every write of records onto a secondary zone is refused: a change of records, an update, an ACME record, the expiry sweep, a move of the serial, a freeze, a thaw and a checkpoint |
 | `from its primaries and holds`                      | Delete `records.zone` and each other master file of the secondary       |
 | `copies its records from the servers it names`      | Write one to eight primaries in `zone.toml`                             |
 | `a stub zone takes no update`                       | Delete `[update]`, or set `kind = "primary"`                            |
@@ -1630,6 +1630,7 @@ way out.
 | A serial that is not ahead of the row, or has no room after it | Give `raise` a serial ahead of the row, which leaves one more serial inside 2^31 from the first serial                                     |
 | A refusal that names the thaw                                 | The zone is frozen or `freeze-uncertain`, and the serial lies too far from the head of its journal. Thaw the zone first, as the refusal says |
 | An apex that no zone holds, with no `--max-expire`            | Give `--max-expire` with the largest SOA EXPIRE that a secondary of the apex can hold                                                       |
+| `which holds no copy yet`                                     | The apex is a secondary zone with no copy, which has no EXPIRE of its own. Give `--max-expire` with the largest SOA EXPIRE that a secondary of the apex can hold |
 | `the quarantine of the serial witness holds 100000 apexes, its limit` | A quarantine row of an apex with no zone goes once its deadline passes. A row of an apex with a zone stays until a command replaces it. Run the command again after the first one goes, or `reset` an apex that no zone holds |
 
 `accept` names each zone that it leaves out, with its reason and its way out, writes the others,

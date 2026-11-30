@@ -697,6 +697,14 @@ impl WitnessHandle<'_> {
         let stated = match (max_expire, at_apex) {
             (Some(stated), _) => stated,
             (None, Some(held)) => held.zone.soa().expire,
+            // `zones_at_head` leaves out a secondary with no copy, which holds no EXPIRE of its own.
+            (None, None) if let Some(id) = self.manager.secondary_at(&wire) => {
+                return Err(WitnessCommandError::Refused(format!(
+                    "{name} is served by secondary zone {id}, which holds no copy yet, so nothing \
+                     gives the largest EXPIRE that its secondaries can hold. Give it with \
+                     --max-expire <seconds>"
+                )));
+            }
             (None, None) => {
                 return Err(WitnessCommandError::Refused(format!(
                     "no zone of the running revision serves {name}, so nothing gives the largest \
@@ -727,6 +735,19 @@ impl WitnessHandle<'_> {
 }
 
 impl ConfigManager {
+    /// The id of the secondary zone of the running revision at the apex `wire` that holds no copy
+    /// yet, for the words of a refusal. `None` where no such zone stands, or the revision does not
+    /// read.
+    fn secondary_at(&self, wire: &[u8]) -> Option<zone::ZoneId> {
+        let revision = self.generations.current().ok().flatten()?;
+        let unserved = self.snapshot_of(revision).ok()?;
+        unserved
+            .zones
+            .iter()
+            .find(|zone| zone.held_soa().is_none() && super::apex_of(zone) == wire)
+            .map(|zone| zone.id().clone())
+    }
+
     /// Each zone of the operator of the running revision as the next start serves it, read with the
     /// server stopped and nothing written, as `tadoru zone export` reads one, with its freeze for
     /// the bound from H. The freeze state of a zone in doubt comes from the reading of its journal.
@@ -755,10 +776,11 @@ impl ConfigManager {
                 crate::command::journal::updates::ReadFor::Generation,
             )
             .map_err(refused)?;
+        // A secondary with no copy holds no serial, so `accept` and `raise` find no zone there.
         Ok(snapshot
             .zones
             .iter()
-            .filter(|zone| zone.origin() == zone::Origin::Operator)
+            .filter(|zone| zone.origin() == zone::Origin::Operator && zone.held_soa().is_some())
             .map(|zone| {
                 let id = zone.id();
                 let stopped = replayed

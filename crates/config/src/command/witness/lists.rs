@@ -156,7 +156,7 @@ impl EmptiedLists {
                 let zone = zones
                     .iter()
                     .find(|zone| zone.origin() == Origin::Operator && zone.id() == &id)?;
-                Some((id, zone.apex().clone(), zone.soa().serial, reason))
+                Some((id, zone.apex().clone(), zone.held_soa()?.serial, reason))
             })
             .collect();
         Self { lists, histories }
@@ -313,15 +313,21 @@ impl crate::command::Locked<'_> {
             if deadlines.is_empty() {
                 return false;
             }
+            // A zone with no SOA of its own, a secondary with no copy, holds no list to wait with.
+            let Some(soa) = zone.held_soa() else {
+                return false;
+            };
             let apex = zone.apex().wire().to_ascii_lowercase();
             deadlines.get(&apex).is_some_and(|row| {
                 now < row.until.value()
-                    || !row.old.is_behind(zone.soa().serial)
+                    || !row.old.is_behind(soa.serial)
                     || before.zones.iter().any(|served| {
                         served.origin() == Origin::Operator
                             && served.id() == zone.id()
                             && served.apex().wire().eq_ignore_ascii_case(&apex)
-                            && !row.old.is_behind(served.soa().serial)
+                            && served
+                                .held_soa()
+                                .is_some_and(|served| !row.old.is_behind(served.serial))
                     })
             })
         };

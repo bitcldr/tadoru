@@ -1017,3 +1017,27 @@ fn the_default_of_query_from_sends_a_public_target_no_soa() {
     assert!(soa_for(&snapshot, &aim(public)).is_none());
     assert!(soa_for(&snapshot, &aim(local)).is_some());
 }
+
+/// A secondary with no copy sends no NOTIFY, at a start or after a change, though its
+/// `zone.toml` names a target: it holds no SOA of its own, so it has no serial to send. A zone
+/// beside it sends. Break: both skips taken out, the one of a stopped zone and the one of a zone
+/// with no SOA of its own. The second alone is a guard that no path reaches today, because a zone
+/// with no copy is stopped `unloaded`.
+#[test]
+fn a_zone_with_no_copy_sends_no_notify() {
+    let target: SocketAddr = "127.0.0.1:5353".parse().unwrap();
+    let unloaded = Zone::unloaded(
+        ZoneId::new("copy").unwrap(),
+        Name::from_text("copy.test.").unwrap(),
+    );
+    let zones = vec![
+        notifying(unloaded, &[target], None),
+        notifying(read("home", 1, ""), &[target], None),
+    ];
+    let snapshot = snapshot(1, config::Server::default(), zones);
+    let sending: Vec<String> = senders(&snapshot)
+        .iter()
+        .map(|sender| sender.zone.to_string())
+        .collect();
+    assert_eq!(sending, ["home"]);
+}

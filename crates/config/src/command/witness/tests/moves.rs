@@ -574,3 +574,148 @@ fn a_move_that_waits_for_a_secondary_passes_it_over() {
     drop(manager);
     assert!(row(&rows_of(&dir), "copy.test").is_none());
 }
+
+/// The manager over `dir` that takes the kind secondary, with its witness open and the running
+/// revision served into `live`, as a start of a build that serves the kind leaves it.
+pub(super) fn started_taking(dir: &tempfile::TempDir, now: i64) -> (ConfigManager, Arc<Live>) {
+    let live = Arc::new(Live::starting());
+    let manager = ConfigManager::open(&roots_of(dir))
+        .unwrap()
+        .with_live(Arc::clone(&live))
+        .with_secondaries();
+    manager.witness().open_witness(now).unwrap();
+    manager.recover(now).unwrap();
+    replay(&manager, &live, true).unwrap();
+    (manager, live)
+}
+
+/// The `zone.toml` of the secondary `copy.test`, which holds no copy.
+fn copy_test() -> Payload {
+    Payload::CreateFile {
+        path: std::path::PathBuf::from("zones/copy-test/zone.toml"),
+        content: String::from(
+            "name = \"copy.test\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.53\"]\n",
+        ),
+    }
+}
+
+/// The first start, which seeds the witness, and a start after it, which judges each zone at the
+/// serve gate, write no row for a secondary with no copy: it holds no serial of its own. The zone
+/// beside it gets its row. Break: the skip of a zone with no copy taken out of the seed, and out of
+/// the gate, each with the skip of a stopped zone.
+#[test]
+fn a_start_writes_no_row_for_a_zone_with_no_copy() {
+    let (dir, manager, _live) = serving();
+    drop(manager);
+    let writer = ConfigManager::open(&roots_of(&dir))
+        .unwrap()
+        .with_secondaries();
+    writer.recover(NOW).unwrap();
+    generation(&writer, "secondary", copy_test(), NOW + 10);
+    drop(writer);
+    for at in [NOW + 100, NOW + 200] {
+        let (manager, _live, _witness, replayed) = started(&dir, at, |_| {});
+        replayed.unwrap();
+        drop(manager);
+        let rows = rows_of(&dir);
+        assert!(row(&rows, "copy.test").is_none(), "a row at {at}");
+        assert!(
+            row(&rows, "example.test").is_some(),
+            "no row of the primary at {at}"
+        );
+    }
+}
+
+/// A revision that adds a secondary writes no row for it, and `accept` and `raise` find no zone
+/// of it at the head. Break: the skip of a zone with no copy taken out of the judgment of a
+/// generation, with the skip of a stopped zone; and out of the zones at the head.
+#[test]
+fn a_revision_and_the_zones_at_the_head_pass_a_zone_with_no_copy_over() {
+    let (dir, manager, _live) = serving();
+    drop(manager);
+    let (manager, _live) = started_taking(&dir, NOW + 100);
+    generation(&manager, "secondary", copy_test(), NOW + 110);
+    let heads = manager.zones_at_head().unwrap();
+    let ids: Vec<&str> = heads.iter().map(|held| held.zone.id().as_str()).collect();
+    assert_eq!(ids, ["example-test"]);
+    drop(heads);
+    drop(manager);
+    let rows = rows_of(&dir);
+    assert!(row(&rows, "copy.test").is_none());
+    assert!(row(&rows, "example.test").is_some());
+}
+
+/// A start that finds the witness lost keeps a secondary with no copy stopped `unloaded`, while
+/// it stops the primary beside it for the lost history: the witness covers no zone with no serial
+/// of its own. Break: the clause of the SOA taken out of the zones that the witness covers.
+#[test]
+fn a_start_with_a_lost_witness_keeps_a_zone_with_no_copy_unloaded() {
+    let (dir, manager, _live) = serving();
+    drop(manager);
+    let writer = ConfigManager::open(&roots_of(&dir))
+        .unwrap()
+        .with_secondaries();
+    writer.recover(NOW).unwrap();
+    generation(&writer, "secondary", copy_test(), NOW + 10);
+    drop(writer);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    std::fs::remove_file(state_root(&dir).join(state::witness::FILE)).unwrap();
+    let (_manager, live, _witness, _replayed) = started(&dir, NOW + 200, |_| {});
+    assert_eq!(
+        stop_in(&live, "copy-test"),
+        Some(Some(String::from(zone::Zone::UNLOADED)))
+    );
+    let primary = stop_in(&live, "example-test").flatten();
+    assert!(
+        primary
+            .as_deref()
+            .is_some_and(|reason| reason.contains("witness-history-lost")),
+        "{primary:?}"
+    );
+}
+
+/// `raise` with no `--max-expire` at the apex of a secondary with no copy is refused with words of
+/// its own, and writes no audit row: the secondary holds no EXPIRE of its own yet. Break: the arm
+/// of a secondary taken out, which gives the words of an apex that no zone serves.
+#[cfg(debug_assertions)]
+#[test]
+fn a_raise_at_a_secondary_with_no_copy_asks_for_the_expire() {
+    let (dir, manager, _live) = serving();
+    drop(manager);
+    let writer = ConfigManager::open(&roots_of(&dir))
+        .unwrap()
+        .with_secondaries();
+    writer.recover(NOW).unwrap();
+    generation(&writer, "secondary", copy_test(), NOW + 10);
+    drop(writer);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW + 100, |_| {});
+    replayed.unwrap();
+    drop(manager);
+    let manager = super::commands::stopped(&dir);
+    let refused = manager
+        .witness()
+        .raise_witness(
+            "copy.test",
+            Serial::new(9),
+            None,
+            None,
+            "uid:1000",
+            NOW + 200,
+        )
+        .expect_err("no EXPIRE at the apex");
+    let said = refused.to_string();
+    assert!(
+        said.contains("is served by secondary zone copy-test, which holds no copy yet"),
+        "{said}"
+    );
+    assert!(said.contains("--max-expire"), "{said}");
+    let audit = manager.control.audit(UnixSeconds::new(0), 20).unwrap();
+    assert!(
+        !audit
+            .iter()
+            .any(|row| matches!(row.origin, tadoru_core::ChangeOrigin::Witness { .. })),
+        "{audit:?}"
+    );
+}

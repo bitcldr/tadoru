@@ -2598,9 +2598,9 @@ impl ConfigManager {
     /// generation `parent` that runs while its serial is not ahead of the serial there by RFC 1982,
     /// with the serial before and after. A secondary transfers a zone only where the serial is
     /// ahead, so it keeps the old records. A zone that `unchanged` reads as unchanged, a zone new
-    /// to this revision and a zone of the parent that does not read are passed over, and so is
-    /// every zone where no parent is recorded. Only the files of each zone that can warn are read
-    /// from the parent.
+    /// to this revision, a zone of the parent that does not read and a secondary with no copy on
+    /// either side are passed over, and so is every zone where no parent is recorded. Only the
+    /// files of each zone that can warn are read from the parent.
     fn unmoved_serials(
         &self,
         checked: &crate::Unserved,
@@ -2610,18 +2610,14 @@ impl ConfigManager {
         let Some(parent) = parent else {
             return Vec::new();
         };
-        let candidates: Vec<&zone::Zone> = checked
-            .zones
-            .iter()
-            .filter(|zone| {
-                zone.origin() == zone::Origin::Operator
-                    && zone.policy().is_none()
-                    && !unchanged(zone.id())
-            })
-            .collect();
         let root = &self.roots.config.path;
         let mut unmoved = Vec::new();
-        for zone in candidates {
+        for zone in checked.zones.iter().filter(|zone| {
+            zone.origin() == zone::Origin::Operator
+                && zone.policy().is_none()
+                && zone.held_soa().is_some()
+                && !unchanged(zone.id())
+        }) {
             let id = zone.id();
             let Ok(files) = self.zone_files_in(parent, id) else {
                 continue;
@@ -2630,6 +2626,7 @@ impl ConfigManager {
                 .ok()
                 .filter(|parts| parts.meta.is_some())
                 .and_then(|parts| crate::zones::one(root, id, &parts).ok())
+                .filter(|before| before.held_soa().is_some())
             else {
                 continue;
             };
