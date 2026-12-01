@@ -11,8 +11,9 @@
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::{
-    Algorithm, Apl, AplItem, Caa, Dhcid, DigestType, Ds, Hinfo, Name, Naptr, RData, RecordType, Rp,
-    Serial, ServiceBinding, Soa, Sshfp, SvcbError, Tlsa, TxtData, Uri, Zonemd,
+    Algorithm, Apl, AplItem, Caa, Dhcid, DigestType, Dnskey, DnskeyFlags, Ds, Hinfo, Name, Naptr,
+    Nsec, RData, RecordType, Rp, Rrsig, Serial, ServiceBinding, Soa, Sshfp, SvcbError, Tlsa,
+    TxtData, TypeBitmap, Uri, Zonemd,
 };
 
 /// The longest presentation text of a name: 255 octets, each written as `\DDD` at most.
@@ -93,6 +94,15 @@ pub enum TextError {
     /// Text that is not a DNSSEC algorithm, as a number or as a mnemonic.
     #[error("{word} is not a DNSSEC algorithm")]
     BadAlgorithm { word: String },
+    /// Text that is not a record type, by its name or as `TYPE` and its number (RFC 3597 section
+    /// 5), where the data of a record names a type: the type covered of an RRSIG, and each type of
+    /// the bitmap of an NSEC.
+    #[error("{word} is not a record type")]
+    BadType { word: String },
+    /// Text that is not a time of an RRSIG: `YYYYMMDDHHmmSS` in UTC, or seconds since 1970, inside
+    /// the range of the field (RFC 4034 section 3.2).
+    #[error("{word} is not a time: write YYYYMMDDHHmmSS in UTC, or seconds since 1970")]
+    BadTime { word: String },
     /// Text that is not bytes in hex: a character that is not a hex digit, or an odd count of them.
     #[error("{word} is not bytes in hex")]
     BadHex { word: String },
@@ -154,7 +164,9 @@ impl RData<'_> {
     ///
     /// `origin` completes a relative name, and `@` stands for it. A, AAAA, NS, CNAME, PTR, SOA and
     /// TXT read here, and DNAME, DS, DHCID, MX, SRV, HINFO, RP, NAPTR, APL, CAA, TLSA, SSHFP, SVCB,
-    /// HTTPS, URI and ZONEMD. Another type is [`TextError::NoTextForm`].
+    /// HTTPS, URI and ZONEMD. DNSKEY, RRSIG and NSEC read here too, for the test vectors of a
+    /// signed zone, and a zone file still refuses them by their type before it reads their data.
+    /// Another type is [`TextError::NoTextForm`].
     ///
     /// Every type reads from the generic form of RFC 3597 section 5 as well: `\# <length> <hex>`.
     /// The bytes go through the wire codec of the type, so `TYPE5 \# ...` is a CNAME and is held
@@ -437,29 +449,60 @@ impl RData<'_> {
                         limit: RData::MAX_STRING,
                     })
             }
-            RecordType::DHCID => {
-                // The data in base64, which RFC 4701 section 3.2 lets a file split across words,
-                // and which BIND writes as one. The words are joined before the base64 is read, so
-                // a split anywhere reads the same.
-                if words.is_empty() {
-                    return Err(TextError::MissingWords { rtype });
-                }
-                let mut text = String::new();
-                for word in words {
-                    text.push_str(plain(word)?);
-                    // Four characters of base64 hold three bytes. Checked inside the loop, so a
-                    // line of many words stops at the limit rather than joining all of them.
-                    if text.len() / 4 * 3 > RData::MAX_LEN {
-                        return Err(TextError::RdataTooLong {
-                            bytes: text.len() / 4 * 3,
-                            limit: RData::MAX_LEN,
-                        });
-                    }
-                }
-                let data = crate::base64::read(&text).ok_or_else(|| TextError::BadBase64 {
-                    word: preview(&text),
-                })?;
-                Ok(RData::Dhcid(Dhcid::new(data)))
+            // The data in base64, which RFC 4701 section 3.2 lets a file split across words, and
+            // which BIND writes as one.
+            RecordType::DHCID => Ok(RData::Dhcid(Dhcid::new(base64_of(rtype, words, 0)?))),
+            // The flags, the protocol and the algorithm, then the key in base64, which RFC 4034
+            // section 2.2 lets a file split across words. The algorithm reads as its number or as
+            // its mnemonic.
+            RecordType::DNSKEY => {
+                let flags = DnskeyFlags::new(small_number_of::<u16>(word(0)?)?);
+                let protocol = small_number_of::<u8>(word(1)?)?;
+                let algorithm = algorithm_of(word(2)?)?;
+                let key = base64_of(rtype, words.get(3..).unwrap_or_default(), DNSKEY_FIELDS)?;
+                Ok(RData::Dnskey(Dnskey::new(flags, protocol, algorithm, key)))
+            }
+            // The type covered, the algorithm, the labels, the original lifetime, the expiration
+            // and the inception, the key tag and the signer, then the signature in base64 across
+            // any number of words (RFC 4034 section 3.2).
+            RecordType::RRSIG => {
+                let type_covered = type_of(word(0)?)?;
+                let algorithm = algorithm_of(word(1)?)?;
+                let labels = small_number_of::<u8>(word(2)?)?;
+                let original_ttl = number_of(word(3)?)?;
+                let expiration = time_of(word(4)?)?;
+                let inception = time_of(word(5)?)?;
+                let key_tag = small_number_of::<u16>(word(6)?)?;
+                let signer = name_of(word(7)?, origin)?;
+                let head = RRSIG_FIELDS + signer.wire_len();
+                let signature = base64_of(rtype, words.get(8..).unwrap_or_default(), head)?;
+                Ok(RData::Rrsig(Rrsig::new(
+                    type_covered,
+                    algorithm,
+                    labels,
+                    original_ttl,
+                    expiration,
+                    inception,
+                    key_tag,
+                    signer,
+                    signature,
+                )))
+            }
+            // The next name, then the types at the owner, in any order, each by its name or as
+            // `TYPE` and its number (RFC 4034 section 4.2). A type named twice is one bit, and no
+            // type at all is a bitmap of no windows. The bitmap is built in its shortest form.
+            RecordType::NSEC => {
+                let next_domain_name = name_of(word(0)?, origin)?;
+                let types = words
+                    .get(1..)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(type_of)
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(RData::Nsec(Nsec {
+                    next_domain_name,
+                    type_bit_maps: TypeBitmap::from_types(&types),
+                }))
             }
             other => Err(TextError::NoTextForm { rtype: other }),
         }
@@ -696,6 +739,102 @@ fn algorithm_of(word: &Word) -> Result<Algorithm, TextError> {
 
 /// The bytes of a DS record before its digest: the key tag, the algorithm and the digest type.
 const DS_FIELDS: usize = 4;
+
+/// The bytes of a DNSKEY record before its key: the flags, the protocol and the algorithm.
+const DNSKEY_FIELDS: usize = 4;
+
+/// The bytes of an RRSIG record before its signer: the type covered, the algorithm, the labels,
+/// the original lifetime, the two times and the key tag.
+const RRSIG_FIELDS: usize = 18;
+
+/// A record type, by its name in any case or as `TYPE` and its number (RFC 3597 section 5).
+fn type_of(word: &Word) -> Result<RecordType, TextError> {
+    let text = plain(word)?;
+    RecordType::parse(text).ok_or_else(|| TextError::BadType {
+        word: preview(text),
+    })
+}
+
+/// A time of an RRSIG as seconds since 1970 (RFC 4034 section 3.2): fourteen digits are
+/// `YYYYMMDDHHmmSS` in UTC, and other digits are the seconds. A date reads from the first second
+/// of 1970 to the last second of the field, in 2106, which is the range that the writer writes. A
+/// date that does not exist, such as the 30th of February, and a second 60 are refused.
+fn time_of(word: &Word) -> Result<u32, TextError> {
+    let text = plain(word)?;
+    let bad = || TextError::BadTime {
+        word: preview(text),
+    };
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(bad());
+    }
+    if text.len() != 14 {
+        return text.parse::<u32>().map_err(|_| bad());
+    }
+    // Fourteen ASCII digits, so each slice is digits on a character boundary.
+    let field = |range: core::ops::Range<usize>| -> i64 {
+        text.get(range)
+            .and_then(|digits| digits.parse().ok())
+            .unwrap_or(-1)
+    };
+    let (year, month, day) = (field(0..4), field(4..6), field(6..8));
+    let (hour, minute, second) = (field(8..10), field(10..12), field(12..14));
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return Err(bad()),
+    };
+    if !(1..=days_in_month).contains(&day) || hour > 23 || minute > 59 || second > 59 {
+        return Err(bad());
+    }
+    // The days since 1970 of a civil date, by the method of Howard Hinnant's `days_from_civil`,
+    // the inverse of the one that writes the date.
+    let year_from_march = if month <= 2 { year - 1 } else { year };
+    let era = year_from_march.div_euclid(400);
+    let year_of_era = year_from_march - era * 400;
+    let month_from_march = (month + 9) % 12;
+    let day_of_year = (153 * month_from_march + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = era * 146_097 + day_of_era - 719_468;
+    let seconds = days * 86_400 + hour * 3_600 + minute * 60 + second;
+    u32::try_from(seconds).map_err(|_| bad())
+}
+
+/// Bytes written in base64 across one word or more, which are joined before they are read, so a
+/// split anywhere reads the same. `head` counts the bytes of the record data before them, so the
+/// limit holds for the whole record data. No word at all is refused: the text form has no way to
+/// write empty data, and the writer writes the generic form for it.
+fn base64_of(rtype: RecordType, words: &[Word], head: usize) -> Result<Vec<u8>, TextError> {
+    if words.is_empty() {
+        return Err(TextError::MissingWords { rtype });
+    }
+    let limit = RData::MAX_LEN.saturating_sub(head);
+    // Four characters of base64 hold three bytes, so no text past this holds bytes that fit.
+    let longest = limit.div_ceil(3) * 4;
+    let too_long = |bytes: usize| TextError::RdataTooLong {
+        bytes: head + bytes,
+        limit: RData::MAX_LEN,
+    };
+    let mut text = String::new();
+    for word in words {
+        text.push_str(plain(word)?);
+        // Checked inside the loop, so a line of many words stops at the limit rather than joining
+        // all of them. The size named is the least that base64 of this length holds, with two
+        // characters of padding, which is past the limit.
+        if text.len() > longest {
+            return Err(too_long(text.len().div_ceil(4) * 3 - 2));
+        }
+    }
+    let bytes = crate::base64::read(&text).ok_or_else(|| TextError::BadBase64 {
+        word: preview(&text),
+    })?;
+    match bytes.len() > limit {
+        true => Err(too_long(bytes.len())),
+        false => Ok(bytes),
+    }
+}
 
 /// Bytes written in hex across any number of words, none included. `head` counts the bytes of the
 /// record data before them, so the limit holds for the whole record data. An odd count of digits

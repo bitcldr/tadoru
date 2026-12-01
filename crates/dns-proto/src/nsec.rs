@@ -171,6 +171,15 @@ impl Nsec<'_> {
         self.next_domain_name.write(out);
         out.extend_from_slice(self.type_bit_maps.as_bytes());
     }
+
+    /// Whether the text form gives back the octets of the bitmap. The text names the types, and
+    /// its reader builds the shortest bitmap of them. A bitmap with a window whose octets are all
+    /// zero, or a zero octet at the end of a window, reads from the wire and is not that one.
+    /// [`RData`](crate::RData) writes the generic form where this is false.
+    pub(crate) fn has_text_form(&self) -> bool {
+        let types: Vec<RecordType> = self.type_bit_maps.types().collect();
+        TypeBitmap::from_types(&types).as_bytes() == self.type_bit_maps.as_bytes()
+    }
 }
 
 /// The master file form: the next name, then the types.

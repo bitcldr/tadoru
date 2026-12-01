@@ -173,6 +173,9 @@ pub enum Problem {
     BadLifetime { word: String },
     /// Text that is not a DNSSEC algorithm, as a number or as a mnemonic.
     BadAlgorithm { word: String },
+    /// Text that is not a time of an RRSIG. A zone file and a record line refuse an RRSIG by its
+    /// type before they read its data, so neither meets this today.
+    BadTime { word: String },
     /// Text that is not bytes in hex.
     BadHex { word: String },
     /// Fewer words than the type needs.
@@ -373,6 +376,10 @@ impl core::fmt::Display for Problem {
                 "{word} is not a lifetime: write seconds, or units such as 1h30m"
             ),
             Self::BadAlgorithm { word } => write!(out, "{word} is not a DNSSEC algorithm"),
+            Self::BadTime { word } => write!(
+                out,
+                "{word} is not a time: write YYYYMMDDHHmmSS in UTC, or seconds since 1970"
+            ),
             Self::BadHex { word } => write!(out, "{word} is not bytes in hex"),
             Self::MissingWords { rtype } => write!(out, "a {rtype} record needs more words"),
             Self::ExtraWords { rtype } => write!(out, "a {rtype} record takes fewer words"),
@@ -530,6 +537,9 @@ impl From<TextError> for Problem {
             TextError::BadNumber { word } => Self::BadNumber { word },
             TextError::BadLifetime { word } => Self::BadLifetime { word },
             TextError::BadAlgorithm { word } => Self::BadAlgorithm { word },
+            // A word of the data that names a type is refused as the type word of a line is.
+            TextError::BadType { word } => Self::UnknownType { word },
+            TextError::BadTime { word } => Self::BadTime { word },
             TextError::BadHex { word } => Self::BadHex { word },
             TextError::MissingWords { rtype } => Self::MissingWords { rtype },
             TextError::ExtraWords { rtype } => Self::ExtraWords { rtype },

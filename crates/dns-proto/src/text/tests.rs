@@ -3,6 +3,8 @@
 use super::*;
 use crate::{Algorithm, Class, Dhcid, Dnskey, DnskeyFlags, Record, Ttl};
 
+mod dnssec;
+
 fn origin() -> Name<'static> {
     Name::from_text("home.arpa.").unwrap()
 }
@@ -366,10 +368,11 @@ fn a_dohpath_names_the_variable_dns() {
     }
 }
 
-/// One record of each type that a zone holds, in its text form: the type, a label for the seed
-/// file, and the text. The seeds of the fuzz targets `rdata_parse` and `rdata_text` come from
-/// here, the wire form of each for the first and the text for the second.
-const SAMPLES: [(RecordType, &str, &str); 24] = [
+/// One record of each type that a zone holds, and of DNSKEY, RRSIG and NSEC, which only the test
+/// vectors read in their text form: the type, a label for the seed file, and the text. The seeds
+/// of the fuzz targets `rdata_parse` and `rdata_text` come from here, the wire form of each for
+/// the first and the text for the second.
+const SAMPLES: [(RecordType, &str, &str); 27] = [
     (RecordType::A, "a", "192.0.2.1"),
     (RecordType::AAAA, "aaaa", "2001:db8::1"),
     (RecordType::NS, "ns", "ns.example.test."),
@@ -446,6 +449,24 @@ const SAMPLES: [(RecordType, &str, &str); 24] = [
         "2018031500 1 1 FEBE3D4CE2EC2FFA4BA99D46CD69D6D29711E55217057BEE \
          7EB1A7B641A47BA7FED2DD5B97AE499FAFA4F22C6BD647DE",
     ),
+    (
+        RecordType::DNSKEY,
+        "dnskey",
+        "257 3 13 kXKkvWU3vGYfTJGl3qBd4qhiWp5aRs7YtkCJxD2d+t7KXqwahww5IgJt \
+         xJT2yFItlggazyfXqJEVOmMJ3qT0tQ==",
+    ),
+    (
+        RecordType::RRSIG,
+        "rrsig",
+        "A 13 3 300 20261231000000 1795651200 2371 example.test. \
+         nN4bQxQ6Ws7t+B2kZWkJGi9h8y3sgGzUhY0rq1kEHiQ5KZJbOw9Vh6bQb+Uqzv \
+         qkCSg0Dr8JkCJdC2fO8F9h0w==",
+    ),
+    (
+        RecordType::NSEC,
+        "nsec",
+        "host.example.test. A AAAA RRSIG NSEC TYPE1234",
+    ),
     (RecordType::new(65000), "generic", r"\# 4 0A000001"),
 ];
 
@@ -501,8 +522,9 @@ fn the_length_in_full_is_what_the_writer_writes() {
     }
 }
 
-/// One owned payload of every type a zone holds, read from its text, and of the DNSSEC and mail
-/// types, read from hand-written wire forms, each with the length of its wire form.
+/// One owned payload of every type a zone holds and of DNSKEY, RRSIG and NSEC, read from its text,
+/// and of the DNSSEC and mail types, read from hand-written wire forms, each with the length of its
+/// wire form.
 fn every_payload() -> Vec<(&'static str, RData<'static>, usize)> {
     let mut payloads = Vec::new();
     for (rtype, label, text) in SAMPLES {
@@ -576,7 +598,7 @@ fn the_heap_bound_of_every_payload_holds_its_octets_and_a_header() {
         );
     }
     assert_eq!(
-        owning, 29,
+        owning, 32,
         "every payload but the two addresses owns octets"
     );
 }
@@ -1454,11 +1476,11 @@ fn a_txt_record_past_the_payload_limit_stops_at_the_limit() {
 
 #[test]
 fn a_type_without_a_text_form_says_so() {
-    let nsec = RData::from_text(RecordType::NSEC, &words("host A"), &origin());
+    let nsec3 = RData::from_text(RecordType::NSEC3, &words("1 0 0 - 0P9M A"), &origin());
     assert_eq!(
-        nsec,
+        nsec3,
         Err(TextError::NoTextForm {
-            rtype: RecordType::NSEC
+            rtype: RecordType::NSEC3
         })
     );
 }

@@ -485,6 +485,8 @@ impl fmt::Display for RData<'_> {
             Self::Dnskey(key) => write!(f, "{key}"),
             Self::Rrsig(sig) => write!(f, "{sig}"),
             Self::Ds(ds) => write!(f, "{ds}"),
+            // A bitmap that is not the shortest of its types has no text form that reads back.
+            Self::Nsec(nsec) if !nsec.has_text_form() => write_generic(f, self),
             Self::Nsec(nsec) => write!(f, "{nsec}"),
             Self::Nsec3(nsec3) => write!(f, "{nsec3}"),
             Self::Nsec3Param(param) => write!(f, "{param}"),
