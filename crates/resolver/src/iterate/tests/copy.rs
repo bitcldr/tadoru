@@ -1,0 +1,814 @@
+//! The walk on a local copy of the root: what reads the copy, what it sends, and when the walk asks
+//! the root servers instead.
+//!
+//! The scratch root has one root server, `a.root-servers.net` at `ip(1)`, which a fake server on
+//! loopback serves from the same copy, as a root server of that zone would. Its count of queries
+//! is the count of everything the walk sent to a root address, over UDP and TCP.
+
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+
+use super::*;
+use crate::chase::testing::Signed;
+use crate::local_root::{CopyExpiry, CopyGeneration, LocalRoot, Origin, RootIndex};
+use dns_proto::{Nsec, TypeBitmap};
+use tadoru_core::Validation;
+
+/// A deadline that the copy can move.
+#[derive(Default)]
+struct Deadline(AtomicBool);
+
+impl CopyExpiry for Deadline {
+    fn expired(&self, _: std::time::SystemTime) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// A deadline that passes at its read number `reads`, counted from 0, and stays passed.
+struct Reads {
+    read: AtomicUsize,
+    reads: usize,
+}
+
+impl CopyExpiry for Reads {
+    fn expired(&self, _: std::time::SystemTime) -> bool {
+        self.read.fetch_add(1, Ordering::SeqCst) >= self.reads
+    }
+}
+
+/// The questions that a fake server heard, in order, as [`asked`] gives them.
+type Questions = Arc<Mutex<Vec<(String, RecordType)>>>;
+
+/// A scratch root signed around the clock of this machine, with `com` signed below it.
+struct Scratch {
+    root_zone: Signed,
+    com_zone: Signed,
+    /// The fake root server, which answers from the whole copy.
+    root: FakeServer,
+    /// What the fake root server heard.
+    root_heard: Questions,
+    /// The server of `com` at `ip(2)`, which holds `www.com`.
+    com: FakeServer,
+    /// A deadline that the server of `com` passes before it answers `www.com`, where one is set.
+    expire_at_www: Arc<Mutex<Option<Arc<Deadline>>>>,
+}
+
+fn nsec(owner: &str, next: &str, types: &[RecordType]) -> Record<'static> {
+    let nsec = Nsec {
+        next_domain_name: name(next),
+        type_bit_maps: TypeBitmap::from_types(types),
+    };
+    Record::new(name(owner), Class::IN, ttl(86_400), RData::Nsec(nsec))
+}
+
+/// The records of the scratch root:
+///
+/// - the apex: SOA, NS for `a.root-servers.net`, DNSKEY and NSEC, each signed
+/// - `com`: NS for `ns1.com` at `ip(2)`, the DS set of `com`, and its NSEC, the last two signed,
+///   where `signed_nsec` says so for the NSEC
+/// - `net`: NS for `a.root-servers.net` and its NSEC, signed, and the address of the root server
+fn records_of(root: &Signed, com: &Signed, signed_nsec: bool) -> Vec<Record<'static>> {
+    let mut records = Vec::new();
+    records.extend(root.sign(vec![soa(".")]));
+    records.extend(root.sign(vec![ns(".", "a.root-servers.net")]));
+    records.extend(root.key_set());
+    let apex = [
+        RecordType::NS,
+        RecordType::SOA,
+        RecordType::RRSIG,
+        RecordType::NSEC,
+        RecordType::DNSKEY,
+    ];
+    records.extend(root.sign(vec![nsec(".", "com", &apex)]));
+    records.push(ns("com", "ns1.com"));
+    records.extend(root.sign(vec![com.ds()]));
+    let com_nsec = nsec(
+        "com",
+        "net",
+        &[
+            RecordType::NS,
+            RecordType::DS,
+            RecordType::RRSIG,
+            RecordType::NSEC,
+        ],
+    );
+    match signed_nsec {
+        true => records.extend(root.sign(vec![com_nsec])),
+        false => records.push(com_nsec),
+    }
+    records.push(a("ns1.com", ip(2)));
+    records.push(ns("net", "a.root-servers.net"));
+    let net = [RecordType::NS, RecordType::RRSIG, RecordType::NSEC];
+    records.extend(root.sign(vec![nsec("net", ".", &net)]));
+    records.push(a("a.root-servers.net", ip(1)));
+    records
+}
+
+/// A fake root server that answers each query as the root zone of `index` does, and notes each
+/// question in `heard`.
+async fn root_server(index: Arc<RootIndex>, heard: Questions) -> FakeServer {
+    FakeServer::serve(Box::new(move |query| {
+        heard.lock().unwrap().push(asked(query));
+        let mut reply = index.reply(query.questions.first()?);
+        reply.id = query.id;
+        Some(reply)
+    }))
+    .await
+}
+
+/// The server of `com`: its keys, its SOA and `www.com`, signed, and NXDOMAIN for every other
+/// name. It passes the deadline of `expire` before it answers `www.com`, where one is set.
+async fn com_server(com: &Signed, expire: Arc<Mutex<Option<Arc<Deadline>>>>) -> FakeServer {
+    let keys = com.key_set();
+    let soa = com.sign(vec![soa("com")]);
+    let www = com.sign(vec![a("www.com", ip(9))]);
+    FakeServer::serve(Box::new(move |query| {
+        Some(match asked(query) {
+            (qname, RecordType::DNSKEY) if qname == "com" => answer(query, keys.clone()),
+            (qname, RecordType::SOA) if qname == "com" => answer(query, soa.clone()),
+            (qname, RecordType::A) if qname == "www.com" => {
+                if let Some(deadline) = expire.lock().unwrap().as_ref() {
+                    deadline.0.store(true, Ordering::SeqCst);
+                }
+                answer(query, www.clone())
+            }
+            _ => nxdomain(query, "com"),
+        })
+    }))
+    .await
+}
+
+impl Scratch {
+    async fn new() -> Self {
+        let root_zone = Signed::around_now(".");
+        let com_zone = Signed::around_now("com");
+        let whole = RootIndex::build(&records_of(&root_zone, &com_zone, true)).unwrap();
+        let root_heard = Questions::default();
+        let root = root_server(Arc::new(whole), Arc::clone(&root_heard)).await;
+        let expire_at_www = Arc::default();
+        let com = com_server(&com_zone, Arc::clone(&expire_at_www)).await;
+        Self {
+            root_zone,
+            com_zone,
+            root,
+            root_heard,
+            com,
+            expire_at_www,
+        }
+    }
+
+    /// The questions that the root server heard, in order.
+    fn root_heard(&self) -> Vec<(String, RecordType)> {
+        self.root_heard.lock().unwrap().clone()
+    }
+
+    /// The copy of the scratch root, with the NSEC of `com` signed where `signed_nsec` says so.
+    fn index(&self, signed_nsec: bool) -> Arc<RootIndex> {
+        let records = records_of(&self.root_zone, &self.com_zone, signed_nsec);
+        Arc::new(RootIndex::build(&records).unwrap())
+    }
+
+    /// A slot with the copy in force, and the deadline that the test moves.
+    fn slot(&self, signed_nsec: bool) -> (Arc<LocalRoot>, Arc<Deadline>) {
+        let deadline = Arc::new(Deadline::default());
+        let slot = self.slot_until(signed_nsec, Arc::clone(&deadline) as Arc<dyn CopyExpiry>);
+        (slot, deadline)
+    }
+
+    /// A slot with the copy in force until `expiry` passes.
+    fn slot_until(&self, signed_nsec: bool, expiry: Arc<dyn CopyExpiry>) -> Arc<LocalRoot> {
+        let slot = LocalRoot::new();
+        slot.install(
+            self.index(signed_nsec),
+            expiry,
+            CopyGeneration::new(1),
+            Origin::Load,
+        )
+        .unwrap();
+        slot
+    }
+
+    fn routes(&self) -> [(Ipv4Addr, &FakeServer); 2] {
+        [(ip(1), &self.root), (ip(2), &self.com)]
+    }
+
+    /// A walk whose store holds the root at `ip(1)`, as priming leaves it, with the copy of `slot`
+    /// and `validator`.
+    fn primed(&self, slot: &Arc<LocalRoot>, validator: Option<Arc<Validator>>) -> Namespace {
+        let mut namespace = Namespace::new(&self.routes(), Limits::default());
+        namespace.iteration = with(namespace.iteration, slot, validator);
+        namespace
+    }
+
+    /// A walk whose store holds nothing, which primes from `ip(1)`.
+    fn cold(&self, slot: &Arc<LocalRoot>) -> Namespace {
+        let mut namespace = Namespace::cold(&self.routes(), &[ip(1)], Duration::ZERO);
+        let validator = validator(self.root_zone.anchor());
+        namespace.iteration = with(namespace.iteration, slot, Some(validator));
+        namespace
+    }
+}
+
+fn with(
+    iteration: Iteration,
+    slot: &Arc<LocalRoot>,
+    validator: Option<Arc<Validator>>,
+) -> Iteration {
+    let iteration = iteration.with_local_root(Arc::clone(slot));
+    match validator {
+        Some(validator) => iteration.with_validator(validator),
+        None => iteration,
+    }
+}
+
+/// What a walk validates with: `anchors` as the root's trust point and `clock` as the gate.
+fn validating(
+    anchors: crate::anchors::TrustAnchors,
+    clock: tadoru_core::ClockGate,
+) -> Arc<Validator> {
+    let validator = validator(anchors);
+    Arc::new(Validator {
+        clock: Arc::new(clock),
+        ..Validator::clone(&validator)
+    })
+}
+
+/// The walk of `qname` and `qtype`, with its verdict.
+async fn walk(
+    namespace: &Namespace,
+    qname: &str,
+    qtype: RecordType,
+) -> Result<Walked, IterationError> {
+    let request = Request::new(Question {
+        name: name(qname),
+        qtype,
+        qclass: Class::IN,
+    });
+    namespace
+        .iteration
+        .resolve(&request, Instant::now() + Duration::from_secs(3))
+        .await
+}
+
+fn validation(walked: &Walked) -> Validation {
+    walked.verdict.as_ref().unwrap().validation
+}
+
+/// The root delegation that the store holds now, where it holds one.
+fn stored_root(namespace: &Namespace) -> Option<Delegation> {
+    namespace.iteration.delegations.closest(
+        &Name::root(),
+        RecordType::NS,
+        std::time::Instant::now(),
+    )
+}
+
+/// A walk with the copy in force sends nothing to a root address: the referral to `com`, the keys
+/// of the root and the DS set of `com` all come from the copy, and only the server of `com` is
+/// asked. The answer is Secure. Break: ask the root servers in `ask` where the copy is in force.
+#[tokio::test]
+async fn a_walk_with_the_copy_in_force_sends_nothing_to_a_root_address() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let namespace = scratch.primed(&slot, Some(validator(scratch.root_zone.anchor())));
+    let walked = walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert_eq!(
+        walked
+            .reply
+            .answers
+            .first()
+            .map(|record| record.name.to_string()),
+        Some("www.com.".to_owned())
+    );
+    assert_eq!(validation(&walked), Validation::Secure);
+    assert_eq!(scratch.root.queries(), 0);
+    assert!(scratch.com.queries() >= 2, "the answer and the keys of com");
+}
+
+/// The root of a fresh store comes from the copy: nothing is primed, and the store gains no root,
+/// from the walk or from an answer of the copy at the apex, whose NS set a root server would give
+/// as its own servers. Breaks: prime where the copy is in force. Store the own servers of a reply
+/// of the copy.
+#[tokio::test]
+async fn the_root_of_a_fresh_store_comes_from_the_copy_and_the_store_gains_no_root() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let namespace = scratch.cold(&slot);
+    for (qname, qtype) in [
+        ("www.com", RecordType::A),
+        (".", RecordType::NS),
+        (".", RecordType::SOA),
+    ] {
+        let walked = walk(&namespace, qname, qtype).await.unwrap();
+        assert_eq!(validation(&walked), Validation::Secure, "{qname} {qtype}");
+    }
+    assert_eq!(scratch.root.queries(), 0);
+    assert_eq!(stored_root(&namespace), None);
+}
+
+/// With a primed store, the replies of the copy leave the primed root delegation as it was: the
+/// copy gives a root with another lifetime, and the store keeps the one that priming wrote.
+/// Break: store the own servers of a reply of the copy.
+#[tokio::test]
+async fn a_reply_of_the_copy_leaves_the_primed_root_as_it_was() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let namespace = scratch.primed(&slot, Some(validator(scratch.root_zone.anchor())));
+    let before = stored_root(&namespace).unwrap();
+    for (qname, qtype) in [
+        (".", RecordType::NS),
+        (".", RecordType::SOA),
+        ("www.com", RecordType::A),
+    ] {
+        walk(&namespace, qname, qtype).await.unwrap();
+    }
+    assert_eq!(stored_root(&namespace), Some(before));
+    assert_eq!(scratch.root.queries(), 0);
+}
+
+/// A request with DO and CD clear for a TLD that does not exist gets NXDOMAIN from the copy, proven
+/// Secure, which is what the pipeline gives AD for. The copy always answers with its DNSSEC
+/// records, whatever the client asked. Break: read no copy for a request with DO clear.
+#[tokio::test]
+async fn a_tld_that_does_not_exist_is_a_proven_nxdomain_for_a_plain_request() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let namespace = scratch.primed(&slot, Some(validator(scratch.root_zone.anchor())));
+    let request = Request::new(Question {
+        name: name("no-such-tld"),
+        qtype: RecordType::A,
+        qclass: Class::IN,
+    });
+    assert!(!request.dnssec_ok && !request.checking_disabled);
+    let walked = namespace
+        .iteration
+        .resolve(&request, Instant::now() + Duration::from_secs(3))
+        .await
+        .unwrap();
+    assert_eq!(walked.reply.rcode(), Rcode::NXDOMAIN);
+    assert_eq!(validation(&walked), Validation::Secure);
+    assert_eq!(scratch.root.queries(), 0);
+}
+
+/// An expiry that passes sends the next walk to the root servers at once, with no install or
+/// withdraw between: the walk reads the copy at each use. Break: read the slot once, where the
+/// walk starts, for every later use.
+#[tokio::test]
+async fn an_expiry_that_passes_sends_the_next_walk_to_the_root_servers_at_once() {
+    let scratch = Scratch::new().await;
+    let (slot, deadline) = scratch.slot(true);
+    let namespace = scratch.primed(&slot, Some(validator(scratch.root_zone.anchor())));
+    walk(&namespace, "first", RecordType::A).await.unwrap();
+    assert_eq!(scratch.root.queries(), 0);
+    deadline.0.store(true, Ordering::SeqCst);
+    let walked = walk(&namespace, "second", RecordType::A).await.unwrap();
+    assert_eq!(walked.reply.rcode(), Rcode::NXDOMAIN);
+    assert!(scratch.root.queries() > 0);
+}
+
+/// The copy is read only where the walk validates with a key and a clock that the gate checked.
+/// A walk without a validator, anchors with no key, a deleted trust point, a clock that no time
+/// client set inside its grace window, and a clock before the floor of the build each ask the root
+/// servers. Beside them, the control reads the copy. Breaks: hold the walk to the anchors and the
+/// clock of no validator. Take the clock as checked.
+#[tokio::test]
+async fn the_copy_needs_a_validator_a_key_and_a_checked_clock() {
+    use crate::anchors::TrustAnchors;
+    use tadoru_core::ClockGate;
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let anchor = scratch.root_zone.anchor();
+    let unconfirmed = || {
+        ClockGate::new(
+            std::time::UNIX_EPOCH,
+            std::time::Instant::now(),
+            Duration::from_secs(3_600),
+        )
+    };
+    let wrong = || {
+        let gate = ClockGate::new(
+            std::time::SystemTime::now() + Duration::from_secs(86_400),
+            std::time::Instant::now(),
+            Duration::ZERO,
+        );
+        gate.witness();
+        gate
+    };
+    let cases: [(&str, Option<Arc<Validator>>); 5] = [
+        ("no validator", None),
+        ("no key", Some(validator(TrustAnchors::keys(Vec::new())))),
+        ("deleted", Some(validator(TrustAnchors::deleted()))),
+        (
+            "unconfirmed",
+            Some(validating(anchor.clone(), unconfirmed())),
+        ),
+        ("implausible", Some(validating(anchor.clone(), wrong()))),
+    ];
+    for (case, validator) in cases {
+        let before = scratch.root.queries();
+        let namespace = scratch.primed(&slot, validator);
+        // A failure of validation is the case's to give. What counts is who was asked.
+        let _ = walk(
+            &namespace,
+            &format!("{}-tld", case.replace(' ', "-")),
+            RecordType::A,
+        )
+        .await;
+        assert!(scratch.root.queries() > before, "{case}");
+    }
+    let before = scratch.root.queries();
+    let namespace = scratch.primed(&slot, Some(validator(anchor)));
+    walk(&namespace, "control", RecordType::A).await.unwrap();
+    assert_eq!(scratch.root.queries(), before, "the control");
+}
+
+/// The other paths that ask the root zone read the copy too: the chain question of the keys of
+/// `.`, the DNSKEY question of the tracker, which goes through `resolve_unjudged`, and the probe of
+/// a negative trust anchor whose closest zone is the root, which gives the state of the copy in
+/// place of each root server. Break: probe the servers of the store where the copy is in force.
+#[tokio::test]
+async fn the_chain_the_tracker_and_the_probe_read_the_copy() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let anchors = validator(scratch.root_zone.anchor());
+    let namespace = scratch.primed(&slot, Some(Arc::clone(&anchors)));
+    // A walk under `com` asks the keys of the root. The DS set of `com` comes with the referral
+    // of the copy, so no chain question asks it here.
+    let walked = walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert_eq!(validation(&walked), Validation::Secure);
+    // The tracker: `. DNSKEY` with DO and CD set, judged by nobody.
+    let keys = Request {
+        dnssec_ok: true,
+        checking_disabled: true,
+        ..Request::new(Question {
+            name: Name::root(),
+            qtype: RecordType::DNSKEY,
+            qclass: Class::IN,
+        })
+    };
+    let reply = namespace
+        .iteration
+        .resolve_unjudged(
+            &keys,
+            Instant::now() + Duration::from_secs(3),
+            &Offer::default(),
+            &mut Path::off(),
+        )
+        .await
+        .unwrap();
+    let types: Vec<RecordType> = reply.answers.iter().map(Record::record_type).collect();
+    assert_eq!(types, [RecordType::DNSKEY, RecordType::RRSIG]);
+    // The probe: an ordinary walk, then the copy alone.
+    let states = namespace
+        .iteration
+        .probe(
+            &name("no-such-tld"),
+            Instant::now() + Duration::from_secs(3),
+        )
+        .await;
+    assert_eq!(states, [Some(Validation::Secure), Some(Validation::Secure)]);
+    assert_eq!(scratch.root.queries(), 0);
+}
+
+/// Each of the three marks of a failed root does not stop a walk that the copy answers: the mark
+/// before the root of the walk, the mark of the closest zone after it, and the mark of the zone at
+/// the start of `ask`. Beside it, the control without the copy fails on the mark. Breaks: keep
+/// each mark of the root where the copy is in force, one at a time.
+#[tokio::test]
+async fn a_marked_root_does_not_stop_the_copy() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let anchors = validator(scratch.root_zone.anchor());
+    let namespace = scratch.primed(&slot, Some(Arc::clone(&anchors)));
+    let root = stored_root(&namespace).unwrap();
+    let now = std::time::Instant::now();
+    let marked = namespace.iteration.delegations.fail(
+        &Name::root(),
+        root.servers().value(),
+        now,
+        Duration::from_secs(60),
+    );
+    assert!(marked.is_some());
+    let mut without = Namespace::new(&scratch.routes(), Limits::default());
+    without.iteration = without
+        .iteration
+        .with_store(Arc::clone(&namespace.iteration.delegations))
+        .with_validator(anchors);
+    let failed = walk(&without, "no-such-tld", RecordType::A).await;
+    assert!(
+        matches!(&failed, Err(IterationError::Unresolvable { zone }) if zone.is_root()),
+        "{failed:?}"
+    );
+    let walked = walk(&namespace, "no-such-tld", RecordType::A)
+        .await
+        .unwrap();
+    assert_eq!(walked.reply.rcode(), Rcode::NXDOMAIN);
+    assert_eq!(validation(&walked), Validation::Secure);
+    assert_eq!(scratch.root.queries(), 0);
+}
+
+/// A reply of the copy counts as one exchange of the walk, so its bounds hold as without the copy.
+/// The answer of `www.com` takes four: the referral and the keys of the root from the copy, and the
+/// answer and the keys of `com` from its server. Three is too few. Break: charge nothing for a
+/// reply of the copy.
+#[tokio::test]
+async fn a_reply_of_the_copy_counts_as_one_exchange() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let bounded = |queries: u32| {
+        let limits = Limits {
+            queries,
+            ..Limits::default()
+        };
+        let mut namespace = Namespace::new(&scratch.routes(), limits);
+        namespace.iteration = with(
+            namespace.iteration,
+            &slot,
+            Some(validator(scratch.root_zone.anchor())),
+        );
+        namespace
+    };
+    let walked = walk(&bounded(4), "www.com", RecordType::A).await.unwrap();
+    assert_eq!(validation(&walked), Validation::Secure);
+    let short = walk(&bounded(3), "www.com", RecordType::A).await;
+    assert!(matches!(short, Err(IterationError::Spent(_))), "{short:?}");
+    assert_eq!(scratch.root.queries(), 0);
+}
+
+/// A reply of the copy that says nothing, here the REFUSED that it gives a meta type, sends the
+/// same question to the root servers. Break: end the walk on such a reply.
+#[tokio::test]
+async fn a_useless_reply_of_the_copy_asks_the_root_servers() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let namespace = scratch.primed(&slot, Some(validator(scratch.root_zone.anchor())));
+    let failed = walk(&namespace, "no-such-tld", RecordType::IXFR).await;
+    assert!(
+        matches!(&failed, Err(IterationError::Unresolvable { zone }) if zone.is_root()),
+        "{failed:?}"
+    );
+    let heard = scratch.root_heard();
+    assert!(
+        heard.contains(&("no-such-tld".to_owned(), RecordType::IXFR)),
+        "{heard:?}"
+    );
+}
+
+/// A reply of the copy that lacks records, here an NXDOMAIN whose NSEC is not signed, asks one more
+/// server, and that server is a root server, not the copy. `edu` sorts between `com` and `net`, so
+/// the NSEC of `com` covers it. The root server holds that NSEC signed, so the answer is Secure.
+/// Break: let the question asked again read the copy.
+#[tokio::test]
+async fn a_reply_of_the_copy_that_lacks_records_asks_a_root_server() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(false);
+    let namespace = scratch.primed(&slot, Some(validator(scratch.root_zone.anchor())));
+    let walked = walk(&namespace, "edu", RecordType::A).await.unwrap();
+    assert_eq!(walked.reply.rcode(), Rcode::NXDOMAIN);
+    assert_eq!(validation(&walked), Validation::Secure);
+    assert_eq!(scratch.root.queries(), 1);
+}
+
+/// A walk holds only the slot it was given. `keeping` carries none from the walk before: an
+/// `Iteration` that was given no copy reads none, and one that was given the slot keeps it. A walk
+/// bound to a stub holds none, because it never asks the root. Breaks: take the slot of
+/// `previous` in `keeping`. Keep the slot in `bound_to`.
+#[tokio::test]
+async fn a_walk_holds_only_the_slot_it_was_given() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let previous = scratch.primed(&slot, None).iteration;
+    let fresh = || Namespace::new(&scratch.routes(), Limits::default()).iteration;
+    let kept = fresh().keeping(&previous);
+    assert!(kept.local_root.is_none());
+    let given = fresh()
+        .with_local_root(Arc::clone(&slot))
+        .keeping(&previous);
+    assert!(
+        given
+            .local_root
+            .as_ref()
+            .is_some_and(|held| Arc::ptr_eq(held, &slot))
+    );
+    let servers = vec![(name("ns1.corp.example"), vec![IpAddr::V4(ip(5))])];
+    let start = crate::stub::StubStart::new(name("corp.example"), servers).unwrap();
+    let bound = given.bound_to(Arc::new(start), Arc::default(), None);
+    assert!(bound.local_root.is_none());
+}
+
+/// The chain question for the DS set of a TLD reads the copy: a walk that starts at a stored cut
+/// of `com` with no DS evidence asks `com DS` of the root zone, and the copy answers it. Break:
+/// ask the root servers in `ask` where the copy is in force.
+#[tokio::test]
+async fn the_ds_question_of_a_tld_reads_the_copy() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let namespace = scratch.primed(&slot, Some(validator(scratch.root_zone.anchor())));
+    let later = std::time::Instant::now() + Duration::from_secs(3_600);
+    let com = Delegation::new(
+        name("com"),
+        Known::new(
+            RecordSet::new(vec![ns("com", "ns1.com")]).unwrap(),
+            later,
+            Source::Parent,
+        ),
+        vec![Known::new(
+            RecordSet::new(vec![a("ns1.com", ip(2))]).unwrap(),
+            later,
+            Source::Additional,
+        )],
+    )
+    .unwrap();
+    let store = &namespace.iteration.delegations;
+    assert!(store.insert(com, &Name::root(), std::time::Instant::now()));
+    let walked = walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert_eq!(validation(&walked), Validation::Secure);
+    assert_eq!(scratch.root.queries(), 0);
+    assert!(scratch.com.queries() >= 2, "the answer and the keys of com");
+}
+
+/// A copy whose expiry passes inside one walk stops for the rest of that walk: the server of `com`
+/// passes it before it answers `www.com`, so the chain question for the keys of `.` that follows
+/// goes to the root server. Break: keep the copy that a walk read for the rest of that walk.
+#[tokio::test]
+async fn an_expiry_inside_a_walk_sends_its_later_questions_to_the_root_servers() {
+    let scratch = Scratch::new().await;
+    let (slot, deadline) = scratch.slot(true);
+    *scratch.expire_at_www.lock().unwrap() = Some(deadline);
+    let namespace = scratch.primed(&slot, Some(validator(scratch.root_zone.anchor())));
+    let walked = walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert_eq!(validation(&walked), Validation::Secure);
+    assert_eq!(scratch.root_heard(), [(String::new(), RecordType::DNSKEY)]);
+}
+
+/// A walk that took its root from the copy, and whose copy leaves force before it asks the root,
+/// primes as a walk with no copy does: it asks no server from the root delegation of the copy. The
+/// copy here passes at its third read, the one in `ask`, after the root of the walk and the mark
+/// of its closest zone read it. The fresh store holds no root, so the walk primes from `ip(1)`
+/// before it asks `www.com` there. Break: ask the servers of the root delegation of the copy.
+#[tokio::test]
+async fn a_copy_that_leaves_force_before_the_ask_of_the_root_primes() {
+    let scratch = Scratch::new().await;
+    let reads = Arc::new(Reads {
+        read: AtomicUsize::new(0),
+        reads: 2,
+    });
+    let slot = scratch.slot_until(true, Arc::clone(&reads) as Arc<dyn CopyExpiry>);
+    let namespace = scratch.cold(&slot);
+    let walked = walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert_eq!(validation(&walked), Validation::Secure);
+    let heard = scratch.root_heard();
+    let www = heard
+        .iter()
+        .position(|asked| *asked == ("www.com".to_owned(), RecordType::A))
+        .expect("the root server is asked www.com");
+    assert_eq!(
+        heard.first(),
+        Some(&(String::new(), RecordType::NS)),
+        "{heard:?}"
+    );
+    assert!(www > 0, "{heard:?}");
+    assert!(stored_root(&namespace).is_some());
+}
+
+/// The probe of a name whose closest zone is a TLD asks the servers of that TLD, and not the copy:
+/// the copy stands in for the root servers alone. Break: probe the copy whatever the closest zone.
+#[tokio::test]
+async fn the_probe_of_a_tld_asks_its_servers() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let namespace = scratch.primed(&slot, Some(validator(scratch.root_zone.anchor())));
+    let before = scratch.com.queries();
+    let states = namespace
+        .iteration
+        .probe(&name("com"), Instant::now() + Duration::from_secs(3))
+        .await;
+    assert_eq!(states, [Some(Validation::Secure), Some(Validation::Secure)]);
+    assert!(
+        scratch.com.queries() >= before + 2,
+        "the walk and the probe of com"
+    );
+    assert_eq!(scratch.root.queries(), 0);
+}
+
+/// A question that falls back to the root servers, here after a REFUSED of the copy, does not
+/// prime a root whose mark lasts, as a walk with no copy does not. The store held a root that died,
+/// and its mark of failure outlives it. Break: prime in `ask` before the mark is read.
+#[tokio::test]
+async fn a_fall_back_does_not_prime_a_marked_root() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let namespace = scratch.cold(&slot);
+    let store = &namespace.iteration.delegations;
+    let now = std::time::Instant::now();
+    let dies = now + Duration::from_millis(50);
+    let servers = RecordSet::new(vec![ns(".", "a.root-servers.net")]).unwrap();
+    let root = Delegation::new(
+        Name::root(),
+        Known::new(servers.clone(), dies, Source::Answer),
+        vec![Known::new(
+            RecordSet::new(vec![a("a.root-servers.net", ip(1))]).unwrap(),
+            dies,
+            Source::Additional,
+        )],
+    )
+    .unwrap();
+    assert!(store.insert(root, &Name::root(), now));
+    let marked = store.fail(&Name::root(), &servers, now, Duration::from_secs(60));
+    assert!(marked.is_some());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(stored_root(&namespace), None, "the root died");
+    let failed = walk(&namespace, "no-such-tld", RecordType::IXFR).await;
+    assert!(
+        matches!(&failed, Err(IterationError::Unresolvable { zone }) if zone.is_root()),
+        "{failed:?}"
+    );
+    let heard = scratch.root_heard();
+    assert!(
+        !heard.contains(&(String::new(), RecordType::NS)),
+        "{heard:?}"
+    );
+}
+
+/// A priming that spends the deadline inside a question asked again ends the walk with the
+/// deadline, and does not keep the Bogus reply of the copy before it. The copy gives a denial of
+/// `edu` whose NSEC is not signed, the store holds no root, and the one hint never answers.
+/// Break: end such a priming as a failure of the network.
+#[tokio::test]
+async fn a_priming_that_spends_the_deadline_ends_the_question_asked_again() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(false);
+    let silent = FakeServer::serve(Box::new(|_| None)).await;
+    // A timeout past the deadline, so the deadline ends the priming, not the wait for the hint.
+    let client = UpstreamClient::new().with_timeout(Duration::from_secs(10));
+    let mut iteration = Iteration::new(client, Arc::new(Delegations::default()), Limits::default())
+        .with_hints(vec![IpAddr::V4(ip(7))])
+        .with_minimiser(Minimiser::new(Mode::Off));
+    iteration.routes = vec![
+        (IpAddr::V4(ip(1)), scratch.root.socket),
+        (IpAddr::V4(ip(2)), scratch.com.socket),
+        (IpAddr::V4(ip(7)), silent.socket),
+    ];
+    let iteration = with(
+        iteration,
+        &slot,
+        Some(validator(scratch.root_zone.anchor())),
+    );
+    let request = Request::new(Question {
+        name: name("edu"),
+        qtype: RecordType::A,
+        qclass: Class::IN,
+    });
+    let failed = iteration
+        .resolve(&request, Instant::now() + Duration::from_secs(1))
+        .await;
+    assert!(
+        matches!(failed, Err(IterationError::DeadlineSpent)),
+        "{failed:?}"
+    );
+    assert!(silent.queries() > 0, "the question asked again primed");
+    assert_eq!(scratch.root.queries(), 0);
+}
+
+/// A priming that spends the bound on refused replies, inside a fall back after a REFUSED of the
+/// copy, stays a failure of the priming, as in a walk with no copy, and no failure of the network
+/// that the name would be cached with. The one hint gives an empty reply, which priming refuses,
+/// and the walk allows one refused reply. Break: end such a priming as the bound of the walk.
+#[tokio::test]
+async fn a_priming_that_spends_the_refused_bound_stays_a_priming_failure() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let empty = FakeServer::serve(Box::new(|query| Some(reply(query, true)))).await;
+    let client = UpstreamClient::new().with_timeout(Duration::from_millis(300));
+    let limits = Limits {
+        refused: 1,
+        ..Limits::default()
+    };
+    let mut iteration = Iteration::new(client, Arc::new(Delegations::default()), limits)
+        .with_hints(vec![IpAddr::V4(ip(8))])
+        .with_minimiser(Minimiser::new(Mode::Off));
+    iteration.routes = vec![
+        (IpAddr::V4(ip(1)), scratch.root.socket),
+        (IpAddr::V4(ip(8)), empty.socket),
+    ];
+    let namespace = Namespace {
+        iteration: with(
+            iteration,
+            &slot,
+            Some(validator(scratch.root_zone.anchor())),
+        ),
+    };
+    let failed = walk(&namespace, "no-such-tld", RecordType::IXFR).await;
+    let Err(error) = failed else {
+        panic!("{failed:?}");
+    };
+    assert!(
+        matches!(
+            error,
+            IterationError::Priming(PrimingError::Spent(Bound::Refused))
+        ),
+        "{error:?}"
+    );
+    assert!(!error.is_network());
+    assert!(empty.queries() > 0, "the fall back primed");
+}

@@ -20,7 +20,7 @@ use tadoru_core::{CacheKey, Generation, Kept, NegativeAnswer, RecordSet, Validat
 use tokio::time::Instant;
 
 use crate::allowance::{Allowance, BoundStep, Ceiling, Reserved};
-use crate::chase::{Chase, Chased, Judged, Share, Speaker, Trust, Validator, Verdict};
+use crate::chase::{Chase, Chased, Judged, Share, Trust, Validator, Verdict};
 use crate::client::{Ask, Exchange, OnMismatch, Sends, UpstreamClient};
 use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
@@ -47,9 +47,15 @@ use crate::walk::{Bound, Collected, Limits, Walk};
 use crate::wall::Wall;
 
 mod ask;
+mod chases;
+mod copy;
 mod group;
 
 use ask::{Entry, Fetched, Next, Round, Start, Then};
+use chases::{
+    chase_of_denial, chase_of_sets, chase_of_step, lacks_records, least_ttl, reply_of_step,
+    step_records,
+};
 use group::{Dropped, Fate, Group, Member};
 
 /// The port a name server listens on (RFC 1035 section 4.2).
@@ -105,6 +111,9 @@ pub struct Iteration {
     flushes: Option<Arc<tadoru_core::Flushes>>,
     /// What the walk validates with, where validation is on.
     pub(crate) validator: Option<Arc<Validator>>,
+    /// The local copy of the root, where the revision of this walk holds one that is on and not
+    /// idle. The walk reads it in place of the root servers while it is in force (`copy`).
+    local_root: Option<Arc<crate::local_root::LocalRoot>>,
     /// The start of the stub zone that this walk serves, where it serves one. Such a walk starts at
     /// the servers of the stub and never goes above its apex: where its store holds no zone for a
     /// name inside the stub, it takes the start itself, and it never primes the root. Nothing it
@@ -495,6 +504,7 @@ impl Iteration {
             cache: None,
             flushes: None,
             validator: None,
+            local_root: None,
             bound: None,
             outside: None,
             fence: None,
@@ -523,6 +533,7 @@ impl Iteration {
             disbelieved: Arc::default(),
             cache: None,
             validator: None,
+            local_root: None,
             bound: Some(start),
             outside,
             ..self.clone()
@@ -682,6 +693,8 @@ impl Iteration {
     /// The shortened names the `relaxed` mode disbelieved are carried where the store of zone cuts
     /// is the same one, because they are what the servers of those zones said. A new store is a
     /// new root, and what its zones say is another question. Review found a reload forgetting them.
+    ///
+    /// The local copy of the root stays the one this walk was given, or none.
     #[must_use]
     pub fn keeping(mut self, previous: &Self) -> Self {
         self.health = Arc::clone(&previous.health);
@@ -930,7 +943,9 @@ impl Iteration {
     /// [`PROBED_SERVERS`], asked at once. Each server is asked at the first address in the health
     /// order. A server known by name alone is not looked up. RFC 7646 section 4 asks for a check
     /// of every server of the zone, because a zone with one fixed server and one broken server
-    /// otherwise lifts on one reply.
+    /// otherwise lifts on one reply. Where the closest zone of `name` is the root, or the store
+    /// holds no zone for it, and the local copy of the root is in force, the second and last state
+    /// comes from the reply of the copy, which stands in for every root server.
     ///
     /// Each server is judged on its own reply, but with the links of the chain store. So the
     /// check covers the signatures that each server gives, over the keys that the walk proved.
@@ -972,6 +987,10 @@ impl Iteration {
                 .and_then(|walked| walked.verdict)
                 .map(|verdict| verdict.validation),
         ];
+        if let Some(state) = probing.probe_copy(name, &request, deadline).await {
+            states.push(state);
+            return states;
+        }
         let Some((zone, addresses)) = probing.probed_servers(name) else {
             return states;
         };
@@ -1241,16 +1260,20 @@ impl Iteration {
                     }
                     _ => {
                         // A failed root is not primed again while its mark lasts, because priming
-                        // asks the root's servers. Found by review.
-                        if let Some(failed) =
-                            self.delegations
-                                .failing_zone(&effective, &Name::root(), now)
-                        {
+                        // asks the root's servers. Found by review. The copy asks nobody.
+                        let copied = self.copy_root(now);
+                        let apex = Name::root();
+                        let marked = self.failing_beside(&effective, &apex, now, copied.is_some());
+                        if let Some(failed) = marked {
                             return Err(IterationError::Unresolvable { zone: failed });
                         }
-                        self.root(walk, deadline)
-                            .await
-                            .map_err(IterationError::Priming)?
+                        match copied {
+                            Some(root) => root,
+                            None => self
+                                .root(walk, deadline)
+                                .await
+                                .map_err(IterationError::Priming)?,
+                        }
                     }
                 };
                 // A zone whose every server failed a moment ago fails again at once, rather than
@@ -1258,7 +1281,8 @@ impl Iteration {
                 // in a failed zone below the closest one, whose delegation died: asking its
                 // parent about it is the flood section 3.3 forbids. Review found the first
                 // version reading the closest zone alone.
-                if let Some(failed) = self.delegations.failing_zone(&effective, zone.apex(), now) {
+                let copied = zone.apex().is_root() && self.copy_in_force().is_some();
+                if let Some(failed) = self.failing_beside(&effective, zone.apex(), now, copied) {
                     return Err(IterationError::Unresolvable { zone: failed });
                 }
                 // Whether this name is still being shortened (RFC 9156). Every restart starts the
@@ -1837,7 +1861,9 @@ impl Iteration {
     /// at one address is asked at its next address.
     ///
     /// `passing` is the address of a server whose reply the walk asks again about. Every address
-    /// of that server is passed over, because a reply is what the server holds.
+    /// of that server is passed over, because a reply is what the server holds. Where it is set,
+    /// the local copy of the root is passed over too, and the root servers get the question. A
+    /// root that the walk took from the copy goes to the root servers of the store or of priming.
     async fn ask(
         &self,
         walk: &mut Walk,
@@ -1847,6 +1873,17 @@ impl Iteration {
         passing: Option<IpAddr>,
         deadline: Instant,
     ) -> Result<Heard, IterationError> {
+        if passing.is_none()
+            && zone.apex().is_root()
+            && let Some(copy) = self.copy_in_force()
+            && let Some(heard) = self.ask_copy(walk, zone, asking, query, &copy, deadline)?
+        {
+            return Ok(heard);
+        }
+        let primed = self
+            .root_servers_of(walk, zone, &asking.question.name, deadline)
+            .await?;
+        let zone = primed.as_ref().unwrap_or(zone);
         let mut round = Round::open(self, walk, zone, asking, query, passing)?;
         while let Some(Next {
             server,
@@ -3909,8 +3946,6 @@ fn reply_of(request: &Request<'_>, resolved: Resolved) -> Message<'static> {
     reply
 }
 
-/// The chase of one step the walk took, from the zone `zone`, or `None` for a step that carries no
-/// answer: a referral, or a reply that said nothing.
 /// Whether `error` ends the whole walk, rather than the one proof that met it: the deadline, the
 /// sockets, or the bound on queries or lookups.
 fn ends_the_walk(error: &IterationError) -> bool {
@@ -3920,102 +3955,6 @@ fn ends_the_walk(error: &IterationError) -> bool {
             | IterationError::NoSocketsLeft { .. }
             | IterationError::Spent(Bound::Queries | Bound::Lookups)
     )
-}
-
-fn chase_of_step(step: &Step, asked: &Question<'_>, zone: &Name<'static>) -> Option<Chase> {
-    match step {
-        Step::Answered { records, evidence } => {
-            let request = Request::new(asked.clone());
-            let resolved = Resolved::Answer {
-                records: records.clone(),
-                zone: zone.clone(),
-                evidence: evidence.clone(),
-            };
-            let reply = reply_of(&request, resolved);
-            Some(Chase::new(&reply, asked, Speaker::Zone(zone.clone())))
-        }
-        Step::Denied { denial, records } => Some(chase_of_denial(asked, denial, records, zone)),
-        Step::Restart {
-            records, evidence, ..
-        } => Some(chase_of_sets(records, Some(evidence), zone)),
-        Step::TooLong { records } => Some(chase_of_sets(records, None, zone)),
-        Step::Referred(_) | Step::StopShortening(_) | Step::Useless(_) => None,
-    }
-}
-
-/// The reply that `step` makes, an answer or a denial from `zone`, for a caller that judges it
-/// itself. `None` for every other step.
-fn reply_of_step(
-    request: &Request<'_>,
-    step: Step,
-    zone: &Name<'static>,
-) -> Option<Message<'static>> {
-    let resolved = match step {
-        Step::Answered { records, evidence } => Resolved::Answer {
-            records,
-            zone: zone.clone(),
-            evidence,
-        },
-        Step::Denied { denial, records } => Resolved::Denial { denial, records },
-        Step::Restart { .. }
-        | Step::TooLong { .. }
-        | Step::Referred(_)
-        | Step::StopShortening(_)
-        | Step::Useless(_) => return None,
-    };
-    Some(reply_of(request, resolved))
-}
-
-/// Whether a verdict is Bogus because its reply lacks records: the signatures of a set, or the
-/// NSEC and NSEC3 records that prove a denial. Another server of the zone can hold them.
-fn lacks_records(verdict: &Verdict) -> bool {
-    matches!(
-        verdict.validation,
-        Validation::Bogus(tadoru_core::Fault::RrsigsMissing | tadoru_core::Fault::NsecMissing)
-    )
-}
-
-/// The least TTL a verdict allows, where any of its sets has one: the Secure ones, and those that
-/// an opt-out proof made Insecure.
-fn least_ttl(verdict: &Verdict) -> Option<Ttl> {
-    verdict.sets.iter().filter_map(|judged| judged.ttl).min()
-}
-
-/// What one step adds to the client's answer.
-fn step_records(step: &Step) -> &[Record<'static>] {
-    match step {
-        Step::Answered { records, .. }
-        | Step::Denied { records, .. }
-        | Step::Restart { records, .. }
-        | Step::TooLong { records } => records,
-        Step::Referred(_) | Step::StopShortening(_) | Step::Useless(_) => &[],
-    }
-}
-
-/// The chase of a denial from `zone`, with the aliases of its reply.
-fn chase_of_denial(
-    asked: &Question<'_>,
-    denial: &Denial,
-    records: &[Record<'static>],
-    zone: &Name<'static>,
-) -> Chase {
-    let request = Request::new(asked.clone());
-    let resolved = Resolved::Denial {
-        denial: denial.clone(),
-        records: records.to_vec(),
-    };
-    let reply = reply_of(&request, resolved);
-    Chase::new(&reply, asked, Speaker::Zone(zone.clone()))
-}
-
-/// The chase of the aliases of one reply from `zone`, whose answer comes from elsewhere.
-fn chase_of_sets(
-    records: &[Record<'static>],
-    evidence: Option<&tadoru_core::Evidence>,
-    zone: &Name<'static>,
-) -> Chase {
-    let evidence = evidence.cloned().unwrap_or_default();
-    Chase::sets(records, evidence, Speaker::Zone(zone.clone()))
 }
 
 #[cfg(test)]
