@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the query files and the fixture zone a benchmark run needs.
 
-Three query files for `dnsperf`, and the zone that answers them. See
+Four query files for `dnsperf`, and the zone that answers them. See
 manual/server/benchmarks.md for what each run measures.
 
 The answers are a fixture rather than whatever the internet says today, so two runs a month apart
@@ -234,6 +234,12 @@ def main() -> int:
     random.shuffle(mixed)
     (args.out / "mixed.txt").write_text("".join(f"{name} TXT\n" for name in mixed))
 
+    # The cold set: the names of mixed.txt that stay misses, each once, in the order mixed.txt asks
+    # for them. They are already in the zone at the miss TTL, so the cold load adds no record.
+    cold_set = set(cold)
+    cold_asked = [name for name in mixed if name in cold_set]
+    (args.out / "cold.txt").write_text("".join(f"{name} TXT\n" for name in cold_asked))
+
     # The zone answers the hot names and every cold name, because a miss has to find an answer at
     # the upstream rather than an NXDOMAIN. An NXDOMAIN is a different measurement.
     names = hot + cold
@@ -253,17 +259,25 @@ def main() -> int:
 
     print(f"hot.txt      {len(hot):>7} names")
     print(f"mixed.txt    {len(mixed):>7} queries, {hits} hits and {misses} misses")
+    print(f"cold.txt     {len(cold_asked):>7} names, all of them misses")
     if blocked:
         print(f"blocked.txt  {args.blocked:>7} queries from {len(blocked)} blocked names")
     print(f"records.zone {len(names):>7} names at about {args.response_bytes} bytes an answer")
     print(f"             {len(cold):>7} of them at TTL {args.miss_ttl}, so they stay misses")
 
     if args.self_test:
-        return self_test(args, hot, mixed, names, cold)
+        return self_test(args, hot, mixed, names, cold, cold_asked)
     return 0
 
 
-def self_test(args, hot: list[str], mixed: list[str], names: list[str], cold: list[str]) -> int:
+def self_test(
+    args,
+    hot: list[str],
+    mixed: list[str],
+    names: list[str],
+    cold: list[str],
+    cold_asked: list[str],
+) -> int:
     """Hold the files to what they claim.
 
     The hit ratio is the one worth asserting. A `mixed.txt` that claims 95 percent and gives 80 is
@@ -319,8 +333,28 @@ def self_test(args, hot: list[str], mixed: list[str], names: list[str], cold: li
             )
             return 1
 
+    # cold.txt is the misses of mixed.txt and nothing else, and each of its names carries the miss
+    # TTL in the zone. The whole file is read, not a sample: it is small, and one name at a
+    # long TTL would be cached and would turn the cold load into a hit.
+    from_file = (args.out / "cold.txt").read_text().splitlines()
+    if from_file != [f"{name} TXT" for name in cold_asked] or set(cold_asked) != set(cold):
+        print("self-test: cold.txt is not the miss names of mixed.txt", file=sys.stderr)
+        return 1
+    own_line = {line.split()[0]: line for line in zone.splitlines() if line and line[0] != "$"}
+    for line in from_file:
+        name = line.split()[0]
+        label = name.removesuffix("." + SUFFIX)
+        own = own_line.get(label)
+        if own is None or not own.startswith(f"{label} {args.miss_ttl} IN TXT "):
+            print(
+                f"self-test: {name} of cold.txt does not carry TTL {args.miss_ttl} in the zone",
+                file=sys.stderr,
+            )
+            return 1
+
     print(f"self-test: {found:.4f} hits, every name in the zone, {size} bytes an answer")
     print(f"self-test: every miss name carries TTL {args.miss_ttl} of its own")
+    print(f"self-test: cold.txt holds {len(cold_asked)} names, each at TTL {args.miss_ttl}")
     return 0
 
 

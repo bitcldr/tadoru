@@ -68,7 +68,7 @@ Options, and which mode reads each:
   --server ADDR:PORT    load   The server to measure. Required unless --local
   --metrics URL         load   The server's Prometheus endpoint. Default: the server host at 9153
   --local               load   Start the servers here too, and mark the record same-machine
-  --loads "a b"         load   Which of hot, mixed and blocked to run. Default all three
+  --loads "a b"         load   Which of hot, mixed, blocked and cold to run. Default the first three
   --rate N              load   Queries a second to offer. Default 120000
   --length N            load   The measured window in seconds. Default 60
   --warmup N            load   Seconds to discard first. Default 30
@@ -767,13 +767,15 @@ loopback skipped the driver path and the two competed for cores."
 	fi
 
 	# Split on spaces on purpose, and no further: a value with a `*` in it would otherwise expand
-	# against the caller's working directory. Each name has to be one of the three.
+	# against the caller's working directory. Each name has to be one of the four.
 	set -f
 	for load in $LOADS; do
 		case "$load" in
-		hot | mixed | blocked) : ;;
-		*) die "--loads takes hot, mixed and blocked, and not '$load'" ;;
+		hot | mixed | blocked | cold) : ;;
+		*) die "--loads takes hot, mixed, blocked and cold, and not '$load'" ;;
 		esac
+		[ -s "$SCRATCH/$load.txt" ] ||
+			die "$load.txt is empty: --mixed and --hit-ratio leave no miss names"
 	done
 	for load in $LOADS; do
 		one_load "$load"

@@ -14,7 +14,7 @@ and `server/99-reference/benchmarks.md` there holds the two targets with the rea
 
 | File             | Holds                                                                   |
 | ---------------- | ----------------------------------------------------------------------- |
-| `queries.py`     | The three query files and the fixture zone, from a fixed seed           |
+| `queries.py`     | The four query files and the fixture zone, from a fixed seed           |
 | `run.sh`         | `serve` starts both instances, `load` measures and prints a record      |
 | `profile.sh`     | A flame graph with the load beside it                                   |
 | `scrape-test.sh` | A test of how a record reads the dropped-rows counter                   |

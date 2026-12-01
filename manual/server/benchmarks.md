@@ -78,7 +78,9 @@ a client entry and in `rate_bypass`, and the sending side sends from it. The
 generator is one address that sends far more queries than any client limit
 allows. Without the exemption, the rate limits drop the run.
 
-It runs each of the three loads in turn. Each one fills the cache, warms up for
+It runs three loads in turn: hot, mixed and blocked. A fourth, cold, asks only for names that
+always miss, so every answer goes to the upstream. Add it with `--loads "hot mixed blocked cold"`.
+Each load fills the cache, warms up for
 30 seconds, measures for 60, and prints a block of numbers. The whole thing
 takes about five minutes.
 

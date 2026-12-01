@@ -953,10 +953,10 @@ jobs:
         run: cargo build --release --bin tadoru
 
       # Small on purpose. The point is that every line runs, not that the numbers mean anything.
-      - name: A whole run, all three loads
+      - name: A whole run, all four loads
         run: |
           ./bench/run.sh load --local \
-            --hot 100 --mixed 500 --blocked 100 \
+            --hot 100 --mixed 500 --blocked 100 --loads "hot mixed blocked cold" \
             --rate 2000 --length 3 --warmup 1 \
             --scratch "${RUNNER_TEMP}/bench" | tee "${RUNNER_TEMP}/record.md"
 
@@ -966,7 +966,7 @@ jobs:
       - name: The record block has numbers in it
         run: |
           record="${RUNNER_TEMP}/record.md"
-          for load in hot mixed blocked; do
+          for load in hot mixed blocked cold; do
             grep -q "the $load load" "$record" || {
               echo "no block for the $load load" >&2
               exit 1
@@ -1035,6 +1035,27 @@ jobs:
           # which means every intended miss was served from the cache.
           awk -v r="$ratio" 'BEGIN { exit !(r > 80 && r < 99.5) }' || {
             echo "a 95 percent fixture reported $ratio percent, so the miss names are being cached" >&2
+            exit 1
+          }
+
+      # The cold load asks for the miss names only, each at a TTL of 0. A high ratio means the server
+      # cached a TTL of 0, and the load measured the cache rather than the forward path.
+      - name: The cold load really misses
+        run: |
+          block=$(awk '/the cold load/ {inside = 1; next} inside && /^### / {exit} inside' \
+            "${RUNNER_TEMP}/record.md")
+          ratio=$(printf '%s\n' "$block" | grep -F '| Cache hit ratio' | head -1 |
+            sed 's/.*| \([0-9.]*\)%.*/\1/')
+          echo "the cold load reported a $ratio percent hit ratio"
+          case "$ratio" in
+          '' | *[!0-9.]*)
+            echo "could not read a ratio out of the cold block" >&2
+            printf '%s\n' "$block" >&2
+            exit 1
+            ;;
+          esac
+          awk -v r="$ratio" 'BEGIN { exit !(r < 20) }' || {
+            echo "the cold load reported $ratio percent hits, so the cold names are being cached" >&2
             exit 1
           }
 

@@ -298,7 +298,7 @@ fn the_query_files_match_their_intent() {
 
     // The files it claims to have written are there, and the zone is one of them: the run needs the
     // answers as much as the questions.
-    for name in ["hot.txt", "mixed.txt", "records.zone"] {
+    for name in ["hot.txt", "mixed.txt", "cold.txt", "records.zone"] {
         assert!(
             out.path().join(name).exists(),
             "queries.py said it succeeded and wrote no {name}"
