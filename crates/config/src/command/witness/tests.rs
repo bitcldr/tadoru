@@ -1005,6 +1005,7 @@ fn a_remake_that_fails_names_what_it_moved() {
 mod commands;
 mod converts;
 mod copies;
+mod copy_checks;
 mod copy_steps;
 mod cost;
 mod crashes;

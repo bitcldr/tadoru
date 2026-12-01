@@ -1,0 +1,197 @@
+//! A check of the copy of a secondary zone that worked, and the expiry of a copy whose deadline
+//! passed, each under the lock of the applier.
+
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use dns_proto::Serial;
+use zone::copy::CopyDeadline;
+use zone::{Fresh, ZoneId};
+use zone_store::secondary_copies::{Checked, PlaceError};
+
+use super::{
+    LoadRefused, STOP_EXPIRED, answering_at, expire_of, seconds_until, served_zone,
+    serving_under_lock, set_refused, with_served_overrides,
+};
+use crate::command::ZonesHandle;
+use crate::command::journal::updates::Writing;
+use crate::command::witness::copies::{CopyJudged, CopyRow};
+use crate::command::witness::lists::PublishedAs;
+
+/// What a check that worked did ([`ZonesHandle::checked`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckDone {
+    /// `secondary.checked` holds the check, and the deadline moved.
+    Checked,
+    /// The zone was stopped `expired`, and serves the copy again.
+    ServesAgain,
+}
+
+/// Why a check that worked was not taken.
+#[derive(Debug, thiserror::Error)]
+pub enum CheckRefused {
+    #[error("the server is stopping, so the check is not taken")]
+    Stopping,
+    /// The zone holds no copy, or a copy of another serial than the check.
+    #[error("secondary zone {id} holds no copy at serial {serial}, so the check is not taken")]
+    NotHeld { id: ZoneId, serial: Serial },
+    #[error("the check of the copy could not be written: {0}")]
+    Write(PlaceError),
+    /// The row of the serial witness, which the check raises before it writes the check, could not
+    /// be written.
+    #[error("the serial witness could not be written, so the check is not taken: {0}")]
+    Row(state::StoreError),
+    /// The copy of an expired zone did not pass the serve gate again.
+    #[error("the copy does not serve again: {0}")]
+    Refused(LoadRefused),
+}
+
+/// What [`ZonesHandle::expire_copy`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyExpired {
+    /// The zone is stopped `expired`.
+    Stopped,
+    /// The deadline moved since the caller read it: a check landed first, and the zone serves on.
+    Moved,
+    /// The zone holds no copy, or the revision holds no such secondary.
+    NotHeld,
+}
+
+impl ZonesHandle<'_> {
+    /// Take a check of the copy of zone `id` that worked, `checked`, at `now`. The check passes
+    /// step 1 of a load first: the revision in force holds the secondary at the apex of the copy,
+    /// and its primaries name the primary that answered. The witness judges the copy before
+    /// anything is written. Where the zone in force serves the copy, the check raises the largest
+    /// EXPIRE of the row where the clamps or the deadline of the check need more, then writes
+    /// `secondary.checked`, then moves the deadline of the copy in memory to its `expires`. Where
+    /// the zone does not serve it, stopped `expired` or published with no copy by a revision, the
+    /// copy in memory serves again through the checks of a set, and the same writes come before
+    /// its publish. The digest of the zone in force is the one read before the lock, where the
+    /// lock finds the very same zone.
+    ///
+    /// # Errors
+    ///
+    /// A refusal writes nothing: no copy at the serial of the check, a zone or a primary that the
+    /// revision no longer holds, a refusal of the witness or of the set, or other records that the
+    /// zone in force serves at the serial. A failed write of the row writes nothing more, and a
+    /// failed write of the check moves no deadline.
+    pub fn checked(
+        self,
+        id: &ZoneId,
+        checked: &Checked,
+        now: i64,
+    ) -> Result<CheckDone, CheckRefused> {
+        let manager = self.manager;
+        // Before the lock, the digest of the zone in force at the serial of the check, which costs
+        // a pass over the zone.
+        let early = manager.live.as_ref().map(|live| live.snapshot());
+        let early_serving = early
+            .as_deref()
+            .and_then(|early| answering_at(early, id, checked.serial()))
+            .map(zone::Zone::digest);
+        #[cfg(test)]
+        super::hooks::before_lock(manager);
+        let applying = manager
+            .hold_applying()
+            .map_err(|_| CheckRefused::Stopping)?;
+        let locked = applying.locked();
+        let not_held = || CheckRefused::NotHeld {
+            id: id.clone(),
+            serial: checked.serial(),
+        };
+        let (Some(held), Some(live)) = (locked.held_copy(id), manager.live.as_ref()) else {
+            return Err(not_held());
+        };
+        let serial = held.copy.zone().soa().serial;
+        if serial != checked.serial() {
+            return Err(not_held());
+        }
+        let published = live.snapshot();
+        let copy = held.copy.zone();
+        let secondary = locked
+            .asks(&published, id, copy.apex(), checked.from())
+            .map_err(CheckRefused::Refused)?;
+        let expire =
+            expire_of(&secondary, copy).max(seconds_until(checked.checked(), checked.expires()));
+        let judged = locked
+            .judge_copy(copy, held.digest, expire, now)
+            .map_err(CheckRefused::Refused)?;
+        let row = match judged {
+            CopyJudged::Unjudged | CopyJudged::Same { expire: None } => None,
+            CopyJudged::Same { expire: Some(row) } | CopyJudged::Row(row) => Some(row),
+        };
+        let refused = |refused: LoadRefused| CheckRefused::Refused(refused);
+        // The row first, then the check, then the deadline in memory: a failure leaves no
+        // deadline that the disk does not hold.
+        let write = |row: Option<&CopyRow>| -> Result<(), CheckRefused> {
+            if let Some(row) = row {
+                locked.write_copy_row(id, row).map_err(CheckRefused::Row)?;
+            }
+            zone_store::secondary_copies::write_checked(&manager.roots.state.path, id, checked)
+                .map_err(CheckRefused::Write)?;
+            held.deadline.set(checked.expires());
+            Ok(())
+        };
+        match serving_under_lock(&published, early.as_deref(), early_serving, id, serial) {
+            Some(served) if served == held.digest => {
+                write(row.as_ref())?;
+                return Ok(CheckDone::Checked);
+            }
+            // One serial never names two contents, so the copy does not replace them.
+            Some(_) => return Err(refused(LoadRefused::SameSerial { serial })),
+            None => {}
+        }
+        let zone = with_served_overrides(&published, id, copy.clone());
+        let replays = manager
+            .held_replays(&applying, Writing::Load, id)
+            .map_err(|error| refused(LoadRefused::Held(error)))?;
+        let zones = manager
+            .set_with_held(&published, replays, zone)
+            .map_err(|error| refused(set_refused(error)))?;
+        let fresh = PublishedAs::Fresh {
+            id,
+            fresh: Fresh::ServedNothing,
+        };
+        let (zones, emptied) = locked.listed(zones, fresh);
+        write(row.as_ref())?;
+        locked.publish_copy_zones(zones);
+        emptied.log(locked);
+        tracing::info!(
+            zone = %id,
+            serial = serial.value(),
+            "a check of the primary worked, so the copy of a secondary zone serves again"
+        );
+        Ok(CheckDone::ServesAgain)
+    }
+
+    /// Stop zone `id` with the reason [`STOP_EXPIRED`], where its copy in memory still serves to
+    /// `deadline`. A check that moved the deadline first wins, and the zone serves on. A zone that
+    /// is stopped for another reason, such as a stop of the serial witness, keeps that reason.
+    pub fn expire_copy(self, id: &ZoneId, deadline: SystemTime) -> CopyExpired {
+        let manager = self.manager;
+        let Ok(applying) = manager.hold_applying() else {
+            return CopyExpired::NotHeld;
+        };
+        let locked = applying.locked();
+        let (Some(held), Some(live)) = (locked.held_copy(id), manager.live.as_ref()) else {
+            return CopyExpired::NotHeld;
+        };
+        if held.deadline.at() != CopyDeadline::new(deadline).at() {
+            return CopyExpired::Moved;
+        }
+        let published = live.snapshot();
+        let Some(served) = served_zone(&published, id) else {
+            return CopyExpired::NotHeld;
+        };
+        if !published.secondaries.contains(id) || served.held_soa().is_none() {
+            return CopyExpired::NotHeld;
+        }
+        // A zone that is stopped already answers no name, and its reason stays.
+        if served.stopped().is_none() {
+            let stops = [(id.clone(), Arc::from(STOP_EXPIRED))];
+            locked.publish_copy_zones(published.zones.with_stopped(&stops));
+            tracing::warn!(zone = %id, serial = served.soa().serial.value(), "the copy of a secondary zone passed its deadline with no check of its primaries that worked, so the zone answers no name");
+        }
+        CopyExpired::Stopped
+    }
+}

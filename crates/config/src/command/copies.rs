@@ -45,8 +45,11 @@ use crate::command::{ConfigManager, Locked, ZonesHandle};
 use crate::error::ConfigError;
 use crate::live::Snapshot;
 
+mod check;
 #[cfg(test)]
 pub(in crate::command) mod hooks;
+
+pub use check::{CheckDone, CheckRefused, CopyExpired};
 
 /// The reason of the stop of a secondary zone whose copy passed its deadline: it answers no name
 /// until a check of its primaries works or a new copy loads. The copy stays on the disk and in

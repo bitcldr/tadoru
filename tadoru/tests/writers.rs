@@ -175,10 +175,16 @@ const WRITES: &[Write] = &[
     (
         "secondary_copies",
         "write_checked",
-        &[(
-            "crates/config/src/command/copies.rs",
-            "the load of a copy under the lock of the applier, which writes its check",
-        )],
+        &[
+            (
+                "crates/config/src/command/copies.rs",
+                "the load of a copy under the lock of the applier, which writes its check",
+            ),
+            (
+                "crates/config/src/command/copies/check.rs",
+                "a check of a copy that worked, under the lock of the applier",
+            ),
+        ],
     ),
     (
         "secondary_copies",
