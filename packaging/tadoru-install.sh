@@ -166,8 +166,9 @@ tadoru_install() {
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--version | --from)
-			[ $# -ge 2 ] && [ -n "$2" ] ||
+			if [ $# -lt 2 ] || [ -z "$2" ]; then
 				fail 2 "$1 needs a value." "run with --help to see the arguments."
+			fi
 			if [ "$1" = --version ]; then version=$2; else from=$2; fi
 			shift 2
 			;;
