@@ -1181,9 +1181,11 @@ tadoru_install() {
 	# another machine. A code above 128 is a signal that stopped it: 128 and the signal in dash
 	# and bash, 256 and the signal in ksh. The command substitution runs without `set -e`: bash in
 	# POSIX mode keeps it there, and then gives 1 in place of 126. Its standard error is closed
-	# first, so a line of the shell about the signal does not reach the terminal.
+	# first, so a line of the shell about the signal does not reach the terminal. The last `exit`
+	# keeps that line in the substitution: without it, dash runs timeout in place of the
+	# substitution, and the outer shell, whose standard error is open, writes the line.
 	set +e
-	said=$(exec 2>/dev/null; timeout 30 "$unpack/tadoru" --version </dev/null)
+	said=$(exec 2>/dev/null; timeout 30 "$unpack/tadoru" --version </dev/null; exit)
 	ran=$?
 	set -e
 	if [ "$ran" = 124 ]; then
