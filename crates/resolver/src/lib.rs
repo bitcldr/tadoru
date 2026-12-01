@@ -27,6 +27,7 @@ mod http3_quic;
 pub mod inflight;
 pub mod iterate;
 pub mod keys;
+pub mod local_root;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod lossy;
@@ -61,6 +62,7 @@ pub mod tls;
 pub mod upstream;
 pub mod walk;
 pub mod wall;
+pub mod zonemd;
 
 /// The target of the four log lines that report a fault of one resolution: three about an alias
 /// chain, written by `pipeline`, and one about a reply that changed the case of the question. The
@@ -95,6 +97,7 @@ pub use iterate::{Iteration, IterationError, Parallel, Walked};
 pub use keys::{
     CandidateKeys, DsMatch, EntryKeys, Sha1, Support, Unmatched, UnsupportedWhy, Unusable, ZoneKeys,
 };
+pub use local_root::{Placement, RootIndex, RootShapeError};
 pub use minimise::{Minimiser, Mode};
 pub use notify::{NotifyExchange, NotifyOutcome};
 pub use offer::Offer;
@@ -115,3 +118,4 @@ pub use tls::TlsClients;
 pub use upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
 pub use walk::{Bound, Limits, Spent, Walk};
 pub use wall::{Wall, grace_name};
+pub use zonemd::ApexSets;
