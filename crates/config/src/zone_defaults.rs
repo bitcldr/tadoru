@@ -80,6 +80,10 @@ pub const RULES: &[Rule] = &[
     Rule::of("zones.max_refresh", &[between(COPY_REFRESH)]),
     Rule::of("zones.min_retry", &[between(COPY_RETRY)]),
     Rule::of("zones.max_retry", &[between(COPY_RETRY)]),
+    Rule::of(
+        "zones.zonemd",
+        &[Limit::Choices(&crate::zones::ZonemdPolicy::WORDS)],
+    ),
     // A table: its rules are those of `raw::ZoneTransfer` (`crate::transfer`).
     Rule::of("zones.transfer", &[]),
 ];
@@ -140,6 +144,7 @@ pub struct ZoneDefaults {
     query_from: QueryFrom,
     notify: zone::NotifyTargets,
     copy_bounds: zone::copy::CopyBounds,
+    zonemd: crate::zones::ZonemdPolicy,
     transfer: zone::TransferRules,
 }
 
@@ -159,6 +164,7 @@ impl Default for ZoneDefaults {
             query_from: QueryFrom::default(),
             notify: zone::NotifyTargets::default(),
             copy_bounds: zone::copy::CopyBounds::DEFAULT,
+            zonemd: crate::zones::ZonemdPolicy::Verify,
             transfer: zone::TransferRules::default(),
         }
     }
@@ -243,6 +249,12 @@ impl ZoneDefaults {
     /// of the table, each at [`zone::copy::CopyBounds::DEFAULT`] where the table writes none.
     pub fn copy_bounds(&self) -> zone::copy::CopyBounds {
         self.copy_bounds
+    }
+
+    /// What a copy of a secondary whose `zone.toml` names no `zonemd` needs of its ZONEMD record to
+    /// load: the value of the table, or `verify` where the table writes none.
+    pub fn zonemd(&self) -> crate::zones::ZonemdPolicy {
+        self.zonemd
     }
 
     /// Apply the defaults to what the file holds, and check every value. A setting is named as
@@ -331,6 +343,10 @@ impl ZoneDefaults {
             ],
             defaults.copy_bounds,
         )?;
+        let zonemd = match raw.zonemd.as_deref() {
+            None => defaults.zonemd,
+            Some(word) => crate::zones::zonemd_of(file, "zones.zonemd", word)?,
+        };
         // No table and a table with no rule mean the same here: no rule.
         let transfer =
             crate::transfer::rules_of(file, "zones.transfer.allow", raw.transfer.as_ref())?
@@ -357,6 +373,7 @@ impl ZoneDefaults {
             query_from,
             notify,
             copy_bounds,
+            zonemd,
             transfer,
         })
     }
@@ -809,6 +826,7 @@ impl From<&ZoneDefaults> for raw::ZoneDefaults {
             max_refresh: Some(secs(zones.copy_bounds.max_refresh())),
             min_retry: Some(secs(zones.copy_bounds.min_retry())),
             max_retry: Some(secs(zones.copy_bounds.max_retry())),
+            zonemd: Some(String::from(zones.zonemd.as_str())),
             // None where no rule is written, so the default file names the rules in prose, and
             // `GET /api/server` answers `null` for them.
             transfer: (!zones.transfer.rules().is_empty()).then(|| raw::ZoneTransfer {

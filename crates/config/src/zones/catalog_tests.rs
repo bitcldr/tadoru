@@ -196,7 +196,7 @@ fn each_key_is_held_to_its_kind() {
     let transfer = "[[transfer.allow]]\nfrom = [\"192.0.2.53\"]\n";
     // Each key, and for the kinds primary, stub, secondary and catalog in that order, `None`
     // where the kind takes it, or the words of the refusal on the catalog.
-    let keys: [(&str, &str, [bool; 4], Option<&str>); 17] = [
+    let keys: [(&str, &str, [bool; 4], Option<&str>); 18] = [
         (
             "enabled",
             "enabled = false\n",
@@ -280,6 +280,12 @@ fn each_key_is_held_to_its_kind() {
         (
             "max_retry",
             "max_retry = 600\n",
+            [false, false, true, false],
+            Some(SECONDARY),
+        ),
+        (
+            "zonemd",
+            "zonemd = \"verify\"\n",
             [false, false, true, false],
             Some(SECONDARY),
         ),

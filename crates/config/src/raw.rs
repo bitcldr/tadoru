@@ -677,8 +677,9 @@ pub struct Server {
     /// change that the server makes to a zone, `query_from` on each query, `transfer` on each zone
     /// transfer and `notify` on each change of a serial. `default_ttl` and `ns_ttl` act on each
     /// record change and on `POST /api/zones`. `min_refresh`, `max_refresh`, `min_retry` and
-    /// `max_retry` bound the timers of a secondary zone, which this build reads and does not serve
-    /// yet. The rest act on `POST /api/zones`.
+    /// `max_retry` bound the timers of a secondary zone, and `zonemd` says what its copy needs of
+    /// its ZONEMD record. This build reads a secondary and does not serve one yet. The rest act on
+    /// `POST /api/zones`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zones: Option<ZoneDefaults>,
 }
@@ -751,6 +752,12 @@ pub struct ZoneDefaults {
     /// each secondary whose `zone.toml` names none. At least `min_retry`, at most 2147483647, and
     /// 3600 by default.
     pub max_retry: Option<u32>,
+    /// What a copy of a secondary zone needs of its ZONEMD record (RFC 8976) to load, for each
+    /// secondary whose `zone.toml` names none: `off`, `verify` or `require`. `verify` by default:
+    /// a copy whose ZONEMD record this build can check must match it, and a copy with none loads.
+    /// Under `require`, only a copy that matches its ZONEMD record loads. `off` checks nothing.
+    /// This build reads the key and checks no copy yet.
+    pub zonemd: Option<String>,
     /// Who can transfer a zone that names no rules of its own, as `[[zones.transfer.allow]]`
     /// rules, written after every other key of `[zones]`. No rule by default, so no address can
     /// transfer a zone, loopback included. A client also needs to be inside `query_from`. A
@@ -1309,6 +1316,9 @@ pub struct Zone {
     /// `max_retry` of `[zones]`. At least the `min_retry` in force, and at most 2147483647. On a
     /// secondary alone.
     pub max_retry: Option<u32>,
+    /// What a copy of this secondary needs of its ZONEMD record (RFC 8976) to load, in place of
+    /// `zonemd` of `[zones]`: `off`, `verify` or `require`. On a secondary alone.
+    pub zonemd: Option<String>,
     /// Who can transfer this zone, as `[[transfer.allow]]` rules, in place of those of `[zones]`
     /// whole. A `[transfer]` table with no rule, or `allow = []`, closes the zone. On a primary, a
     /// secondary or a catalog zone.
@@ -1578,6 +1588,7 @@ mod tests {
             max_refresh: Some(86400),
             min_retry: Some(60),
             max_retry: Some(3600),
+            zonemd: Some(String::from("verify")),
             transfer: Some(ZoneTransfer { allow: None }),
         };
         let mut out = vec![String::from("zones")];
@@ -1657,6 +1668,7 @@ mod tests {
             max_refresh: Some(86400),
             min_retry: Some(60),
             max_retry: Some(3600),
+            zonemd: Some(String::from("verify")),
             transfer: Some(ZoneTransfer { allow: None }),
         };
         let rule = UpdateAllow {

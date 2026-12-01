@@ -906,3 +906,39 @@ fn history_that_no_zone_is_tied_to_names_no_other_id() {
         assert_eq!(written(&dir, &manager), before);
     }
 }
+
+/// A secondary that writes `zonemd` is refused a convert to each kind, naming `kind`, and its
+/// `zone.toml` runs as it was, with the key. No pair takes a secondary yet, so the key neither goes
+/// over to the new kind nor is dropped from the old file. Break: the refusal of a secondary taken
+/// out of the convert, which then writes a primary or a stub that drops the key.
+#[test]
+fn a_secondary_with_zonemd_keeps_its_kind_and_its_key() {
+    let (_dir, manager, live) = super::secondaries::taking();
+    let meta = format!("{}zonemd = \"require\"\n", super::secondaries::SECONDARY);
+    generation(&manager, "made", create("zone.toml", &meta), 100);
+    let before = files_of(&manager, "example-test");
+    assert_eq!(before.get("zone.toml"), Some(&meta));
+    for (id, target) in [
+        ("to-primary", primary()),
+        ("to-static", Target::StaticStub),
+        ("to-learned", learned()),
+    ] {
+        let refused = submitted(
+            &manager,
+            id,
+            convert_of(&manager, target.clone(), None),
+            200,
+        );
+        assert_eq!(rule_of(&refused).1.as_deref(), Some("kind"), "{target:?}");
+        let words = refused.unwrap_err().to_string();
+        assert!(words.contains("is a secondary zone"), "{target:?}: {words}");
+        assert_eq!(files_of(&manager, "example-test"), before, "{target:?}");
+    }
+    let snapshot = live.load();
+    let zone = snapshot
+        .zones
+        .iter()
+        .find(|zone| zone.id().as_str() == "example-test")
+        .expect("the secondary still serves");
+    assert_eq!(zone.stopped(), Some(zone::Zone::UNLOADED));
+}

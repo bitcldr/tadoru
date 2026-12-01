@@ -1550,6 +1550,7 @@ Role: `operator` or `admin`.
 | body | `zones.serial` | string | no | How the server moves the serial of a zone on each change it makes: `increment`, `unixtime` or `date`. `increment` by default, which never runs ahead of a date however many changes a day brings. |
 | body | `zones.soa_ttl` | integer | no | The lifetime of the SOA record of a created zone, in seconds. 0 to 2147483647, and 3600 by default. |
 | body | `zones.transfer.allow` | array of [`TransferAllow`](#schema-transferallow) | no | The rules, 16 at most: one `[[zones.transfer.allow]]` block each in `server.toml`, and one `[[transfer.allow]]` block each in `zone.toml`. A client that one rule allows can transfer the zone, where the `query_from` of the zone, and that of each zone of this server below it, hold the client too. No rule allows nobody. |
+| body | `zones.zonemd` | string | no | What a copy of a secondary zone needs of its ZONEMD record (RFC 8976) to load, for each secondary whose `zone.toml` names none: `off`, `verify` or `require`. `verify` by default: a copy whose ZONEMD record this build can check must match it, and a copy with none loads. Under `require`, only a copy that matches its ZONEMD record loads. `off` checks nothing. This build reads the key and checks no copy yet. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -1707,6 +1708,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | body | `zones.serial` | string | no | How the server moves the serial of a zone on each change it makes: `increment`, `unixtime` or `date`. `increment` by default, which never runs ahead of a date however many changes a day brings. |
 | body | `zones.soa_ttl` | integer | no | The lifetime of the SOA record of a created zone, in seconds. 0 to 2147483647, and 3600 by default. |
 | body | `zones.transfer.allow` | array of [`TransferAllow`](#schema-transferallow) | no | The rules, 16 at most: one `[[zones.transfer.allow]]` block each in `server.toml`, and one `[[transfer.allow]]` block each in `zone.toml`. A client that one rule allows can transfer the zone, where the `query_from` of the zone, and that of each zone of this server below it, hold the client too. No rule allows nobody. |
+| body | `zones.zonemd` | string | no | What a copy of a secondary zone needs of its ZONEMD record (RFC 8976) to load, for each secondary whose `zone.toml` names none: `off`, `verify` or `require`. `verify` by default: a copy whose ZONEMD record this build can check must match it, and a copy with none loads. Under `require`, only a copy that matches its ZONEMD record loads. `off` checks nothing. This build reads the key and checks no copy yet. |
 | body | `text/plain` | string | yes | The change, as its save takes it: the settings to change as JSON, as `PATCH /api/server` takes them, or the whole file as text, as `PUT /api/server` takes it. The content type picks one |
 
 | Answer | Body | Means |
@@ -7363,7 +7365,7 @@ One of `increment`, `unixtime`, `date`.
 | `store_clients` | boolean | no | Whether the query log stores who asked: the address, and the client that `clients.toml` names for it. On by default. |
 | `store_names` | boolean | no | Whether the query log stores the name that was asked for, the upstream that answered, and the path of the answer. On by default, and turning it off stops new rows carrying them. |
 | `upstream_timeout_ms` | integer | no | How long to wait for one upstream before trying elsewhere, in milliseconds. 100 to 10000, and 2000 by default. It must not outlive `resolution_deadline_ms`. The walk of the recursive mode waits this long for each name server, and a forwarder waits this long where `forwarder_timeout_ms` is absent. |
-| `zones` | [`ZoneDefaults`](#schema-zonedefaults) | no | The values a zone gets where nobody wrote one: the lifetime of a record that the API adds, the SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone. A `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted name, such as `zones.default_ttl`. Every key acts with no restart. `serial` acts on each change that the server makes to a zone, `query_from` on each query, `transfer` on each zone transfer and `notify` on each change of a serial. `default_ttl` and `ns_ttl` act on each record change and on `POST /api/zones`. `min_refresh`, `max_refresh`, `min_retry` and `max_retry` bound the timers of a secondary zone, which this build reads and does not serve yet. The rest act on `POST /api/zones`. |
+| `zones` | [`ZoneDefaults`](#schema-zonedefaults) | no | The values a zone gets where nobody wrote one: the lifetime of a record that the API adds, the SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone. A `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted name, such as `zones.default_ttl`. Every key acts with no restart. `serial` acts on each change that the server makes to a zone, `query_from` on each query, `transfer` on each zone transfer and `notify` on each change of a serial. `default_ttl` and `ns_ttl` act on each record change and on `POST /api/zones`. `min_refresh`, `max_refresh`, `min_retry` and `max_retry` bound the timers of a secondary zone, and `zonemd` says what its copy needs of its ZONEMD record. This build reads a secondary and does not serve one yet. The rest act on `POST /api/zones`. |
 
 <a id="schema-serverpatch"></a>
 
@@ -7448,6 +7450,7 @@ The body of `PATCH /api/server`: the settings of `server.toml` to change, with e
 | `zones.serial` | string | no | How the server moves the serial of a zone on each change it makes: `increment`, `unixtime` or `date`. `increment` by default, which never runs ahead of a date however many changes a day brings. |
 | `zones.soa_ttl` | integer | no | The lifetime of the SOA record of a created zone, in seconds. 0 to 2147483647, and 3600 by default. |
 | `zones.transfer.allow` | array of [`TransferAllow`](#schema-transferallow) | no | The rules, 16 at most: one `[[zones.transfer.allow]]` block each in `server.toml`, and one `[[transfer.allow]]` block each in `zone.toml`. A client that one rule allows can transfer the zone, where the `query_from` of the zone, and that of each zone of this server below it, hold the client too. No rule allows nobody. |
+| `zones.zonemd` | string | no | What a copy of a secondary zone needs of its ZONEMD record (RFC 8976) to load, for each secondary whose `zone.toml` names none: `off`, `verify` or `require`. `verify` by default: a copy whose ZONEMD record this build can check must match it, and a copy with none loads. Under `require`, only a copy that matches its ZONEMD record loads. `off` checks nothing. This build reads the key and checks no copy yet. |
 
 <a id="schema-serving"></a>
 
@@ -8095,6 +8098,7 @@ One of `broken`, `ended`, `stopped`, `held`, `outage`, `unsampled`, `running`.
 | `serial` | string | no | How the server moves the serial of a zone on each change it makes: `increment`, `unixtime` or `date`. `increment` by default, which never runs ahead of a date however many changes a day brings. |
 | `soa_ttl` | integer | no | The lifetime of the SOA record of a created zone, in seconds. 0 to 2147483647, and 3600 by default. |
 | `transfer` | [`ZoneTransfer`](#schema-zonetransfer) | no | Who can transfer a zone that names no rules of its own, as `[[zones.transfer.allow]]` rules, written after every other key of `[zones]`. No rule by default, so no address can transfer a zone, loopback included. A client also needs to be inside `query_from`. A transfer goes over plain TCP alone. |
+| `zonemd` | string | no | What a copy of a secondary zone needs of its ZONEMD record (RFC 8976) to load, for each secondary whose `zone.toml` names none: `off`, `verify` or `require`. `verify` by default: a copy whose ZONEMD record this build can check must match it, and a copy with none loads. Under `require`, only a copy that matches its ZONEMD record loads. `off` checks nothing. This build reads the key and checks no copy yet. |
 
 <a id="schema-zoneedits"></a>
 

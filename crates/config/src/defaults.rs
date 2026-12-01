@@ -1343,6 +1343,15 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 # max_retry = 3600
 
+#: What a copy of a secondary zone needs of its ZONEMD record (RFC 8976) to
+#: load, for every secondary whose zone.toml names no zonemd of its own. verify:
+#: where the copy holds a ZONEMD record that this server can check, the copy
+#: must match it, and a copy with none loads. require: only a copy that matches
+#: its ZONEMD record loads. off: nothing is checked. This build reads the key and
+#: checks no copy yet.
+
+# zonemd = "verify"
+
 #: Who can transfer a zone to a secondary, for every zone whose zone.toml names
 #: no rules of its own. No address can, by default, loopback included. Each rule
 #: is a block with the networks it allows, 1 to 64 entries, and a file holds 16
@@ -2042,7 +2051,7 @@ mod tests {
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
         // `raw::the_manual_names_every_setting`. `zones` is one of the 53, a table, and its own
-        // keys are counted next: fourteen, without `name_server` and `ns_ttl`, which have no
+        // keys are counted next: fifteen, without `name_server` and `ns_ttl`, which have no
         // default either.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
@@ -2064,7 +2073,7 @@ mod tests {
             named, typed,
             "[zones] and its type do not name the same settings"
         );
-        assert_eq!(named.len(), 14);
+        assert_eq!(named.len(), 15);
         assert!(
             ConfigFile::Server.default_text().contains("root_hints = ["),
             "server.toml documents root_hints"

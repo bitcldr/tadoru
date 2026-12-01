@@ -44,8 +44,14 @@ mod catalog_zone;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod secondary_tests;
+mod zonemd;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod zonemd_tests;
 
 pub use catalog_zone::{Catalogs, MAX_APEX, QUERY_FROM, Rows, no_row, serial_without_row};
+pub use zonemd::ZonemdPolicy;
+pub(crate) use zonemd::policy_of as zonemd_of;
 
 /// What one zone is, inside its own directory.
 pub const META: &str = "zone.toml";
@@ -74,7 +80,8 @@ pub const CATALOG: &str = "catalog";
 /// The keys of `zone.toml` that a primary alone takes, which a stub and a secondary refuse.
 const PRIMARY_KEYS: [&str; 5] = ["update", "default_ttl", "ns_ttl", "serial", "record_expiry"];
 
-/// The keys of `zone.toml` that a secondary alone takes, which a primary and a stub refuse.
+/// The bounds of the timers of a secondary in `zone.toml`, keys that a secondary alone takes, which
+/// a primary, a stub and a catalog zone refuse. `zonemd` is the one other key of that kind.
 const SECONDARY_KEYS: [&str; 4] = ["min_refresh", "max_refresh", "min_retry", "max_retry"];
 
 /// What `zone.toml` says a zone is, checked.
@@ -130,17 +137,29 @@ pub enum ZoneKind {
 }
 
 /// What a secondary zone says about where it copies its records from, and the bounds of its
-/// timers that its `zone.toml` writes.
+/// timers and the value of `zonemd` that its `zone.toml` writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Secondary {
     primaries: Primaries,
     bounds: WrittenBounds,
+    zonemd: Option<ZonemdPolicy>,
 }
 
 impl Secondary {
     /// The servers that the zone copies its records from, in the order of the file.
     pub fn primaries(&self) -> &Primaries {
         &self.primaries
+    }
+
+    /// What a copy needs of its ZONEMD record to load: the `zonemd` of `zone.toml`, in place of
+    /// the `zonemd` of `[zones]` in `defaults`, which gives it where the file writes none.
+    pub fn zonemd(&self, defaults: &crate::zone_defaults::ZoneDefaults) -> ZonemdPolicy {
+        self.zonemd.unwrap_or(defaults.zonemd())
+    }
+
+    /// The `zonemd` that `zone.toml` writes, or `None` where the zone takes the one of `[zones]`.
+    pub fn written_zonemd(&self) -> Option<ZonemdPolicy> {
+        self.zonemd
     }
 
     /// The bounds of the timers of the copy: each key that `zone.toml` writes, in place of the key
@@ -1061,14 +1080,16 @@ pub fn stubs_in(
     Ok((stubs, rules))
 }
 
-/// A secondary zone of a set: its id, its name, its primaries, and the bounds of its timers in
-/// force, from its `zone.toml` and else from `[zones]`. Only [`secondaries_in`] makes one.
+/// A secondary zone of a set: its id, its name, its primaries, and the bounds of its timers and its
+/// `zonemd` in force, from its `zone.toml` and else from `[zones]`. Only [`secondaries_in`] makes
+/// one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecondaryZone {
     id: ZoneId,
     apex: Name<'static>,
     primaries: Primaries,
     bounds: zone::copy::CopyBounds,
+    zonemd: ZonemdPolicy,
 }
 
 impl SecondaryZone {
@@ -1090,13 +1111,18 @@ impl SecondaryZone {
     pub fn bounds(&self) -> zone::copy::CopyBounds {
         self.bounds
     }
+
+    /// What a copy needs of its ZONEMD record to load, in force.
+    pub fn zonemd(&self) -> ZonemdPolicy {
+        self.zonemd
+    }
 }
 
 /// The secondary zones of a set, in the order of the ids: each entry whose `zone.toml` says
-/// `kind = "secondary"`, with the bounds of its timers taken from it and else from `defaults`, the
-/// `[zones]` of the `server.toml` of the set. A pair of bounds out of order, such as a
-/// `min_refresh` of the zone above the `max_refresh` of `[zones]`, is refused, naming the key of
-/// the `zone.toml`. The rest of the zone, the refusal of a `records.zone` beside it too, is
+/// `kind = "secondary"`, with the bounds of its timers and its `zonemd` taken from it and else from
+/// `defaults`, the `[zones]` of the `server.toml` of the set. A pair of bounds out of order, such
+/// as a `min_refresh` of the zone above the `max_refresh` of `[zones]`, is refused, naming the key
+/// of the `zone.toml`. The rest of the zone, the refusal of a `records.zone` beside it too, is
 /// [`assemble`]'s.
 pub fn secondaries_in(
     root: &Path,
@@ -1120,6 +1146,7 @@ pub fn secondaries_in(
             apex: checked.apex().clone(),
             primaries: secondary.primaries().clone(),
             bounds: secondary.bounds(defaults, &meta_path)?,
+            zonemd: secondary.zonemd(defaults),
         });
     }
     Ok(secondaries)
@@ -1447,11 +1474,16 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigErr
     })
 }
 
-/// The refusal of a key of a secondary on a zone of the kind `kind`, which reads none of them.
+/// The refusal of a key of a secondary on a zone of the kind `kind`, which reads none of them: the
+/// four bounds of its timers, and `zonemd`, because such a zone takes no copy to verify.
 fn refuse_secondary_keys(raw: &raw::Zone, meta: &Path, kind: &str) -> Result<(), ConfigError> {
-    let written = written_bounds(raw);
-    for (key, value) in SECONDARY_KEYS.iter().zip(written.0) {
-        if value.is_some() {
+    let written = written_bounds(raw).0.map(|value| value.is_some());
+    let keys = SECONDARY_KEYS
+        .iter()
+        .zip(written)
+        .chain(std::iter::once((&"zonemd", raw.zonemd.is_some())));
+    for (key, set) in keys {
+        if set {
             return Err(ConfigError::invalid(
                 meta,
                 key,
@@ -1554,9 +1586,9 @@ fn catalog_of(raw: &raw::Zone, meta: &Path) -> Result<(), ConfigError> {
     refuse_secondary_keys(raw, meta, CATALOG)
 }
 
-/// The keys of a secondary zone, checked: `primaries`, one at least, and the four bounds of its
-/// timers, each within its range, and each pair in order where the file writes both. The keys of a
-/// primary and of a stub are refused, each with the words of its kind.
+/// The keys of a secondary zone, checked: `primaries`, one at least, the four bounds of its timers,
+/// each within its range, and each pair in order where the file writes both, and `zonemd`, one of
+/// its words. The keys of a primary and of a stub are refused, each with the words of its kind.
 fn secondary_of(raw: &raw::Zone, meta: &Path) -> Result<Secondary, ConfigError> {
     refuse_primary_keys(
         raw,
@@ -1619,7 +1651,16 @@ fn secondary_of(raw: &raw::Zone, meta: &Path) -> Result<Secondary, ConfigError> 
             ));
         }
     }
-    Ok(Secondary { primaries, bounds })
+    let zonemd = raw
+        .zonemd
+        .as_deref()
+        .map(|word| zonemd_of(meta, "zonemd", word))
+        .transpose()?;
+    Ok(Secondary {
+        primaries,
+        bounds,
+        zonemd,
+    })
 }
 
 /// The keys of a stub zone, checked: `primaries`, `dnssec` and `rebind_protection`.

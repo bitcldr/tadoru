@@ -1975,7 +1975,9 @@ Every value of the table acts, with no restart:
 - `notify` names the secondaries that hear of each change.
 - `default_ttl` and `ns_ttl` give the lifetime of a record that `POST /api/zones/{id}/records` adds without one.
 - `min_refresh`, `max_refresh`, `min_retry` and `max_retry` bound the timers of a secondary zone.
-  This build reads a secondary zone and does not serve one yet.
+- `zonemd` says what a copy of a secondary zone needs of its ZONEMD record.
+
+This build reads a secondary zone and does not serve one yet.
 
 The API uses the rest when it creates a primary zone (`POST /api/zones`). `default_ttl`, `name_server`,
 `responsible`, `soa_ttl`, `refresh`, `retry`, `expire` and `minimum` give the SOA record and the NS
@@ -2010,6 +2012,7 @@ query_from = ["192.168.1.0/24", "fd00::/8"]
 | `max_refresh`    | `86400`                                                                                                              | `min_refresh` to 2147483647 seconds       | The most time between two checks of a secondary          |
 | `min_retry`      | `60`                                                                                                                 | 10 to 2147483647 seconds                  | The least wait of a secondary after a failed check       |
 | `max_retry`      | `3600`                                                                                                               | `min_retry` to 2147483647 seconds         | The most wait of a secondary after a failed check        |
+| `zonemd`         | `"verify"`                                                                                                           | `off`, `verify` or `require`              | What a copy of a secondary needs of its ZONEMD record    |
 | `transfer`       |                                                                                                                      | A table that holds `allow`                | Who can transfer a zone. Without a rule, nobody          |
 | `transfer.allow` |                                                                                                                      | Up to 16 rules                            | The rules, one `[[zones.transfer.allow]]` each           |
 
@@ -2026,6 +2029,9 @@ secondary zone of this server whose `zone.toml` names none of them. They are the
 that learns its servers by default, so the two kinds that copy from a primary keep the same pace.
 `max_refresh` is at least `min_refresh`, and `max_retry` at least `min_retry`.
 [A secondary zone](#a-secondary-zone) says what they hold.
+
+`zonemd` is the value of each secondary zone whose `zone.toml` names none.
+[ZONEMD of a secondary](#zonemd-of-a-secondary) says what each value does.
 
 `ns_ttl` is the lifetime of an NS set that the server writes. That is the NS set of a primary or of a
 static stub that `POST /api/zones` makes, and a new NS set that `POST /api/zones/{id}/records` adds
@@ -2932,6 +2938,7 @@ kind = "primary"
 | `max_refresh`       | From `[zones]` | `min_refresh` to 2147483647 seconds         | The most time between two checks of the copy   |
 | `min_retry`         | From `[zones]` | 10 to 2147483647 seconds                    | The least wait after a failed check            |
 | `max_retry`         | From `[zones]` | `min_retry` to 2147483647 seconds           | The most wait after a failed check             |
+| `zonemd`            | From `[zones]` | `off`, `verify` or `require`                | What a copy needs of its ZONEMD record         |
 
 `default_ttl`, `ns_ttl`, `serial` and `query_from` are the keys of the same names in the `[zones]`
 table of `server.toml`, for this zone alone. The value here wins over the table
@@ -3007,6 +3014,33 @@ The refresh is held between `min_refresh` and `max_refresh`. The retry is held b
 `min_refresh` here above the `max_refresh` of the table is refused, and the refusal names the key
 of this file. A primary and a stub refuse the four keys.
 
+### ZONEMD of a secondary
+
+A ZONEMD record (RFC 8976) at the apex of a zone holds a digest of every other record of the
+zone, which the publisher of the zone made. `zonemd` says what a copy needs of it to load:
+
+- `off`: nothing. No digest is checked.
+- `verify`: where its apex holds a ZONEMD record that this server can check, the copy must match
+  it. A copy with no ZONEMD record loads, and so does a copy whose ZONEMD records this server
+  cannot check.
+- `require`: the copy must match a ZONEMD record of its apex. A copy with no ZONEMD record, or with
+  none that this server can check, is refused.
+
+```toml
+# zones/corp-example/zone.toml: only a copy whose ZONEMD record matches loads
+name = "corp.example"
+kind = "secondary"
+primaries = ["10.0.0.53"]
+zonemd = "require"
+```
+
+A secondary that writes no `zonemd` takes the `zonemd` of [`[zones]`](#defaults-of-a-zone), and
+`verify` where the table writes none either. A value here takes the place of the value of the
+table. Another word is refused, and the refusal names the key: `zones.zonemd` in `server.toml`, and
+`zonemd` in `zone.toml`. A primary, a stub and a catalog zone take no copy, so each of them refuses
+the key in `zone.toml`, with the words of a key of a secondary. This build reads and checks the
+key, and checks no copy yet.
+
 ### A catalog zone
 
 A `catalog` zone lists other zones of this server for its secondaries, as RFC 9432 says. The server
@@ -3042,8 +3076,8 @@ zone below that primary: the transfer of the primary is refused to each client o
 primaries, such as `catalog.invalid`.
 `[[update.allow]]`, `default_ttl`, `ns_ttl`, `serial` and `record_expiry` are keys of a primary,
 `primaries` a key of a stub or a secondary, `dnssec` and `rebind_protection` keys of a stub, and
-`min_refresh`, `max_refresh`, `min_retry` and `max_retry` keys of a secondary, so a catalog zone
-refuses each of them. A catalog zone counts toward the 200 zones.
+`min_refresh`, `max_refresh`, `min_retry`, `max_retry` and `zonemd` keys of a secondary, so a
+catalog zone refuses each of them. A catalog zone counts toward the 200 zones.
 
 The records of a catalog zone have the lifetime 0. Its SOA names `invalid.` as the primary server
 and as the mailbox. The refresh and the retry of the SOA are `refresh` and `retry` of
