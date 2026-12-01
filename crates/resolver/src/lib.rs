@@ -97,7 +97,9 @@ pub use iterate::{Iteration, IterationError, Parallel, Walked};
 pub use keys::{
     CandidateKeys, DsMatch, EntryKeys, Sha1, Support, Unmatched, UnsupportedWhy, Unusable, ZoneKeys,
 };
-pub use local_root::{Placement, RootIndex, RootShapeError};
+pub use local_root::{
+    CopyExpiry, CopyGeneration, LocalRoot, LocalRootReport, Placement, RootIndex, RootShapeError,
+};
 pub use minimise::{Minimiser, Mode};
 pub use notify::{NotifyExchange, NotifyOutcome};
 pub use offer::Offer;

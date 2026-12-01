@@ -42,9 +42,15 @@ use crate::serial_time::SerialTime;
 use crate::zonemd::ApexSets;
 
 mod reply;
+mod slot;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+
+pub use slot::{
+    CopyExpiry, CopyGeneration, Installed, LocalRoot, LocalRootReport, Origin, Revised, Stale,
+    Unused, Validating, Withdrawn,
+};
 
 /// A copy of the root zone, read into an index that answers a question as a root server does.
 ///
