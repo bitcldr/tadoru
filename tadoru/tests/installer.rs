@@ -12,6 +12,14 @@
 //! the installer of the fixture archive, a fake that logs its call, runs where the script asks root
 //! for it.
 //!
+//! The start is a service of the test too. `systemctl` keeps the state of the service in two files
+//! of the scratch tree, which `enable` and `restart` change, and names its main process and its
+//! invocation. `env` answers `tadoru health` once the wait has paused often enough, `journalctl`
+//! gives the lines of the log, with a migration where the test asks for one, and `stat` gives the
+//! device and inode of the binary and of the file of the process. `sleep` returns at once and counts
+//! its call, so a wait of 30 minutes takes the time of its commands alone, and the count is the
+//! clock that the shims read.
+//!
 //! The fetch reads a fixture release that the test builds in its scratch tree: a real archive, made
 //! by `tar`, with a fake binary that logs its call and prints the line of the test, and its
 //! `SHA256SUMS`. A fake `curl` answers each address of the release from it, so no test touches the
@@ -26,15 +34,34 @@
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 #![cfg(unix)]
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
+
+/// The lock between the writes of the shims and the start of a process. A thread that writes a
+/// shim holds a descriptor of it open for writing. A process that another thread forks at that
+/// moment inherits the descriptor until it runs its own program, and while it holds it, the
+/// kernel refuses to run the shim: ETXTBSY, text file busy. A shell that meets it says that the
+/// command failed, as `uname -s failed`. So `Machine::rig` holds the write side while it writes
+/// and marks the shims, and each start of a process in this file holds the read side around the
+/// fork alone. A rename of a finished file does not help, because the descriptor is the one that
+/// the fork took.
+static SPAWN: RwLock<()> = RwLock::new(());
+
+/// Starts a process while no shim is being written.
+fn spawned(command: &mut Command) -> Child {
+    let _guard = SPAWN.read().unwrap_or_else(PoisonError::into_inner);
+    command.spawn().expect("the process starts")
+}
 
 /// What a finished shell left, as `Command::output` would give it.
 struct Output {
@@ -150,6 +177,9 @@ const COMMANDS: &[&str] = &[
     "mv",
     "cat",
     "dirname",
+    "journalctl",
+    "sleep",
+    "true",
 ];
 
 /// The commands whose shim runs the real tool, after it logs the call.
@@ -181,10 +211,13 @@ const ACTING: &[&str] = &[
     "env",
     "dpkg-query",
     "timeout",
+    "journalctl",
+    "sleep",
 ];
 
 /// The commands of the install, which only the install step calls, and the installer of the
-/// archive, which logs its call as `install.sh`. A read of the state of the service is not one.
+/// archive, which logs its call as `install.sh`, and the commands of the start, which only
+/// `--start` calls. A read of the state of the service is not one.
 const INSTALLING: &[&str] = &[
     "install",
     "useradd",
@@ -193,6 +226,8 @@ const INSTALLING: &[&str] = &[
     "sh",
     "install.sh",
     "mv",
+    "journalctl",
+    "sleep",
 ];
 
 /// The two reads of the state of the service, which the check of an existing install makes.
@@ -215,6 +250,8 @@ struct Run {
     calls: Vec<String>,
     /// What the temporary directory of the scratch tree holds after the run.
     leftover: Vec<String>,
+    /// Whether the arguments held `--start`.
+    started: bool,
 }
 
 impl Run {
@@ -383,6 +420,62 @@ impl Installed {
     }
 }
 
+/// What the service does once `--start` starts it.
+#[derive(Clone)]
+struct Service {
+    /// What `systemctl is-active` prints after a start or a restart.
+    after_start: &'static str,
+    /// The pauses of the wait after which `tadoru health` answers, or None for never.
+    health_after: Option<u32>,
+    /// The pauses after which the log of this run holds the `migrating` line, and the `migrated`
+    /// line after it.
+    migrating_at: Option<u32>,
+    migrated_at: Option<u32>,
+    /// The log is in the JSON form, in place of the text form.
+    json_log: bool,
+    /// A command of systemctl that fails, such as `restart`, or `hang`, where `restart` and
+    /// `enable` do not finish.
+    fails: Option<&'static str>,
+    /// What `systemctl show -p MainPID --value` prints.
+    main_pid: &'static str,
+    /// Whether the file of the process is the binary of the install.
+    serves_installed: bool,
+    /// `journalctl -u tadoru` fails, as where no journal is kept.
+    log_fails: bool,
+    /// `journalctl` of the invocation of this run fails.
+    run_log_fails: bool,
+    /// What `systemctl show` gives as the invocation, or `changes` for a new one at each call, as
+    /// a service that crashes and restarts has.
+    invocation: &'static str,
+    /// The pauses after which `NRestarts` is 3 in place of 0.
+    restarts_after: Option<u32>,
+    /// `stat` cannot read the device and inode of the binary.
+    binary_stat_fails: bool,
+}
+
+impl Service {
+    fn healthy() -> Self {
+        Self {
+            after_start: "active",
+            health_after: Some(0),
+            migrating_at: None,
+            migrated_at: None,
+            json_log: false,
+            fails: None,
+            main_pid: "4242",
+            serves_installed: true,
+            log_fails: false,
+            run_log_fails: false,
+            invocation: INVOCATION,
+            restarts_after: None,
+            binary_stat_fails: false,
+        }
+    }
+}
+
+/// The invocation of the service that the shim of systemctl names.
+const INVOCATION: &str = "0123456789abcdef0123456789abcdef";
+
 /// A machine that the script reads, which passes every check until a test changes it.
 #[derive(Clone)]
 struct Machine {
@@ -409,8 +502,13 @@ struct Machine {
     release: Release,
     /// What is installed already.
     installed: Installed,
+    /// What the service does once it starts.
+    service: Service,
     /// `sudo` refuses, as for a wrong password.
     sudo_fails: bool,
+    /// The pauses after which `sudo -n` refuses, as where the password of sudo is no longer kept,
+    /// or None where it is kept for the whole run.
+    sudo_kept_until: Option<u32>,
     /// The seconds that the shim of `timeout` gives in place of the ones that it is asked for.
     timeout_secs: Option<&'static str>,
     /// What the standard input of the script holds, or None for no input.
@@ -432,6 +530,8 @@ struct Rig {
     sum: String,
     /// A file that the standard input of the script reads, or None for no input.
     stdin: Option<PathBuf>,
+    /// What `systemctl is-active` and `is-enabled` print before a run starts the service.
+    service_state: (&'static str, &'static str),
 }
 
 impl Machine {
@@ -457,7 +557,9 @@ impl Machine {
             fault: None,
             release: Release::new(),
             installed: Installed::nothing(),
+            service: Service::healthy(),
             sudo_fails: false,
+            sudo_kept_until: None,
             timeout_secs: None,
             stdin: None,
         }
@@ -504,6 +606,12 @@ impl Machine {
         self
     }
 
+    /// The same machine with a change of what its service does.
+    fn serving(mut self, change: impl FnOnce(&mut Service)) -> Self {
+        change(&mut self.service);
+        self
+    }
+
     /// The architecture of the release names for this machine.
     fn arch(&self) -> &'static str {
         if self.machine == "aarch64" {
@@ -544,6 +652,19 @@ impl Machine {
         }
         let log = root.join("calls.log");
         std::fs::write(&log, "").expect("the log");
+        // The clock of the wait, and the state of the service, which the shims change.
+        std::fs::write(root.join("pauses"), "0\n").expect("the pauses");
+        std::fs::write(root.join("shows"), "0\n").expect("the shows");
+        std::fs::write(
+            root.join("service.active"),
+            format!("{}\n", self.installed.active),
+        )
+        .expect("the state of the service");
+        std::fs::write(
+            root.join("service.enabled"),
+            format!("{}\n", self.installed.enabled),
+        )
+        .expect("the state of the service");
 
         // The tables that the shims of `stat` and `df` read.
         let mut paths = self.paths.clone();
@@ -614,6 +735,8 @@ impl Machine {
         }
         std::fs::write(root.join("curl.table"), curl_table).expect("the curl table");
 
+        // The write side of the lock, so that no other thread forks while a shim is open.
+        let guard = SPAWN.write().unwrap_or_else(PoisonError::into_inner);
         for command in COMMANDS {
             if self.missing.contains(command) {
                 continue;
@@ -624,6 +747,7 @@ impl Machine {
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))
                 .expect("the mode of a shim");
         }
+        drop(guard);
 
         let script = work.join("tadoru-install.sh");
         let source = script_path();
@@ -636,6 +760,7 @@ impl Machine {
         });
         Rig {
             stdin,
+            service_state: (self.installed.active, self.installed.enabled),
             _dir: dir,
             bin,
             work,
@@ -718,14 +843,16 @@ impl Machine {
             names.push(*name);
         }
         let archive = format!("tadoru-{}-linux-{}.tar.gz", fixture.version, self.arch());
-        let made = Command::new(real("tar"))
-            .arg("-czf")
-            .arg(release.join(&archive))
-            .arg("-C")
-            .arg(stage)
-            .args(&names)
-            .status()
-            .expect("tar runs");
+        let made = spawned(
+            Command::new(real("tar"))
+                .arg("-czf")
+                .arg(release.join(&archive))
+                .arg("-C")
+                .arg(stage)
+                .args(&names),
+        )
+        .wait()
+        .expect("tar runs");
         assert!(made.success(), "tar made no archive of {names:?}");
         let bytes = std::fs::read(release.join(&archive)).expect("the archive");
         let sum = hex(&Sha256::digest(&bytes));
@@ -802,13 +929,33 @@ impl Machine {
                     Some(Fault::StatJunkMode) => ("$uid", "rwx"),
                     _ => ("$uid", "$mode"),
                 };
+                // The device and inode of the binary, and of the file that the process of the
+                // service runs: the same where it serves the binary of the install.
+                let served = if self.service.serves_installed {
+                    "2049:1001"
+                } else {
+                    "2049:977"
+                };
                 format!(
                     "for last; do :; done\n\
+                     if [ \"$3\" = '%d:%i' ]; then\n\
+                     \tcase $last in\n\
+                     \t/usr/bin/tadoru) {binary} ;;\n\
+                     \t'/proc/{pid}/exe') echo {served}; exit 0 ;;\n\
+                     \tesac\n\
+                     \techo \"stat: cannot stat '$last'\" >&2; exit 1\n\
+                     fi\n\
                      while IFS='|' read -r path kind uid mode; do\n\
                      \tif [ \"$path\" = \"$last\" ]; then echo \"$kind|{uid}|{mode}\"; exit 0; fi\n\
                      done < '{}'\n\
                      exit 1\n",
-                    root.join("stat.table").display()
+                    root.join("stat.table").display(),
+                    pid = self.service.main_pid,
+                    binary = if self.service.binary_stat_fails {
+                        "echo 'stat: cannot stat' >&2; exit 1"
+                    } else {
+                        "echo 2049:1001; exit 0"
+                    },
                 )
             }
             "df" if self.fault == Some(Fault::DfFails) => {
@@ -865,28 +1012,58 @@ impl Machine {
             "sudo" if self.sudo_fails => {
                 "echo 'sudo: 3 incorrect password attempts' >&2\nexit 1\n".to_string()
             }
-            "sudo" => "SUDO_USER=tester TADORU_TEST_ROOT=1 exec \"$@\"\n".to_string(),
-            "env" => match &self.installed.binary {
-                Some((says, code)) => {
-                    let installed = &self.installed;
-                    let mut before = String::new();
-                    if installed.noise {
-                        before.push_str("echo 'tadoru: a line on standard error' >&2; ");
-                    }
-                    if installed.reads_input {
-                        before.push_str(
+            // `sudo -n` runs the command where the password is still kept, and refuses after.
+            "sudo" => {
+                let kept = match self.sudo_kept_until {
+                    Some(until) => format!(
+                        "\tread -r pauses < '{}'\n\
+                         \tif [ \"$pauses\" -ge {until} ]; then echo 'sudo: a password is required' >&2; exit 1; fi\n",
+                        root.join("pauses").display()
+                    ),
+                    None => String::new(),
+                };
+                format!(
+                    "if [ \"$1\" = -n ]; then\n{kept}\tshift\nfi\n\
+                     SUDO_USER=tester TADORU_TEST_ROOT=1 exec \"$@\"\n"
+                )
+            }
+            "env" => {
+                // `tadoru health` answers once the wait has paused often enough.
+                let health = match self.service.health_after {
+                    Some(after) => format!(
+                        "read -r pauses < '{}'\n\
+                         if [ \"$pauses\" -ge {after} ]; then echo 'ok, revision 1, 0 of 0 blocklists serving, query log ready'; exit 0; fi\n\
+                         echo 'tadoru: no server is answering on /run/tadoru' >&2; exit 1\n",
+                        root.join("pauses").display()
+                    ),
+                    None => "echo 'tadoru: no server is answering on /run/tadoru' >&2; exit 1\n"
+                        .to_string(),
+                };
+                let health =
+                    format!("if [ \"$*\" = '-i /usr/bin/tadoru health' ]; then\n{health}fi\n");
+                let version = match &self.installed.binary {
+                    Some((says, code)) => {
+                        let installed = &self.installed;
+                        let mut before = String::new();
+                        if installed.noise {
+                            before.push_str("echo 'tadoru: a line on standard error' >&2; ");
+                        }
+                        if installed.reads_input {
+                            before.push_str(
                             "if IFS= read -r line; then printf 'read: %s\\n' \"$line\"; exit 0; fi; ",
                         );
+                        }
+                        if installed.sleeps {
+                            before.push_str(&format!("exec '{}' 10; ", real("sleep")));
+                        }
+                        format!(
+                            "if [ \"$*\" = '-i /usr/bin/tadoru --version' ]; then {before}printf '%s\\n' '{says}'; exit {code}; fi\nexit 64\n"
+                        )
                     }
-                    if installed.sleeps {
-                        before.push_str(&format!("exec '{}' 10; ", real("sleep")));
-                    }
-                    format!(
-                        "if [ \"$*\" = '-i /usr/bin/tadoru --version' ]; then {before}printf '%s\\n' '{says}'; exit {code}; fi\nexit 64\n"
-                    )
-                }
-                None => "exit 64\n".to_string(),
-            },
+                    None => "exit 64\n".to_string(),
+                };
+                format!("{health}{version}")
+            }
             "timeout" => format!(
                 "seconds=$1\nshift\nexec '{}' {} \"$@\"\n",
                 real("timeout"),
@@ -899,13 +1076,125 @@ impl Machine {
                 None => "echo \"dpkg-query: no path found matching pattern $2\" >&2\nexit 1\n"
                     .to_string(),
             },
-            "systemctl" => format!(
-                "case \"$1\" in\n\
-                 is-active) echo {active}; [ {active} = active ] ;;\n\
-                 is-enabled) echo {enabled}; [ {enabled} = enabled ] ;;\n\
-                 esac\n",
-                active = self.installed.active,
-                enabled = self.installed.enabled,
+            // The state of the service is in two files, which a start changes.
+            "systemctl" => {
+                let active = root.join("service.active").display().to_string();
+                let enabled = root.join("service.enabled").display().to_string();
+                let fails = |word: &str| {
+                    match self.service.fails {
+                    Some(failing) if failing == word => "echo 'Job for tadoru.service failed because the control process exited with error code.' >&2; exit 1; "
+                        .to_string(),
+                    Some("hang") if word != "daemon-reload" => {
+                        format!("exec '{}' 10; ", real("sleep"))
+                    }
+                    _ => String::new(),
+                }
+                };
+                format!(
+                    "case \"$1\" in\n\
+                     is-active) read -r state < '{active}'; echo \"$state\"; [ \"$state\" = active ] ;;\n\
+                     is-enabled) read -r state < '{enabled}'; echo \"$state\"; [ \"$state\" = enabled ] ;;\n\
+                     enable)\n\
+                     \t{enable}echo enabled > '{enabled}'\n\
+                     \tif [ \"$2\" = --now ]; then\n\
+                     \t\tread -r state < '{active}'\n\
+                     \t\tcase $state in inactive | failed) echo {after} > '{active}' ;; esac\n\
+                     \tfi ;;\n\
+                     restart) {restart}echo {after} > '{active}' ;;\n\
+                     show)\n\
+                     \tcase \"$*\" in\n\
+                     \t'show -p MainPID --value tadoru') echo '{pid}' ;;\n\
+                     \t'show -p InvocationID -p NRestarts tadoru')\n\
+                     \t\t{invocation}\n\
+                     \t\t{restarts} ;;\n\
+                     \t*) exit 64 ;;\n\
+                     \tesac ;;\n\
+                     daemon-reload) {reload}: ;;\n\
+                     *) exit 64 ;;\n\
+                     esac\n",
+                    enable = fails("enable"),
+                    restart = fails("restart"),
+                    reload = fails("daemon-reload"),
+                    after = self.service.after_start,
+                    pid = self.service.main_pid,
+                    invocation = if self.service.invocation == "changes" {
+                        format!(
+                            "read -r shows < '{shows}'; echo $((shows + 1)) > '{shows}'; printf 'InvocationID=%032d\\n' \"$shows\"",
+                            shows = root.join("shows").display()
+                        )
+                    } else {
+                        format!("echo 'InvocationID={}'", self.service.invocation)
+                    },
+                    restarts = match self.service.restarts_after {
+                        Some(after) => format!(
+                            "read -r pauses < '{}'; if [ \"$pauses\" -ge {after} ]; then echo NRestarts=3; else echo NRestarts=0; fi",
+                            root.join("pauses").display()
+                        ),
+                        None => "echo NRestarts=0".to_string(),
+                    },
+                )
+            }
+            // The log of this run holds the lines of a migration where the test asks for them.
+            // The log of the unit also holds a `migrating` line of an earlier start, with no
+            // `migrated` line, and a line with an escape of the terminal.
+            "journalctl" => {
+                let line = |message: &str| {
+                    if self.service.json_log {
+                        format!(
+                            "{{\"timestamp\":\"2026-11-30T10:00:00Z\",\"level\":\"INFO\",\"message\":\"{message}\",\"database\":\"/var/lib/tadoru/control.sqlite\",\"version\":3,\"target\":\"state::open\"}}"
+                        )
+                    } else {
+                        format!(
+                            "2026-11-30T10:00:00Z  INFO state::open: {message} database=/var/lib/tadoru/control.sqlite version=3"
+                        )
+                    }
+                };
+                let at = |pauses: Option<u32>, message: &str| match pauses {
+                    Some(after) => format!(
+                        "if [ \"$pauses\" -ge {after} ]; then printf '%s\\n' '{}'; fi\n",
+                        line(message)
+                    ),
+                    None => String::new(),
+                };
+                // The last lines of this run, which a failure shows where the invocation is known.
+                let run_log = if self.service.log_fails {
+                    "echo 'No journal files were found.' >&2; exit 1".to_string()
+                } else {
+                    "printf '%s\\n' 'a line of the log of this start' 'a line with an escape \x1b[2J of the terminal' 'the last line of the log of tadoru'".to_string()
+                };
+                let unit_log = if self.service.log_fails {
+                    "echo 'No journal files were found.' >&2; exit 1".to_string()
+                } else {
+                    format!(
+                        "printf '%s\\n' 'a line of the log of tadoru' '{}' 'a line with an escape \x1b[2J of the terminal' 'the last line of the log of tadoru'",
+                        line("migrating")
+                    )
+                };
+                format!(
+                    "read -r pauses < '{}'\n\
+                     case \"$*\" in\n\
+                     '_SYSTEMD_INVOCATION_ID='*' -n 200 -o cat --no-pager')\n\
+                     \t{run_fails}echo 'a line of the start'\n\
+                     {}{}\
+                     \texit 0 ;;\n\
+                     '_SYSTEMD_INVOCATION_ID='*' -n 20 --no-pager') {run_log} ;;\n\
+                     '-u tadoru -n 20 --no-pager') {unit_log} ;;\n\
+                     *) exit 64 ;;\n\
+                     esac\n",
+                    root.join("pauses").display(),
+                    at(self.service.migrating_at, "migrating"),
+                    at(self.service.migrated_at, "migrated"),
+                    run_fails = if self.service.run_log_fails {
+                        "echo 'Failed to add match' >&2; exit 1; "
+                    } else {
+                        ""
+                    },
+                )
+            }
+            // A pause takes no time, and the count of the pauses is the clock of the wait.
+            "sleep" => format!(
+                "read -r pauses < '{pauses}'\necho $((pauses + 1)) > '{pauses}'\n",
+                pauses = root.join("pauses").display()
             ),
             tool if PASSED_ON.contains(&tool) => format!("exec '{}' \"$@\"\n", real(tool)),
             _ => String::new(),
@@ -950,29 +1239,42 @@ impl Rig {
         deadline: std::time::Duration,
     ) -> Run {
         std::fs::write(&self.log, "").expect("the log");
+        let (active, enabled) = self.service_state;
+        std::fs::write(self.log.with_file_name("pauses"), "0\n").expect("the pauses");
+        std::fs::write(self.log.with_file_name("shows"), "0\n").expect("the shows");
+        std::fs::write(
+            self.log.with_file_name("service.active"),
+            format!("{active}\n"),
+        )
+        .expect("the state of the service");
+        std::fs::write(
+            self.log.with_file_name("service.enabled"),
+            format!("{enabled}\n"),
+        )
+        .expect("the state of the service");
         // A shell whose standard input is a socket reads the startup file of the user, even in
         // POSIX mode. So the script reads nothing, or a file.
         let stdin = match &self.stdin {
             Some(file) => Stdio::from(std::fs::File::open(file).expect("the input")),
             None => Stdio::null(),
         };
-        let mut child = Command::new(&shell.path)
-            .args(shell.args)
-            .arg(file)
-            .args(args)
-            .env_clear()
-            .env("PATH", &self.bin)
-            .env(
-                "TMPDIR",
-                tmpdir.map_or_else(|| self.tmp.clone(), PathBuf::from),
-            )
-            .envs(vars.iter().copied())
-            .current_dir(&self.work)
-            .stdin(stdin)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("the shell runs");
+        let mut child = spawned(
+            Command::new(&shell.path)
+                .args(shell.args)
+                .arg(file)
+                .args(args)
+                .env_clear()
+                .env("PATH", &self.bin)
+                .env(
+                    "TMPDIR",
+                    tmpdir.map_or_else(|| self.tmp.clone(), PathBuf::from),
+                )
+                .envs(vars.iter().copied())
+                .current_dir(&self.work)
+                .stdin(stdin)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+        );
         let started = Instant::now();
         let status = loop {
             if let Some(status) = child.try_wait().expect("the wait") {
@@ -1022,6 +1324,7 @@ impl Rig {
                 .map(str::to_string)
                 .collect(),
             leftover,
+            started: args.iter().any(|arg| arg == "--start"),
         };
         // Every request goes through `fetch`, with the flags of TLS, to the releases alone.
         for call in run.calls_of("curl") {
@@ -1137,9 +1440,17 @@ fn assert_installed_not(shell: &str, run: &Run) {
 
 /// The install step ran once, after the last check of the fetch: `sudo sh` of the installer of
 /// the archive with its binary, or `sh` alone where root runs the script. Nothing else of the
-/// install ran, and the temporary directory of the run is gone.
+/// install ran, and the temporary directory of the run is gone. A run with `--start` goes on
+/// with the calls of the start after the installer, which `start_calls` reads.
 fn assert_installed(shell: &str, run: &Run, root: bool) {
     let calls = install_calls(run);
+    let calls = match calls
+        .iter()
+        .position(|call| call.starts_with("install.sh --binary "))
+    {
+        Some(at) if run.started => calls[..=at].to_vec(),
+        _ => calls,
+    };
     let installer = calls
         .iter()
         .find_map(|call| call.strip_prefix("sh "))
@@ -1182,6 +1493,138 @@ fn assert_installed(shell: &str, run: &Run, root: bool) {
     );
 }
 
+/// The calls of the start: the calls of the install and the start after the installer of the
+/// archive, or all of them where no installer ran, as for the same version.
+fn start_calls(run: &Run) -> Vec<&str> {
+    let calls = install_calls(run);
+    match calls
+        .iter()
+        .position(|call| call.starts_with("install.sh --binary "))
+    {
+        Some(at) => calls[at + 1..].to_vec(),
+        None => calls,
+    }
+}
+
+/// The commands that change the service, as the shim of systemctl logs them.
+fn service_writes(run: &Run) -> Vec<&str> {
+    run.calls
+        .iter()
+        .map(String::as_str)
+        .filter(|call| {
+            let mut words = call.split(' ');
+            words.next() == Some("systemctl")
+                && !matches!(words.next(), Some("is-active" | "is-enabled" | "show"))
+        })
+        .collect()
+}
+
+/// How many times the wait paused for 2 seconds.
+fn pauses(run: &Run) -> usize {
+    run.calls_of("sleep").len()
+}
+
+/// The commands that the start runs as root, without `sudo` in front: each call of `sudo`, or for
+/// root the same commands, read from the calls of the start.
+const ROOT_COMMANDS: &[&str] = &[
+    "true",
+    "timeout 300 systemctl ",
+    "timeout 10 env -i /usr/bin/tadoru health",
+    "stat -L -c %d:%i /proc/",
+    "timeout 30 journalctl ",
+];
+
+/// The start ran as it should: the commands that change the service are `writes`, after the
+/// install where there was one. Each command of the start that needs root ran through `sudo` for
+/// another user and without it for root, and `sudo` ran nothing else. The commands of the service
+/// and the first `sudo true` may ask for the password, and every command of the wait runs with
+/// `sudo -n`, after one `sudo -n true`. The health answered, and the process of the service runs
+/// the binary of the install. No command stopped the service.
+fn assert_started(shell: &str, run: &Run, writes: &[&str], root: bool) {
+    assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
+    assert_eq!(
+        service_writes(run),
+        writes,
+        "{shell}: the commands of the service"
+    );
+    let calls = start_calls(run);
+    for call in &calls {
+        let command = call.strip_prefix("sudo ");
+        assert!(
+            !root || command.is_none(),
+            "{shell}: root ran {call} through sudo"
+        );
+        if let Some(command) = command {
+            let quiet = command.strip_prefix("-n ");
+            let command = quiet.unwrap_or(command);
+            assert!(
+                ROOT_COMMANDS.iter().any(|head| command.starts_with(head)),
+                "{shell}: sudo ran {call}"
+            );
+            let asks = command.starts_with("timeout 300 systemctl ") || command == "true";
+            assert!(
+                asks || quiet.is_some(),
+                "{shell}: a command of the wait can ask for the password: {call}"
+            );
+        }
+    }
+    if !root {
+        let first = calls
+            .iter()
+            .position(|call| *call == "sudo true")
+            .unwrap_or_else(|| panic!("{shell}: no sudo true in {calls:?}"));
+        let quiet = calls
+            .iter()
+            .position(|call| *call == "sudo -n true")
+            .unwrap_or_else(|| panic!("{shell}: no sudo -n true in {calls:?}"));
+        let health = calls
+            .iter()
+            .position(|call| call.ends_with("tadoru health"))
+            .unwrap_or_else(|| panic!("{shell}: no health in {calls:?}"));
+        assert!(
+            first < quiet && quiet < health,
+            "{shell}: the check of the password comes before the wait: {calls:?}"
+        );
+    }
+    if !root {
+        for write in writes {
+            assert!(
+                calls.contains(&format!("sudo timeout 300 {write}").as_str()),
+                "{shell}: {write} ran without sudo: {calls:?}"
+            );
+        }
+        assert!(
+            calls.contains(&"sudo -n timeout 10 env -i /usr/bin/tadoru health"),
+            "{shell}: the health ran without sudo: {calls:?}"
+        );
+        assert!(
+            calls.contains(&"sudo -n stat -L -c %d:%i /proc/4242/exe"),
+            "{shell}: the file of the process was read without sudo: {calls:?}"
+        );
+    }
+    assert!(
+        !service_writes(run)
+            .iter()
+            .any(|call| call.contains(" stop") || call.contains(" kill")),
+        "{shell}: the start stopped the service"
+    );
+    assert!(
+        run.said("health: ok, revision 1, 0 of 0 blocklists serving, query log ready"),
+        "{shell}: {:?}",
+        run.stdout
+    );
+    assert!(
+        run.said("served: the process 4242 runs /usr/bin/tadoru, tadoru 0.2.0"),
+        "{shell}: {:?}",
+        run.stdout
+    );
+    assert!(
+        run.said("tadoru 0.2.0 runs, and it answers"),
+        "{shell}: {:?}",
+        run.stdout
+    );
+}
+
 /// The fetch refused with `code`: two lines, the first with `what`, nothing installed, the
 /// temporary directory gone, and the binary never run.
 fn fetch_refused(machine: &Machine, args: &[&str], code: i32, what: &str) {
@@ -1206,6 +1649,14 @@ fn passes(machine: &Machine, args: &[&str]) {
             assert_installed_not(shell, run);
         } else {
             assert_installed(shell, run, machine.uid == 0);
+        }
+        if args.contains(&"--start") && !args.contains(&"--check-only") {
+            assert_started(
+                shell,
+                run,
+                &["systemctl enable tadoru", "systemctl restart tadoru"],
+                machine.uid == 0,
+            );
         }
     });
 }
@@ -3043,18 +3494,18 @@ fn near_miss(draws: &mut Draws, version: &str) -> String {
 /// is exit 2, and one that it takes goes on to the first check, which finds no `uname`.
 /// The run has a deadline, so a loop of the grammar fails the test where it would hang it.
 fn takes_version(shell: &Shell, script: &Path, empty: &Path, version: &str) -> bool {
-    let mut child = Command::new(&shell.path)
-        .args(shell.args)
-        .arg(script)
-        .arg("--version")
-        .arg(version)
-        .env_clear()
-        .env("PATH", empty)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the shell runs");
+    let mut child = spawned(
+        Command::new(&shell.path)
+            .args(shell.args)
+            .arg(script)
+            .arg("--version")
+            .arg(version)
+            .env_clear()
+            .env("PATH", empty)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+    );
     let started = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait().expect("the wait") {
@@ -3636,28 +4087,6 @@ fn a_failed_install_step_exits_5() {
     });
 }
 
-/// `--start` installs, and this version of the script starts nothing: it says so, and no
-/// command of the service runs. Break: call `systemctl start` after the install.
-#[test]
-fn start_starts_nothing_yet() {
-    for machine in [Machine::new(), Machine::new().installed("0.1.4")] {
-        let args: &[&str] = if machine.installed.binary.is_some() {
-            &["--start", "--upgrade"]
-        } else {
-            &["--start"]
-        };
-        each_shell(&machine, args, |shell, run| {
-            assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
-            assert_installed(shell, run, false);
-            assert!(
-                run.said("--start: this version of the script does not start the service yet. Run the commands above."),
-                "{shell}: {:?}",
-                run.stdout
-            );
-        });
-    }
-}
-
 /// With `--check-only`, an existing install that would stop the run prints its two lines and the
 /// fetch goes on, and the same version goes on to the fetch too. Break: make the refusal of the
 /// order a hard one.
@@ -3758,15 +4187,15 @@ fn script_orders(shell: &Shell, pairs: &[(String, String)]) -> Vec<String> {
         ),
     )
     .expect("the harness");
-    let mut child = Command::new(&shell.path)
-        .args(shell.args)
-        .arg(&harness)
-        .env_clear()
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the shell runs");
+    let mut child = spawned(
+        Command::new(&shell.path)
+            .args(shell.args)
+            .arg(&harness)
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
     let mut stdout = String::new();
     let mut reader = child.stdout.take().expect("stdout");
     let started = Instant::now();
@@ -4150,31 +4579,6 @@ fn equal_run_numbers_are_the_plain_refusal() {
     );
 }
 
-/// With the same version installed, `--start` says that it was not used. Break: drop the line.
-#[test]
-fn start_with_the_same_version_says_that_it_was_not_used() {
-    each_shell(
-        &Machine::new().installed("0.2.0"),
-        &["--start"],
-        |shell, run| {
-            assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
-            assert!(
-                run.said("tadoru 0.2.0 is installed. Nothing changed."),
-                "{shell}"
-            );
-            assert!(
-            run.said("--start was not used: this version of the script does not start the service yet."),
-            "{shell}: {:?}",
-            run.stdout
-        );
-            assert_installed_not(shell, run);
-        },
-    );
-    each_shell(&Machine::new().installed("0.2.0"), &[], |shell, run| {
-        assert!(!run.stdout.contains("--start"), "{shell}");
-    });
-}
-
 /// A state of the service other than inactive, failed or none counts as running, so the last
 /// block of an upgrade gives the restart. Break: count `active` alone.
 #[test]
@@ -4303,4 +4707,1089 @@ fn the_installer_names_the_restart_of_a_service_that_runs() {
             run.calls
         );
     });
+}
+
+/// The four states of a service: enabled or not, and running or not.
+const STATES: [(&str, &str); 4] = [
+    ("enabled", "active"),
+    ("enabled", "inactive"),
+    ("disabled", "active"),
+    ("disabled", "inactive"),
+];
+
+/// The two commands of the start after an install or an upgrade.
+const RESTART: &[&str] = &["systemctl enable tadoru", "systemctl restart tadoru"];
+
+/// Where a call is in the log of a run, or the test fails.
+fn position(shell: &str, run: &Run, call: &str) -> usize {
+    run.calls
+        .iter()
+        .position(|logged| logged == call)
+        .unwrap_or_else(|| panic!("{shell}: no call {call} in {:?}", run.calls))
+}
+
+/// Runs a machine under each shell with a deadline of its own, for a wait that pauses many times.
+fn each_shell_within(
+    machine: &Machine,
+    args: &[&str],
+    deadline: Duration,
+    check: impl Fn(&str, &Run),
+) {
+    for shell in shells().unwrap_or_default() {
+        let run = machine.run_with(&shell, args, None, deadline);
+        check(shell.name, &run);
+    }
+}
+
+/// After an install or an upgrade, `--start` enables the service and restarts it, in each of the
+/// four states of the service, and only after the installer. A new install then names the setup
+/// token, and an upgrade does not, nor the restart that the last block names without `--start`.
+/// Root runs the same commands without sudo. Break: drop the enable, start in place of restart,
+/// or keep the last block of a run without `--start`.
+#[test]
+fn start_after_an_install_enables_and_restarts_in_each_state() {
+    each_shell(&Machine::new(), &["--start"], |shell, run| {
+        assert_installed(shell, run, false);
+        assert_started(shell, run, RESTART, false);
+        assert!(
+            run.said(
+                "tadoru 0.2.0 is installed. --start enables the service, and starts it or restarts it"
+            ),
+            "{shell}: {:?}",
+            run.stdout
+        );
+        let installer = run
+            .calls
+            .iter()
+            .position(|call| call.starts_with("install.sh --binary "))
+            .expect("the installer");
+        assert!(
+            installer < position(shell, run, "systemctl enable tadoru"),
+            "{shell}: the service started before the install: {:?}",
+            run.calls
+        );
+        assert!(
+            run.stdout.ends_with(
+                "tadoru-install: the first start writes the configuration into /etc/tadoru, and a one-time setup token that this command prints:\n  sudo cat /var/lib/tadoru/setup-token\n"
+            ),
+            "{shell}: {:?}",
+            run.stdout
+        );
+        assert!(!run.stdout.contains("Two commands start it"), "{shell}");
+    });
+    for (enabled, active) in STATES {
+        let machine = Machine::new().installed("0.1.4").having(|installed| {
+            installed.enabled = enabled;
+            installed.active = active;
+        });
+        each_shell(&machine, &["--upgrade", "--start"], |shell, run| {
+            assert_installed(shell, run, false);
+            assert_started(shell, run, RESTART, false);
+            assert!(
+                !run.stdout.contains("setup-token"),
+                "{shell}: {enabled} {active}"
+            );
+            assert!(
+                !run.stdout.contains("keeps the old binary until a restart"),
+                "{shell}: {enabled} {active}: {:?}",
+                run.stdout
+            );
+        });
+    }
+    let mut root = Machine::new().installed("0.1.4").without("sudo");
+    root.uid = 0;
+    each_shell(&root, &["--upgrade", "--start"], |shell, run| {
+        assert_installed(shell, run, true);
+        assert_started(shell, run, RESTART, true);
+        for call in [
+            "timeout 300 systemctl enable tadoru",
+            "timeout 300 systemctl restart tadoru",
+            "timeout 10 env -i /usr/bin/tadoru health",
+            "stat -L -c %d:%i /proc/4242/exe",
+        ] {
+            position(shell, run, call);
+        }
+    });
+}
+
+/// With the same version installed, `--start` installs nothing and downloads nothing past the
+/// version. A service that is enabled and runs, as any state but inactive, failed or none counts,
+/// is left as it is. Any other is enabled and started, and no state is restarted. Break: restart
+/// in place of `enable --now`, or start a service that runs.
+#[test]
+fn start_with_the_same_version_starts_only_a_service_that_is_stopped() {
+    for (enabled, active) in STATES
+        .into_iter()
+        .chain([("enabled", "activating"), ("enabled", "failed")])
+    {
+        let machine = Machine::new().installed("0.2.0").having(|installed| {
+            installed.enabled = enabled;
+            installed.active = active;
+        });
+        let left = enabled == "enabled" && matches!(active, "active" | "activating");
+        let writes: &[&str] = if left {
+            &[]
+        } else {
+            &["systemctl enable --now tadoru"]
+        };
+        each_shell(&machine, &["--start"], |shell, run| {
+            assert_started(shell, run, writes, false);
+            assert!(
+                run.said("tadoru 0.2.0 is installed, so this run installs nothing"),
+                "{shell}: {:?}",
+                run.stdout
+            );
+            assert_eq!(
+                run.said("start: the service is enabled and runs, so it is left as it is"),
+                left,
+                "{shell}: {enabled} {active}"
+            );
+            assert!(run.calls_of("install.sh").is_empty(), "{shell}");
+            assert!(!run.ran_the_binary(), "{shell}");
+            assert!(
+                addresses(run)
+                    .iter()
+                    .all(|address| *address == format!("{RELEASES}/latest")),
+                "{shell}: {:?}",
+                addresses(run)
+            );
+            assert!(
+                !run.calls.iter().any(|call| call.contains("restart")),
+                "{shell}: {enabled} {active}: {:?}",
+                run.calls
+            );
+        });
+    }
+}
+
+/// With no answer of `tadoru health` and no migration, the wait ends after 60 pauses of 2 seconds,
+/// with the last 20 lines of the log read as root, and exit 5. The service is not stopped. The
+/// log of the unit holds a `migrating` line of an earlier start, which does not hold the wait,
+/// because the log of this run is read by its invocation. Break: wait 61 pauses, or read the log
+/// of the migration with `-u`.
+#[test]
+fn the_wait_ends_at_120_seconds_without_an_answer() {
+    let machine = Machine::new().serving(|service| service.health_after = None);
+    each_shell(&machine, &["--start"], |shell, run| {
+        two_lines(
+            shell,
+            run,
+            5,
+            "the service tadoru gave no answer to tadoru health in 120 seconds after the start.",
+        );
+        let todo = run.errors()[1];
+        // The log of this start was read and shows no migration, so the second line names the
+        // restart.
+        assert!(
+            todo.contains("tadoru 0.2.0 stays installed")
+                && todo.contains("the log of this start shows no migration that still runs")
+                && todo.contains("then run sudo systemctl restart tadoru")
+                && !todo.contains("do not stop or restart"),
+            "{shell}: {todo}"
+        );
+        assert_eq!(pauses(run), 60, "{shell}");
+        assert_eq!(
+            run.calls
+                .iter()
+                .filter(|call| *call == "sudo -n timeout 10 env -i /usr/bin/tadoru health")
+                .count(),
+            61,
+            "{shell}"
+        );
+        position(
+            shell,
+            run,
+            &format!(
+                "sudo -n timeout 30 journalctl _SYSTEMD_INVOCATION_ID={INVOCATION} -n 200 -o cat --no-pager"
+            ),
+        );
+        position(
+            shell,
+            run,
+            &format!(
+                "sudo -n timeout 30 journalctl _SYSTEMD_INVOCATION_ID={INVOCATION} -n 20 --no-pager"
+            ),
+        );
+        assert!(
+            !run.calls.iter().any(|call| call.contains("journalctl -u ")),
+            "{shell}: the log of the unit in place of this start: {:?}",
+            run.calls
+        );
+        assert!(
+            run.stdout.contains(
+                "tadoru-install: the last 20 lines of the log of this start of tadoru:\n  a line of the log of this start\n"
+            ),
+            "{shell}: {:?}",
+            run.stdout
+        );
+        assert!(
+            !run.stdout
+                .contains("tadoru-install: wait: a database migrates"),
+            "{shell}: {:?}",
+            run.stdout
+        );
+        assert_eq!(service_writes(run), RESTART, "{shell}");
+        assert_installed(shell, run, false);
+    });
+}
+
+/// A `migrating` line with no `migrated` line after it holds the wait past 120 seconds, with a
+/// line every 15 pauses. The `migrated` line gives the server 60 pauses more, and an answer then
+/// ends the wait. Both forms of the log count. Break: drop the read of the migration, or the
+/// 60 pauses after it.
+#[test]
+fn a_migration_holds_the_wait_past_120_seconds() {
+    for json in [false, true] {
+        let machine = Machine::new().serving(|service| {
+            service.health_after = Some(230);
+            service.migrating_at = Some(10);
+            service.migrated_at = Some(200);
+            service.json_log = json;
+        });
+        each_shell_within(
+            &machine,
+            &["--start"],
+            Duration::from_secs(300),
+            |shell, run| {
+                assert_started(shell, run, RESTART, false);
+                assert_eq!(pauses(run), 230, "{shell}: json {json}");
+                let waits = run
+                    .stdout
+                    .lines()
+                    .filter(|line| line.starts_with("tadoru-install: wait: a database migrates"))
+                    .count();
+                assert_eq!(waits, 10, "{shell}: json {json}: {:?}", run.stdout);
+                for line in [
+                    "wait: a database migrates, after 120 seconds. Do not stop the server. The wait goes on for at most 1680 seconds more",
+                    "wait: a database migrates, after 390 seconds. Do not stop the server. The wait goes on for at most 1410 seconds more",
+                    "wait: the migration is done, after 420 seconds. The server has 120 seconds more to answer",
+                ] {
+                    assert!(run.said(line), "{shell}: json {json}: {line}");
+                }
+            },
+        );
+    }
+}
+
+/// The `migrated` line ends the wait 60 pauses after the poll that read it, where the server does
+/// not answer: 330 seconds here. Break: hold the wait while any migration line is in the log.
+#[test]
+fn a_migrated_line_ends_the_wait() {
+    let machine = Machine::new().serving(|service| {
+        service.health_after = None;
+        service.migrating_at = Some(10);
+        service.migrated_at = Some(100);
+    });
+    each_shell_within(
+        &machine,
+        &["--start"],
+        Duration::from_secs(300),
+        |shell, run| {
+            two_lines(
+                shell,
+                run,
+                5,
+                "the service tadoru gave no answer to tadoru health in 330 seconds after the start.",
+            );
+            assert_eq!(pauses(run), 165, "{shell}");
+            assert!(
+                run.said("wait: the migration is done, after 210 seconds. The server has 120 seconds more to answer"),
+                "{shell}: {:?}",
+                run.stdout
+            );
+        },
+    );
+}
+
+/// A migration that never ends holds the wait for 900 pauses, 30 minutes, and no more. The run
+/// then exits 5 and says not to stop the service. Break: drop the bound of 900.
+#[test]
+fn the_wait_never_passes_30_minutes() {
+    let machine = Machine::new().serving(|service| {
+        service.health_after = None;
+        service.migrating_at = Some(0);
+    });
+    each_shell_within(
+        &machine,
+        &["--start"],
+        Duration::from_secs(600),
+        |shell, run| {
+            two_lines(
+                shell,
+                run,
+                5,
+                "a database of the service still migrates after 30 minutes, and tadoru health gets no answer yet.",
+            );
+            assert!(
+                run.errors()[1].contains("do not stop the service")
+                    && run.errors()[1].contains("sudo journalctl -u tadoru -f"),
+                "{shell}: {:?}",
+                run.errors()
+            );
+            assert_eq!(pauses(run), 900, "{shell}");
+            assert_eq!(service_writes(run), RESTART, "{shell}");
+        },
+    );
+}
+
+/// A service that systemd marks failed ends the wait at once. Break: drop the read of the state.
+#[test]
+fn a_service_that_failed_ends_the_wait_at_once() {
+    let machine = Machine::new().serving(|service| {
+        service.health_after = None;
+        service.after_start = "failed";
+    });
+    each_shell(&machine, &["--start"], |shell, run| {
+        two_lines(
+            shell,
+            run,
+            5,
+            "the service tadoru failed 0 seconds after the start: systemctl is-active says failed.",
+        );
+        assert_eq!(pauses(run), 0, "{shell}");
+        assert!(
+            run.said("the last 20 lines of the log of this start of tadoru:"),
+            "{shell}"
+        );
+    });
+}
+
+/// The process of the service must run the binary of the install, by its device and inode read
+/// through the link of the process as root. A process that runs another file is exit 5, and a
+/// service that runs with the same version is not restarted for it. No file that a process number
+/// names is run. Break: compare nothing, or run the file of the process.
+#[test]
+fn a_process_that_runs_another_binary_is_exit_5() {
+    let other = Machine::new().serving(|service| service.serves_installed = false);
+    each_shell(&other, &["--start"], |shell, run| {
+        two_lines(
+            shell,
+            run,
+            5,
+            "the process 4242 of tadoru runs another file than the installed /usr/bin/tadoru, so it does not serve tadoru 0.2.0.",
+        );
+        assert!(
+            run.errors()[1].contains("sudo systemctl restart tadoru"),
+            "{shell}: {:?}",
+            run.errors()
+        );
+        assert!(
+            run.said("health: ok, revision 1, 0 of 0 blocklists serving, query log ready"),
+            "{shell}"
+        );
+        assert!(
+            run.said("the last 20 lines of the log of this start of tadoru:"),
+            "{shell}"
+        );
+        position(shell, run, "sudo -n stat -L -c %d:%i /proc/4242/exe");
+        position(shell, run, "stat -L -c %d:%i /usr/bin/tadoru");
+        for call in &run.calls {
+            assert!(
+                !call.contains("/proc/") || call.contains("stat -L -c %d:%i /proc/4242/exe"),
+                "{shell}: {call}"
+            );
+        }
+    });
+    let same = Machine::new()
+        .installed("0.2.0")
+        .having(|installed| {
+            installed.enabled = "enabled";
+            installed.active = "active";
+        })
+        .serving(|service| service.serves_installed = false);
+    each_shell(&same, &["--start"], |shell, run| {
+        assert_eq!(run.code, 5, "{shell}: {:?}", run.stderr);
+        assert!(service_writes(run).is_empty(), "{shell}: {:?}", run.calls);
+    });
+    for pid in ["0", ""] {
+        let none = Machine::new().serving(|service| service.main_pid = pid);
+        each_shell(&none, &["--start"], |shell, run| {
+            two_lines(
+                shell,
+                run,
+                5,
+                &format!(
+                    "systemctl names no main process of tadoru (MainPID is \"{pid}\"), so the binary that it runs cannot be checked."
+                ),
+            );
+            assert!(
+                run.calls_of("sudo")
+                    .iter()
+                    .all(|call| !call.contains("/proc/")),
+                "{shell}"
+            );
+        });
+    }
+}
+
+/// A command of the service that fails, or does not finish in 300 seconds, is exit 5 with the
+/// log, before any wait. The shim of `timeout` gives 1 second in place of 300 for the one that
+/// hangs. Break: ignore the exit code of systemctl, or drop `timeout 300`.
+#[test]
+fn a_failed_command_of_the_service_is_exit_5() {
+    for (machine, args, what) in [
+        (
+            Machine::new().serving(|service| service.fails = Some("restart")),
+            &["--start"][..],
+            "systemctl restart tadoru exited 1.",
+        ),
+        (
+            Machine::new().serving(|service| service.fails = Some("enable")),
+            &["--start"],
+            "systemctl enable tadoru exited 1.",
+        ),
+        (
+            Machine::new()
+                .installed("0.2.0")
+                .serving(|service| service.fails = Some("enable")),
+            &["--start"],
+            "systemctl enable --now tadoru exited 1.",
+        ),
+    ] {
+        each_shell(&machine, args, |shell, run| {
+            assert_eq!(run.code, 5, "{shell}: {what}: {:?}", run.stderr);
+            let lines: Vec<&str> = run
+                .errors()
+                .into_iter()
+                .filter(|line| line.starts_with("tadoru-install: "))
+                .collect();
+            assert_eq!(lines.len(), 2, "{shell}: {:?}", run.errors());
+            assert!(lines[0].contains(what), "{shell}: {lines:?}");
+            assert!(
+                run.stderr.contains("Job for tadoru.service failed"),
+                "{shell}: the error of systemctl"
+            );
+            assert_eq!(pauses(run), 0, "{shell}");
+            assert!(
+                !run.calls.iter().any(|call| call.ends_with("tadoru health")),
+                "{shell}"
+            );
+            assert!(
+                run.said("the last 20 lines of the log of tadoru:"),
+                "{shell}"
+            );
+        });
+    }
+    // The restart never runs after a failed enable.
+    each_shell(
+        &Machine::new().serving(|service| service.fails = Some("enable")),
+        &["--start"],
+        |shell, run| {
+            assert_eq!(service_writes(run), ["systemctl enable tadoru"], "{shell}");
+        },
+    );
+    let mut hangs = Machine::new().serving(|service| service.fails = Some("hang"));
+    hangs.timeout_secs = Some("1");
+    each_shell(&hangs, &["--start"], |shell, run| {
+        two_lines(
+            shell,
+            run,
+            5,
+            "systemctl enable tadoru did not finish in 300 seconds.",
+        );
+        position(shell, run, "sudo timeout 300 systemctl enable tadoru");
+    });
+}
+
+/// The log is read as root, a line with a byte that is not printable shows as a placeholder, and a
+/// log that cannot be read is said in one line before the two of the failure. Root reads it
+/// without sudo. Break: print the lines of the log as they are, or read the log as the user.
+#[test]
+fn the_log_is_read_as_root_and_shown_safely() {
+    let machine = Machine::new().serving(|service| service.health_after = None);
+    each_shell(&machine, &["--start"], |shell, run| {
+        assert_eq!(run.code, 5, "{shell}");
+        assert!(
+            run.stdout
+                .contains("\n  (a text with characters that this script does not print)\n"),
+            "{shell}: {:?}",
+            run.stdout
+        );
+        assert!(
+            !run.stdout.contains('\u{1b}'),
+            "{shell}: an escape reached the terminal"
+        );
+        assert!(
+            run.stdout
+                .contains("\n  the last line of the log of tadoru\n"),
+            "{shell}"
+        );
+    });
+    let unreadable = Machine::new().serving(|service| {
+        service.health_after = None;
+        service.log_fails = true;
+    });
+    each_shell(&unreadable, &["--start"], |shell, run| {
+        two_lines(
+            shell,
+            run,
+            5,
+            "the service tadoru gave no answer to tadoru health in 120 seconds after the start.",
+        );
+        assert!(
+            run.said("the log of this start of tadoru cannot be read as root, so it is not shown here: No journal files were found."),
+            "{shell}: {:?}",
+            run.stdout
+        );
+    });
+    let mut root = machine.clone().without("sudo");
+    root.uid = 0;
+    each_shell(&root, &["--start"], |shell, run| {
+        assert_eq!(run.code, 5, "{shell}");
+        position(
+            shell,
+            run,
+            &format!("timeout 30 journalctl _SYSTEMD_INVOCATION_ID={INVOCATION} -n 20 --no-pager"),
+        );
+        assert!(
+            run.errors()[1].contains("then run systemctl restart tadoru"),
+            "{shell}: {:?}",
+            run.errors()
+        );
+    });
+}
+
+/// `--check-only` stops before root, so `--start` with it starts nothing: no sudo, no command of
+/// the service, no wait. Break: start the service before the stop of `--check-only`.
+#[test]
+fn check_only_never_starts_the_service() {
+    for (machine, args) in [
+        (Machine::new(), &["--start", "--check-only"][..]),
+        (
+            Machine::new().installed("0.2.0"),
+            &["--start", "--check-only"],
+        ),
+        (
+            Machine::new().installed("0.1.4"),
+            &["--start", "--upgrade", "--check-only"],
+        ),
+    ] {
+        each_shell(&machine, args, |shell, run| {
+            assert_eq!(run.code, 0, "{shell}: {args:?}: {:?}", run.stderr);
+            assert!(
+                run.said("every check passed. Nothing was installed."),
+                "{shell}: {args:?}"
+            );
+            assert!(run.calls_of("sudo").is_empty(), "{shell}: {args:?}");
+            assert!(service_writes(run).is_empty(), "{shell}: {args:?}");
+            assert_eq!(pauses(run), 0, "{shell}: {args:?}");
+            assert!(run.calls_of("journalctl").is_empty(), "{shell}: {args:?}");
+            assert!(
+                !run.calls.iter().any(|call| call.ends_with("tadoru health")),
+                "{shell}: {args:?}"
+            );
+        });
+    }
+}
+
+/// The start needs `journalctl` and `sleep`, and check 6 asks for them only with `--start`.
+/// Break: drop them from the tools of the start.
+#[test]
+fn the_tools_of_the_start_are_asked_for_with_start() {
+    refused(
+        &Machine::new().without("journalctl"),
+        &["--start"],
+        1,
+        "a tool of the install and the start is missing: journalctl (systemd).",
+    );
+    refused(
+        &Machine::new().without("sleep"),
+        &["--start"],
+        1,
+        "a tool of the install and the start is missing: sleep (coreutils).",
+    );
+    passes(&Machine::new().without("journalctl").without("sleep"), &[]);
+}
+
+/// A service that crashes and restarts is a new invocation at each start, with a migrating line
+/// in each. That is not a migration that runs: the wait ends with exit 5 at the first poll that
+/// sees the new invocation, long before 900 pauses, and says that the service restarted. A count
+/// of restarts that grows ends it too, where the invocation stays. Break: drop the read of the
+/// run, or compare only the count.
+#[test]
+fn a_crash_loop_ends_the_wait() {
+    let changing = Machine::new().serving(|service| {
+        service.health_after = None;
+        service.migrating_at = Some(0);
+        service.invocation = "changes";
+    });
+    each_shell(&changing, &["--start"], |shell, run| {
+        two_lines(
+            shell,
+            run,
+            5,
+            "the service tadoru restarted at least once since the start, 0 seconds ago, so it stops as it starts.",
+        );
+        assert!(
+            run.errors()[1].contains("also where it follows a migrating line"),
+            "{shell}: {:?}",
+            run.errors()
+        );
+        assert_eq!(pauses(run), 0, "{shell}");
+        assert!(
+            !run.stdout
+                .contains("tadoru-install: wait: a database migrates"),
+            "{shell}"
+        );
+        assert!(
+            run.said("the last 20 lines of the log of this start of tadoru:"),
+            "{shell}"
+        );
+    });
+    let counting = Machine::new().serving(|service| {
+        service.health_after = None;
+        service.restarts_after = Some(5);
+    });
+    each_shell(&counting, &["--start"], |shell, run| {
+        two_lines(
+            shell,
+            run,
+            5,
+            "the service tadoru restarted 3 times since the start, 10 seconds ago, so it stops as it starts.",
+        );
+        assert_eq!(pauses(run), 5, "{shell}");
+    });
+}
+
+/// Where the log of this start cannot be read, the wait says that it cannot see a migration, and
+/// the failure at 120 seconds says to look for a migrating line before a restart. Break: drop the
+/// line, or keep the old second line.
+#[test]
+fn a_log_of_the_start_that_cannot_be_read_is_said() {
+    let machine = Machine::new().serving(|service| {
+        service.health_after = None;
+        service.run_log_fails = true;
+    });
+    each_shell(&machine, &["--start"], |shell, run| {
+        two_lines(
+            shell,
+            run,
+            5,
+            "the service tadoru gave no answer to tadoru health in 120 seconds after the start.",
+        );
+        assert!(
+            run.said(
+                "wait: the log of this start cannot be read, so the wait cannot see a migration"
+            ),
+            "{shell}: {:?}",
+            run.stdout
+        );
+        assert!(
+            run.errors()[1].contains("do not stop or restart the service"),
+            "{shell}"
+        );
+    });
+}
+
+/// An invocation that is not 32 lower-case hex digits is never put into a command: the log of the
+/// start is not read, the run says so, and the wait ends at 120 seconds. Break: drop the check of
+/// the invocation.
+#[test]
+fn an_invocation_that_does_not_read_is_never_used() {
+    for invocation in [
+        "0123456789abcdef0123456789abcde",
+        "0123456789ABCDEF0123456789ABCDEF",
+        "0123456789abcdef0123456789abcde; x",
+    ] {
+        let machine = Machine::new().serving(|service| {
+            service.health_after = None;
+            service.invocation = invocation;
+        });
+        each_shell(&machine, &["--start"], |shell, run| {
+            two_lines(
+                shell,
+                run,
+                5,
+                "the service tadoru gave no answer to tadoru health in 120 seconds after the start.",
+            );
+            assert!(
+                !run.calls
+                    .iter()
+                    .any(|call| call.contains("_SYSTEMD_INVOCATION_ID")),
+                "{shell}: {invocation}: {:?}",
+                run.calls
+            );
+            assert!(
+                run.said(
+                    "wait: the log of this start cannot be read, so the wait cannot see a migration"
+                ),
+                "{shell}: {invocation}"
+            );
+            assert_eq!(pauses(run), 60, "{shell}: {invocation}");
+        });
+    }
+}
+
+/// A main process that is not a number is never put into a path: no file under `/proc` is read,
+/// and the run is exit 5. Break: drop the check of the number.
+#[test]
+fn a_main_process_that_is_not_a_number_is_never_used() {
+    for pid in ["self", "12 34", "-1"] {
+        let machine = Machine::new().serving(|service| service.main_pid = pid);
+        each_shell(&machine, &["--start"], |shell, run| {
+            two_lines(
+                shell,
+                run,
+                5,
+                &format!(
+                    "systemctl names no main process of tadoru (MainPID is \"{pid}\"), so the binary that it runs cannot be checked."
+                ),
+            );
+            assert!(
+                !run.calls.iter().any(|call| call.contains("/proc/")),
+                "{shell}: {pid}: {:?}",
+                run.calls
+            );
+        });
+    }
+}
+
+/// sudo that keeps no password between commands stops the start right after `sudo true`, with a
+/// second line of its own: the service is installed and started, and the script as root has the
+/// wait run. sudo that no longer keeps the password during the wait stops it at the next end of
+/// the wait. In both, the log of the failure is read with `sudo -n`, never with a sudo that asks,
+/// and the refusal of sudo is named. Break: run the wait with plain sudo, drop either check, or
+/// read the log of a failure with a sudo that asks.
+#[test]
+fn a_password_that_sudo_no_longer_keeps_ends_the_start() {
+    let mut gone = Machine::new();
+    gone.sudo_kept_until = Some(0);
+    each_shell(&gone, &["--start"], |shell, run| {
+        two_lines(
+            shell,
+            run,
+            5,
+            "sudo -n true exited 1 right after sudo true: sudo keeps no password between commands here, so the wait cannot run.",
+        );
+        let todo = run.errors()[1];
+        assert!(
+            todo.contains("tadoru 0.2.0 is installed and started")
+                && todo.contains("sudo tadoru health")
+                && todo.contains("sudo sh tadoru-install.sh --start")
+                && !todo.contains("again with --start"),
+            "{shell}: {todo}"
+        );
+        assert_eq!(pauses(run), 0, "{shell}");
+        assert!(
+            !run.calls.iter().any(|call| call.ends_with("tadoru health")),
+            "{shell}"
+        );
+        assert_eq!(service_writes(run), RESTART, "{shell}");
+        position(
+            shell,
+            run,
+            "sudo -n timeout 30 journalctl -u tadoru -n 20 --no-pager",
+        );
+        assert!(
+            !run.calls
+                .iter()
+                .any(|call| call == "sudo timeout 30 journalctl -u tadoru -n 20 --no-pager"),
+            "{shell}: the log was read with a sudo that asks: {:?}",
+            run.calls
+        );
+        assert!(
+            run.said("the log of tadoru cannot be read as root, so it is not shown here: sudo: a password is required"),
+            "{shell}: {:?}",
+            run.stdout
+        );
+    });
+    let mut lapses = Machine::new().serving(|service| service.health_after = None);
+    lapses.sudo_kept_until = Some(30);
+    each_shell(&lapses, &["--start"], |shell, run| {
+        two_lines(
+            shell,
+            run,
+            5,
+            "sudo -n true exited 1: sudo asks for the password again, and the wait cannot ask for it.",
+        );
+        let todo = run.errors()[1];
+        assert!(
+            todo.contains("timestamp_timeout") && !todo.contains("minutes"),
+            "{shell}: {todo}"
+        );
+        assert_eq!(pauses(run), 60, "{shell}");
+        assert!(
+            run.said("the log of this start of tadoru cannot be read as root, so it is not shown here: sudo: a password is required"),
+            "{shell}: {:?}",
+            run.stdout
+        );
+    });
+    // sudo true itself fails, where no command of the service asked before it: exit 5, and the
+    // log is not read with a sudo that asks again.
+    let mut refused = Machine::new().installed("0.2.0").having(|installed| {
+        installed.enabled = "enabled";
+        installed.active = "active";
+    });
+    refused.sudo_fails = true;
+    each_shell(&refused, &["--start"], |shell, run| {
+        // sudo writes its own refusal above the two lines.
+        assert_eq!(run.code, 5, "{shell}: {:?}", run.stderr);
+        let lines: Vec<&str> = run
+            .errors()
+            .into_iter()
+            .filter(|line| line.starts_with("tadoru-install: "))
+            .collect();
+        assert_eq!(lines.len(), 2, "{shell}: {:?}", run.errors());
+        assert!(
+            lines[0].contains("sudo true exited 1, so the start cannot run its commands as root."),
+            "{shell}: {lines:?}"
+        );
+        assert!(
+            run.stderr.contains("sudo: 3 incorrect password attempts"),
+            "{shell}"
+        );
+        assert_eq!(
+            run.calls_of("sudo")[0],
+            "sudo true",
+            "{shell}: {:?}",
+            run.calls
+        );
+        assert!(
+            !run.calls
+                .iter()
+                .any(|call| call == "sudo timeout 30 journalctl -u tadoru -n 20 --no-pager"),
+            "{shell}: {:?}",
+            run.calls
+        );
+        position(
+            shell,
+            run,
+            "sudo -n timeout 30 journalctl -u tadoru -n 20 --no-pager",
+        );
+        assert_eq!(pauses(run), 0, "{shell}");
+    });
+}
+
+/// Where the log of this start was read and shows no migration, the failure at 120 seconds names
+/// the restart. Where it could not be read, the failure says to look for a migration first and
+/// not to stop or restart the service. Break: keep one second line for both.
+#[test]
+fn the_failure_at_120_seconds_follows_what_the_log_of_the_start_showed() {
+    let read = Machine::new().serving(|service| service.health_after = None);
+    each_shell(&read, &["--start"], |shell, run| {
+        assert_eq!(run.code, 5, "{shell}");
+        let todo = run.errors()[1];
+        assert!(
+            todo.contains("the log of this start shows no migration that still runs")
+                && todo.contains(
+                    "Fix what the log above names, then run sudo systemctl restart tadoru"
+                )
+                && !todo.contains("First look"),
+            "{shell}: {todo}"
+        );
+    });
+    let unread = Machine::new().serving(|service| {
+        service.health_after = None;
+        service.run_log_fails = true;
+    });
+    each_shell(&unread, &["--start"], |shell, run| {
+        assert_eq!(run.code, 5, "{shell}");
+        let todo = run.errors()[1];
+        assert!(
+            todo.contains(
+                "First look in the log above for a migrating line with no migrated line after it"
+            ) && todo.contains("do not stop or restart the service")
+                && !todo.contains("shows no migration"),
+            "{shell}: {todo}"
+        );
+        // The last lines shown are those of this start.
+        assert!(
+            run.said("the last 20 lines of the log of this start of tadoru:"),
+            "{shell}: {:?}",
+            run.stdout
+        );
+    });
+}
+
+/// With the same version, a start from a stop ends with the command that prints the setup token,
+/// and a service that ran before does not. Break: drop the line.
+#[test]
+fn a_same_version_start_from_a_stop_names_the_setup_token() {
+    for (enabled, active, token) in [
+        ("disabled", "inactive", true),
+        ("enabled", "inactive", true),
+        ("disabled", "active", false),
+        ("enabled", "active", false),
+    ] {
+        let machine = Machine::new().installed("0.2.0").having(|installed| {
+            installed.enabled = enabled;
+            installed.active = active;
+        });
+        each_shell(&machine, &["--start"], |shell, run| {
+            assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
+            assert_eq!(
+                run.stdout.ends_with(
+                    "it wrote the configuration into /etc/tadoru, and a one-time setup token that this command prints:\n  sudo cat /var/lib/tadoru/setup-token\n"
+                ),
+                token,
+                "{shell}: {enabled} {active}: {:?}",
+                run.stdout
+            );
+        });
+    }
+}
+
+/// Near the bound of 30 minutes, the time after a migration is what is left, and the wait still
+/// ends at 900 pauses. Break: give 60 pauses past the bound.
+#[test]
+fn the_time_after_a_migration_never_passes_the_bound() {
+    let machine = Machine::new().serving(|service| {
+        service.health_after = None;
+        service.migrating_at = Some(0);
+        service.migrated_at = Some(890);
+    });
+    each_shell_within(
+        &machine,
+        &["--start"],
+        Duration::from_secs(600),
+        |shell, run| {
+            two_lines(
+                shell,
+                run,
+                5,
+                "the service tadoru gave no answer to tadoru health in 1800 seconds after the start.",
+            );
+            assert_eq!(pauses(run), 900, "{shell}");
+            assert!(
+                run.said("wait: a database migrates, after 1770 seconds. Do not stop the server. The wait goes on for at most 30 seconds more"),
+                "{shell}: {:?}",
+                run.stdout
+            );
+        },
+    );
+}
+
+/// Where `stat` cannot read the binary, that is its own failure, and the file of the process is
+/// not read. Break: compare an empty answer with the file of the process.
+#[test]
+fn a_binary_that_stat_cannot_read_is_its_own_failure() {
+    let machine = Machine::new().serving(|service| service.binary_stat_fails = true);
+    each_shell(&machine, &["--start"], |shell, run| {
+        two_lines(
+            shell,
+            run,
+            5,
+            "stat cannot read the device and the inode of /usr/bin/tadoru, so the binary that the service runs cannot be checked.",
+        );
+        assert!(
+            !run.calls.iter().any(|call| call.contains("/proc/")),
+            "{shell}"
+        );
+    });
+}
+
+/// The `case` of the script that reads a line of the log, taken out of `start_step`.
+fn migration_case() -> String {
+    let text = std::fs::read_to_string(script_path()).expect("the script");
+    let lines: Vec<&str> = text.lines().collect();
+    let from = lines
+        .iter()
+        .position(|line| line.trim() == "case $journal_line in")
+        .expect("the case of a line of the log");
+    let to = from
+        + lines[from..]
+            .iter()
+            .position(|line| line.trim() == "esac" && line.len() - line.trim_start().len() == 4)
+            .expect("the end of the case");
+    lines[from..=to].join("\n")
+}
+
+/// The lines of the open of a store that the real server writes, in one form of its log: the
+/// first `migrating` line and the first `migrated` line after it.
+fn real_migration_lines(json: bool) -> (String, String) {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let config = dir.path().join("config");
+    let runtime = dir.path().join("run");
+    std::fs::create_dir_all(&config).expect("the config root");
+    std::fs::create_dir_all(&runtime).expect("the runtime root");
+    std::fs::write(
+        config.join("node.toml"),
+        format!(
+            "listen = [\"127.0.0.1:{}\"]\nmetrics_listen = \"\"\n",
+            common::port()
+        ),
+    )
+    .expect("node.toml");
+    let mut process = spawned(
+        Command::new(env!("CARGO_BIN_EXE_tadoru"))
+            .arg("--data-dir")
+            .arg(dir.path())
+            .arg("--runtime-dir")
+            .arg(&runtime)
+            .env_remove("TADORU_LOG")
+            .env_remove("RUST_LOG")
+            .env("TADORU_LOG_FORMAT", if json { "json" } else { "text" })
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    );
+    let stdout = process.stdout.take().expect("standard output");
+    // On a thread with a bound, so that a server that writes no such line fails the test.
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut migrating = None;
+        for line in std::io::BufRead::lines(std::io::BufReader::new(stdout)) {
+            let Ok(line) = line else { break };
+            if !line.contains("state::open") {
+                continue;
+            }
+            if migrating.is_none() && line.contains("migrating") {
+                migrating = Some(line);
+            } else if migrating.is_some() && line.contains("migrated") {
+                let _ = sent.send((migrating.take().unwrap_or_default(), line));
+                break;
+            }
+        }
+    });
+    let found = received.recv_timeout(Duration::from_secs(60));
+    let _ = process.kill();
+    let _ = process.wait();
+    found
+        .unwrap_or_else(|_| panic!("the server wrote no migrating and migrated lines, json {json}"))
+}
+
+/// The patterns of the script read the lines that the real server writes, in the text form and in
+/// the JSON form: a `migrating` line alone is a migration that runs, and a `migrated` line after it
+/// ends it. Break: change the text of a pattern, or the target of the lines.
+#[test]
+fn the_patterns_of_the_wait_read_the_lines_of_the_real_server() {
+    let case = migration_case();
+    for json in [false, true] {
+        let (migrating, migrated) = real_migration_lines(json);
+        for shell in shells().unwrap_or_default() {
+            let dir = tempfile::tempdir().expect("a scratch directory");
+            let file = dir.path().join("read.sh");
+            let body = format!(
+                "pending=0\nwhile IFS= read -r journal_line; do\n{case}\ndone < \"$1\"\necho $pending\n"
+            );
+            std::fs::write(&file, body).expect("the reader");
+            for (text, expected) in [
+                (format!("{migrating}\n"), "1"),
+                (format!("{migrating}\n{migrated}\n"), "0"),
+                ("a line of the start\n".to_string(), "0"),
+            ] {
+                let input = dir.path().join("log");
+                std::fs::write(&input, &text).expect("the log");
+                let output = spawned(
+                    Command::new(&shell.path)
+                        .args(shell.args)
+                        .arg(&file)
+                        .arg(&input)
+                        .env_clear()
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped()),
+                )
+                .wait_with_output()
+                .expect("the shell runs");
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stdout).trim(),
+                    expected,
+                    "{}: json {json}: {text:?}: {}",
+                    shell.name,
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+        }
+    }
 }

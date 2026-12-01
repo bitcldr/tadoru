@@ -11,8 +11,11 @@
 # needs no root. The last check reads what is installed already. Then it fetches the release as
 # the user who runs it, into a temporary directory that it deletes on every way out, and checks
 # it: SHA256SUMS first, the archive against its one line there, the files of the archive, and the
-# version line of the binary. Only then does it ask for root, once, to run the installer that the
-# archive holds. It does not start the service.
+# version line of the binary. Only then does it ask for root, to run the installer that the
+# archive holds. It starts the service only with --start: then, as root, it enables the service,
+# starts or restarts it, waits for its health, and checks the binary that the process runs. sudo
+# asks for the password at most for the install and for the commands of the service: the wait
+# runs sudo -n, and ends where sudo would ask again.
 #
 # The body is one function that the last line calls. A shell that reads this file from a pipe
 # runs nothing until that last line has arrived, so a download that stops part of the way runs
@@ -100,7 +103,7 @@ tadoru_install() {
 			'' \
 			'  (none)               Install the latest release. Does not start the service' \
 			'  --version V          The version to install, such as 0.2.0 or 0.2.0-dev.42' \
-			'  --start              After the install, enable and start the service. Not in this version yet' \
+			'  --start              After the install, enable the service, start or restart it, and wait for it' \
 			'  --upgrade            Replace an install of an older version, after a backup' \
 			'  --uninstall          Remove the service and the binary. Keeps the roots and the account. Not in this version yet' \
 			'  --from DIR           Take SHA256SUMS and the archive from DIR. Needs --version' \
@@ -289,10 +292,10 @@ tadoru_install() {
 	# The Debian package that holds a tool, for the message of a missing one.
 	package_of() {
 		case $1 in
-		id | df | stat | env | timeout | install | sha256sum | mktemp | rm) printf 'coreutils' ;;
+		id | df | stat | env | timeout | sleep | install | sha256sum | mktemp | rm) printf 'coreutils' ;;
 		getconf | getent) printf 'libc-bin' ;;
 		useradd) printf 'passwd' ;;
-		systemctl) printf 'systemd' ;;
+		systemctl | journalctl) printf 'systemd' ;;
 		*) printf '%s' "$1" ;;
 		esac
 	}
@@ -431,6 +434,289 @@ tadoru_install() {
 		fi
 	}
 
+	# start_step MODE: the start of the service as root, the wait for its health, and the check
+	# of the binary that its process runs. MODE restart comes after an install or an upgrade: it
+	# enables the service, then restarts it, which starts a stopped service and makes a running
+	# one take the new binary. MODE same comes where this version was installed already: a
+	# service that is enabled and runs is left as it is, and any other is enabled and started,
+	# never restarted. The wait never stops the service, and every command has a time limit. A
+	# failure prints the last 20 lines of the log and exits 5, and the service stays installed.
+	# start_started is 1 where this step started the service from a stop.
+	start_step() {
+		start_sudo="sudo "
+		[ "$uid" != 0 ] || start_sudo=""
+		start_started=0
+		# The invocation of this start, once it is read, and whether the log of this start was read.
+		start_invocation=""
+		run_log_read=0
+		# The commands of the service can ask for the password. The wait cannot, so its commands
+		# run with sudo -n once the start is done.
+		start_prompt=1
+
+		# as_root COMMAND...: one command of the start as root. Only this step calls it, and only
+		# with words of this script and values that it checked.
+		as_root() {
+			if [ "$uid" = 0 ]; then
+				"$@"
+			elif [ "$start_prompt" = 1 ]; then
+				sudo "$@"
+			else
+				sudo -n "$@"
+			fi
+		}
+
+		# start_log: the last 20 lines of the log of the service, read as root, on standard
+		# output: of this start where its invocation is known, or of the unit. A line that holds a
+		# byte that is not printable shows as a placeholder.
+		start_log() {
+			log_code=0
+			if [ -n "$start_invocation" ]; then
+				log_of="the log of this start of $unit_name"
+				log_text=$(as_root timeout 30 journalctl "_SYSTEMD_INVOCATION_ID=$start_invocation" -n 20 --no-pager 2>&1 </dev/null) || log_code=$?
+			else
+				log_of="the log of $unit_name"
+				log_text=$(as_root timeout 30 journalctl -u "$unit_name" -n 20 --no-pager 2>&1 </dev/null) || log_code=$?
+			fi
+			if [ "$log_code" != 0 ]; then
+				# The last line of the errors names the cause, such as the refusal of sudo.
+				log_said=${log_text##*"$nl"}
+				shown "${log_said:-journalctl exited $log_code}"
+				say "$log_of cannot be read as root, so it is not shown here: $shown_text"
+				return 0
+			fi
+			if [ -z "$log_text" ]; then
+				say "$log_of is empty"
+				return 0
+			fi
+			say "the last 20 lines of $log_of:"
+			log_rest=$log_text$nl
+			while [ -n "$log_rest" ]; do
+				shown "${log_rest%%"$nl"*}"
+				log_rest=${log_rest#*"$nl"}
+				printf '  %s\n' "$shown_text"
+			done
+		}
+
+		# start_failed WHAT TODO: the log, then the two lines of the failure, and exit 5.
+		start_failed() {
+			start_log
+			fail 5 "$1" "$2"
+		}
+
+		# start_command WORD...: systemctl WORD... of the service as root, with 300 seconds to
+		# finish. systemctl prints its own errors above the two lines of the failure.
+		start_command() {
+			start_code=0
+			as_root timeout 300 systemctl "$@" "$unit_name" </dev/null || start_code=$?
+			if [ "$start_code" = 124 ]; then
+				start_failed "systemctl $* $unit_name did not finish in 300 seconds." \
+					"tadoru $version is installed, and systemd can still be at the job. Check with ${start_sudo}systemctl status $unit_name, then run this again with --start."
+			fi
+			if [ "$start_code" != 0 ]; then
+				start_failed "systemctl $* $unit_name exited $start_code." \
+					"tadoru $version is installed, and the start did not finish. Fix what the lines above name, then run this again with --start."
+			fi
+		}
+
+		# start_cached [first]: exit 5 where sudo would ask for the password again, which the wait
+		# cannot do. The first check may ask once, as the commands of the service do, where none
+		# of them ran. Root needs no sudo.
+		start_cached() {
+			[ "$uid" != 0 ] || return 0
+			if [ "${1:-}" = first ]; then
+				cache_code=0
+				as_root true </dev/null || cache_code=$?
+				# From here on nothing asks for the password, the read of the log of a failure
+				# neither.
+				start_prompt=0
+				if [ "$cache_code" != 0 ]; then
+					start_failed "sudo true exited $cache_code, so the start cannot run its commands as root." \
+						"tadoru $version is installed. Run this again with --start, and give the password of your account where sudo asks for it."
+				fi
+			fi
+			cache_code=0
+			sudo -n true </dev/null 2>/dev/null || cache_code=$?
+			[ "$cache_code" != 0 ] || return 0
+			if [ "${1:-}" = first ]; then
+				start_failed "sudo -n true exited $cache_code right after sudo true: sudo keeps no password between commands here, so the wait cannot run." \
+					"tadoru $version is installed and started. Check it with sudo tadoru health. To have the wait run, start this script as root: sudo sh tadoru-install.sh --start."
+			fi
+			start_failed "sudo -n true exited $cache_code: sudo asks for the password again, and the wait cannot ask for it." \
+				"sudo keeps the password for a time, the timestamp_timeout of sudoers, and it was gone during the wait. tadoru $version is installed. Check the service with sudo tadoru health, or run this again with --start."
+		}
+
+		# start_run: the invocation of the service and its count of restarts, as systemd gives
+		# them, in run_invocation and run_restarts, each empty where it does not read.
+		start_run() {
+			run_invocation=""
+			run_restarts=""
+			run_text=$(timeout 30 systemctl show -p InvocationID -p NRestarts "$unit_name" 2>/dev/null </dev/null) || run_text=""
+			run_rest=$run_text$nl
+			while [ -n "$run_rest" ]; do
+				run_line=${run_rest%%"$nl"*}
+				run_rest=${run_rest#*"$nl"}
+				case $run_line in
+				InvocationID=*) run_invocation=${run_line#InvocationID=} ;;
+				NRestarts=*) run_restarts=${run_line#NRestarts=} ;;
+				esac
+			done
+			case $run_invocation in *[!0123456789abcdef]*) run_invocation="" ;; esac
+			[ ${#run_invocation} = 32 ] || run_invocation=""
+			case $run_restarts in '' | *[!0123456789]*) run_restarts="" ;; esac
+			[ ${#run_restarts} -le 9 ] || run_restarts=""
+		}
+
+		# migration_pending: pending is 1 where the log of this run of the service holds a
+		# migrating line of a database with no migrated line after it. systemd names the run by
+		# its invocation, so a line of an earlier start does not count. Where the log of the run
+		# cannot be read, one line says so, and pending stays 0.
+		migration_pending() {
+			pending=0
+			run_log_read=0
+			journal=""
+			journal_code=1
+			if [ -n "$start_invocation" ]; then
+				journal_code=0
+				journal=$(as_root timeout 30 journalctl "_SYSTEMD_INVOCATION_ID=$start_invocation" -n 200 -o cat --no-pager 2>/dev/null </dev/null) || journal_code=$?
+			fi
+			if [ "$journal_code" != 0 ]; then
+				say "wait: the log of this start cannot be read, so the wait cannot see a migration"
+				return 0
+			fi
+			run_log_read=1
+			journal_rest=$journal$nl
+			while [ -n "$journal_rest" ]; do
+				journal_line=${journal_rest%%"$nl"*}
+				journal_rest=${journal_rest#*"$nl"}
+				# The text form, then the JSON form, of the two lines of the open of a store.
+				case $journal_line in
+				*' state::open: migrating '*) pending=1 ;;
+				*' state::open: migrated '*) pending=0 ;;
+				*'"message":"migrating"'*)
+					case $journal_line in *'"target":"state::open"'*) pending=1 ;; esac
+					;;
+				*'"message":"migrated"'*)
+					case $journal_line in *'"target":"state::open"'*) pending=0 ;; esac
+					;;
+				esac
+			done
+		}
+
+		case $1 in
+		restart)
+			say "start: systemctl enable $unit_name, then systemctl restart $unit_name"
+			start_command enable
+			start_command restart
+			;;
+		same)
+			case $service_active in
+			'' | inactive | failed) start_runs=0 ;;
+			*) start_runs=1 ;;
+			esac
+			if [ "$service_enabled" = enabled ] && [ "$start_runs" = 1 ]; then
+				say "start: the service is enabled and runs, so it is left as it is"
+			else
+				say "start: systemctl enable --now $unit_name, which starts a stopped service and restarts none"
+				start_command enable --now
+				[ "$start_runs" = 1 ] || start_started=1
+			fi
+			;;
+		esac
+		start_cached first
+		start_prompt=0
+
+		# The run that this start began. A crash and a restart by systemd give a new invocation
+		# and one more restart, and the wait ends there, also while a migration seems to run.
+		start_run
+		start_invocation=$run_invocation
+		start_restarts=$run_restarts
+
+		# The wait. tadoru health every 2 seconds, and its end at 120 seconds. Where the log shows a
+		# database that migrates then, the end moves on by 30 seconds at a time, and 120 seconds
+		# after the migration is done, never past 30 minutes. The time is counted in pauses of 2
+		# seconds, and each command has its own limit, so the wait always ends.
+		say "wait: tadoru health every 2 seconds, for up to 120 seconds, and up to 30 minutes while a database migrates"
+		polls=0
+		deadline=60
+		was_pending=0
+		while :; do
+			health_code=0
+			health_said=$(as_root timeout 10 env -i "$binary_dir/tadoru" health 2>/dev/null </dev/null) || health_code=$?
+			[ "$health_code" != 0 ] || break
+			start_state=$(timeout 30 systemctl is-active "$unit_name" 2>/dev/null </dev/null) || :
+			if [ "$start_state" = failed ]; then
+				start_failed "the service $unit_name failed $((polls * 2)) seconds after the start: systemctl is-active says failed." \
+					"tadoru $version stays installed. Fix what the log above names, then run ${start_sudo}systemctl restart $unit_name, or this again with --start."
+			fi
+			start_run
+			restarted=""
+			if [ -n "$start_restarts" ] && [ -n "$run_restarts" ] && [ "$run_restarts" -gt "$start_restarts" ]; then
+				restarted="$((run_restarts - start_restarts)) times"
+			elif [ -n "$start_invocation" ] && [ -n "$run_invocation" ] && [ "$run_invocation" != "$start_invocation" ]; then
+				restarted="at least once"
+			fi
+			[ "$restarted" != "1 times" ] || restarted=once
+			if [ -n "$restarted" ]; then
+				start_failed "the service $unit_name restarted $restarted since the start, $((polls * 2)) seconds ago, so it stops as it starts." \
+					"tadoru $version stays installed. A line of the log above names the cause, also where it follows a migrating line. Fix it, then run ${start_sudo}systemctl restart $unit_name, or this again with --start."
+			fi
+			if [ "$polls" -ge "$deadline" ]; then
+				# sudo can ask for the password again during a long wait.
+				start_cached
+				migration_pending
+				if [ "$pending" = 1 ] && [ "$polls" -lt 900 ]; then
+					was_pending=1
+					deadline=$((polls + 15))
+					say "wait: a database migrates, after $((polls * 2)) seconds. Do not stop the server. The wait goes on for at most $(((900 - polls) * 2)) seconds more"
+				elif [ "$pending" = 0 ] && [ "$was_pending" = 1 ] && [ "$polls" -lt 900 ]; then
+					was_pending=0
+					deadline=$((polls + 60))
+					[ "$deadline" -le 900 ] || deadline=900
+					say "wait: the migration is done, after $((polls * 2)) seconds. The server has $(((deadline - polls) * 2)) seconds more to answer"
+				elif [ "$pending" = 1 ]; then
+					start_failed "a database of the service still migrates after 30 minutes, and tadoru health gets no answer yet." \
+						"the migration goes on, so do not stop the service. Watch the log with ${start_sudo}journalctl -u $unit_name -f until its migrated line, then check with ${start_sudo}tadoru health."
+				elif [ "$run_log_read" = 1 ]; then
+					start_failed "the service $unit_name gave no answer to tadoru health in $((polls * 2)) seconds after the start." \
+						"tadoru $version stays installed, and the log of this start shows no migration that still runs. Fix what the log above names, then run ${start_sudo}systemctl restart $unit_name, or this again with --start."
+				else
+					start_failed "the service $unit_name gave no answer to tadoru health in $((polls * 2)) seconds after the start." \
+						"tadoru $version stays installed. First look in the log above for a migrating line with no migrated line after it: then a database still migrates, so wait for that line, and do not stop or restart the service. Otherwise fix what the log names, then run ${start_sudo}systemctl restart $unit_name, or this again with --start."
+				fi
+			fi
+			sleep 2
+			polls=$((polls + 1))
+		done
+		shown "$health_said"
+		say "health: $shown_text"
+
+		# The served version. The process must run the file that is now the binary of the
+		# install: the same device and inode as the binary, read through the link of the process.
+		# A server that kept the old binary runs a file that the rename replaced. Nothing that a
+		# process number names is run, so a number that another process took meanwhile only
+		# fails the check.
+		main_pid=$(timeout 30 systemctl show -p MainPID --value "$unit_name" 2>/dev/null </dev/null) || main_pid=""
+		case $main_pid in
+		'' | 0 | *[!0123456789]*)
+			shown "$main_pid"
+			start_failed "systemctl names no main process of $unit_name (MainPID is \"$shown_text\"), so the binary that it runs cannot be checked." \
+				"tadoru $version stays installed. Check with ${start_sudo}systemctl status $unit_name, then run this again with --start."
+			;;
+		esac
+		wanted=$(stat -L -c '%d:%i' "$binary_dir/tadoru" 2>/dev/null </dev/null) || wanted=""
+		case $wanted in '' | *[!0123456789:]*) wanted="" ;; esac
+		if [ -z "$wanted" ]; then
+			start_failed "stat cannot read the device and the inode of $binary_dir/tadoru, so the binary that the service runs cannot be checked." \
+				"tadoru $version is installed, and the service answers. Check $binary_dir/tadoru with ls -l, then run this again with --start."
+		fi
+		served=$(as_root stat -L -c '%d:%i' "/proc/$main_pid/exe" 2>/dev/null </dev/null) || served=""
+		if [ "$served" != "$wanted" ]; then
+			start_failed "the process $main_pid of $unit_name runs another file than the installed $binary_dir/tadoru, so it does not serve tadoru $version." \
+				"a running server keeps the binary that it started with. Check that the unit runs $binary_dir/tadoru with ${start_sudo}systemctl cat $unit_name, then run ${start_sudo}systemctl restart $unit_name."
+		fi
+		say "served: the process $main_pid runs $binary_dir/tadoru, tadoru $version"
+	}
+
 	# The arguments.
 	while [ $# -gt 0 ]; do
 		case $1 in
@@ -567,7 +853,11 @@ tadoru_install() {
 	else
 		need_tools fail "of the fetch" curl tar gzip sha256sum mktemp rm
 	fi
-	need_tools soft_fail "of the install" install useradd systemctl
+	if [ "$start" = 1 ]; then
+		need_tools soft_fail "of the install and the start" install useradd systemctl journalctl sleep
+	else
+		need_tools soft_fail "of the install" install useradd systemctl
+	fi
 	[ "$need_ok" = 0 ] || say "tools: present"
 
 	# Check 7: root. As root the script uses no sudo. As another user it needs sudo, and it does
@@ -673,7 +963,7 @@ tadoru_install() {
 		fi
 	fi
 	# The state of the service, as words of systemctl, such as active and enabled. The last
-	# block of the install reads it.
+	# block of the install reads it, and so does --start where this version is installed.
 	if [ "$have_unit" = 1 ] && command -v systemctl >/dev/null 2>&1; then
 		service_active=$(systemctl is-active "$unit_name" 2>/dev/null) || :
 		service_enabled=$(systemctl is-enabled "$unit_name" 2>/dev/null) || :
@@ -727,17 +1017,25 @@ tadoru_install() {
 	tag="v$version"
 
 	# The existing install against the version of this run, before anything is downloaded. The
-	# same version with its unit changes nothing. An older one gives way only to --upgrade, after
-	# a backup. A newer one never gives way: an older build does not open the files of a newer one.
+	# same version with its unit installs nothing, and --start then starts a service that does
+	# not run. An older one gives way only to --upgrade, after a backup. A newer one never gives
+	# way: an older build does not open the files of a newer one.
 	if [ -n "$installed" ]; then
 		version_order "$installed" "$version"
 		case $order in
 		eq)
 			if [ "$have_unit" = 1 ] && [ "$check_only" = 0 ]; then
-				say "tadoru $version is installed. Nothing changed."
 				if [ "$start" = 1 ]; then
-					say "--start was not used: this version of the script does not start the service yet."
+					say "tadoru $version is installed, so this run installs nothing"
+					start_step same
+					say "tadoru $version runs, and it answers"
+					if [ "$start_started" = 1 ]; then
+						say "where this was its first start, it wrote the configuration into $config_root, and a one-time setup token that this command prints:"
+						say_command "cat $state_root/setup-token"
+					fi
+					exit 0
 				fi
+				say "tadoru $version is installed. Nothing changed."
 				exit 0
 			fi
 			;;
@@ -943,6 +1241,18 @@ tadoru_install() {
 			"it can have left a part of the install: the account, the roots, $binary_dir/tadoru or the unit. Fix what the lines above name, then run this again: the installer is safe to run twice."
 	fi
 
+	# With --start, the start, and the command that prints the setup token of a new install.
+	if [ "$start" = 1 ]; then
+		say "tadoru $version is installed. --start enables the service, and starts it or restarts it"
+		start_step restart
+		say "tadoru $version runs, and it answers"
+		if [ -z "$installed" ] || [ "$installed" = "$version" ]; then
+			say "the first start writes the configuration into $config_root, and a one-time setup token that this command prints:"
+			say_command "cat $state_root/setup-token"
+		fi
+		exit 0
+	fi
+
 	# The last block: what to run next. A running server keeps the old binary until a restart.
 	case $service_active in
 	'' | inactive | failed) service_runs=0 ;;
@@ -959,9 +1269,6 @@ tadoru_install() {
 			say "the first start writes the configuration into $config_root, and a one-time setup token that this command prints:"
 			say_command "cat $state_root/setup-token"
 		fi
-	fi
-	if [ "$start" = 1 ]; then
-		say "--start: this version of the script does not start the service yet. Run the commands above."
 	fi
 }
 

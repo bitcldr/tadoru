@@ -4277,4 +4277,164 @@ mod install_script {
         );
         assert!(has_word("a sudo b", "sudo") && !has_word("sudoers", "sudo"));
     }
+
+    /// The start runs as root through one helper of `start_step`, `as_root`, which holds the `sudo`
+    /// of the step: plain for the commands of the service, and `sudo -n` for the wait, beside the
+    /// one `sudo -n true` that checks that sudo still keeps the password. Each call of the helper
+    /// is a command of this list, with words of the script and values that the script checked,
+    /// and no line outside the step calls it. The health loop and
+    /// the reads of the log are in the step too. The body calls the step twice: after the install
+    /// step, and for the same version where `--check-only` is not set. Break: call `as_root` outside
+    /// the step, read the log of the unit before the start, or start where `--check-only` stops.
+    #[test]
+    fn the_start_runs_as_root_only_in_start_step() {
+        let text = script();
+        let lines: Vec<&str> = text.lines().collect();
+        let functions = functions(&lines);
+        let (_, range) = functions
+            .iter()
+            .find(|(name, _)| name == "start_step")
+            .expect("the function start_step");
+        let inside: Vec<&str> = lines[range.clone()]
+            .iter()
+            .map(|line| line.trim())
+            .collect();
+        let sudo: Vec<&&str> = inside
+            .iter()
+            .filter(|line| has_word(line, "sudo") && !line.starts_with('#'))
+            .filter(|line| !line.contains("${start_sudo}") && !line.starts_with("start_sudo="))
+            .filter(|line| {
+                !["start_failed \"", "say \"", "\""]
+                    .iter()
+                    .any(|head| line.starts_with(head))
+            })
+            .collect();
+        assert_eq!(
+            sudo,
+            [
+                &"sudo \"$@\"",
+                &"sudo -n \"$@\"",
+                &"sudo -n true </dev/null 2>/dev/null || cache_code=$?"
+            ],
+            "the sudo of the start"
+        );
+        let calls: Vec<&str> = inside
+            .iter()
+            .copied()
+            .filter(|line| has_word(line, "as_root") && !line.starts_with('#'))
+            .filter(|line| *line != "as_root() {")
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                "log_text=$(as_root timeout 30 journalctl \"_SYSTEMD_INVOCATION_ID=$start_invocation\" -n 20 --no-pager 2>&1 </dev/null) || log_code=$?",
+                "log_text=$(as_root timeout 30 journalctl -u \"$unit_name\" -n 20 --no-pager 2>&1 </dev/null) || log_code=$?",
+                "as_root timeout 300 systemctl \"$@\" \"$unit_name\" </dev/null || start_code=$?",
+                "as_root true </dev/null || cache_code=$?",
+                "journal=$(as_root timeout 30 journalctl \"_SYSTEMD_INVOCATION_ID=$start_invocation\" -n 200 -o cat --no-pager 2>/dev/null </dev/null) || journal_code=$?",
+                "health_said=$(as_root timeout 10 env -i \"$binary_dir/tadoru\" health 2>/dev/null </dev/null) || health_code=$?",
+                "served=$(as_root stat -L -c '%d:%i' \"/proc/$main_pid/exe\" 2>/dev/null </dev/null) || served=\"\"",
+            ],
+            "the commands of the start that run as root"
+        );
+        // systemctl changes the service with these words alone.
+        let commands: Vec<&str> = inside
+            .iter()
+            .copied()
+            .filter(|line| line.starts_with("start_command "))
+            .collect();
+        assert_eq!(
+            commands,
+            [
+                "start_command enable",
+                "start_command restart",
+                "start_command enable --now"
+            ],
+            "the commands of the service"
+        );
+        // The values in the commands are checked first: the invocation and the main process.
+        let at = |line: &str| {
+            inside
+                .iter()
+                .position(|found| *found == line)
+                .unwrap_or_else(|| panic!("no line {line}"))
+        };
+        let journal = at(
+            "journal=$(as_root timeout 30 journalctl \"_SYSTEMD_INVOCATION_ID=$start_invocation\" -n 200 -o cat --no-pager 2>/dev/null </dev/null) || journal_code=$?",
+        );
+        let hex = at("case $run_invocation in *[!0123456789abcdef]*) run_invocation=\"\" ;; esac");
+        let length = at("[ ${#run_invocation} = 32 ] || run_invocation=\"\"");
+        assert!(
+            hex < length && length < journal,
+            "the invocation is checked before the log is read"
+        );
+        assert!(
+            at("start_invocation=$run_invocation")
+                < at(
+                    "say \"wait: tadoru health every 2 seconds, for up to 120 seconds, and up to 30 minutes while a database migrates\""
+                ),
+            "the run is read once before the wait"
+        );
+        assert!(
+            at("'' | 0 | *[!0123456789]*)")
+                < at(
+                    "served=$(as_root stat -L -c '%d:%i' \"/proc/$main_pid/exe\" 2>/dev/null </dev/null) || served=\"\""
+                ),
+            "the main process is checked before its file is read"
+        );
+        // No line outside the step names as_root, the health loop or a read of the log.
+        for (at, line) in lines.iter().enumerate() {
+            let code = line.trim();
+            if range.contains(&at) || code.starts_with('#') {
+                continue;
+            }
+            assert!(!has_word(code, "as_root"), "line {}: {code}", at + 1);
+            assert!(
+                !code.contains("tadoru\" health") && !code.contains("tadoru health\""),
+                "line {}: {code}",
+                at + 1
+            );
+            if has_word(code, "journalctl") {
+                assert!(
+                    code.starts_with("need_tools ") || code.starts_with("systemctl | journalctl)"),
+                    "line {}: journalctl outside the start: {code}",
+                    at + 1
+                );
+            }
+        }
+        // Two calls of the step: for the same version where --check-only is not set, and after
+        // the install step.
+        let uses: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(at, line)| has_word(line, "start_step") && !range.contains(at))
+            .filter(|(_, line)| !line.trim().starts_with('#'))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(uses.len(), 2, "two calls of start_step: {uses:?}");
+        let same = lines
+            .iter()
+            .position(|line| {
+                line.trim() == "if [ \"$have_unit\" = 1 ] && [ \"$check_only\" = 0 ]; then"
+            })
+            .expect("the branch of the same version");
+        let lower = lines
+            .iter()
+            .position(|line| line.trim() == "lt)")
+            .expect("the branch of an older version");
+        assert!(
+            same < uses[0] && uses[0] < lower,
+            "the first call is in the branch of the same version"
+        );
+        assert_eq!(lines[uses[0]].trim(), "start_step same");
+        let install = lines
+            .iter()
+            .position(|line| line.trim() == "install_step || install_code=$?")
+            .expect("the call of the install step");
+        assert!(
+            install < uses[1],
+            "the second call comes after the install step"
+        );
+        assert_eq!(lines[uses[1]].trim(), "start_step restart");
+    }
 }
