@@ -1036,10 +1036,12 @@ async fn a_full_socket_budget_sends_nothing() {
     assert!(heard_after(&mut primary).await.is_empty());
 }
 
-/// The ports that the operator excluded are not the source port of a query, over UDP or TCP.
+/// The ports that the operator excluded are not the source port of a query, over UDP or TCP. The
+/// ports left are 65000 to 65535, so a query that ignored the rule would pick one of them about
+/// once in 120.
 #[tokio::test]
 async fn the_check_keeps_off_the_excluded_ports() {
-    let client = UpstreamClient::new().with_excluded_ports(&[1024..=20_000, 20_001..=40_000]);
+    let client = UpstreamClient::new().with_excluded_ports(&[1024..=30_000, 30_001..=64_999]);
     let mut primary = Primary::new(
         |_, query| vec![Out::Datagram(truncated(query, false))],
         |query| Some(good(query, 8)),
@@ -1051,7 +1053,7 @@ async fn the_check_keeps_off_the_excluded_ports() {
     let heard = primary.heard();
     assert_eq!(heard.len(), 8);
     assert!(
-        heard.iter().all(|heard| heard.from.port() > 40_000),
+        heard.iter().all(|heard| heard.from.port() >= 65_000),
         "{heard:?}"
     );
 }

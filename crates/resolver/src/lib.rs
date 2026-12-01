@@ -61,6 +61,7 @@ pub mod telemetry;
 #[cfg(any(test, feature = "test-signing"))]
 pub mod testing;
 pub mod tls;
+pub mod transfer;
 pub mod upstream;
 pub mod walk;
 pub mod wall;
@@ -120,6 +121,7 @@ pub use step::{Asked, Denial, DenialKind, Intermediate, Query, Reading, Step, Us
 pub use stub::{ProbeReply, StubStart, StubWalk};
 pub use synthesis::{Synthesis, Synthesized, Wildcard, learn, synthesize};
 pub use tls::TlsClients;
+pub use transfer::{Received, TransferAsk, TransferFailed};
 pub use upstream::{Upstream, UpstreamAddress, UpstreamProtocol};
 pub use walk::{Bound, Limits, Spent, Walk};
 pub use wall::{Wall, grace_name};
