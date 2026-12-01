@@ -5,6 +5,11 @@
 //! digest of an apex ZONEMD record. It is plain data in and octets out, with no `Zone`: a copy
 //! that a secondary takes and the local copy of the root both hold their records as they came.
 //!
+//! [`verify`] runs steps 4 and 5 of the verification of section 4 over the records of a zone, and
+//! gives a [`ZonemdOutcome`]. [`Copy::verify_zonemd`](crate::copy::Copy::verify_zonemd) runs it over
+//! the records of a copy. The DNSSEC part, steps 1 to 3, is not here: it needs trust anchors and a
+//! clock, which this crate does not hold.
+//!
 //! The digest covers the lifetime of each record. So a caller passes each record at the lifetime
 //! that its publisher sent, not the lifetime of a set that a zone serves.
 //!
@@ -13,9 +18,13 @@
 //! that its publisher made. The code never compares the two.
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::fmt;
 
-use dns_proto::{Name, RData, Record, RecordType};
+use dns_proto::{Name, RData, Record, RecordType, Serial};
 use sha2::{Digest, Sha384, Sha512};
+
+use crate::canonical_data;
 
 /// A scheme of RFC 8976 section 5.2 that this build supports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +88,99 @@ impl HashAlgorithm {
     }
 }
 
+/// The name of the scheme in the registry: `SIMPLE`.
+impl fmt::Display for Scheme {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Simple => "SIMPLE",
+        })
+    }
+}
+
+/// The name of the algorithm in the registry: `SHA-384` or `SHA-512`.
+impl fmt::Display for HashAlgorithm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Sha384 => "SHA-384",
+            Self::Sha512 => "SHA-512",
+        })
+    }
+}
+
+/// What the verification of one zone found (RFC 8976 section 4, steps 4 and 5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ZonemdOutcome {
+    /// A record with a supported pair verified the zone: the first one in canonical order that
+    /// verifies.
+    Verified {
+        scheme: Scheme,
+        algorithm: HashAlgorithm,
+    },
+    /// The apex holds no ZONEMD record.
+    Absent,
+    /// Every apex ZONEMD record has a pair of a scheme and an algorithm that this build does not
+    /// support, such as a private one. Each pair is listed once, in ascending order, at most
+    /// [`ZonemdOutcome::MAX_PAIRS`] of them.
+    Unsupported { pairs: Vec<(u8, u8)> },
+    /// No record verified, and at least one had a supported pair, or had no pair at all. The
+    /// reason is that of the first such record in canonical order.
+    Failed(ZonemdFailure),
+}
+
+impl ZonemdOutcome {
+    /// The most pairs that [`ZonemdOutcome::Unsupported`] lists. A primary can send many records
+    /// of private pairs, and a report names the first few.
+    pub const MAX_PAIRS: usize = 8;
+}
+
+/// Why an apex ZONEMD record did not verify its zone, or why no record could.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ZonemdFailure {
+    /// Step 5.6: the digests differ.
+    #[error("the {algorithm} digest of the zone does not match its ZONEMD record")]
+    Digest {
+        scheme: Scheme,
+        algorithm: HashAlgorithm,
+    },
+    /// Step 5.1: the serial of the record is not the serial of the SOA.
+    #[error("the ZONEMD record covers the serial {zonemd}, and the SOA holds the serial {soa}")]
+    Serial { zonemd: Serial, soa: Serial },
+    /// Step 5.4: the digest has another length than the output of its algorithm.
+    #[error(
+        "the ZONEMD record holds a {algorithm} digest of {octets} octets, and {algorithm} gives {}",
+        algorithm.digest_len()
+    )]
+    Length {
+        algorithm: HashAlgorithm,
+        octets: usize,
+    },
+    /// Step 4: two records with one pair. Each record of that pair fails.
+    #[error("two ZONEMD records hold the scheme {scheme} and the algorithm {algorithm}")]
+    Twice {
+        scheme: Scheme,
+        algorithm: HashAlgorithm,
+    },
+    /// An apex record of type 63 whose data is shorter than the 6 octets of the serial, the
+    /// scheme and the algorithm. The reader keeps it opaque, and it has no pair.
+    #[error(
+        "an apex record of the type ZONEMD holds {octets} octets of data, fewer than the 6 of its \
+         serial, its scheme and its algorithm"
+    )]
+    Malformed { octets: usize },
+    /// The apex holds no SOA record, or SOA records that differ. Step 5.1 then has no serial to
+    /// compare. `count` is the number of SOA records that differ, or 0.
+    #[error("{}", no_soa(*count))]
+    NoSoa { count: usize },
+}
+
+/// The words of [`ZonemdFailure::NoSoa`].
+fn no_soa(count: usize) -> String {
+    match count {
+        0 => "the apex holds no SOA record".to_owned(),
+        count => format!("the apex holds {count} SOA records that differ"),
+    }
+}
+
 /// The digest of the zone at `apex` by the scheme SIMPLE (RFC 8976 section 3.3.1): the canonical
 /// form of each record, in canonical order, once for each group of duplicates, less the apex
 /// ZONEMD records and the apex RRSIG records that cover ZONEMD, and less each record outside the
@@ -104,11 +206,170 @@ pub fn simple_digest<'r>(
     records: impl IntoIterator<Item = &'r Record<'static>>,
     algorithm: HashAlgorithm,
 ) -> Vec<u8> {
-    let forms = Forms::of(apex, records);
-    match algorithm {
-        HashAlgorithm::Sha384 => forms.hash::<Sha384>(),
-        HashAlgorithm::Sha512 => forms.hash::<Sha512>(),
+    Forms::of(apex, records).digest(algorithm)
+}
+
+/// Steps 4 and 5 of RFC 8976 section 4, over the records of the zone at `apex` as they came, its
+/// SOA record among them. It needs no `Zone`, so a caller that builds none can call it. It runs no
+/// DNSSEC part.
+///
+/// - **The SOA.** The SOA records at the apex whose data reads, once for each group of duplicates,
+///   give the serial. With none, or with two that differ, the outcome is
+///   [`ZonemdFailure::NoSoa`], whatever the ZONEMD records are.
+/// - **The candidates** are the records of type ZONEMD at the apex, once for each group of
+///   duplicates: one data in any lifetime and any case of the owner is one record. A ZONEMD below
+///   the apex is no candidate. With none, the outcome is [`ZonemdOutcome::Absent`].
+/// - **Data of fewer than 6 octets** holds no pair, so it is no private pair either: such a record
+///   fails with [`ZonemdFailure::Malformed`].
+/// - **A pair that this build does not support** is passed over, as the note at the start of
+///   section 4 allows. Where every candidate has such a pair, the outcome is
+///   [`ZonemdOutcome::Unsupported`].
+/// - **A supported pair held by two records or more** fails for each of them (step 4).
+/// - **Each other record** goes through the steps in the order of the RFC: the serial, the length,
+///   then the digest. So a record of the wrong serial or length costs no hash. The canonical forms
+///   of the records are built at most once, and the digest by one algorithm is computed at most
+///   once, whatever the number of records.
+///
+/// The candidates go in canonical order, the order of their data. The first one that verifies
+/// ends the verification, so a zone in a change of algorithm costs one hash where its first
+/// record verifies. Where none verifies, the reason is that of the first one that failed.
+pub fn verify<'r>(
+    apex: &Name<'_>,
+    records: impl IntoIterator<Item = &'r Record<'static>> + Clone,
+) -> ZonemdOutcome {
+    let (serial, candidates) = match apex_records(apex, records.clone()) {
+        Ok(read) => read,
+        Err(count) => return ZonemdOutcome::Failed(ZonemdFailure::NoSoa { count }),
+    };
+    if candidates.is_empty() {
+        return ZonemdOutcome::Absent;
     }
+    // Step 4 asks how many records hold each pair. A primary can send many apex records, so the
+    // count is made once, and each candidate looks its pair up.
+    let mut held: BTreeMap<(u8, u8), usize> = BTreeMap::new();
+    for fields in candidates.iter().filter_map(|octets| fields(octets)) {
+        #[cfg(test)]
+        hooks::counted();
+        *held.entry(fields.pair()).or_default() += 1;
+    }
+    let mut forms = None;
+    let mut failure = None;
+    let mut unsupported = Vec::new();
+    for octets in &candidates {
+        let Some(fields) = fields(octets) else {
+            failure.get_or_insert(ZonemdFailure::Malformed {
+                octets: octets.len(),
+            });
+            continue;
+        };
+        let (Some(scheme), Some(algorithm)) = (
+            Scheme::from_value(fields.scheme),
+            HashAlgorithm::from_value(fields.algorithm),
+        ) else {
+            unsupported.push(fields.pair());
+            continue;
+        };
+        let found = if held.get(&fields.pair()).is_some_and(|count| *count > 1) {
+            ZonemdFailure::Twice { scheme, algorithm }
+        } else if fields.serial != serial {
+            ZonemdFailure::Serial {
+                zonemd: fields.serial,
+                soa: serial,
+            }
+        } else if fields.digest.len() != algorithm.digest_len() {
+            ZonemdFailure::Length {
+                algorithm,
+                octets: fields.digest.len(),
+            }
+        } else {
+            // A pair past step 4 is held by one record, so this hashes once for each algorithm,
+            // and the forms of the records are built once for both.
+            let forms = forms.get_or_insert_with(|| Forms::of(apex, records.clone()));
+            if forms.digest(algorithm) == fields.digest {
+                return ZonemdOutcome::Verified { scheme, algorithm };
+            }
+            ZonemdFailure::Digest { scheme, algorithm }
+        };
+        failure.get_or_insert(found);
+    }
+    match failure {
+        Some(failure) => ZonemdOutcome::Failed(failure),
+        None => {
+            unsupported.sort_unstable();
+            unsupported.dedup();
+            unsupported.truncate(ZonemdOutcome::MAX_PAIRS);
+            ZonemdOutcome::Unsupported { pairs: unsupported }
+        }
+    }
+}
+
+impl crate::copy::Copy {
+    /// [`verify`] over [`Copy::received`](crate::copy::Copy::received): each record as the
+    /// primary sent it, at its own lifetime, which the digest covers.
+    pub fn verify_zonemd(&self) -> ZonemdOutcome {
+        let records: Vec<&Record<'static>> = self.received().collect();
+        verify(self.zone().apex(), records.iter().copied())
+    }
+}
+
+/// The serial of the one SOA at `apex`, and the data of each ZONEMD record there, once for each
+/// group of duplicates, in canonical order. `Err` holds the count of SOA records that differ, or
+/// 0 for none.
+fn apex_records<'r>(
+    apex: &Name<'_>,
+    records: impl IntoIterator<Item = &'r Record<'static>>,
+) -> Result<(Serial, Vec<Vec<u8>>), usize> {
+    let mut soas = Vec::new();
+    let mut candidates = Vec::new();
+    for record in records {
+        if record.name != *apex {
+            continue;
+        }
+        match &record.rdata {
+            RData::Soa(soa) => soas.push((canonical_data(&record.rdata), soa.serial)),
+            rdata if rdata.record_type() == RecordType::ZONEMD => {
+                candidates.push(canonical_data(rdata));
+            }
+            _ => {}
+        }
+    }
+    soas.sort_unstable_by(|one, other| one.0.cmp(&other.0));
+    soas.dedup_by(|later, kept| later.0 == kept.0);
+    let [(_, serial)] = soas[..] else {
+        return Err(soas.len());
+    };
+    candidates.sort_unstable();
+    candidates.dedup();
+    Ok((serial, candidates))
+}
+
+/// The four fields of the data of a ZONEMD record (RFC 8976 section 2.2).
+struct Fields<'o> {
+    serial: Serial,
+    scheme: u8,
+    algorithm: u8,
+    digest: &'o [u8],
+}
+
+impl Fields<'_> {
+    fn pair(&self) -> (u8, u8) {
+        (self.scheme, self.algorithm)
+    }
+}
+
+/// The fields of the data of a ZONEMD record, or `None` for data shorter than the 6 octets of the
+/// serial, the scheme and the algorithm. ZONEMD holds no name, so its canonical data is its data
+/// as it came.
+fn fields(octets: &[u8]) -> Option<Fields<'_>> {
+    let [one, two, three, four, scheme, algorithm, digest @ ..] = octets else {
+        return None;
+    };
+    Some(Fields {
+        serial: Serial::new(u32::from_be_bytes([*one, *two, *three, *four])),
+        scheme: *scheme,
+        algorithm: *algorithm,
+        digest,
+    })
 }
 
 /// True for a record that the digest leaves out though it is in the zone: an apex ZONEMD, and an
@@ -144,6 +405,8 @@ impl<'r> Forms<'r> {
     /// The forms of the records of the zone at `apex` that the digest takes, in the order of the
     /// stream, each group of duplicates once.
     fn of(apex: &Name<'_>, records: impl IntoIterator<Item = &'r Record<'static>>) -> Self {
+        #[cfg(test)]
+        hooks::built();
         let mut octets = Vec::new();
         let mut spans = Vec::new();
         for record in records {
@@ -184,8 +447,18 @@ impl<'r> Forms<'r> {
         Self { octets, spans }
     }
 
+    /// The digest of the forms by `algorithm`.
+    fn digest(&self, algorithm: HashAlgorithm) -> Vec<u8> {
+        match algorithm {
+            HashAlgorithm::Sha384 => self.hash::<Sha384>(),
+            HashAlgorithm::Sha512 => self.hash::<Sha512>(),
+        }
+    }
+
     /// The hash of the forms, in order, with nothing between them.
     fn hash<D: Digest>(&self) -> Vec<u8> {
+        #[cfg(test)]
+        hooks::hashed();
         let mut hasher = D::new();
         for span in &self.spans {
             hasher.update(&self.octets[span.start..span.end]);
@@ -210,6 +483,46 @@ fn identity(octets: &[u8], one: &Span<'_>, other: &Span<'_>) -> Ordering {
         .then_with(|| octets[one.data..one.end].cmp(&octets[other.data..other.end]))
 }
 
+/// Counters of the work of a digest and of a verification, for the tests that hold its bounds:
+/// the forms built, the hashes, and the candidates counted for step 4. Each test thread has its
+/// own.
+#[cfg(test)]
+mod hooks {
+    use std::cell::Cell;
+
+    thread_local! {
+        static BUILT: Cell<usize> = const { Cell::new(0) };
+        static HASHED: Cell<usize> = const { Cell::new(0) };
+        static COUNTED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn add(counter: &'static std::thread::LocalKey<Cell<usize>>) {
+        counter.with(|count| count.set(count.get() + 1));
+    }
+
+    pub(super) fn built() {
+        add(&BUILT);
+    }
+
+    pub(super) fn hashed() {
+        add(&HASHED);
+    }
+
+    pub(super) fn counted() {
+        add(&COUNTED);
+    }
+
+    /// The forms built, the hashes and the candidates counted since the last call, which sets
+    /// each back to 0.
+    pub(super) fn take() -> (usize, usize, usize) {
+        (BUILT.take(), HASHED.take(), COUNTED.take())
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod verify_tests;

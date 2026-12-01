@@ -284,7 +284,7 @@ jobs:
             targets: >-
               zone_read zone_update journal_read zone_rewrite stub_learn replay_fold zone_edit
               edit_line zone_expire record_expiry zone_differences record_line record_import
-              copy_apply catalog_read root_records
+              copy_apply catalog_read root_records zonemd_verify
           - crate: resolver
             targets: >-
               step_read signature_check plan_denial

@@ -137,3 +137,10 @@ path = "fuzz_targets/root_records.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "zonemd_verify"
+path = "fuzz_targets/zonemd_verify.rs"
+test = false
+doc = false
+bench = false

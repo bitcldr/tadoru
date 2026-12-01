@@ -1,5 +1,5 @@
-//! The example zones of RFC 8976 Appendix A, as files of `tests/data/zonemd/`, and the reader of
-//! those files.
+//! The example zones of RFC 8976 Appendix A, as files of `tests/data/zonemd/`, the reader of
+//! those files, and the digest and the verification of ZONEMD over them.
 //!
 //! Each file holds one record on each line, with every name in full, and a line that starts with
 //! `;` is a comment. The reader below splits a line into its words, keeps a quoted word as one
@@ -12,8 +12,9 @@
 use std::path::Path;
 
 use dns_proto::text::Word;
-use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
-use zone::zonemd::{HashAlgorithm, simple_digest};
+use dns_proto::{Class, Name, RData, Record, RecordType, Serial, Ttl, Zonemd};
+use zone::copy::Copy;
+use zone::zonemd::{HashAlgorithm, Scheme, ZonemdFailure, ZonemdOutcome, simple_digest, verify};
 use zone::{Line, LineError, Problem, Zone, ZoneError, ZoneId, read_line};
 
 /// The words of one line: a quoted word keeps its escapes and loses its quotes, and a bare word
@@ -617,4 +618,453 @@ fn the_digest_changes_for_each_record_added_taken_out_or_changed() {
         with_signature,
         "that RRSIG changed"
     );
+}
+
+// The verification of RFC 8976 section 4, steps 4 and 5, over the zones of Appendix A.
+
+const SHA384: (u8, u8) = (1, 1);
+const SHA512: (u8, u8) = (1, 2);
+/// The two pairs of A.3 that this build does not support: the private algorithm 240, and the
+/// private scheme 241.
+const PRIVATE: [(u8, u8); 2] = [(1, 240), (241, 1)];
+
+fn example() -> Name<'static> {
+    Name::from_text("example.").unwrap()
+}
+
+fn a3() -> Vec<Record<'static>> {
+    read_vectors("a3-example.zone", "example.")
+}
+
+fn pair_of(record: &Record<'_>) -> Option<(u8, u8)> {
+    match &record.rdata {
+        RData::Zonemd(zonemd) => Some((zonemd.scheme(), zonemd.algorithm())),
+        _ => None,
+    }
+}
+
+/// `records` less the apex ZONEMD records of `pairs`.
+fn without(records: &[Record<'static>], pairs: &[(u8, u8)]) -> Vec<Record<'static>> {
+    let apex = example();
+    records
+        .iter()
+        .filter(|record| {
+            record.name != apex || !pair_of(record).is_some_and(|pair| pairs.contains(&pair))
+        })
+        .cloned()
+        .collect()
+}
+
+/// The digest of the apex ZONEMD of `pair` in A.3.
+fn digest_in_a3((scheme, algorithm): (u8, u8)) -> Vec<u8> {
+    a3().iter()
+        .find_map(|record| match &record.rdata {
+            RData::Zonemd(zonemd)
+                if (zonemd.scheme(), zonemd.algorithm()) == (scheme, algorithm) =>
+            {
+                Some(zonemd.digest().to_vec())
+            }
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// An apex ZONEMD of `example.` with the serial, the pair and the digest.
+fn apex_zonemd(serial: u32, (scheme, algorithm): (u8, u8), digest: Vec<u8>) -> Record<'static> {
+    Record::new(
+        example(),
+        Class::IN,
+        Ttl::new(86400).unwrap(),
+        RData::Zonemd(Zonemd::new(Serial::new(serial), scheme, algorithm, digest)),
+    )
+}
+
+/// An apex record of type 63 whose data of `octets` octets is too short to read, as the wire
+/// reader keeps it: opaque.
+fn short_zonemd(octets: usize) -> Record<'static> {
+    let data = [0x78, 0x48, 0xb9, 0x1c, 1][..octets].to_vec();
+    let rdata = RData::parse(&data, RecordType::ZONEMD, 0..data.len())
+        .unwrap()
+        .into_owned();
+    assert!(matches!(rdata, RData::Unknown(_)), "{rdata:?}");
+    Record::new(example(), Class::IN, Ttl::new(86400).unwrap(), rdata)
+}
+
+fn verified(algorithm: HashAlgorithm) -> ZonemdOutcome {
+    ZonemdOutcome::Verified {
+        scheme: Scheme::Simple,
+        algorithm,
+    }
+}
+
+fn failed(failure: ZonemdFailure) -> ZonemdOutcome {
+    ZonemdOutcome::Failed(failure)
+}
+
+/// A.3 holds SHA-384 and SHA-512 by SIMPLE, and two private pairs. The SHA-384 record comes
+/// first in the order of the data, and verifies. With it out, the SHA-512 record verifies.
+#[test]
+fn a3_verifies_by_sha384_and_by_sha512_once_the_sha384_record_is_out() {
+    assert_eq!(verify(&example(), &a3()), verified(HashAlgorithm::Sha384));
+    assert_eq!(
+        verify(&example(), &without(&a3(), &[SHA384])),
+        verified(HashAlgorithm::Sha512)
+    );
+}
+
+/// The private pairs of A.3 alone, and each of them alone, give `Unsupported` with their pairs.
+/// Its private record of SHA-384 holds a digest of 20 octets (erratum 6425), which is no failure:
+/// its scheme is passed over before its length is read.
+#[test]
+fn the_private_pairs_of_a3_alone_give_unsupported() {
+    let private = without(&a3(), &[SHA384, SHA512]);
+    assert_eq!(
+        verify(&example(), &private),
+        ZonemdOutcome::Unsupported {
+            pairs: PRIVATE.to_vec()
+        }
+    );
+    for (kept, out) in [(PRIVATE[0], PRIVATE[1]), (PRIVATE[1], PRIVATE[0])] {
+        assert_eq!(
+            verify(&example(), &without(&private, &[out])),
+            ZonemdOutcome::Unsupported { pairs: vec![kept] }
+        );
+    }
+}
+
+/// Each octet of the SHA-384 digest of A.3 changed, and one octet of a record of the zone
+/// changed, fail by the digest. A serial of the ZONEMD ahead of the SOA, and an SOA ahead of the
+/// ZONEMD, fail by the serial. The control: A.3 without its SHA-512 record verifies.
+#[test]
+fn one_octet_changed_or_a_serial_that_differs_fails() {
+    let zone = without(&a3(), &[SHA384, SHA512]);
+    let digest = digest_in_a3(SHA384);
+    let mut good = zone.clone();
+    good.push(apex_zonemd(2018031900, SHA384, digest.clone()));
+    assert_eq!(verify(&example(), &good), verified(HashAlgorithm::Sha384));
+    let wrong = failed(ZonemdFailure::Digest {
+        scheme: Scheme::Simple,
+        algorithm: HashAlgorithm::Sha384,
+    });
+    for at in 0..digest.len() {
+        let mut changed = digest.clone();
+        changed[at] ^= 0x01;
+        let mut records = zone.clone();
+        records.push(apex_zonemd(2018031900, SHA384, changed));
+        assert_eq!(verify(&example(), &records), wrong, "octet {at}");
+    }
+    let address = Name::from_text("ns1.example.").unwrap();
+    let mut moved = good.clone();
+    for record in &mut moved {
+        if record.name == address {
+            record.rdata =
+                RData::from_text(RecordType::A, &words_of("203.0.113.64"), &Name::root()).unwrap();
+        }
+    }
+    assert_eq!(verify(&example(), &moved), wrong, "a record changed");
+
+    let mut ahead = zone.clone();
+    ahead.push(apex_zonemd(2018031901, SHA384, digest.clone()));
+    assert_eq!(
+        verify(&example(), &ahead),
+        failed(ZonemdFailure::Serial {
+            zonemd: Serial::new(2018031901),
+            soa: Serial::new(2018031900),
+        })
+    );
+    let mut soa_ahead = good;
+    for record in &mut soa_ahead {
+        if let RData::Soa(soa) = &mut record.rdata {
+            soa.serial = Serial::new(2018031901);
+        }
+    }
+    assert_eq!(
+        verify(&example(), &soa_ahead),
+        failed(ZonemdFailure::Serial {
+            zonemd: Serial::new(2018031900),
+            soa: Serial::new(2018031901),
+        })
+    );
+}
+
+/// A SHA-384 digest of 47 or 49 octets fails by its length, and so does a SHA-512 record that
+/// holds the 48 octets of the SHA-384 digest. The control of 48 octets verifies.
+#[test]
+fn a_sha384_digest_of_47_or_49_octets_fails_by_its_length() {
+    let zone = without(&a3(), &[SHA384, SHA512]);
+    let digest = digest_in_a3(SHA384);
+    let mut longer = digest.clone();
+    longer.push(0);
+    for (held, outcome) in [
+        (
+            digest[..47].to_vec(),
+            failed(ZonemdFailure::Length {
+                algorithm: HashAlgorithm::Sha384,
+                octets: 47,
+            }),
+        ),
+        (
+            longer,
+            failed(ZonemdFailure::Length {
+                algorithm: HashAlgorithm::Sha384,
+                octets: 49,
+            }),
+        ),
+        (digest.clone(), verified(HashAlgorithm::Sha384)),
+    ] {
+        let mut records = zone.clone();
+        records.push(apex_zonemd(2018031900, SHA384, held));
+        assert_eq!(verify(&example(), &records), outcome);
+    }
+    let mut records = zone;
+    records.push(apex_zonemd(2018031900, SHA512, digest));
+    assert_eq!(
+        verify(&example(), &records),
+        failed(ZonemdFailure::Length {
+            algorithm: HashAlgorithm::Sha512,
+            octets: 48,
+        })
+    );
+}
+
+/// Two SHA-384 records, one of them true, fail by step 4, before the serial of either is read.
+/// Beside the true SHA-512 record of A.3, the SHA-512 record verifies the zone.
+#[test]
+fn two_sha384_records_fail_alone_and_beside_a_good_sha512_the_sha512_verifies() {
+    let mut other = digest_in_a3(SHA384);
+    other[0] ^= 0x80;
+    let twice = failed(ZonemdFailure::Twice {
+        scheme: Scheme::Simple,
+        algorithm: HashAlgorithm::Sha384,
+    });
+    for second in [
+        apex_zonemd(2018031900, SHA384, other.clone()),
+        // An older serial: this record comes first in the order of the data.
+        apex_zonemd(2018031899, SHA384, digest_in_a3(SHA384)),
+    ] {
+        let mut alone = without(&a3(), &[SHA512]);
+        alone.push(second.clone());
+        assert_eq!(verify(&example(), &alone), twice, "{second}");
+        let mut beside = a3();
+        beside.push(second.clone());
+        assert_eq!(
+            verify(&example(), &beside),
+            verified(HashAlgorithm::Sha512),
+            "{second}"
+        );
+    }
+}
+
+/// A ZONEMD below the apex is an ordinary record, and no candidate: the true SHA-384 record of A.3
+/// moved below the apex, with the other ZONEMD records out, gives `Absent`. The control: the same
+/// record at the apex verifies.
+#[test]
+fn a_zonemd_below_the_apex_alone_gives_absent() {
+    let zone = without(&a3(), &[SHA384, SHA512, PRIVATE[0], PRIVATE[1]]);
+    let record = apex_zonemd(2018031900, SHA384, digest_in_a3(SHA384));
+    let mut at_apex = zone.clone();
+    at_apex.push(record.clone());
+    assert_eq!(
+        verify(&example(), &at_apex),
+        verified(HashAlgorithm::Sha384)
+    );
+    let mut below = zone.clone();
+    below.push(Record::new(
+        Name::from_text("ns1.example.").unwrap(),
+        record.class,
+        record.ttl,
+        record.rdata,
+    ));
+    assert_eq!(verify(&example(), &below), ZonemdOutcome::Absent);
+    assert_eq!(verify(&example(), &zone), ZonemdOutcome::Absent);
+}
+
+/// An apex record of type 63 with fewer than 6 octets of data has no pair: alone, and beside the
+/// private pairs of A.3 alone, it fails as `Malformed`, not `Unsupported`. Beside the true
+/// SHA-384 record, the zone verifies.
+#[test]
+fn an_apex_type_63_of_5_octets_is_malformed_alone_and_beside_a_good_sha384_the_zone_verifies() {
+    let zone = without(&a3(), &[SHA384, SHA512, PRIVATE[0], PRIVATE[1]]);
+    for octets in [5, 0] {
+        let mut alone = zone.clone();
+        alone.push(short_zonemd(octets));
+        assert_eq!(
+            verify(&example(), &alone),
+            failed(ZonemdFailure::Malformed { octets })
+        );
+    }
+    let mut private = without(&a3(), &[SHA384, SHA512]);
+    private.push(short_zonemd(5));
+    assert_eq!(
+        verify(&example(), &private),
+        failed(ZonemdFailure::Malformed { octets: 5 })
+    );
+    let mut beside = without(&a3(), &[SHA512]);
+    beside.push(short_zonemd(5));
+    assert_eq!(verify(&example(), &beside), verified(HashAlgorithm::Sha384));
+}
+
+/// A.3 with no SOA gives `NoSoa`, whatever its ZONEMD records, and so does A.3 with a second SOA
+/// of another refresh field. The control: the same SOA again, with its owner in capitals, is one
+/// SOA, as in the form of a transfer of A.5. It keeps its lifetime, which the digest covers.
+#[test]
+fn no_soa_and_two_soa_records_that_differ_give_no_soa() {
+    let no_soa: Vec<Record<'static>> = a3()
+        .into_iter()
+        .filter(|record| record.record_type() != RecordType::SOA)
+        .collect();
+    assert_eq!(
+        verify(&example(), &no_soa),
+        failed(ZonemdFailure::NoSoa { count: 0 })
+    );
+    assert_eq!(
+        verify(
+            &example(),
+            &without(&no_soa, &[SHA384, SHA512, PRIVATE[0], PRIVATE[1]])
+        ),
+        failed(ZonemdFailure::NoSoa { count: 0 })
+    );
+    let soa = a3()
+        .into_iter()
+        .find(|record| record.record_type() == RecordType::SOA)
+        .unwrap();
+    let mut other = soa.clone();
+    if let RData::Soa(fields) = &mut other.rdata {
+        fields.refresh += 1;
+    }
+    let mut two = a3();
+    two.push(other);
+    assert_eq!(
+        verify(&example(), &two),
+        failed(ZonemdFailure::NoSoa { count: 2 })
+    );
+    let mut same = a3();
+    same.push(Record::new(
+        Name::from_text("EXAMPLE.").unwrap(),
+        Class::IN,
+        soa.ttl,
+        soa.rdata,
+    ));
+    assert_eq!(verify(&example(), &same), verified(HashAlgorithm::Sha384));
+}
+
+/// Each zone of Appendix A verifies by SHA-384: A.2 with its duplicate, its hidden record, its
+/// ZONEMD below the apex and its record outside the zone, A.4 with its signatures, and A.5 in the
+/// form of a transfer.
+#[test]
+fn each_zone_of_appendix_a_verifies() {
+    for (file, apex) in [
+        ("a1-example.zone", "example."),
+        ("a2-example.zone", "example."),
+        ("a3-example.zone", "example."),
+        ("a4-uri.arpa.zone", "uri.arpa."),
+        ("a5-root-servers.net.zone", "root-servers.net."),
+    ] {
+        let records = read_vectors(file, apex);
+        assert_eq!(
+            verify(&Name::from_text(apex).unwrap(), &records),
+            verified(HashAlgorithm::Sha384),
+            "{file}"
+        );
+    }
+}
+
+/// The copies of A.1, A.3 and A.5, which a secondary can take, verify through
+/// `Copy::verify_zonemd`. A copy of A.3 with one address changed fails by the digest.
+#[test]
+fn a_copy_of_a_zone_of_appendix_a_verifies_and_one_changed_fails() {
+    for (file, apex, id) in [
+        ("a1-example.zone", "example.", "example"),
+        ("a3-example.zone", "example.", "example"),
+        (
+            "a5-root-servers.net.zone",
+            "root-servers.net.",
+            "root-servers-net",
+        ),
+    ] {
+        let copy = Copy::whole(
+            ZoneId::new(id).unwrap(),
+            Name::from_text(apex).unwrap(),
+            read_vectors(file, apex),
+        )
+        .unwrap();
+        assert_eq!(
+            copy.verify_zonemd(),
+            verified(HashAlgorithm::Sha384),
+            "{file}"
+        );
+    }
+    let address = Name::from_text("ns1.example.").unwrap();
+    let mut records = a3();
+    for record in &mut records {
+        if record.name == address {
+            record.rdata =
+                RData::from_text(RecordType::A, &words_of("203.0.113.64"), &Name::root()).unwrap();
+        }
+    }
+    let copy = Copy::whole(ZoneId::new("example").unwrap(), example(), records).unwrap();
+    assert_eq!(
+        copy.verify_zonemd(),
+        failed(ZonemdFailure::Digest {
+            scheme: Scheme::Simple,
+            algorithm: HashAlgorithm::Sha384,
+        })
+    );
+}
+
+/// For each of several variants of A.3, in many draws: the records in another order, each owner
+/// in another case, and each apex ZONEMD again at another lifetime. The outcome stays.
+#[test]
+fn the_outcome_stays_for_another_order_another_case_and_a_duplicate() {
+    let mut changed = digest_in_a3(SHA512);
+    changed[5] ^= 0x01;
+    let mut wrong_sha512 = without(&a3(), &[SHA384, SHA512]);
+    wrong_sha512.push(apex_zonemd(2018031900, SHA512, changed));
+    let mut malformed = without(&a3(), &[SHA384, SHA512]);
+    malformed.push(short_zonemd(5));
+    let variants = [
+        (a3(), verified(HashAlgorithm::Sha384)),
+        (without(&a3(), &[SHA384]), verified(HashAlgorithm::Sha512)),
+        (
+            without(&a3(), &[SHA384, SHA512]),
+            ZonemdOutcome::Unsupported {
+                pairs: PRIVATE.to_vec(),
+            },
+        ),
+        (
+            wrong_sha512,
+            failed(ZonemdFailure::Digest {
+                scheme: Scheme::Simple,
+                algorithm: HashAlgorithm::Sha512,
+            }),
+        ),
+        (malformed, failed(ZonemdFailure::Malformed { octets: 5 })),
+    ];
+    let mut draw = Draw(0x5eed_2d0e);
+    for (records, outcome) in variants {
+        assert_eq!(verify(&example(), &records), outcome);
+        for _ in 0..50 {
+            let mut other = records.clone();
+            for at in (1..other.len()).rev() {
+                other.swap(at, draw.below(at + 1));
+            }
+            for record in &mut other {
+                record.name = recased(&mut draw, &record.name);
+            }
+            let again: Vec<Record<'static>> = other
+                .iter()
+                .filter(|record| record.record_type() == RecordType::ZONEMD)
+                .map(|record| {
+                    Record::new(
+                        record.name.clone(),
+                        record.class,
+                        Ttl::new(60).unwrap(),
+                        record.rdata.clone(),
+                    )
+                })
+                .collect();
+            other.extend(again);
+            assert_eq!(verify(&example(), &other), outcome);
+        }
+    }
 }
