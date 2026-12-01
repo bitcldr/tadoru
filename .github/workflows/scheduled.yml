@@ -550,7 +550,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-bin: false
-          workspaces: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz
+          workspaces: crates/${{ matrix.crate }}/fuzz
           shared-key: fuzz-${{ matrix.crate }}
           save-if: false
 
@@ -562,7 +562,7 @@ jobs:
       # Every target of the crate, built once. The list of the matrix must name each target of
       # the crate, so a new target cannot be left out.
       - name: Build the targets
-        working-directory: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}
+        working-directory: crates/${{ matrix.crate }}
         env:
           TARGETS: ${{ matrix.targets }}
         run: |
@@ -581,7 +581,7 @@ jobs:
       # cores, and at most one for each 2.5 GB of free memory, because libFuzzer lets each one grow
       # to 2 GB. `FUZZ_JOBS` sets the number by hand.
       - name: Fuzz each target for a minute
-        working-directory: ${{ matrix.dir || format('crates/{0}', matrix.crate) }}
+        working-directory: crates/${{ matrix.crate }}
         env:
           TARGETS: ${{ matrix.targets }}
           FUZZ_SECONDS: "60"
@@ -648,8 +648,8 @@ jobs:
         with:
           name: crash-${{ matrix.crate }}
           path: |
-            ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz/artifacts/
-            ${{ matrix.dir || format('crates/{0}', matrix.crate) }}/fuzz/logs/
+            crates/${{ matrix.crate }}/fuzz/artifacts/
+            crates/${{ matrix.crate }}/fuzz/logs/
           # `warn`, not `ignore`: a job can fail before it ever fuzzes, and a silent upload of
           # nothing looks the same as a broken path.
           if-no-files-found: warn
