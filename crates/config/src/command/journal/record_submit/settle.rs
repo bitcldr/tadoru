@@ -240,11 +240,7 @@ impl crate::command::Locked<'_> {
     pub(in crate::command) fn stop_zone(&self, id: &zone::ZoneId, reason: &str) {
         let reason: Arc<str> = Arc::from(reason);
         tracing::error!(zone = %id, %reason, "the zone is stopped");
-        self.zone_book()
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id.clone(), Arc::clone(&reason));
+        self.zone_book().stop(id, Arc::clone(&reason));
         if let Some(Head::At { place, .. }) = self.head(id) {
             self.set_head(id, Head::Unsettled { known: place });
         }

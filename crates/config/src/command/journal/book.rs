@@ -33,7 +33,91 @@ pub(in crate::command) struct ZoneBook {
     thaw_problem: Mutex<Option<(zone::ZoneId, String)>>,
 }
 
+/// The zones that a process holds stopped, or stopped for a difference, with the reason.
+type Reasons = std::collections::HashMap<zone::ZoneId, Arc<str>>;
+
 impl ZoneBook {
+    /// Stop `id` for `reason`, and keep the first reason where it is stopped already.
+    pub(in crate::command) fn stop_first(&self, id: &zone::ZoneId, reason: &Arc<str>) {
+        self.stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(id.clone())
+            .or_insert_with(|| Arc::clone(reason));
+    }
+
+    /// Stop each zone of `stops` as [`ZoneBook::stop_first`] does, under one lock, and run `f` on
+    /// the map with that lock still held, so the caller reads it before any other writer can.
+    pub(in crate::command) fn stop_first_all_then<R>(
+        &self,
+        stops: impl IntoIterator<Item = (zone::ZoneId, Arc<str>)>,
+        f: impl FnOnce(&Reasons) -> R,
+    ) -> R {
+        let mut stopped = self
+            .stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (id, reason) in stops {
+            stopped.entry(id).or_insert(reason);
+        }
+        f(&stopped)
+    }
+
+    /// Stop `id` for `reason`, and take the later reason where it is stopped already.
+    pub(in crate::command) fn stop(&self, id: &zone::ZoneId, reason: Arc<str>) {
+        self.stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id.clone(), reason);
+    }
+
+    /// Stop each zone of `stops` as [`ZoneBook::stop`] does, under one lock, and run `f` on the
+    /// map with that lock still held.
+    pub(in crate::command) fn stop_all_then<R>(
+        &self,
+        stops: impl IntoIterator<Item = (zone::ZoneId, Arc<str>)>,
+        f: impl FnOnce(&Reasons) -> R,
+    ) -> R {
+        let mut stopped = self
+            .stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        stopped.extend(stops);
+        f(&stopped)
+    }
+
+    /// Keep `reason` as the cause of the stop of `id` for a difference of its journal.
+    pub(in crate::command) fn differ(&self, id: &zone::ZoneId, reason: Arc<str>) {
+        self.differing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id.clone(), reason);
+    }
+
+    /// Keep each cause of `causes` as [`ZoneBook::differ`] does, under one lock.
+    pub(in crate::command) fn differing_extend(
+        &self,
+        causes: impl IntoIterator<Item = (zone::ZoneId, Arc<str>)>,
+    ) {
+        self.differing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(causes);
+    }
+
+    /// Forget each stop, and its cause of a difference, of a zone that `held` does not name.
+    pub(in crate::command) fn forget_stops_except(&self, held: &dyn Fn(&zone::ZoneId) -> bool) {
+        self.stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|id, _| held(id));
+        // The cause of a stop goes with the stop.
+        self.differing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|id, _| held(id));
+    }
+
     /// Forget the prepared view, so no later writer takes it up.
     pub(in crate::command) fn forget_prepared(&self) {
         self.view_prepared.store(None);
@@ -107,5 +191,92 @@ mod tests {
         book.note_thaw_problem(&id("a-test"), "first");
         book.note_thaw_problem(&id("b-test"), "second");
         assert_eq!(book.take_thaw_problem(&id("a-test")), None);
+    }
+
+    fn reason(text: &str) -> std::sync::Arc<str> {
+        std::sync::Arc::from(text)
+    }
+
+    fn reason_of(book: &ZoneBook, text: &str) -> Option<String> {
+        book.stopped
+            .lock()
+            .expect("the lock")
+            .get(&id(text))
+            .map(|found| found.to_string())
+    }
+
+    #[test]
+    fn stop_first_keeps_the_first_reason_and_stop_takes_the_later() {
+        let book = ZoneBook::default();
+        book.stop_first(&id("a-test"), &reason("first"));
+        book.stop_first(&id("a-test"), &reason("second"));
+        assert_eq!(reason_of(&book, "a-test").as_deref(), Some("first"));
+        book.stop(&id("a-test"), reason("third"));
+        assert_eq!(reason_of(&book, "a-test").as_deref(), Some("third"));
+    }
+
+    #[test]
+    fn stop_first_all_then_keeps_each_first_reason_and_runs_on_the_map() {
+        let book = ZoneBook::default();
+        book.stop(&id("a-test"), reason("old"));
+        let seen = book.stop_first_all_then(
+            [
+                (id("a-test"), reason("new")),
+                (id("b-test"), reason("one")),
+                (id("b-test"), reason("two")),
+            ],
+            |map| {
+                (
+                    map.get(&id("a-test")).map(ToString::to_string),
+                    map.get(&id("b-test")).map(ToString::to_string),
+                    map.len(),
+                )
+            },
+        );
+        assert_eq!(seen, (Some("old".into()), Some("one".into()), 2));
+    }
+
+    #[test]
+    fn stop_all_then_takes_the_later_reason_and_runs_on_the_map() {
+        let book = ZoneBook::default();
+        book.stop(&id("a-test"), reason("old"));
+        let seen = book.stop_all_then(
+            [
+                (id("a-test"), reason("new")),
+                (id("b-test"), reason("one")),
+                (id("b-test"), reason("two")),
+            ],
+            |map| {
+                (
+                    map.get(&id("a-test")).map(ToString::to_string),
+                    map.get(&id("b-test")).map(ToString::to_string),
+                )
+            },
+        );
+        assert_eq!(seen, (Some("new".into()), Some("two".into())));
+    }
+
+    #[test]
+    fn differ_and_differing_extend_keep_the_later_cause() {
+        let book = ZoneBook::default();
+        book.differ(&id("a-test"), reason("one"));
+        book.differing_extend([(id("a-test"), reason("two")), (id("b-test"), reason("x"))]);
+        let held = book.differing.lock().expect("the lock");
+        assert_eq!(held.get(&id("a-test")).map(|r| &**r), Some("two"));
+        assert_eq!(held.get(&id("b-test")).map(|r| &**r), Some("x"));
+    }
+
+    #[test]
+    fn forget_stops_except_drops_a_stop_and_its_cause_of_a_zone_not_held() {
+        let book = ZoneBook::default();
+        for name in ["a-test", "b-test"] {
+            book.stop(&id(name), reason("r"));
+            book.differ(&id(name), reason("d"));
+        }
+        book.forget_stops_except(&|zone| *zone == id("a-test"));
+        assert_eq!(reason_of(&book, "a-test").as_deref(), Some("r"));
+        assert_eq!(reason_of(&book, "b-test"), None);
+        let differing = book.differing.lock().expect("the lock");
+        assert!(differing.contains_key(&id("a-test")) && !differing.contains_key(&id("b-test")));
     }
 }

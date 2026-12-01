@@ -790,12 +790,7 @@ impl crate::command::Locked<'_> {
                 ),
             }
             // A stop that the process holds already keeps its reason, and its way out.
-            self.zone_book()
-                .stopped
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .entry(id.clone())
-                .or_insert_with(|| Arc::from(reason.as_str()));
+            self.zone_book().stop_first(id, &Arc::from(reason.as_str()));
         }
         if let Some(held) = self.witness_lock().as_mut() {
             for id in &gate.ended {

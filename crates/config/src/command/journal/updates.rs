@@ -2180,36 +2180,32 @@ impl crate::command::Locked<'_> {
                 self.set_head(id, *head);
             }
         }
-        let mut stopped = self
-            .zone_book()
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (id, reason) in &replay.stopped {
-            stopped.insert(id.clone(), Arc::clone(reason));
-        }
-        self.zone_book()
-            .differing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend(replay.differing.iter().cloned());
-        // The freezes as the journals of this generation say, which every operator's zone of it
-        // was read for, and no zone that this process holds stopped. The map is a cache of them
-        // for the triggers.
-        let mut frozen = self
-            .frozen
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        frozen.clear();
-        for (id, freeze) in &replay.frozen {
-            if !stopped.contains_key(id) {
-                frozen.insert(id.clone(), *freeze);
-            }
-        }
-        drop(frozen);
-        self.frozen_read
-            .store(true, std::sync::atomic::Ordering::Release);
-        drop(stopped);
+        self.zone_book().stop_all_then(
+            replay
+                .stopped
+                .iter()
+                .map(|(id, reason)| (id.clone(), Arc::clone(reason))),
+            |stopped| {
+                self.zone_book()
+                    .differing_extend(replay.differing.iter().cloned());
+                // The freezes as the journals of this generation say, which every operator's zone
+                // of it was read for, and no zone that this process holds stopped. The map is a
+                // cache of them for the triggers.
+                let mut frozen = self
+                    .frozen
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                frozen.clear();
+                for (id, freeze) in &replay.frozen {
+                    if !stopped.contains_key(id) {
+                        frozen.insert(id.clone(), *freeze);
+                    }
+                }
+                drop(frozen);
+                self.frozen_read
+                    .store(true, std::sync::atomic::Ordering::Release);
+            },
+        );
         for (id, _) in &replay.stopped {
             if let Some(Head::At { place, .. }) = self.head(id) {
                 self.set_head(id, Head::Unsettled { known: place });
@@ -2244,19 +2240,15 @@ impl crate::command::Locked<'_> {
         // move builds from what the generation serves (the serve gate).
         self.refresh_waits(snapshot);
         waits.extend(self.witness_waits_now(&snapshot.zones));
-        let mut stopped = self
-            .zone_book()
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (id, reason) in from_start.into_iter().chain(from_witness) {
-            stopped.entry(id).or_insert(reason);
-        }
-        let mut stops: Vec<(ZoneId, Arc<str>)> = stopped
-            .iter()
-            .map(|(id, reason)| (id.clone(), Arc::clone(reason)))
-            .collect();
-        drop(stopped);
+        let mut stops: Vec<(ZoneId, Arc<str>)> = self.zone_book().stop_first_all_then(
+            from_start.into_iter().chain(from_witness),
+            |stopped| {
+                stopped
+                    .iter()
+                    .map(|(id, reason)| (id.clone(), Arc::clone(reason)))
+                    .collect()
+            },
+        );
         // A spent history stops whichever zone serves its apex, by the apex and never by an id that
         // the process keeps, with the reason that the start gives.
         compose_spent(&mut stops, self.witness_spent_of(&snapshot.zones));
@@ -2288,17 +2280,7 @@ impl crate::command::Locked<'_> {
                 .iter()
                 .any(|zone| zone.origin() == Origin::Operator && zone.id() == id)
         };
-        self.zone_book()
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|id, _| held(id));
-        // The cause of a stop goes with the stop.
-        self.zone_book()
-            .differing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retain(|id, _| held(id));
+        self.zone_book().forget_stops_except(&held);
         self.at_files
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2517,15 +2499,13 @@ impl crate::command::Locked<'_> {
                 self.set_head(id, *head);
             }
         }
-        let mut stopped = self
-            .zone_book()
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (id, reason) in &replayed.stopped {
-            stopped.insert(id.clone(), Arc::from(reason.as_str()));
-        }
-        drop(stopped);
+        self.zone_book().stop_all_then(
+            replayed
+                .stopped
+                .iter()
+                .map(|(id, reason)| (id.clone(), Arc::from(reason.as_str()))),
+            |_| (),
+        );
         let mut at_files = self
             .at_files
             .lock()
@@ -3020,11 +3000,7 @@ impl crate::command::Locked<'_> {
     /// changes and marks the zone is refused with that reason, though the head of the zone no
     /// longer says what the file holds. Under the lock of the applier.
     pub(in crate::command) fn stop_for_difference(&self, id: &ZoneId, reason: &str) {
-        self.zone_book()
-            .differing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(id.clone(), Arc::from(reason));
+        self.zone_book().differ(id, Arc::from(reason));
         self.stop_zone(id, reason);
     }
 }

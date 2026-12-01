@@ -24,12 +24,7 @@ impl crate::command::Locked<'_> {
     pub(in crate::command) fn stop_at_start(&self, id: &zone::ZoneId, reason: &str) {
         let reason: Arc<str> = Arc::from(reason);
         tracing::error!(zone = %id, %reason, "the start stops the zone");
-        self.zone_book()
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(id.clone())
-            .or_insert_with(|| Arc::clone(&reason));
+        self.zone_book().stop_first(id, &reason);
         self.zone_book()
             .start_stops
             .lock()

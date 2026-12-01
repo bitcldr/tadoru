@@ -875,11 +875,7 @@ impl crate::command::Locked<'_> {
                     .as_str(),
                 );
                 tracing::error!(%zone, %reason, "the zone is stopped");
-                self.zone_book()
-                    .stopped
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(zone.clone(), std::sync::Arc::clone(&reason));
+                self.zone_book().stop(zone, std::sync::Arc::clone(&reason));
             }
         }
     }
