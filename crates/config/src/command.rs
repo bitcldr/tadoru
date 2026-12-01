@@ -361,6 +361,7 @@ mod builders;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod check_hook_tests;
 pub mod convert;
+pub mod copies;
 mod escapes;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

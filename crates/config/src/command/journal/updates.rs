@@ -465,6 +465,9 @@ pub(in crate::command) enum Writing<'a> {
     SerialMove,
     /// A `RecordExpiry`, which no policy reads and which has no row before its writes.
     RecordExpiry,
+    /// The set of the copy of a secondary zone, which no policy reads and which has no row. Its
+    /// zone is often stopped, with no copy or an expired one, or turned off.
+    Load,
 }
 
 impl Writing<'_> {
@@ -478,7 +481,9 @@ impl Writing<'_> {
     ) -> bool {
         match self {
             Writing::Command(command) => refused_by_policy(applying, zone, command, table),
-            Writing::RecordChange | Writing::SerialMove | Writing::RecordExpiry => false,
+            Writing::RecordChange | Writing::SerialMove | Writing::RecordExpiry | Writing::Load => {
+                false
+            }
         }
     }
 
@@ -487,7 +492,9 @@ impl Writing<'_> {
     fn recorded(self, control: &state::ControlStore) -> Result<bool, state::StoreError> {
         match self {
             Writing::Command(command) => control.get(&command.id).map(|row| row.is_some()),
-            Writing::RecordChange | Writing::SerialMove | Writing::RecordExpiry => Ok(false),
+            Writing::RecordChange | Writing::SerialMove | Writing::RecordExpiry | Writing::Load => {
+                Ok(false)
+            }
         }
     }
 }
@@ -1179,58 +1186,17 @@ impl ConfigManager {
     }
 
     /// The set of `published` with `zone` in place of its zone, checked across zones and across
-    /// files, with the held zones of `held`. A change of records makes no generation, so nothing
-    /// else runs these checks for it. A refusal of any of them is [`UpdateFailed::Refused`].
+    /// files, with the held zones of `held` ([`ConfigManager::set_with_held`]). A change of records
+    /// makes no generation, so nothing else runs these checks for it. A refusal of any of them is
+    /// [`UpdateFailed::Refused`].
     pub(in crate::command) fn set_with(
         &self,
         published: &Snapshot,
         held: Held,
         zone: zone::Zone,
     ) -> Result<zone::Zones, UpdateFailed> {
-        // Every check across the zones of a set, and every check across the files that a
-        // generation runs, on the set with the new zone in it: an update makes no generation, so
-        // nothing else runs them. A change that breaks one is refused. Review found an update that
-        // deleted the cut under a `[[forward]]` passing.
-        //
-        // A held zone whose journal replays counts with its replay too, as the check of the next
-        // generation reads it. The set published keeps the copy it serves. A refusal that the
-        // replays give without this update is none of the update's, and the set published
-        // decides then, as before. Review found an update that named a host of such a zone
-        // passing, and every later generation refused.
-        let refused =
-            |error: zone::ZoneError| UpdateFailed::refused(Rcode::REFUSED, error.to_string());
-        let check = |zones: &zone::Zones| {
-            crate::cross_file::check(
-                &self.roots.config.path,
-                &published.blocking,
-                &published.clients,
-                Some(&published.node),
-                &published.server,
-                zones,
-                &published.stubs,
-            )
-            .map_err(|error| UpdateFailed::refused(Rcode::REFUSED, error.to_string()))
-        };
-        let Held { replays, stops } = held;
-        let mut replayed: Vec<ZoneId> = replays.iter().map(|zone| zone.id().clone()).collect();
-        replayed.extend(stops.iter().map(|(id, _)| id.clone()));
-        // Each set comes from the one before and shares its zones: the replays and the stops, the
-        // update in it, then the zones served put back by their `Arc`. No zone is copied.
-        let base = (!replayed.is_empty())
-            .then(|| published.zones.with_stopped(&stops).with_zones(replays))
-            .and_then(Result::ok)
-            .filter(|base| check(base).is_ok());
-        let zones = match base {
-            Some(base) => {
-                let with = base.with_zone(zone).map_err(refused)?;
-                check(&with)?;
-                with.with_zones_from(&published.zones, &replayed)
-                    .map_err(refused)?
-            }
-            None => published.zones.with_zone(zone).map_err(refused)?,
-        };
-        check(&zones)?;
-        Ok(zones)
+        self.set_with_held(published, held, zone)
+            .map_err(|refused| UpdateFailed::refused(Rcode::REFUSED, refused.to_string()))
     }
 
     /// Steps 3 to 5 of an update, with the command already recorded. `held` is what
@@ -1589,16 +1555,18 @@ impl ConfigManager {
             return Ok(Held::default());
         };
         // The stop of a zone that waits for its `SerialMove` is the move's own.
-        let own = matches!(writing, Writing::SerialMove)
-            && served.stopped().is_some()
-            && self.witness_wait_of(updated).as_deref() == served.stopped();
+        // A load serves a zone that is stopped `unloaded` or `expired`.
+        let own = matches!(writing, Writing::Load)
+            || (matches!(writing, Writing::SerialMove)
+                && served.stopped().is_some()
+                && self.witness_wait_of(updated).as_deref() == served.stopped());
         if writing.refused(
             applying,
             served,
             published.server.zone_defaults().query_from(),
         ) || (served.stopped().is_some() && !own)
             || served.frozen().is_some()
-            || !served.enabled()
+            || (!served.enabled() && !matches!(writing, Writing::Load))
             || matches!(self.head(updated), Some(Head::Unsettled { .. }))
         {
             return Ok(Held::default());
@@ -1659,9 +1627,12 @@ impl ConfigManager {
                     .replays
                     .push(one.replayed.map_or(at_files, |(zone, _)| zone)),
                 Err(Stop::Failed(reason)) => {
+                    let again = match writing {
+                        Writing::Load => "The next try reads it again",
+                        _ => "The update can be submitted again",
+                    };
                     return Err(UpdateFailed::failed(format!(
-                        "the journal of zone {id} cannot be read: {reason}. The update can be \
-                         submitted again"
+                        "the journal of zone {id} cannot be read: {reason}. {again}"
                     )));
                 }
                 Err(Stop::Journal(reason) | Stop::Differs(reason)) => {
@@ -2295,6 +2266,8 @@ impl crate::command::Locked<'_> {
             .retain(held);
         // A wait of the serial witness goes with its zone, as a stop does.
         self.forget_gone_waits(snapshot);
+        // And the copy of a secondary that the revision no longer holds, or holds at another apex.
+        self.forget_gone_copies(snapshot);
     }
 }
 
@@ -4816,6 +4789,7 @@ impl OpenJournal {
 }
 
 mod barrier;
+pub(in crate::command) mod held_set;
 mod replay;
 mod scan;
 #[cfg_attr(not(debug_assertions), allow(dead_code, unused_imports))]

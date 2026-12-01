@@ -3,6 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::command::copies::HeldCopy;
 use crate::command::{record_times, view};
 
 /// The state of the journals of the zones behind the gate of the applier, which only a turn of the
@@ -31,6 +32,11 @@ pub(in crate::command) struct ZoneBook {
     /// Why the last append of a thaw failed, by its zone, for the answer of the thaw that made it
     /// (`command/zone_files/thaw.rs`). The hold of the thaw comes from the journal, not from this.
     thaw_problem: Mutex<Option<(zone::ZoneId, String)>>,
+    /// The last copy that each secondary zone loaded, with the deadline that it serves to, by its
+    /// zone, beside the zone of the set (`command/copies.rs`). The set holds the zone of the copy
+    /// where it serves, and the zone stopped where it expired, so an incremental transfer and a
+    /// check read the copy here.
+    copies: Mutex<std::collections::HashMap<zone::ZoneId, HeldCopy>>,
 }
 
 /// The zones that a process holds stopped, or stopped for a difference, with the reason.
@@ -151,6 +157,49 @@ impl ZoneBook {
             .take()
             .filter(|(failed, _)| failed == zone)
             .map(|(_, problem)| problem)
+    }
+}
+
+impl ZoneBook {
+    /// The copy of zone `id` that the book holds.
+    pub(in crate::command) fn held_copy(&self, id: &zone::ZoneId) -> Option<HeldCopy> {
+        self.held_copies().get(id).cloned()
+    }
+
+    /// Hold `held` as the copy of zone `id`, with the cell of the deadline of the copy that it
+    /// replaces, where one stands: the task shares that cell, and it takes the deadline of
+    /// `held`.
+    pub(in crate::command) fn keep_copy(&self, id: &zone::ZoneId, held: HeldCopy) {
+        let mut copies = self.held_copies();
+        let held = match copies.get(id) {
+            Some(before) => held.with_cell_of(before),
+            None => held,
+        };
+        copies.insert(id.clone(), held);
+    }
+
+    /// Keep the copy of each zone that `keep` names, and drop the others.
+    pub(in crate::command) fn retain_copies(
+        &self,
+        keep: impl Fn(&zone::ZoneId, &HeldCopy) -> bool,
+    ) {
+        self.held_copies().retain(|id, held| keep(id, held));
+    }
+
+    /// The octets that the copies hold ([`zone::copy::Copy::footprint`]).
+    pub(in crate::command) fn copies_footprint(&self) -> usize {
+        self.held_copies()
+            .values()
+            .map(|held| held.copy().footprint())
+            .fold(0, usize::saturating_add)
+    }
+
+    fn held_copies(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::HashMap<zone::ZoneId, HeldCopy>> {
+        self.copies
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 

@@ -27,6 +27,7 @@ use super::{CommandError, ConfigManager};
 
 pub(super) mod book;
 mod command;
+pub(super) mod copies;
 mod freeze;
 mod gate;
 mod generation;

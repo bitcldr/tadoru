@@ -1,0 +1,620 @@
+//! The load of the copy of a secondary zone under the lock of the applier.
+//!
+//! The task of a secondary writes the temporary file of a new copy first, outside the lock
+//! ([`zone_store::secondary_copies::stage`]), because a copy of many records takes time to sync.
+//! Then [`ZonesHandle::load_copy`] takes the lock and goes through these steps in order:
+//!
+//! 1. The zone is still the one that asked: the lock came before the deadline of the try, and the
+//!    revision in force holds a secondary at the id, at the apex of the copy, whose primaries name
+//!    the primary that gave it.
+//! 2. The serial witness judges the copy against the row of its apex. A copy is refused rather
+//!    than moved: its serial is its primary's.
+//! 3. The set of zones with the copy, built and checked with every rule of a set and of the files,
+//!    with its lists of differences. So the publish of step 7 cannot fail for a rule.
+//! 4. The rename of `secondary.zone` into place, and the sync of its directory.
+//! 5. `secondary.checked` for the serial of the copy.
+//! 6. The row of the witness, with its sync.
+//! 7. The publish of the set of step 3, and the copy in memory becomes the new copy.
+//!
+//! Where the zone in force serves the serial and the digest of the copy already, nothing loads:
+//! step 2 writes `secondary.checked` alone, and the try is a check that worked.
+//!
+//! A refusal at steps 1 to 3 writes nothing, and the temporary file goes. A failure at steps 4 to 6
+//! ends the load there, and the zone serves the copy before it, which its row covers. The copy
+//! comes before its row: a crash after the rename leaves a copy ahead of its row that nothing
+//! served, and the next start judges it ahead. No crash leaves a row ahead of the copy that a
+//! secondary, which never moves its serial, could not pass. A load writes no row of the ledger: a
+//! transfer is state of the node, and no command of the configuration.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::{Instant, SystemTime};
+
+use dns_proto::transfer::Difference;
+use dns_proto::{Name, Serial};
+use zone::copy::{Copy, CopyDeadline, CopyTimers};
+use zone::{ContentDigest, Origin, ZoneId, ZoneWarning};
+use zone_store::secondary_copies::{Checked, PlaceError, Staged};
+
+use crate::command::journal::updates::Writing;
+use crate::command::journal::updates::held_set::SetRefused;
+use crate::command::witness::copies::CopyJudged;
+use crate::command::witness::lists::PublishedAs;
+use crate::command::{ConfigManager, Locked, ZonesHandle};
+use crate::error::ConfigError;
+use crate::live::Snapshot;
+
+#[cfg(test)]
+pub(in crate::command) mod hooks;
+
+/// The reason of the stop of a secondary zone whose copy passed its deadline: it answers no name
+/// until a check of its primaries works or a new copy loads. The copy stays on the disk and in
+/// memory.
+pub const STOP_EXPIRED: &str = "expired";
+
+/// A copy that the task of a secondary loads ([`ZonesHandle::load_copy`]).
+#[derive(Debug)]
+pub struct CopyLoad {
+    pub id: ZoneId,
+    /// The copy, built by the rules of a copy from a whole transfer, or from the copy in memory
+    /// and the differences of an incremental one.
+    pub copy: Copy,
+    /// The text of the copy, written to its temporary file and synced.
+    pub staged: Staged,
+    /// The primary that gave the copy.
+    pub from: SocketAddr,
+    /// When the transfer ended.
+    pub transferred: SystemTime,
+    /// The deadline that the load sets, which the header of the staged text holds too.
+    pub expires: SystemTime,
+    pub transfer: CopyTransfer,
+    /// The deadline of the try. A load that takes the lock after it is [`LoadRefused::Late`].
+    pub deadline: Instant,
+}
+
+/// How the copy came.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopyTransfer {
+    /// A whole transfer: the publish takes the difference over every owner.
+    Whole,
+    /// An incremental transfer whose differences hold records at `owners`: the publish takes the
+    /// difference at those owners, as a journal command does.
+    Incremental { owners: Vec<Name<'static>> },
+}
+
+impl CopyTransfer {
+    /// The incremental transfer of `differences`, with the owner of each of their records, once.
+    pub fn incremental<'d>(differences: impl IntoIterator<Item = &'d Difference>) -> Self {
+        let mut owners: Vec<Name<'static>> = differences
+            .into_iter()
+            .flat_map(Difference::records)
+            .map(|record| record.name.clone())
+            .collect();
+        // In the order of the lowercased wire form, so each owner is once whatever its case.
+        owners.sort_by_cached_key(|owner| owner.wire().to_ascii_lowercase());
+        owners.dedup_by(|one, other| one.wire().eq_ignore_ascii_case(other.wire()));
+        Self::Incremental { owners }
+    }
+}
+
+/// What a load did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopyLoaded {
+    /// The copy serves at `serial`, with the warnings of its build and of the set, the first
+    /// [`Copy::MAX_WARNINGS`] of each.
+    Served {
+        serial: Serial,
+        warnings: Vec<ZoneWarning>,
+    },
+    /// The zone already serves the serial and the digest of the copy, so nothing loaded: the try
+    /// is a check that worked, and `secondary.checked` holds it.
+    Current { serial: Serial },
+}
+
+/// Why a primary that a revision no longer names, or a zone that is gone, takes no copy.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CopyGone {
+    /// The revision in force holds no secondary zone at the id.
+    #[error("the revision in force holds no secondary zone {0}")]
+    Zone(ZoneId),
+    /// The secondary of the revision answers for another name than the copy.
+    #[error("secondary zone {id} answers for {apex} now, and the copy is of {copy}")]
+    Apex {
+        id: ZoneId,
+        apex: Name<'static>,
+        copy: Name<'static>,
+    },
+    /// The primaries of the revision no longer name the primary that gave the copy.
+    #[error("the primaries of secondary zone {id} no longer name {from}, which gave the copy")]
+    Primary { id: ZoneId, from: SocketAddr },
+}
+
+/// Why a copy did not load. A refusal at steps 1 to 3 writes nothing. A failure at steps 4 to 6
+/// ends the load there, and the zone serves the copy before it.
+#[derive(Debug, thiserror::Error)]
+pub enum LoadRefused {
+    /// The applier is closed for a stop of the server.
+    #[error("the server is stopping, so the copy does not load")]
+    Stopping,
+    /// The load took the lock of the applier after the deadline of its try.
+    #[error("the load waited for the lock past the deadline of its try, so the copy does not load")]
+    Late,
+    /// A revision took the zone away, or changed it, while the copy came.
+    #[error("{0}, so the copy does not load")]
+    Gone(CopyGone),
+    /// The serial of the row, with other records. The primary changed its zone and kept its
+    /// serial.
+    #[error(
+        "the copy holds serial {serial}, which this server served with other records. The \
+         primary changed its zone and kept its serial: it must move its serial ahead"
+    )]
+    SameSerial { serial: Serial },
+    /// A serial behind the row, or 2^31 from it.
+    #[error(
+        "the copy holds serial {serial}, behind the serial {witness} that this server served. \
+         The primary went back: it must move its serial past {witness}, or the serial witness \
+         is reset"
+    )]
+    Behind { serial: Serial, witness: Serial },
+    /// A stop of the serial witness at the apex, which the reason names with its way out.
+    #[error("{reason}")]
+    Witness { reason: String },
+    /// The set of zones with the copy breaks a rule of a set.
+    #[error("the set of zones with the copy is refused: {0}")]
+    Set(zone::ZoneError),
+    /// The set of zones with the copy breaks a rule across the files of the configuration.
+    #[error("the set of zones with the copy is refused: {0}")]
+    Files(ConfigError),
+    /// The revision in force does not read.
+    #[error("the revision in force does not read: {0}")]
+    Revision(crate::command::CommandError),
+    /// A held zone, whose journal the set reads as the next generation does, did not read.
+    #[error("a held zone did not read, so the copy does not load: {0}")]
+    Held(crate::command::UpdateFailed),
+    /// Step 4: the rename of the copy into place, or the sync of its directory.
+    #[error("the copy could not be put in place: {0}")]
+    Source(PlaceError),
+    /// Step 5: the write of `secondary.checked`.
+    #[error("the check of the copy could not be written: {0}")]
+    Check(PlaceError),
+    /// Step 6: the write of the row of the serial witness.
+    #[error("the serial witness could not be written: {0}")]
+    Row(state::StoreError),
+}
+
+/// The copy of a secondary that the applier holds, with the deadline that it serves to, which the
+/// task of the zone shares, and the primary that gave it.
+#[derive(Debug, Clone)]
+pub struct HeldCopy {
+    copy: Arc<Copy>,
+    /// The digest of the zone of the copy, which its load computed.
+    digest: ContentDigest,
+    deadline: CopyDeadline,
+    from: SocketAddr,
+}
+
+impl HeldCopy {
+    pub fn copy(&self) -> &Arc<Copy> {
+        &self.copy
+    }
+
+    /// The digest of the zone of the copy.
+    pub fn digest(&self) -> ContentDigest {
+        self.digest
+    }
+
+    pub fn deadline(&self) -> &CopyDeadline {
+        &self.deadline
+    }
+
+    /// The primary that gave the copy.
+    pub fn from(&self) -> SocketAddr {
+        self.from
+    }
+
+    /// This copy with the cell of the deadline of `before`, which takes the deadline of this one.
+    pub(in crate::command) fn with_cell_of(self, before: &HeldCopy) -> Self {
+        before.deadline.set(self.deadline.at());
+        Self {
+            deadline: before.deadline.clone(),
+            ..self
+        }
+    }
+}
+
+/// How a load ended inside the lock.
+pub(in crate::command) enum Ended {
+    Refused(LoadRefused),
+    /// A test stopped the load after a step, as a crash there does.
+    #[cfg(test)]
+    Crashed,
+}
+
+impl From<LoadRefused> for Ended {
+    fn from(refused: LoadRefused) -> Self {
+        Self::Refused(refused)
+    }
+}
+
+impl ZonesHandle<'_> {
+    /// Load `load`, the new copy of a secondary zone, at `now`, in the order of the module
+    /// documentation, under the lock of the applier. It waits for the lock, so the try that asked
+    /// waits for the load to its end.
+    ///
+    /// # Errors
+    ///
+    /// The step that refused or failed. Each leaves the zone serving the copy before the load.
+    pub fn load_copy(self, load: CopyLoad, now: i64) -> Result<CopyLoaded, LoadRefused> {
+        match self.manager.load_copy_ended(load, now) {
+            Ok(loaded) => Ok(loaded),
+            Err(Ended::Refused(refused)) => Err(refused),
+            #[cfg(test)]
+            Err(Ended::Crashed) => Err(LoadRefused::Stopping),
+        }
+    }
+
+    /// The copy of zone `id` that the applier holds, with its deadline, or `None` where it holds
+    /// none or the applier is closed.
+    pub fn held_copy(self, id: &ZoneId) -> Option<HeldCopy> {
+        let applying = self.manager.hold_applying().ok()?;
+        applying.locked().held_copy(id)
+    }
+
+    /// The octets that the copies in memory hold ([`Copy::footprint`]): each the zone that it
+    /// serves and the records as its primary sent them.
+    pub fn copies_footprint(self) -> usize {
+        match self.manager.hold_applying() {
+            Ok(applying) => applying.locked().zone_book().copies_footprint(),
+            Err(_) => 0,
+        }
+    }
+}
+
+impl ConfigManager {
+    /// The steps of [`ZonesHandle::load_copy`], with the crash of a test.
+    pub(in crate::command) fn load_copy_ended(
+        &self,
+        load: CopyLoad,
+        now: i64,
+    ) -> Result<CopyLoaded, Ended> {
+        let id = &load.id;
+        // Before the lock, the zone of the copy with the values of the zone in force, and its
+        // digest, which cost a pass over the copy. Under the lock the values are set again, as a
+        // revision can land between, and the digest holds: no value of `zone.toml` is part of it.
+        let early = self.live.as_ref().map(|live| live.snapshot());
+        let zone = match &early {
+            Some(early) => with_served_overrides(early, id, load.copy.zone().clone()),
+            None => load.copy.zone().clone(),
+        };
+        let digest = zone.digest();
+        let serial = load.copy.zone().soa().serial;
+        let early_serving = early
+            .as_deref()
+            .and_then(|early| answering_at(early, id, serial))
+            .map(zone::Zone::digest);
+        #[cfg(test)]
+        hooks::before_lock(self);
+        let applying = self.hold_applying().map_err(|_| LoadRefused::Stopping)?;
+        let locked = applying.locked();
+        // Step 1: the zone is still the one that asked.
+        if Instant::now() >= load.deadline {
+            return Err(LoadRefused::Late.into());
+        }
+        let Some(live) = &self.live else {
+            return Err(LoadRefused::Gone(CopyGone::Zone(id.clone())).into());
+        };
+        let published = live.snapshot();
+        let secondary = locked.asks(&published, id, load.copy.zone().apex(), load.from)?;
+        let zone = with_served_overrides(&published, id, zone);
+        // Step 2: the serial witness judges the copy. The row covers the expire of the copy after
+        // the clamps, and the deadline that the load sets too.
+        let expire =
+            expire_of(&secondary, &zone).max(seconds_until(load.transferred, load.expires));
+        let judged = locked.judge_copy(&zone, digest, expire, now)?;
+        let serving = serving_under_lock(&published, early.as_deref(), early_serving, id, serial);
+        let row = match judged {
+            CopyJudged::Same { expire } if serving == Some(digest) => {
+                // The row first, then the check, as a load writes them.
+                if let Some(row) = &expire {
+                    locked.write_copy_row(id, row).map_err(LoadRefused::Row)?;
+                }
+                let check = Checked::new(serial, load.transferred, load.expires, load.from);
+                zone_store::secondary_copies::write_checked(&self.roots.state.path, id, &check)
+                    .map_err(LoadRefused::Check)?;
+                locked.keep_copy(id, Arc::new(load.copy), digest, load.expires, load.from);
+                return Ok(CopyLoaded::Current { serial });
+            }
+            // The zone in force serves the serial with other records than its row names, and one
+            // serial never names two contents.
+            CopyJudged::Same { .. } if serving.is_some() => {
+                return Err(LoadRefused::SameSerial { serial }.into());
+            }
+            CopyJudged::Same { expire } => expire,
+            // The zone in force serves the serial with other records, which a row that cannot
+            // compare digests holds no word of: one serial never names two contents.
+            CopyJudged::Row(row)
+                if row.adopts() && serving.is_some_and(|served| served != digest) =>
+            {
+                return Err(LoadRefused::SameSerial { serial }.into());
+            }
+            CopyJudged::Row(row) => Some(row),
+            CopyJudged::Unjudged => None,
+        };
+        // Step 3: the set with the copy, checked with the held zones as the next generation reads
+        // them, with its lists.
+        let held = self
+            .held_replays(&applying, Writing::Load, id)
+            .map_err(LoadRefused::Held)?;
+        let zones = self
+            .set_with_held(&published, held, zone)
+            .map_err(set_refused)?;
+        let mut warnings: Vec<ZoneWarning> = load.copy.zone().warnings().to_vec();
+        warnings.extend(zones.copy_warnings(id));
+        let base = served_zone(&published, id);
+        let (zones, emptied) = match (&load.transfer, base) {
+            (CopyTransfer::Incremental { owners }, Some(base)) => {
+                locked.listed(zones, PublishedAs::Copy { id, base, owners })
+            }
+            _ => locked.listed(zones, PublishedAs::Generation),
+        };
+        // Step 4: the source.
+        #[cfg(test)]
+        hooks::fail_at(hooks::Step::Source).map_err(LoadRefused::Source)?;
+        load.staged.install().map_err(LoadRefused::Source)?;
+        #[cfg(test)]
+        if hooks::crashes_after(hooks::Step::Source) {
+            return Err(Ended::Crashed);
+        }
+        // Step 5: the check.
+        let check = Checked::new(serial, load.transferred, load.expires, load.from);
+        #[cfg(test)]
+        hooks::fail_at(hooks::Step::Check).map_err(LoadRefused::Check)?;
+        zone_store::secondary_copies::write_checked(&self.roots.state.path, id, &check)
+            .map_err(LoadRefused::Check)?;
+        #[cfg(test)]
+        if hooks::crashes_after(hooks::Step::Check) {
+            return Err(Ended::Crashed);
+        }
+        // Step 6: the row.
+        if let Some(row) = &row {
+            locked.write_copy_row(id, row).map_err(LoadRefused::Row)?;
+        }
+        #[cfg(test)]
+        if hooks::crashes_after(hooks::Step::Row) {
+            return Err(Ended::Crashed);
+        }
+        // Step 7: the publish.
+        locked.publish_copy_zones(zones);
+        locked.keep_copy(id, Arc::new(load.copy), digest, load.expires, load.from);
+        emptied.log(locked);
+        tracing::info!(
+            zone = %id,
+            serial = serial.value(),
+            from = %load.from,
+            warnings = warnings.len(),
+            "a secondary zone loaded a new copy"
+        );
+        for warning in &warnings {
+            tracing::warn!(zone = %id, %warning, "a warning of the copy of a secondary zone");
+        }
+        Ok(CopyLoaded::Served { serial, warnings })
+    }
+
+    /// The secondary zone `id` of the revision of `published`, with its primaries and the bounds
+    /// of its timers, from its `zone.toml` and the `[zones]` of that revision, or `None` where the
+    /// revision holds no secondary at the id.
+    fn secondary_of(
+        &self,
+        published: &Snapshot,
+        id: &ZoneId,
+    ) -> Result<Option<crate::zones::SecondaryZone>, LoadRefused> {
+        let meta = std::path::Path::new(crate::zones::DIR)
+            .join(id.as_str())
+            .join(crate::zones::META);
+        let Some(bytes) = self
+            .file_of(published.revision, &meta)
+            .map_err(LoadRefused::Revision)?
+        else {
+            return Ok(None);
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let mut parts = BTreeMap::new();
+        parts.insert(
+            id.clone(),
+            crate::zones::Parts {
+                meta: Some(text),
+                records: None,
+                included: BTreeMap::new(),
+            },
+        );
+        let found = crate::zones::secondaries_in(
+            &self.roots.config.path,
+            &parts,
+            published.server.zone_defaults(),
+        )
+        .map_err(LoadRefused::Files)?;
+        Ok(found.into_iter().find(|secondary| secondary.id() == id))
+    }
+}
+
+impl Locked<'_> {
+    /// The secondary `id` of the revision of `published`, where it still asks for a copy at `apex`
+    /// from `from`: a secondary at its id and at that apex, whose primaries name `from`. Where the
+    /// revision holds no secondary at the id, or holds it at another apex than the copy that the
+    /// book holds, the book drops that copy ([`Locked::forget_gone_copies`]).
+    ///
+    /// # Errors
+    ///
+    /// [`LoadRefused::Gone`] where it does not ask, and the read of the revision that failed.
+    fn asks(
+        &self,
+        published: &Snapshot,
+        id: &ZoneId,
+        apex: &Name<'static>,
+        from: SocketAddr,
+    ) -> Result<crate::zones::SecondaryZone, LoadRefused> {
+        let found = match published.secondaries.contains(id) {
+            true => self.secondary_of(published, id)?,
+            false => None,
+        };
+        let Some(secondary) = found else {
+            self.forget_gone_copy(published, id);
+            return Err(LoadRefused::Gone(CopyGone::Zone(id.clone())));
+        };
+        if !secondary.apex().wire().eq_ignore_ascii_case(apex.wire()) {
+            self.forget_gone_copy(published, id);
+            return Err(LoadRefused::Gone(CopyGone::Apex {
+                id: id.clone(),
+                apex: secondary.apex().clone(),
+                copy: apex.clone(),
+            }));
+        }
+        if !secondary.primaries().iter().any(|primary| *primary == from) {
+            return Err(LoadRefused::Gone(CopyGone::Primary {
+                id: id.clone(),
+                from,
+            }));
+        }
+        Ok(secondary)
+    }
+
+    /// Drop the copy of each secondary that `snapshot`, a revision just published, no longer
+    /// holds, or holds at another apex, so a zone made again at the id never takes it.
+    pub(in crate::command) fn forget_gone_copies(&self, snapshot: &Snapshot) {
+        self.zone_book()
+            .retain_copies(|id, held| still_held(snapshot, id, held));
+    }
+
+    /// [`Locked::forget_gone_copies`] for zone `id` alone.
+    fn forget_gone_copy(&self, snapshot: &Snapshot, id: &ZoneId) {
+        self.zone_book()
+            .retain_copies(|held_id, held| held_id != id || still_held(snapshot, held_id, held));
+    }
+
+    /// The copy of zone `id` that the book holds.
+    fn held_copy(&self, id: &ZoneId) -> Option<HeldCopy> {
+        self.zone_book().held_copy(id)
+    }
+
+    /// Hold `copy`, whose zone has the digest `digest`, as the copy of zone `id`, which `from`
+    /// gave, serving to `expires`.
+    fn keep_copy(
+        &self,
+        id: &ZoneId,
+        copy: Arc<Copy>,
+        digest: ContentDigest,
+        expires: SystemTime,
+        from: SocketAddr,
+    ) {
+        let held = HeldCopy {
+            copy,
+            digest,
+            deadline: CopyDeadline::new(expires),
+            from,
+        };
+        self.zone_book().keep_copy(id, held);
+    }
+
+    /// Publish `zones`, the set with a copy or with a copy stopped, through the hook of the zones.
+    /// The revision stays, and the readers of a new revision do not wake.
+    fn publish_copy_zones(&self, zones: zone::Zones) {
+        if let Some(live) = &self.live {
+            live.publish_zones(Arc::new(zones), |zones| {
+                if let Some(commit) = &self.zones_commit {
+                    commit.commit_zones(zones);
+                }
+            });
+        }
+    }
+}
+
+/// Whether `snapshot` still holds `held` as the copy of secondary `id`: a secondary at its id, at
+/// the apex of the copy.
+fn still_held(snapshot: &Snapshot, id: &ZoneId, held: &HeldCopy) -> bool {
+    snapshot.secondaries.contains(id)
+        && served_zone(snapshot, id).is_some_and(|zone| {
+            zone.apex()
+                .wire()
+                .eq_ignore_ascii_case(held.copy.zone().apex().wire())
+        })
+}
+
+/// The operator's zone `id` that `published` serves.
+fn served_zone<'s>(published: &'s Snapshot, id: &ZoneId) -> Option<&'s zone::Zone> {
+    published
+        .zones
+        .iter()
+        .find(|zone| zone.origin() == Origin::Operator && zone.id() == id)
+}
+
+/// `zone`, the zone of a copy, with what the revision of `published` sets on the zone at its id:
+/// its policy, whether it is on, and the values of its `zone.toml`, such as `query_from` and
+/// `notify`.
+fn with_served_overrides(published: &Snapshot, id: &ZoneId, zone: zone::Zone) -> zone::Zone {
+    match served_zone(published, id) {
+        Some(served) => zone
+            .with_policy(served.policy().cloned())
+            .with_enabled(served.enabled())
+            .with_overrides(served.overrides().clone()),
+        None => zone,
+    }
+}
+
+/// The zone `id` that `published` serves, where it answers at `serial`: not stopped, with an SOA
+/// of its own at that serial.
+fn answering_at<'s>(
+    published: &'s Snapshot,
+    id: &ZoneId,
+    serial: Serial,
+) -> Option<&'s zone::Zone> {
+    served_zone(published, id)
+        .filter(|served| served.stopped().is_none())
+        .filter(|served| served.held_soa().is_some_and(|soa| soa.serial == serial))
+}
+
+/// The digest of the zone `id` that `published`, the set in force under the lock, serves where it
+/// answers at `serial`. `early_digest` is the digest of the zone that `early`, the set read before
+/// the lock, served, which holds where both sets hold the very same zone: `early` keeps it alive,
+/// so its place is not another zone's. Else the digest costs a pass over the zone under the lock.
+fn serving_under_lock(
+    published: &Snapshot,
+    early: Option<&Snapshot>,
+    early_digest: Option<ContentDigest>,
+    id: &ZoneId,
+    serial: Serial,
+) -> Option<ContentDigest> {
+    let served = answering_at(published, id, serial)?;
+    let before = early.and_then(|early| answering_at(early, id, serial));
+    if before.is_some_and(|before| std::ptr::eq(before, served)) {
+        return early_digest;
+    }
+    #[cfg(test)]
+    hooks::digest_under_lock();
+    Some(served.digest())
+}
+
+/// The whole seconds from `from` to `to`, rounded up, at most `u32::MAX`, and 0 where `to` is not
+/// after `from`: the expire that a deadline at `to` needs from `from`.
+fn seconds_until(from: SystemTime, to: SystemTime) -> u32 {
+    let span = to.duration_since(from).unwrap_or_default();
+    let seconds = span.as_secs() + u64::from(span.subsec_nanos() > 0);
+    u32::try_from(seconds).unwrap_or(u32::MAX)
+}
+
+/// The refusal of a load for the refusal of its set.
+fn set_refused(refused: SetRefused) -> LoadRefused {
+    match refused {
+        SetRefused::Zones(error) => LoadRefused::Set(error),
+        SetRefused::Files(error) => LoadRefused::Files(error),
+    }
+}
+
+/// E, the expire of the SOA of `zone` after the clamps of the bounds of `secondary`, in seconds:
+/// the largest EXPIRE that this server tells its own secondaries.
+fn expire_of(secondary: &crate::zones::SecondaryZone, zone: &zone::Zone) -> u32 {
+    let expire = CopyTimers::of(zone.soa(), secondary.bounds())
+        .expire()
+        .as_secs();
+    u32::try_from(expire).unwrap_or(u32::MAX)
+}

@@ -65,12 +65,20 @@ pub(in crate::command) enum PublishedAs<'a> {
     /// (`Fresh::Move`), whose middle serials never served, or the lift of a wait
     /// (`Fresh::ServedNothing`), whose zone was stopped before it.
     Fresh { id: &'a ZoneId, fresh: Fresh },
+    /// The load of an incremental copy of the secondary `id`: `base` is the zone that the copy
+    /// before it served, and `owners` are the owners of the differences of its transfer, which
+    /// the publish walks as it walks those of a journal command.
+    Copy {
+        id: &'a ZoneId,
+        base: &'a Zone,
+        owners: &'a [Name<'static>],
+    },
 }
 
 #[cfg(test)]
 thread_local! {
-    /// How many times this thread built the owners of a change for a publish, so a test holds that
-    /// a manager that keeps no list builds none.
+    /// How many times this thread built the owners of a change or of a copy for a publish, so a
+    /// test holds that a manager that keeps no list builds none, and that a copy walks its owners.
     pub(in crate::command) static OWNERS_BUILT: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
@@ -90,7 +98,7 @@ impl PublishedAs<'_> {
     /// put it back from the set that serves, such as `Zones::with_zones_from`, dropped its list.
     fn of<'o>(&self, zone: &Zone, before: &Zones, owners: &'o [Name<'static>]) -> Publish<'o> {
         match *self {
-            Self::Journal { id, base, .. } if zone.id() == id => {
+            Self::Journal { id, base, .. } | Self::Copy { id, base, .. } if zone.id() == id => {
                 let serves_base = before.iter().any(|held| {
                     held.origin() == Origin::Operator && held.id() == id && std::ptr::eq(held, base)
                 });
@@ -100,7 +108,9 @@ impl PublishedAs<'_> {
                 }
             }
             Self::Fresh { id, fresh } if zone.id() == id => Publish::Fresh(fresh),
-            Self::Journal { .. } | Self::Fresh { .. } | Self::Generation => Publish::Generation,
+            Self::Journal { .. } | Self::Copy { .. } | Self::Fresh { .. } | Self::Generation => {
+                Publish::Generation
+            }
             Self::Start => Publish::Fresh(Fresh::Start),
         }
     }
@@ -113,6 +123,11 @@ impl PublishedAs<'_> {
                 #[cfg(test)]
                 OWNERS_BUILT.with(|count| count.set(count.get() + 1));
                 change.owners()
+            }
+            Self::Copy { owners, .. } => {
+                #[cfg(test)]
+                OWNERS_BUILT.with(|count| count.set(count.get() + 1));
+                owners.to_vec()
             }
             Self::Generation | Self::Start | Self::Fresh { .. } => Vec::new(),
         }

@@ -100,6 +100,10 @@ pub use command::{
 };
 // The change of the kind of a zone, which the routes of the API send.
 pub use command::convert::{ConvertLists, ConvertZone, Target, convert_lists};
+// The load of the copy of a secondary zone, which the task of a secondary calls.
+pub use command::copies::{
+    CopyGone, CopyLoad, CopyLoaded, CopyTransfer, HeldCopy, LoadRefused, STOP_EXPIRED,
+};
 pub use command::{
     FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoreStage, RestoredRow, RunningKind,
     WitnessHereKind, WitnessPreflight, WitnessRestore, WitnessRestoreError, WitnessRestoreRefused,

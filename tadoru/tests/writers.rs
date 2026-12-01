@@ -1,10 +1,17 @@
 //! Which crate can name each write of the files of the zones.
 //!
-//! `zone-store` holds the journal of each zone, `stub.zone` and `aging.clock`, and the rule of the
-//! state root says who calls its writes. `config` calls every write of a journal, under its gate or
+//! `zone-store` holds the journal of each zone, `stub.zone`, `aging.clock`, and the copy of a
+//! secondary with its check, `secondary.zone` and `secondary.checked`, and the rule of the state
+//! root says who calls its writes. `config` calls every write of a journal, under its gate or
 //! with the server stopped. Outside `config` and `zone-store` a file can name only the listed reads
 //! of the journal, and the one hook that fails the next new journal, in the listed tests. The refresh task of `tasks` writes `stub.zone`, and the zone clock writes
-//! `aging.clock`, which the binary also resumes with the server stopped.
+//! `aging.clock`, which the binary also resumes with the server stopped. The refresh task of a
+//! secondary stages the temporary file of a copy and deletes the files of a zone that stops being a
+//! secondary. The load and the check of a copy in `config` write `secondary.checked` under the lock
+//! of the applier, and rename the staged copy into place through the value that the stage gave,
+//! which no name marks. The start of `config` moves a copy that does not read aside, deletes the
+//! temporary files that a crash left, and deletes the files of the zones that are no longer
+//! secondaries.
 //!
 //! The test reads every Rust file of `crates/`, `tadoru/` and `xtask/`, with its comments and the
 //! text of its strings blanked, and expands each path that starts at `zone_store`, with its braces.
@@ -12,13 +19,15 @@
 //!
 //! - it is in a file outside `crates/config/` and `crates/zone-store/`, and it names a part of the
 //!   journal that `JOURNAL_READS` does not list;
-//! - it names a write of `stub.zone` or of `aging.clock` in a file that no entry of `WRITES` lets;
+//! - it names a write of `stub.zone`, of `aging.clock`, of `secondary.zone` or of
+//!   `secondary.checked` in a file that no entry of `WRITES` lets;
 //! - it names a module of the crate alone, a glob, the crate alone, or the crate under another name
 //!   (`zone_store as`), because each lets a later line name a write that the scan cannot see;
 //! - it names a module of the crate that no rule covers;
 //! - it is a `pub use` or a `pub type` of an item of the crate, which puts the item at a public path
 //!   that no `zone_store` token marks, unless `PUB_USES` lists it with a reason;
-//! - it is in `config` and names `journal`, `zone_clock` or `learned_stubs` through `crate::`,
+//! - it is in `config` and names `journal`, `zone_clock`, `learned_stubs` or `secondary_copies`
+//!   through `crate::`,
 //!   `super::`, `self::` or at the start of a path, which would be an alias of the crate.
 //!
 //! A private `use` of a write stays visible to the child modules of its file, so a place of `WRITES` is a
@@ -89,8 +98,9 @@ const PUB_USES: &[(&str, &str, &str)] = &[
 /// modes of a file, the folder of the zones, and the names of the metrics.
 const FREE: [&str; 4] = ["CONFIG_FILE_MODE", "DIRECTORY_MODE", "zones", "telemetry"];
 
-/// A write of `stub.zone` or of `aging.clock`: the module, the item, and each place that may name
-/// it as the start of a path of a file, with its reason. The path of a place ends with a directory
+/// A write of `stub.zone`, of `aging.clock`, of `secondary.zone` or of `secondary.checked`: the
+/// module, the item, and each place that may name it as the start of a path of a file, with its
+/// reason. The path of a place ends with a directory
 /// slash or is a file.
 type Write = (
     &'static str,
@@ -153,6 +163,48 @@ const WRITES: &[Write] = &[
         "zone_clock",
         "write",
         &[], // no crate outside the owners: the clock writes the file through its own methods
+    ),
+    (
+        "secondary_copies",
+        "stage",
+        &[(
+            "crates/config/src/command/witness/tests/copies.rs",
+            "a fixture: the temporary file of a copy that a load takes, as the refresh task stages it",
+        )],
+    ),
+    (
+        "secondary_copies",
+        "write_checked",
+        &[(
+            "crates/config/src/command/copies.rs",
+            "the load of a copy under the lock of the applier, which writes its check",
+        )],
+    ),
+    (
+        "secondary_copies",
+        "set_aside",
+        &[(
+            "crates/config/src/command/witness/tests/copies.rs",
+            "a fixture: a copy moved aside to `secondary.zone.damaged`, as a start moves it",
+        )],
+    ),
+    (
+        "secondary_copies",
+        "remove",
+        &[(
+            "crates/config/src/command/witness/tests/copies.rs",
+            "a fixture: the files of a copy deleted, as a restore deletes them",
+        )],
+    ),
+    (
+        "secondary_copies",
+        "remove_strays",
+        &[], // no caller yet: the start of `config` deletes the temporary files that a crash left
+    ),
+    (
+        "secondary_copies",
+        "remove_all_but",
+        &[], // no caller yet: the start of `config` deletes the files of the zones gone
     ),
     (
         "zone_clock",
@@ -588,7 +640,7 @@ fn publics(code: &str) -> Vec<(&'static str, Vec<String>)> {
 
 /// The module names of `zone-store` that `config` once held as aliases, and that no path of it
 /// may start with now.
-const MODULES: [&str; 3] = ["journal", "zone_clock", "learned_stubs"];
+const MODULES: [&str; 4] = ["journal", "zone_clock", "learned_stubs", "secondary_copies"];
 
 /// Whether the group that holds the token at `at` has `crate`, `super` or `self` as its root, or has
 /// no root, as a block or `use {..}` does. A group of another root, as `zone::{journal::Header}`,
@@ -744,7 +796,10 @@ fn faults(shown: &str, source: &str, used: &mut BTreeSet<(usize, usize)>) -> Vec
             [module, item, ..] if module == "journal" && JOURNAL_READS.contains(&item.as_str()) => {
             }
             [module, ..]
-                if module == "journal" || module == "learned_stubs" || module == "zone_clock" =>
+                if module == "journal"
+                    || module == "learned_stubs"
+                    || module == "zone_clock"
+                    || module == "secondary_copies" =>
             {
                 let named = writes_named(&path);
                 if named.is_empty() && module == "journal" {
@@ -940,7 +995,7 @@ fn only_the_listed_crates_take_zone_store() {
 #[test]
 fn a_source_that_breaks_the_rule_fails() {
     let place = "crates/state/src/thing.rs";
-    let fixtures: [(&str, &str, &str); 24] = [
+    let fixtures: [(&str, &str, &str); 30] = [
         (
             "a write of the journal",
             "fn f() { zone_store::journal::Journal::create(); }",
@@ -1057,6 +1112,36 @@ fn a_source_that_breaks_the_rule_fails() {
             "use zone_store::chain::Thing;",
             "no rule covers",
         ),
+        (
+            "a stage of a copy",
+            "fn f() { zone_store::secondary_copies::stage(a, b, c, d, e, f); }",
+            "names the write `stage`",
+        ),
+        (
+            "a write of a check of a copy in a group",
+            "use zone_store::secondary_copies::{Checked, write_checked};",
+            "names the write `write_checked`",
+        ),
+        (
+            "a clear of the copies of the zones gone",
+            "use zone_store::secondary_copies::{path, remove_all_but};",
+            "names the write `remove_all_but`",
+        ),
+        (
+            "a move aside of a copy",
+            "fn f() { zone_store::secondary_copies::set_aside(a, b); }",
+            "names the write `set_aside`",
+        ),
+        (
+            "a deletion of the files of a copy",
+            "fn f() { zone_store::secondary_copies::remove(a, b); }",
+            "names the write `remove`",
+        ),
+        (
+            "a deletion of the temporary files of a copy in a group",
+            "use zone_store::secondary_copies::{read, remove_strays};",
+            "names the write `remove_strays`",
+        ),
     ];
     for (what, source, why) in fixtures {
         let found = faults(place, source, &mut BTreeSet::new());
@@ -1077,6 +1162,7 @@ fn a_source_that_keeps_the_rule_passes() {
         "use zone_store::journal::{FILE, FrozenJournal, frozen_zones};",
         "fn f() { zone_store::learned_stubs::read(a, b); zone_store::learned_stubs::path(a, b); }",
         "use zone_store::zone_clock::{ClockSnapshot, Reading, SharedClock, read};",
+        "use zone_store::secondary_copies::{Checked, PlaceError, Staged, checked_path, path, read};",
         "fn f() { let p = zone_store::zones::DIR; zone_store::telemetry::ZONE_CLOCK_HELD; }",
         "// zone_store::journal::Journal::create() is for config\nfn f() {}",
         "/// zone_store::learned_stubs::write\nfn f() {}",
@@ -1103,6 +1189,32 @@ fn a_place_of_the_list_lets_only_its_own_write() {
     assert!(!faults("tadoru/src/main2.rs", source, &mut BTreeSet::new()).is_empty());
     let clear = "use zone_store::learned_stubs::remove_all_but;";
     assert!(!faults("tadoru/src/main.rs", clear, &mut BTreeSet::new()).is_empty());
+    let checked = "fn f() { zone_store::secondary_copies::write_checked(a, b, c); }";
+    assert!(
+        faults(
+            "crates/config/src/command/copies.rs",
+            checked,
+            &mut BTreeSet::new()
+        )
+        .is_empty()
+    );
+    let stage = "fn f() { zone_store::secondary_copies::stage(a, b, c, d, e, f); }";
+    assert!(
+        !faults(
+            "crates/config/src/command/copies.rs",
+            stage,
+            &mut BTreeSet::new()
+        )
+        .is_empty()
+    );
+    assert!(
+        !faults(
+            "crates/tasks/src/secondary.rs",
+            checked,
+            &mut BTreeSet::new()
+        )
+        .is_empty()
+    );
     let clock = "use zone_store::zone_clock::resume_stopped;";
     assert!(faults("tadoru/src/cli/zone.rs", clock, &mut BTreeSet::new()).is_empty());
     assert!(
