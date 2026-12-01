@@ -1,0 +1,21 @@
+name: Feature request
+description: Ask for something that Tadoru does not do yet.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you need
+      description: The problem on your network that the feature solves.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How it could work
+      description: The setting, the command or the page of the console that you imagine.
+  - type: textarea
+    id: today
+    attributes:
+      label: What you do today
+      description: How you work around it now.

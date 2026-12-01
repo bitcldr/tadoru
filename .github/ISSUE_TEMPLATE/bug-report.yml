@@ -1,0 +1,55 @@
+name: Bug report
+description: Tadoru does something wrong, or stops.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        To report a vulnerability, do not use this form. Follow the security policy in SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `tadoru --version`.
+      placeholder: tadoru 0.1.0-dev.111 (…)
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you run it
+      options:
+        - Container image
+        - systemd unit from a release archive
+        - Built from a checkout
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Machine and system
+      description: The hardware and the Linux distribution, with its version.
+      placeholder: Raspberry Pi 4, Raspberry Pi OS 64-bit (Debian 12)
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened in its place.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The smallest configuration and the commands that show the problem, such as a `dig` command.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines
+      description: The lines of the server log around the problem. Remove addresses and names that you want to keep private.
+      render: text

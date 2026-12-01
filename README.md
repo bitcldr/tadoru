@@ -121,7 +121,17 @@ The console has its own build in `console/`.
 [The Tadoru Cookbook](cookbook/README.md) has recipes, with their scripts, that put the server to work on one kind of
 machine. The first one runs it on a Raspberry Pi that updates itself each night after a backup.
 
+## Help and bug reports
+
+[Troubleshooting][troubleshooting] finds a problem by its symptom. To report a bug or ask for a feature, open an issue
+with one of its forms. To report a vulnerability, do not open an issue: follow [the security policy](SECURITY.md).
+
 ## Contributing
 
+[Contributing to Tadoru](CONTRIBUTING.md) has the checks that a change must pass and the form of a commit message.
 Read [the manual](manual/README.md) before you change the code: [building] says how to build and test, and [crates]
 maps the code. A change to behavior that an operator sees ships with its manual page in the same commit.
+
+## License
+
+Tadoru is licensed under the [Apache License 2.0](LICENSE).
