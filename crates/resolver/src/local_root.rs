@@ -25,6 +25,9 @@
 //! A refusal at step 2 names the first record in canonical order that breaks a rule, whatever the
 //! order of the records given. An RRSIG record that covers no set at its own owner is kept, and no
 //! reply sends it: the ZONEMD digest covers it.
+//!
+//! [`RootIndex::reply`] answers a question from the index, as a root server that holds the copy
+//! answers a query with DO set.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -38,6 +41,7 @@ use crate::delegations::Delegations;
 use crate::serial_time::SerialTime;
 use crate::zonemd::ApexSets;
 
+mod reply;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
