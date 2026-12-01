@@ -1585,8 +1585,10 @@ version = "0.1.0"
 dependencies = [
  "argon2",
  "dns-proto",
+ "hmac",
  "rand",
  "serde",
+ "sha1",
  "sha2",
  "subtle",
  "thiserror",
