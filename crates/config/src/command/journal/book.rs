@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 use crate::command::copies::HeldCopy;
 use crate::command::{record_times, view};
 
+mod start_stops;
+
 /// The state of the journals of the zones behind the gate of the applier, which only a turn of the
 /// held gate reaches. The heads, the zones at their files, the results owed, the freeze of each
 /// zone, the published view, the logs of the watcher, the checkpoints and the prunes stay on the
@@ -20,8 +22,8 @@ pub(in crate::command) struct ZoneBook {
     /// marks one is refused with that reason, and each goes with its stop.
     pub(in crate::command) differing: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
     /// The zones that the recovery of the start stopped, and whether it stopped every zone, which
-    /// the replay of the start and every generation keep ([`crate::command::journal::record_recovery::StartStops`]).
-    pub(in crate::command) start_stops: Mutex<crate::command::journal::record_recovery::StartStops>,
+    /// the replay of the start and every generation keep (`book/start_stops.rs`).
+    start_stops: Mutex<start_stops::StartStops>,
     /// The view that a writer under the lock built last, published or not, so the next build of
     /// the same state takes it up rather than build it again (`command/view.rs`).
     view_prepared: arc_swap::ArcSwapOption<view::ZoneView>,
