@@ -538,7 +538,7 @@ impl crate::command::Locked<'_> {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(after) = view.with_times(times.maps(), times.maps_changed) {
-                    self.zone_book().view_prepared.store(Some(Arc::new(after)));
+                    self.zone_book().prepare(Arc::new(after));
                 }
             }
             Err(_) => {

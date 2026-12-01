@@ -387,14 +387,7 @@ impl ConfigManager {
         }
         // The generation commits the thaw. Where its append failed, the start finishes it, and
         // the answer says why the append failed.
-        let problem = locked
-            .zone_book()
-            .thaw_problem
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            .filter(|(failed, _)| failed == zone)
-            .map(|(_, problem)| problem);
+        let problem = locked.zone_book().take_thaw_problem(zone);
         Ok(match self.zones().waiting_thaw()? {
             Some((waiting, why)) if waiting == *zone => Thaw::Unfinished {
                 applied,
@@ -874,12 +867,7 @@ impl crate::command::Locked<'_> {
                 );
             }
             Err(problem) => {
-                *self
-                    .zone_book()
-                    .thaw_problem
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    Some((zone.clone(), problem.clone()));
+                self.zone_book().note_thaw_problem(zone, &problem);
                 let reason: std::sync::Arc<str> = std::sync::Arc::from(
                     format!(
                         "the thaw could not be appended, and the next start appends it: {problem}"

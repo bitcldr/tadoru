@@ -18,8 +18,8 @@
 //! ([`ConfigManager::hold_whole_zone_times`]). Every writer of the table runs with the server
 //! stopped, so nothing reads it again before the next start.
 
-use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use dns_proto::{Name, Serial};
 use zone::{Emptied, Fresh, Origin, Publish, Published, Zone, ZoneId, Zones};
@@ -190,13 +190,8 @@ impl EmptiedLists {
         if self.histories.is_empty() {
             return;
         }
-        let mut said = locked
-            .witness_book()
-            .histories_said
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
         for row in &self.histories {
-            if said.insert(row.apex.clone()) {
+            if locked.witness_book().say_history(&row.apex) {
                 history_line(row);
             }
         }
@@ -252,11 +247,7 @@ impl crate::command::Locked<'_> {
             .iter()
             .map(|row| (row.apex.clone(), row.clone()))
             .collect();
-        *self
-            .witness_book()
-            .whole_zone_times
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = deadlines;
+        self.witness_book().hold_whole_zone_times(deadlines);
     }
 }
 
@@ -304,12 +295,7 @@ impl crate::command::Locked<'_> {
         // before it, serves a serial that is not ahead of the arc of old serials. The check is
         // pairwise, so it reads no history.
         let now = self.wall_now();
-        let deadlines = self
-            .witness_book()
-            .whole_zone_times
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let waits = |zone: &Zone| {
+        let waits = |deadlines: &BTreeMap<Vec<u8>, state::QuarantineRow>, zone: &Zone| {
             if deadlines.is_empty() {
                 return false;
             }
@@ -336,24 +322,25 @@ impl crate::command::Locked<'_> {
         // A zone that serves already, the same `Arc`, with its list inside the whole-zone time,
         // keeps that list through its own `Publish`: rule 3 keeps it with no walk, and no line says
         // again that it starts empty.
-        let named: Vec<Published<'_>> = after
-            .iter()
-            .filter(|zone| zone.origin() == Origin::Operator)
-            .map(|zone| {
-                let waits = waits(zone);
-                if waits {
-                    waiting.push(zone.id());
-                }
-                Published {
-                    id: zone.id(),
-                    how: match waits && !before.zones.in_whole_zone_time(zone) {
-                        true => Publish::Fresh(Fresh::WholeZoneTime),
-                        false => how.of(zone, &before.zones, &owners),
-                    },
-                }
-            })
-            .collect();
-        drop(deadlines);
+        let named: Vec<Published<'_>> = self.witness_book().with_whole_zone_times(|deadlines| {
+            after
+                .iter()
+                .filter(|zone| zone.origin() == Origin::Operator)
+                .map(|zone| {
+                    let waits = waits(deadlines, zone);
+                    if waits {
+                        waiting.push(zone.id());
+                    }
+                    Published {
+                        id: zone.id(),
+                        how: match waits && !before.zones.in_whole_zone_time(zone) {
+                            true => Publish::Fresh(Fresh::WholeZoneTime),
+                            false => how.of(zone, &before.zones, &owners),
+                        },
+                    }
+                })
+                .collect()
+        });
         let publishing = match published(after, &before.zones, &named) {
             Ok(publishing) => publishing,
             // The names come from the set after, each zone once, so no publish is refused. Where
@@ -383,12 +370,7 @@ impl crate::command::Locked<'_> {
         // The line of each apex that serves inside its whole-zone time after this publish, read
         // from the set that it puts in force, where a stopped zone or one turned off holds no list:
         // such a zone sends nothing, so it says nothing yet.
-        let histories = {
-            let deadlines = self
-                .witness_book()
-                .whole_zone_times
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let histories = self.witness_book().with_whole_zone_times(|deadlines| {
             publishing
                 .zones
                 .iter()
@@ -401,7 +383,7 @@ impl crate::command::Locked<'_> {
                         .cloned()
                 })
                 .collect()
-        };
+        });
         let emptied = EmptiedLists::of(&publishing.zones, publishing.emptied, histories);
         Some(Listed {
             zones: publishing.zones,

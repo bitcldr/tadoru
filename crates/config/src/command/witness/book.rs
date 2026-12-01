@@ -11,8 +11,54 @@ pub(in crate::command) struct WitnessBook {
     /// Each quarantine row, with its `until`, its arc of old serials and its command, by apex in
     /// lowercased wire form, which [`crate::WitnessHandle::open_witness`](crate::WitnessHandle::open_witness) reads at the start. A leaf lock
     /// of its own, so a publish takes no lock of the witness (`command/witness/lists.rs`).
-    pub(in crate::command) whole_zone_times:
-        Mutex<std::collections::BTreeMap<Vec<u8>, state::QuarantineRow>>,
+    whole_zone_times: Mutex<std::collections::BTreeMap<Vec<u8>, state::QuarantineRow>>,
     /// The apexes whose new history this process said, so each says it once (`command/witness/lists.rs`).
-    pub(in crate::command) histories_said: super::lists::Said,
+    histories_said: super::lists::Said,
+}
+
+impl WitnessBook {
+    /// Keep `deadlines` as the whole map of quarantine rows, in place of the one before.
+    pub(in crate::command) fn hold_whole_zone_times(
+        &self,
+        deadlines: std::collections::BTreeMap<Vec<u8>, state::QuarantineRow>,
+    ) {
+        *self
+            .whole_zone_times
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = deadlines;
+    }
+
+    /// Run `f` over the quarantine rows with the leaf lock of the map held, which `f` holds as
+    /// long as it runs: it takes no other lock of the manager.
+    pub(in crate::command) fn with_whole_zone_times<R>(
+        &self,
+        f: impl FnOnce(&std::collections::BTreeMap<Vec<u8>, state::QuarantineRow>) -> R,
+    ) -> R {
+        f(&self
+            .whole_zone_times
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    /// Whether `apex` (lowercased wire form) is new in the set of the apexes whose new history this
+    /// process said: `true` once for each apex, so its line goes out once.
+    pub(in crate::command) fn say_history(&self, apex: &[u8]) -> bool {
+        self.histories_said
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(apex.to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WitnessBook;
+
+    #[test]
+    fn a_history_is_said_once_for_each_apex() {
+        let book = WitnessBook::default();
+        assert!(book.say_history(b"\x01a\x00"));
+        assert!(!book.say_history(b"\x01a\x00"));
+        assert!(book.say_history(b"\x01b\x00"));
+    }
 }

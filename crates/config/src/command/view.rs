@@ -506,7 +506,7 @@ impl crate::command::Locked<'_> {
     /// and it does not panic.
     pub(super) fn lose_view(&self) {
         // A view that a writer built and did not publish goes too, so no later writer takes it up.
-        self.zone_book().view_prepared.store(None);
+        self.zone_book().forget_prepared();
         let Some(last) = self.view.load_full() else {
             return;
         };
@@ -547,7 +547,7 @@ impl crate::command::Locked<'_> {
         }
         // The view of this lock is published, or none was built: the next writer starts from the
         // published one alone.
-        self.zone_book().view_prepared.store(None);
+        self.zone_book().forget_prepared();
     }
 
     /// The view of the zones as they stand now, built where something moved since the last one,
@@ -581,7 +581,7 @@ impl crate::command::Locked<'_> {
         {
             return Some(Arc::clone(last));
         }
-        if let Some(prepared) = self.zone_book().view_prepared.load_full()
+        if let Some(prepared) = self.zone_book().prepared()
             && fresh(&prepared)
         {
             return Some(prepared);
@@ -620,9 +620,7 @@ impl crate::command::Locked<'_> {
             heads,
             times,
         });
-        self.zone_book()
-            .view_prepared
-            .store(Some(Arc::clone(&view)));
+        self.zone_book().prepare(Arc::clone(&view));
         Some(view)
     }
 }
