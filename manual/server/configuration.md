@@ -2018,6 +2018,9 @@ Each time is a number of seconds, and at most 2147483647, the largest lifetime a
 choice. So one rule covers every time in it. `refresh` is at least a minute. `expire` is at least `refresh` plus `retry`, because a
 secondary that stops serving the zone before its next check never gets to check it.
 
+`refresh` and `retry` are also the refresh and the retry of the SOA of a
+[catalog zone](#a-catalog-zone) of this server.
+
 `min_refresh`, `max_refresh`, `min_retry` and `max_retry` are the bounds of the timers of each
 secondary zone of this server whose `zone.toml` names none of them. They are the bounds of a stub
 that learns its servers by default, so the two kinds that copy from a primary keep the same pace.
@@ -2912,28 +2915,29 @@ name = "home.arpa"
 kind = "primary"
 ```
 
-| Key                 | Default        | Range                                   | What it does                                   |
-| ------------------- | -------------- | --------------------------------------- | ---------------------------------------------- |
-| `name`              |                | A domain name, not the root             | What this zone answers for. Required           |
-| `kind`              | `"primary"`    | `primary`, `stub` or `secondary`        | Where the records are                          |
-| `enabled`           | `true`         | `true` or `false`                       | Whether the zone is served                     |
-| `primaries`         |                | 1 to 8 addresses, port 53 when left out | Where a stub or a secondary asks               |
-| `dnssec`            | `"validate"`   | `validate` or `insecure`                | Whether the answers under a stub are validated |
-| `rebind_protection` | `true`         | `true` or `false`                       | Whether a stub refuses private addresses       |
-| `default_ttl`       | From `[zones]` | 0 to 2147483647 seconds                 | The lifetime of a record that the API adds     |
-| `ns_ttl`            | From `[zones]` | 0 to 2147483647 seconds                 | The lifetime of an NS set that the API adds    |
-| `record_expiry`     | `false`        | `true` or `false`                       | Whether a record takes an expiry time          |
-| `serial`            | From `[zones]` | `increment`, `unixtime` or `date`       | How the server moves the serial of this zone   |
-| `query_from`        | From `[zones]` | Up to 64 entries                        | The networks whose clients get answers here    |
-| `min_refresh`       | From `[zones]` | 60 to 2147483647 seconds                | The least time between two checks of the copy  |
-| `max_refresh`       | From `[zones]` | `min_refresh` to 2147483647 seconds     | The most time between two checks of the copy   |
-| `min_retry`         | From `[zones]` | 10 to 2147483647 seconds                | The least wait after a failed check            |
-| `max_retry`         | From `[zones]` | `min_retry` to 2147483647 seconds       | The most wait after a failed check             |
+| Key                 | Default        | Range                                       | What it does                                   |
+| ------------------- | -------------- | ------------------------------------------- | ---------------------------------------------- |
+| `name`              |                | A domain name, not the root                 | What this zone answers for. Required           |
+| `kind`              | `"primary"`    | `primary`, `stub`, `secondary` or `catalog` | Where the records are                          |
+| `enabled`           | `true`         | `true` or `false`                           | Whether the zone is served                     |
+| `primaries`         |                | 1 to 8 addresses, port 53 when left out     | Where a stub or a secondary asks               |
+| `dnssec`            | `"validate"`   | `validate` or `insecure`                    | Whether the answers under a stub are validated |
+| `rebind_protection` | `true`         | `true` or `false`                           | Whether a stub refuses private addresses       |
+| `default_ttl`       | From `[zones]` | 0 to 2147483647 seconds                     | The lifetime of a record that the API adds     |
+| `ns_ttl`            | From `[zones]` | 0 to 2147483647 seconds                     | The lifetime of an NS set that the API adds    |
+| `record_expiry`     | `false`        | `true` or `false`                           | Whether a record takes an expiry time          |
+| `serial`            | From `[zones]` | `increment`, `unixtime` or `date`           | How the server moves the serial of this zone   |
+| `query_from`        | From `[zones]` | Up to 64 entries                            | The networks whose clients get answers here    |
+| `min_refresh`       | From `[zones]` | 60 to 2147483647 seconds                    | The least time between two checks of the copy  |
+| `max_refresh`       | From `[zones]` | `min_refresh` to 2147483647 seconds         | The most time between two checks of the copy   |
+| `min_retry`         | From `[zones]` | 10 to 2147483647 seconds                    | The least wait after a failed check            |
+| `max_retry`         | From `[zones]` | `min_retry` to 2147483647 seconds           | The most wait after a failed check             |
 
 `default_ttl`, `ns_ttl`, `serial` and `query_from` are the keys of the same names in the `[zones]`
 table of `server.toml`, for this zone alone. The value here wins over the table
 ([Defaults of a zone](#defaults-of-a-zone)). A key you leave out takes the value of the table. They
-are keys of a primary alone, but `query_from` is a key of a secondary too.
+are keys of a primary alone, but `query_from` is a key of a secondary and of a catalog zone too. A
+[catalog zone](#a-catalog-zone) without `query_from` answers loopback alone.
 
 `serial` acts on the next dynamic update and the next `zone thaw --serial-bump`. `query_from` acts
 on the next query. `default_ttl` and `ns_ttl` act on the next `POST /api/zones/{id}/records`. A new NS set
@@ -2964,7 +2968,8 @@ and this server knows their names. A stub takes its name servers from `primaries
 `primaries`, from its `records.zone`. A stub with `primaries` has no `records.zone`.
 `dnssec` and `rebind_protection` are keys of a stub alone, and `primaries` a key of a stub or a
 secondary. `[[update.allow]]` is a key of a primary alone, and `[[transfer.allow]]` and `notify`
-keys of a primary or a secondary. `dnssec` and `rebind_protection` work as they do in `[[forward]]`.
+keys of a primary, a secondary or a catalog zone. `dnssec` and `rebind_protection` work as they do
+in `[[forward]]`.
 
 This build serves both kinds of stub ([Local Zones](zones.md)). A static stub has its servers in
 its `records.zone`. A stub with `primaries` learns them from the first primary that answers, and
@@ -3001,6 +3006,53 @@ The refresh is held between `min_refresh` and `max_refresh`. The retry is held b
 [`[zones]`](#defaults-of-a-zone), and the keys you leave out come from the table. So a
 `min_refresh` here above the `max_refresh` of the table is refused, and the refusal names the key
 of this file. A primary and a stub refuse the four keys.
+
+### A catalog zone
+
+A `catalog` zone lists other zones of this server for its secondaries, as RFC 9432 says. The server
+builds its records itself. This build reads and checks the kind, and the server does not serve one
+yet: a change that writes one is refused, a hand edit and the first start that adopts the
+configuration root too. `tadoru config validate` of its directory refuses it in the same words.
+
+```toml
+# zones/catalog/zone.toml: the catalog that the secondaries of this server read
+name = "catalog.invalid"
+kind = "catalog"
+query_from = ["192.0.2.53/32", "127.0.0.0/8", "::1/128"]
+notify = ["192.0.2.53"]
+
+[[transfer.allow]]
+from = ["192.0.2.53"]
+```
+
+A catalog zone holds `zone.toml` alone. A `records.zone` or another master file beside it is
+refused, because the server builds the records. Its name is a name under your own control, or a
+name under `invalid.`, such as `catalog.invalid`. The name holds at most 234 octets in wire form, so that the deepest name of
+the catalog, `group.<label>.zones.<name>`, fits in the 255 octets of a name. The root and a
+wildcard name, such as `*.catalog.invalid`, are refused.
+
+It takes `enabled`, `query_from`, `notify` and `[[transfer.allow]]` as a primary does. Without
+`query_from`, it answers loopback alone, `127.0.0.0/8` and `::1/128`, and not the `query_from` of
+`[zones]`. The list of your zones is no answer for every client of the network. A secondary that
+reads the catalog needs its address in `query_from` and in a rule of `[[transfer.allow]]`. A
+catalog zone below one of your primaries, such as `catalog.example.com` below `example.com`, is a
+zone below that primary: the transfer of the primary is refused to each client outside the
+`query_from` of the catalog, as for any zone below a primary, and the revision warns. Widen the
+`query_from` of the catalog to the secondaries of the primary, or name the catalog outside your
+primaries, such as `catalog.invalid`.
+`[[update.allow]]`, `default_ttl`, `ns_ttl`, `serial` and `record_expiry` are keys of a primary,
+`primaries` a key of a stub or a secondary, `dnssec` and `rebind_protection` keys of a stub, and
+`min_refresh`, `max_refresh`, `min_retry` and `max_retry` keys of a secondary, so a catalog zone
+refuses each of them. A catalog zone counts toward the 200 zones.
+
+The records of a catalog zone have the lifetime 0. Its SOA names `invalid.` as the primary server
+and as the mailbox. The refresh and the retry of the SOA are `refresh` and `retry` of
+[`[zones]`](#defaults-of-a-zone). The expire is the larger of 28 days (2419200 seconds) and the
+refresh plus the retry, so a secondary keeps the catalog through a long outage of this server. The
+minimum is 0. The NS set is the one name `invalid.`, and the record `version` holds `"2"`. The
+serial is the last serial that the [serial witness](glossary.md#serial-witness) holds for the
+name of the catalog. Where it holds none, the serial is the seconds since 1970. This build lists no
+member zone in the catalog yet.
 
 A zone with `enabled = false` stays in the configuration with its journal. Its own records are
 read and checked. The checks between zones, and against `server.toml`, wait until it is turned on,

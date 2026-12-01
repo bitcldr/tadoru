@@ -9,6 +9,7 @@ use zone::Origin;
 use zone::journal::Header;
 
 use crate::command::StoppedHandle;
+use crate::command::secondaries::Journalless;
 use crate::command::{CommandError, ConfigManager};
 use zone_store::journal::FILE;
 
@@ -290,6 +291,10 @@ impl ConfigManager {
         else {
             return refused(format!("revision {revision} holds no zone {id}"));
         };
+        // A secondary and a catalog zone keep no journal, so no journal command makes one.
+        if let Some(kind) = Journalless::in_unserved(&unserved, id) {
+            return refused(kind.reason(id));
+        }
         // The work of this command that the finish put in place or recorded in place, which
         // leaves nothing to do where the start does not stop the zone.
         let is_work = |journal: [u8; 16]| -> Result<bool, JournalCommandError> {
@@ -364,6 +369,9 @@ impl ConfigManager {
                 "revision {revision} holds no zone {id}"
             )));
         };
+        if let Some(kind) = Journalless::in_unserved(&unserved, id) {
+            return Err(JournalCommandError::Refused(kind.reason(id)));
+        }
         let read = self.journal_read(id, revision, unserved, served)?;
         // Beside a running server, the command that asks is unfinished while it runs, and a start
         // settles every other one before a journal command runs, so no unfinished command refuses

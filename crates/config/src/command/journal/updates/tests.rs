@@ -3,6 +3,7 @@ mod aging_chains;
 mod apex_ns;
 mod appends;
 mod asks;
+mod catalog_journals;
 mod checkpoints;
 mod convert;
 mod cut_frames;

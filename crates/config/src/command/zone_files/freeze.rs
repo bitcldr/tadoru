@@ -250,7 +250,7 @@ impl crate::command::Locked<'_> {
             return Err(refused(self, zone, "no revision runs"));
         };
         // A secondary keeps no journal, so it holds no freeze.
-        self.refuse_onto_secondary(zone)?;
+        self.refuse_onto_journalless(zone)?;
         if let Some(live) = &self.live {
             let live = live.revision();
             if live != crate::live::Live::NOTHING_PUBLISHED && live != revision {

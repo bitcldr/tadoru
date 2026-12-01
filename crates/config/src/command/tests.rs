@@ -5058,6 +5058,7 @@ fn clients_toml_can_be_absent_then_added_then_deleted() {
             &manager.roots,
             revision,
             crate::cross_file::Judged::New,
+            &crate::zones::no_row,
         )
         .expect("that revision builds");
         let table = config.clients.clients();

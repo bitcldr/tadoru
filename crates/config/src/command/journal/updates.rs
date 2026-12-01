@@ -1607,6 +1607,25 @@ impl ConfigManager {
             // `MAX_TOTAL_BYTES` for each update, and built a zone from a damaged file. A file that
             // is not as recorded fails the update with SERVFAIL, before its row.
             let files = self.zone_files_in(&record, &id).map_err(|e| failed(&e))?;
+            // A catalog zone keeps no journal, and no file of it holds its records: the update
+            // builds it as the next start does, and stops it where the start stops it, over a
+            // trace of a journal under its id.
+            if crate::zones::catalogs_in_set(&directory, &files).is_ok_and(|ids| ids.contains(&id))
+                && let Some(trace) = self.journal_trace(&id)
+            {
+                let reason = super::super::secondaries::catalog_with_journal(&id, &trace);
+                out.stops.push((id, Arc::from(reason.as_str())));
+                continue;
+            }
+            let catalogs = crate::zones::Catalogs::of(published.server.zone_defaults());
+            let rows = self.rows();
+            let catalogs = catalogs.with_rows(&rows);
+            if let Some(built) = crate::zones::catalog_in_set(&directory, &files, &id, &catalogs)
+                .map_err(|e| failed(&e.logged()))?
+            {
+                out.replays.push(built);
+                continue;
+            }
             let at_files =
                 crate::zones::zone_of(&directory, &files, &id).map_err(|e| failed(&e.logged()))?;
             let Some(at_files) = at_files else {
@@ -1745,6 +1764,16 @@ impl ConfigManager {
             let recorded = ZoneRecord::in_generation(&record, &id);
             if reader == ReadFor::Start {
                 replayed.read.push(id.clone());
+            }
+            // A catalog zone takes no journal, so a journal of a primary under its id stops it
+            // rather than replay onto the records that the server builds.
+            if unserved.catalogs.contains(&id)
+                && let Some(trace) = self.journal_trace(&id)
+            {
+                let reason = super::super::secondaries::catalog_with_journal(&id, &trace);
+                tracing::error!(zone = %id, %reason, "the zone is stopped");
+                replayed.stopped.push((id, reason));
+                continue;
             }
             match self.replay_one(&zones_dir, served, recorded, revision, reader) {
                 Ok(one) => {
@@ -2012,17 +2041,29 @@ impl crate::command::Locked<'_> {
                     Stop::Differs(reason.to_string()).refusal()
                 )));
             }
-            let reading = self.replay_one(
-                &zones_dir,
-                served,
-                ZoneRecord::in_marks(marks, id),
-                unserved.revision,
-                ReadFor::Generation,
-            );
+            // A catalog zone over a trace of a journal under its id is stopped, as the start stops
+            // it, and nothing of that place is read as its journal.
+            let catalog_trace = unserved
+                .catalogs
+                .contains(id)
+                .then(|| self.journal_trace(id))
+                .flatten();
+            let reading = match &catalog_trace {
+                Some(trace) => Err(Stop::Journal(
+                    super::super::secondaries::catalog_with_journal(id, trace),
+                )),
+                None => self.replay_one(
+                    &zones_dir,
+                    served,
+                    ZoneRecord::in_marks(marks, id),
+                    unserved.revision,
+                    ReadFor::Generation,
+                ),
+            };
             // A zone under an id that this process has not read, such as one made again over a
             // kept journal, gets the doubt of its freeze state from this reading. An id
             // that the start read keeps its answer: only this process wrote its journal since.
-            if !self.freeze_state_read(id) {
+            if catalog_trace.is_none() && !self.freeze_state_read(id) {
                 let doubt = match &reading {
                     Ok(one) => {
                         self.doubt_of_reading(id, one.gone, one.journal, ReadFor::Generation)

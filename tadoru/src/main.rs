@@ -3055,7 +3055,7 @@ pub(crate) fn node_refusals(
     config_root: &std::path::Path,
     server: &config::Server,
     node: &config::Node,
-    zones: &zone::Zones,
+    zones: config::cross_file::Dns01Zones<'_>,
 ) -> Result<(), String> {
     #[cfg(not(feature = "console"))]
     if let Some(address) = node.console_listen().first() {
@@ -3063,7 +3063,7 @@ pub(crate) fn node_refusals(
     }
     // Each name of dns-01 must have a place for its record that the authority can read, so an
     // order never spends a limit of the authority on a record that cannot stand.
-    config::cross_file::acme_dns01(config_root, server, node, zones)
+    config::cross_file::acme_dns01_with(config_root, server, node, zones)
         .map_err(|refused| refused.to_string())?;
     not_held(node.outbound_addresses())?;
     config::cross_file::no_forward_points_here(config_root, server, node)
@@ -3321,7 +3321,7 @@ impl Reload {
             &self.config_root,
             &snapshot.server,
             &snapshot.node,
-            &snapshot.zones,
+            config::cross_file::Dns01Zones::of(snapshot),
         )
         .map_err(config::MachineRefusal::Node)?;
         self.trust

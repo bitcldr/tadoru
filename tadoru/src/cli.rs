@@ -580,7 +580,7 @@ impl config::command::Preflight for StoppedChecks {
             &self.root,
             &snapshot.server,
             &snapshot.node,
-            &snapshot.zones,
+            config::cross_file::Dns01Zones::of(snapshot),
         )
         .map_err(config::MachineRefusal::Node)?;
         self.trust

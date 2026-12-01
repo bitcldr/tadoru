@@ -72,6 +72,10 @@ pub struct Snapshot {
     /// alone, so each journal command onto one is refused. Read in one step under the lock of the
     /// applier. Empty unless [`Snapshot::with_secondaries`] gives them.
     pub secondaries: Arc<std::collections::HashSet<zone::ZoneId>>,
+    /// The ids of the catalog zones of the revision, whose records the server builds, so each
+    /// journal command onto one is refused, as onto a secondary. Empty unless
+    /// [`Snapshot::with_catalogs`] gives them.
+    pub catalogs: Arc<std::collections::HashSet<zone::ZoneId>>,
 }
 
 impl Snapshot {
@@ -97,6 +101,7 @@ impl Snapshot {
             stubs: Arc::default(),
             stub_rules: Vec::new(),
             secondaries: Arc::default(),
+            catalogs: Arc::default(),
         }
     }
 
@@ -110,6 +115,12 @@ impl Snapshot {
             secondaries,
             ..self
         }
+    }
+
+    /// The same snapshot with the ids of its catalog zones `catalogs`.
+    #[must_use]
+    pub fn with_catalogs(self, catalogs: Arc<std::collections::HashSet<zone::ZoneId>>) -> Self {
+        Self { catalogs, ..self }
     }
 
     /// The same snapshot with the stub zones `stubs` and the rules of their routes.
@@ -148,6 +159,8 @@ pub struct Unserved {
     pub stub_rules: Vec<tadoru_core::StubRule>,
     /// The ids of the secondary zones of the revision, by the `kind` of each `zone.toml`.
     pub secondaries: Arc<std::collections::HashSet<zone::ZoneId>>,
+    /// The ids of the catalog zones of the revision, by the `kind` of each `zone.toml`.
+    pub catalogs: Arc<std::collections::HashSet<zone::ZoneId>>,
 }
 
 impl Unserved {
@@ -166,6 +179,7 @@ impl Unserved {
         )
         .with_stubs(self.stubs, self.stub_rules)
         .with_secondaries(self.secondaries)
+        .with_catalogs(self.catalogs)
     }
 }
 

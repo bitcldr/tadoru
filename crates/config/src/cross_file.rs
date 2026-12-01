@@ -615,6 +615,19 @@ pub fn acme_dns01(
     node: &crate::node::Node,
     zones: &Zones,
 ) -> Result<(), ConfigError> {
+    acme_dns01_with(root, server, node, Dns01Zones::alone(zones))
+}
+
+/// [`acme_dns01`] over `zones`, where its secondaries and its catalog zones take no record
+/// either: each keeps no journal, so the server writes no record into it. The preflight gives the
+/// zones of its snapshot.
+pub fn acme_dns01_with(
+    root: &Path,
+    server: &Server,
+    node: &crate::node::Node,
+    zones: Dns01Zones<'_>,
+) -> Result<(), ConfigError> {
+    let Dns01Zones { zones, no_journal } = zones;
     let Some(acme) = node.acme() else {
         return Ok(());
     };
@@ -626,9 +639,83 @@ pub fn acme_dns01(
         ConfigError::invalid(&file, "acme_names", format!("{name:?} {why}"))
     };
     for name in acme.names() {
-        dns01_place(server, zones, name, Routes::Asked).map_err(|why| refuse(name, why))?;
+        // The kind of the zone first, which the rule of the name servers does not change.
+        dns01_place(server, zones, name, Routes::NotAsked)
+            .and_then(|(zone, owner)| no_journal.takes(zone, owner))
+            .and_then(|_| dns01_place(server, zones, name, Routes::Asked))
+            .map_err(|why| refuse(name, why))?;
     }
     Ok(())
+}
+
+/// The zones of a revision in which a record of a challenge can have its place, and the ids of
+/// those that keep no journal ([`NoJournal`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Dns01Zones<'a> {
+    zones: &'a Zones,
+    no_journal: NoJournal<'a>,
+}
+
+impl<'a> Dns01Zones<'a> {
+    /// The zones of `snapshot`, with the ids of its secondaries and its catalog zones.
+    pub fn of(snapshot: &'a crate::Snapshot) -> Self {
+        Self {
+            zones: &snapshot.zones,
+            no_journal: NoJournal::of(snapshot),
+        }
+    }
+
+    /// `zones`, with no zone kept apart.
+    pub fn alone(zones: &'a Zones) -> Self {
+        Self {
+            zones,
+            no_journal: NoJournal::default(),
+        }
+    }
+}
+
+/// The ids of the zones of a revision that keep no journal, the secondaries and the catalog zones,
+/// in which a record of a challenge has no place. Empty by default.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoJournal<'a> {
+    secondaries: Option<&'a std::collections::HashSet<zone::ZoneId>>,
+    catalogs: Option<&'a std::collections::HashSet<zone::ZoneId>>,
+}
+
+impl<'a> NoJournal<'a> {
+    /// The zones of `snapshot` that keep no journal.
+    pub fn of(snapshot: &'a crate::Snapshot) -> Self {
+        Self {
+            secondaries: Some(&snapshot.secondaries),
+            catalogs: Some(&snapshot.catalogs),
+        }
+    }
+
+    /// The place `owner` of `zone`, which [`dns01_place`] gave, where `zone` keeps a journal, or
+    /// why it takes no record of a challenge.
+    pub fn takes<'z>(
+        self,
+        zone: &'z zone::Zone,
+        owner: dns_proto::Name<'static>,
+    ) -> Result<(&'z zone::Zone, dns_proto::Name<'static>), Dns01Unplaced> {
+        let held = |ids: Option<&std::collections::HashSet<zone::ZoneId>>| {
+            ids.is_some_and(|ids| ids.contains(zone.id()))
+        };
+        let why = if held(self.catalogs) {
+            "is a catalog zone, whose records the server builds, so it takes no record of a \
+             challenge"
+        } else if held(self.secondaries) {
+            "is a secondary zone, whose records come from its primaries, so it takes no record of \
+             a challenge"
+        } else {
+            return Ok((zone, owner));
+        };
+        Err(Dns01Unplaced::OwnerUntaken {
+            owner,
+            zone: zone.id().clone(),
+            why: String::from(why),
+        })
+    }
 }
 
 /// The lifetime of the record of a dns-01 challenge, in seconds. A resolver of the authority holds a

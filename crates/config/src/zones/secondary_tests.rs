@@ -97,7 +97,8 @@ fn a_secondary_compiles_to_a_zone_with_no_copy() {
 
     let files = vec![(format!("{DIR}/corp/{META}"), String::from(SECONDARY_TEXT))];
     let parts = parts_of(&files);
-    let zones = assemble(Path::new(""), parts, Served::Upstream).expect("a set");
+    let zones =
+        assemble(Path::new(""), parts, Served::Upstream, &Catalogs::default()).expect("a set");
     let zone = zones
         .iter()
         .find(|zone| zone.id().as_str() == "corp")
@@ -121,7 +122,13 @@ fn a_secondary_compiles_to_a_zone_with_no_copy() {
             ),
         ),
     ];
-    let zones = assemble(Path::new(""), parts_of(&files), Served::Upstream).expect("a set");
+    let zones = assemble(
+        Path::new(""),
+        parts_of(&files),
+        Served::Upstream,
+        &Catalogs::default(),
+    )
+    .expect("a set");
     let primary = zones
         .iter()
         .find(|zone| zone.id().as_str() == "home-arpa")
@@ -142,7 +149,13 @@ fn a_secondary_takes_query_from_notify_and_transfer() {
          notify = [\"192.168.1.3\"]\n[[transfer.allow]]\nfrom = [\"192.168.1.3\"]\n"
     );
     let files = vec![(format!("{DIR}/corp/{META}"), text)];
-    let zones = assemble(Path::new(""), parts_of(&files), Served::Upstream).expect("a set");
+    let zones = assemble(
+        Path::new(""),
+        parts_of(&files),
+        Served::Upstream,
+        &Catalogs::default(),
+    )
+    .expect("a set");
     let zone = zones
         .iter()
         .find(|zone| zone.id().as_str() == "corp")
@@ -404,7 +417,13 @@ fn a_master_file_beside_a_secondary_is_refused() {
             (format!("{DIR}/corp/{META}"), String::from(SECONDARY_TEXT)),
             (format!("{DIR}/corp/{name}"), String::from(records)),
         ];
-        let refused = assemble(Path::new(""), parts_of(&files), Served::Upstream).expect_err(name);
+        let refused = assemble(
+            Path::new(""),
+            parts_of(&files),
+            Served::Upstream,
+            &Catalogs::default(),
+        )
+        .expect_err(name);
         assert!(
             refused.file.ends_with(Path::new(name)),
             "{name}: {}",
@@ -433,10 +452,21 @@ fn a_secondary_counts_toward_the_zones_of_an_operator() {
             .collect()
     };
     let most = files_of(zone::MAX_ZONES);
-    assemble(Path::new(""), parts_of(&most), Served::Upstream).expect("the most zones");
+    assemble(
+        Path::new(""),
+        parts_of(&most),
+        Served::Upstream,
+        &Catalogs::default(),
+    )
+    .expect("the most zones");
     let past = files_of(zone::MAX_ZONES + 1);
-    let refused = assemble(Path::new(""), parts_of(&past), Served::Upstream)
-        .expect_err("one zone past the limit");
+    let refused = assemble(
+        Path::new(""),
+        parts_of(&past),
+        Served::Upstream,
+        &Catalogs::default(),
+    )
+    .expect_err("one zone past the limit");
     assert!(
         refused.to_string().contains(&zone::MAX_ZONES.to_string()),
         "{refused}"

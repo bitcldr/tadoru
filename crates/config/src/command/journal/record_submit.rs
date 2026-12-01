@@ -54,6 +54,7 @@ use super::record_change::{self, QuotaScope, RecordSubmission, RecordWork};
 use super::updates::{Head, Writing};
 use crate::command::ConfigManager;
 use crate::command::ZonesHandle;
+use crate::command::secondaries::Journalless;
 
 /// `count` as a quota, where it is at least 1.
 const fn quota(count: u64) -> NonZeroU64 {
@@ -722,12 +723,13 @@ impl ConfigManager {
             answered(self.store_refusal(submission, (published.revision, limits), refusal, now))
         };
         // Step 5. A stub zone is held, and of another kind: its records are on its servers. A
-        // secondary is too: its records come from its primaries alone.
-        if published.secondaries.contains(id) {
+        // secondary is too: its records come from its primaries alone. So is a catalog zone,
+        // whose records the server builds.
+        if let Some(kind) = Journalless::in_snapshot(&published, id) {
             return store(Refusal {
                 rule: "kind",
                 status: 422,
-                detail: ConfigManager::secondary_reason(id),
+                detail: kind.reason(id),
                 line: None,
             });
         }

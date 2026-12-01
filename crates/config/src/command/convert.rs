@@ -209,15 +209,22 @@ impl ConfigManager {
         let table: toml::Table = text
             .parse()
             .map_err(|error: toml::de::Error| unread_meta(error.message()))?;
-        // A secondary has no pair of a convert yet, so it keeps its kind. Read here, before the
-        // kind of a stub or a primary, which takes any other word for a primary.
-        if table.get("kind").and_then(toml::Value::as_str) == Some(crate::zones::SECONDARY) {
+        // A secondary and a catalog zone have no pair of a convert yet, so each keeps its kind.
+        // Read here, before the kind of a stub or a primary, which takes any other word for a
+        // primary.
+        let kind = table.get("kind").and_then(toml::Value::as_str);
+        let which = match kind {
+            Some(crate::zones::SECONDARY) => Some("a secondary zone"),
+            Some(crate::zones::CATALOG) => Some("a catalog zone"),
+            _ => None,
+        };
+        if let Some(which) = which {
             return Err(CommandError::Invalid(ConfigError::invalid(
                 &self.roots.config.path.join(&meta),
                 "kind",
                 format!(
-                    "zone {id} is a secondary zone, and a convert takes a primary or a stub. \
-                     Delete the zone and make it again as the kind you want"
+                    "zone {id} is {which}, and a convert takes a primary or a stub. Delete the \
+                     zone and make it again as the kind you want"
                 ),
             )));
         }

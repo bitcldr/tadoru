@@ -66,13 +66,7 @@ impl AcmeRecord {
     pub fn add(snapshot: &Snapshot, name: &str, value: &str) -> Result<Self, AcmeRecordError> {
         dns01_name(snapshot, name)?;
         checked_value(value)?;
-        let (zone, owner) = crate::cross_file::dns01_place(
-            &snapshot.server,
-            &snapshot.zones,
-            name,
-            crate::cross_file::Routes::NotAsked,
-        )
-        .map_err(|cause| AcmeRecordError::Unplaced {
+        let (zone, owner) = placed(snapshot, name).map_err(|cause| AcmeRecordError::Unplaced {
             name: name.to_owned(),
             cause,
         })?;
@@ -274,6 +268,22 @@ fn checked_value(value: &str) -> Result<(), AcmeRecordError> {
     }
 }
 
+/// The place of the record of `name` in `snapshot`, as [`crate::cross_file::dns01_place`] gives
+/// it for the add of the applier, where the zone of that place keeps a journal. A secondary and a
+/// catalog zone keep none, so neither takes a record of a challenge.
+fn placed<'s>(
+    snapshot: &'s Snapshot,
+    name: &str,
+) -> Result<(&'s zone::Zone, Name<'static>), crate::cross_file::Dns01Unplaced> {
+    let (zone, owner) = crate::cross_file::dns01_place(
+        &snapshot.server,
+        &snapshot.zones,
+        name,
+        crate::cross_file::Routes::NotAsked,
+    )?;
+    crate::cross_file::NoJournal::of(snapshot).takes(zone, owner)
+}
+
 /// Why the applier refuses `record` for good against the zone served, `before`, under its lock, or
 /// `None`. An add proves its owner by the placement of its name, which holds the TXT set to its
 /// lifetime, and refuses a value that stands. A removal proves itself by the entry of its add.
@@ -291,13 +301,7 @@ pub(in crate::command) fn refusal(
     if let Err(why) = dns01_name(published, name) {
         return Ok(Some(why.to_string()));
     }
-    let placed = crate::cross_file::dns01_place(
-        &published.server,
-        &published.zones,
-        name,
-        crate::cross_file::Routes::NotAsked,
-    );
-    match placed {
+    match placed(published, name) {
         Ok((zone, owner)) if zone.id() == &record.zone && owner == record.owner => {}
         Ok((zone, owner)) => {
             return Ok(Some(format!(

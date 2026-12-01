@@ -58,15 +58,16 @@ impl crate::command::Locked<'_> {
             _ => crate::cross_file::Judged::New,
         };
         #[cfg_attr(not(test), allow(unused_mut))]
-        let mut checked = validate(files, &self.roots, revision, judged)?;
+        let mut checked = validate(files, &self.roots, revision, judged, &self.rows())?;
         // The secondary zones of the set, with the bounds of their timers beside `[zones]`, and
-        // the refusal of the kind where this manager keeps it refused.
+        // the refusal of the kind where this manager keeps it refused, and so for catalog zones.
         let secondaries = crate::zones::secondaries_in_set(
             &self.roots.config.path,
             files,
             checked.server.zone_defaults(),
         )?;
         self.refuse_secondaries(&secondaries)?;
+        self.refuse_catalogs(files)?;
         #[cfg(test)]
         if let Some(place) = self.places_for_tests.get()
             && let Some((contents, _)) = files.get(std::path::Path::new(crate::node::FILE))

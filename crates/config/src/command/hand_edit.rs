@@ -390,6 +390,16 @@ impl ConfigManager {
             .is_ok_and(|held| self.reads_as_stub(&held, id))
     }
 
+    /// Whether the generation `parent` holds zone `id` as a catalog zone, read with every check
+    /// of its `zone.toml`.
+    fn runs_as_catalog(&self, parent: &ConfigGeneration, id: &zone::ZoneId) -> bool {
+        let root = &self.roots.config.path;
+        self.zone_files_in(parent, id).is_ok_and(|held| {
+            crate::zones::parts_in_set(root, &held, id)
+                .is_ok_and(|parts| crate::zones::reads_as_catalog(root, id, &parts))
+        })
+    }
+
     /// Whether the files `files` hold zone `id` as a stub zone, read with every check of a stub.
     pub(super) fn reads_as_stub(&self, files: &FileSet, id: &zone::ZoneId) -> bool {
         let root = &self.roots.config.path;
@@ -780,6 +790,23 @@ impl crate::command::Locked<'_> {
             // Its new files meet every check of a revision all the same.
             if settings_alone(payload, &id) && self.runs_as_stub(parent, &id) {
                 continue;
+            }
+            // A catalog zone keeps no journal and no file of records: the server builds them. So an
+            // edit of it repeats or undoes nothing that a journal holds, and its new files meet
+            // every check of a revision all the same. A journal of a primary under its id is
+            // another matter: an edit that keeps the zone is refused, as for a stub, and its
+            // deletion passes.
+            if self.runs_as_catalog(parent, &id) {
+                let meta = Path::new(crate::zones::DIR)
+                    .join(id.as_str())
+                    .join(crate::zones::META);
+                match self.journal_trace(&id) {
+                    Some(trace) if files.contains_key(&meta) => {
+                        let words = super::secondaries::catalog_with_journal(&id, &trace);
+                        return Err(refusal(self, &id, &words));
+                    }
+                    _ => continue,
+                }
             }
             // The zone that a convert leaves, where the running revision runs it as a stub, by its
             // `zone.toml` alone: the reader of a zone with records refuses a stub, so it would

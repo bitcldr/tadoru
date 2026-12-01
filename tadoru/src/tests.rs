@@ -482,8 +482,13 @@ fn the_preflight_refuses_a_forward_that_points_at_this_node() {
         "listen = [\"127.0.0.1:5300\"]\n",
         "[[forward]]\nsuffix = \"home.lan\"\nto = [\"127.0.0.1:5300\"]\n",
     );
-    let refused =
-        node_refusals(root, &server, &node, &none).expect_err("that destination is this server");
+    let refused = node_refusals(
+        root,
+        &server,
+        &node,
+        config::cross_file::Dns01Zones::alone(&none),
+    )
+    .expect_err("that destination is this server");
     assert!(refused.contains("127.0.0.1:5300"), "{refused}");
     assert!(refused.contains("home.lan"), "{refused}");
     assert!(refused.contains("server.toml"), "{refused}");
@@ -493,7 +498,15 @@ fn the_preflight_refuses_a_forward_that_points_at_this_node() {
         "listen = [\"127.0.0.1:5300\"]\n",
         "[[forward]]\nsuffix = \"home.lan\"\nto = [\"192.168.1.1\"]\n",
     );
-    assert!(node_refusals(root, &server, &node, &none).is_ok());
+    assert!(
+        node_refusals(
+            root,
+            &server,
+            &node,
+            config::cross_file::Dns01Zones::alone(&none)
+        )
+        .is_ok()
+    );
 
     // An address of api_listen with a certificate source passes, because its door carries
     // TLS, in the old form of one string and in the list alike.
@@ -505,7 +518,16 @@ fn the_preflight_refuses_a_forward_that_points_at_this_node() {
             "# nothing\n",
         );
         assert!(!node.api_listen().is_empty(), "{api}");
-        assert!(node_refusals(root, &server, &node, &none).is_ok(), "{api}");
+        assert!(
+            node_refusals(
+                root,
+                &server,
+                &node,
+                config::cross_file::Dns01Zones::alone(&none)
+            )
+            .is_ok(),
+            "{api}"
+        );
     }
     // A build without the feature holds no console, refuses an address of console_listen and
     // says what to build. A build with it serves the console there.
@@ -515,7 +537,13 @@ fn the_preflight_refuses_a_forward_that_points_at_this_node() {
     );
     #[cfg(not(feature = "console"))]
     {
-        let refusal = node_refusals(root, &server, &node, &none).expect_err("console_listen");
+        let refusal = node_refusals(
+            root,
+            &server,
+            &node,
+            config::cross_file::Dns01Zones::alone(&none),
+        )
+        .expect_err("console_listen");
         assert_eq!(
             refusal,
             "console_listen names 127.0.0.1:5343, and this build holds no console. Build with \
@@ -523,11 +551,27 @@ fn the_preflight_refuses_a_forward_that_points_at_this_node() {
         );
     }
     #[cfg(feature = "console")]
-    assert!(node_refusals(root, &server, &node, &none).is_ok());
+    assert!(
+        node_refusals(
+            root,
+            &server,
+            &node,
+            config::cross_file::Dns01Zones::alone(&none)
+        )
+        .is_ok()
+    );
 
     // A list of load balancers passes, because every DNS listener reads their header.
     let (node, server) = checked("proxy_protocol_from = [\"192.168.1.2\"]\n", "# nothing\n");
-    assert!(node_refusals(root, &server, &node, &none).is_ok());
+    assert!(
+        node_refusals(
+            root,
+            &server,
+            &node,
+            config::cross_file::Dns01Zones::alone(&none)
+        )
+        .is_ok()
+    );
 
     // ACME passes, because the server orders the certificate.
     let (node, server) = checked(
@@ -535,7 +579,15 @@ fn the_preflight_refuses_a_forward_that_points_at_this_node() {
          acme_terms_agreed = true\nacme_http_listen = [\"192.168.1.2\"]\n",
         "# nothing\n",
     );
-    assert!(node_refusals(root, &server, &node, &none).is_ok());
+    assert!(
+        node_refusals(
+            root,
+            &server,
+            &node,
+            config::cross_file::Dns01Zones::alone(&none)
+        )
+        .is_ok()
+    );
 
     // dns-01 passes where its record has a place, wildcard or not, and with no name at all,
     // where ACME is off.
@@ -567,12 +619,23 @@ fn the_preflight_refuses_a_forward_that_points_at_this_node() {
         String::from("acme_challenge = \"dns-01\"\n"),
     ] {
         let (node, server) = checked(&text, "# nothing\n");
-        let taken = node_refusals(root, &server, &node, &zones);
+        let taken = node_refusals(
+            root,
+            &server,
+            &node,
+            config::cross_file::Dns01Zones::alone(&zones),
+        );
         assert!(taken.is_ok(), "{text}: {taken:?}");
     }
     // A name outside the zones is refused, and the refusal says so.
     let (node, server) = checked(&on("\"dns.example.org\""), "# nothing\n");
-    let refused = node_refusals(root, &server, &node, &zones).expect_err("no zone");
+    let refused = node_refusals(
+        root,
+        &server,
+        &node,
+        config::cross_file::Dns01Zones::alone(&zones),
+    )
+    .expect_err("no zone");
     assert!(refused.contains("in no zone of this server"), "{refused}");
 
     // An encrypted forwarder passes, because the transports exist. The trust store decides
@@ -581,7 +644,15 @@ fn the_preflight_refuses_a_forward_that_points_at_this_node() {
         "listen = [\"127.0.0.1:5300\"]\n",
         "forwarders = [\"tls://dns.quad9.net (9.9.9.9)\"]\n",
     );
-    assert!(node_refusals(root, &server, &node, &none).is_ok());
+    assert!(
+        node_refusals(
+            root,
+            &server,
+            &node,
+            config::cross_file::Dns01Zones::alone(&none)
+        )
+        .is_ok()
+    );
 }
 
 /// A manager whose preflight is `node_refusals`, as `tadoru config apply` opens one, with the
@@ -602,8 +673,13 @@ fn preflighted() -> (tempfile::TempDir, config::ConfigManager) {
     let manager = config::ConfigManager::open(&roots)
         .unwrap()
         .with_preflight(Box::new(move |snapshot: &config::Snapshot| {
-            node_refusals(&root, &snapshot.server, &snapshot.node, &snapshot.zones)
-                .map_err(config::MachineRefusal::Node)
+            node_refusals(
+                &root,
+                &snapshot.server,
+                &snapshot.node,
+                config::cross_file::Dns01Zones::of(snapshot),
+            )
+            .map_err(config::MachineRefusal::Node)
         }));
     manager.adopt(100).unwrap();
     (dir, manager)
@@ -1595,7 +1671,7 @@ fn the_preflight_refuses_a_source_address_this_machine_does_not_hold() {
         root,
         &server,
         &node("outbound_addresses = [\"127.0.0.1\", \"192.0.2.1\"]\n"),
-        &none,
+        config::cross_file::Dns01Zones::alone(&none),
     )
     .expect_err("no machine holds 192.0.2.1");
     assert!(refused.contains("192.0.2.1"), "{refused}");
@@ -1605,7 +1681,7 @@ fn the_preflight_refuses_a_source_address_this_machine_does_not_hold() {
             root,
             &server,
             &node("outbound_addresses = [\"127.0.0.1\"]\n"),
-            &none,
+            config::cross_file::Dns01Zones::alone(&none),
         )
         .is_ok()
     );

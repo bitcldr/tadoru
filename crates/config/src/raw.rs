@@ -714,10 +714,10 @@ pub struct ZoneDefaults {
     /// default.
     pub soa_ttl: Option<u32>,
     /// How often a secondary checks the serial of a created zone, in seconds. 60 to 2147483647,
-    /// and 3600 by default.
+    /// and 3600 by default. It is also the refresh of the SOA of a catalog zone of this server.
     pub refresh: Option<u32>,
     /// How long a secondary waits after a failed check, in seconds. 0 to 2147483647, and 900 by
-    /// default.
+    /// default. It is also the retry of the SOA of a catalog zone of this server.
     pub retry: Option<u32>,
     /// How long a secondary serves the zone without a check, in seconds. At least `refresh` plus
     /// `retry`, at most 2147483647, and 1209600 (two weeks) by default.
@@ -1245,9 +1245,10 @@ pub struct Zone {
     /// because a zone for the root answers every name and nothing would resolve.
     pub name: Option<String>,
     /// What kind of zone it is: `primary`, which is the default, where the records are here,
-    /// `stub`, where the zone is on other servers and this server knows its name servers, or
-    /// `secondary`, whose records this server copies from its primaries by zone transfer. This
-    /// build reads a secondary and does not serve one yet.
+    /// `stub`, where the zone is on other servers and this server knows its name servers,
+    /// `secondary`, whose records this server copies from its primaries by zone transfer, or
+    /// `catalog`, a catalog zone (RFC 9432) whose records this server builds. This build reads a
+    /// secondary and a catalog zone and does not serve either yet.
     pub kind: Option<String>,
     /// Whether the zone is served. `false` keeps the zone checked and out of the answers. On
     /// unless set. This build reads `false` and does not serve such a zone yet.
@@ -1284,12 +1285,13 @@ pub struct Zone {
     /// `increment`, `unixtime` or `date`. On a primary alone.
     pub serial: Option<String>,
     /// The networks whose clients get answers from this zone, in place of `query_from` of
-    /// `[zones]`, up to 64 entries. On a primary or a secondary.
+    /// `[zones]`, up to 64 entries. On a primary, a secondary or a catalog zone. A catalog zone
+    /// without it answers loopback alone, `127.0.0.0/8` and `::1/128`.
     pub query_from: Option<Vec<String>>,
     /// The secondaries that this zone notifies when its serial changes, in place of `notify` of
     /// `[zones]` whole. Up to 16 entries, in the forms of `notify` of `[zones]`. `[]` notifies
-    /// nobody. On a primary or a secondary. A NOTIFY goes to each entry at a change of the serial
-    /// and at each start, over UDP.
+    /// nobody. On a primary, a secondary or a catalog zone. A NOTIFY goes to each entry at a change
+    /// of the serial and at each start, over UDP.
     pub notify: Option<Vec<String>>,
     /// The least time between two checks of the serial of a secondary, in seconds, in place of
     /// `min_refresh` of `[zones]`. The refresh of the SOA of the copy is held to it. Between 60 and
@@ -1308,8 +1310,8 @@ pub struct Zone {
     /// secondary alone.
     pub max_retry: Option<u32>,
     /// Who can transfer this zone, as `[[transfer.allow]]` rules, in place of those of `[zones]`
-    /// whole. A `[transfer]` table with no rule, or `allow = []`, closes the zone. On a primary or
-    /// a secondary.
+    /// whole. A `[transfer]` table with no rule, or `allow = []`, closes the zone. On a primary, a
+    /// secondary or a catalog zone.
     pub transfer: Option<ZoneTransfer>,
 }
 

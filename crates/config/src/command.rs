@@ -633,8 +633,8 @@ pub struct ConfigManager {
     freeze_doubts: Mutex<witness::FreezeDoubts>,
     /// Whether each publish keeps the differences of its zones (`command/witness/lists.rs`).
     difference_lists: DifferenceLists,
-    /// Whether a revision can hold a secondary zone ([`ConfigManager::with_secondaries`]).
-    takes_secondaries: bool,
+    /// The kinds of zone that this build reads and does not serve, which a revision can hold here.
+    takes: builders::Unserved,
     /// The commands that this process refused where the ledger did not take the write of `failed`,
     /// so their rows still say `staged` or `received`. Their revisions never ran, so a rollback
     /// and its difference refuse them as they refuse a row that says `failed`
@@ -743,7 +743,7 @@ impl ConfigManager {
             witness_serials: std::sync::Arc::default(),
             freeze_doubts: Mutex::default(),
             difference_lists: DifferenceLists::Off,
-            takes_secondaries: false,
+            takes: builders::Unserved::default(),
             unwritten_failures: Mutex::default(),
             spent_lists: Mutex::default(),
             owed_unconfirmed: std::sync::atomic::AtomicBool::new(true),
@@ -822,12 +822,8 @@ impl ConfigManager {
     /// runs those on the zones it serves ([`ZonesHandle::replay_and_publish`]).
     pub fn snapshot_of(&self, revision: u64) -> Result<crate::Unserved, CommandError> {
         let files = self.files_of(revision)?;
-        validate(
-            &files,
-            &self.roots,
-            revision,
-            crate::cross_file::Judged::Running,
-        )
+        let running = crate::cross_file::Judged::Running;
+        validate(&files, &self.roots, revision, running, &self.rows())
     }
 
     /// On a first boot, take the config root as the starting point.
@@ -3112,7 +3108,8 @@ pub fn set_within_bounds<'a>(
 /// The revision `revision` in the generation directory `directory`, read as
 /// [`ConfigManager::snapshot_of`] reads one, with no manager: for a restore, which judges the
 /// revision that it puts back from its staged generation before anything is replaced. `roots` names
-/// the config root of the messages.
+/// the config root of the messages, and `rows` the rows of the serial witness after the restore,
+/// which a catalog zone takes its serial from.
 ///
 /// # Errors
 ///
@@ -3121,10 +3118,12 @@ pub fn snapshot_in(
     directory: &std::path::Path,
     roots: &Roots,
     revision: u64,
+    rows: crate::zones::Rows<'_>,
 ) -> Result<crate::Unserved, CommandError> {
     let files = read_set(directory).map_err(CommandError::Invalid)?;
     // As the generation that runs, which the start after the restore reads it as.
-    validate(&files, roots, revision, crate::cross_file::Judged::Running)
+    let running = crate::cross_file::Judged::Running;
+    validate(&files, roots, revision, running, rows)
 }
 
 /// Whether a restore may make `files` the active set, before it replaces anything. `name` is the
@@ -3830,6 +3829,7 @@ fn validate(
     roots: &Roots,
     revision: u64,
     judged: crate::cross_file::Judged,
+    rows: crate::zones::Rows<'_>,
 ) -> Result<crate::Unserved, CommandError> {
     // The files the server cannot start without. Deleting one passed every
     // other check and left a configuration the next start refused to load,
@@ -3950,8 +3950,11 @@ fn validate(
     // names run here, and those of the records on the set that the caller serves.
     let (stubs, stub_rules) = crate::zones::stubs_in(&roots.config.path, &zone_parts)?;
     let secondaries = std::sync::Arc::new(crate::zones::secondary_ids(&zone_parts));
-    let zones =
-        crate::zones::assemble_unchecked(&roots.config.path, zone_parts, server.local_zones())?;
+    let catalogs =
+        std::sync::Arc::new(crate::zones::catalog_ids(&zone_parts).into_iter().collect());
+    let built = crate::zones::Catalogs::of(server.zone_defaults()).with_rows(rows);
+    let root = &roots.config.path;
+    let zones = crate::zones::assemble_unchecked(root, zone_parts, server.local_zones(), &built)?;
     // The stub zones against each other and against `server.toml` here, and against the zones
     // where the zones are checked, as they are served, with the journals replayed, as the
     // checks of a `[[forward]]` against them are. An update can add the cut that a stub needs, so
@@ -3973,6 +3976,7 @@ fn validate(
         stubs: std::sync::Arc::new(stubs),
         stub_rules,
         secondaries,
+        catalogs,
     };
 
     // The files against each other, last, because each one has to be a file before it can disagree
@@ -6648,12 +6652,8 @@ impl crate::command::Locked<'_> {
         // defines, and activating it moves the pointer to a revision the next start
         // refuses. Found by review.
         let files = self.generations.files(generation.revision)?;
-        let checked = validate(
-            &files,
-            &self.roots,
-            generation.revision,
-            crate::cross_file::Judged::New,
-        )?;
+        let new = crate::cross_file::Judged::New;
+        let checked = validate(&files, &self.roots, generation.revision, new, &self.rows())?;
         // The checks of the zones, with the journals replayed to the marks that the generation
         // records, as its own check ran them. The start publishes and sets the heads, so the heads
         // go. A zone that the reading stops is stopped there, where the generation does not change

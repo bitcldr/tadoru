@@ -60,7 +60,14 @@ fn scratch(staged: &state::backup::Staged, name: &str) -> Result<PathBuf, String
 
 /// The revision that the restore puts back, read from its staged generation, for the judgment of
 /// each zone against the rows after the restore.
-fn put_back(roots: &Roots, staged: &state::backup::Staged) -> Result<config::Unserved, String> {
+///
+/// A catalog zone takes the serial of its row in the witness after the restore, as the start
+/// after it does.
+fn put_back(
+    roots: &Roots,
+    staged: &state::backup::Staged,
+    preflight: &config::WitnessPreflight,
+) -> Result<config::Unserved, String> {
     let refused = |error: String| {
         format!(
             "this archive holds a configuration this server cannot use, so nothing was replaced: \
@@ -72,7 +79,11 @@ fn put_back(roots: &Roots, staged: &state::backup::Staged) -> Result<config::Uns
         .current()
         .map_err(|error| refused(error.to_string()))?
         .ok_or_else(|| refused(String::from("it names no active configuration")))?;
-    config::snapshot_in(&generations.directory(revision), roots, revision)
+    let rows = |apex: &dns_proto::Name<'_>| {
+        let key = apex.wire().to_ascii_lowercase();
+        preflight.rows.get(&key).map(|row| row.content.serial)
+    };
+    config::snapshot_in(&generations.directory(revision), roots, revision, &rows)
         .map_err(|error| refused(error.to_string()))
 }
 
@@ -302,7 +313,7 @@ pub(super) fn preview(
     if !preflight.witnessed {
         return Ok(preview);
     }
-    let restored = put_back(roots, staged)?;
+    let restored = put_back(roots, staged, &preflight)?;
     preview.lines.extend(
         config::restore_judgments(&restored, &preflight, now)
             .iter()
@@ -395,7 +406,7 @@ pub(super) fn preflight(
         return Err(refused.join("\n"));
     }
     if preflight.witnessed {
-        let restored = put_back(roots, staged)?;
+        let restored = put_back(roots, staged, &preflight)?;
         let manager = match no_manager() {
             true => None,
             false => ConfigManager::open_beside(roots).ok(),

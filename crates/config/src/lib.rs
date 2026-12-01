@@ -271,7 +271,8 @@ pub fn load(roots: &Roots) -> Result<Config, ConfigError> {
     let (stubs, stub_rules) = zones::stubs_in(&roots.config.path, &parts)?;
     // The bounds of each secondary against `[zones]`, the one check of a secondary across files.
     zones::secondaries_in(&roots.config.path, &parts, server.zone_defaults())?;
-    let zones = zones::assemble(&roots.config.path, parts, server.local_zones())?;
+    let built = zones::Catalogs::of(server.zone_defaults());
+    let zones = zones::assemble(&roots.config.path, parts, server.local_zones(), &built)?;
     // Against each other here, and against the zones in the check across the files.
     let stubs = zone::Stubs::without_zones(stubs)
         .map_err(|error| zones::stub_set_refused(&roots.config.path, &error))?;
@@ -517,7 +518,7 @@ pub fn check_set(root: &Path, files: &[(&str, &str)]) -> Result<(), ConfigError>
 /// that runs. A forwarder under `onion` with addresses, which a build from before the refusal of a
 /// listed `onion` forwarder took, passes with the warning that a start logs for it, and the next
 /// change that keeps it is refused. Every other check runs, as in [`check_set`], and a secondary
-/// zone is refused, as in it ([`zones::refuse_unserved_kind`]): the start after a restore does
+/// zone and a catalog zone are refused, as in it ([`zones::refuse_unserved_kind`]): the start after a restore does
 /// not judge the kind.
 ///
 /// It gives each such entry, so the restore, which runs before any log is open, prints the
@@ -640,13 +641,20 @@ fn check_set_as(
     // right when that stops being true.
     let (stubs, _) = zones::stubs_in(root, &zone_parts)?;
     let secondaries = zones::secondaries_in(root, &zone_parts, server.zone_defaults())?;
-    let zones = zones::assemble(root, zone_parts, server.local_zones())?;
-    // A secondary in the set that a restore makes active is refused here, before the restore
-    // replaces anything: this build serves none, and the start after it does not judge the kind.
-    // A generation of the history keeps it, and the judge of a rollback to it refuses it.
+    let catalogs = zones::catalog_ids(&zone_parts);
+    // Built with no witness: a check of a set judges no serial, so the serial of a catalog zone
+    // never decides a refusal.
+    let built = zones::Catalogs::of(server.zone_defaults());
+    let zones = zones::assemble(root, zone_parts, server.local_zones(), &built)?;
+    // A secondary or a catalog zone in the set that a restore makes active is refused here, before
+    // the restore replaces anything: this build serves neither, and the start after it does not
+    // judge the kind. A generation of the history keeps it, and the judge of a rollback to it
+    // refuses it.
     if held == Held::Active {
         let ids: Vec<&zone::ZoneId> = secondaries.iter().map(zones::SecondaryZone::id).collect();
-        zones::refuse_unserved_kind(root, &ids)?;
+        zones::refuse_unserved_kind(root, zones::SECONDARY, &ids)?;
+        let ids: Vec<&zone::ZoneId> = catalogs.iter().collect();
+        zones::refuse_unserved_kind(root, zones::CATALOG, &ids)?;
     }
     let stubs =
         zone::Stubs::without_zones(stubs).map_err(|error| zones::stub_set_refused(root, &error))?;

@@ -39,7 +39,13 @@ pub(crate) use zone_store::zones::DIR;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod catalog_tests;
+mod catalog_zone;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod secondary_tests;
+
+pub use catalog_zone::{Catalogs, MAX_APEX, QUERY_FROM, Rows, no_row, serial_without_row};
 
 /// What one zone is, inside its own directory.
 pub const META: &str = "zone.toml";
@@ -60,6 +66,10 @@ pub const STUB: &str = "stub";
 
 /// The word of a secondary zone in `kind`.
 pub const SECONDARY: &str = "secondary";
+
+/// The word of a catalog zone in `kind`: a zone that this server builds from the zones that name
+/// it (RFC 9432).
+pub const CATALOG: &str = "catalog";
 
 /// The keys of `zone.toml` that a primary alone takes, which a stub and a secondary refuse.
 const PRIMARY_KEYS: [&str; 5] = ["update", "default_ttl", "ns_ttl", "serial", "record_expiry"];
@@ -93,7 +103,7 @@ impl ZoneMeta {
     }
 
     /// Whether the zone keeps its records in `records.zone`: a primary and a static stub do, and a
-    /// stub that learns its servers and a secondary do not.
+    /// stub that learns its servers, a secondary and a catalog zone do not.
     pub fn has_records(&self) -> bool {
         !matches!(
             self.kind,
@@ -101,6 +111,7 @@ impl ZoneMeta {
                 source: StubSource::Learned(_),
                 ..
             }) | ZoneKind::Secondary(_)
+                | ZoneKind::Catalog
         )
     }
 }
@@ -114,6 +125,8 @@ pub enum ZoneKind {
     Stub(Stub),
     /// The records are copied from the primaries of the zone by zone transfer.
     Secondary(Secondary),
+    /// A catalog zone: this server builds the records from the zones that name it.
+    Catalog,
 }
 
 /// What a secondary zone says about where it copies its records from, and the bounds of its
@@ -432,13 +445,15 @@ pub fn put<'a>(placement: &Placement, text: &'a str, into: &mut BTreeMap<ZoneId,
 ///
 /// Every rule of a set runs on the files here, those of the records included
 /// ([`assemble_unchecked`], then [`zone::UncheckedZones::check`]). A check of files that a
-/// journal never changes takes this: `check_set` and `load`.
+/// journal never changes takes this: `check_set` and `load`. `catalogs` gives each catalog zone
+/// of the set the timers and the serial of its build.
 pub fn assemble(
     root: &Path,
     parts: BTreeMap<ZoneId, Parts<'_>>,
     served: Served,
+    catalogs: &Catalogs<'_>,
 ) -> Result<Zones, ConfigError> {
-    assemble_unchecked(root, parts, served)?
+    assemble_unchecked(root, parts, served, catalogs)?
         .check()
         .map_err(|error| refused(root, &error))
 }
@@ -456,10 +471,14 @@ pub(crate) fn check(root: &Path, zones: zone::UncheckedZones) -> Result<Zones, C
 /// name that is an alias, wait for the set as a generation or the start serves it, with the
 /// journals replayed. The files alone can break
 /// such a rule where a journal mends it.
+///
+/// A catalog zone is built here, at the level of the set, with the timers and the serial that
+/// `catalogs` gives, as no file of it holds its records.
 pub fn assemble_unchecked(
     root: &Path,
     parts: BTreeMap<ZoneId, Parts<'_>>,
     served: Served,
+    catalogs: &Catalogs<'_>,
 ) -> Result<zone::UncheckedZones, ConfigError> {
     let mut zones = Vec::with_capacity(parts.len());
     let mut budget = zone::Budget::default();
@@ -469,7 +488,13 @@ pub fn assemble_unchecked(
         if is_a_stub(root, &id, &parts)? {
             continue;
         }
-        let zone = one(root, &id, &parts)?;
+        let zone = match read_entry(root, &id, &parts, false, Logging::Warn, Key::Written)? {
+            Entry::Zone(read) => read.0,
+            Entry::Catalog(unbuilt) => {
+                unbuilt.build(catalogs, &root.join(DIR).join(id.as_str()).join(META))?
+            }
+            Entry::Stub(..) => continue,
+        };
         budget.add(&zone).map_err(|error| refused(root, &error))?;
         zones.push(zone);
     }
@@ -492,6 +517,27 @@ pub fn zone_of(
         return Ok(None);
     }
     one(root, id, &parts).map(Some)
+}
+
+/// The catalog zone `id` of a file set, built as the set builds it with `catalogs`, or `None`
+/// where the set holds no catalog zone at `id`. For the held zones of an update, which reads a
+/// catalog as the next start builds it. `root` is only what a refusal names.
+pub(crate) fn catalog_in_set(
+    root: &Path,
+    files: &crate::generation::FileSet,
+    id: &ZoneId,
+    catalogs: &Catalogs<'_>,
+) -> Result<Option<Zone>, ConfigError> {
+    let parts = parts_in_set(root, files, id)?;
+    if !parts.meta.as_deref().is_some_and(says_catalog) {
+        return Ok(None);
+    }
+    match read_entry(root, id, &parts, false, Logging::Quiet, Key::Written)? {
+        Entry::Catalog(unbuilt) => unbuilt
+            .build(catalogs, &root.join(DIR).join(id.as_str()).join(META))
+            .map(Some),
+        Entry::Zone(_) | Entry::Stub(..) => Ok(None),
+    }
 }
 
 /// The files of zone `id` in a file set, or no files where the set holds none of it.
@@ -671,6 +717,19 @@ pub(crate) fn reads_as_stub(root: &Path, id: &ZoneId, parts: &Parts<'_>) -> bool
     )
 }
 
+/// Whether `parts` read as a catalog zone, with every check of its `zone.toml`, and no warning in
+/// the log: for a look at what kind the files of a generation hold. Files that do not read say no.
+pub(crate) fn reads_as_catalog(root: &Path, id: &ZoneId, parts: &Parts<'_>) -> bool {
+    parts
+        .meta
+        .as_deref()
+        .is_some_and(|meta| says_kind(meta, CATALOG))
+        && matches!(
+            read_entry(root, id, parts, false, Logging::Quiet, Key::Written),
+            Ok(Entry::Catalog(_))
+        )
+}
+
 /// Whether a read of a zone logs its warnings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Logging {
@@ -729,17 +788,20 @@ fn one_read(
     logging: Logging,
     key: Key,
 ) -> Result<(Zone, Option<zone::Document>), ConfigError> {
+    let meta = root.join(DIR).join(id.as_str()).join(META);
     match read_entry(root, id, parts, document, logging, key)? {
         Entry::Zone(read) => Ok(*read),
-        Entry::Stub(..) => Err(stub_refusal(&root.join(DIR).join(id.as_str()).join(META))),
+        Entry::Stub(..) => Err(stub_refusal(&meta)),
+        Entry::Catalog(_) => Err(catalog_refusal(&meta)),
     }
 }
 
-/// One entry of the zones directory, read and checked: a zone with its records, or a stub zone
-/// with the rule of its route.
+/// One entry of the zones directory, read and checked: a zone with its records, a stub zone with
+/// the rule of its route, or a catalog zone whose records the set builds.
 enum Entry {
     Zone(Box<(Zone, Option<zone::Document>)>),
     Stub(zone::StubZone, tadoru_core::StubRule),
+    Catalog(Box<catalog_zone::Unbuilt>),
 }
 
 /// Read one entry of the zones directory from the text of its files, with every check of its kind.
@@ -781,11 +843,23 @@ fn read_entry(
                      the addresses of its servers in {RECORDS}. Write {RECORDS}, or write \
                      primaries in {META} to learn them"
                 ),
-                ZoneKind::Primary | ZoneKind::Secondary(_) => {
+                ZoneKind::Primary | ZoneKind::Secondary(_) | ZoneKind::Catalog => {
                     format!("is missing, and a zone is {META} with {RECORDS}")
                 }
             };
             return Err(ConfigError::invalid(&records_path, "zones", because));
+        }
+        (false, Some(_)) if matches!(checked.kind(), ZoneKind::Catalog) => {
+            return Err(ConfigError::invalid(
+                &records_path,
+                "zones",
+                format!(
+                    "is here beside kind = {CATALOG:?} in {META}, and the server builds the \
+                     records of a catalog zone from the zones that name it, so it holds no \
+                     {RECORDS}. Delete {RECORDS}, or set kind = {KIND:?} to serve the records of \
+                     this file"
+                ),
+            ));
         }
         (false, Some(_)) if matches!(checked.kind(), ZoneKind::Secondary(_)) => {
             return Err(ConfigError::invalid(
@@ -811,6 +885,25 @@ fn read_entry(
         }
         (false, None) => None,
     };
+    if let ZoneKind::Catalog = checked.kind() {
+        if let Some(name) = parts.included.keys().next() {
+            return Err(ConfigError::invalid(
+                &directory.join(name),
+                "zones",
+                format!(
+                    "is a master file, and the server builds the records of a catalog zone from \
+                     the zones that name it, so it holds none. Delete it, or set kind = {KIND:?} \
+                     to serve the records of its files"
+                ),
+            ));
+        }
+        return Ok(Entry::Catalog(Box::new(catalog_zone::Unbuilt {
+            id: id.clone(),
+            apex: checked.apex().clone(),
+            enabled: checked.enabled(),
+            overrides,
+        })));
+    }
     if let ZoneKind::Secondary(_) = checked.kind()
         && let Some(name) = parts.included.keys().next()
     {
@@ -1039,6 +1132,15 @@ pub(crate) fn secondaries_in_set(
     files: &crate::generation::FileSet,
     defaults: &crate::zone_defaults::ZoneDefaults,
 ) -> Result<Vec<SecondaryZone>, ConfigError> {
+    secondaries_in(root, &metas_of_set(root, files)?, defaults)
+}
+
+/// The `zone.toml` of each zone of the files of a set, as the parts of its zone. A file of a zone
+/// that is not text is refused, as the write path refuses it.
+fn metas_of_set<'a>(
+    root: &Path,
+    files: &'a crate::generation::FileSet,
+) -> Result<BTreeMap<ZoneId, Parts<'a>>, ConfigError> {
     let mut parts: BTreeMap<ZoneId, Parts<'_>> = BTreeMap::new();
     for (path, (contents, _)) in files {
         let placement = placement_of(path)?;
@@ -1054,7 +1156,7 @@ pub(crate) fn secondaries_in_set(
         })?;
         put(&placement, text, &mut parts);
     }
-    secondaries_in(root, &parts, defaults)
+    Ok(parts)
 }
 
 /// The ids of the secondary zones of `parts`, by the `kind` of each `zone.toml`, with no other
@@ -1074,30 +1176,65 @@ pub(crate) fn secondary_ids(
 /// Whether the text of a `zone.toml` says `kind = "secondary"`. A text that does not read says
 /// no kind.
 pub(crate) fn says_secondary(meta: &str) -> bool {
-    meta.parse::<toml::Table>()
-        .ok()
-        .is_some_and(|table| table.get("kind").and_then(toml::Value::as_str) == Some(SECONDARY))
+    says_kind(meta, SECONDARY)
 }
 
-/// The refusal of a set that holds the secondary zones `secondaries`, a kind of zone that this
-/// build reads and does not serve yet, naming `kind` of the `zone.toml` of the first under
-/// `root`. A manager that keeps the kind refused, a restore before it replaces anything, and
-/// `tadoru config validate` of a zone each refuse with it. A start does not judge the kind: a
-/// start that refused would take every answer down.
+/// Whether the text of a `zone.toml` says `kind = "catalog"`. A text that does not read says no
+/// kind.
+pub(crate) fn says_catalog(meta: &str) -> bool {
+    says_kind(meta, CATALOG)
+}
+
+/// Whether the text of a `zone.toml` says the kind `kind`. A text that does not read says no kind.
+fn says_kind(meta: &str, kind: &str) -> bool {
+    meta.parse::<toml::Table>()
+        .ok()
+        .is_some_and(|table| table.get("kind").and_then(toml::Value::as_str) == Some(kind))
+}
+
+/// The ids of the catalog zones of `parts`, in the order of the ids, by the `kind` of each
+/// `zone.toml`, with no other check: the read of each entry checks the rest.
+pub fn catalog_ids(parts: &BTreeMap<ZoneId, Parts<'_>>) -> Vec<ZoneId> {
+    parts
+        .iter()
+        .filter(|(_, parts)| {
+            parts
+                .meta
+                .as_deref()
+                .is_some_and(|meta| says_kind(meta, CATALOG))
+        })
+        .map(|(id, _)| id.clone())
+        .collect()
+}
+
+/// [`catalog_ids`] over the files of a set, as the applier holds them. A file of a zone that is
+/// not text is refused, as the write path refuses it.
+pub(crate) fn catalogs_in_set(
+    root: &Path,
+    files: &crate::generation::FileSet,
+) -> Result<Vec<ZoneId>, ConfigError> {
+    Ok(catalog_ids(&metas_of_set(root, files)?))
+}
+
+/// The refusal of a set that holds the zones `ids` of the kind `kind`, the word of a kind of zone
+/// that this build reads and does not serve yet, naming `kind` of the `zone.toml` of the first
+/// under `root`: a secondary and a catalog zone. A manager that keeps the kind refused, a restore
+/// before it replaces anything, and `tadoru config validate` of a zone each refuse with it. A
+/// start does not judge the kind: a start that refused would take every answer down.
 ///
 /// # Errors
 ///
-/// Where `secondaries` holds an id.
-pub fn refuse_unserved_kind(root: &Path, secondaries: &[&ZoneId]) -> Result<(), ConfigError> {
-    let Some(first) = secondaries.first() else {
+/// Where `ids` holds an id.
+pub fn refuse_unserved_kind(root: &Path, kind: &str, ids: &[&ZoneId]) -> Result<(), ConfigError> {
+    let Some(first) = ids.first() else {
         return Ok(());
     };
     Err(ConfigError::invalid(
         &root.join(DIR).join(first.as_str()).join(META),
         "kind",
         format!(
-            "is {SECONDARY:?}, a kind of zone that this build reads and does not serve yet. \
-             Delete the zone, or make it again as a primary"
+            "is {kind:?}, a kind of zone that this build reads and does not serve yet. Delete \
+             the zone, or make it again as a primary"
         ),
     ))
 }
@@ -1132,9 +1269,11 @@ pub fn stub_set_refused(root: &Path, error: &zone::StubSetError) -> ConfigError 
 /// checks it. A key that the file does not write
 /// leaves the table to decide. A stub takes none of them: it holds no records to add or to remove at
 /// an expiry time, moves no serial, the recursion list already decides who resolves through it,
-/// and it has nothing to transfer. A secondary takes `query_from`, `notify` and `transfer`, and
-/// [`validate_meta`] refuses the keys of a primary on it. The rules of `[[transfer.allow]]` replace
-/// those of `[zones]` whole, and so does the list of `notify`.
+/// and it has nothing to transfer. A secondary and a catalog zone take `query_from`, `notify` and
+/// `transfer`, and [`validate_meta`] refuses the keys of a primary on them. The rules of
+/// `[[transfer.allow]]` replace those of `[zones]` whole, and so does the list of `notify`. A
+/// catalog zone whose file writes no `query_from` answers loopback alone ([`QUERY_FROM`]), not the
+/// `query_from` of `[zones]`.
 pub fn overrides_of(
     raw: &raw::Zone,
     checked: &ZoneMeta,
@@ -1180,11 +1319,11 @@ pub fn overrides_of(
         .as_deref()
         .map(|word| crate::zone_defaults::serial_of(meta, "serial", word))
         .transpose()?;
-    let query_from = raw
-        .query_from
-        .as_deref()
-        .map(|entries| crate::node::client_ranges(meta, "query_from", entries))
-        .transpose()?;
+    let query_from = match raw.query_from.as_deref() {
+        Some(entries) => Some(crate::node::client_ranges(meta, "query_from", entries)?),
+        None if matches!(checked.kind(), ZoneKind::Catalog) => Some(catalog_zone::loopback()),
+        None => None,
+    };
     let notify = raw
         .notify
         .as_deref()
@@ -1285,13 +1424,18 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigErr
             ZoneKind::Stub(stub_of(raw, meta)?)
         }
         SECONDARY => ZoneKind::Secondary(secondary_of(raw, meta)?),
+        CATALOG => {
+            catalog_zone::check_apex(&apex, meta)?;
+            catalog_of(raw, meta)?;
+            ZoneKind::Catalog
+        }
         other => {
             return Err(ConfigError::invalid(
                 meta,
                 "kind",
                 format!(
-                    "{other:?} is not a kind of zone. The kinds are {KIND:?}, {STUB:?} and \
-                     {SECONDARY:?}"
+                    "{other:?} is not a kind of zone. The kinds are {KIND:?}, {STUB:?}, \
+                     {SECONDARY:?} and {CATALOG:?}"
                 ),
             ));
         }
@@ -1332,10 +1476,14 @@ fn written_bounds(raw: &raw::Zone) -> WrittenBounds {
     ])
 }
 
-/// The keys of a secondary zone, checked: `primaries`, one at least, and the four bounds of its
-/// timers, each within its range, and each pair in order where the file writes both. The keys of a
-/// primary and of a stub are refused, each with the words of its kind.
-fn secondary_of(raw: &raw::Zone, meta: &Path) -> Result<Secondary, ConfigError> {
+/// The refusal of a key of a primary on a zone of the kind `kind`, which takes none of them
+/// because `why`.
+fn refuse_primary_keys(
+    raw: &raw::Zone,
+    meta: &Path,
+    kind: &str,
+    why: &str,
+) -> Result<(), ConfigError> {
     let primary_keys = [
         raw.update.is_some(),
         raw.default_ttl.is_some(),
@@ -1349,13 +1497,18 @@ fn secondary_of(raw: &raw::Zone, meta: &Path) -> Result<Secondary, ConfigError> 
                 meta,
                 key,
                 format!(
-                    "is a key of a primary zone, and this zone is {SECONDARY:?}. A secondary \
-                     copies its records and its serial from its primaries. Delete it, or set \
-                     kind = {KIND:?}"
+                    "is a key of a primary zone, and this zone is {kind:?}. {why}. Delete it, or \
+                     set kind = {KIND:?}"
                 ),
             ));
         }
     }
+    Ok(())
+}
+
+/// The refusal of `dnssec` and `rebind_protection`, the keys of a stub alone, on a zone of the
+/// kind `kind`.
+fn refuse_stub_keys(raw: &raw::Zone, meta: &Path, kind: &str) -> Result<(), ConfigError> {
     for (key, set) in [
         ("dnssec", raw.dnssec.is_some()),
         ("rebind_protection", raw.rebind_protection.is_some()),
@@ -1365,12 +1518,53 @@ fn secondary_of(raw: &raw::Zone, meta: &Path) -> Result<Secondary, ConfigError> 
                 meta,
                 key,
                 format!(
-                    "is a key of a stub zone, and this zone is {SECONDARY:?}. Delete it, or set \
+                    "is a key of a stub zone, and this zone is {kind:?}. Delete it, or set \
                      kind = {STUB:?}"
                 ),
             ));
         }
     }
+    Ok(())
+}
+
+/// The keys of a catalog zone, checked: it takes `enabled`, `query_from`, `notify` and
+/// `[[transfer.allow]]`, and refuses the keys of a primary, of a stub and of a secondary, each
+/// with the words of its kind. The server builds its records and its serial, and it copies
+/// nothing.
+fn catalog_of(raw: &raw::Zone, meta: &Path) -> Result<(), ConfigError> {
+    refuse_primary_keys(
+        raw,
+        meta,
+        CATALOG,
+        "The server builds the records and the serial of a catalog zone from the zones that \
+         name it",
+    )?;
+    if raw.primaries.is_some() {
+        return Err(ConfigError::invalid(
+            meta,
+            "primaries",
+            format!(
+                "is a key of a stub or a secondary zone, and this zone is {CATALOG:?}. A catalog \
+                 zone asks no primary: the server builds it. Delete it, or set kind = \
+                 {SECONDARY:?}"
+            ),
+        ));
+    }
+    refuse_stub_keys(raw, meta, CATALOG)?;
+    refuse_secondary_keys(raw, meta, CATALOG)
+}
+
+/// The keys of a secondary zone, checked: `primaries`, one at least, and the four bounds of its
+/// timers, each within its range, and each pair in order where the file writes both. The keys of a
+/// primary and of a stub are refused, each with the words of its kind.
+fn secondary_of(raw: &raw::Zone, meta: &Path) -> Result<Secondary, ConfigError> {
+    refuse_primary_keys(
+        raw,
+        meta,
+        SECONDARY,
+        "A secondary copies its records and its serial from its primaries",
+    )?;
+    refuse_stub_keys(raw, meta, SECONDARY)?;
     let Some(written) = raw.primaries.as_deref() else {
         return Err(ConfigError::invalid(
             meta,
@@ -1523,6 +1717,19 @@ fn primaries_of(written: &[String], meta: &Path, kind: &str) -> Result<Primaries
         first,
         rest: primaries.collect(),
     })
+}
+
+/// The refusal of a command that reads the files of one zone, for a catalog zone, whose records
+/// the set builds and no file holds.
+fn catalog_refusal(meta: &Path) -> ConfigError {
+    ConfigError::invalid(
+        meta,
+        "kind",
+        format!(
+            "is {CATALOG:?}. The server builds the records of a catalog zone from the zones that \
+             name it, and no file holds them, so this command has nothing to read"
+        ),
+    )
 }
 
 /// The refusal of a command that reads the records of a zone, for a stub zone, which holds none.
@@ -1788,8 +1995,11 @@ fn stub_refused(file: &Path, error: &zone::StubError) -> ConfigError {
 /// a directory inside a zone and a name that is not a zone id are refused on both paths. The
 /// first version of this read the two files by name and looked at nothing else, which accepted
 /// on the start what the write path refuses. Review found that.
+///
+/// A catalog zone takes the timers of the `[zones]` that a `server.toml` with no such table gives,
+/// and no row of the serial witness, as this reads no `server.toml`.
 pub fn read(root: &Path, served: Served) -> Result<Zones, ConfigError> {
-    assemble(root, parts_under(root)?, served)
+    assemble(root, parts_under(root)?, served, &Catalogs::default())
 }
 
 /// The files of every zone under a config root, by zone, as [`read`] reads them.
@@ -2086,14 +2296,24 @@ pub fn check_one(directory: &Path) -> Result<(), ConfigError> {
             .map_err(|error| refused(&directory_of.join(file), &error))?;
     }
     let entry = read_entry(root, &id, &parts, false, Logging::Warn, Key::Written)?;
-    // A secondary that reads is still refused, as the write path of this build refuses it, after
-    // every other fault of its files is named.
+    // A secondary or a catalog zone that reads is still refused, as the write path of this build
+    // refuses it, after every other fault of its files is named.
     if parts.meta.as_deref().is_some_and(says_secondary) {
-        refuse_unserved_kind(root, &[&id])?;
+        refuse_unserved_kind(root, SECONDARY, &[&id])?;
     }
-    let Entry::Zone(read) = entry else {
+    let read = match entry {
+        Entry::Zone(read) => read,
         // A stub zone, read and checked with its servers. It holds no records to check.
-        return Ok(());
+        Entry::Stub(..) => return Ok(()),
+        // A catalog zone, built as the set would build it, with the `[zones]` that a
+        // `server.toml` with no such table gives, as this call reads no `server.toml`.
+        Entry::Catalog(unbuilt) => {
+            unbuilt.build(
+                &Catalogs::default(),
+                &root.join(DIR).join(id.as_str()).join(META),
+            )?;
+            return refuse_unserved_kind(root, CATALOG, &[&id]);
+        }
     };
     let (zone, _) = *read;
     // A target inside the zone is checked against the zone alone. The set checks it again, where
@@ -2360,7 +2580,7 @@ pub(crate) mod tests {
         }
         // The stubs first, as every reader of a set takes them.
         stubs_in(Path::new(""), &parts)?;
-        assemble(Path::new(""), parts, Served::Upstream)
+        assemble(Path::new(""), parts, Served::Upstream, &Catalogs::default())
     }
 
     /// How many zones a set holds that no operator wrote, so a count test says what it counts.
@@ -2502,7 +2722,7 @@ pub(crate) mod tests {
         );
         let (setting, said) = refusal_of("kind = \"master\"\n");
         assert_eq!(setting.as_deref(), Some("kind"));
-        assert!(said.contains("\"stub\" and \"secondary\""), "{said}");
+        assert!(said.contains("\"secondary\" and \"catalog\""), "{said}");
     }
 
     /// The keys of a stub: `primaries` as the addresses of a `[[forward]]`, eight at most,
@@ -3089,12 +3309,13 @@ pub(crate) mod tests {
             (format!("{DIR}/lab-test/{META}"), lab_meta.to_string()),
             (format!("{DIR}/lab-test/{RECORDS}"), lab.to_string()),
         ];
-        let root = Path::new("");
-        let unchecked = assemble_unchecked(root, parts_of(&files), Served::Upstream)
+        let (root, built) = (Path::new(""), Catalogs::default());
+        let unchecked = assemble_unchecked(root, parts_of(&files), Served::Upstream, &built)
             .expect("the rules of the names pass");
         let refused = unchecked.check().expect_err("an MX at an alias");
         assert!(refused.to_string().contains("is an alias"), "{refused}");
-        let whole = assemble(root, parts_of(&files), Served::Upstream).expect_err("the same MX");
+        let whole =
+            assemble(root, parts_of(&files), Served::Upstream, &built).expect_err("the same MX");
         assert!(whole.to_string().contains("is an alias"), "{whole}");
         let twin = vec![
             files[0].clone(),
@@ -3102,7 +3323,7 @@ pub(crate) mod tests {
             (format!("{DIR}/twin/{META}"), META_TEXT.to_string()),
             (format!("{DIR}/twin/{RECORDS}"), RECORDS_TEXT.to_string()),
         ];
-        let error = assemble_unchecked(root, parts_of(&twin), Served::Upstream)
+        let error = assemble_unchecked(root, parts_of(&twin), Served::Upstream, &built)
             .expect_err("two zones at one apex");
         assert!(error.to_string().contains("home.arpa"), "{error}");
     }
@@ -3301,8 +3522,8 @@ pub(crate) mod tests {
             )
             .expect("a records file");
         }
-        let refused =
-            assemble(Path::new(""), parts, Served::Upstream).expect_err("one zone past the limit");
+        let refused = assemble(Path::new(""), parts, Served::Upstream, &Catalogs::default())
+            .expect_err("one zone past the limit");
         assert!(
             refused.to_string().contains(&zone::MAX_ZONES.to_string()),
             "{refused}"
