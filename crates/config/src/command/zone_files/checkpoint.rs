@@ -623,13 +623,7 @@ impl crate::command::Locked<'_> {
         if let Some((_, reason)) = self.owed_barrier(zone) {
             return Err(in_the_way(self, zone, &reason));
         }
-        if let Some(reason) = self
-            .zone_book()
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(zone)
-        {
+        if let Some(reason) = self.zone_book().stop_reason(zone) {
             return Err(in_the_way(
                 self,
                 zone,

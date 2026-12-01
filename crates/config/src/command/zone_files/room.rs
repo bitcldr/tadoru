@@ -421,14 +421,8 @@ impl crate::command::Locked<'_> {
             .iter()
             .map(|(zone, head)| (zone.clone(), *head))
             .collect();
-        let mut held_back: std::collections::BTreeSet<zone::ZoneId> = self
-            .zone_book()
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .cloned()
-            .collect();
+        let mut held_back: std::collections::BTreeSet<zone::ZoneId> =
+            self.zone_book().stopped_ids().into_iter().collect();
         held_back.extend(
             self.at_files
                 .lock()
@@ -713,14 +707,8 @@ impl crate::command::Locked<'_> {
             .filter(|zone| zone.origin() == zone::Origin::Operator)
             .map(|zone| (zone.id(), zone))
             .collect();
-        let mut held_back: std::collections::BTreeSet<zone::ZoneId> = self
-            .zone_book()
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .cloned()
-            .collect();
+        let mut held_back: std::collections::BTreeSet<zone::ZoneId> =
+            self.zone_book().stopped_ids().into_iter().collect();
         held_back.extend(
             self.at_files
                 .lock()
@@ -752,28 +740,25 @@ impl crate::command::Locked<'_> {
         held_back.retain(|zone| served.contains_key(zone));
         // The zones held back by this process, which hold back the running revision as much.
         let held_by_process: std::collections::BTreeSet<zone::ZoneId> = {
-            let stopped = self
-                .zone_book()
-                .stopped
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let at_files = self
-                .at_files
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let heads = self
-                .heads
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            held_back
-                .iter()
-                .filter(|zone| {
-                    stopped.contains_key(*zone)
-                        || at_files.contains_key(*zone)
-                        || matches!(heads.get(*zone), Some(Head::Unsettled { .. }))
-                })
-                .cloned()
-                .collect()
+            self.zone_book().with_stopped(|stopped| {
+                let at_files = self
+                    .at_files
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let heads = self
+                    .heads
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                held_back
+                    .iter()
+                    .filter(|zone| {
+                        stopped.contains_key(*zone)
+                            || at_files.contains_key(*zone)
+                            || matches!(heads.get(*zone), Some(Head::Unsettled { .. }))
+                    })
+                    .cloned()
+                    .collect()
+            })
         };
         let frozen: std::collections::BTreeSet<zone::ZoneId> = self
             .frozen

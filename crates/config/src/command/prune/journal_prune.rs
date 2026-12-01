@@ -530,12 +530,7 @@ impl crate::command::Locked<'_> {
         // waits for its serial to move past its row is held so too, in each check of the plans, so
         // its head stays the head of the wait.
         let held_stopped = |id: &zone::ZoneId| {
-            self.zone_book()
-                .stopped
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_key(id)
-                || self.witness_wait_of(id).is_some()
+            self.zone_book().is_stopped(id) || self.witness_wait_of(id).is_some()
         };
         let (owed, ids): (Vec<zone::ZoneId>, Vec<zone::ZoneId>) = ids
             .into_iter()

@@ -221,13 +221,7 @@ impl crate::command::Locked<'_> {
                 "a thaw of the zone waits for the start to append it. Start the server first",
             ));
         }
-        if let Some(reason) = self
-            .zone_book()
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(zone)
-        {
+        if let Some(reason) = self.zone_book().stop_reason(zone) {
             return Err(refused(
                 self,
                 zone,

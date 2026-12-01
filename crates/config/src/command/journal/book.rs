@@ -124,6 +124,51 @@ impl ZoneBook {
             .retain(|id, _| held(id));
     }
 
+    /// The reason that `id` is stopped for, if this process holds it stopped.
+    pub(in crate::command) fn stop_reason(&self, id: &zone::ZoneId) -> Option<Arc<str>> {
+        self.stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .cloned()
+    }
+
+    /// Whether this process holds `id` stopped.
+    pub(in crate::command) fn is_stopped(&self, id: &zone::ZoneId) -> bool {
+        self.stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(id)
+    }
+
+    /// Each zone that this process holds stopped, in no order.
+    pub(in crate::command) fn stopped_ids(&self) -> Vec<zone::ZoneId> {
+        self.stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    /// Run `f` on the stops with their lock held, for a reader that takes another lock under it
+    /// and must see the stops as they are until it is done.
+    pub(in crate::command) fn with_stopped<R>(&self, f: impl FnOnce(&Reasons) -> R) -> R {
+        f(&self
+            .stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    /// The reason that `id` is stopped for a difference of its journal, if it is.
+    pub(in crate::command) fn differing_reason(&self, id: &zone::ZoneId) -> Option<Arc<str>> {
+        self.differing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .cloned()
+    }
+
     /// Forget the prepared view, so no later writer takes it up.
     pub(in crate::command) fn forget_prepared(&self) {
         self.view_prepared.store(None);
@@ -327,5 +372,83 @@ mod tests {
         assert_eq!(reason_of(&book, "b-test"), None);
         let differing = book.differing.lock().expect("the lock");
         assert!(differing.contains_key(&id("a-test")) && !differing.contains_key(&id("b-test")));
+    }
+
+    #[test]
+    fn stop_reason_gives_the_reason_of_a_stopped_zone_only() {
+        let book = ZoneBook::default();
+        assert_eq!(book.stop_reason(&id("a-test")), None);
+        book.stop(&id("a-test"), reason("why"));
+        assert_eq!(book.stop_reason(&id("a-test")).as_deref(), Some("why"));
+        assert_eq!(book.stop_reason(&id("b-test")), None);
+    }
+
+    #[test]
+    fn is_stopped_follows_the_stops_and_not_the_differing_causes() {
+        let book = ZoneBook::default();
+        assert!(!book.is_stopped(&id("a-test")));
+        book.differ(&id("a-test"), reason("d"));
+        assert!(!book.is_stopped(&id("a-test")));
+        book.stop(&id("a-test"), reason("why"));
+        assert!(book.is_stopped(&id("a-test")));
+        assert!(!book.is_stopped(&id("b-test")));
+    }
+
+    #[test]
+    fn stopped_ids_lists_each_stopped_zone_once() {
+        let book = ZoneBook::default();
+        assert!(book.stopped_ids().is_empty());
+        book.stop(&id("a-test"), reason("one"));
+        book.stop(&id("a-test"), reason("two"));
+        book.stop(&id("b-test"), reason("three"));
+        book.differ(&id("c-test"), reason("d"));
+        let mut ids = book.stopped_ids();
+        ids.sort();
+        assert_eq!(ids, vec![id("a-test"), id("b-test")]);
+    }
+
+    #[test]
+    fn differing_reason_gives_the_cause_and_not_the_stop_reason() {
+        let book = ZoneBook::default();
+        book.stop(&id("a-test"), reason("stop"));
+        assert_eq!(book.differing_reason(&id("a-test")), None);
+        book.differ(&id("a-test"), reason("differs"));
+        assert_eq!(
+            book.differing_reason(&id("a-test")).as_deref(),
+            Some("differs")
+        );
+        assert_eq!(book.differing_reason(&id("b-test")), None);
+    }
+
+    #[test]
+    fn with_stopped_runs_on_the_map_that_stop_wrote() {
+        let book = ZoneBook::default();
+        book.stop(&id("a-test"), reason("old"));
+        book.stop(&id("a-test"), reason("new"));
+        book.stop_first(&id("b-test"), &reason("first"));
+        let seen = book.with_stopped(|map| {
+            let mut all: Vec<_> = map
+                .iter()
+                .map(|(id, r)| (id.clone(), r.to_string()))
+                .collect();
+            all.sort();
+            all
+        });
+        assert_eq!(
+            seen,
+            vec![
+                (id("a-test"), "new".to_owned()),
+                (id("b-test"), "first".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn with_stopped_holds_the_lock_while_it_runs() {
+        let book = ZoneBook::default();
+        book.with_stopped(|_| {
+            assert!(book.stopped.try_lock().is_err());
+        });
+        assert!(book.stopped.try_lock().is_ok());
     }
 }

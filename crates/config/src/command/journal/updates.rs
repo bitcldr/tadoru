@@ -1574,11 +1574,8 @@ impl ConfigManager {
         let mut held: std::collections::BTreeSet<ZoneId> = applying
             .locked()
             .zone_book()
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .cloned()
+            .stopped_ids()
+            .into_iter()
             .collect();
         held.extend(
             self.heads
@@ -1993,14 +1990,7 @@ impl crate::command::Locked<'_> {
             ))
         };
         let zones_dir = self.roots.state.path.join(crate::zones::DIR);
-        let held_stopped: Vec<ZoneId> = self
-            .zone_book()
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .cloned()
-            .collect();
+        let held_stopped: Vec<ZoneId> = self.zone_book().stopped_ids();
         let mut zones = Vec::new();
         // Each zone that the reading stops for its journal, held stopped or not.
         let mut journal_stops: Vec<(ZoneId, Arc<str>)> = Vec::new();
@@ -2490,25 +2480,21 @@ impl crate::command::Locked<'_> {
         // The freezes as the journals of the start say, and no zone stopped, by the start or by
         // this process. The map is a cache for the triggers, so a freeze that the reconcile of the
         // start cached goes where the replay stops its zone.
-        let stopped = self
-            .zone_book()
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut frozen = self
-            .frozen
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        frozen.clear();
-        for (id, freeze) in &replayed.frozen {
-            if !stopped.contains_key(id) {
-                frozen.insert(id.clone(), *freeze);
+        self.zone_book().with_stopped(|stopped| {
+            let mut frozen = self
+                .frozen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            frozen.clear();
+            for (id, freeze) in &replayed.frozen {
+                if !stopped.contains_key(id) {
+                    frozen.insert(id.clone(), *freeze);
+                }
             }
-        }
-        drop(frozen);
-        self.frozen_read
-            .store(true, std::sync::atomic::Ordering::Release);
-        drop(stopped);
+            drop(frozen);
+            self.frozen_read
+                .store(true, std::sync::atomic::Ordering::Release);
+        });
         // A zone at its files can hold a head `At` as a stopped zone can: an update before the
         // replay onto a journal that held no transaction passes `bound`, and the replay then finds
         // history that the ledger does not place. Review found the head of such a zone taking the
@@ -2994,12 +2980,7 @@ impl crate::command::Locked<'_> {
     /// The reason of the stop of zone `id`, where this process holds it stopped because its
     /// journal differs from what it wrote.
     fn stopped_for_difference(&self, id: &ZoneId) -> Option<Arc<str>> {
-        self.zone_book()
-            .differing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(id)
-            .cloned()
+        self.zone_book().differing_reason(id)
     }
 }
 

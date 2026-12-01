@@ -863,13 +863,7 @@ impl crate::command::Locked<'_> {
         // A zone that this process stops, or whose journal does not read, takes no freeze, so the
         // refusal names the way back to a journal rather than the freeze.
         // The reason is taken out of the lock, which the check of the cut below must not hold.
-        let stopped = self
-            .zone_book()
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(id)
-            .cloned();
+        let stopped = self.zone_book().stop_reason(id);
         if let Some(reason) = stopped {
             // A journal that ends in a freeze takes no remake, and a stopped zone takes no thaw,
             // but a cut back to the freeze keeps it, so the next start finds the zone frozen. The

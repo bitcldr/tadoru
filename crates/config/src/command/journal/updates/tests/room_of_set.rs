@@ -988,6 +988,42 @@ fn with_no_live_snapshot_an_edit_that_lowers_the_room_still_passes() {
     }
 }
 
+/// With no live snapshot, a zone that this process holds stopped and that the edit leaves
+/// unchanged counts its room past its file in the lower bound of the running count too. Without
+/// it the bound falls short by that room, and an edit that deletes a smaller note is refused.
+#[test]
+fn with_no_live_snapshot_a_stopped_zone_counts_in_the_bound_of_the_running_room() {
+    for starting in [false, true] {
+        let (_dir, mut manager, live) = serving();
+        generation(&manager, "old", sized_note("old", 3000), 150);
+        manager
+            .zones()
+            .submit_update(command("u1", add("a", 1)), 200)
+            .unwrap();
+        // The file is larger than the zone, so the stopped zone takes room past its file.
+        manager.set_room_for_tests(60_000, u64::MAX);
+        manager.locked_for_tests(|locked| {
+            locked
+                .zone_book()
+                .stop(&example_test(), Arc::from("held stopped"));
+        });
+        let before = running_room(&manager, &live);
+        manager.set_room_for_tests(60_000, before - 4000);
+        manager.live = starting.then(|| Arc::new(Live::starting()));
+        manager
+            .submit(
+                crate::command::tests::command(
+                    "less",
+                    Payload::DeleteFile {
+                        path: std::path::PathBuf::from("notes/old.md"),
+                    },
+                ),
+                220,
+            )
+            .unwrap_or_else(|error| panic!("starting {starting}: {error}"));
+    }
+}
+
 /// A rollback past the room of the set activates with a warning: a rollback is the way out of
 /// a bad revision. The rollback lists the zone with updates, which then counts a whole file.
 /// After it, an update that grows another zone is refused by the room of the writers.

@@ -276,14 +276,7 @@ impl crate::command::Locked<'_> {
     ) -> Result<GenerationGate, CommandError> {
         let class = class_of(payload);
         // Read before the lock of the witness, which no other lock is taken under.
-        let mut held_back: Vec<zone::ZoneId> = self
-            .zone_book()
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .keys()
-            .cloned()
-            .collect();
+        let mut held_back: Vec<zone::ZoneId> = self.zone_book().stopped_ids();
         held_back.extend(
             self.start_stops_of(&snapshot.zones)
                 .into_iter()

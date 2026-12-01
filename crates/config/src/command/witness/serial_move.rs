@@ -227,13 +227,7 @@ impl crate::command::Locked<'_> {
         let running = self.live.as_ref().map(|live| live.revision());
         // A stop that holds the zone until the process ends, such as one for its journal that a
         // generation found, keeps its own reason: the wait goes, and that reason stays published.
-        let lasting = self
-            .zone_book()
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(id)
-            .cloned();
+        let lasting = self.zone_book().stop_reason(id);
         if let Some(reason) = lasting {
             self.drop_wait(id);
             self.stop_zone(id, &reason);
@@ -398,13 +392,7 @@ impl crate::command::Locked<'_> {
         id: &zone::ZoneId,
         published: &crate::live::Snapshot,
     ) -> Option<MoveOutcome> {
-        let stopped = self
-            .zone_book()
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(id)
-            .cloned();
+        let stopped = self.zone_book().stop_reason(id);
         let started = self
             .start_stops_of(&published.zones)
             .into_iter()

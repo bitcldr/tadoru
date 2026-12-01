@@ -133,13 +133,7 @@ impl ConfigManager {
         // A secondary keeps no journal, so it holds no freeze to thaw.
         self.refuse_onto_secondary(zone)?;
         let locked = tried.locked();
-        if let Some(reason) = locked
-            .zone_book()
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(zone)
-        {
+        if let Some(reason) = locked.zone_book().stop_reason(zone) {
             return Err(refused(
                 self,
                 zone,
@@ -728,13 +722,7 @@ impl crate::command::Locked<'_> {
         }
         self.owed_refusal(zone)?;
         // What `thaw` refuses before its row, whoever made the command.
-        if let Some(reason) = self
-            .zone_book()
-            .stopped
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(zone)
-        {
+        if let Some(reason) = self.zone_book().stop_reason(zone) {
             return Err(refused(
                 self,
                 zone,
