@@ -26,6 +26,10 @@
 //! target of each member whatever name it is. Whether this server takes a member is for the caller
 //! to decide, so one member that it refuses does not stop the rest.
 //!
+//! [`build`] is the other side: the catalog zone that this server makes from the zones that name
+//! it, each member node at the label of [`label_of`]. A build reads back through [`Catalog::read`]
+//! with the same members, labels, groups and `coo`.
+//!
 //! The word "catalog" names other things of this server too, such as the catalog of known lists.
 //! Here it is always a catalog zone.
 
@@ -35,6 +39,10 @@ use std::fmt;
 use dns_proto::{Name, RData, Record, RecordType, Serial};
 
 use crate::{Zone, canonical_data};
+
+mod build;
+
+pub use build::{BuildError, Epoch, Listing, Timers, build, label_of};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
