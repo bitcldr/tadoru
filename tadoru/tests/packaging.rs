@@ -895,7 +895,7 @@ fn a_release_tests_amd64_and_arm64_in_full() {
 
 /// Each job of every workflow runs on a GitHub-hosted runner named by its version, Ubuntu 24.04,
 /// on amd64 or on arm64: never on a runner of the repository, and never on `ubuntu-latest`, whose
-/// coreutils are not GNU from 26.04 on. A job leaves nothing for the next one, so no workflow
+/// coreutils are not GNU since Ubuntu 26.04. A job leaves nothing for the next one, so no workflow
 /// recovers, guards or labels what an earlier job left, and the script of those guards is gone.
 #[test]
 fn every_job_runs_on_a_hosted_runner_by_version() {

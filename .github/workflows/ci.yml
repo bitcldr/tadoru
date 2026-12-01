@@ -30,7 +30,7 @@ concurrency:
 jobs:
   check:
     name: test, clippy, fmt
-    # Ubuntu 24.04 by name, not ubuntu-latest: from 26.04 on, Ubuntu ships the
+    # Ubuntu 24.04 by name, not ubuntu-latest: Ubuntu 26.04 and later ship the
     # uutils coreutils, and the release scripts that the tests run read the
     # output of GNU sha256sum and GNU stat. Every job of the workflows names
     # its image the same way.
