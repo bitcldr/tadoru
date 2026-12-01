@@ -176,6 +176,14 @@ test("the version and the line of a release end the footer, under the user menu,
     ),
     [],
   )
+  // The version itself is smaller still and stays on one line, so a dev version with its build
+  // fits the width of the sidebar; its title holds the whole text if it ends in an ellipsis.
+  const version = line?.querySelector('[data-slot="version"]')
+  assert.deepEqual(
+    ["text-[10px]", "truncate"].filter((name) => !version?.classList.contains(name)),
+    [],
+  )
+  assert.equal(version?.getAttribute("title"), "Version 0.1.0")
   // The help link stands apart, alone in its group.
   const helpGroup = link("Help (opens in a new tab)").closest('[data-slot="sidebar-group-content"]')
   assert.equal(helpGroup?.querySelectorAll("a").length, 1)
