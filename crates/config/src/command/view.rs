@@ -560,12 +560,7 @@ impl crate::command::Locked<'_> {
         let built = Built {
             heads: self.heads.changes(),
             at_files: self.at_files.changes(),
-            times: self
-                .zone_book()
-                .times
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .maps_changed,
+            times: self.zone_book().times_maps_changed(),
         };
         let last = self.view.load_full();
         // The view published last, or the one a writer of this lock built and has not published
@@ -605,12 +600,7 @@ impl crate::command::Locked<'_> {
             Ok(listed) => self.version_heads(snapshot.revision, listed),
             Err(_) => BTreeMap::new(),
         };
-        let times = self
-            .zone_book()
-            .times
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .maps();
+        let times = self.zone_book().times_maps();
         let view = Arc::new(ZoneView {
             snapshot,
             zones,

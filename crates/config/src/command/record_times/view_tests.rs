@@ -115,22 +115,22 @@ fn a_map_of_another_version_gives_no_times() {
         .unwrap();
     {
         let applying = manager.hold_applying().unwrap();
-        let mut times = applying.locked().zone_book().times.lock().unwrap();
-        let Some(Known::Rows(rows)) = times.zones.get(&example()).cloned() else {
-            panic!("known");
-        };
-        let mut point = rows.point.unwrap();
-        point.version = [0; 16];
-        times.zones.insert(
-            example(),
-            Known::Rows(Arc::new(KnownTimes {
-                point: Some(point),
-                rows: Arc::clone(&rows.rows),
-            })),
-        );
-        // Counted as a writer counts a change of the maps, so the next view is built again.
-        times.maps_changed += 1;
-        drop(times);
+        applying.locked().zone_book().times_for_tests(|times| {
+            let Some(Known::Rows(rows)) = times.zones.get(&example()).cloned() else {
+                panic!("known");
+            };
+            let mut point = rows.point.unwrap();
+            point.version = [0; 16];
+            times.zones.insert(
+                example(),
+                Known::Rows(Arc::new(KnownTimes {
+                    point: Some(point),
+                    rows: Arc::clone(&rows.rows),
+                })),
+            );
+            // Counted as a writer counts a change of the maps, so the next view is built again.
+            times.maps_changed += 1;
+        });
         let view = applying.locked().built_view().unwrap();
         assert!(view.times_of(&example()).is_none());
     }
@@ -156,7 +156,9 @@ fn measure_the_copy_of_a_large_map() {
         let (_dir, manager, _live) = two_zones();
         if !with_times {
             manager.locked_for_tests(|locked| {
-                locked.zone_book().times.lock().unwrap().mode = Mode::Unopened;
+                locked
+                    .zone_book()
+                    .times_for_tests(|times| times.mode = Mode::Unopened);
             });
         }
         crate::command::hand_edit::uncheck_hand_edits();

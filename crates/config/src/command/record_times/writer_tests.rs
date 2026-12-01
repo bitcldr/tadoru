@@ -181,24 +181,25 @@ fn a_freeze_keeps_every_row_and_writes_none() {
             .unwrap()
             .times_point(&example())
             .unwrap();
-        let mut times = applying.locked().zone_book().times.lock().unwrap();
-        let Mode::Ready(store) = &times.mode else {
-            panic!("ready");
-        };
-        let rows = [(
-            [7; 32],
-            Timed::new(300, Switch::On, UnixSeconds::new(150)).unwrap(),
-        )];
-        store
-            .write("example-test", TimesWrite::Whole { rows: &rows }, &point)
-            .unwrap();
-        times.zones.insert(
-            example(),
-            Known::Rows(Arc::new(KnownTimes {
-                point: Some(point),
-                rows: Arc::new(rows.into_iter().collect()),
-            })),
-        );
+        applying.locked().zone_book().times_for_tests(|times| {
+            let Mode::Ready(store) = &times.mode else {
+                panic!("ready");
+            };
+            let rows = [(
+                [7; 32],
+                Timed::new(300, Switch::On, UnixSeconds::new(150)).unwrap(),
+            )];
+            store
+                .write("example-test", TimesWrite::Whole { rows: &rows }, &point)
+                .unwrap();
+            times.zones.insert(
+                example(),
+                Known::Rows(Arc::new(KnownTimes {
+                    point: Some(point),
+                    rows: Arc::new(rows.into_iter().collect()),
+                })),
+            );
+        });
     }
     let before = known(&manager).unwrap();
     ROWS_WRITTEN.with(|written| written.set(0));

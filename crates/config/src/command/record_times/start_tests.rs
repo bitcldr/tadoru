@@ -10,6 +10,7 @@ use dns_proto::Serial;
 
 use super::super::tests::{ZONE_RECORDS, command as generation_of, replace, roots_of};
 use super::*;
+use crate::command::journal::book::times::ModeSeen;
 use crate::command::journal::updates::tests::{
     add, command, generation, journal, note, restarted, serving,
 };
@@ -49,13 +50,12 @@ fn a_store_that_does_not_open_leaves_the_times_unavailable() {
     let file = dir.path().join("state").join(state::record_times::FILE);
     std::fs::create_dir_all(file.join("inside")).unwrap();
     manager.zones().start_record_times();
-    let unavailable = manager.locked_for_tests(|locked| {
-        matches!(
-            locked.zone_book().times.lock().unwrap().mode,
-            Mode::Unavailable
-        )
-    });
-    assert!(unavailable, "the mode after an open that failed");
+    let mode = manager.locked_for_tests(|locked| locked.zone_book().times_mode_for_tests());
+    assert_eq!(
+        mode,
+        ModeSeen::Unavailable,
+        "the mode after an open that failed"
+    );
 }
 
 /// Give `example-test` the rows `rows` at the point of the view now, in the store and in memory,
@@ -68,21 +68,22 @@ fn seed(manager: &ConfigManager, rows: &[TimedRow]) {
         .unwrap()
         .times_point(&example())
         .unwrap();
-    let mut times = applying.locked().zone_book().times.lock().unwrap();
-    let Mode::Ready(store) = &times.mode else {
-        panic!("the store is ready");
-    };
-    store
-        .write("example-test", TimesWrite::Whole { rows }, &point)
-        .unwrap();
-    let rows = rows.iter().copied().collect();
-    times.zones.insert(
-        example(),
-        Known::Rows(Arc::new(KnownTimes {
-            point: Some(point),
-            rows: Arc::new(rows),
-        })),
-    );
+    applying.locked().zone_book().times_for_tests(|times| {
+        let Mode::Ready(store) = &times.mode else {
+            panic!("the store is ready");
+        };
+        store
+            .write("example-test", TimesWrite::Whole { rows }, &point)
+            .unwrap();
+        let rows = rows.iter().copied().collect();
+        times.zones.insert(
+            example(),
+            Known::Rows(Arc::new(KnownTimes {
+                point: Some(point),
+                rows: Arc::new(rows),
+            })),
+        );
+    });
 }
 
 /// One row of a made-up identity, at `at`.
@@ -375,7 +376,7 @@ fn a_change_that_changes_nothing_builds_no_view() {
         .submit_update(command("u1", add("a", 9)), 200)
         .unwrap();
     let before = manager.view.load_full().unwrap();
-    let changes = manager.locked_for_tests(|locked| locked.zone_book().times.changes());
+    let changes = manager.locked_for_tests(|locked| locked.zone_book().times_changes_for_tests());
     let again = manager
         .zones()
         .submit_update(command("u2", add("a", 9)), 210)
@@ -389,7 +390,7 @@ fn a_change_that_changes_nothing_builds_no_view() {
     );
     assert!(Arc::ptr_eq(&before, &manager.view.load_full().unwrap()));
     assert_eq!(
-        manager.locked_for_tests(|locked| locked.zone_book().times.changes()),
+        manager.locked_for_tests(|locked| locked.zone_book().times_changes_for_tests()),
         changes
     );
 }
@@ -408,5 +409,20 @@ fn a_change_of_a_setting_builds_one_view() {
         known(&manager).unwrap().rows.len(),
         1,
         "control: the point moved"
+    );
+}
+
+/// A drain of a view that was lost, with nothing queued, takes no queue and so changes nothing
+/// that a view counts. Breaks: take the queue where nothing is queued.
+#[test]
+fn a_drain_with_nothing_queued_leaves_the_count_of_changes_alone() {
+    let (_dir, manager, _live) = ready();
+    let applying = manager.hold_applying().unwrap();
+    applying.locked().lose_view();
+    let before = applying.locked().zone_book().times_changes_for_tests();
+    applying.locked().times_drain();
+    assert_eq!(
+        applying.locked().zone_book().times_changes_for_tests(),
+        before
     );
 }

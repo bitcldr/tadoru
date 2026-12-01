@@ -4,7 +4,9 @@
 use std::sync::{Arc, Mutex};
 
 use crate::command::copies::HeldCopy;
-use crate::command::{record_times, view};
+use crate::command::view;
+
+pub(in crate::command) mod times;
 
 mod start_stops;
 
@@ -28,9 +30,9 @@ pub(in crate::command) struct ZoneBook {
     /// the same state takes it up rather than build it again (`command/view.rs`).
     view_prepared: arc_swap::ArcSwapOption<view::ZoneView>,
     /// The store of the times of the records, what this process knows of each zone, and the queue
-    /// of the lock that runs (`command/record_times.rs`). Counted, so each change builds a new
-    /// view.
-    pub(in crate::command) times: view::Counted<record_times::TimesState>,
+    /// of the lock that runs (`journal/book/times.rs`, which holds the methods that reach it).
+    /// Counted, so each change builds a new view.
+    times: view::Counted<times::TimesState>,
     /// Why the last append of a thaw failed, by its zone, for the answer of the thaw that made it
     /// (`command/zone_files/thaw.rs`). The hold of the thaw comes from the journal, not from this.
     thaw_problem: Mutex<Option<(zone::ZoneId, String)>>,

@@ -19,6 +19,7 @@ use zone::RecordTimesChange;
 
 use super::ConfigManager;
 use crate::command::ZonesHandle;
+use crate::command::journal::book::times::ToDrain;
 
 /// The rows that one change writes: those it sets with their time, and those it deletes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -150,41 +151,6 @@ impl Pending {
     }
 }
 
-/// The state of the times of this process: the store, what is known of each zone, and the queue
-/// of the lock that runs.
-#[derive(Debug, Default)]
-pub(super) struct TimesState {
-    pub(super) mode: Mode,
-    pub(super) zones: BTreeMap<zone::ZoneId, Known>,
-    pub(super) pending: Vec<Pending>,
-    /// How many times the maps that a view shows changed. A view counts this, and not each queue,
-    /// so a change builds the view once.
-    pub(super) maps_changed: u64,
-}
-
-impl TimesState {
-    /// The rows of each zone with known times, for a view.
-    pub(super) fn maps(&self) -> BTreeMap<zone::ZoneId, Arc<KnownTimes>> {
-        self.zones
-            .iter()
-            .filter_map(|(id, known)| match known {
-                Known::Rows(times) => Some((id.clone(), Arc::clone(times))),
-                Known::Unrepaired => None,
-            })
-            .collect()
-    }
-
-    /// Stop the times of the process: a writer panicked under the lock, so what it changed is not
-    /// known, and a zone that it made is in no map yet. Nothing is written from now on, and no
-    /// record shows a time.
-    fn stop(&mut self) {
-        self.mode = Mode::Unavailable;
-        self.zones.clear();
-        self.pending.clear();
-        self.maps_changed += 1;
-    }
-}
-
 /// What the changes of one zone in one lock fold into.
 #[derive(Debug, Default)]
 struct Folded {
@@ -261,7 +227,7 @@ fn moved_alone(stored: &TimesPoint, now: &TimesPoint) -> bool {
 }
 
 /// The warning of a zone whose times this process stops knowing.
-fn warn_unrepaired(id: &zone::ZoneId, cause: &str) {
+pub(super) fn warn_unrepaired(id: &zone::ZoneId, cause: &str) {
     tracing::warn!(
         zone = %id,
         cause,
@@ -271,7 +237,7 @@ fn warn_unrepaired(id: &zone::ZoneId, cause: &str) {
 }
 
 /// What the drain decided for one zone.
-enum Decided {
+pub(super) enum Decided {
     /// The new rows and point of the zone.
     Rows(Arc<KnownTimes>),
     /// The zone went with its rows.
@@ -314,14 +280,7 @@ impl crate::command::Locked<'_> {
     /// Queue `pending`, where the store is ready. Under the lock of the applier, right after the
     /// commit marker of the change.
     pub(super) fn times_queue(&self, pending: Pending) {
-        let mut times = self
-            .zone_book()
-            .times
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Mode::Ready(_) = times.mode {
-            times.pending.push(pending);
-        }
+        self.zone_book().times_queue(pending);
     }
 }
 
@@ -427,46 +386,20 @@ impl crate::command::Locked<'_> {
 impl crate::command::Locked<'_> {
     /// Whether the store is ready, so that a writer queues.
     pub(super) fn times_ready(&self) -> bool {
-        matches!(
-            self.zone_book()
-                .times
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .mode,
-            Mode::Ready(_)
-        )
+        self.zone_book().times_ready()
     }
 
     /// What this process knows of the times of zone `id`: `None` where it does not judge the
     /// zone, `Some(None)` where the zone is unrepaired. For a test.
     #[cfg(test)]
     pub(super) fn times_known(&self, id: &zone::ZoneId) -> Option<Option<Arc<KnownTimes>>> {
-        let times = self
-            .zone_book()
-            .times
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        times.zones.get(id).map(|known| match known {
-            Known::Rows(rows) => Some(Arc::clone(rows)),
-            Known::Unrepaired => None,
-        })
+        self.zone_book().times_known(id)
     }
 
     /// Stop the times of the process: a writer panicked under the lock of the applier, before or
     /// after the commit of its change, so what it changed is not known.
     pub(super) fn times_after_panic(&self) {
-        let mut times = self
-            .zone_book()
-            .times
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Mode::Ready(_) = times.mode {
-            times.stop();
-            tracing::error!(
-                "a writer of the configuration failed, so no record shows a change time in this \
-                 process. The zones answer as before"
-            );
-        }
+        self.zone_book().times_after_panic();
     }
 
     /// Write what this lock changed into the store, as the lock goes and before the view is
@@ -480,23 +413,13 @@ impl crate::command::Locked<'_> {
     /// the process and loses the view, and goes no further: the change that it followed is
     /// committed, and its writer answers as it would.
     pub(super) fn times_drain(&self) {
-        let (store, queued, known) = {
-            let times = self
-                .zone_book()
-                .times
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Mode::Ready(store) = &times.mode else {
-                return;
-            };
-            if times.zones.is_empty() && times.pending.is_empty() {
-                return;
-            }
-            (
-                Arc::clone(store),
-                !times.pending.is_empty(),
-                times.zones.clone(),
-            )
+        let Some(ToDrain {
+            store,
+            queued,
+            known,
+        }) = self.zone_book().times_to_drain()
+        else {
+            return;
         };
         let Some(view) = self.built_view() else {
             return;
@@ -512,14 +435,7 @@ impl crate::command::Locked<'_> {
         // The queue is taken only where it holds something, so a drain with nothing queued leaves
         // the count of changes alone.
         let pending = match queued {
-            true => std::mem::take(
-                &mut self
-                    .zone_book()
-                    .times
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .pending,
-            ),
+            true => self.zone_book().times_take_pending(),
             false => Vec::new(),
         };
         let drained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -529,62 +445,18 @@ impl crate::command::Locked<'_> {
         }));
         match drained {
             Ok(decided) => {
-                self.times_apply(decided);
+                self.zone_book().times_apply(decided);
                 // The view of the drain, with the maps after it, which the publish takes up, so the
                 // change builds one view.
-                let times = self
-                    .zone_book()
-                    .times
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(after) = view.with_times(times.maps(), times.maps_changed) {
-                    self.zone_book().prepare(Arc::new(after));
-                }
+                self.zone_book().times_prepare(&view);
             }
             Err(_) => {
-                self.zone_book()
-                    .times
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .stop();
+                self.zone_book().times_stop();
                 tracing::error!(
                     "the write of the change times of the records failed, so no record shows one \
                      in this process. The zones answer as before"
                 );
                 self.lose_view();
-            }
-        }
-    }
-
-    /// Put what the drain decided in memory: a changed zone takes its new rows, and a zone that
-    /// the drain found unrepaired is so from now on, with one warning. The state is borrowed to
-    /// change only where something changed, so a drain that decided nothing builds no new view.
-    fn times_apply(&self, decided: Vec<(zone::ZoneId, Decided)>) {
-        if decided.is_empty() {
-            return;
-        }
-        let mut times = self
-            .zone_book()
-            .times
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        times.maps_changed += 1;
-        for (id, decided) in decided {
-            let unrepaired = matches!(times.zones.get(&id), Some(Known::Unrepaired));
-            match decided {
-                Decided::Rows(rows) if !unrepaired => {
-                    times.zones.insert(id, Known::Rows(rows));
-                }
-                Decided::Rows(_) => {}
-                Decided::Gone => {
-                    times.zones.remove(&id);
-                }
-                Decided::Unrepaired(cause) => {
-                    if !unrepaired {
-                        warn_unrepaired(&id, &cause);
-                    }
-                    times.zones.insert(id, Known::Unrepaired);
-                }
             }
         }
     }
@@ -614,10 +486,7 @@ impl ZonesHandle<'_> {
                     .hold_plain()
                     .locked()
                     .zone_book()
-                    .times
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .mode = Mode::Unavailable;
+                    .times_unavailable();
                 return;
             }
         };
@@ -638,16 +507,7 @@ impl ZonesHandle<'_> {
             Some(view) => self.manager.times_judge(&store, &view, zones),
             None => BTreeMap::new(),
         };
-        let mut times = applying
-            .locked()
-            .zone_book()
-            .times
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        times.zones = judged;
-        times.maps_changed += 1;
-        times.mode = Mode::Ready(store);
-        drop(times);
+        applying.locked().zone_book().times_open(judged, store);
         drop(applying);
     }
 }

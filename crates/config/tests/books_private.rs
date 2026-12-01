@@ -4,7 +4,7 @@
 //! of four spaces that holds a `name:` and starts with a visibility or a name), and fails where
 //! one starts with `pub`. It also fails where it finds no field, so a scan that reads nothing
 //! cannot pass. The book of the zones lists the fields that are still `pub(in crate::command)`
-//! (`stopped`, `differing` and `times`), and a later step shrinks that list as
+//! (`stopped` and `differing`), and a later step shrinks that list as
 //! it fixes the last use of a field. A public field that the list does not name fails.
 
 #![allow(clippy::expect_used)]
@@ -22,8 +22,8 @@ const BOOKS: [(&str, &[&str], &[&str]); 2] = [
     ),
     (
         "src/command/journal/book.rs",
-        &["view_prepared", "thaw_problem", "start_stops"],
-        &["stopped", "differing", "times"],
+        &["view_prepared", "thaw_problem", "start_stops", "times"],
+        &["stopped", "differing"],
     ),
 ];
 
