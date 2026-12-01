@@ -69,6 +69,7 @@ mod unloaded;
 mod update;
 mod warning;
 mod witness;
+pub mod zonemd;
 
 pub use difference::{DifferenceError, Owners};
 pub use differences::{DIFFERENCES_BUDGET, Differences, MAX_DIFFERENCES};

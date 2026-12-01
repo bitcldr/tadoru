@@ -3740,6 +3740,7 @@ dependencies = [
  "blake3",
  "criterion",
  "dns-proto",
+ "sha2",
  "thiserror",
  "toml",
 ]

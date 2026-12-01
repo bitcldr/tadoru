@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Compiles an RFC 1035 master file into the zone a query is answered from, gives the lookup its four answers, applies an RFC 2136 update or a change of records through the API to a zone, reads the lines of such a change, writes a record as a line that such a change reads back, and reads a zone file to merge into a zone as such a change. It writes and reads the bytes of the journal of a zone, and reads the servers of a stub zone and the text that keeps what a stub learned. It digests the records that a zone serves, says what a change does to the time that each record last changed, and judges its serial against the serial witness of its apex. It holds who can transfer a zone, gives the records of a transfer in their order and the difference of two versions of a zone, keeps the differences that each zone can send, and charges the memory of one version of a zone. It builds the copy of a zone that a secondary takes from a transfer, by the rules of a copy, and applies the differences of an incremental transfer to that copy, strictly. It holds the timers of a copy with their bounds, the deadline that a load and a check set, and the text of the copy on the disk. It holds the plain data of an ask to refresh a stub now, and of the report of its tries. It reads the list of zones that a catalog zone holds, by the rules of RFC 9432. Pure: no filesystem, no async, and no cache."
+description = "Compiles an RFC 1035 master file into the zone a query is answered from, gives the lookup its four answers, applies an RFC 2136 update or a change of records through the API to a zone, reads the lines of such a change, writes a record as a line that such a change reads back, and reads a zone file to merge into a zone as such a change. It writes and reads the bytes of the journal of a zone, and reads the servers of a stub zone and the text that keeps what a stub learned. It digests the records that a zone serves, says what a change does to the time that each record last changed, and judges its serial against the serial witness of its apex. It holds who can transfer a zone, gives the records of a transfer in their order and the difference of two versions of a zone, keeps the differences that each zone can send, and charges the memory of one version of a zone. It builds the copy of a zone that a secondary takes from a transfer, by the rules of a copy, and applies the differences of an incremental transfer to that copy, strictly. It holds the timers of a copy with their bounds, the deadline that a load and a check set, and the text of the copy on the disk. It holds the plain data of an ask to refresh a stub now, and of the report of its tries. It reads the list of zones that a catalog zone holds, by the rules of RFC 9432, and computes the digest of a zone by the scheme SIMPLE of RFC 8976 (ZONEMD), with SHA-384 or SHA-512. Pure: no filesystem, no async, and no cache."
 
 [dependencies]
 thiserror.workspace = true
@@ -14,13 +14,16 @@ dns-proto.workspace = true
 # The checksum of each transaction of the journal of a zone, and of its header, which catches a
 # torn or flipped octet rather than a forger.
 blake3.workspace = true
+# The hash of the ZONEMD digest of a zone (RFC 8976): SHA-384 and SHA-512. A crypto primitive
+# comes from ring or RustCrypto, never by hand.
+sha2.workspace = true
 
 [dev-dependencies]
 # The manifests that `tests/boundary.rs` reads, which holds this crate to the crates it may name.
 toml.workspace = true
 # The benchmarks: the zone lookup against a map from an apex to its zone, the cost of an update, of
 # a replay and of the readers of a journal, and the cost of the digest of a zone, of the footprint
-# of a zone and of the lists of differences.
+# of a zone, of the lists of differences and of the ZONEMD digest of a zone.
 criterion.workspace = true
 
 [features]
@@ -67,4 +70,8 @@ harness = false
 
 [[bench]]
 name = "differences"
+harness = false
+
+[[bench]]
+name = "zonemd"
 harness = false
