@@ -79,7 +79,7 @@ rand = "0.9"
 sha2 = "0.10"
 # The base64 of a digest, in the test that the policy of the console holds each inline script.
 # `metrics-exporter-prometheus` already brings this version into the lock.
-base64 = "0.22"
+base64 = "0.23"
 # Passwords are hashed with argon2id, which is deliberately slow. RustCrypto again.
 argon2 = "0.6"
 # Comparing a secret without leaking how much of it matched.

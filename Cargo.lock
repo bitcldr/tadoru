@@ -144,7 +144,7 @@ version = "0.1.0"
 dependencies = [
  "arc-swap",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "blake3",
  "blocklist",
  "blocklist-sources",
@@ -1092,7 +1092,7 @@ dependencies = [
  "acme",
  "api",
  "arc-swap",
- "base64 0.22.1",
+ "base64 0.23.1",
  "blocklist-sources",
  "bytes",
  "cert-files",
@@ -1909,7 +1909,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 name = "outbound"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "tadoru-core",
  "thiserror",
  "tokio",
@@ -2662,7 +2662,7 @@ name = "server"
 version = "0.1.0"
 dependencies = [
  "arc-swap",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "dns-proto",
  "h2",
@@ -2890,7 +2890,7 @@ dependencies = [
  "acme",
  "api",
  "arc-swap",
- "base64 0.22.1",
+ "base64 0.23.1",
  "blocklist",
  "blocklist-sources",
  "cache",
