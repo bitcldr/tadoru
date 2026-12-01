@@ -929,6 +929,12 @@ fn every_job_runs_on_a_hosted_runner_by_version() {
             }
             names.push(format!("{name}: {job}"));
         }
+        // The comments may name the old runner and the image to avoid, to say why.
+        let code: String = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n");
         for word in [
             "self-hosted",
             "ubuntu-latest",
@@ -938,7 +944,7 @@ fn every_job_runs_on_a_hosted_runner_by_version() {
             "org.tadoru.test",
             "cache-bin",
         ] {
-            assert!(!text.contains(word), "{name} names {word}");
+            assert!(!code.contains(word), "{name} names {word}");
         }
     }
     assert!(names.len() > 20, "found only {names:?}");
@@ -1765,8 +1771,7 @@ fn the_oldest_libc_is_pinned_by_digest() {
         .match_indices("debian:bullseye")
         .map(|(at, _)| &workflow[at + "debian:bullseye".len()..])
         .collect();
-    assert_eq!(named.len(), 2, "release.yml names Debian 11 twice");
-    assert_eq!(named[0][..72], named[1][..72], "two digests of Debian 11");
+    assert_eq!(named.len(), 1, "release.yml names Debian 11 once");
     let digest = named[0]
         .strip_prefix("@sha256:")
         .expect("Debian 11 is named by its digest");
