@@ -59,6 +59,7 @@ impl Zone {
             notes: HashMap::new(),
             soa_comment: None,
             unloaded: true,
+            copied: false,
         }
     }
 

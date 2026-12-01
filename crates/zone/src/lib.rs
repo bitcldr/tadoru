@@ -1465,6 +1465,9 @@ pub struct Zone {
     /// Whether the zone is a secondary that holds no copy yet ([`Zone::unloaded`]), whose SOA is a
     /// stand-in that no reader outside the answer path takes ([`Zone::held_soa`]).
     unloaded: bool,
+    /// Whether the records came from a transfer and met the rules of a copy, whose primary they
+    /// are: a set warns of an alias at a target of such a zone, and refuses none.
+    copied: bool,
 }
 
 /// The values that a zone's `zone.toml` sets in place of `[zones]` of `server.toml`.
@@ -2047,6 +2050,7 @@ impl Zone {
             notes: HashMap::new(),
             soa_comment: None,
             unloaded: false,
+            copied: rules == Rules::Copy,
         };
         // `cuts` took names out of `names`, which leaves room and tombstones that the capacity of a
         // map does not report. The charge of the memory of a version reads the capacity, so each
@@ -2777,6 +2781,7 @@ impl Zone {
             notes: HashMap::new(),
             soa_comment: None,
             unloaded: self.unloaded,
+            copied: self.copied,
         }
     }
 
@@ -3712,10 +3717,11 @@ impl Zones {
         self.check_dname_loops()?;
         self.check_chains()?;
         // The zones of an operator alone. A built-in zone is this build's own, and one that an
-        // operator's zone above it shadows serves none of its names.
+        // operator's zone above it shadows serves none of its names. A copy warns instead, as
+        // `Zones::copy_warnings` gives it: its records are its primary's.
         let written = self
             .answering()
-            .filter(|zone| zone.origin == Origin::Operator);
+            .filter(|zone| zone.origin == Origin::Operator && !zone.copied);
         for zone in written {
             check_alias_targets(zone, |target| self.covering_query(target))?;
         }

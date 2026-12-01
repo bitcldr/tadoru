@@ -1,0 +1,91 @@
+//! A copy among the zones of a set: the charge of its memory, and the alias rule of a target
+//! between the copy and the other zones of the set.
+//!
+//! The alias rule of a target holds a zone file of this server in a set: an NS, MX, SRV or PTR
+//! record whose target is an alias in a zone of the set refuses the set. A copy is no file of this
+//! server, and its records are its primary's, so a set refuses no copy for its own targets. It
+//! warns ([`Zones::copy_warnings`]). A zone file whose target is an alias in a copy still refuses
+//! the set, because that record is the operator's.
+
+use std::ops::ControlFlow;
+
+use dns_proto::{Record, heap_block};
+
+use super::Copy;
+use crate::footprint::{items, sum};
+use crate::{Origin, RecordKey, ZoneError, ZoneId, ZoneWarning, Zones, alias_target_faults};
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;
+
+impl Copy {
+    /// The octets that the copy holds, as an estimate: the zone that it answers from
+    /// ([`crate::Zone::footprint`]), and each record as its primary sent it ([`Copy::received`]),
+    /// with its key. The room of the nodes of the map of the records counts as twice the entries,
+    /// and one node more, which the nodes of a standard B-tree hold.
+    pub fn footprint(&self) -> usize {
+        let held = &self.received.held;
+        let entries = items::<(RecordKey, Record<'static>)>(
+            held.len().saturating_mul(2).saturating_add(NODE),
+        );
+        let records = sum(held.iter().map(|((name, _, data), record)| {
+            sum([
+                heap_block(name.capacity()),
+                heap_block(data.capacity()),
+                record.heap_bound(),
+            ])
+        }));
+        sum([self.zone.footprint(), entries, records])
+    }
+}
+
+/// The most entries of one node of the map of a standard B-tree.
+const NODE: usize = 11;
+
+impl Zones {
+    /// The warnings of the alias rule of a target for the copy `id` in this set: an NS, MX, SRV or
+    /// PTR record of the copy whose target is an alias in another zone of the set, or lies below a
+    /// DNAME owner of one. The first [`Copy::MAX_WARNINGS`] of them, in the order of the rule, and
+    /// a count of the rest. A target that is an alias inside the copy itself is a warning of the
+    /// build of the copy ([`Copy::whole`]), and does not come again. Nothing for a zone that the
+    /// set does not hold as a copy of an operator that answers.
+    pub fn copy_warnings(&self, id: &ZoneId) -> Vec<ZoneWarning> {
+        let Some(copy) = self
+            .answering()
+            .find(|zone| zone.origin == Origin::Operator && zone.id == *id && zone.copied)
+        else {
+            return Vec::new();
+        };
+        let mut warnings = Vec::new();
+        let mut more = 0usize;
+        alias_target_faults(
+            copy,
+            |target| self.covering_query(target),
+            |fault| {
+                let target = match &fault {
+                    ZoneError::TargetIsAlias { target, .. }
+                    | ZoneError::TargetBelowDname { target, .. } => Some(target),
+                    _ => None,
+                };
+                let inside = target
+                    .and_then(|target| self.covering_query(target))
+                    .is_some_and(|holder| holder.apex == copy.apex);
+                if !inside && let Ok(warning) = ZoneWarning::of_copy(fault) {
+                    match warnings.len() < Copy::MAX_WARNINGS {
+                        true => warnings.push(warning),
+                        false => more += 1,
+                    }
+                }
+                ControlFlow::Continue(())
+            },
+        );
+        if more > 0 {
+            warnings.push(ZoneWarning::More {
+                id: id.clone(),
+                count: more,
+            });
+        }
+        warnings
+    }
+}

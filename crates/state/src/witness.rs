@@ -326,6 +326,12 @@ pub enum WitnessWrite {
     /// mark of a spent history. Only a row whose W plus 1 passes the bound takes it, and a mark
     /// that stands keeps its first time.
     Spend { apex: Vec<u8>, at: UnixSeconds },
+    /// The load of the copy of a secondary at W writes the digest of the copy into a row that
+    /// cannot compare it: a row with no digest, which `raise` wrote, or a row with a digest of
+    /// another version of the rules. F, W and the state stay, and the row takes the digest, its
+    /// version and the larger EXPIRE, as a serve does. A row with a digest of the version of the
+    /// write refuses it: that row compares, so a serve at its digest is the one write it takes.
+    AdoptDigest(WitnessRow),
 }
 
 impl WitnessWrite {
@@ -338,6 +344,7 @@ impl WitnessWrite {
             Self::Raise { .. } => "raise",
             Self::Reset { .. } | Self::Forget { .. } => "reset",
             Self::Spend { .. } => "spend",
+            Self::AdoptDigest(_) => "adopt-digest",
         }
     }
 
@@ -345,7 +352,11 @@ impl WitnessWrite {
     /// a writer or a restore.
     fn command_kind(&self) -> Option<WitnessCommandKind> {
         match self {
-            Self::Serve(_) | Self::Seed(_) | Self::Import(_) | Self::Spend { .. } => None,
+            Self::Serve(_)
+            | Self::Seed(_)
+            | Self::Import(_)
+            | Self::Spend { .. }
+            | Self::AdoptDigest(_) => None,
             Self::Accept { .. } => Some(WitnessCommandKind::Accept),
             Self::Raise { .. } => Some(WitnessCommandKind::Raise),
             Self::Reset { .. } | Self::Forget { .. } => Some(WitnessCommandKind::Reset),
@@ -363,7 +374,8 @@ impl WitnessWrite {
             | Self::Import(_)
             | Self::Reset { .. }
             | Self::Forget { .. }
-            | Self::Spend { .. } => None,
+            | Self::Spend { .. }
+            | Self::AdoptDigest(_) => None,
         }
     }
 
@@ -396,7 +408,8 @@ impl WitnessWrite {
             | Self::Serve(_)
             | Self::Seed(_)
             | Self::Import(_)
-            | Self::Spend { .. } => OldWrite::Replace(OldSerials::EVERY),
+            | Self::Spend { .. }
+            | Self::AdoptDigest(_) => OldWrite::Replace(OldSerials::EVERY),
         }
     }
 
@@ -406,7 +419,8 @@ impl WitnessWrite {
             | Self::Seed(row)
             | Self::Import(row)
             | Self::Accept { row, .. }
-            | Self::Raise { row, .. } => &row.apex,
+            | Self::Raise { row, .. }
+            | Self::AdoptDigest(row) => &row.apex,
             Self::Reset { apex } | Self::Forget { apex } | Self::Spend { apex, .. } => apex,
         }
     }
@@ -1058,7 +1072,8 @@ fn apply(
         | WitnessWrite::Seed(new)
         | WitnessWrite::Import(new)
         | WitnessWrite::Accept { row: new, .. }
-        | WitnessWrite::Raise { row: new, .. } => {
+        | WitnessWrite::Raise { row: new, .. }
+        | WitnessWrite::AdoptDigest(new) => {
             let old = old.map(inside_bound).transpose()?;
             // The arc of the quarantine row that a statement of `raise` meets.
             let standing = match write.stated_old() {
@@ -1074,6 +1089,7 @@ fn apply(
                 WitnessWrite::Raise { head, .. } => raise_allows(old.as_ref(), new, *head)
                     .and_then(|()| expire_kept(old.as_ref(), new, write.stated_expire()))
                     .and_then(|()| stated_old_fits(old.as_ref(), standing, write.stated_old())),
+                WitnessWrite::AdoptDigest(_) => adopt_allows(old.as_ref(), new),
                 _ => import_allows(old.as_ref(), new, lost),
             };
             allowed.map_err(refused)?;
@@ -1248,6 +1264,30 @@ fn serve_allows(
     }
     if !new.serial.is_ahead_of(old.serial) {
         return Err("the serial is not ahead of the last serial served");
+    }
+    Ok(())
+}
+
+/// The rule of an `adopt-digest` write of `new` over `old`: a served row at the F and the W of
+/// `old` with a digest and an EXPIRE, over a served row that holds no digest or a digest of
+/// another version than `new`.
+fn adopt_allows(old: Option<&WitnessRow>, new: &WitnessRow) -> Result<(), &'static str> {
+    if new.state != WitnessState::Served || new.digest.is_none() || new.max_expire.is_none() {
+        return Err("a load writes a served row with the digest and the EXPIRE of its copy");
+    }
+    let Some(old) = old else {
+        return Err("the witness holds no row of the apex");
+    };
+    if old.state == WitnessState::Fenced {
+        return Err("the row is fenced, and only accept, raise or reset lifts it");
+    }
+    if (new.first, new.serial) != (old.first, old.serial) {
+        return Err("a load takes the digest at the first and the last serial of the row");
+    }
+    if old.digest.is_some() && old.digest_version == new.digest_version {
+        return Err(
+            "the row holds a digest of the same version, which a load compares and never replaces",
+        );
     }
     Ok(())
 }
@@ -1488,6 +1528,10 @@ mod command_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod spent_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod adopt_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

@@ -62,6 +62,7 @@ use crate::{
 
 mod file;
 mod root;
+mod set;
 mod timers;
 
 pub use file::{COPY_FILE, CopyField, CopyHeader, CopyHeaderError, CopyReadError};
