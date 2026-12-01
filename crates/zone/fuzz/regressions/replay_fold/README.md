@@ -8,8 +8,7 @@ cannot come back quietly between fuzz runs.
 - `mended-break`: no crash. It holds the one difference of the fold from the replay one by one: a
   run where one transaction breaks a rule and a later one mends it folds to the mended zone, which
   keeps every rule. A journal of this build never holds such a run, so it comes from a build with
-  looser rules or from another writer (`server/09-authoritative-zones/05-dynamic-updates.md` of
-  bitcldr/tadoru-docs). The first transaction adds an alias at `www`, which holds an address, so the
+  looser rules or from another writer. The first transaction adds an alias at `www`, which holds an address, so the
   zone after it breaks a rule. The second removes the address. The replay one by one refuses the
   first transaction, and the fold gives the zone after the second, which keeps every rule.
 - `broken-last`: no crash. The first transaction of `mended-break` alone, so the run ends at its

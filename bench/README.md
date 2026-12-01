@@ -7,8 +7,7 @@ machine. It also says how to read the block a run prints, and where the numbers 
 operator finds, so the commands live there rather than here. This file is the rest: what the fixture
 is, and why.
 
-`server/04-blocking-and-first-deploy/14-benchmark-harness.md` of the repository bitcldr/tadoru-docs holds the design,
-and `server/99-reference/benchmarks.md` there holds the two targets with the reasoning behind each part of them.
+The same page holds the two targets that a run is held against.
 
 ## The files
 

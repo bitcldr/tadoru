@@ -123,5 +123,5 @@ machine. The first one runs it on a Raspberry Pi that updates itself each night 
 
 ## Contributing
 
-Whoever changes the code reads the design first, in [bitcldr/tadoru-docs](https://github.com/bitcldr/tadoru-docs): its `server/` folder maps the design, the decisions and the
-work order. A change to behavior that an operator sees ships with its manual page in the same commit.
+Read [the manual](manual/README.md) before you change the code: [building] says how to build and test, and [crates]
+maps the code. A change to behavior that an operator sees ships with its manual page in the same commit.

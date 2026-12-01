@@ -5,8 +5,7 @@ Three files, each with one reason to run. Every job runs on a GitHub-hosted runn
 from Ubuntu 26.04 on the image ships coreutils that are not GNU, and the release scripts read the output of GNU
 `sha256sum` and GNU `stat`. A hosted runner is a new machine for each job, so no job reads a file that another job
 left: a job takes the files of another job from an artifact of the run. The gate of a push replays the fuzz seeds and
-searches no new input, and the smoke fuzz and the slow checks run at night. The decisions behind them are in
-`server/00-project/02-decisions.md` of the repository bitcldr/tadoru-docs.
+searches no new input, and the smoke fuzz and the slow checks run at night.
 
 | File            | Starts on                                                      | Runs on                            | What it does                                                                                                                                                                                                                                                              | Cost                                                 |
 | --------------- | -------------------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |

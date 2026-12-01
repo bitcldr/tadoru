@@ -62,6 +62,6 @@ the console against a local server while you change it.
 
 ## Contributing
 
-Whoever changes the code reads the design first, in the `console/` folder of
-[bitcldr/tadoru-docs](https://github.com/bitcldr/tadoru-docs). It maps the design, the decisions and the work order. A change that a user sees ships with its manual page in
-the same commit.
+Read [the manual of the console](../manual/console/building.md) before you change the code: it says how to build and test,
+and [local development](../manual/console/local-development.md) says how to run the console against a server. A change
+that a user sees ships with its manual page in the same commit.
