@@ -128,6 +128,28 @@ install -o root -g root -m 0644 "$script_dir/tadoru.service" "$UNIT"
 systemctl daemon-reload
 echo "installed $UNIT"
 
+# A service that runs keeps the old binary until a restart, so then the restart is the next step.
+# Any state but inactive, failed or none counts as running, such as activating or reloading.
+state=$(systemctl is-active tadoru 2>/dev/null) || :
+case "$state" in
+'' | inactive | failed) running=0 ;;
+*) running=1 ;;
+esac
+if [ "$running" = 1 ]; then
+	# A person who ran this through sudo runs the restart through sudo too.
+	as_root=""
+	if [ -n "${SUDO_USER:-}" ]; then
+		as_root="sudo "
+	fi
+	cat <<EOF
+
+Installed. The service runs, and it keeps the old binary until a restart:
+
+  ${as_root}systemctl restart tadoru
+EOF
+	exit 0
+fi
+
 cat <<EOF
 
 Installed, and not started. Two commands start it:

@@ -4049,3 +4049,232 @@ fn the_helper_build_takes_no_inherited_target_or_compiler() {
         "HELPER_BUILT=target/x86_64-unknown-linux-gnu/release/xtask\n"
     );
 }
+
+/// What the text of the one-line install script, `packaging/tadoru-install.sh`, holds. The tests
+/// of `installer.rs` run it, and these read it, so a rule holds on a path that no run takes too.
+mod install_script {
+    use super::packaged;
+
+    /// The script, as text.
+    fn script() -> String {
+        packaged("tadoru-install.sh")
+    }
+
+    /// Whether `word` stands in `line` as a word of its own.
+    fn has_word(line: &str, word: &str) -> bool {
+        let part = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+        line.match_indices(word).any(|(at, _)| {
+            !line[..at].chars().next_back().is_some_and(part)
+                && !line[at + word.len()..].chars().next().is_some_and(part)
+        })
+    }
+
+    /// Each function that the body defines, by its name, with the range of its lines: from the
+    /// line `\tname() {` to the first line `\t}` after it.
+    fn functions(lines: &[&str]) -> Vec<(String, std::ops::Range<usize>)> {
+        let mut out = Vec::new();
+        for (at, line) in lines.iter().enumerate() {
+            let Some(name) = line
+                .strip_prefix('\t')
+                .and_then(|rest| rest.strip_suffix("() {"))
+            else {
+                continue;
+            };
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+                continue;
+            }
+            let end = at
+                + lines[at..]
+                    .iter()
+                    .position(|line| *line == "\t}")
+                    .unwrap_or_else(|| panic!("the end of the function {name}"));
+            out.push((name.to_string(), at..end + 1));
+        }
+        out
+    }
+
+    /// The script runs under `set -eu`, and its body is one function that the last line calls,
+    /// so a shell that reads it from a pipe cut short runs none of it. Break: move a check out of
+    /// the function, or drop `-u`.
+    #[test]
+    fn the_body_is_one_function_called_on_the_last_line_under_set_eu() {
+        let text = script();
+        assert!(text.starts_with("#!/bin/sh\n"), "the first line");
+        assert!(text.ends_with("\ntadoru_install \"$@\"\n"), "the last line");
+        // The lines at column 0 that are not comments: `set -eu`, the head and the end of the
+        // function, and the call.
+        // The line `'` closes the newline that the body keeps in a variable.
+        let top: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .filter(|line| !line.starts_with('\t') && *line != "'")
+            .collect();
+        assert_eq!(
+            top,
+            [
+                "set -eu",
+                "tadoru_install() {",
+                "}",
+                "tadoru_install \"$@\""
+            ],
+            "the lines at column 0"
+        );
+        // Every line between the head and the end of the function is inside it, as a tab or a
+        // blank shows. A heredoc body of the function is indented too.
+        let lines: Vec<&str> = text.lines().collect();
+        let head = lines
+            .iter()
+            .position(|line| *line == "tadoru_install() {")
+            .expect("the head of the function");
+        let end = lines
+            .iter()
+            .position(|line| *line == "}")
+            .expect("the end of the function");
+        assert!(head < end, "the function ends after its head");
+        assert!(
+            lines[end + 1..]
+                .iter()
+                .all(|line| line.is_empty() || *line == "tadoru_install \"$@\""),
+            "nothing but the call after the function"
+        );
+        assert_eq!(
+            lines[..head]
+                .iter()
+                .filter(|line| !line.is_empty() && !line.starts_with('#'))
+                .collect::<Vec<_>>(),
+            [&"set -eu"],
+            "nothing but set -eu before the function"
+        );
+    }
+
+    /// The script names no file and no tool of the resolver of the machine, which it never
+    /// changes. Break: write a line that runs `resolvectl`.
+    #[test]
+    fn the_script_names_no_part_of_the_resolver() {
+        let text = script();
+        for name in [
+            "resolv.conf",
+            "/etc/resolver",
+            "systemd-resolved",
+            "resolvectl",
+            "NetworkManager",
+            "nmcli",
+            "dhcpcd",
+            "networksetup",
+            "scutil",
+        ] {
+            assert!(!text.contains(name), "the script names {name}");
+        }
+    }
+
+    /// `sudo` runs only in `install_step`, `start_step` and `remove_step`. Elsewhere the word is
+    /// only a text that the script prints, or the check that looks for the program, and such a
+    /// line runs no command of its own. `install_step` holds the call, and the body calls it once,
+    /// after the stop of `--check-only`, which comes after the last check of the fetch. Break:
+    /// call `sudo -v` in the check of root, or run the install step before the fetch.
+    #[test]
+    fn sudo_runs_only_in_the_steps_that_need_root() {
+        let text = script();
+        let lines: Vec<&str> = text.lines().collect();
+        let functions = functions(&lines);
+        let steps = ["install_step", "start_step", "remove_step"];
+        let inside_a_step = |at: usize| {
+            functions
+                .iter()
+                .any(|(name, range)| steps.contains(&name.as_str()) && range.contains(&at))
+        };
+        let mut printed = 0;
+        let mut texts: Vec<String> = Vec::new();
+        for (at, line) in lines.iter().enumerate() {
+            let code = line.trim();
+            if code.starts_with('#') || !has_word(code, "sudo") || inside_a_step(at) {
+                continue;
+            }
+            // A variable that holds a text with sudo, as `step_text="sudo sh install.sh"`.
+            let assigned = code
+                .split_once("=\"")
+                .filter(|(name, rest)| {
+                    !name.is_empty()
+                        && name.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                        && rest.ends_with('"')
+                        && !rest[..rest.len() - 1].contains('"')
+                })
+                .map(|(name, _)| name.to_string());
+            if let Some(name) = &assigned {
+                texts.push(name.clone());
+            }
+            let text_only = ["say \"", "fail ", "soft_fail ", "printf '", "\""]
+                .iter()
+                .any(|head| code.starts_with(head))
+                || assigned.is_some();
+            let looks_for_it = code.contains("command -v sudo >/dev/null 2>&1");
+            assert!(
+                text_only || looks_for_it,
+                "line {}: sudo outside the steps that need root: {code}",
+                at + 1
+            );
+            assert!(
+                !code.contains("$(") && !code.contains('`') && !has_word(code, "eval"),
+                "line {}: a text with sudo runs a command: {code}",
+                at + 1
+            );
+            printed += 1;
+        }
+        assert!(printed > 0, "the texts with sudo are read");
+        // A variable with such a text is only ever expanded inside a text, never run.
+        assert!(!texts.is_empty(), "the variables with sudo are read");
+        for name in &texts {
+            for (at, line) in lines.iter().enumerate() {
+                let code = line.trim();
+                for head in [
+                    format!("${name}"),
+                    format!("\"${name}"),
+                    format!("${{{name}"),
+                ] {
+                    assert!(
+                        !code.starts_with(&head) && !code.contains(&format!("; {head}")),
+                        "line {}: the text of {name} runs as a command: {code}",
+                        at + 1
+                    );
+                }
+            }
+        }
+        // The install step holds the call, and runs the installer of the archive with `sh`.
+        let (_, range) = functions
+            .iter()
+            .find(|(name, _)| name == "install_step")
+            .expect("the function install_step");
+        let calls: Vec<&str> = lines[range.clone()]
+            .iter()
+            .map(|line| line.trim())
+            .filter(|line| has_word(line, "sudo"))
+            .collect();
+        assert_eq!(
+            calls,
+            ["sudo sh \"$unpack/install.sh\" --binary \"$unpack/tadoru\""],
+            "the call of the install step"
+        );
+        // One call of the step, after the stop of --check-only.
+        let uses: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(at, line)| has_word(line, "install_step") && !range.contains(at))
+            .filter(|(_, line)| !line.trim().starts_with('#'))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(uses.len(), 1, "one call of install_step: {uses:?}");
+        let check_only_stop = lines
+            .iter()
+            .rposition(|line| line.trim() == "if [ \"$check_only\" = 1 ]; then")
+            .expect("the stop of --check-only");
+        let binary_check = lines
+            .iter()
+            .position(|line| line.trim() == "say \"binary: $said runs on this machine\"")
+            .expect("the last check of the fetch");
+        assert!(
+            binary_check < check_only_stop && check_only_stop < uses[0],
+            "the install step comes after the last check of the fetch and the stop of --check-only"
+        );
+        assert!(has_word("a sudo b", "sudo") && !has_word("sudoers", "sudo"));
+    }
+}

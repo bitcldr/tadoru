@@ -6,6 +6,12 @@
 //! reads the exit code and the two streams. One case per refusal sits beside a control that passes,
 //! so a test cannot pass because the script refuses everything.
 //!
+//! An existing install is a table too: `stat` answers for the binary and the unit, a shim of `env`
+//! answers for `env -i /usr/bin/tadoru --version`, `dpkg-query` for the owner of the binary, and
+//! `systemctl` for the state of the service. `sudo` and `sh` log their call and run the command, so
+//! the installer of the fixture archive, a fake that logs its call, runs where the script asks root
+//! for it.
+//!
 //! The fetch reads a fixture release that the test builds in its scratch tree: a real archive, made
 //! by `tar`, with a fake binary that logs its call and prints the line of the test, and its
 //! `SHA256SUMS`. A fake `curl` answers each address of the release from it, so no test touches the
@@ -137,13 +143,29 @@ const COMMANDS: &[&str] = &[
     "useradd",
     "systemctl",
     "sudo",
+    "sh",
+    "env",
+    "dpkg-query",
+    "timeout",
+    "mv",
+    "cat",
+    "dirname",
 ];
 
 /// The commands whose shim runs the real tool, after it logs the call.
-const PASSED_ON: &[&str] = &["tar", "gzip", "sha256sum", "mktemp", "rm"];
+const PASSED_ON: &[&str] = &[
+    "tar",
+    "gzip",
+    "sha256sum",
+    "mktemp",
+    "rm",
+    "sh",
+    "cat",
+    "dirname",
+];
 
-/// The commands that change a machine or fetch from one. A refusal of a check of the machine
-/// comes before every one of them.
+/// The commands that change a machine, fetch from one, or read what is installed. A refusal of a
+/// check of the machine comes before every one of them.
 const ACTING: &[&str] = &[
     "curl",
     "tar",
@@ -155,10 +177,26 @@ const ACTING: &[&str] = &[
     "useradd",
     "systemctl",
     "sudo",
+    "sh",
+    "env",
+    "dpkg-query",
+    "timeout",
 ];
 
-/// The commands of the install. This version of the script calls none of them.
-const INSTALLING: &[&str] = &["install", "useradd", "systemctl", "sudo"];
+/// The commands of the install, which only the install step calls, and the installer of the
+/// archive, which logs its call as `install.sh`. A read of the state of the service is not one.
+const INSTALLING: &[&str] = &[
+    "install",
+    "useradd",
+    "systemctl",
+    "sudo",
+    "sh",
+    "install.sh",
+    "mv",
+];
+
+/// The two reads of the state of the service, which the check of an existing install makes.
+const SERVICE_READS: &[&str] = &["systemctl is-active tadoru", "systemctl is-enabled tadoru"];
 
 /// The address of the releases, which the script holds as a constant.
 const RELEASES: &str = "https://github.com/bitcldr/tadoru/releases";
@@ -281,6 +319,12 @@ struct Release {
     latest: Option<String>,
     sums_fetch: Fetch,
     archive_fetch: Fetch,
+    /// The exit code of the installer of the archive.
+    install_exit: i32,
+    /// The real `packaging/install.sh` in the archive, in place of the fake that logs its call.
+    real_installer: bool,
+    /// The binary sleeps in place of an answer to `--version`.
+    sleeps: bool,
 }
 
 impl Release {
@@ -298,6 +342,43 @@ impl Release {
             latest: Some(format!("{RELEASES}/tag/v0.2.0")),
             sums_fetch: Fetch::Whole,
             archive_fetch: Fetch::Whole,
+            install_exit: 0,
+            real_installer: false,
+            sleeps: false,
+        }
+    }
+}
+
+/// What a machine has installed already.
+#[derive(Clone)]
+struct Installed {
+    /// What `/usr/bin/tadoru --version` prints and its exit code, or None where there is no binary.
+    binary: Option<(String, i32)>,
+    /// Whether the unit file is there.
+    unit: bool,
+    /// The package that owns the binary, as `dpkg-query -S` names it.
+    package: Option<&'static str>,
+    /// What `systemctl is-active` and `is-enabled` print.
+    active: &'static str,
+    enabled: &'static str,
+    /// The binary sleeps in place of an answer, writes a line on standard error first, or reads a
+    /// line of its standard input and prints it in place of its version.
+    sleeps: bool,
+    noise: bool,
+    reads_input: bool,
+}
+
+impl Installed {
+    fn nothing() -> Self {
+        Self {
+            binary: None,
+            unit: false,
+            package: None,
+            active: "inactive",
+            enabled: "disabled",
+            sleeps: false,
+            noise: false,
+            reads_input: false,
         }
     }
 }
@@ -326,6 +407,14 @@ struct Machine {
     fault: Option<Fault>,
     /// The release that the fetch finds.
     release: Release,
+    /// What is installed already.
+    installed: Installed,
+    /// `sudo` refuses, as for a wrong password.
+    sudo_fails: bool,
+    /// The seconds that the shim of `timeout` gives in place of the ones that it is asked for.
+    timeout_secs: Option<&'static str>,
+    /// What the standard input of the script holds, or None for no input.
+    stdin: Option<&'static str>,
 }
 
 /// A scratch tree with the shims, the script and the fixture release of one machine, which can run
@@ -341,6 +430,8 @@ struct Rig {
     /// The name of the archive, and its SHA-256.
     archive: String,
     sum: String,
+    /// A file that the standard input of the script reads, or None for no input.
+    stdin: Option<PathBuf>,
 }
 
 impl Machine {
@@ -365,7 +456,30 @@ impl Machine {
             script_dir_uid: 1000,
             fault: None,
             release: Release::new(),
+            installed: Installed::nothing(),
+            sudo_fails: false,
+            timeout_secs: None,
+            stdin: None,
         }
+    }
+
+    /// The same machine with `tadoru <version> (<commit>)` and its unit installed, the service
+    /// stopped.
+    fn installed(self, version: &str) -> Self {
+        self.installed_says(&format!("tadoru {version} ({COMMIT})"))
+    }
+
+    /// The same machine with a binary that prints `says`, and the unit.
+    fn installed_says(mut self, says: &str) -> Self {
+        self.installed.binary = Some((says.to_string(), 0));
+        self.installed.unit = true;
+        self
+    }
+
+    /// The same machine with a change of what is installed.
+    fn having(mut self, change: impl FnOnce(&mut Installed)) -> Self {
+        change(&mut self.installed);
+        self
     }
 
     fn without(mut self, command: &'static str) -> Self {
@@ -436,6 +550,18 @@ impl Machine {
         if self.systemd {
             paths.insert("/run/systemd/system".to_string(), ("directory", 0, "755"));
         }
+        if self.installed.binary.is_some() {
+            // A test can give the binary another type, owner or mode in `paths`.
+            paths
+                .entry("/usr/bin/tadoru".to_string())
+                .or_insert(("regular file", 0, "755"));
+        }
+        if self.installed.unit {
+            paths.insert(
+                "/etc/systemd/system/tadoru.service".to_string(),
+                ("regular file", 0, "644"),
+            );
+        }
         paths.insert(
             work.display().to_string(),
             ("directory", self.script_dir_uid, self.script_dir_mode),
@@ -503,7 +629,13 @@ impl Machine {
         let source = script_path();
         std::fs::copy(&source, &script)
             .unwrap_or_else(|error| panic!("{}: {error}", source.display()));
+        let stdin = self.stdin.map(|text| {
+            let file = root.join("stdin");
+            std::fs::write(&file, text).expect("the input");
+            file
+        });
         Rig {
+            stdin,
             _dir: dir,
             bin,
             work,
@@ -530,8 +662,13 @@ impl Machine {
                     let (text, mode) = match file.file_name().and_then(|name| name.to_str()) {
                         Some("tadoru") => (
                             format!(
-                                "#!/bin/sh\necho \"tadoru $*\" >> '{}'\n{}printf '%s\\n' '{}'\nexit {}\n",
+                                "#!/bin/sh\necho \"tadoru $*\" >> '{}'\n{}{}printf '%s\\n' '{}'\nexit {}\n",
                                 log.display(),
+                                if fixture.sleeps {
+                                    format!("exec '{}' 10\n", real("sleep"))
+                                } else {
+                                    String::new()
+                                },
                                 fixture.dies_on.map_or_else(String::new, |signal| format!(
                                     "kill -{signal} $$\n"
                                 )),
@@ -540,7 +677,18 @@ impl Machine {
                             ),
                             0o755,
                         ),
-                        Some("install.sh") => ("#!/bin/sh\nexit 0\n".to_string(), 0o755),
+                        Some("install.sh") if fixture.real_installer => (
+                            std::fs::read_to_string(installer_path()).expect("install.sh"),
+                            0o755,
+                        ),
+                        Some("install.sh") => (
+                            format!(
+                                "#!/bin/sh\necho \"install.sh $*\" >> '{}'\necho 'installed by the fake installer'\nexit {}\n",
+                                log.display(),
+                                fixture.install_exit
+                            ),
+                            0o755,
+                        ),
                         Some("tadoru.service") => ("[Unit]\n".to_string(), 0o644),
                         _ => ("a file of the release\n".to_string(), 0o644),
                     };
@@ -630,7 +778,10 @@ impl Machine {
                     Some(Fault::IdJunk) => "echo root".to_string(),
                     _ => format!("echo {}", self.uid),
                 };
-                format!("case \"$1\" in -u) {answer} ;; *) exit 64 ;; esac\n")
+                // Under the shim of sudo, the installer of the archive asks as root.
+                format!(
+                    "case \"$1\" in -u) if [ -n \"${{TADORU_TEST_ROOT:-}}\" ]; then echo 0; else {answer}; fi ;; *) exit 64 ;; esac\n"
+                )
             }
             "getconf" => {
                 let libc = match self.libc {
@@ -711,6 +862,51 @@ impl Machine {
                 cp = real("cp"),
                 head = real("head"),
             ),
+            "sudo" if self.sudo_fails => {
+                "echo 'sudo: 3 incorrect password attempts' >&2\nexit 1\n".to_string()
+            }
+            "sudo" => "SUDO_USER=tester TADORU_TEST_ROOT=1 exec \"$@\"\n".to_string(),
+            "env" => match &self.installed.binary {
+                Some((says, code)) => {
+                    let installed = &self.installed;
+                    let mut before = String::new();
+                    if installed.noise {
+                        before.push_str("echo 'tadoru: a line on standard error' >&2; ");
+                    }
+                    if installed.reads_input {
+                        before.push_str(
+                            "if IFS= read -r line; then printf 'read: %s\\n' \"$line\"; exit 0; fi; ",
+                        );
+                    }
+                    if installed.sleeps {
+                        before.push_str(&format!("exec '{}' 10; ", real("sleep")));
+                    }
+                    format!(
+                        "if [ \"$*\" = '-i /usr/bin/tadoru --version' ]; then {before}printf '%s\\n' '{says}'; exit {code}; fi\nexit 64\n"
+                    )
+                }
+                None => "exit 64\n".to_string(),
+            },
+            "timeout" => format!(
+                "seconds=$1\nshift\nexec '{}' {} \"$@\"\n",
+                real("timeout"),
+                self.timeout_secs.unwrap_or("\"$seconds\"")
+            ),
+            "dpkg-query" => match self.installed.package {
+                Some(package) => format!(
+                    "if [ \"$*\" = '-S /usr/bin/tadoru' ]; then echo '{package}: /usr/bin/tadoru'; exit 0; fi\nexit 64\n"
+                ),
+                None => "echo \"dpkg-query: no path found matching pattern $2\" >&2\nexit 1\n"
+                    .to_string(),
+            },
+            "systemctl" => format!(
+                "case \"$1\" in\n\
+                 is-active) echo {active}; [ {active} = active ] ;;\n\
+                 is-enabled) echo {enabled}; [ {enabled} = enabled ] ;;\n\
+                 esac\n",
+                active = self.installed.active,
+                enabled = self.installed.enabled,
+            ),
             tool if PASSED_ON.contains(&tool) => format!("exec '{}' \"$@\"\n", real(tool)),
             _ => String::new(),
         };
@@ -727,26 +923,52 @@ impl Rig {
         tmpdir: Option<&str>,
         deadline: std::time::Duration,
     ) -> Run {
-        std::fs::write(&self.log, "").expect("the log");
         let release = self.release.display().to_string();
         let args: Vec<String> = args
             .iter()
             .map(|arg| arg.replace("@release", &release))
             .collect();
+        self.run_file(
+            shell,
+            &self.work.join("tadoru-install.sh"),
+            &args,
+            &[],
+            tmpdir,
+            deadline,
+        )
+    }
+
+    /// Runs one file of shell with the shims of the rig, extra variables of the environment and a
+    /// deadline.
+    fn run_file(
+        &self,
+        shell: &Shell,
+        file: &Path,
+        args: &[String],
+        vars: &[(&str, &str)],
+        tmpdir: Option<&str>,
+        deadline: std::time::Duration,
+    ) -> Run {
+        std::fs::write(&self.log, "").expect("the log");
+        // A shell whose standard input is a socket reads the startup file of the user, even in
+        // POSIX mode. So the script reads nothing, or a file.
+        let stdin = match &self.stdin {
+            Some(file) => Stdio::from(std::fs::File::open(file).expect("the input")),
+            None => Stdio::null(),
+        };
         let mut child = Command::new(&shell.path)
             .args(shell.args)
-            .arg(self.work.join("tadoru-install.sh"))
-            .args(&args)
+            .arg(file)
+            .args(args)
             .env_clear()
             .env("PATH", &self.bin)
             .env(
                 "TMPDIR",
                 tmpdir.map_or_else(|| self.tmp.clone(), PathBuf::from),
             )
+            .envs(vars.iter().copied())
             .current_dir(&self.work)
-            // A shell whose standard input is a socket reads the startup file of the user, even
-            // in POSIX mode. So the script reads nothing.
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -824,6 +1046,11 @@ fn script_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../packaging/tadoru-install.sh")
 }
 
+/// The installer for Linux in the checkout, which a release archive holds.
+fn installer_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../packaging/install.sh")
+}
+
 /// Bytes as lower-case hex.
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut text, byte| {
@@ -886,15 +1113,68 @@ fn assert_acted_not(shell: &str, run: &Run) {
     }
 }
 
+/// The calls of the install: each call of a command of the install that is not a read of the
+/// state of the service.
+fn install_calls(run: &Run) -> Vec<&str> {
+    run.calls
+        .iter()
+        .map(String::as_str)
+        .filter(|call| INSTALLING.contains(&call.split(' ').next().unwrap_or_default()))
+        .filter(|call| !SERVICE_READS.contains(call))
+        .collect()
+}
+
 /// No command of the install ran, and the temporary directory of the run is gone.
 fn assert_installed_not(shell: &str, run: &Run) {
-    for call in &run.calls {
-        let name = call.split(' ').next().unwrap_or_default();
-        assert!(
-            !INSTALLING.contains(&name),
-            "{shell}: the script called `{call}`"
-        );
+    let calls = install_calls(run);
+    assert!(calls.is_empty(), "{shell}: the script called {calls:?}");
+    assert!(
+        run.leftover.is_empty(),
+        "{shell}: the run left {:?} in the temporary directory",
+        run.leftover
+    );
+}
+
+/// The install step ran once, after the last check of the fetch: `sudo sh` of the installer of
+/// the archive with its binary, or `sh` alone where root runs the script. Nothing else of the
+/// install ran, and the temporary directory of the run is gone.
+fn assert_installed(shell: &str, run: &Run, root: bool) {
+    let calls = install_calls(run);
+    let installer = calls
+        .iter()
+        .find_map(|call| call.strip_prefix("sh "))
+        .and_then(|rest| rest.strip_suffix("/tadoru"))
+        .and_then(|rest| rest.split_once("/install.sh --binary "))
+        .filter(|(dir, binary_dir)| dir == binary_dir && dir.contains("/tadoru-install."))
+        .map(|(dir, _)| dir.to_string())
+        .unwrap_or_else(|| {
+            panic!("{shell}: no `sh <unpack>/install.sh --binary <unpack>/tadoru` in {calls:?}")
+        });
+    let step = format!("sh {installer}/install.sh --binary {installer}/tadoru");
+    let mut expected = Vec::new();
+    if !root {
+        expected.push(format!("sudo {step}"));
     }
+    expected.push(step);
+    expected.push(format!("install.sh --binary {installer}/tadoru"));
+    assert_eq!(calls, expected, "{shell}: the calls of the install");
+    // The first call of the install comes after the binary of the archive printed its version
+    // line, the last check of the fetch.
+    let first = run
+        .calls
+        .iter()
+        .position(|call| call == &expected[0])
+        .expect("the first call of the install");
+    let checked = run
+        .calls
+        .iter()
+        .rposition(|call| call == "tadoru --version")
+        .unwrap_or_else(|| panic!("{shell}: the binary of the archive never ran"));
+    assert!(
+        checked < first,
+        "{shell}: the install step ran before the last check of the fetch: {:?}",
+        run.calls
+    );
     assert!(
         run.leftover.is_empty(),
         "{shell}: the run left {:?} in the temporary directory",
@@ -912,7 +1192,8 @@ fn fetch_refused(machine: &Machine, args: &[&str], code: i32, what: &str) {
     });
 }
 
-/// The run passed every check.
+/// The run passed every check. With `--check-only` or `--uninstall` it installed nothing, and
+/// otherwise the install step ran once.
 fn passes(machine: &Machine, args: &[&str]) {
     each_shell(machine, args, |shell, run| {
         assert_eq!(run.code, 0, "{shell}: stderr was {:?}", run.stderr);
@@ -921,7 +1202,11 @@ fn passes(machine: &Machine, args: &[&str]) {
             "{shell}: {:?}",
             run.stdout
         );
-        assert_installed_not(shell, run);
+        if args.contains(&"--check-only") || args.contains(&"--uninstall") {
+            assert_installed_not(shell, run);
+        } else {
+            assert_installed(shell, run, machine.uid == 0);
+        }
     });
 }
 
@@ -962,13 +1247,16 @@ fn a_machine_that_passes_every_check_is_the_control() {
             "user: uid 1000, with sudo",
             "disk: enough room",
             "paths: owned by root",
+            "existing install: none",
             "version: 0.2.0, the latest release",
             "SHA256SUMS: one line names tadoru-0.2.0-linux-amd64.tar.gz",
             "checksum: tadoru-0.2.0-linux-amd64.tar.gz matches SHA256SUMS",
             "signature: none checked. SHA256SUMS proves that the download is whole, not who made it",
             "archive: the four files of a release",
             &format!("binary: tadoru 0.2.0 ({COMMIT}) runs on this machine"),
-            "every check passed. This version of the script installs nothing yet.",
+            "every check passed. The installer of the archive runs as root next",
+            "tadoru 0.2.0 is installed, and not started. Two commands start it:",
+            "the first start writes the configuration into /etc/tadoru, and a one-time setup token that this command prints:",
         ] {
             assert!(
                 run.said(step),
@@ -976,8 +1264,19 @@ fn a_machine_that_passes_every_check_is_the_control() {
                 run.stdout
             );
         }
-        assert_installed_not(shell, run);
-        assert!(run.ran_the_binary(), "{shell}: the binary never ran");
+        // The installer of the archive speaks, then the last block.
+        assert!(
+            run.stdout.contains(
+                "installed by the fake installer\n\
+                 tadoru-install: tadoru 0.2.0 is installed, and not started. Two commands start it:\n  \
+                 sudo systemctl enable tadoru\n  sudo systemctl start tadoru\n\
+                 tadoru-install: the first start writes the configuration into /etc/tadoru, and a one-time setup token that this command prints:\n  \
+                 sudo cat /var/lib/tadoru/setup-token\n"
+            ),
+            "{shell}: {:?}",
+            run.stdout
+        );
+        assert_installed(shell, run, false);
     });
     // Other machines that pass: aarch64, root with no sudo, and the oldest glibc.
     let mut arm = Machine::new();
@@ -1080,7 +1379,7 @@ fn the_system_must_be_linux() {
 
 #[test]
 fn a_missing_tool_of_the_checks_is_named() {
-    for tool in ["id", "df", "getconf", "getent", "stat"] {
+    for tool in ["id", "df", "getconf", "getent", "stat", "env", "timeout"] {
         refused(&Machine::new().without(tool), &[], 1, &format!("{tool} ("));
     }
     // All the missing ones are in one message.
@@ -1227,15 +1526,39 @@ fn another_user_needs_sudo_and_root_does_not() {
     });
 }
 
+/// The check of root looks for `sudo` and never runs it. The one call of `sudo` is the install
+/// step, after the last check of the fetch, and root runs the installer with no `sudo`. Break:
+/// call `sudo -v` in the check of root, or run the install step before the binary of the archive.
 #[test]
-fn the_script_never_calls_sudo_at_this_stage() {
-    // A user that needs sudo: the check looks for it and never runs it.
-    each_shell(&Machine::new(), &["--start", "--upgrade"], |shell, run| {
+fn sudo_runs_once_and_only_for_the_install_step() {
+    each_shell(&Machine::new(), &[], |shell, run| {
+        assert_eq!(run.calls_of("sudo").len(), 1, "{shell}: {:?}", run.calls);
+        assert_installed(shell, run, false);
+    });
+    let mut root = Machine::new().without("sudo");
+    root.uid = 0;
+    each_shell(&root, &[], |shell, run| {
+        assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
+        assert_installed(shell, run, true);
+        // The last block names the commands without sudo.
         assert!(
-            !run.calls.iter().any(|call| call.starts_with("sudo")),
+            run.stdout
+                .contains("\n  systemctl enable tadoru\n  systemctl start tadoru\n"),
             "{shell}: {:?}",
-            run.calls
+            run.stdout
         );
+        assert!(
+            run.stdout
+                .ends_with("that this command prints:\n  cat /var/lib/tadoru/setup-token\n"),
+            "{shell}: {:?}",
+            run.stdout
+        );
+    });
+    // A root with sudo on the path uses none either.
+    let mut root_with_sudo = Machine::new();
+    root_with_sudo.uid = 0;
+    each_shell(&root_with_sudo, &[], |shell, run| {
+        assert_installed(shell, run, true);
     });
 }
 
@@ -2061,7 +2384,7 @@ fn from_takes_the_files_of_a_directory_and_fetches_nothing() {
             assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
             assert!(run.said("version: 0.2.0"), "{shell}");
             assert!(run.ran_the_binary(), "{shell}");
-            assert_installed_not(shell, run);
+            assert_installed(shell, run, false);
         },
     );
     // A directory whose path holds a backslash: `sha256sum FILE` would start its line with one.
@@ -2599,7 +2922,12 @@ fn the_script_picks_the_sum_of_the_list_as_the_model_does() {
                 ),
             };
             assert_eq!(got, expected, "{}: case {case}: {text:?}", shell.name);
-            assert_installed_not(shell.name, &run);
+            // The install step runs exactly where every check passed.
+            if run.code == 0 {
+                assert_installed(shell.name, &run, false);
+            } else {
+                assert_installed_not(shell.name, &run);
+            }
             let kind = match expected {
                 Pick::Sum(sum) if sum == rig.sum => "the real sum",
                 Pick::Sum(_) => "another sum",
@@ -2829,4 +3157,1150 @@ fn the_bounds_of_the_grammar_are_the_bounds_of_a_tag() {
             );
         }
     }
+}
+
+/// The run stopped at the existing install with two lines, the first with `what`: nothing was
+/// downloaded, the binary of a release never ran, and nothing was installed. curl asked at most
+/// for the address of the latest release, which names the version to compare.
+fn stopped_at_the_install(machine: &Machine, args: &[&str], what: &str) {
+    each_shell(machine, args, |shell, run| {
+        two_lines(shell, run, 1, what);
+        assert!(
+            addresses(run)
+                .iter()
+                .all(|address| *address == format!("{RELEASES}/latest")),
+            "{shell}: {what}: {:?}",
+            addresses(run)
+        );
+        assert!(!run.ran_the_binary(), "{shell}: {what}: the binary ran");
+        assert_installed_not(shell, run);
+    });
+}
+
+/// The same version, as the binary prints it, with its unit: nothing changes and the run exits 0
+/// before any download, also with `--upgrade`. Break: drop the exit of the same version, and the
+/// install step runs.
+#[test]
+fn the_same_version_installed_changes_nothing() {
+    let same = Machine::new().installed("0.2.0");
+    for args in [&[][..], &["--upgrade"], &["--version", "0.2.0"]] {
+        each_shell(&same, args, |shell, run| {
+            assert_eq!(run.code, 0, "{shell}: {args:?}: {:?}", run.stderr);
+            assert_eq!(run.stderr, "", "{shell}");
+            assert!(
+                run.said("existing install: tadoru 0.2.0 and its unit, inactive and disabled"),
+                "{shell}: {:?}",
+                run.stdout
+            );
+            assert!(
+                run.said("tadoru 0.2.0 is installed. Nothing changed."),
+                "{shell}: {:?}",
+                run.stdout
+            );
+            assert!(
+                addresses(run)
+                    .iter()
+                    .all(|address| *address == format!("{RELEASES}/latest")),
+                "{shell}: {:?}",
+                addresses(run)
+            );
+            assert!(!run.ran_the_binary(), "{shell}");
+            assert_installed_not(shell, run);
+            assert!(
+                run.calls
+                    .iter()
+                    .any(|call| call == "env -i /usr/bin/tadoru --version"),
+                "{shell}: the binary runs with an empty environment: {:?}",
+                run.calls
+            );
+            assert!(
+                run.calls
+                    .iter()
+                    .any(|call| call == "timeout 30 env -i /usr/bin/tadoru --version"),
+                "{shell}: the binary has 30 seconds: {:?}",
+                run.calls
+            );
+        });
+    }
+    // A build with no commit, and a short commit, print the same version. A running service is
+    // read and left alone.
+    for says in ["tadoru 0.2.0", "tadoru 0.2.0 (0123abc)"] {
+        let machine = Machine::new().installed_says(says).having(|installed| {
+            installed.active = "active";
+            installed.enabled = "enabled";
+        });
+        each_shell(&machine, &[], |shell, run| {
+            assert_eq!(run.code, 0, "{shell}: {says}: {:?}", run.stderr);
+            assert!(
+                run.said("existing install: tadoru 0.2.0 and its unit, active and enabled"),
+                "{shell}: {:?}",
+                run.stdout
+            );
+            assert!(
+                run.said("tadoru 0.2.0 is installed. Nothing changed."),
+                "{shell}"
+            );
+            assert_installed_not(shell, run);
+        });
+    }
+}
+
+/// An older version gives way only to `--upgrade`, and without it the run names the backup and
+/// stops before the download. Break: install without the flag, or drop the backup line.
+#[test]
+fn an_older_version_gives_way_only_to_upgrade() {
+    for older in [
+        "0.1.4",
+        "0.2.0-beta.1",
+        "0.2.0-dev.42",
+        "0.1.99999999999999999",
+    ] {
+        let machine = Machine::new().installed(older);
+        stopped_at_the_install(
+            &machine,
+            &[],
+            &format!("tadoru {older} is installed, and 0.2.0 replaces it only with --upgrade."),
+        );
+        each_shell(&machine, &[], |shell, run| {
+            let todo = run.errors()[1];
+            assert!(
+                todo.contains("take a backup first")
+                    && todo.contains("sudo -u tadoru tadoru backup --output DIR/before.tar.gz --passphrase-file DIR/passphrase")
+                    && todo.ends_with("Then run this again with --upgrade."),
+                "{shell}: {todo}"
+            );
+        });
+        each_shell(&machine, &["--upgrade"], |shell, run| {
+            assert_eq!(run.code, 0, "{shell}: {older}: {:?}", run.stderr);
+            assert!(
+                run.said(&format!("upgrade: tadoru {older} to 0.2.0")),
+                "{shell}: {:?}",
+                run.stdout
+            );
+            assert_installed(shell, run, false);
+            // A stopped service: the commands that start it, and no setup token, which the
+            // first start of the older version wrote.
+            assert!(
+                run.said("tadoru 0.2.0 is installed, and not started. Two commands start it:"),
+                "{shell}: {:?}",
+                run.stdout
+            );
+            assert!(!run.stdout.contains("setup token"), "{shell}");
+        });
+    }
+    // A running service keeps the old binary until a restart, and the last block says so.
+    let running = Machine::new().installed("0.1.4").having(|installed| {
+        installed.active = "active";
+        installed.enabled = "enabled";
+    });
+    each_shell(&running, &["--upgrade"], |shell, run| {
+        assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
+        assert_installed(shell, run, false);
+        assert!(
+            run.stdout.ends_with(
+                "tadoru-install: tadoru 0.2.0 is installed in place of 0.1.4. The running server keeps the old binary until a restart:\n  sudo systemctl restart tadoru\n"
+            ),
+            "{shell}: {:?}",
+            run.stdout
+        );
+    });
+}
+
+/// A newer version never gives way, also with `--upgrade`: an older build does not open the files
+/// of a newer one. The downgrades of the order: a lower run of dev, and a release before its
+/// pre-release. Break: compare only MAJOR.MINOR.PATCH, or let `--upgrade` pass a downgrade.
+#[test]
+fn a_newer_version_never_gives_way() {
+    for (installed, asked) in [
+        ("0.2.0-dev.60", "0.2.0-dev.42"),
+        ("0.2.0", "0.2.0-beta.1"),
+        ("0.3.0", "0.2.0"),
+        ("0.2.0-rc.10", "0.2.0-rc.9"),
+        ("1.0.0", "0.99.99"),
+        ("0.2.0-a.1", "0.2.0-a"),
+        ("0.2.0-a", "0.2.0-1"),
+        ("9999999999999999999.0.0", "1000000000000000000.0.0"),
+    ] {
+        let machine = Machine::new().installed(installed);
+        for args in [
+            &["--version", asked][..],
+            &["--version", asked, "--upgrade"],
+        ] {
+            stopped_at_the_install(
+                &machine,
+                args,
+                &format!("tadoru {installed} is installed, and it is newer than {asked}."),
+            );
+            each_shell(&machine, args, |shell, run| {
+                assert!(
+                    run.errors()[1].contains("also with --upgrade"),
+                    "{shell}: {:?}",
+                    run.errors()
+                );
+                assert!(run.calls_of("curl").is_empty(), "{shell}");
+            });
+        }
+    }
+}
+
+/// A build of main that sorts below the one installed, though its run is higher, says so and names
+/// the way across. Break: drop the check of the run numbers, and the plain refusal speaks.
+#[test]
+fn a_dev_release_that_sorts_below_names_its_run_number() {
+    let machine = Machine::new().installed("0.2.0-dev.60");
+    for args in [
+        &["--version", "0.2.0-beta.1.dev.61"][..],
+        &["--version", "0.2.0-beta.1.dev.61", "--upgrade"],
+    ] {
+        stopped_at_the_install(
+            &machine,
+            args,
+            "tadoru 0.2.0-dev.60 is installed, and 0.2.0-beta.1.dev.61 comes before it in the order of versions, though its run number 61 is higher than 60.",
+        );
+        each_shell(&machine, args, |shell, run| {
+            assert!(
+                run.errors()[1].contains(
+                    "run sh tadoru-install.sh --uninstall, which keeps the roots, then sh tadoru-install.sh --version 0.2.0-beta.1.dev.61."
+                ),
+                "{shell}: {:?}",
+                run.errors()
+            );
+        });
+    }
+    // Another major number with a higher run says it too.
+    stopped_at_the_install(
+        &Machine::new().installed("0.3.0-dev.5"),
+        &["--version", "0.2.0-dev.9"],
+        "though its run number 9 is higher than 5.",
+    );
+    // A lower run, or one side with no run, is the plain refusal of a newer version.
+    for (installed, asked) in [
+        ("0.2.0-dev.60", "0.2.0-beta.1.dev.59"),
+        ("0.2.0-dev.60", "0.2.0-beta.1"),
+        ("0.2.0", "0.2.0-dev.61"),
+        ("0.2.0-dev.60", "0.2.0-beta.1.xdev.61"),
+        ("0.2.0-xdev.60", "0.2.0-beta.1.dev.61"),
+    ] {
+        stopped_at_the_install(
+            &Machine::new().installed(installed),
+            &["--version", asked],
+            &format!("tadoru {installed} is installed, and it is newer than {asked}."),
+        );
+    }
+    // The control: a higher run that also sorts higher is an upgrade.
+    passes(
+        &Machine::new().installed("0.2.0-dev.42").with(|release| {
+            release.version = "0.2.0-dev.60";
+            release.says = format!("tadoru 0.2.0-dev.60 ({COMMIT})");
+        }),
+        &["--version", "0.2.0-dev.60", "--upgrade"],
+    );
+}
+
+/// A binary that does not print the version line of a build of this project is refused before
+/// anything is fetched. Break: take any line that starts with `tadoru `.
+#[test]
+fn a_binary_that_is_not_a_build_of_this_project_is_refused() {
+    for (says, code) in [
+        ("something 1.0", 0),
+        ("tadoru", 0),
+        ("tadoru ", 0),
+        ("tadoru 0.2", 0),
+        ("tadoru v0.2.0", 0),
+        ("Tadoru 0.2.0", 0),
+        ("tadoru 0.2.0+local", 0),
+        ("tadoru 0.2.0 ()", 0),
+        ("tadoru 0.2.0 (abc12)", 0),
+        ("tadoru 0.2.0 (ABCDEF0)", 0),
+        (
+            "tadoru 0.2.0 (0123456789abcdef0123456789abcdef012345678)",
+            0,
+        ),
+        ("tadoru 0.2.0 (0123abc) x", 0),
+        ("tadoru 0.2.0 0123abc", 0),
+        ("tadoru 0.2.0", 1),
+        ("tadoru 0.2.0", 126),
+    ] {
+        let machine = Machine::new().installed_says(says).having(|installed| {
+            installed.binary = Some((says.to_string(), code));
+        });
+        let shown = says.trim_end();
+        for args in [&[][..], &["--upgrade"]] {
+            each_shell(&machine, args, |shell, run| {
+                two_lines(shell, run, 1, &format!("/usr/bin/tadoru prints \"{shown}"));
+                assert!(
+                    run.errors()[0].ends_with(&format!(
+                        "\" and exits {code} for --version, and a build of this project prints tadoru and its version."
+                    )),
+                    "{shell}: {:?}",
+                    run.errors()
+                );
+                assert!(run.errors()[1].contains("Move it away"), "{shell}");
+                assert!(run.calls_of("curl").is_empty(), "{shell}");
+                assert!(run.calls_of("mktemp").is_empty(), "{shell}");
+                assert_installed_not(shell, run);
+            });
+        }
+    }
+    // A line with an escape of the terminal is not printed.
+    let escape = Machine::new().installed_says("tadoru 0.2.0\u{1b}[2J");
+    each_shell(&escape, &[], |shell, run| {
+        two_lines(
+            shell,
+            run,
+            1,
+            "/usr/bin/tadoru prints \"(a text with characters that this script does not print)\"",
+        );
+    });
+}
+
+/// A binary that a package owns is refused, and the package is named, before the binary runs.
+/// Without `dpkg-query`, as on a system of another family, the check is not made. Break: drop the
+/// check of the package.
+#[test]
+fn a_binary_of_a_package_is_refused() {
+    let packaged = Machine::new()
+        .installed("0.1.0")
+        .having(|installed| installed.package = Some("tadoru-dns"));
+    for args in [&[][..], &["--upgrade"]] {
+        each_shell(&packaged, args, |shell, run| {
+            two_lines(
+                shell,
+                run,
+                1,
+                "/usr/bin/tadoru belongs to the package tadoru-dns.",
+            );
+            assert!(
+                run.errors()[1].contains("never replaces a file of a package"),
+                "{shell}"
+            );
+            assert!(
+                run.calls_of("env").is_empty(),
+                "{shell}: the binary of a package ran"
+            );
+            assert!(run.calls_of("curl").is_empty(), "{shell}");
+            assert_installed_not(shell, run);
+        });
+    }
+    // The same machine with no dpkg-query: the order of versions speaks.
+    stopped_at_the_install(
+        &packaged.clone().without("dpkg-query"),
+        &[],
+        "tadoru 0.1.0 is installed, and 0.2.0 replaces it only with --upgrade.",
+    );
+    // No binary, no question to dpkg.
+    each_shell(&Machine::new(), &[], |shell, run| {
+        assert!(run.calls_of("dpkg-query").is_empty(), "{shell}");
+        assert!(run.calls_of("env").is_empty(), "{shell}");
+    });
+}
+
+/// A unit with no binary, or a binary of the same version with no unit, installs, and the run says
+/// what it found. A binary with no unit keeps the rules of the order. Break: treat a unit alone as
+/// an install of the same version.
+#[test]
+fn a_unit_without_a_binary_or_the_reverse_installs() {
+    let unit_only = Machine::new().having(|installed| installed.unit = true);
+    each_shell(&unit_only, &[], |shell, run| {
+        assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
+        assert!(
+            run.said("existing install: the unit /etc/systemd/system/tadoru.service, and no binary /usr/bin/tadoru. The install puts the binary in place"),
+            "{shell}: {:?}",
+            run.stdout
+        );
+        assert!(run.calls_of("env").is_empty(), "{shell}");
+        assert_installed(shell, run, false);
+    });
+    let binary_only = Machine::new()
+        .installed("0.2.0")
+        .having(|installed| installed.unit = false);
+    each_shell(&binary_only, &[], |shell, run| {
+        assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
+        assert!(
+            run.said("existing install: tadoru 0.2.0, and no unit /etc/systemd/system/tadoru.service. The install puts the unit in place"),
+            "{shell}: {:?}",
+            run.stdout
+        );
+        assert!(
+            !run.said("tadoru 0.2.0 is installed. Nothing changed."),
+            "{shell}"
+        );
+        assert_installed(shell, run, false);
+        // No unit, so no read of the service.
+        assert!(run.calls_of("systemctl").is_empty(), "{shell}");
+    });
+    stopped_at_the_install(
+        &Machine::new()
+            .installed("0.1.4")
+            .having(|installed| installed.unit = false),
+        &[],
+        "tadoru 0.1.4 is installed, and 0.2.0 replaces it only with --upgrade.",
+    );
+}
+
+/// The existing install is read before the first request, and a refusal of the order comes before
+/// the download of `SHA256SUMS`.
+#[test]
+fn the_existing_install_is_read_before_anything_is_downloaded() {
+    each_shell(
+        &Machine::new().installed("0.1.4"),
+        &["--upgrade"],
+        |shell, run| {
+            let at = |prefix: &str| {
+                run.calls
+                    .iter()
+                    .position(|call| call.starts_with(prefix))
+                    .unwrap_or_else(|| panic!("{shell}: no call of {prefix}: {:?}", run.calls))
+            };
+            assert!(
+                at("stat -L -c %F|%u|%a /usr/bin/tadoru") < at("curl "),
+                "{shell}"
+            );
+            assert!(at("env -i /usr/bin/tadoru") < at("curl "), "{shell}");
+            assert!(at("dpkg-query -S /usr/bin/tadoru") < at("env "), "{shell}");
+        },
+    );
+}
+
+/// A failed install step is exit 5, with two lines that say what it can have left and that a
+/// second run finishes it. Break: ignore the exit code of the installer.
+#[test]
+fn a_failed_install_step_exits_5() {
+    let failing = Machine::new().with(|release| release.install_exit = 3);
+    each_shell(&failing, &[], |shell, run| {
+        two_lines(
+            shell,
+            run,
+            5,
+            "the install step (sudo sh install.sh) of tadoru-0.2.0-linux-amd64.tar.gz exited 3.",
+        );
+        assert!(
+            run.errors()[1].contains("the account, the roots, /usr/bin/tadoru or the unit")
+                && run.errors()[1].contains("the installer is safe to run twice"),
+            "{shell}: {:?}",
+            run.errors()
+        );
+        assert_eq!(run.calls_of("sudo").len(), 1, "{shell}");
+        assert!(!run.stdout.contains("Two commands start it"), "{shell}");
+        assert!(run.leftover.is_empty(), "{shell}: {:?}", run.leftover);
+    });
+    // As root, the step has no sudo.
+    let mut root = failing.clone();
+    root.uid = 0;
+    each_shell(&root, &[], |shell, run| {
+        two_lines(
+            shell,
+            run,
+            5,
+            "the install step (sh install.sh) of tadoru-0.2.0-linux-amd64.tar.gz exited 3.",
+        );
+    });
+    // sudo refuses, as for a wrong password: the same exit, and the installer never ran.
+    let mut refusing = Machine::new();
+    refusing.sudo_fails = true;
+    each_shell(&refusing, &[], |shell, run| {
+        assert_eq!(run.code, 5, "{shell}: {:?}", run.stderr);
+        let lines: Vec<&str> = run
+            .errors()
+            .into_iter()
+            .filter(|line| line.starts_with("tadoru-install: "))
+            .collect();
+        assert_eq!(lines.len(), 2, "{shell}: {:?}", run.errors());
+        assert!(
+            lines[0].contains(
+                "the install step (sudo sh install.sh) of tadoru-0.2.0-linux-amd64.tar.gz exited 1."
+            ),
+            "{shell}: {lines:?}"
+        );
+        assert!(run.calls_of("install.sh").is_empty(), "{shell}");
+    });
+    // A failed upgrade says that a rerun of the same version changes nothing, and names the
+    // steps by hand. Break: keep the text of a new install for an upgrade.
+    let upgrade = Machine::new()
+        .installed("0.1.4")
+        .with(|release| release.install_exit = 3);
+    each_shell(&upgrade, &["--upgrade"], |shell, run| {
+        two_lines(
+            shell,
+            run,
+            5,
+            "the install step (sudo sh install.sh) of tadoru-0.2.0-linux-amd64.tar.gz exited 3, during the upgrade from 0.1.4.",
+        );
+        let todo = run.errors()[1];
+        assert!(
+            todo.contains("a rerun with the same version then changes nothing")
+                && todo.contains("put its tadoru.service in /etc/systemd/system/tadoru.service and run sudo systemctl daemon-reload")
+                && !todo.contains("safe to run twice"),
+            "{shell}: {todo}"
+        );
+    });
+}
+
+/// `--start` installs, and this version of the script starts nothing: it says so, and no
+/// command of the service runs. Break: call `systemctl start` after the install.
+#[test]
+fn start_starts_nothing_yet() {
+    for machine in [Machine::new(), Machine::new().installed("0.1.4")] {
+        let args: &[&str] = if machine.installed.binary.is_some() {
+            &["--start", "--upgrade"]
+        } else {
+            &["--start"]
+        };
+        each_shell(&machine, args, |shell, run| {
+            assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
+            assert_installed(shell, run, false);
+            assert!(
+                run.said("--start: this version of the script does not start the service yet. Run the commands above."),
+                "{shell}: {:?}",
+                run.stdout
+            );
+        });
+    }
+}
+
+/// With `--check-only`, an existing install that would stop the run prints its two lines and the
+/// fetch goes on, and the same version goes on to the fetch too. Break: make the refusal of the
+/// order a hard one.
+#[test]
+fn check_only_goes_past_an_existing_install() {
+    for (machine, what) in [
+        (
+            Machine::new().installed("0.1.4"),
+            "tadoru 0.1.4 is installed, and 0.2.0 replaces it only with --upgrade.",
+        ),
+        (
+            Machine::new().installed("0.3.0"),
+            "tadoru 0.3.0 is installed, and it is newer than 0.2.0.",
+        ),
+        (
+            Machine::new().installed_says("other 1.0"),
+            "/usr/bin/tadoru prints \"other 1.0\"",
+        ),
+        (
+            Machine::new()
+                .installed("0.1.4")
+                .having(|installed| installed.package = Some("tadoru-dns")),
+            "/usr/bin/tadoru belongs to the package tadoru-dns.",
+        ),
+    ] {
+        each_shell(&machine, &["--check-only"], |shell, run| {
+            two_lines(shell, run, 1, what);
+            assert!(run.ran_the_binary(), "{shell}: {what}: the fetch stopped");
+            assert!(
+                run.said("check only: tadoru 0.2.0, from tadoru-0.2.0-linux-amd64.tar.gz"),
+                "{shell}"
+            );
+            assert_installed_not(shell, run);
+        });
+    }
+    each_shell(
+        &Machine::new().installed("0.2.0"),
+        &["--check-only"],
+        |shell, run| {
+            assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
+            assert!(run.ran_the_binary(), "{shell}");
+            assert!(
+                run.said("every check passed. Nothing was installed."),
+                "{shell}"
+            );
+            assert!(
+                !run.said("tadoru 0.2.0 is installed. Nothing changed."),
+                "{shell}"
+            );
+            assert_installed_not(shell, run);
+        },
+    );
+}
+
+/// The functions of the order of versions, as the script defines them.
+fn order_functions() -> String {
+    let text = std::fs::read_to_string(script_path()).expect("the script");
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = String::new();
+    for name in [
+        "text_order",
+        "number_order",
+        "identifier_order",
+        "version_order",
+    ] {
+        let head = format!("\t{name}() {{");
+        let start = lines
+            .iter()
+            .position(|line| *line == head)
+            .unwrap_or_else(|| panic!("the function {name}"));
+        let end = start
+            + lines[start..]
+                .iter()
+                .position(|line| *line == "\t}")
+                .expect("the end of the function");
+        for line in &lines[start..=end] {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// The order of the script for each pair, `lt`, `eq` or `gt`, from one run of the shell. The run
+/// has a deadline, so a loop of the order fails the test where it would hang it.
+fn script_orders(shell: &Shell, pairs: &[(String, String)]) -> Vec<String> {
+    let dir = tempfile::tempdir().expect("a scratch directory");
+    let input = dir.path().join("pairs");
+    let text: String = pairs.iter().map(|(a, b)| format!("{a} {b}\n")).collect();
+    std::fs::write(&input, text).expect("the pairs");
+    let harness = dir.path().join("order.sh");
+    std::fs::write(
+        &harness,
+        format!(
+            "set -eu\n{}\nwhile read -r a b; do version_order \"$a\" \"$b\"; printf '%s\\n' \"$order\"; done < '{}'\n",
+            order_functions(),
+            input.display()
+        ),
+    )
+    .expect("the harness");
+    let mut child = Command::new(&shell.path)
+        .args(shell.args)
+        .arg(&harness)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the shell runs");
+    let mut stdout = String::new();
+    let mut reader = child.stdout.take().expect("stdout");
+    let started = Instant::now();
+    let reading = std::thread::spawn(move || {
+        reader.read_to_string(&mut stdout).expect("stdout");
+        stdout
+    });
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("the wait") {
+            break status;
+        }
+        if started.elapsed() > Duration::from_secs(120) {
+            child.kill().expect("the kill");
+            panic!("{}: the order ran past 120 s", shell.name);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let stdout = reading.join().expect("the reader");
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .expect("stderr")
+        .read_to_string(&mut stderr)
+        .expect("stderr");
+    assert!(status.success(), "{}: {status:?} {stderr}", shell.name);
+    stdout.lines().map(str::to_string).collect()
+}
+
+/// A version for the test of the order. The numbers favor equal values and 19 digits, and the
+/// identifiers favor `dev.N` and words of digits and letters.
+fn draw_ordered(draws: &mut Draws) -> String {
+    const NUMBERS: &[&str] = &[
+        "0",
+        "1",
+        "2",
+        "9",
+        "10",
+        "42",
+        "100",
+        "1000000000000000000",
+        "9999999999999999998",
+        "9999999999999999999",
+    ];
+    const WORDS: &[&str] = &[
+        "dev", "beta", "alpha", "rc", "a", "aa", "ab", "A", "Z", "z", "-", "a-", "-a", "0a", "1a",
+        "a1", "x-1", "dev0", "DEV",
+    ];
+    let numbers: Vec<&str> = (0..3)
+        .map(|at| {
+            // MINOR and PATCH are 0 half the time, so equal triples are common.
+            if at > 0 && draws.below(2) == 0 {
+                "0"
+            } else {
+                draws.pick(NUMBERS)
+            }
+        })
+        .collect();
+    let mut pre: Vec<String> = Vec::new();
+    match draws.below(4) {
+        0 => {}
+        1 => pre.extend(["dev".to_string(), draws.pick(NUMBERS).to_string()]),
+        2 => pre.extend([
+            draws.pick(&["beta", "alpha", "rc"]).to_string(),
+            draws.pick(&["1", "2"]).to_string(),
+            "dev".to_string(),
+            draws.pick(NUMBERS).to_string(),
+        ]),
+        _ => {
+            for _ in 0..1 + draws.below(3) {
+                pre.push(if draws.below(2) == 0 {
+                    draws.pick(NUMBERS).to_string()
+                } else {
+                    draws.pick(WORDS).to_string()
+                });
+            }
+        }
+    }
+    let mut text = numbers.join(".");
+    if !pre.is_empty() {
+        text = format!("{text}-{}", pre.join("."));
+    }
+    text
+}
+
+/// A second version near the first: the same, one number or identifier changed, one identifier
+/// more or fewer, or a version of its own.
+fn draw_near(draws: &mut Draws, first: &str) -> String {
+    let (numbers, pre) = first.split_once('-').unwrap_or((first, ""));
+    let mut numbers: Vec<String> = numbers.split('.').map(str::to_string).collect();
+    let mut pre: Vec<String> = if pre.is_empty() {
+        Vec::new()
+    } else {
+        pre.split('.').map(str::to_string).collect()
+    };
+    let other = draw_ordered(draws);
+    let (_, other_pre) = other.split_once('-').unwrap_or((&other, "dev.7"));
+    let pick = other_pre.split('.').next().unwrap_or("7").to_string();
+    match draws.below(7) {
+        0 => return first.to_string(),
+        1 => {
+            numbers[draws.below(3)] = draws
+                .pick(&["0", "1", "10", "9999999999999999999"])
+                .to_string()
+        }
+        2 if !pre.is_empty() => {
+            let at = draws.below(pre.len());
+            pre[at] = pick;
+        }
+        3 => pre.push(pick),
+        4 if !pre.is_empty() => {
+            pre.pop();
+        }
+        5 => pre.clear(),
+        _ => return other,
+    }
+    let mut text = numbers.join(".");
+    if !pre.is_empty() {
+        text = format!("{text}-{}", pre.join("."));
+    }
+    text
+}
+
+/// For two drawn versions, the order of the script is the `Ord` of `Version`. Break: compare a
+/// number as text, put a word before a number, or put a pre-release after its release.
+#[test]
+fn the_order_of_the_script_is_the_order_of_version() {
+    let mut draws = Draws(0x5851_f42d_4c95_7f2d);
+    let mut pairs = Vec::new();
+    while pairs.len() < 1500 {
+        let first = draw_ordered(&mut draws);
+        let second = draw_near(&mut draws, &first);
+        let (Ok(a), Ok(b)) = (
+            tadoru_core::Version::parse_tag(&format!("v{first}")),
+            tadoru_core::Version::parse_tag(&format!("v{second}")),
+        ) else {
+            continue;
+        };
+        let expected = match a.cmp(&b) {
+            std::cmp::Ordering::Less => "lt",
+            std::cmp::Ordering::Equal => "eq",
+            std::cmp::Ordering::Greater => "gt",
+        };
+        pairs.push((first, second, expected));
+    }
+    let mut seen = BTreeMap::new();
+    for (first, second, expected) in &pairs {
+        let same_numbers = first.split('-').next() == second.split('-').next();
+        *seen.entry((*expected, same_numbers)).or_insert(0usize) += 1;
+    }
+    // Each outcome is drawn often, with the same numbers and with others.
+    for outcome in ["lt", "gt"] {
+        for same in [true, false] {
+            assert!(
+                seen.get(&(outcome, same)).copied().unwrap_or(0) > 100,
+                "{seen:?}"
+            );
+        }
+    }
+    assert!(
+        seen.get(&("eq", true)).copied().unwrap_or(0) > 100,
+        "{seen:?}"
+    );
+    let input: Vec<(String, String)> = pairs
+        .iter()
+        .map(|(a, b, _)| (a.clone(), b.clone()))
+        .collect();
+    for shell in shells().unwrap_or_default() {
+        let got = script_orders(&shell, &input);
+        assert_eq!(got.len(), pairs.len(), "{}", shell.name);
+        for ((first, second, expected), got) in pairs.iter().zip(&got) {
+            assert_eq!(got, expected, "{}: {first} against {second}", shell.name);
+        }
+    }
+}
+
+/// The order, written by hand from section 11 of Semantic Versioning 2.0.0.
+#[test]
+fn the_order_of_the_script_reads_cases_written_by_hand() {
+    let cases = [
+        ("1.0.0-alpha", "1.0.0-alpha.1", "lt"),
+        ("1.0.0-alpha.1", "1.0.0-alpha.beta", "lt"),
+        ("1.0.0-alpha.beta", "1.0.0-beta", "lt"),
+        ("1.0.0-beta", "1.0.0-beta.2", "lt"),
+        ("1.0.0-beta.2", "1.0.0-beta.11", "lt"),
+        ("1.0.0-beta.11", "1.0.0-rc.1", "lt"),
+        ("1.0.0-rc.1", "1.0.0", "lt"),
+        ("1.0.0", "2.0.0", "lt"),
+        ("2.0.0", "2.1.0", "lt"),
+        ("2.1.0", "2.1.1", "lt"),
+        ("0.2.0-dev.60", "0.2.0-dev.42", "gt"),
+        ("0.2.0", "0.2.0-beta.1", "gt"),
+        ("0.2.0-beta.1.dev.61", "0.2.0-dev.60", "lt"),
+        ("9999999999999999999.0.0", "1000000000000000000.0.0", "gt"),
+        ("1.0.0-Z", "1.0.0-a", "lt"),
+        ("1.0.0--", "1.0.0-0", "gt"),
+        ("1.0.0-1", "1.0.0--", "lt"),
+        ("1.2.3", "1.2.3", "eq"),
+        ("1.2.3-a.1", "1.2.3-a.1", "eq"),
+    ];
+    for (a, b, expected) in cases {
+        let ord = tadoru_core::Version::parse_tag(&format!("v{a}"))
+            .unwrap()
+            .cmp(&tadoru_core::Version::parse_tag(&format!("v{b}")).unwrap());
+        let model = match ord {
+            std::cmp::Ordering::Less => "lt",
+            std::cmp::Ordering::Equal => "eq",
+            std::cmp::Ordering::Greater => "gt",
+        };
+        assert_eq!(
+            model, expected,
+            "the hand-written answer for {a} against {b}"
+        );
+    }
+    let pairs: Vec<(String, String)> = cases
+        .iter()
+        .map(|(a, b, _)| (a.to_string(), b.to_string()))
+        .collect();
+    for shell in shells().unwrap_or_default() {
+        let got = script_orders(&shell, &pairs);
+        let expected: Vec<&str> = cases.iter().map(|(_, _, order)| *order).collect();
+        assert_eq!(got, expected, "{}", shell.name);
+    }
+}
+
+/// A binary that is not a regular file of root that only root can write is refused before it runs
+/// or a package is asked about it, with its owner and its mode. Break: drop the check of the owner,
+/// or of the mode.
+#[test]
+fn a_binary_that_root_does_not_own_alone_is_refused() {
+    for (kind, uid, mode, what) in [
+        (
+            "regular file",
+            1000,
+            "755",
+            "/usr/bin/tadoru is a regular file that belongs to uid 1000 and has mode 755.",
+        ),
+        (
+            "regular file",
+            0,
+            "777",
+            "/usr/bin/tadoru is a regular file that belongs to uid 0 and has mode 777.",
+        ),
+        (
+            "regular file",
+            0,
+            "775",
+            "/usr/bin/tadoru is a regular file that belongs to uid 0 and has mode 775.",
+        ),
+        (
+            "directory",
+            0,
+            "755",
+            "/usr/bin/tadoru is a directory that belongs to uid 0 and has mode 755.",
+        ),
+    ] {
+        let mut machine = Machine::new().installed("0.1.4");
+        machine
+            .paths
+            .insert("/usr/bin/tadoru".to_string(), (kind, uid, mode));
+        for args in [&[][..], &["--upgrade"]] {
+            each_shell(&machine, args, |shell, run| {
+                two_lines(shell, run, 1, what);
+                assert!(
+                    run.errors()[1].contains("belongs to root, and only root can write it"),
+                    "{shell}: {:?}",
+                    run.errors()
+                );
+                assert!(run.calls_of("env").is_empty(), "{shell}: the binary ran");
+                assert!(run.calls_of("dpkg-query").is_empty(), "{shell}");
+                assert!(run.calls_of("curl").is_empty(), "{shell}");
+                assert_installed_not(shell, run);
+            });
+        }
+        // --check-only goes past it, and still does not run it.
+        each_shell(&machine, &["--check-only"], |shell, run| {
+            two_lines(shell, run, 1, what);
+            assert!(run.ran_the_binary(), "{shell}: the fetch stopped");
+            assert!(run.calls_of("env").is_empty(), "{shell}: the binary ran");
+        });
+    }
+    // Stricter modes of root are fine.
+    for mode in ["555", "700", "750"] {
+        let mut machine = Machine::new().installed("0.2.0");
+        machine
+            .paths
+            .insert("/usr/bin/tadoru".to_string(), ("regular file", 0, mode));
+        each_shell(&machine, &[], |shell, run| {
+            assert_eq!(run.code, 0, "{shell}: {mode}: {:?}", run.stderr);
+            assert!(
+                run.said("tadoru 0.2.0 is installed. Nothing changed."),
+                "{shell}"
+            );
+        });
+    }
+}
+
+/// A binary that does not answer `--version` in 30 seconds is refused, the installed one and the
+/// one of the archive. The shim of `timeout` gives 1 second in place of 30. Break: drop
+/// `timeout 30`, or the check of its exit 124.
+#[test]
+fn a_binary_that_does_not_answer_in_30_seconds_is_refused() {
+    let mut installed = Machine::new()
+        .installed("0.1.4")
+        .having(|installed| installed.sleeps = true);
+    installed.timeout_secs = Some("1");
+    each_shell(&installed, &[], |shell, run| {
+        two_lines(
+            shell,
+            run,
+            1,
+            "/usr/bin/tadoru did not answer --version in 30 seconds.",
+        );
+        assert!(
+            run.calls
+                .iter()
+                .any(|call| call == "timeout 30 env -i /usr/bin/tadoru --version"),
+            "{shell}: {:?}",
+            run.calls
+        );
+        assert!(run.calls_of("curl").is_empty(), "{shell}");
+        assert_installed_not(shell, run);
+    });
+    let mut archive = Machine::new().with(|release| release.sleeps = true);
+    archive.timeout_secs = Some("1");
+    each_shell(&archive, &[], |shell, run| {
+        two_lines(
+            shell,
+            run,
+            4,
+            "the binary of tadoru-0.2.0-linux-amd64.tar.gz did not answer --version in 30 seconds.",
+        );
+        assert!(run.ran_the_binary(), "{shell}");
+        assert!(
+            run.calls_of("timeout")
+                .iter()
+                .any(|call| call.starts_with("timeout 30 /") && call.ends_with("/tadoru --version")),
+            "{shell}: {:?}",
+            run.calls
+        );
+        assert_installed_not(shell, run);
+    });
+}
+
+/// The read of the installed binary closes its standard error and gives it no input. Break: drop
+/// `exec 2>/dev/null`, or `</dev/null`, of the read.
+#[test]
+fn the_read_of_the_installed_binary_gives_it_no_input_and_no_terminal() {
+    let noisy = Machine::new()
+        .installed("0.2.0")
+        .having(|installed| installed.noise = true);
+    each_shell(&noisy, &[], |shell, run| {
+        assert_eq!(run.code, 0, "{shell}");
+        assert_eq!(run.stderr, "", "{shell}: the binary wrote to the terminal");
+    });
+    let mut reading = Machine::new()
+        .installed("0.2.0")
+        .having(|installed| installed.reads_input = true);
+    reading.stdin = Some("junk from the terminal\n");
+    each_shell(&reading, &[], |shell, run| {
+        assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
+        assert!(
+            run.said("tadoru 0.2.0 is installed. Nothing changed."),
+            "{shell}"
+        );
+    });
+}
+
+/// Equal run numbers are not a lowered dev release: the plain refusal of a newer version speaks.
+#[test]
+fn equal_run_numbers_are_the_plain_refusal() {
+    stopped_at_the_install(
+        &Machine::new().installed("0.3.0-dev.5"),
+        &["--version", "0.2.0-dev.5"],
+        "tadoru 0.3.0-dev.5 is installed, and it is newer than 0.2.0-dev.5.",
+    );
+    stopped_at_the_install(
+        &Machine::new().installed("0.2.0-dev.60"),
+        &["--version", "0.2.0-beta.1.dev.1.xdev.61"],
+        "tadoru 0.2.0-dev.60 is installed, and it is newer than 0.2.0-beta.1.dev.1.xdev.61.",
+    );
+}
+
+/// With the same version installed, `--start` says that it was not used. Break: drop the line.
+#[test]
+fn start_with_the_same_version_says_that_it_was_not_used() {
+    each_shell(
+        &Machine::new().installed("0.2.0"),
+        &["--start"],
+        |shell, run| {
+            assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
+            assert!(
+                run.said("tadoru 0.2.0 is installed. Nothing changed."),
+                "{shell}"
+            );
+            assert!(
+            run.said("--start was not used: this version of the script does not start the service yet."),
+            "{shell}: {:?}",
+            run.stdout
+        );
+            assert_installed_not(shell, run);
+        },
+    );
+    each_shell(&Machine::new().installed("0.2.0"), &[], |shell, run| {
+        assert!(!run.stdout.contains("--start"), "{shell}");
+    });
+}
+
+/// A state of the service other than inactive, failed or none counts as running, so the last
+/// block of an upgrade gives the restart. Break: count `active` alone.
+#[test]
+fn a_service_that_is_starting_counts_as_running() {
+    for (active, restart) in [
+        ("activating", true),
+        ("reloading", true),
+        ("inactive", false),
+        ("failed", false),
+    ] {
+        let machine = Machine::new()
+            .installed("0.1.4")
+            .having(|installed| installed.active = active);
+        each_shell(&machine, &["--upgrade"], |shell, run| {
+            assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
+            assert_eq!(
+                run.stdout.contains("  sudo systemctl restart tadoru\n"),
+                restart,
+                "{shell}: {active}: {:?}",
+                run.stdout
+            );
+        });
+    }
+}
+
+/// Runs `packaging/install.sh` by hand, as root, under the shims of a machine, with a binary of
+/// the scratch tree.
+fn installer_by_hand(machine: &Machine, shell: &Shell, sudo_user: bool) -> Run {
+    let rig = machine.rig();
+    let binary = rig.work.join("tadoru");
+    std::fs::write(&binary, "#!/bin/sh\nexit 0\n").expect("a binary");
+    let mut vars = vec![("TADORU_TEST_ROOT", "1")];
+    if sudo_user {
+        vars.push(("SUDO_USER", "tester"));
+    }
+    rig.run_file(
+        shell,
+        &installer_path(),
+        &["--binary".to_string(), binary.display().to_string()],
+        &vars,
+        None,
+        Duration::from_secs(60),
+    )
+}
+
+/// The last block of `install.sh` follows the state of the service: a service that runs gets the
+/// restart, with sudo where a person ran the installer through sudo, and a stopped one the two
+/// commands that start it. Break: drop the read of the state, or the sudo of the restart.
+#[test]
+fn the_installer_names_the_restart_of_a_service_that_runs() {
+    for shell in shells().unwrap_or_default() {
+        for (active, sudo_user, expected) in [
+            ("active", true, Some("  sudo systemctl restart tadoru\n")),
+            ("active", false, Some("  systemctl restart tadoru\n")),
+            (
+                "activating",
+                true,
+                Some("  sudo systemctl restart tadoru\n"),
+            ),
+            ("inactive", true, None),
+            ("failed", false, None),
+        ] {
+            let machine = Machine::new().having(|installed| installed.active = active);
+            let run = installer_by_hand(&machine, &shell, sudo_user);
+            assert_eq!(run.code, 0, "{}: {active}: {:?}", shell.name, run.stderr);
+            assert!(
+                run.calls
+                    .iter()
+                    .any(|call| call == "systemctl is-active tadoru"),
+                "{}: {:?}",
+                shell.name,
+                run.calls
+            );
+            match expected {
+                Some(line) => {
+                    assert!(
+                        run.stdout.ends_with(&format!(
+                            "Installed. The service runs, and it keeps the old binary until a restart:\n\n{line}"
+                        )),
+                        "{}: {active}: {:?}",
+                        shell.name,
+                        run.stdout
+                    );
+                    assert!(!run.stdout.contains("not started"), "{}", shell.name);
+                }
+                None => {
+                    assert!(
+                        run.stdout
+                            .contains("Installed, and not started. Two commands start it:"),
+                        "{}: {active}: {:?}",
+                        shell.name,
+                        run.stdout
+                    );
+                    assert!(!run.stdout.contains("restart"), "{}", shell.name);
+                }
+            }
+        }
+    }
+    // Through the script, the real installer of the archive runs under sudo, and both blocks
+    // name the restart with sudo.
+    let through = Machine::new()
+        .installed("0.1.4")
+        .having(|installed| installed.active = "active")
+        .with(|release| release.real_installer = true);
+    each_shell(&through, &["--upgrade"], |shell, run| {
+        assert_eq!(run.code, 0, "{shell}: {:?}", run.stderr);
+        assert!(
+            run.stdout.contains(
+                "Installed. The service runs, and it keeps the old binary until a restart:\n\n  sudo systemctl restart tadoru\n"
+            ),
+            "{shell}: {:?}",
+            run.stdout
+        );
+        assert!(
+            run.stdout.ends_with(
+                "tadoru-install: tadoru 0.2.0 is installed in place of 0.1.4. The running server keeps the old binary until a restart:\n  sudo systemctl restart tadoru\n"
+            ),
+            "{shell}: {:?}",
+            run.stdout
+        );
+        assert!(
+            run.calls_of("sudo")
+                .iter()
+                .any(|call| call.ends_with("/tadoru")),
+            "{shell}: {:?}",
+            run.calls
+        );
+    });
 }
