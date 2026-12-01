@@ -386,7 +386,7 @@ jobs:
               name_parse rdata_parse header_parse record_parse message_parse write_within
               client_subnet_parse extended_error_parse canonical_write freshness svcb_parse
               rdata_text update_parse name_offsets transfer_pack transfer_read notify_read
-              message_parse_keeping
+              message_parse_keeping tsig_find
           - crate: pipeline
             targets: >-
               pipeline
@@ -613,7 +613,7 @@ jobs:
         crates/dns-proto:canonical_write crates/dns-proto:freshness crates/dns-proto:svcb_parse
         crates/dns-proto:rdata_text crates/dns-proto:update_parse crates/dns-proto:name_offsets
         crates/dns-proto:transfer_pack crates/dns-proto:transfer_read crates/dns-proto:notify_read
-        crates/dns-proto:message_parse_keeping
+        crates/dns-proto:message_parse_keeping crates/dns-proto:tsig_find
         crates/pipeline:pipeline
         crates/server:doh_request crates/server:proxy_header crates/server:plain_route
         crates/server:tcp_frames

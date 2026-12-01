@@ -40,6 +40,7 @@ mod serial;
 mod svcb;
 pub mod text;
 pub mod transfer;
+pub mod tsig;
 mod ttl;
 mod update;
 mod zonemd;
@@ -77,6 +78,8 @@ pub use serial::Serial;
 pub use svcb::{ServiceBinding, SvcParam, SvcbError};
 #[cfg(fuzzing)]
 pub use transfer::fuzzing::{transfer_pack_for_fuzzing, transfer_read_for_fuzzing};
+#[cfg(fuzzing)]
+pub use tsig::fuzzing::tsig_find_for_fuzzing;
 pub use ttl::Ttl;
 pub use update::{Prerequisite, Update, UpdateRecord};
 pub use zonemd::Zonemd;

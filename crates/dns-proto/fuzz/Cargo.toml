@@ -141,3 +141,10 @@ path = "fuzz_targets/notify_read.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "tsig_find"
+path = "fuzz_targets/tsig_find.rs"
+test = false
+doc = false
+bench = false

@@ -44,9 +44,9 @@ use dns_proto::{
 /// fails on one.
 ///
 /// `name_offsets` is replayed in `src/compress/fuzzing.rs`, `transfer_pack` and `transfer_read`
-/// in `src/transfer/fuzzing/`, `notify_read` in `src/notify/fuzzing/`, and `message_parse_keeping`
-/// in `src/message/keeping/tests.rs`, because their drivers are private to the crate outside fuzz
-/// builds.
+/// in `src/transfer/fuzzing/`, `notify_read` in `src/notify/fuzzing/`, `tsig_find` in
+/// `src/tsig/fuzzing/`, and `message_parse_keeping` in `src/message/keeping/tests.rs`, because
+/// their drivers are private to the crate outside fuzz builds.
 const REPLAYED: &[&str] = &[
     "name_parse",
     "rdata_parse",
@@ -57,6 +57,7 @@ const REPLAYED: &[&str] = &[
     "transfer_read",
     "notify_read",
     "message_parse_keeping",
+    "tsig_find",
 ];
 
 fn regressions_root() -> PathBuf {
