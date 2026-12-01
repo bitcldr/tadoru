@@ -2,9 +2,9 @@ name: Release
 
 # The release of one commit, built once and never replaced. `plan` decides whether this run may
 # release and which commit and version, and builds the helper. `build` makes the payload of both
-# targets and the image on the self-hosted runner. `image`, `unit` and `oldest-libc` test those
-# bytes on amd64, and `arm64-emulated` the arm64 payload under emulation, on the same runner.
-# `publish` writes the release and the image from those bytes.
+# targets and the image. `image`, `unit` and `oldest-libc` test those bytes, each on an amd64 and on
+# an arm64 runner. `publish` writes the release and the image from those bytes. Every job runs on a
+# hosted runner, and a job takes the files of another job from an artifact of the run.
 on:
   # A CI run of a push to main that passed. The run is in the context of the default branch, and its
   # commit is `workflow_run.head_sha`, never `github.sha`, which names the head of the default
@@ -64,8 +64,7 @@ jobs:
               || (github.event_name == 'workflow_run'
                   && github.event.workflow_run.event == 'push'
                   && github.event.workflow_run.conclusion == 'success')))
-    # The self-hosted runner, as every job of the release.
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -98,11 +97,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check the tools
-        run: packaging/runner.sh tools curl git grep rustup sed sha256sum tar tee timeout
-
       # gh and the helper run with a home of their own in the temporary directory of the job, so
-      # they read no configuration that an earlier job left in the home of the runner. The helper
+      # they read no configuration that the image of the runner keeps in its home. The helper
       # runs `cargo metadata`, so cargo and rustup keep the directories of the runner, named here
       # from its home.
       - name: Name the files
@@ -139,11 +135,6 @@ jobs:
             exit 1
           fi
           echo "$line"
-
-      # The repository's own .cargo/config.toml is allowed. A cargo configuration of the runner
-      # can change the build of the helper, so the job stops on one.
-      - name: Check the cargo configuration
-        run: packaging/runner.sh cargo-config "$GITHUB_WORKSPACE"
 
       # The channel of rust-toolchain.toml, whatever the runner sets. `build` takes it from here, so
       # it can select the toolchain before it reads a file of its checkout.
@@ -220,9 +211,9 @@ jobs:
   build:
     name: build
     needs: plan
-    # The self-hosted runner, with a read-only token. The build of both targets runs here, with no
-    # emulation.
-    runs-on: [self-hosted, Linux, X64]
+    # A read-only token. The build of both targets runs here, with no emulation: the arm64 binary
+    # is a cross build, and the image runs nothing on its platform.
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     permissions:
       contents: read
@@ -233,6 +224,9 @@ jobs:
       # The Rust channel that `plan` read at the planned commit.
       CHANNEL: ${{ needs.plan.outputs.channel }}
       IMAGE: ${{ needs.plan.outputs.image }}
+      # The mise of the console job of ci.yml, by the same version and digest.
+      MISE_VERSION: 2026.11.9
+      MISE_SHA256: f13f3e5ec88807e0161669b3aa07a91d84478cdf1e95b5b92b63f85a25d42395
       # The BuildKit of the image export, the version that made the fixtures of xtask/tests/oci,
       # pinned by the digest of its index. Only a commit moves it.
       BUILDKIT_IMAGE: moby/buildkit:v0.34.0@sha256:b059f8d7226d0b326bc871af489a5dddf65e36af4d20d14251b072974d9ee87c
@@ -247,8 +241,28 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The self-hosted runner is a machine of ours, so say at once which tool it lacks. The
-      # binary check needs GNU readelf: the parse reads its text.
+      # A hosted runner has about 14 GB free. The console, the release build of both targets, the
+      # images and the archives together can pass that, so drop what this job never uses.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup /usr/share/swift
+          df -h /
+
+      # mise is the release binary of its pinned version, checked against its published sha256
+      # before it runs. Each step that calls it names its configuration files.
+      - name: Install mise
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/mise-bin"
+          curl -fsSL --max-time 300 -o "$RUNNER_TEMP/mise-bin/mise" \
+            "https://github.com/jdx/mise/releases/download/v${MISE_VERSION}/mise-v${MISE_VERSION}-linux-x64"
+          echo "$MISE_SHA256  $RUNNER_TEMP/mise-bin/mise" | sha256sum --check --strict
+          chmod 0755 "$RUNNER_TEMP/mise-bin/mise"
+          echo "$RUNNER_TEMP/mise-bin" >> "$GITHUB_PATH"
+
+      # Say at once which tool the image of the runner lacks. The binary check needs GNU readelf:
+      # the parse reads its text.
       - name: Check the tools
         run: |
           set -euo pipefail
@@ -263,16 +277,7 @@ jobs:
           esac
           docker buildx version
 
-      # The floor of free disk, and the builders that earlier runs of this workflow left. The
-      # builder of this run comes later, and keeps its name.
-      - name: Check the runner
-        run: |
-          set -euo pipefail
-          packaging/runner.sh disk 30 /var/lib/docker "$RUNNER_TEMP"
-          packaging/runner.sh builders tadoru-release- "tadoru-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-
-      # The files of this job go in the temporary directory of the runner. The runner tries to empty
-      # it at the start of each job, and this step does it again.
+      # The files of this job go in the temporary directory of the runner.
       - name: Name the files
         run: |
           set -euo pipefail
@@ -303,8 +308,8 @@ jobs:
           path: ${{ runner.temp }}/release-helper
           merge-multiple: true
 
-      # The helper runs only with the digest that plan.json records. Plain shell, because the runner
-      # has no jq: the plan is pretty JSON with one field on each line.
+      # The helper runs only with the digest that plan.json records. Plain shell: the plan is pretty
+      # JSON with one field on each line.
       - name: Check the helper
         run: |
           set -euo pipefail
@@ -317,7 +322,7 @@ jobs:
       # The channel of rust-toolchain.toml, with the two targets of the release. The channel is the
       # one that `plan` read at the planned commit, so this step reads no file of the checkout. It
       # comes before check-plan, whose `cargo metadata` would otherwise run the toolchain that the
-      # runner names. The helper checks later that rustc is the channel of rust-toolchain.toml.
+      # image of the runner names. The helper checks later that rustc is the channel of rust-toolchain.toml.
       - name: Install the toolchain
         run: |
           set -euo pipefail
@@ -364,8 +369,7 @@ jobs:
           mise exec -- "$HELPER" release build --plan "$PLAN" --out "$PAYLOAD"
 
       # Step 5: the image of both platforms from the binaries of the archives. A builder of the
-      # driver docker-container is the one that exports an OCI archive. It is this run's own, so
-      # no other build shares its cache.
+      # driver docker-container is the one that exports an OCI archive.
       - name: Build the image
         run: |
           set -euo pipefail
@@ -390,10 +394,6 @@ jobs:
             -f packaging/release/Release.Dockerfile \
             --output "type=oci,dest=$PAYLOAD/tadoru-$VERSION-image.tar,name=$IMAGE:$VERSION,compression=gzip,rewrite-timestamp=true" \
             "$context"
-
-      - name: Remove the builder
-        if: always()
-        run: docker buildx rm --force "tadoru-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" || true
 
       # Step 6, and the two digests that `publish` holds the payload to.
       - name: Check the payload
@@ -424,22 +424,24 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-  # The tests of the payload: the image, the unit and glibc 2.31 on amd64, and the arm64 payload
-  # under emulation, on the bytes of `build`. They run on the self-hosted runner, one job at a
-  # time, in any order. Each job first recovers what an earlier test job left, and its last step
-  # removes what it made. A read of the checkout is all that they need: an artifact of the same run
-  # downloads without a token. No job compiles or builds an image.
+  # The tests of the payload: the image, the unit and glibc 2.31, on the bytes of `build`. Each job
+  # runs once on amd64 and once on arm64, each on a hosted runner of that machine, so neither
+  # architecture runs under emulation. A read of the checkout is all that they need: an artifact of
+  # the same run downloads without a token. No job compiles or builds an image.
   image:
-    name: the image of the payload answers (amd64)
+    name: the image of the payload answers (${{ matrix.arch }})
     needs: [plan, build]
-    runs-on: [self-hosted, Linux, X64]
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
       contents: read
     env:
-      ARCH: amd64
+      ARCH: ${{ matrix.arch }}
       SHA: ${{ needs.plan.outputs.sha }}
-      TEST_LABEL: org.tadoru.test=${{ github.run_id }}.${{ github.run_attempt }}.image
       # The image that reads the volume, by the digest of its index.
       BUSYBOX: busybox:1.37.0@sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
     steps:
@@ -448,16 +450,23 @@ jobs:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
 
-      # The recovery of what an earlier test job left, before any check of a port, and the guards
-      # of packaging/runner.sh.
-      - name: Check the runner
+      # The image of the runner may lack these. They come from the archive of Ubuntu.
+      - name: Install the tools
         run: |
           set -euo pipefail
-          packaging/runner.sh tools docker dig ss awk cmp od git sha256sum skopeo tar
-          packaging/runner.sh disk 20 /var/lib/docker "$RUNNER_TEMP"
-          packaging/runner.sh recover
-          packaging/runner.sh foreign
-          packaging/runner.sh ports 53 5300
+          missing=()
+          for tool in skopeo dig; do
+            if ! command -v "$tool" >/dev/null; then
+              case "$tool" in
+                dig) missing+=(dnsutils) ;;
+                *) missing+=("$tool") ;;
+              esac
+            fi
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y "${missing[@]}"
+          fi
 
       # `merge-multiple` puts the files of the artifact in `path` itself.
       - name: Download the payload
@@ -490,7 +499,7 @@ jobs:
             echo "the loaded image is $platform, not linux/$ARCH" >&2
             exit 1
           }
-          id=$(docker create --label "$TEST_LABEL" tadoru-test:ci)
+          id=$(docker create tadoru-test:ci)
           docker cp "$id:/usr/bin/tadoru" "$RUNNER_TEMP/image-tadoru"
           docker rm -v "$id"
           cmp "$RUNNER_TEMP/image-tadoru" "$ARCHIVE_DIR/tadoru" || {
@@ -502,7 +511,7 @@ jobs:
       # subcommand.
       - name: health with no server exits non-zero
         run: |
-          if docker run --rm --label "$TEST_LABEL" tadoru-test:ci health; then
+          if docker run --rm tadoru-test:ci health; then
             echo "health exited zero with no server running" >&2
             exit 1
           fi
@@ -512,8 +521,8 @@ jobs:
       # keeps the host directory's owner, and manual/server/install.md says to chown it.
       - name: Start the server
         run: |
-          docker volume create --label "$TEST_LABEL" tadoru-data
-          docker run -d --name tadoru --label "$TEST_LABEL" -v tadoru-data:/data tadoru-test:ci
+          docker volume create tadoru-data
+          docker run -d --name tadoru -v tadoru-data:/data tadoru-test:ci
           for _ in $(seq 1 30); do
             if docker exec tadoru /usr/bin/tadoru health >/dev/null 2>&1; then
               exit 0
@@ -548,7 +557,7 @@ jobs:
       # both at mode 0750.
       - name: One volume holds both roots
         run: |
-          docker run --rm --label "$TEST_LABEL" -v tadoru-data:/data "$BUSYBOX" sh -c '
+          docker run --rm -v tadoru-data:/data "$BUSYBOX" sh -c '
             set -e
             [ -f /data/config/server.toml ] || { echo "no config root"; exit 1; }
             [ -f /data/state/setup-token ] || { echo "no state root"; exit 1; }
@@ -579,7 +588,7 @@ jobs:
       - name: Host networking answers a query
         run: |
           docker rm -f tadoru
-          docker run -d --name tadoru-host --label "$TEST_LABEL" --network host -v tadoru-data:/data tadoru-test:ci
+          docker run -d --name tadoru-host --network host -v tadoru-data:/data tadoru-test:ci
           for _ in $(seq 1 30); do
             if dig +short +timeout=1 @127.0.0.1 -p 5300 localhost A >/dev/null 2>&1; then
               break
@@ -604,12 +613,12 @@ jobs:
             exit 1
           fi
           docker rm -f tadoru-host
-          docker run --rm --label "$TEST_LABEL" -v tadoru-data:/data "$BUSYBOX" sh -c '
+          docker run --rm -v tadoru-data:/data "$BUSYBOX" sh -c '
             set -e
             sed -i "s/^# *listen = .*/listen = [\"127.0.0.1:53\"]/" /data/config/node.toml
             grep -q "^listen = \[\"127.0.0.1:53\"\]$" /data/config/node.toml
           '
-          docker run -d --name tadoru-53 --label "$TEST_LABEL" --network host \
+          docker run -d --name tadoru-53 --network host \
             --cap-add NET_BIND_SERVICE -v tadoru-data:/data tadoru-test:ci
           for _ in $(seq 1 30); do
             if [ "$(dig +short @127.0.0.1 -p 53 localhost A)" = "127.0.0.1" ]; then
@@ -628,7 +637,7 @@ jobs:
       # refusal to that one reason: another failure of the start does not pass it.
       - name: The binary carries the capability, and a container that allows none refuses it
         run: |
-          if said=$(docker run --rm --label "$TEST_LABEL" --cap-drop ALL tadoru-test:ci --version 2>&1); then
+          if said=$(docker run --rm --cap-drop ALL tadoru-test:ci --version 2>&1); then
             echo "the binary started with every capability dropped, so it carries none" >&2
             exit 1
           fi
@@ -636,12 +645,12 @@ jobs:
             echo "the start failed for another reason: $said" >&2
             exit 1
           }
-          docker run --rm --label "$TEST_LABEL" --cap-drop ALL --cap-add NET_BIND_SERVICE tadoru-test:ci --version
+          docker run --rm --cap-drop ALL --cap-add NET_BIND_SERVICE tadoru-test:ci --version
 
       # The version line is exact: the version of the plan and the whole planned commit.
       - name: The version names the commit
         run: |
-          said=$(docker run --rm --label "$TEST_LABEL" --cap-drop ALL --cap-add NET_BIND_SERVICE \
+          said=$(docker run --rm --cap-drop ALL --cap-add NET_BIND_SERVICE \
             tadoru-test:ci --version)
           printf '%s\n' "$said"
           [ "$said" = "$EXPECTED_VERSION" ] || {
@@ -669,41 +678,33 @@ jobs:
           docker logs tadoru-host 2>&1 || true
           docker logs tadoru 2>&1 || true
 
-      # After a failure, a cancel or a timeout of a step too. This is best effort: a lost runner,
-      # or a cancel by force, skips it, and the first step of the next test job recovers instead.
-      - name: Remove what the test made
-        if: always()
-        run: packaging/runner.sh recover
-
   unit:
-    name: the unit of the payload starts, serves and restarts (amd64)
+    name: the unit of the payload starts, serves and restarts (${{ matrix.arch }})
     needs: [plan, build]
-    runs-on: [self-hosted, Linux, X64]
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 25
     permissions:
       contents: read
     env:
-      ARCH: amd64
+      ARCH: ${{ matrix.arch }}
       SHA: ${{ needs.plan.outputs.sha }}
-      TEST_LABEL: org.tadoru.test=${{ github.run_id }}.${{ github.run_attempt }}.unit
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
 
-      # The recovery of what an earlier test job left, before any check of a port, and the guards
-      # of packaging/runner.sh.
-      - name: Check the runner
+      # The image of the runner may lack dig. It comes from the archive of Ubuntu.
+      - name: Install dig
         run: |
-          set -euo pipefail
-          packaging/runner.sh tools docker systemctl systemd-analyze systemd-run journalctl install
-          packaging/runner.sh tools getent stat dig ss awk od tar sha256sum
-          packaging/runner.sh disk 20 /var/lib/docker "$RUNNER_TEMP"
-          packaging/runner.sh recover
-          packaging/runner.sh foreign
-          packaging/runner.sh host
-          packaging/runner.sh ports 53 5300
+          command -v dig >/dev/null || {
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends dnsutils
+          }
 
       - name: Download the payload
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -718,13 +719,9 @@ jobs:
           packaging/release/unpack-payload.sh "$RUNNER_TEMP/release-payload" "$SHA" "$ARCH" \
             "$RUNNER_TEMP/release-archive" >> "$GITHUB_ENV"
 
-      # The installer and the binary of the archive. The marker comes first, so a recovery knows
-      # that a test made the install.
+      # The installer and the binary of the archive.
       - name: Install it
-        run: |
-          set -euo pipefail
-          packaging/runner.sh claim
-          sudo "$ARCHIVE_DIR/install.sh" --binary "$ARCHIVE_DIR/tadoru"
+        run: sudo "$ARCHIVE_DIR/install.sh" --binary "$ARCHIVE_DIR/tadoru"
 
       - name: Running it twice is safe
         run: sudo "$ARCHIVE_DIR/install.sh" --binary "$ARCHIVE_DIR/tadoru"
@@ -982,42 +979,29 @@ jobs:
         if: always()
         run: sudo journalctl -u tadoru --no-pager -n 100 || true
 
-      # After a failure, a cancel or a timeout of a step too. This is best effort: a lost runner,
-      # or a cancel by force, skips it, and the first step of the next test job recovers instead.
-      - name: Remove what the test made
-        if: always()
-        run: packaging/runner.sh recover
-
   # The release links against glibc 2.31, and Debian 11 ships 2.31. A symbol of a later glibc fails
   # the start here. The base is named by its tag and the digest of its index, as in
   # packaging/release/Release.Dockerfile, so only a commit moves it.
   oldest-libc:
-    name: the archive binary runs on glibc 2.31 (amd64)
+    name: the archive binary runs on glibc 2.31 (${{ matrix.arch }})
     needs: [plan, build]
-    runs-on: [self-hosted, Linux, X64]
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
     env:
-      ARCH: amd64
+      ARCH: ${{ matrix.arch }}
       SHA: ${{ needs.plan.outputs.sha }}
-      TEST_LABEL: org.tadoru.test=${{ github.run_id }}.${{ github.run_attempt }}.oldest-libc
       BULLSEYE: debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
-
-      # The recovery of what an earlier test job left, before any check of a port, and the guards
-      # of packaging/runner.sh.
-      - name: Check the runner
-        run: |
-          set -euo pipefail
-          packaging/runner.sh tools docker od git sha256sum tar
-          packaging/runner.sh disk 20 /var/lib/docker "$RUNNER_TEMP"
-          packaging/runner.sh recover
-          packaging/runner.sh foreign
 
       - name: Download the payload
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1037,9 +1021,9 @@ jobs:
           set -euo pipefail
           # The whole output first: a pipe into head can close before docker writes the rest, and
           # pipefail turns that broken pipe into a failure.
-          libc=$(docker run --rm --label "$TEST_LABEL" --platform "linux/$ARCH" "$BULLSEYE" ldd --version)
+          libc=$(docker run --rm --platform "linux/$ARCH" "$BULLSEYE" ldd --version)
           printf '%s\n' "${libc%%$'\n'*}"
-          said=$(docker run --rm --label "$TEST_LABEL" --platform "linux/$ARCH" -v "$ARCHIVE_DIR:/archive:ro" "$BULLSEYE" \
+          said=$(docker run --rm --platform "linux/$ARCH" -v "$ARCHIVE_DIR:/archive:ro" "$BULLSEYE" \
             /archive/tadoru --version)
           printf '%s\n' "$said"
           [ "$said" = "$EXPECTED_VERSION" ] || {
@@ -1047,137 +1031,19 @@ jobs:
             exit 1
           }
 
-      # After a failure, a cancel or a timeout of a step too. This is best effort: a lost runner,
-      # or a cancel by force, skips it, and the first step of the next test job recovers instead.
-      - name: Remove what the test made
-        if: always()
-        run: packaging/runner.sh recover
-
-  # The arm64 payload under QEMU user emulation on the x86-64 runner. It proves the archive and its
-  # sum, the ELF machine of the binary, the exact version on glibc 2.31, that the image holds the
-  # archive binary, and that the image starts and answers. It does not prove the behavior of a
-  # native arm64 machine, the unit, the installer, port 53 with the capability, or the restart.
-  # check-payload and publication hold the image digest.
-  arm64-emulated:
-    name: the arm64 payload runs under emulation
-    needs: [plan, build]
-    runs-on: [self-hosted, Linux, X64]
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    env:
-      ARCH: arm64
-      SHA: ${{ needs.plan.outputs.sha }}
-      TEST_LABEL: org.tadoru.test=${{ github.run_id }}.${{ github.run_attempt }}.arm64-emulated
-      BULLSEYE: debian:bullseye@sha256:6f519a81440354a85eb592c5f32109ab80605f6b892455983a6f618bf87fabe9
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.plan.outputs.sha }}
-          persist-credentials: false
-
-      # The recovery of what an earlier test job left, before any check of a port, and the guards
-      # of packaging/runner.sh.
-      - name: Check the runner
-        run: |
-          set -euo pipefail
-          packaging/runner.sh tools docker dig ss cmp od git sha256sum skopeo tar
-          packaging/runner.sh disk 20 /var/lib/docker "$RUNNER_TEMP"
-          packaging/runner.sh recover
-          packaging/runner.sh foreign
-          packaging/runner.sh ports 5300
-          packaging/runner.sh emulation "$BULLSEYE"
-
-      - name: Download the payload
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.build.outputs.payload-artifact-id }}
-          path: ${{ runner.temp }}/release-payload
-          merge-multiple: true
-
-      # The checks of every test job, on a runner of the other machine.
-      - name: Check and unpack the payload
-        run: |
-          set -euo pipefail
-          packaging/release/unpack-payload.sh "$RUNNER_TEMP/release-payload" "$SHA" "$ARCH" \
-            "$RUNNER_TEMP/release-archive" --emulated >> "$GITHUB_ENV"
-
-      - name: The version line on Debian 11
-        run: |
-          set -euo pipefail
-          said=$(docker run --rm --label "$TEST_LABEL" --platform linux/arm64 \
-            -v "$ARCHIVE_DIR:/archive:ro" "$BULLSEYE" /archive/tadoru --version)
-          printf '%s\n' "$said"
-          [ "$said" = "$EXPECTED_VERSION" ] || {
-            echo "the version line is '$said', and the plan gives '$EXPECTED_VERSION'" >&2
-            exit 1
-          }
-
-      # As in the job `image`, with the arm64 image of the index.
-      - name: Load the image of the payload
-        run: |
-          set -euo pipefail
-          skopeo copy --override-os linux --override-arch arm64 \
-            "oci-archive:$RUNNER_TEMP/release-payload/tadoru-$VERSION-image.tar" \
-            "docker-archive:$RUNNER_TEMP/image.tar:tadoru-test:arm64"
-          docker load -i "$RUNNER_TEMP/image.tar"
-          platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' tadoru-test:arm64)
-          [ "$platform" = "linux/arm64" ] || {
-            echo "the loaded image is $platform, not linux/arm64" >&2
-            exit 1
-          }
-          id=$(docker create --label "$TEST_LABEL" --platform linux/arm64 tadoru-test:arm64)
-          docker cp "$id:/usr/bin/tadoru" "$RUNNER_TEMP/image-tadoru"
-          docker rm -v "$id"
-          cmp "$RUNNER_TEMP/image-tadoru" "$ARCHIVE_DIR/tadoru" || {
-            echo "the binary of the image is not the binary of the archive" >&2
-            exit 1
-          }
-
-      # Emulation is slow, so the start has 120 seconds.
-      - name: The image starts and answers
-        run: |
-          set -euo pipefail
-          docker volume create --label "$TEST_LABEL" tadoru-arm64-data
-          docker run -d --platform linux/arm64 --name tadoru-arm64 --network host --label "$TEST_LABEL" \
-            -v tadoru-arm64-data:/data tadoru-test:arm64
-          for _ in $(seq 1 120); do
-            if docker exec tadoru-arm64 /usr/bin/tadoru health >/dev/null 2>&1; then
-              break
-            fi
-            sleep 1
-          done
-          docker exec tadoru-arm64 /usr/bin/tadoru health || {
-            echo "the server did not answer its socket in 120 seconds" >&2
-            docker logs tadoru-arm64
-            exit 1
-          }
-          answer=$(dig +short @127.0.0.1 -p 5300 localhost A)
-          [ "$answer" = "127.0.0.1" ] || {
-            echo "localhost A answered '$answer', not 127.0.0.1" >&2
-            docker logs tadoru-arm64
-            exit 1
-          }
-
-      # After a failure, a cancel or a timeout of a step too. This is best effort: a lost runner,
-      # or a cancel by force, skips it, and the first step of the next test job recovers instead.
-      - name: Remove what the test made
-        if: always()
-        run: packaging/runner.sh recover
-
   # "Publication": the draft, its assets and the image, then the publication and the check, from the
   # bytes that the tests passed. It checks out nothing and compiles nothing: it runs the helper of
   # `plan` once its digest matches. Its group is the one writer: one publication at a time across
   # every ref, up to 100 waiting in order.
   publish:
     name: publish
-    needs: [plan, build, image, unit, oldest-libc, arm64-emulated]
+    needs: [plan, build, image, unit, oldest-libc]
     # Each event that reaches here passed the condition of `plan`. A run by hand also needs its
     # input `publish`, which the other events do not carry.
     if: github.event_name == 'push' || github.event_name == 'workflow_run' || inputs.publish == true
-    # The self-hosted runner, with the write token there.
-    runs-on: [self-hosted, Linux, X64]
-    # Above the sum of the step limits below (278), so each step, and the cleanup last, has its
+    # A hosted runner, with the write token there.
+    runs-on: ubuntu-24.04
+    # Above the sum of the step limits below (288), so each step, and the cleanup last, has its
     # time.
     timeout-minutes: 295
     # The release, its assets and its tag, and the image. No OIDC token: the attestation steps
@@ -1197,7 +1063,8 @@ jobs:
       # of the runner, never in the workspace, a cache or an artifact, and removed by the last
       # step. skopeo and the helper read it from the environment. gh, skopeo and the helper run
       # with a home of their own, the checked programs of release-bin first on the path, and
-      # temporary files of their own, so they read nothing that an earlier job left.
+      # temporary files of their own, so they read nothing that the image of the runner keeps in
+      # its home.
       - name: Name the files
         timeout-minutes: 2
         run: |
@@ -1215,8 +1082,8 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "$RUNNER_TEMP/release-bin" >> "$GITHUB_PATH"
 
-      # The runner is a machine of ours, so say at once which tool it lacks. The checks of the
-      # helper and of skopeo read the output of GNU sha256sum and GNU stat.
+      # Say at once which tool the image of the runner lacks. The checks of the helper and of
+      # skopeo read the output of GNU sha256sum and GNU stat.
       - name: Check the tools
         timeout-minutes: 2
         run: |
@@ -1253,20 +1120,30 @@ jobs:
           fi
           echo "$line"
 
-      # skopeo 1.13.3 of the one-time setup of the runner, the version whose message for a missing
-      # tag the helper reads. It is a regular file of root, with no write bit for its group or
-      # others, and the policy of the setup is beside it. Its link in release-bin is the skopeo of
-      # every later step. The helper checks the same line again before its first read of the
+      # skopeo of the archive of Ubuntu 24.04, which is 1.13.3, the version whose message for a
+      # missing tag the helper reads. The image of the runner can carry it already.
+      - name: Install skopeo
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          if [ ! -x /usr/bin/skopeo ]; then
+            sudo apt-get update
+            sudo apt-get install -y skopeo
+          fi
+
+      # The skopeo of the step before. It is a regular file of root, with no write bit for its group
+      # or others, and the policy of its package is beside it. Its link in release-bin is the skopeo
+      # of every later step. The helper checks the same line again before its first read of the
       # registry.
       - name: Check skopeo
         timeout-minutes: 2
         env:
           SKOPEO_LINE: skopeo version 1.13.3
-          SKOPEO: /usr/local/bin/skopeo
+          SKOPEO: /usr/bin/skopeo
           POLICY: /etc/containers/policy.json
         run: |
           set -euo pipefail
-          setup="Build skopeo 1.13.3 from its tag v1.13.3 with DISABLE_CGO=1 and an empty GIT_COMMIT, install it at $SKOPEO as root with mode 0755, and put the policy of containers at $POLICY"
+          setup="Install skopeo 1.13.3 of Ubuntu 24.04 at $SKOPEO, owned by root with mode 0755, with the policy of containers at $POLICY"
           if [ ! -f "$SKOPEO" ] || [ -L "$SKOPEO" ]; then
             echo "::error::skopeo 1.13.3 is missing at $SKOPEO. $setup"
             exit 1
@@ -1450,9 +1327,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
-      # After a failure, a cancel or a timeout of a step too. This is best effort: a runner that is
-      # lost or stopped by force skips it. The files then stay until the runner tries to empty its
-      # temporary directory at its next job. The token in them ended with this job.
+      # After a failure, a cancel or a timeout of a step too, so no later step of the job reads the
+      # login. The runner itself goes with the job, and the token in these files ends with it.
       - name: Remove the login
         if: always()
         timeout-minutes: 5

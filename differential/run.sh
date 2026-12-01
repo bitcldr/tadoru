@@ -89,16 +89,6 @@ command -v python3 >/dev/null || die "python3 is needed to compare the answers"
 [ -z "$CONTROL" ] || [ -z "$QUIET" ] ||
 	die "--control stops before the change that --notify-control watches, so not both"
 
-# The label of the container of BIND. `packaging/runner.sh recover` removes a container with this
-# label key, so a run that was killed before its trap leaves nothing that blocks the next one. A job
-# of scheduled.yml sets TEST_LABEL to org.tadoru.test=<run>.<attempt>.<job>. A run by hand gets a
-# label of its own.
-LABEL=${TEST_LABEL:-org.tadoru.test=local.$$.differential}
-case "$LABEL" in
-org.tadoru.test=?*) ;;
-*) die "TEST_LABEL is '$LABEL', not a label org.tadoru.test=..." ;;
-esac
-
 # Whether a records file holds an ANAME, on a line that is not a comment.
 holds_aname() {
 	grep -Eiq '^[^;]*[[:space:]]ANAME[[:space:]]' "$1"
@@ -282,11 +272,11 @@ if [ -n "$SECONDARY" ]; then
 	# 127.0.0.1, `-4` keeps it to IPv4, and the check below holds it there. That check reads the
 	# open files of named, which runs as another user and which root in the container can read only
 	# with SYS_PTRACE. The capability reaches no process outside the container.
-	docker run -d --name "$CONTAINER" --label "$LABEL" --network host --cap-add SYS_PTRACE \
+	docker run -d --name "$CONTAINER" --network host --cap-add SYS_PTRACE \
 		-v "$SCRATCH/named.conf:/etc/bind/named.conf:ro" \
 		"$IMAGE" -4 >/dev/null || die "BIND did not start"
 else
-	docker run -d --name "$CONTAINER" --label "$LABEL" \
+	docker run -d --name "$CONTAINER" \
 		-p "127.0.0.1:$THEIRS:53/udp" -p "127.0.0.1:$THEIRS:53/tcp" \
 		-v "$zones:/zones:ro" \
 		-v "$here/zones:/fixture:ro" \

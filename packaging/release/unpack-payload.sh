@@ -3,7 +3,7 @@
 # Checks a release payload, and unpacks the archive of one architecture for the tests of a release
 # that `.github/workflows/release.yml` runs.
 #
-#   packaging/release/unpack-payload.sh PAYLOAD SHA ARCH OUT [--emulated]
+#   packaging/release/unpack-payload.sh PAYLOAD SHA ARCH OUT
 #
 # PAYLOAD is the downloaded payload, SHA the planned commit, ARCH `amd64` or `arm64`, and OUT a
 # directory to make. It refuses a runner of another machine, a checkout of another commit, a plan of
@@ -11,9 +11,6 @@
 # an emulator could still run a binary of the wrong machine, so the check reads the ELF header
 # rather than waiting for the start to fail. On success it prints the lines that the job appends to
 # `$GITHUB_ENV`.
-#
-# With `--emulated`, the runner must be another machine than ARCH, which it runs under emulation.
-# Every other check stays.
 
 set -eu
 
@@ -22,17 +19,11 @@ fail() {
 	exit 1
 }
 
-usage="usage: unpack-payload.sh PAYLOAD SHA ARCH OUT [--emulated]"
-[ $# -eq 4 ] || [ $# -eq 5 ] || fail "$usage"
+[ $# -eq 4 ] || fail "usage: unpack-payload.sh PAYLOAD SHA ARCH OUT"
 payload=$1
 sha=$2
 arch=$3
 out=$4
-emulated=false
-if [ $# -eq 5 ]; then
-	[ "$5" = --emulated ] || fail "$usage"
-	emulated=true
-fi
 
 # The name of the machine as `uname -m` gives it, and the field `e_machine` of the ELF header as
 # its two bytes in little-endian order.
@@ -43,11 +34,7 @@ arm64) machine=aarch64 elf=b700 ;;
 esac
 
 runner=$(uname -m)
-if [ "$emulated" = true ]; then
-	[ "$runner" != "$machine" ] || fail "this runner is $runner, and an emulated job tests $arch on another machine"
-else
-	[ "$runner" = "$machine" ] || fail "this runner is $runner, and the job tests $arch"
-fi
+[ "$runner" = "$machine" ] || fail "this runner is $runner, and the job tests $arch"
 
 head=$(git rev-parse HEAD)
 [ "$head" = "$sha" ] || fail "the checkout is $head, and the plan is $sha"

@@ -685,7 +685,7 @@ fn steps(job: &str) -> Vec<String> {
 }
 
 /// The jobs that test the payload of a release, by name.
-const TEST_JOBS: [&str; 4] = ["image", "unit", "oldest-libc", "arm64-emulated"];
+const TEST_JOBS: [&str; 3] = ["image", "unit", "oldest-libc"];
 
 /// The jobs of release.yml that test the payload, each with its text.
 fn test_jobs() -> Vec<(String, String)> {
@@ -763,8 +763,14 @@ fn the_release_tests_build_nothing() {
     }
 }
 
+/// The line `runs-on` of each test job: an amd64 runner and an arm64 runner, by the entry of the
+/// matrix.
+const BY_ARCH: &str =
+    "runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}";
+
 /// Each test job checks out the planned commit, and checks the payload at once after its
-/// download, on a runner of the machine it tests, before it uses a byte of it.
+/// download, on a runner of the machine it tests, before it uses a byte of it. Each runs once on
+/// an amd64 runner and once on an arm64 runner, and its title and `ARCH` name the entry.
 #[test]
 fn each_test_job_checks_its_commit_and_its_machine() {
     let mut downloads = 0;
@@ -786,34 +792,45 @@ fn each_test_job_checks_its_commit_and_its_machine() {
                 downloads += 1;
             }
         }
+        let lines: Vec<&str> = job.lines().map(str::trim).collect();
+        for line in [
+            BY_ARCH,
+            "arch: [amd64, arm64]",
+            "fail-fast: false",
+            "ARCH: ${{ matrix.arch }}",
+        ] {
+            assert!(lines.contains(&line), "{name} lacks `{line}`");
+        }
         assert!(
-            job.lines()
-                .any(|line| line.trim() == "runs-on: [self-hosted, Linux, X64]"),
-            "{name} runs off the self-hosted runner"
+            lines
+                .iter()
+                .any(|line| line.starts_with("name: ") && line.ends_with(" (${{ matrix.arch }})")),
+            "the title of {name} does not name its machine"
         );
     }
-    assert_eq!(downloads, 4, "each test job downloads the payload");
-    assert!(
-        !release_workflow().contains("ubuntu-24.04-arm"),
-        "a job of the release runs on a hosted arm64 runner"
-    );
+    assert_eq!(downloads, 3, "each test job downloads the payload");
     let script = packaged("release/unpack-payload.sh");
     for line in [
         "amd64) machine=x86_64 elf=3e00 ;;",
         "arm64) machine=aarch64 elf=b700 ;;",
+        "[ \"$runner\" = \"$machine\" ] || fail \"this runner is $runner, and the job tests $arch\"",
     ] {
         assert!(
             live(&script).contains(&line),
             "unpack-payload.sh lacks `{line}`"
         );
     }
+    assert!(
+        !script.contains("--emulated"),
+        "unpack-payload.sh passes a payload of another machine"
+    );
 }
 
-/// A release tests amd64 in full, and the arm64 payload under emulation. The image is the image
-/// of the payload, with the binary of the archive, its tools are checked before it loads, and its
-/// version line is exact. The arm64 job checks the emulation before any step of the payload.
+/// A release tests each architecture in full, on a machine of its own. The image is the image of
+/// the payload, with the binary of the archive, its tools are there before it loads, and its
+/// version line is exact.
 #[test]
-fn a_release_tests_amd64_in_full_and_arm64_under_emulation() {
+fn a_release_tests_amd64_and_arm64_in_full() {
     let jobs = test_jobs();
     let job = |name: &str| {
         jobs.iter()
@@ -821,28 +838,17 @@ fn a_release_tests_amd64_in_full_and_arm64_under_emulation() {
             .map(|(_, job)| job.as_str())
             .unwrap_or_else(|| panic!("release.yml has a job {name}"))
     };
-    for (name, title, arch) in [
-        ("image", "the image of the payload answers (amd64)", "amd64"),
+    for (name, title) in [
+        ("image", "the image of the payload answers"),
         (
             "unit",
-            "the unit of the payload starts, serves and restarts (amd64)",
-            "amd64",
+            "the unit of the payload starts, serves and restarts",
         ),
-        (
-            "oldest-libc",
-            "the archive binary runs on glibc 2.31 (amd64)",
-            "amd64",
-        ),
-        (
-            "arm64-emulated",
-            "the arm64 payload runs under emulation",
-            "arm64",
-        ),
+        ("oldest-libc", "the archive binary runs on glibc 2.31"),
     ] {
         let lines: Vec<&str> = job(name).lines().map(str::trim).collect();
-        assert!(lines.contains(&format!("name: {title}").as_str()), "{name}");
-        assert!(lines.contains(&format!("ARCH: {arch}").as_str()), "{name}");
-        assert!(!job(name).contains("matrix"), "{name} has a matrix");
+        let line = format!("name: {title} (${{{{ matrix.arch }}}})");
+        assert!(lines.contains(&line.as_str()), "{name} lacks `{line}`");
     }
     let at = |job: &[String], text: &str| {
         job.iter()
@@ -855,10 +861,9 @@ fn a_release_tests_amd64_in_full_and_arm64_under_emulation() {
         &image,
         "skopeo copy --override-os linux --override-arch \"$ARCH\"",
     );
-    let tools = "packaging/runner.sh tools docker dig ss awk cmp od git sha256sum skopeo tar";
     assert!(
-        at(&image, tools) < load,
-        "image loads before it checks skopeo"
+        at(&image, "for tool in skopeo dig; do") < load,
+        "image loads before it has skopeo"
     );
     for line in [
         "[ \"$platform\" = \"linux/$ARCH\" ] || {",
@@ -867,101 +872,12 @@ fn a_release_tests_amd64_in_full_and_arm64_under_emulation() {
         assert_eq!(at(&image, line), load, "the load step lacks `{line}`");
     }
     assert!(image[at(&image, "tadoru-test:ci --version)")].contains(exact));
-    assert!(
-        steps(job("oldest-libc"))
-            .iter()
-            .any(|step| step.contains(exact))
-    );
-    let arm = steps(job("arm64-emulated"));
-    let order = [
-        "packaging/runner.sh emulation \"$BULLSEYE\"",
-        "uses: actions/download-artifact@",
-        "\"$RUNNER_TEMP/release-archive\" --emulated >> \"$GITHUB_ENV\"",
-        "said=$(docker run --rm --label \"$TEST_LABEL\" --platform linux/arm64 \\",
-        "skopeo copy --override-os linux --override-arch arm64 \\",
-        "for _ in $(seq 1 120); do",
-        "run: packaging/runner.sh recover",
-    ];
-    let found: Vec<usize> = order.iter().map(|text| at(&arm, text)).collect();
-    assert!(
-        found.windows(2).all(|pair| pair[0] < pair[1]),
-        "the steps of arm64-emulated are out of order: {found:?}"
-    );
-    let version = &arm[found[3]];
-    assert!(version.contains(exact) && version.contains("/archive/tadoru --version"));
-    let load = &arm[found[4]];
-    assert!(load.contains("[ \"$platform\" = \"linux/arm64\" ] || {"));
-    assert!(load.contains("cmp \"$RUNNER_TEMP/image-tadoru\" \"$ARCHIVE_DIR/tadoru\" || {"));
-    assert!(arm[found[5]].contains("[ \"$answer\" = \"127.0.0.1\" ] || {"));
-}
-
-/// The jobs outside release.yml that test on the self-hosted runner: `image-source` of ci.yml, and
-/// `root-tests` and `differential` of scheduled.yml.
-fn runner_jobs() -> Vec<(String, String)> {
-    let mut found = Vec::new();
-    for (file, job) in [
-        ("ci.yml", "image-source"),
-        ("scheduled.yml", "root-tests"),
-        ("scheduled.yml", "differential"),
-    ] {
-        let text = workflow(file);
-        found.push(
-            jobs(&text)
-                .into_iter()
-                .find(|(name, _)| name == job)
-                .unwrap_or_else(|| panic!("{file} has a job {job}")),
-        );
-    }
-    found
-}
-
-/// Each job that tests on the self-hosted runner recovers right after its checkout and again last,
-/// whatever happened. Each container and volume of a test carries the label of its job. No workflow
-/// points the guards at another root.
-#[test]
-fn each_test_job_recovers_first_and_last() {
-    let mut all = test_jobs();
-    all.extend(runner_jobs());
-    for (name, job) in &all {
-        let steps = steps(job);
-        assert!(steps[0].starts_with("uses: actions/checkout@"), "{name}");
-        let first = steps
-            .iter()
-            .position(|step| step.contains("packaging/runner.sh recover\n"))
-            .unwrap_or_else(|| panic!("{name} does not recover"));
-        assert!(first <= 2, "{name} recovers late");
-        let last = steps.last().expect("a step");
-        assert!(
-            last.lines()
-                .any(|line| line.trim() == "run: packaging/runner.sh recover")
-                && last
-                    .lines()
-                    .any(|line| line.trim().starts_with("if: always()")),
-            "{name} does not recover last"
-        );
-        let label = "TEST_LABEL: org.tadoru.test=${{ github.run_id }}.${{ github.run_attempt }}.";
-        assert!(
-            job.contains(&format!("{label}{name}\n")),
-            "{name} has no label"
-        );
-        for step in &steps {
-            for (at, _) in step.match_indices("docker ") {
-                let rest = &step[at..];
-                let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
-                let creates = ["docker run ", "docker create ", "docker volume create "]
-                    .iter()
-                    .any(|kind| line.starts_with(kind));
-                assert!(
-                    !creates || line.contains("--label \"$TEST_LABEL\""),
-                    "{name} makes an object with no label: {line}"
-                );
-            }
-        }
-    }
-    // The copy containers of `image` and `arm64-emulated` go with their anonymous `/data`.
-    let removals: Vec<String> = all
+    let libc = steps(job("oldest-libc"));
+    let version = at(&libc, exact);
+    assert!(libc[version].contains("--platform \"linux/$ARCH\""));
+    // The copy container of `image` goes with its anonymous `/data`.
+    let removals: Vec<String> = image
         .iter()
-        .flat_map(|(_, job)| steps(job))
         .flat_map(|step| {
             step.lines()
                 .map(str::trim)
@@ -971,73 +887,82 @@ fn each_test_job_recovers_first_and_last() {
         })
         .collect();
     assert_eq!(
-        removals, ["docker rm -v \"$id\""; 2],
+        removals,
+        ["docker rm -v \"$id\""],
         "a copy container keeps its volume"
     );
-    let workflows = std::fs::read_dir(root().join(".github/workflows")).expect("the workflows");
-    for entry in workflows {
-        let path = entry.expect("an entry").path();
-        let text = std::fs::read_to_string(&path).expect("a workflow");
-        assert!(!text.contains("TADORU_RUNNER_ROOT"), "{}", path.display());
-    }
 }
 
-/// In the first step of each job that tests on the runner, `recover` comes before `foreign`, and
-/// `foreign` before the check of the ports. `unit` makes its marker right before the installer
-/// runs, and runs no installer before.
+/// Each job of every workflow runs on a GitHub-hosted runner named by its version, Ubuntu 24.04,
+/// on amd64 or on arm64: never on a runner of the repository, and never on `ubuntu-latest`, whose
+/// coreutils are not GNU from 26.04 on. A job leaves nothing for the next one, so no workflow
+/// recovers, guards or labels what an earlier job left, and the script of those guards is gone.
 #[test]
-fn each_prelude_recovers_then_refuses_then_checks_ports() {
-    let mut all = test_jobs();
-    all.extend(runner_jobs());
-    for (name, job) in &all {
-        let prelude = steps(job)
-            .into_iter()
-            .find(|step| step.starts_with("name: Check the runner"))
-            .unwrap_or_else(|| panic!("{name} has no step Check the runner"));
-        let lines: Vec<&str> = prelude.lines().map(str::trim).collect();
-        let at = |text: &str| lines.iter().position(|line| line.starts_with(text));
-        let recover = at("packaging/runner.sh recover").expect("recover");
-        let foreign = at("packaging/runner.sh foreign")
-            .unwrap_or_else(|| panic!("{name} does not refuse foreign objects"));
-        assert!(recover < foreign, "{name} refuses before it recovers");
-        if let Some(ports) = at("packaging/runner.sh ports") {
-            assert!(foreign < ports, "{name} checks the ports before it refuses");
+fn every_job_runs_on_a_hosted_runner_by_version() {
+    let allowed = ["runs-on: ubuntu-24.04", BY_ARCH];
+    let mut names = Vec::new();
+    for name in ["ci.yml", "release.yml", "scheduled.yml"] {
+        let text = workflow(name);
+        for (job, body) in jobs(&text) {
+            let runs: Vec<&str> = body
+                .lines()
+                .map(str::trim)
+                .filter(|line| line.starts_with("runs-on:"))
+                .collect();
+            assert_eq!(
+                runs.len(),
+                1,
+                "{name}: {job} names its runner {} times",
+                runs.len()
+            );
+            assert!(
+                allowed.contains(&runs[0]),
+                "{name}: {job} runs on `{}`",
+                runs[0]
+            );
+            if runs[0] == BY_ARCH {
+                assert!(
+                    body.lines()
+                        .any(|line| line.trim() == "arch: [amd64, arm64]"),
+                    "{name}: {job} picks its runner by a matrix it lacks"
+                );
+            }
+            names.push(format!("{name}: {job}"));
+        }
+        for word in [
+            "self-hosted",
+            "ubuntu-latest",
+            "runner.environment",
+            "runner.sh",
+            "TEST_LABEL",
+            "org.tadoru.test",
+            "cache-bin",
+        ] {
+            assert!(!text.contains(word), "{name} names {word}");
         }
     }
-    let (_, unit) = test_jobs()
-        .into_iter()
-        .find(|(name, _)| name == "unit")
-        .expect("release.yml has a job unit");
-    let lines: Vec<String> = steps(&unit)
-        .iter()
-        .flat_map(|step| {
-            step.lines()
-                .map(|line| line.trim().to_owned())
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    let claim = lines
-        .iter()
-        .position(|line| line == "packaging/runner.sh claim")
-        .expect("unit makes its marker");
-    let first = lines
-        .iter()
-        .position(|line| line.contains("install.sh\" --binary"))
-        .expect("unit runs the installer");
-    assert_eq!(first, claim + 1, "unit installs before its marker");
+    assert!(names.len() > 20, "found only {names:?}");
+    assert!(
+        !root().join("packaging/runner.sh").exists(),
+        "packaging/runner.sh is back"
+    );
+    let script =
+        std::fs::read_to_string(root().join("differential/run.sh")).expect("differential/run.sh");
+    assert!(
+        !script.contains("TEST_LABEL"),
+        "differential/run.sh labels for a recovery"
+    );
 }
 
-/// `root-tests` of scheduled.yml recovers before any other check. It builds the binary from source,
-/// checks again for an install that no test made, and installs it right after its marker. Only its
-/// service test makes the marker of a disposable host, through `runner.sh disposable`, which records
-/// it. The small tmpfs comes from `runner.sh tmpfs`, at its fixed mount point. Each test runs in
-/// the transient unit `tadoru-root-tests.scope`, which the recovery stops by its name. No step
-/// picks a process to kill by its command line. Last, a step that always runs recovers: it stops
-/// that unit, and removes the marker and the tmpfs. No job of a release makes that marker. Each of
-/// the three tests counts the tests that it names.
+/// `root-tests` of scheduled.yml builds the binary from source, then installs it. Its runner is a
+/// machine of this job alone, so the service test makes the marker of a disposable host right
+/// before it runs, and runs as root. The two tmpfs tests mount their tmpfs of 96 MB, give it to the
+/// user of the job, and run as that user. Each of the three tests counts the tests that it names.
+/// No job of a release or of the gate makes the marker.
 #[test]
-fn the_root_tests_install_after_their_marker_and_drop_the_disposable_one() {
-    let (_, job) = runner_jobs()
+fn the_root_tests_build_install_and_make_their_marker() {
+    let text = workflow("scheduled.yml");
+    let (_, job) = jobs(&text)
         .into_iter()
         .find(|(name, _)| name == "root-tests")
         .expect("scheduled.yml has a job root-tests");
@@ -1056,107 +981,57 @@ fn the_root_tests_install_after_their_marker_and_drop_the_disposable_one() {
             .position(|line| line == text)
             .unwrap_or_else(|| panic!("root-tests lacks `{text}`"))
     };
-    let prelude = steps
-        .iter()
-        .find(|step| step.starts_with("name: Check the runner"))
-        .expect("root-tests checks the runner");
-    let first = prelude
-        .lines()
-        .map(str::trim)
-        .skip_while(|line| *line != "set -euo pipefail")
-        .nth(1);
-    assert_eq!(
-        first,
-        Some("packaging/runner.sh recover"),
-        "root-tests checks something before it recovers"
-    );
     let build = lines
         .iter()
         .position(|line| line.ends_with("cargo build --release --bin tadoru"))
         .expect("root-tests builds the binary");
-    let claim = at("packaging/runner.sh claim");
-    let install = at("sudo packaging/install.sh --binary target/release/tadoru");
+    let install = at("run: sudo packaging/install.sh --binary target/release/tadoru");
     assert!(
-        build < claim,
+        build < install,
         "root-tests installs a binary that it did not build"
     );
-    assert_eq!(
-        lines[claim - 1],
-        "packaging/runner.sh foreign",
-        "root-tests claims an install without a check right before"
-    );
-    assert_eq!(install, claim + 1, "root-tests installs before its marker");
+    let marker = "sudo touch /etc/tadoru-disposable-test-host";
     let made: Vec<&String> = lines
         .iter()
-        .filter(|line| line.contains("runner.sh disposable"))
+        .filter(|line| line.contains("tadoru-disposable-test-host"))
         .collect();
     assert_eq!(
         made,
-        ["packaging/runner.sh disposable"],
+        [marker],
         "root-tests makes the marker of a disposable host once"
     );
-    let service = steps
-        .iter()
-        .position(|step| {
-            step.starts_with("name: The packaged service keeps the query log in memory")
-        })
-        .expect("the service test");
-    assert!(
-        steps[service]
-            .lines()
-            .any(|line| line.trim() == "packaging/runner.sh disposable"),
-        "the service test does not make its marker"
+    let service = at(
+        "sudo TADORU_TEST_SYSTEMD=127.0.0.1:53 timeout 540 \"$TEST_BIN_service_memory\" --ignored \\",
+    );
+    assert_eq!(
+        at(marker) + 1,
+        service,
+        "the service test runs without its marker"
     );
     let small = steps
         .iter()
         .find(|step| step.contains("TADORU_TEST_SMALL_TMPFS"))
         .expect("the tmpfs tests");
-    assert!(small.contains("small=$(\"$GITHUB_WORKSPACE/packaging/runner.sh\" tmpfs 96)\n"));
-    for step in &steps {
-        assert!(!step.contains("mount -t"), "root-tests mounts by itself");
-        assert!(!step.contains("|| true\n") || !step.contains("umount"));
-    }
-    let unit = "systemd-run --scope --unit=tadoru-root-tests --collect";
-    for (text, user) in [
-        ("$TEST_BIN_service_memory", ""),
-        (
-            "$TEST_BIN_telemetry_memory",
-            "--uid=\"$(id -u)\" --gid=\"$(id -g)\" ",
-        ),
-    ] {
-        let step = steps
-            .iter()
-            .find(|step| step.contains(&format!("\"{text}\" --ignored")))
-            .unwrap_or_else(|| panic!("root-tests does not run {text}"));
-        let run = step
-            .lines()
-            .map(str::trim)
-            .skip_while(|line| !line.starts_with("sudo "))
-            .take_while(|line| !line.starts_with("2>&1"))
-            .collect::<Vec<_>>()
-            .join(" ")
-            .replace(" \\ ", " ");
-        assert!(
-            run.contains(&format!(" {unit} {user}-- timeout ")),
-            "root-tests runs {text} outside its unit: {run}"
-        );
-    }
-    let last = steps.last().expect("a step");
+    let small: Vec<&str> = small.lines().map(str::trim).collect();
+    let order = [
+        "small=\"$RUNNER_TEMP/small-tmpfs\"",
+        "sudo mount -t tmpfs -o size=96m tadoru-test-tmpfs \"$small\"",
+        "sudo chown \"$(id -u):$(id -g)\" \"$small\"",
+        "TADORU_TEST_SMALL_TMPFS=\"$small\" \\",
+        "timeout 420 \"$TEST_BIN_telemetry_memory\" --ignored --test-threads=1 \\",
+    ];
+    let found: Vec<usize> = order
+        .iter()
+        .map(|line| {
+            small
+                .iter()
+                .position(|found| found == line)
+                .unwrap_or_else(|| panic!("the tmpfs tests lack `{line}`"))
+        })
+        .collect();
     assert!(
-        last.starts_with("name: Remove what the test made")
-            && last.contains("if: always()")
-            && last.contains("run: packaging/runner.sh recover"),
-        "root-tests does not recover last"
-    );
-    for step in &steps {
-        assert!(
-            !step.contains("pgrep") && !step.contains("kill"),
-            "root-tests picks a process to kill by itself"
-        );
-    }
-    assert!(
-        prelude.contains(" systemd-run\n"),
-        "root-tests does not check for systemd-run"
+        found.windows(2).all(|pair| pair[0] < pair[1]),
+        "the tmpfs tests run out of order: {found:?}"
     );
     for (text, needs) in [
         ("TADORU_TEST_SYSTEMD=127.0.0.1:53", "1 passed"),
@@ -1175,46 +1050,20 @@ fn the_root_tests_install_after_their_marker_and_drop_the_disposable_one() {
             "root-tests does not count {text}"
         );
     }
-    for name in ["release.yml", "ci.yml", "scheduled.yml"] {
-        let text = workflow(name);
+    for name in ["release.yml", "ci.yml"] {
         assert!(
-            !text.contains("touch /etc/tadoru-disposable-test-host"),
-            "{name} makes the marker of a disposable host without its record"
+            !workflow(name).contains("tadoru-disposable-test-host"),
+            "a job of {name} makes the marker of a disposable host"
         );
     }
-    let release = release_workflow();
-    assert!(
-        !release.contains("tadoru-disposable-test-host")
-            && !release.contains("runner.sh disposable"),
-        "a job of a release makes the marker of a disposable host"
-    );
 }
 
-/// The comparison with BIND puts the label of its job on its container, so the recovery of the
-/// next job removes a container that a killed run left. A run by hand gets a label of its own.
+/// scheduled.yml runs on a clock or by hand, on hosted runners, with a read of the checkout. Its
+/// runs share one group and never cancel a run that runs. Its jobs need no other job, so they run
+/// side by side, and a failure of one hides no other. Each job runs only for `main`. The input
+/// `suite` keeps each suite of the old extended checks, and each suite selects a job.
 #[test]
-fn the_comparison_with_bind_labels_its_container() {
-    let script =
-        std::fs::read_to_string(root().join("differential/run.sh")).expect("differential/run.sh");
-    assert!(script.contains("LABEL=${TEST_LABEL:-org.tadoru.test=local.$$.differential}\n"));
-    let runs: Vec<&str> = script
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with("docker run ") || line.starts_with("docker create "))
-        .collect();
-    assert_eq!(runs.len(), 2, "{runs:?}");
-    for line in runs {
-        assert!(line.contains(" --label \"$LABEL\" "), "{line}");
-    }
-}
-
-/// scheduled.yml runs on a clock or by hand, and only on the self-hosted runner, with a read of the
-/// checkout. Its runs share one group and never cancel a run that runs. Its jobs form one chain in
-/// the order of the file, and each one runs even where the one before it failed. Each job runs only
-/// for `main`. The input `suite` keeps each suite of the old extended checks, and each suite selects
-/// a job.
-#[test]
-fn the_scheduled_checks_run_on_the_runner_in_one_chain() {
+fn the_scheduled_checks_run_side_by_side() {
     let text = workflow("scheduled.yml");
     let lines: Vec<&str> = text.lines().collect();
     for line in [
@@ -1255,11 +1104,15 @@ fn the_scheduled_checks_run_on_the_runner_in_one_chain() {
     }
     let jobs = jobs(&text);
     let mut chosen = Vec::new();
-    for (at, (name, job)) in jobs.iter().enumerate() {
+    for (name, job) in &jobs {
         let job = format!("\n{job}");
         assert!(
-            job.contains("\n    runs-on: [self-hosted, Linux, X64]\n"),
+            job.contains("\n    runs-on: ubuntu-24.04\n"),
             "{name} runs elsewhere"
+        );
+        assert!(
+            !job.contains("\n    needs:"),
+            "{name} waits for another job"
         );
         // The rotation reads the day of its run from the API of the runs, and nothing more. No
         // job writes.
@@ -1273,34 +1126,25 @@ fn the_scheduled_checks_run_on_the_runner_in_one_chain() {
         } else {
             assert_eq!(asks, 0, "{name} asks for a permission");
         }
-        let body = steps(&job).join("\n");
+        // A sanitizer build of a fuzz workspace takes several gigabytes of the 14 that a hosted
+        // runner has free.
         if name.contains("fuzz") {
             assert!(
-                body.contains("packaging/runner.sh disk 20 \"$GITHUB_WORKSPACE\""),
-                "{name} builds the fuzz targets with no check of the disk"
+                steps(&job)
+                    .iter()
+                    .any(|step| step.starts_with("name: Free disk space")),
+                "{name} builds the fuzz targets without freeing disk"
             );
         }
-        assert!(
-            !body.contains("sysctl"),
-            "{name} changes a setting of the kernel"
-        );
-        assert!(!body.contains("apt-get"), "{name} installs a package");
         let condition = job
             .lines()
             .find_map(|line| line.strip_prefix("    if: "))
             .unwrap_or_else(|| panic!("{name} has no condition"));
-        if at > 0 {
-            assert!(
-                job.contains(&format!("\n    needs: {}\n", jobs[at - 1].0)),
-                "{name} does not follow {}",
-                jobs[at - 1].0
-            );
-        }
         // Each job runs only for `main`, whatever the event: the copy of this file on `main` runs
-        // nothing on the runner for a run by hand of another branch. The rest of the condition is
-        // one group in parentheses, so no `||` can bypass the branch.
+        // nothing for a run by hand of another branch. The rest of the condition is one group in
+        // parentheses, so no `||` can bypass the branch.
         let group = condition
-            .strip_prefix("${{ !cancelled() && github.ref == 'refs/heads/main' && (")
+            .strip_prefix("${{ github.ref == 'refs/heads/main' && (")
             .and_then(|rest| rest.strip_suffix(") }}"))
             .unwrap_or_else(|| panic!("{name} runs for a branch other than main: {condition}"));
         let mut depth = 0_i32;
@@ -1393,7 +1237,7 @@ fn the_workflow_lint_holds_both_installers_to_posix_sh() {
 
 /// The workflow lint runs a pinned shellcheck, checked by its digest and first on the path, so
 /// jactionlint uses it too, whatever the runner carries. It runs on every script of
-/// `packaging/release/` and on `packaging/runner.sh`, which jactionlint does not read.
+/// `packaging/release/`, which jactionlint does not read.
 #[test]
 fn the_workflow_lint_checks_each_script_of_the_release() {
     let ci = workflow("ci.yml");
@@ -1410,7 +1254,7 @@ fn the_workflow_lint_checks_each_script_of_the_release() {
     let unpacked = at("tar -xJf \"$RUNNER_TEMP/$archive\" -C \"$RUNNER_TEMP\"");
     let first = at("echo \"$RUNNER_TEMP/shellcheck-v${SHELLCHECK_VERSION}\" >> \"$GITHUB_PATH\"");
     let lint = at("run: '\"$RUNNER_TEMP/jactionlint\" -color .github/workflows/*.yml'");
-    let scripts = at("run: shellcheck packaging/release/*.sh packaging/runner.sh");
+    let scripts = at("run: shellcheck packaging/release/*.sh");
     assert!(
         checked < unpacked && unpacked < first && first < lint && lint < scripts,
         "shellcheck is not checked, unpacked and first on the path before jactionlint runs"
@@ -1428,8 +1272,8 @@ fn the_workflow_lint_checks_each_script_of_the_release() {
 }
 
 /// `image-source` of `ci.yml` builds `packaging/Dockerfile` with the commit time and the short
-/// hash, checks that the version names that hash, and recovers on the self-hosted runner.
-/// `ci passed` needs every other job, this one included, and fails where this one failed.
+/// hash, and checks that the version names that hash. `ci passed` needs every other job, this one
+/// included, and fails where this one failed.
 #[test]
 fn image_source_builds_the_dockerfile_and_is_outside_the_gate() {
     let ci = workflow("ci.yml");
@@ -1445,17 +1289,9 @@ fn image_source_builds_the_dockerfile_and_is_outside_the_gate() {
         "--build-arg SOURCE_DATE_EPOCH=\"$(git log -1 --format=%ct)\" \\",
         "--build-arg TADORU_COMMIT=\"$(git rev-parse --short HEAD)\" .",
         "printf '%s\\n' \"$said\" | grep -qF \"($(git rev-parse --short HEAD))\" || {",
-        "packaging/runner.sh recover",
-        "run: packaging/runner.sh recover",
     ] {
         assert!(lines.contains(&line), "image-source lacks `{line}`");
     }
-    let last = steps(job).pop().expect("a step");
-    assert!(
-        last.contains("if: always() && runner.environment == 'self-hosted'")
-            && last.contains("run: packaging/runner.sh recover"),
-        "image-source does not recover last: {last}"
-    );
     assert!(
         job.contains("\n    if: github.event_name != 'pull_request'\n"),
         "image-source runs on a pull request"
@@ -1632,8 +1468,8 @@ fn a_pull_request_runs_no_fuzz_and_the_console_checks() {
     }
 }
 
-/// Each install of cargo-fuzz on the runner names an exact version, so a push or a night builds no
-/// newer release of crates.io on the runner of the releases.
+/// Each install of cargo-fuzz names an exact version, so a push or a night builds no newer release
+/// of crates.io.
 #[test]
 fn each_install_of_cargo_fuzz_names_its_version() {
     for name in ["ci.yml", "scheduled.yml"] {
@@ -1653,7 +1489,7 @@ fn each_install_of_cargo_fuzz_names_its_version() {
     }
 }
 
-/// Each install of cargo-deny on the runner names an exact version, the same in each file, so the
+/// Each install of cargo-deny names an exact version, the same in each file, so the
 /// check of the advisories runs the same tool on a push and at night.
 #[test]
 fn each_install_of_cargo_deny_names_its_version() {
@@ -1795,40 +1631,13 @@ fn the_advisories_job_reads_each_fuzz_lock() {
     }
 }
 
-/// Each use of the cache action keeps `~/.cargo/bin` as it is. With the default, the save step of the
-/// action removes the files that were there when it started, which includes `rustup` on a runner that
-/// keeps its home between jobs. The first cache miss then broke every later job of the runner.
-#[test]
-fn each_use_of_the_cache_action_leaves_the_cargo_bin_of_the_runner_alone() {
-    for name in ["ci.yml", "scheduled.yml", "release.yml"] {
-        let text = workflow(name);
-        let lines: Vec<&str> = text.lines().collect();
-        for (at, line) in lines.iter().enumerate() {
-            if !line.contains("uses: Swatinem/rust-cache@") {
-                continue;
-            }
-            let step: Vec<&str> = lines[at + 1..]
-                .iter()
-                .copied()
-                .take_while(|next| !next.trim_start().starts_with("- "))
-                .collect();
-            assert!(
-                step.iter().any(|next| next.trim() == "cache-bin: false"),
-                "{name} line {}: the cache action cleans ~/.cargo/bin",
-                at + 1
-            );
-        }
-    }
-}
-
-/// Each job of ci.yml runs a pull request on a hosted runner, and only a push on the self-hosted
-/// runner: a pull request of Dependabot, or a run by hand, never reaches the runner that holds the
-/// token of a release. ci.yml starts on no event that runs with the secrets of the repository for
-/// the code of a pull request, and no job asks to write.
+/// Each job of ci.yml runs on a hosted runner, Ubuntu 24.04 by name, on every event. ci.yml starts
+/// on no event that runs with the secrets of the repository for the code of a pull request, and no
+/// job asks to write.
 #[test]
 fn a_pull_request_runs_each_job_of_ci_on_a_hosted_runner() {
     let ci = workflow("ci.yml");
-    let routing = "    runs-on: ${{ github.event_name == 'push' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\"]') || 'ubuntu-24.04' }}";
+    let routing = "    runs-on: ubuntu-24.04";
     let jobs = jobs(&ci);
     assert!(jobs.len() >= 6, "ci.yml has {} jobs", jobs.len());
     for (name, job) in &jobs {
@@ -2900,82 +2709,12 @@ mod unpack_payload {
         payload.refused(&payload.sha, host, None, "not the four files");
     }
 
-    /// `--emulated` passes the payload of the other machine, with the lines of the job.
+    /// A fifth argument is a usage error: each job tests the machine of its own runner.
     #[test]
-    fn an_emulated_payload_of_the_other_machine_passes() {
-        let payload = Payload::new();
-        let (_, other) = machines();
-        let output = payload.unpack_with(&payload.sha, other, None, &["--emulated"]);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let out = payload.path("out");
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout),
-            format!(
-                "VERSION={VERSION}\nARCHIVE_DIR={}\nEXPECTED_VERSION=tadoru {VERSION} ({})\n",
-                out.display(),
-                payload.sha
-            )
-        );
-        assert_eq!(
-            std::fs::read(out.join("tadoru")).expect("the binary"),
-            elf(other)
-        );
-    }
-
-    /// An emulated job on a runner of its own machine is no emulation.
-    #[test]
-    fn an_emulated_payload_of_the_host_machine_is_refused() {
+    fn a_fifth_argument_is_refused() {
         let payload = Payload::new();
         let (host, _) = machines();
-        let message = "an emulated job tests";
-        payload.refused_with(&payload.sha, host, None, &["--emulated"], message);
-    }
-
-    /// `--emulated` keeps the check of the sums, of the plan and of the ELF machine.
-    #[test]
-    fn an_emulated_payload_keeps_every_other_check() {
-        let (host, other) = machines();
-        let emulated = ["--emulated"];
-        let payload = Payload::new();
-        payload.archive(other, &elf(other), &["more"]);
-        payload.refused_with(
-            &payload.sha,
-            other,
-            None,
-            &emulated,
-            "SHA256SUMS does not list",
-        );
-
-        let payload = Payload::new();
-        payload.archive(other, &elf(host), &[]);
-        payload.sums();
-        payload.refused_with(
-            &payload.sha,
-            other,
-            None,
-            &emulated,
-            "has the ELF machine bytes",
-        );
-
-        let payload = Payload::new();
-        let inner = plan(&payload.sha).replace(
-            "  \"notes_from\": null,",
-            "  \"notes_from\": {\n    \"sha\": \"x\"\n  },",
-        );
-        payload.write("plan.json", &inner);
-        payload.refused_with(&payload.sha, other, None, &emulated, "is not the flat plan");
-    }
-
-    /// A fifth argument other than `--emulated` is a usage error.
-    #[test]
-    fn a_fifth_argument_other_than_emulated_is_refused() {
-        let payload = Payload::new();
-        let (host, _) = machines();
-        for more in [["--emulate"], [""]] {
+        for more in [["--emulated"], [""]] {
             payload.refused_with(&payload.sha, host, None, &more, "usage: unpack-payload.sh");
         }
     }
@@ -3085,15 +2824,15 @@ mod publish_job {
             .expect("a number of minutes")
     }
 
-    /// `publish` needs the tests, runs on the self-hosted runner, holds two write permissions and
-    /// no more, and is the one writer of its job group.
+    /// `publish` needs the tests, runs on a hosted runner, holds two write permissions and no more,
+    /// and is the one writer of its job group.
     #[test]
     fn publish_runs_after_the_tests_as_the_one_writer() {
         let job = job();
         for line in [
-            "needs: [plan, build, image, unit, oldest-libc, arm64-emulated]",
+            "needs: [plan, build, image, unit, oldest-libc]",
             "if: github.event_name == 'push' || github.event_name == 'workflow_run' || inputs.publish == true",
-            "runs-on: [self-hosted, Linux, X64]",
+            "runs-on: ubuntu-24.04",
             "LC_ALL: C",
         ] {
             assert!(
@@ -3190,6 +2929,7 @@ mod publish_job {
                 "Name the files",
                 "Check the tools",
                 "Check gh",
+                "Install skopeo",
                 "Check skopeo",
                 "Download the plan",
                 "Download the helper",
@@ -3266,7 +3006,7 @@ mod publish_job {
             .expect("the registry module of xtask");
         let env = step_env(&step(&job, "Check skopeo"));
         for (name, value) in [
-            ("SKOPEO", "/usr/local/bin/skopeo"),
+            ("SKOPEO", "/usr/bin/skopeo"),
             ("POLICY", "/etc/containers/policy.json"),
         ] {
             assert!(
@@ -3283,6 +3023,18 @@ mod publish_job {
             skopeo.contains(&format!("pub const SKOPEO_VERSION: &str = \"{line}\\n\";")),
             "the workflow and the helper want another skopeo"
         );
+        // The package of the archive installs the very path that the check reads, and only where
+        // the image of the runner lacks it.
+        let install = script(&step(&job, "Install skopeo"));
+        for line in [
+            "if [ ! -x /usr/bin/skopeo ]; then",
+            "  sudo apt-get install -y skopeo",
+        ] {
+            assert!(
+                install.lines().any(|found| found == line),
+                "Install skopeo lacks `{line}`"
+            );
+        }
     }
 
     /// Each helper step outlasts the phases of the helper, and the job outlasts its steps, so the
@@ -3456,7 +3208,7 @@ esac
                 std::os::unix::fs::symlink(path, bin.join(tool)).expect("a link");
             }
             // The gh of the runner, which the job never runs, and no skopeo on the path: the job
-            // runs the skopeo of the setup alone.
+            // runs the skopeo of the package alone.
             for (name, text) in [
                 ("gh", FAKE_GH),
                 ("timeout", FAKE_TIMEOUT),
@@ -3467,11 +3219,7 @@ esac
             }
             let fake = dir.path().join("fake");
             let sees = |text: &str| text.replace("SEES", SEES);
-            write(
-                &fake.join("usr-local-bin/skopeo"),
-                &sees(FAKE_SKOPEO),
-                0o755,
-            );
+            write(&fake.join("usr-bin/skopeo"), &sees(FAKE_SKOPEO), 0o755);
             write(&fake.join("policy.json"), "{}", 0o644);
             write(&fake.join("skopeo"), "skopeo version 1.13.3\n", 0o644);
             write(&fake.join("log"), "", 0o644);
@@ -3515,7 +3263,7 @@ esac
                     "verified=v0.1.0-dev.7\npruned_count=0\npruned_remaining=0".to_owned(),
                 ),
                 ("GH_SHA256", digest),
-                ("SKOPEO", format!("{fake_dir}/usr-local-bin/skopeo")),
+                ("SKOPEO", format!("{fake_dir}/usr-bin/skopeo")),
                 ("POLICY", format!("{fake_dir}/policy.json")),
                 ("HOME", format!("{temp}/release-home")),
                 ("GH_CONFIG_DIR", format!("{temp}/release-home/gh")),
@@ -3647,7 +3395,8 @@ esac
         }
 
         /// Runs the job up to its first failure, then the cleanup. The name of the step that
-        /// failed, if one did.
+        /// failed, if one did. The install of skopeo, which needs root and the archive of Ubuntu,
+        /// does not run: the fakes stand in for what it installs.
         fn job(&self) -> Option<String> {
             let mut failed = None;
             let mut cleanup = None;
@@ -3656,7 +3405,7 @@ esac
                 let name = name.strip_prefix("name: ").unwrap_or(name).to_owned();
                 if step.contains("if: always()") {
                     cleanup = Some(step);
-                } else if failed.is_some() {
+                } else if failed.is_some() || name == "Install skopeo" {
                 } else if step.contains("uses: ") {
                     self.download(&name);
                 } else if !self.run(&step) {
@@ -3701,7 +3450,6 @@ esac
         );
         let log = runner.log();
         assert_eq!(log.matches("curl ").count(), 1, "{log}");
-        assert!(!log.contains("apt-get"), "{log}");
         let tmp = format!("TMPDIR={}/tmp", temp.display());
         assert!(runner.lines("env").contains(&tmp));
         let bin = temp.join("release-bin").display().to_string();
@@ -3857,15 +3605,15 @@ esac
         assert!(runner.helper().is_empty());
     }
 
-    /// A skopeo that is not the one of the setup stops the job at "Check skopeo", before the
+    /// A skopeo that is not the one of the package stops the job at "Check skopeo", before the
     /// helper: none, another version, one that hangs, one of another owner, one that others can
     /// write, and no policy beside it.
     #[test]
-    fn a_skopeo_that_is_not_the_setup_stops_the_job() {
+    fn a_skopeo_that_is_not_the_package_stops_the_job() {
         type Change = fn(&mut Runner);
         let cases: [(&str, Change); 6] = [
             ("missing", |runner| {
-                std::fs::remove_file(runner.path("fake/usr-local-bin/skopeo")).expect("gone");
+                std::fs::remove_file(runner.path("fake/usr-bin/skopeo")).expect("gone");
             }),
             ("version", |runner| {
                 write(
@@ -3875,7 +3623,7 @@ esac
                 );
             }),
             ("hang", |runner| {
-                let skopeo = runner.path("fake/usr-local-bin/skopeo");
+                let skopeo = runner.path("fake/usr-bin/skopeo");
                 runner.set("FAKE_HANG", &skopeo.display().to_string());
             }),
             ("owner", |runner| {
@@ -4073,22 +3821,52 @@ esac
         }
     }
 
-    /// `build` checks its floor of free disk and removes the builders of earlier runs, before it
-    /// makes its own builder.
+    /// `build` frees disk before it builds, and installs mise from its release, checked by the
+    /// digest of the console job of ci.yml before it runs, and before any step calls it.
     #[test]
-    fn build_checks_its_disk_and_removes_old_builders() {
+    fn build_frees_disk_and_installs_a_checked_mise() {
         let (_, build) = jobs(&release_workflow())
             .into_iter()
             .find(|(name, _)| name == "build")
             .expect("release.yml has a job build");
-        let check = script(&step(&build, "Check the runner"));
-        assert!(check.contains("packaging/runner.sh disk 30 /var/lib/docker \"$RUNNER_TEMP\""));
-        assert!(check.contains(
-            "packaging/runner.sh builders tadoru-release- \"tadoru-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT\""
-        ));
         let names = names(&build);
         let at = |name: &str| names.iter().position(|found| found == name).expect(name);
-        assert!(at("Check the runner") < at("Build the image"));
+        assert!(at("Free disk space") < at("Install the tools of the build"));
+        assert!(at("Install mise") < at("Check the tools"));
+        assert!(at("Check the tools") < at("Install the tools of the build"));
+        let install: Vec<String> = script(&step(&build, "Install mise"))
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let line = |text: &str| {
+            install
+                .iter()
+                .position(|found| found == text)
+                .unwrap_or_else(|| panic!("Install mise lacks `{text}`"))
+        };
+        let checked =
+            line("echo \"$MISE_SHA256  $RUNNER_TEMP/mise-bin/mise\" | sha256sum --check --strict");
+        assert!(checked < line("chmod 0755 \"$RUNNER_TEMP/mise-bin/mise\""));
+        assert!(checked < line("echo \"$RUNNER_TEMP/mise-bin\" >> \"$GITHUB_PATH\""));
+        let pins = |text: &str| -> Vec<String> {
+            text.lines()
+                .map(str::trim)
+                .filter(|line| {
+                    line.starts_with("MISE_VERSION: ") || line.starts_with("MISE_SHA256: ")
+                })
+                .map(str::to_owned)
+                .collect()
+        };
+        let (_, console) = jobs(&super::workflow("ci.yml"))
+            .into_iter()
+            .find(|(name, _)| name == "console")
+            .expect("ci.yml has a job console");
+        assert_eq!(pins(&build).len(), 2, "build pins no mise");
+        assert_eq!(
+            pins(&build),
+            pins(&console),
+            "build and the console job pin two mises"
+        );
     }
 
     /// A refused login, even one that leaves a file, a login that leaves no file, and a file
@@ -4172,1242 +3950,97 @@ fn the_release_notes_group_by_the_labels_of_the_pull_requests() {
     }
 }
 
-/// `packaging/runner.sh` run for real against fake `docker`, `sudo`, `systemctl`, `getent`,
-/// `userdel`, `groupdel`, `ss`, `ps` and `df`, with the paths of the file system under a
-/// temporary root. The fakes keep the containers, the volumes, the tags and the install in files.
+/// The build of the helper takes no target, compiler, flag, wrapper or target directory from the
+/// runner, and builds for the host that rustc names. It runs the step of `plan` against a fake
+/// `cargo` and `rustc` that log their arguments and their environment.
 #[cfg(unix)]
-mod runner_script {
-    use std::path::{Path, PathBuf};
-    use std::process::{Command, Output};
-
-    use super::root;
-
-    /// The tools that the script and the fakes call besides the fakes.
-    const TOOLS: [&str; 21] = [
-        "sh", "awk", "bash", "cat", "chown", "cut", "dirname", "env", "grep", "head", "id", "ls",
-        "mkdir", "mv", "rm", "rmdir", "sed", "touch", "tr", "true", "wc",
-    ];
-
-    /// A fake docker. `ps` and `volume ls` list every object, and apply `--filter label=` only
-    /// where it is given. `rm` drops the anonymous volumes only with `-v`. `FAKE_DOCKER_FAIL` names
-    /// the calls that fail as a Docker that does not answer: `ps`, `volume-ls`, `image-ls`,
-    /// `inspect`, `buildx-ls`, `buildx-inspect`, and the removals `container`, `volume`, `image`,
-    /// `builder`. A container with a file `stale` is listed by the filter but reads no label.
-    const FAKE_DOCKER: &str = r#"#!/bin/sh
-d="$FAKE/docker"
-echo "docker $*" >> "$FAKE/log"
-eval "last=\${$#}"
-fails() { case " ${FAKE_DOCKER_FAIL:-} " in *" $1 "*) return 0 ;; esac; return 1; }
-down() { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
-filtered=no
-case " $* " in *" --filter label=org.tadoru.test "*) filtered=yes ;; esac
-find_container() {
-  for c in "$d"/containers/*; do
-    [ -d "$c" ] || continue
-    if [ "${c##*/}" = "$1" ] || [ "$(cat "$c/name")" = "$1" ]; then echo "$c"; return 0; fi
-  done
-  return 1
-}
-drop() { { grep -vxF "$1" "$2" || true; } > "$2.new"; mv "$2.new" "$2"; }
-case "$1" in
-ps) fails ps && down
-  for c in "$d"/containers/*; do
-    [ -d "$c" ] || continue
-    if [ "$filtered" = no ] || [ -f "$c/label" ] || [ -f "$c/stale" ]; then echo "${c##*/}"; fi
-  done; exit 0 ;;
-container) fails inspect && down
-  [ -n "${FAKE_DOCKER_WARN:-}" ] && echo "WARNING: Error loading config file: $FAKE_DOCKER_WARN" >&2
-  c=$(find_container "$last") || { echo "Error: No such container: $last" >&2; exit 1; }
-  cat "$c/label" 2>/dev/null; echo ;;
-rm) fails container && exit 1
-  c=$(find_container "$last") || exit 1
-  case " $* " in *" -v "*|*" --volumes "*)
-    for v in $(cat "$c/anonymous" 2>/dev/null); do rm -rf "$d/volumes/$v"; done ;;
-  esac
-  rm -rf "$c" ;;
-volume) case "$2" in
-  ls) fails volume-ls && down
-    for v in "$d"/volumes/*; do
-      [ -d "$v" ] || continue
-      if [ "$filtered" = no ] || [ -f "$v/label" ]; then echo "${v##*/}"; fi
-    done; exit 0 ;;
-  inspect) fails inspect && down
-    [ -n "${FAKE_DOCKER_WARN:-}" ] && echo "WARNING: Error loading config file: $FAKE_DOCKER_WARN" >&2
-    [ -d "$d/volumes/$last" ] || { echo "Error: No such volume: $last" >&2; exit 1; }
-    cat "$d/volumes/$last/label" 2>/dev/null; echo ;;
-  rm) fails volume && exit 1; [ -d "$d/volumes/$last" ] || exit 1; rm -rf "$d/volumes/$last" ;;
-  esac ;;
-image) case "$2" in
-  ls) fails image-ls && down; grep "^$last:" "$d/images"; exit 0 ;;
-  rm) fails image && exit 1; grep -qxF "$last" "$d/images" || exit 1; drop "$last" "$d/images" ;;
-  esac ;;
-buildx) case "$2" in
-  ls) fails buildx-ls && down; cat "$d/builders" "$d/nodes" ;;
-  inspect) fails buildx-inspect && down
-    grep -qxF "$last" "$d/builders" || { echo "ERROR: no builder \"$last\" found" >&2; exit 1; } ;;
-  rm) fails builder && exit 1; drop "$last" "$d/builders" ;;
-  esac ;;
-run) echo "$FAKE_UNAME" ;;
-*) exit 9 ;;
-esac
-"#;
-    /// A fake systemctl. `show` reads a unit file of /etc, /usr/lib or /run, and the flags
-    /// `enabled`, `active` and `failed`. `FAKE_FAIL` names the calls that fail, as
-    /// `systemctl-show`.
-    const FAKE_SYSTEMCTL: &str = r#"#!/bin/sh
-echo "systemctl $*" >> "$FAKE/log"
-case " ${FAKE_FAIL:-} " in *" systemctl-$1 "*) exit 1 ;; esac
-# The unit of the root tests: the file `scope` holds its state, `active` or `failed`, and a stop
-# leaves it running where the file `scope-stays` is there.
-case " $* " in
-*" tadoru-root-tests.scope "*)
-  case "$1" in
-  show)
-    if [ -f "$FAKE/scope" ]; then
-      printf 'LoadState=loaded\nActiveState=%s\n' "$(cat "$FAKE/scope")"
-    else
-      printf 'LoadState=not-found\nActiveState=inactive\n'
-    fi ;;
-  stop) [ -f "$FAKE/scope-stays" ] || ! grep -qx active "$FAKE/scope" 2>/dev/null || rm -f "$FAKE/scope" ;;
-  reset-failed) rm -f "$FAKE/scope" ;;
-  *) exit 1 ;;
-  esac
-  exit 0 ;;
-esac
-unit="$TADORU_RUNNER_ROOT/etc/systemd/system/tadoru.service"
-known() { [ -f "$unit" ] || [ -f "$FAKE/active" ] || [ -f "$FAKE/failed" ]; }
-case "$1" in
-stop) known || exit 5; rm -f "$FAKE/active" ;;
-disable) [ -f "$unit" ] || exit 1; rm -f "$FAKE/enabled" ;;
-daemon-reload) ;;
-reset-failed) known || exit 1; rm -f "$FAKE/failed" ;;
-is-active) [ -f "$FAKE/active" ] ;;
-is-enabled) [ -f "$FAKE/enabled" ] ;;
-is-failed) [ -f "$FAKE/failed" ] ;;
-is-system-running) cat "$FAKE/system"; [ "$(cat "$FAKE/system")" = running ] ;;
-show)
-  load=not-found
-  for dir in etc/systemd/system usr/lib/systemd/system run/systemd/system; do
-    [ -f "$TADORU_RUNNER_ROOT/$dir/tadoru.service" ] && load=loaded
-  done
-  if [ -f "$FAKE/active" ] || [ -f "$FAKE/failed" ]; then load=loaded; fi
-  file=""
-  [ "$load" = loaded ] && file=disabled
-  [ -f "$FAKE/enabled" ] && file=enabled
-  active=inactive
-  [ -f "$FAKE/failed" ] && active=failed
-  [ -f "$FAKE/active" ] && active=active
-  printf 'LoadState=%s\nUnitFileState=%s\nActiveState=%s\n' "$load" "$file" "$active" ;;
-*) exit 1 ;;
-esac
-"#;
-    const FAKE_SS: &str = r#"#!/bin/sh
-case " ${FAKE_FAIL:-} " in *" ss "*) exit 1 ;; esac
-case "$1" in *u) cat "$FAKE/ss-udp" 2>/dev/null ;; *) cat "$FAKE/ss-tcp" 2>/dev/null ;; esac
-for c in "$FAKE"/docker/containers/*; do
-  [ -f "$c/port" ] && echo "UNCONN 0 0 $(cat "$c/port") 0.0.0.0:*"
-done
-[ -f "$FAKE/active" ] && echo "UNCONN 0 0 127.0.0.1:53 0.0.0.0:*"
-exit 0
-"#;
-    /// `getent DATABASE NAME`, and `userdel` and `groupdel` that drop the name from the files of
-    /// the account and the group. `userdel` drops the group of the account too, as Debian does.
-    const FAKE_GETENT: &str = "#!/bin/sh\ncase \" ${FAKE_FAIL:-} \" in *\" getent \"*) exit 1 ;; esac\ngrep -qxF \"$2\" \"$FAKE/$1\" 2>/dev/null || exit 2\necho \"$2:x:999:\"\n";
-    const FAKE_USERDEL: &str = "#!/bin/sh\necho \"userdel $*\" >> \"$FAKE/log\"\ncase \" ${FAKE_FAIL:-} \" in *\" userdel \"*) exit 1 ;; esac\nfor f in passwd group; do { grep -vxF \"$1\" \"$FAKE/$f\" || true; } > \"$FAKE/$f.new\"; mv \"$FAKE/$f.new\" \"$FAKE/$f\"; done\n";
-    const FAKE_GROUPDEL: &str = "#!/bin/sh\necho \"groupdel $*\" >> \"$FAKE/log\"\n{ grep -vxF \"$1\" \"$FAKE/group\" || true; } > \"$FAKE/group.new\"\nmv \"$FAKE/group.new\" \"$FAKE/group\"\n";
-    const FAKE_SUDO: &str =
-        "#!/bin/sh\n[ \"$1\" = -n ] && shift\n[ -f \"$FAKE/nosudo\" ] && exit 1\nexec env \"$@\"\n";
-    const FAKE_PS: &str = "#!/bin/sh\ncat \"$FAKE/pid1\"\n";
-    /// A fake `mount -t TYPE -o OPTIONS SOURCE DIR` and `umount DIR`, which keep the table of
-    /// mounts in `proc/self/mounts` of the root. `FAKE_FAIL` names `mount` or `umount` to fail.
-    const FAKE_MOUNT: &str = r#"#!/bin/sh
-echo "mount $*" >> "$FAKE/log"
-case " ${FAKE_FAIL:-} " in *" mount "*) exit 32 ;; esac
-eval "dir=\${$#}"
-echo "$5 $dir tmpfs rw,$4 0 0" >> "$TADORU_RUNNER_ROOT/proc/self/mounts"
-"#;
-    const FAKE_UMOUNT: &str = r#"#!/bin/sh
-echo "umount $*" >> "$FAKE/log"
-case " ${FAKE_FAIL:-} " in *" umount "*) echo "umount: $1: target is busy." >&2; exit 32 ;; esac
-# A test that still runs in the unit of the root tests holds the tmpfs.
-if grep -qx active "$FAKE/scope" 2>/dev/null; then echo "umount: $1: target is busy." >&2; exit 32; fi
-table="$TADORU_RUNNER_ROOT/proc/self/mounts"
-awk -v at="$1" '$2 != at' "$table" > "$table.new"
-mv "$table.new" "$table"
-"#;
-    const FAKE_DF: &str = "#!/bin/sh\ncase \" ${FAKE_FAIL:-} \" in *\" df \"*) exit 1 ;; esac\necho 'Filesystem 1024-blocks Used Available Capacity Mounted'\necho \"/dev/x 1 1 $FAKE_DF_KB 1% /\"\n";
-
-    fn write(path: &Path, text: &str, mode: u32) {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir_all(path.parent().expect("a directory")).expect("the directory");
-        std::fs::write(path, text).expect("the file");
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("the mode");
-    }
-
-    fn which(tool: &str) -> PathBuf {
-        std::env::var_os("PATH")
+#[test]
+fn the_helper_build_takes_no_inherited_target_or_compiler() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_, plan) = jobs(&release_workflow())
+        .into_iter()
+        .find(|(name, _)| name == "plan")
+        .expect("release.yml has a job plan");
+    let step = steps(&plan)
+        .into_iter()
+        .find(|step| step.starts_with("name: Build the helper"))
+        .expect("the build of the helper");
+    let script = publish_job::script(&step);
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir(&bin).expect("bin");
+    for tool in ["bash", "env", "sed"] {
+        let path = std::env::var_os("PATH")
             .and_then(|path| {
                 std::env::split_paths(&path)
                     .map(|dir| dir.join(tool))
                     .find(|candidate| candidate.is_file())
             })
-            .unwrap_or_else(|| panic!("this host has no {tool}"))
+            .unwrap_or_else(|| panic!("this host has no {tool}"));
+        std::os::unix::fs::symlink(path, bin.join(tool)).expect("a link");
     }
-
-    /// The runner of the tests: its fakes, its root, and the state of the fakes.
-    pub(super) struct Runner {
-        dir: tempfile::TempDir,
-        vars: Vec<(String, String)>,
+    // The build runs with an empty environment, so the fakes log to a path of their own.
+    let file = dir.path().join("log").display().to_string();
+    let log = format!("echo \"$0 $*\" >> '{file}'\nenv | sed 's/^/env /' >> '{file}'\n");
+    let host = "printf 'rustc 1.100.0\\nhost: x86_64-unknown-linux-gnu\\n'\n";
+    for (name, text) in [
+        ("cargo", format!("#!/bin/sh\n{log}")),
+        ("rustc", format!("#!/bin/sh\n{log}{host}")),
+    ] {
+        let path = bin.join(name);
+        std::fs::write(&path, text).expect("a fake");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("the mode");
     }
-
-    /// A test install: the paths of the job `unit` and the account, its group, and its unit.
-    pub(super) const INSTALL: [&str; 6] = [
-        "etc/systemd/system/tadoru.service",
-        "usr/bin/tadoru",
-        "etc/tadoru/server.toml",
-        "var/lib/tadoru/setup-token",
-        "run/tadoru/api.sock",
-        "tmp/server.toml",
-    ];
-
-    impl Runner {
-        pub(super) fn new() -> Self {
-            let dir = tempfile::tempdir().expect("a temporary directory");
-            let bin = dir.path().join("bin");
-            std::fs::create_dir(&bin).expect("bin");
-            for tool in TOOLS {
-                std::os::unix::fs::symlink(which(tool), bin.join(tool)).expect("a link");
-            }
-            for (name, text) in [
-                ("docker", FAKE_DOCKER),
-                ("systemctl", FAKE_SYSTEMCTL),
-                ("ss", FAKE_SS),
-                ("getent", FAKE_GETENT),
-                ("userdel", FAKE_USERDEL),
-                ("useradd", "#!/bin/sh\n"),
-                ("groupdel", FAKE_GROUPDEL),
-                ("sudo", FAKE_SUDO),
-                ("ps", FAKE_PS),
-                ("df", FAKE_DF),
-                ("mount", FAKE_MOUNT),
-                ("umount", FAKE_UMOUNT),
-                ("sleep", "#!/bin/sh\n"),
-            ] {
-                write(&bin.join(name), text, 0o755);
-            }
-            let runner = Self {
-                dir,
-                vars: Vec::new(),
-            };
-            for (name, text) in [
-                ("log", ""),
-                ("passwd", ""),
-                ("group", ""),
-                ("pid1", "systemd\n"),
-                ("system", "running\n"),
-                ("docker/images", ""),
-                ("docker/builders", ""),
-                ("docker/nodes", ""),
-            ] {
-                write(&runner.fake(name), text, 0o644);
-            }
-            std::fs::create_dir_all(runner.fake("docker/containers")).expect("containers");
-            std::fs::create_dir_all(runner.fake("docker/volumes")).expect("volumes");
-            std::fs::create_dir_all(runner.path("root/etc")).expect("the root");
-            std::fs::create_dir_all(runner.path("root/var/lib")).expect("the root");
-            runner
-        }
-
-        pub(super) fn path(&self, name: &str) -> PathBuf {
-            self.dir.path().join(name)
-        }
-
-        /// The owner of the root, which stands in for root.
-        fn owner(&self) -> u32 {
-            use std::os::unix::fs::MetadataExt;
-            self.dir.path().metadata().expect("the root").uid()
-        }
-
-        pub(super) fn fake(&self, name: &str) -> PathBuf {
-            self.path("fake").join(name)
-        }
-
-        pub(super) fn set(&mut self, name: &str, value: &str) {
-            self.vars.push((name.to_owned(), value.to_owned()));
-        }
-
-        pub(super) fn log(&self) -> String {
-            std::fs::read_to_string(self.fake("log")).expect("the log")
-        }
-
-        /// A container `id` named `name`, with a label of a test or none, the port that it
-        /// holds, and its anonymous volumes.
-        pub(super) fn container(&self, id: &str, name: &str, label: bool, port: &str) {
-            let dir = self.fake("docker/containers").join(id);
-            write(&dir.join("name"), name, 0o644);
-            if label {
-                write(&dir.join("label"), "1.1.image", 0o644);
-            }
-            if !port.is_empty() {
-                write(&dir.join("port"), port, 0o644);
-            }
-        }
-
-        pub(super) fn volume(&self, name: &str, label: bool) {
-            let dir = self.fake("docker/volumes").join(name);
-            std::fs::create_dir_all(&dir).expect("a volume");
-            if label {
-                write(&dir.join("label"), "1.1.image", 0o644);
-            }
-        }
-
-        pub(super) fn tag(&self, tag: &str) {
-            let images = self.fake("docker/images");
-            let text = std::fs::read_to_string(&images).expect("the images");
-            write(&images, &format!("{text}{tag}\n"), 0o644);
-        }
-
-        /// A file of the root.
-        pub(super) fn file(&self, path: &str) {
-            write(&self.path("root").join(path), "x", 0o644);
-        }
-
-        /// The whole install of the job `unit`, with its marker, the service running.
-        pub(super) fn install(&self) {
-            self.file("etc/tadoru-packaging-test");
-            for path in INSTALL {
-                self.file(path);
-            }
-            write(&self.fake("passwd"), "tadoru\n", 0o644);
-            write(&self.fake("group"), "tadoru\n", 0o644);
-            write(&self.fake("active"), "", 0o644);
-            write(&self.fake("enabled"), "", 0o644);
-        }
-
-        pub(super) fn exists(&self, path: &str) -> bool {
-            self.path("root").join(path).exists()
-        }
-
-        /// Runs `script` with the shell, as a step of a job runs it.
-        pub(super) fn shell(&self, script: &str) -> Output {
-            self.shell_of("sh", script)
-        }
-
-        /// Runs `script` with the program `shell` of the fakes.
-        pub(super) fn shell_of(&self, shell: &str, script: &str) -> Output {
-            let mut command = Command::new(self.path("bin").join(shell));
-            command
-                .args(["-c", script])
-                .current_dir(root())
-                .env_clear()
-                .env("PATH", self.path("bin"))
-                .env("HOME", self.path("home"))
-                .env("FAKE", self.path("fake"))
-                .env("TADORU_RUNNER_ROOT", self.path("root"))
-                .env("TADORU_RUNNER_OWNER", self.owner().to_string())
-                .env("TEST_LABEL", "org.tadoru.test=1.1.test");
-            for (name, value) in &self.vars {
-                command.env(name, value);
-            }
-            let out = command.output().expect("sh starts");
-            eprintln!(
-                "{script}\n{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            out
-        }
-
-        /// Runs `runner.sh` with `args`, and its status and output.
-        pub(super) fn run(&self, args: &str) -> (bool, String) {
-            let out = self.shell(&format!("packaging/runner.sh {args}"));
-            (
-                out.status.success(),
-                String::from_utf8_lossy(&out.stdout).into_owned(),
-            )
-        }
-
-        pub(super) fn passes(&self, args: &str) -> String {
-            let (passed, said) = self.run(args);
-            assert!(passed, "runner.sh {args} failed: {said}");
-            said
-        }
-
-        pub(super) fn refuses(&self, args: &str, message: &str) {
-            let (passed, said) = self.run(args);
-            assert!(!passed, "runner.sh {args} passed: {said}");
-            assert!(
-                said.contains(&format!("::error::{message}")) || said.contains(message),
-                "runner.sh {args} did not say `{message}`: {said}"
-            );
-        }
-    }
-
-    /// A container and a volume with a name of the tests and no label. `foreign` refuses them, and
-    /// `recover` leaves them.
-    #[test]
-    fn an_object_with_a_name_of_the_tests_and_no_label_stays() {
-        let runner = Runner::new();
-        runner.container("c1", "tadoru", false, "");
-        runner.volume("tadoru-data", false);
-        runner.refuses(
-            "foreign",
-            "a container named tadoru is there, and no test made it",
-        );
-        runner.refuses(
-            "foreign",
-            "a volume named tadoru-data is there, and no test made it",
-        );
-        runner.passes("recover");
-        assert!(runner.fake("docker/containers/c1").exists());
-        assert!(runner.fake("docker/volumes/tadoru-data").exists());
-        assert!(!runner.log().contains("docker rm"), "{}", runner.log());
-
-        // The filter lists an object whose label, read again, is not there: it stays, and the
-        // recovery fails rather than say that nothing is left.
-        let runner = Runner::new();
-        runner.container("c3", "tadoru-stale", false, "");
-        write(&runner.fake("docker/containers/c3/stale"), "", 0o644);
-        runner.refuses("recover", "a container of a test is left: c3");
-        assert!(runner.fake("docker/containers/c3").exists());
-        assert!(!runner.log().contains("docker rm"), "{}", runner.log());
-    }
-
-    /// The leftovers of every test job at once: a labelled container on port 53, a labelled
-    /// volume, a test tag, and a marked install whose service runs.
-    pub(super) fn leftovers(runner: &Runner) {
-        runner.container("c53", "tadoru-53", true, "127.0.0.1:53");
-        runner.volume("tadoru-data", true);
-        runner.tag("tadoru-test:ci");
-        runner.install();
-    }
-
-    /// The prelude recovers the leftovers of every other job before it checks the ports.
-    #[test]
-    fn the_prelude_recovers_what_any_test_job_left() {
-        let runner = Runner::new();
-        leftovers(&runner);
-        runner.refuses("ports 53 5300", "127.0.0.1:53 holds port 53");
-        runner.passes("recover");
-        runner.passes("foreign");
-        runner.passes("ports 53 5300");
-        assert!(!runner.exists("etc/tadoru-packaging-test"));
-        for path in INSTALL {
-            assert!(!runner.exists(path), "{path}");
-        }
-        assert_eq!(
-            std::fs::read_to_string(runner.fake("passwd")).ok(),
-            Some(String::new())
-        );
-    }
-
-    /// From the workflow: the first step of each test job of release.yml, as the workflow writes
-    /// it, recovers what every test job left, and then passes its check of the ports.
-    #[test]
-    fn each_prelude_of_the_release_recovers_what_any_test_job_left() {
-        for (name, job) in super::test_jobs() {
-            let step = super::steps(&job)
-                .into_iter()
-                .find(|step| step.starts_with("name: Check the runner"))
-                .unwrap_or_else(|| panic!("{name} has no step Check the runner"));
-            let script = super::publish_job::script(&step);
-            let mut runner = Runner::new();
-            leftovers(&runner);
-            runner.container("carm", "tadoru-arm64", true, "127.0.0.1:5300");
-            runner.volume("tadoru-arm64-data", true);
-            runner.tag("tadoru-test:arm64");
-            let tools = script
-                .lines()
-                .filter_map(|line| line.trim().strip_prefix("packaging/runner.sh tools "))
-                .flat_map(str::split_whitespace);
-            for tool in tools {
-                let path = runner.path("bin").join(tool);
-                if !path.exists() {
-                    write(&path, "#!/bin/sh\n", 0o755);
-                }
-            }
-            let entry = runner.path("root/proc/sys/fs/binfmt_misc/qemu-aarch64");
-            write(&entry, "enabled\nflags: POCF\n", 0o644);
-            let temp = runner.path("temp").display().to_string();
-            for (variable, value) in [
-                ("FAKE_UNAME", "aarch64"),
-                ("FAKE_DF_KB", "100000000"),
-                ("RUNNER_TEMP", temp.as_str()),
-                ("BULLSEYE", "debian:bullseye"),
-            ] {
-                runner.set(variable, value);
-            }
-            let out = runner.shell_of("bash", &script);
-            assert!(out.status.success(), "the prelude of {name} failed");
-            assert!(!runner.exists("etc/tadoru-packaging-test"), "{name}");
-            for path in INSTALL {
-                assert!(!runner.exists(path), "{name}: {path}");
-            }
-            let left = std::fs::read_dir(runner.fake("docker/containers"))
-                .expect("containers")
-                .count();
-            assert_eq!(left, 0, "{name} left a container");
-            let images = std::fs::read_to_string(runner.fake("docker/images")).expect("images");
-            assert!(images.is_empty(), "{name} left {images}");
-        }
-    }
-
-    /// Each part of an install alone, with the marker, goes. A removal that fails leaves the
-    /// marker, after every other removal was tried, and the next clean pass removes it.
-    #[test]
-    fn recover_tries_each_part_of_an_install() {
-        type Part = fn(&Runner);
-        let parts: [(&str, Part); 5] = [
-            ("marker only", |_| {}),
-            ("account only", |runner| {
-                write(&runner.fake("passwd"), "tadoru\n", 0o644);
-            }),
-            ("group only", |runner| {
-                write(&runner.fake("group"), "tadoru\n", 0o644);
-            }),
-            ("tadoru.new only", |runner| {
-                runner.file("usr/bin/tadoru.new")
-            }),
-            ("stopped service", |runner| {
-                runner.file("etc/systemd/system/tadoru.service");
-                write(&runner.fake("enabled"), "", 0o644);
-                write(&runner.fake("failed"), "", 0o644);
-            }),
-        ];
-        for (case, part) in parts {
-            let runner = Runner::new();
-            runner.passes("claim");
-            part(&runner);
-            runner.passes("recover");
-            assert!(!runner.exists("etc/tadoru-packaging-test"), "{case}");
-            runner.passes("foreign");
-            for flag in ["passwd", "group"] {
-                let text = std::fs::read_to_string(runner.fake(flag)).expect("a file");
-                assert!(text.is_empty(), "{case}: {flag}");
-            }
-            for flag in ["enabled", "failed", "active"] {
-                assert!(!runner.fake(flag).exists(), "{case}: {flag}");
-            }
-        }
-
-        let mut runner = Runner::new();
-        runner.install();
-        runner.set("FAKE_FAIL", "userdel");
-        runner.refuses("recover", "the account tadoru cannot be removed");
-        assert!(runner.exists("etc/tadoru-packaging-test"));
-        for path in INSTALL {
-            assert!(!runner.exists(path), "{path} was not tried");
-        }
-        assert!(!runner.fake("active").exists());
-        runner.vars.clear();
-        runner.passes("recover");
-        assert!(!runner.exists("etc/tadoru-packaging-test"));
-
-        let runner = Runner::new();
-        write(&runner.fake("group"), "tadoru\n", 0o644);
-        runner.refuses("foreign", "the group entry tadoru is there");
-        runner.refuses(
-            "foreign",
-            "an install of tadoru is there, and no test made it",
-        );
-        runner.passes("recover");
+    let env = dir.path().join("github-env");
+    let ran = std::process::Command::new(bin.join("bash"))
+        .args(["-c", &script])
+        .current_dir(root())
+        .env_clear()
+        .env("PATH", &bin)
+        .env("HOME", dir.path().join("home"))
+        .env("CHANNEL", "1.100.0")
+        .env("GITHUB_ENV", &env)
+        .env("GITHUB_OUTPUT", dir.path().join("github-output"))
+        .env("CARGO_BUILD_TARGET", "wasm32-unknown-unknown")
+        .env("RUSTC", "/elsewhere/rustc")
+        .env("RUSTFLAGS", "-Cpanic=abort")
+        .env("RUSTC_WRAPPER", "/elsewhere/wrapper")
+        .env("CARGO_TARGET_DIR", "/elsewhere/target")
+        .output()
+        .expect("bash starts");
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    let said = std::fs::read_to_string(&file).expect("the log");
+    let calls: Vec<&str> = said
+        .lines()
+        .filter(|line| !line.starts_with("env "))
+        .collect();
+    assert_eq!(calls.len(), 2, "{said}");
+    assert!(calls[0].ends_with("rustc -vV"), "{said}");
+    assert!(
+        calls[1]
+            .ends_with("cargo build --release --locked -p xtask --target x86_64-unknown-linux-gnu"),
+        "{said}"
+    );
+    for name in [
+        "CARGO_BUILD_TARGET",
+        "RUSTC=",
+        "RUSTFLAGS",
+        "RUSTC_WRAPPER",
+        "CARGO_TARGET_DIR",
+    ] {
         assert!(
-            runner
-                .log()
-                .lines()
-                .all(|line| !line.starts_with("groupdel"))
+            !said.contains(&format!("env {name}")),
+            "{name} reaches cargo"
         );
     }
-
-    /// Without sudo, a marked install stops the job rather than stay unseen.
-    #[test]
-    fn a_marked_install_without_sudo_stops_the_job() {
-        let runner = Runner::new();
-        runner.install();
-        write(&runner.fake("nosudo"), "", 0o644);
-        runner.refuses(
-            "recover",
-            "a test install is left, and this job has no sudo to remove it",
-        );
-        assert!(runner.exists("usr/bin/tadoru"));
-    }
-
-    /// A labelled container of `docker create` goes with its anonymous volume.
-    #[test]
-    fn a_created_container_goes_with_its_anonymous_volume() {
-        let runner = Runner::new();
-        runner.container("c2", "eager_copy", true, "");
-        runner.volume("0123abcd", false);
-        write(
-            &runner.fake("docker/containers/c2/anonymous"),
-            "0123abcd\n",
-            0o644,
-        );
-        runner.passes("recover");
-        assert!(!runner.fake("docker/containers/c2").exists());
-        assert!(!runner.fake("docker/volumes/0123abcd").exists());
-
-        // The control: a removal without `-v` leaves the anonymous volume behind.
-        let runner = Runner::new();
-        runner.container("c2", "eager_copy", true, "");
-        runner.volume("0123abcd", false);
-        write(
-            &runner.fake("docker/containers/c2/anonymous"),
-            "0123abcd\n",
-            0o644,
-        );
-        assert!(runner.shell("docker rm -f c2").status.success());
-        assert!(!runner.fake("docker/containers/c2").exists());
-        assert!(runner.fake("docker/volumes/0123abcd").exists());
-    }
-
-    /// A container, a volume or a tag that does not go fails the step by name, and its label stays
-    /// for the next recovery.
-    #[test]
-    fn an_object_that_does_not_go_fails_the_step() {
-        for (fail, message, left) in [
-            (
-                "container",
-                "a container of a test is left: c53",
-                "containers/c53/label",
-            ),
-            (
-                "volume",
-                "a volume of a test is left: tadoru-data",
-                "volumes/tadoru-data/label",
-            ),
-            (
-                "image",
-                "an image of a test is left: tadoru-test:ci",
-                "images",
-            ),
-        ] {
-            let mut runner = Runner::new();
-            runner.container("c53", "tadoru-53", true, "");
-            runner.volume("tadoru-data", true);
-            runner.tag("tadoru-test:ci");
-            runner.set("FAKE_DOCKER_FAIL", fail);
-            runner.refuses("recover", message);
-            let still = std::fs::read_to_string(runner.fake("docker").join(left)).expect("left");
-            assert!(!still.is_empty(), "{fail}");
-        }
-    }
-
-    /// Docker that prints a warning on its error output and still answers gives the label of its
-    /// standard output alone. A container or a volume with an empty label, or one that reads
-    /// `<no value>`, is still refused, and `recover` leaves it.
-    #[test]
-    fn a_warning_of_docker_is_no_label() {
-        for label in [None, Some("<no value>")] {
-            let mut runner = Runner::new();
-            runner.container("c1", "tadoru", false, "");
-            runner.volume("tadoru-data", false);
-            if let Some(label) = label {
-                write(&runner.fake("docker/containers/c1/label"), label, 0o644);
-                write(
-                    &runner.fake("docker/volumes/tadoru-data/label"),
-                    label,
-                    0o644,
-                );
-            }
-            runner.set("FAKE_DOCKER_WARN", "/home/runner/.docker/config.json");
-            runner.refuses(
-                "foreign",
-                "a container named tadoru is there, and no test made it",
-            );
-            runner.refuses(
-                "foreign",
-                "a volume named tadoru-data is there, and no test made it",
-            );
-            let _ = runner.run("recover");
-            assert!(runner.fake("docker/containers/c1").exists(), "{label:?}");
-            assert!(
-                runner.fake("docker/volumes/tadoru-data").exists(),
-                "{label:?}"
-            );
-        }
-    }
-
-    /// A unit tadoru.service that no test made stops the job, wherever it is: a vendor unit that is
-    /// enabled and stopped, or a unit of /run that is neither, with none of the paths, accounts or
-    /// groups of the install.
-    #[test]
-    fn a_unit_of_the_service_that_no_test_made_is_refused() {
-        for (place, enabled) in [
-            ("usr/lib/systemd/system", true),
-            ("run/systemd/system", false),
-        ] {
-            let runner = Runner::new();
-            write(
-                &runner.path("root").join(place).join("tadoru.service"),
-                "[Unit]\n",
-                0o644,
-            );
-            if enabled {
-                write(&runner.fake("enabled"), "", 0o644);
-            }
-            runner.refuses("foreign", "the unit tadoru.service is there");
-            runner.refuses(
-                "foreign",
-                "an install of tadoru is there, and no test made it",
-            );
-            runner.passes("recover");
-            assert!(!runner.log().contains("systemctl disable"), "{place}");
-        }
-        let runner = Runner::new();
-        runner.file("etc/systemd/system/multi-user.target.wants/tadoru.service");
-        runner.refuses("foreign", "multi-user.target.wants/tadoru.service is there");
-    }
-
-    /// A query that fails is a failure, never an empty answer. Docker that does not list or
-    /// inspect, systemctl, getent, ss, df and buildx that fail each stop the step, and a marked
-    /// install keeps its marker.
-    #[test]
-    fn a_failed_query_is_a_failure_never_an_empty_answer() {
-        for (variable, fail, message) in [
-            (
-                "FAKE_DOCKER_FAIL",
-                "ps",
-                "docker cannot list the containers of the tests",
-            ),
-            (
-                "FAKE_DOCKER_FAIL",
-                "volume-ls",
-                "docker cannot list the volumes of the tests",
-            ),
-            (
-                "FAKE_DOCKER_FAIL",
-                "image-ls",
-                "docker cannot list the images of the tests",
-            ),
-            (
-                "FAKE_DOCKER_FAIL",
-                "inspect",
-                "docker cannot inspect the container c53",
-            ),
-            (
-                "FAKE_FAIL",
-                "systemctl-show",
-                "systemctl cannot show tadoru.service",
-            ),
-            (
-                "FAKE_FAIL",
-                "getent",
-                "getent cannot read the passwd database",
-            ),
-        ] {
-            let mut runner = Runner::new();
-            runner.container("c53", "tadoru-53", true, "");
-            runner.passes("claim");
-            runner.set(variable, fail);
-            runner.refuses("recover", message);
-            assert!(runner.exists("etc/tadoru-packaging-test"), "{fail}");
-            assert!(!runner.log().contains("recover: nothing"), "{fail}");
-        }
-        for (variable, fail, args, message) in [
-            (
-                "FAKE_DOCKER_FAIL",
-                "inspect",
-                "foreign",
-                "docker cannot inspect the container tadoru",
-            ),
-            (
-                "FAKE_FAIL",
-                "systemctl-show",
-                "foreign",
-                "systemctl cannot show tadoru.service",
-            ),
-            (
-                "FAKE_FAIL",
-                "getent",
-                "foreign",
-                "getent cannot read the passwd database",
-            ),
-            (
-                "FAKE_FAIL",
-                "ss",
-                "ports 53",
-                "ss cannot list the listeners",
-            ),
-            ("FAKE_FAIL", "df", "disk 1 /tmp", "df cannot read /tmp"),
-            (
-                "FAKE_DOCKER_FAIL",
-                "buildx-ls",
-                "builders tadoru-release- x",
-                "docker cannot list its builders",
-            ),
-            (
-                "FAKE_DOCKER_FAIL",
-                "buildx-inspect",
-                "builders tadoru-release- x",
-                "docker cannot inspect the builder",
-            ),
-        ] {
-            let mut runner = Runner::new();
-            write(
-                &runner.fake("docker/builders"),
-                "tadoru-release-1-1\n",
-                0o644,
-            );
-            runner.set("FAKE_DF_KB", "100000000");
-            runner.set(variable, fail);
-            runner.refuses(args, message);
-        }
-    }
-
-    /// A listener on the loopback or a wildcard holds the port, over UDP and TCP. The address of
-    /// systemd-resolved does not.
-    #[test]
-    fn ports_refuses_a_listener_on_the_loopback_or_a_wildcard() {
-        for protocol in ["udp", "tcp"] {
-            for address in ["127.0.0.1", "0.0.0.0", "*", "[::]", "0.0.0.0%lo"] {
-                let runner = Runner::new();
-                let line = format!("UNCONN 0 0 {address}:53 0.0.0.0:*\n");
-                write(&runner.fake(&format!("ss-{protocol}")), &line, 0o644);
-                runner.refuses("ports 5300 53", "holds port 53");
-            }
-            let runner = Runner::new();
-            let line =
-                "UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:*\nUNCONN 0 0 127.0.0.1:5353 0.0.0.0:*\n";
-            write(&runner.fake(&format!("ss-{protocol}")), line, 0o644);
-            runner.passes("ports 53");
-        }
-    }
-
-    /// `emulation` needs the entry of QEMU, enabled, with the flag F, and an arm64 container that
-    /// says `aarch64`.
-    #[test]
-    fn emulation_needs_qemu_with_the_flag_f() {
-        let entry = "root/proc/sys/fs/binfmt_misc/qemu-aarch64";
-        let good = "enabled\ninterpreter /usr/bin/qemu-aarch64\nflags: POCF\n";
-        for (text, machine, message) in [
-            (None, "aarch64", "there is no"),
-            (
-                Some("disabled\nflags: POCF\n"),
-                "aarch64",
-                "qemu-aarch64 is not enabled",
-            ),
-            (Some("enabled\nflags: POC\n"), "aarch64", "without F"),
-            (Some(good), "x86_64", "an arm64 container says 'x86_64'"),
-        ] {
-            let mut runner = Runner::new();
-            if let Some(text) = text {
-                write(&runner.path(entry), text, 0o644);
-            }
-            runner.set("FAKE_UNAME", machine);
-            runner.refuses("emulation debian:bullseye", message);
-            runner.refuses(
-                "emulation debian:bullseye",
-                "this runner cannot run arm64 programs",
-            );
-        }
-        let mut runner = Runner::new();
-        write(&runner.path(entry), good, 0o644);
-        runner.set("FAKE_UNAME", "aarch64");
-        runner.passes("emulation debian:bullseye");
-        assert!(runner.log().contains(
-            "docker run --rm --label org.tadoru.test=1.1.test --platform linux/arm64 debian:bullseye uname -m"
-        ));
-    }
-
-    /// `host` needs sudo without a password, systemd as PID 1, and a running system.
-    #[test]
-    fn host_needs_sudo_and_a_running_systemd() {
-        let runner = Runner::new();
-        runner.passes("host");
-        write(&runner.fake("system"), "degraded\n", 0o644);
-        runner.passes("host");
-        for (file, text, message) in [
-            ("nosudo", "", "no sudo without a password"),
-            ("pid1", "init\n", "PID 1 is 'init', not systemd"),
-            ("system", "starting\n", "systemd is 'starting'"),
-        ] {
-            let runner = Runner::new();
-            write(&runner.fake(file), text, 0o644);
-            runner.refuses("host", message);
-        }
-    }
-
-    /// The build of the helper takes no target, compiler, flag, wrapper or target directory from
-    /// the runner, and builds for the host that rustc names. `cargo-config` refuses a cargo
-    /// configuration of the runner and passes the one of the checkout.
-    #[test]
-    fn the_helper_build_takes_no_inherited_target_or_compiler() {
-        let (_, plan) = super::jobs(&super::release_workflow())
-            .into_iter()
-            .find(|(name, _)| name == "plan")
-            .expect("release.yml has a job plan");
-        let step = super::steps(&plan)
-            .into_iter()
-            .find(|step| step.starts_with("name: Build the helper"))
-            .expect("the build of the helper");
-        let script = super::publish_job::script(&step);
-        let mut runner = Runner::new();
-        // The build runs with an empty environment, so the fakes log to a path of their own.
-        let file = runner.fake("log").display().to_string();
-        let log = format!("echo \"$0 $*\" >> '{file}'\nenv | sed 's/^/env /' >> '{file}'\n");
-        write(
-            &runner.path("bin/cargo"),
-            &format!("#!/bin/sh\n{log}"),
-            0o755,
-        );
-        let host = "printf 'rustc 1.100.0\\nhost: x86_64-unknown-linux-gnu\\n'\n";
-        write(
-            &runner.path("bin/rustc"),
-            &format!("#!/bin/sh\n{log}{host}"),
-            0o755,
-        );
-        let env = runner.path("github-env").display().to_string();
-        let output = runner.path("github-output").display().to_string();
-        for (name, value) in [
-            ("CHANNEL", "1.100.0"),
-            ("GITHUB_ENV", env.as_str()),
-            ("GITHUB_OUTPUT", output.as_str()),
-            ("CARGO_BUILD_TARGET", "wasm32-unknown-unknown"),
-            ("RUSTC", "/elsewhere/rustc"),
-            ("RUSTFLAGS", "-Cpanic=abort"),
-            ("RUSTC_WRAPPER", "/elsewhere/wrapper"),
-            ("CARGO_TARGET_DIR", "/elsewhere/target"),
-        ] {
-            runner.set(name, value);
-        }
-        assert!(runner.shell_of("bash", &script).status.success());
-        let said = runner.log();
-        let calls: Vec<&str> = said
-            .lines()
-            .filter(|line| !line.starts_with("env "))
-            .collect();
-        assert_eq!(calls.len(), 2, "{said}");
-        assert!(calls[0].ends_with("rustc -vV"), "{said}");
-        assert!(
-            calls[1].ends_with(
-                "cargo build --release --locked -p xtask --target x86_64-unknown-linux-gnu"
-            ),
-            "{said}"
-        );
-        for name in [
-            "CARGO_BUILD_TARGET",
-            "RUSTC=",
-            "RUSTFLAGS",
-            "RUSTC_WRAPPER",
-            "CARGO_TARGET_DIR",
-        ] {
-            assert!(
-                !said.contains(&format!("env {name}")),
-                "{name} reaches cargo"
-            );
-        }
-        assert!(said.contains("env RUSTUP_TOOLCHAIN=1.100.0\n"));
-        let written = std::fs::read_to_string(runner.path("github-env")).expect("GITHUB_ENV");
-        assert_eq!(
-            written,
-            "HELPER_BUILT=target/x86_64-unknown-linux-gnu/release/xtask\n"
-        );
-
-        let mut runner = Runner::new();
-        let top = runner.path("a/b/checkout");
-        write(&top.join(".cargo/config.toml"), "[alias]\n", 0o644);
-        let home = runner.path("cargo-home");
-        std::fs::create_dir_all(&home).expect("a cargo home");
-        runner.set("CARGO_HOME", &home.display().to_string());
-        let check = format!("cargo-config {}", top.display());
-        runner.passes(&check);
-        for file in [
-            "cargo-home/config",
-            "cargo-home/config.toml",
-            "a/.cargo/config.toml",
-        ] {
-            write(&runner.path(file), "[build]\n", 0o644);
-            runner.refuses(&check, "is a cargo configuration outside the checkout");
-            std::fs::remove_file(runner.path(file)).expect("gone");
-        }
-        runner.passes(&check);
-    }
-
-    /// The old builders of the release go. The current one, a node and the others stay.
-    #[test]
-    fn builders_removes_the_old_builders_of_the_release() {
-        let runner = Runner::new();
-        let all = "default\ntadoru-release-1-1\ntadoru-release-2-1\nother\n";
-        write(&runner.fake("docker/builders"), all, 0o644);
-        write(
-            &runner.fake("docker/nodes"),
-            " \\_ tadoru-release-2-10\n",
-            0o644,
-        );
-        runner.passes("builders tadoru-release- tadoru-release-2-1");
-        let left = std::fs::read_to_string(runner.fake("docker/builders")).expect("builders");
-        assert_eq!(left, "default\ntadoru-release-2-1\nother\n");
-    }
-
-    /// `disk` passes at its floor and refuses below it, and names the caches. `tools` names each
-    /// missing tool.
-    #[test]
-    fn disk_refuses_below_its_floor() {
-        let gb = 1024 * 1024;
-        let mut runner = Runner::new();
-        runner.set("FAKE_DF_KB", &(20 * gb).to_string());
-        runner.passes("disk 20 /var/lib/docker /tmp");
-        let mut runner = Runner::new();
-        runner.set("FAKE_DF_KB", &(20 * gb - 1).to_string());
-        runner.refuses(
-            "disk 20 /var/lib/docker",
-            "has 19 GB free, and this job needs 20 GB",
-        );
-        runner.refuses("disk 20 /var/lib/docker", "docker builder prune");
-        runner.passes("tools docker sh");
-        runner.refuses(
-            "tools docker no-such-tool",
-            "no-such-tool is missing on this runner",
-        );
-    }
-
-    /// The marker of a disposable host and the small tmpfs of `root-tests`, left by a job that was
-    /// killed, go at the next recovery. The record comes before the marker, and the tmpfs has a
-    /// fixed mount point that belongs to the user of the job.
-    #[test]
-    fn a_killed_root_test_leaves_no_marker_and_no_tmpfs() {
-        let runner = Runner::new();
-        write(&runner.path("root/proc/self/mounts"), "", 0o644);
-        runner.passes("disposable");
-        assert!(runner.exists("etc/tadoru-disposable-test-host"));
-        assert!(runner.exists("var/lib/tadoru-root-tests/disposable-test-host"));
-        let small = runner.passes("tmpfs 96");
-        let at = runner.path("root/var/lib/tadoru-root-tests/small-tmpfs");
-        assert_eq!(small.trim(), at.to_str().expect("a path"));
-        let mounts = std::fs::read_to_string(runner.path("root/proc/self/mounts")).expect("mounts");
-        assert!(mounts.contains(&format!(" {} tmpfs rw,size=96m ", at.display())));
-        runner.refuses("tmpfs 96", "a tmpfs is mounted on");
-        runner.refuses("disposable", "is there, and no test made it");
-
-        // The job is killed here. The next job recovers both.
-        runner.passes("recover");
-        assert!(!runner.exists("etc/tadoru-disposable-test-host"));
-        assert!(!runner.exists("var/lib/tadoru-root-tests"));
-        let mounts = std::fs::read_to_string(runner.path("root/proc/self/mounts")).expect("mounts");
-        assert!(mounts.is_empty(), "{mounts}");
-        runner.passes("recover");
-
-        // Killed between the record and the marker: the record goes.
-        let runner = Runner::new();
-        write(&runner.path("root/proc/self/mounts"), "", 0o644);
-        runner.file("var/lib/tadoru-root-tests/disposable-test-host");
-        runner.passes("recover");
-        assert!(!runner.exists("var/lib/tadoru-root-tests"));
-
-        runner.refuses("tmpfs 9x", "'9x' is not a number of MB");
-    }
-
-    /// A marker of a disposable host with no record is not a test's. `disposable` refuses it, and
-    /// `recover` leaves it.
-    #[test]
-    fn a_marker_of_a_disposable_host_that_no_test_made_stays() {
-        let runner = Runner::new();
-        runner.file("etc/tadoru-disposable-test-host");
-        runner.refuses(
-            "disposable",
-            "/etc/tadoru-disposable-test-host is there, and no test made it",
-        );
-        runner.passes("recover");
-        assert!(runner.exists("etc/tadoru-disposable-test-host"));
-
-        // With the directory of the root tests there and no record, the marker stays too.
-        write(&runner.path("root/proc/self/mounts"), "", 0o644);
-        std::fs::create_dir_all(runner.path("root/var/lib/tadoru-root-tests")).expect("a dir");
-        runner.passes("recover");
-        assert!(runner.exists("etc/tadoru-disposable-test-host"));
-        assert!(!runner.exists("var/lib/tadoru-root-tests"));
-    }
-
-    /// A tmpfs that does not unmount fails the recovery, and the marker still goes first. A table
-    /// of mounts that does not read, a file that no test made in the directory of the root tests,
-    /// and a job without sudo fail it too.
-    #[test]
-    fn a_tmpfs_that_stays_mounted_fails_the_recovery() {
-        let mut runner = Runner::new();
-        write(&runner.path("root/proc/self/mounts"), "", 0o644);
-        runner.passes("disposable");
-        runner.passes("tmpfs 96");
-        runner.set("FAKE_FAIL", "umount");
-        runner.refuses("recover", "stays mounted");
-        assert!(!runner.exists("etc/tadoru-disposable-test-host"));
-        assert!(runner.exists("var/lib/tadoru-root-tests/small-tmpfs"));
-        runner.vars.clear();
-        runner.passes("recover");
-        assert!(!runner.exists("var/lib/tadoru-root-tests"));
-
-        // A file system that no test made, on the mount point: recovery leaves it mounted.
-        let runner = Runner::new();
-        let at = runner.path("root/var/lib/tadoru-root-tests/small-tmpfs");
-        std::fs::create_dir_all(&at).expect("a dir");
-        write(
-            &runner.path("root/proc/self/mounts"),
-            &format!("/dev/mapper/foreign-data {} ext4 rw 0 0\n", at.display()),
-            0o644,
-        );
-        runner.refuses("recover", "a file system that no test made is mounted on");
-        let mounts = std::fs::read_to_string(runner.path("root/proc/self/mounts")).expect("mounts");
-        assert!(mounts.contains("/dev/mapper/foreign-data"), "{mounts}");
-
-        let runner = Runner::new();
-        runner.file("var/lib/tadoru-root-tests/disposable-test-host");
-        runner.refuses("recover", "the table of mounts cannot be read");
-
-        let runner = Runner::new();
-        write(&runner.path("root/proc/self/mounts"), "", 0o644);
-        runner.file("var/lib/tadoru-root-tests/other");
-        runner.refuses("recover", "holds a file that no test made");
-        assert!(runner.exists("var/lib/tadoru-root-tests/other"));
-
-        let runner = Runner::new();
-        write(&runner.path("root/proc/self/mounts"), "", 0o644);
-        runner.passes("disposable");
-        write(&runner.fake("nosudo"), "", 0o644);
-        runner.refuses(
-            "recover",
-            "what the root tests left is there, and this job has no sudo to remove it",
-        );
-        assert!(runner.exists("etc/tadoru-disposable-test-host"));
-    }
-
-    /// A test that a cancel killed leaves its servers in the unit of the root tests, and they keep
-    /// the tmpfs busy. The recovery stops that unit by its name, and waits until it is gone, before
-    /// it unmounts the tmpfs. It stops no unit that is not loaded, and resets one that failed, so
-    /// the next test can use the name.
-    #[test]
-    fn the_recovery_stops_the_root_tests_before_it_unmounts_their_tmpfs() {
-        let runner = Runner::new();
-        write(&runner.path("root/proc/self/mounts"), "", 0o644);
-        runner.passes("disposable");
-        runner.passes("tmpfs 96");
-        write(&runner.fake("scope"), "active\n", 0o644);
-        runner.passes("recover");
-        let log = runner.log();
-        let stop = log
-            .find("systemctl stop tadoru-root-tests.scope")
-            .unwrap_or_else(|| panic!("the recovery does not stop the tests: {log}"));
-        let umount = log
-            .find("umount ")
-            .unwrap_or_else(|| panic!("the recovery does not unmount: {log}"));
-        assert!(stop < umount, "the recovery unmounts first: {log}");
-        assert!(!runner.fake("scope").exists());
-        assert!(!runner.exists("var/lib/tadoru-root-tests"));
-
-        // A unit that does not stop fails the recovery, and the tmpfs stays for the next one. The
-        // marker goes all the same.
-        let runner = Runner::new();
-        write(&runner.path("root/proc/self/mounts"), "", 0o644);
-        runner.passes("disposable");
-        runner.passes("tmpfs 96");
-        write(&runner.fake("scope"), "active\n", 0o644);
-        write(&runner.fake("scope-stays"), "", 0o644);
-        runner.refuses(
-            "recover",
-            "the unit tadoru-root-tests.scope still runs. Stop it by hand",
-        );
-        assert!(!runner.log().contains("umount "), "{}", runner.log());
-        assert!(!runner.exists("etc/tadoru-disposable-test-host"));
-        assert!(runner.exists("var/lib/tadoru-root-tests/small-tmpfs"));
-        std::fs::remove_file(runner.fake("scope-stays")).expect("the file");
-        runner.passes("recover");
-        assert!(!runner.exists("var/lib/tadoru-root-tests"));
-
-        // No unit: no stop. A failed unit: a reset.
-        let runner = Runner::new();
-        write(&runner.path("root/proc/self/mounts"), "", 0o644);
-        runner.passes("disposable");
-        runner.passes("recover");
-        assert!(!runner.log().contains("systemctl stop"), "{}", runner.log());
-        runner.passes("disposable");
-        write(&runner.fake("scope"), "failed\n", 0o644);
-        runner.passes("recover");
-        assert!(
-            runner
-                .log()
-                .contains("systemctl reset-failed tadoru-root-tests.scope"),
-            "{}",
-            runner.log()
-        );
-        assert!(!runner.fake("scope").exists());
-    }
-
-    /// A symbolic link, or an object of another type, at a path of the root tests is not a test's.
-    /// `disposable`, `tmpfs` and the recovery refuse it, and leave it and what it points to as they
-    /// are. So does a directory /etc or /var/lib that does not belong to root. The size of the
-    /// tmpfs is from 1 to 1024 MB, since 0 is a tmpfs with no limit.
-    #[test]
-    fn the_paths_of_the_root_tests_refuse_links_and_other_types() {
-        let elsewhere = |runner: &Runner| runner.path("elsewhere");
-        let link = |runner: &Runner, to: &Path, at: &str| {
-            let at = runner.path("root").join(at);
-            std::fs::create_dir_all(at.parent().expect("a directory")).expect("the directory");
-            std::os::unix::fs::symlink(to, at).expect("a link");
-        };
-
-        // A marker that is a link to nothing: the target is never made.
-        let runner = Runner::new();
-        link(
-            &runner,
-            &elsewhere(&runner),
-            "etc/tadoru-disposable-test-host",
-        );
-        runner.refuses(
-            "disposable",
-            "/etc/tadoru-disposable-test-host is a symbolic link, and no test made it",
-        );
-        assert!(!elsewhere(&runner).exists());
-
-        // The directory of the root tests as a link: nothing goes in it, nothing is mounted, and
-        // the recovery leaves it.
-        let runner = Runner::new();
-        write(&runner.path("root/proc/self/mounts"), "", 0o644);
-        std::fs::create_dir_all(elsewhere(&runner)).expect("a dir");
-        link(&runner, &elsewhere(&runner), "var/lib/tadoru-root-tests");
-        for args in ["disposable", "tmpfs 96", "recover"] {
-            runner.refuses(args, "/var/lib/tadoru-root-tests is a symbolic link");
-        }
-        assert_eq!(
-            std::fs::read_dir(elsewhere(&runner))
-                .expect("the dir")
-                .count(),
-            0
-        );
-        assert!(!runner.log().contains("mount "), "{}", runner.log());
-        assert!(runner.path("root/var/lib/tadoru-root-tests").is_symlink());
-
-        // The mount point as a link.
-        let runner = Runner::new();
-        write(&runner.path("root/proc/self/mounts"), "", 0o644);
-        std::fs::create_dir_all(elsewhere(&runner)).expect("a dir");
-        link(
-            &runner,
-            &elsewhere(&runner),
-            "var/lib/tadoru-root-tests/small-tmpfs",
-        );
-        runner.refuses("tmpfs 96", "small-tmpfs is a symbolic link");
-        runner.refuses("recover", "small-tmpfs is a symbolic link");
-        assert!(!runner.log().contains("mount "), "{}", runner.log());
-
-        // A record that is a directory does not stand for a test.
-        let runner = Runner::new();
-        write(&runner.path("root/proc/self/mounts"), "", 0o644);
-        runner.file("etc/tadoru-disposable-test-host");
-        std::fs::create_dir_all(runner.path("root/var/lib/tadoru-root-tests/disposable-test-host"))
-            .expect("a dir");
-        runner.refuses("recover", "disposable-test-host is not a file");
-        assert!(runner.exists("etc/tadoru-disposable-test-host"));
-
-        // /etc of another owner than root.
-        let mut runner = Runner::new();
-        runner.set("TADORU_RUNNER_OWNER", &(runner.owner() + 1).to_string());
-        runner.refuses("disposable", "/etc does not belong to root");
-        assert!(!runner.exists("var/lib/tadoru-root-tests"));
-
-        let runner = Runner::new();
-        write(&runner.path("root/proc/self/mounts"), "", 0o644);
-        for size in ["0", "1025", "99999999999999999999"] {
-            runner.refuses(&format!("tmpfs {size}"), "is not from 1 to 1024 MB");
-        }
-        runner.passes("tmpfs 1024");
-    }
+    assert!(said.contains("env RUSTUP_TOOLCHAIN=1.100.0\n"));
+    let written = std::fs::read_to_string(&env).expect("GITHUB_ENV");
+    assert_eq!(
+        written,
+        "HELPER_BUILT=target/x86_64-unknown-linux-gnu/release/xtask\n"
+    );
 }

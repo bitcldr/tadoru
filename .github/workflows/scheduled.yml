@@ -6,29 +6,17 @@ name: Scheduled checks
 # Sunday adds the benchmark harness, the comparison with BIND, the test at the bound of a config
 # root and the test of the lookups of a named forwarder.
 #
-# Every job runs on the self-hosted runner, so a night costs no hosted minute. The runner runs one
-# job at a time. So the jobs form one chain: each job needs the one before it, and only one job of
-# the night waits for the runner at a time. Each job runs even where the one before it failed
-# (`!cancelled()`), so a failure hides no other suite. Each job of this file runs only for `main`.
-# That guard is in the copy of this file on each branch, so a branch can remove it. What keeps the
-# code of other people off the runner is one collaborator and no workflow for a pull request from a
-# fork, as `.github/workflows/README.md` says.
+# Every job runs on a hosted runner of its own, so the jobs run side by side, and a failure of one
+# hides no other. No job reads a file of another. Each job of this file runs only for `main`. That
+# guard is in the copy of this file on each branch, so a branch can remove it. It is not a security
+# control.
 #
-# A release or a CI run that comes in the night waits. Each of its jobs waits for the night job that
-# runs now, and the next night job can take the runner before each of its jobs. A release has seven
-# jobs (plan, build, image, unit, oldest-libc, arm64-emulated, publish), and the runner runs them one
-# at a time. So a release can wait for a night job before each of the seven, and a CI run for one
-# night job before each of its jobs. A night job has a limit of 30 to 100 minutes. In the worst
-# case, a release waits until the night ends. The night starts at 03:00 UTC, and the times below
-# say how long it takes.
-#
-# The times on runner01 are estimates: the advisories about 10 minutes (cargo-deny builds cold, then reads each lock), the
-# lists about 10 minutes, the forwarders 8, the root tests
-# 45, the smoke fuzz one job for each crate with a fuzz workspace, 4 to 8 minutes each where the
-# cache holds the build, the rotation 4 jobs of 45 to 90 (not measured: each can build three fuzz
-# workspaces cold). On Sunday the harness 15, the comparison 20, the bound 10 and the lookups 10.
-# Most nights the builds of the fuzz start cold, because nightly moves each day, so the smoke fuzz can
-# take longer. A night takes about 5 hours from 03:00 UTC, and Sunday about 6.
+# The times are estimates, not measured on hosted runners yet: the advisories about 10 minutes
+# (cargo-deny builds cold, then reads each lock), the lists about 10, the forwarders 8, the root
+# tests 45, the smoke fuzz one job for each crate with a fuzz workspace, 4 to 8 minutes each where
+# the cache holds the build, and the rotation 4 jobs of 45 to 120. On Sunday the harness 15, the
+# comparison 20, the bound 10 and the lookups 10. Most nights the builds of the fuzz start cold,
+# because nightly moves each day, so the smoke fuzz can take longer.
 on:
   schedule:
     # Monday to Saturday: the daily suites.
@@ -72,12 +60,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # runner01 has 8 cores and 16 GB, as `ci.yml` says.
-  CARGO_BUILD_JOBS: "6"
 
-# One run at a time on the one runner. A running run is never cancelled. A newer run replaces a run
-# that still waits, so the runs do not pile up while the runner is off: the newest checks the newest
-# commit. Only a run of `main` joins the group. A run of another branch runs no job, and has a group
+# One run at a time. A running run is never cancelled. A newer run replaces a run that still waits,
+# so the runs do not pile up: the newest checks the newest commit. Only a run of `main` joins the
+# group. A run of another branch runs no job, and has a group
 # of its own, so it cannot replace a run of `main` that waits.
 concurrency:
   group: ${{ github.ref == 'refs/heads/main' && 'scheduled' || format('scheduled-{0}', github.run_id) }}
@@ -86,26 +72,19 @@ concurrency:
 jobs:
   # The advisories of the RustSec database over each Cargo.lock, the root one and one of each fuzz
   # workspace, as the job `advisories` of `ci.yml` reads
-  # them on each push. A new advisory arrives with no push, so this reads them each night. First of
-  # the chain, because it is the shortest job. The pin of cargo-deny is the one of `ci.yml`.
+  # them on each push. A new advisory arrives with no push, so this reads them each night. The pin of
+  # cargo-deny is the one of `ci.yml`.
   advisories:
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'advisories') }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'advisories') }}
     name: read the advisories
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Check the tools
-        run: |
-          set -euo pipefail
-          packaging/runner.sh tools git rustup
-          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE"
-
-      # The runner sets `RUSTUP_TOOLCHAIN`, which wins over `rust-toolchain.toml`. So each Rust job
-      # reads the channel from the file, as the jobs of `ci.yml` do.
+      # The channel of `rust-toolchain.toml`, as the jobs of `ci.yml` install it.
       - name: Install the toolchain
         run: |
           set -euo pipefail
@@ -141,24 +120,16 @@ jobs:
           exit "$status"
 
   real-lists:
-    needs: advisories
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'blocklists') }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'blocklists') }}
     name: read the published lists
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Check the tools
-        run: |
-          set -euo pipefail
-          packaging/runner.sh tools curl rustup
-          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE"
-
-      # The runner sets `RUSTUP_TOOLCHAIN`, which wins over `rust-toolchain.toml`. So each Rust job
-      # reads the channel from the file, as the jobs of `ci.yml` do.
+      # The channel of `rust-toolchain.toml`, as the jobs of `ci.yml` install it.
       - name: Install the toolchain
         run: |
           set -euo pipefail
@@ -217,21 +188,14 @@ jobs:
           grep -q "1 passed" catalog.log
 
   forwarders:
-    needs: real-lists
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'forwarders') }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'forwarders') }}
     name: ask the public forwarders
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Check the tools
-        run: |
-          set -euo pipefail
-          packaging/runner.sh tools rustup
-          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE"
 
       - name: Install the toolchain
         run: |
@@ -249,52 +213,27 @@ jobs:
   # The three tests of the query log in memory that need root: the test of the packaged service and
   # the two tests on a small tmpfs. The job builds the binary from the source of the commit,
   # installs the service on the runner with packaging/install.sh, and moves its listener to port 53.
-  # The runner is a dedicated machine that the maintainer can rebuild (the maintainer, 2026-11-20).
-  # The steps of the tests are those of the job `unit` of packaging.yml at 5781bd295, lines 633-726,
-  # less the condition of a release call, and with python3 for jq, which the runner lacks.
-  #
-  # The recovery of packaging/runner.sh comes first, before any other check, and again last,
-  # whatever happened. The marker of a test install comes right before the installer, after a
-  # second check for an install that no test made. The service test needs the marker of a
-  # disposable host. `runner.sh disposable` records that a test made it, and makes it in the step of
-  # that test. The small tmpfs has a fixed mount point. So where the runner is killed, the recovery
-  # at the start of the next job that tests on the runner removes the marker and the tmpfs. Until
-  # then they stay. No job of a release makes the marker.
-  #
-  # Each test runs in the transient unit tadoru-root-tests.scope, with every process that it starts.
-  # A cancel or a timeout can kill a test before it stops its servers, and a server on the tmpfs
-  # keeps the tmpfs busy. The recovery stops that unit by its name before it unmounts the tmpfs, so
-  # it stops those servers too, and no other process. `--scope`, not a service with `--wait
-  # --pipe`: in a scope, systemd-run runs the test itself, in the process of the step. So its
-  # output, its exit status, its directory and its environment are those of the step, and a cancel
-  # reaches it through sudo, as before. A service runs under PID 1 and goes on where the step is
-  # cancelled. `--collect` frees the name of a unit that failed, so the next test can use it.
+  # A hosted runner is a machine of this job alone, and it goes with the job, so it is a disposable
+  # host: the service test may change it. No job of a release makes the marker of such a host.
   root-tests:
-    needs: forwarders
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'root-tests') }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'root-tests') }}
     name: the query log in memory, as root
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     # The release build about 15 minutes, the build of the tests 10, the service test 10 and the
     # tmpfs tests 8.
     timeout-minutes: 75
-    env:
-      TEST_LABEL: org.tadoru.test=${{ github.run_id }}.${{ github.run_attempt }}.root-tests
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # The recovery first: a killed run of this job can leave the marker of a disposable host.
-      - name: Check the runner
+      # The image of the runner may lack dig. It comes from the archive of Ubuntu.
+      - name: Install dig
         run: |
-          set -euo pipefail
-          packaging/runner.sh recover
-          packaging/runner.sh tools docker systemctl systemd-analyze journalctl install getent stat
-          packaging/runner.sh tools dig ss awk python3 rustup timeout mount umount systemd-run
-          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
-          packaging/runner.sh foreign
-          packaging/runner.sh host
-          packaging/runner.sh ports 53 5300
+          command -v dig >/dev/null || {
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends dnsutils
+          }
 
       - name: Install the toolchain
         run: |
@@ -311,14 +250,8 @@ jobs:
           TADORU_COMMIT="$(git rev-parse --short HEAD)" SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
             cargo build --release --bin tadoru
 
-      # The marker comes first, so a recovery knows that a test made the install. The check for an
-      # install that no test made runs again right before it, because the build took minutes.
       - name: Install it
-        run: |
-          set -euo pipefail
-          packaging/runner.sh foreign
-          packaging/runner.sh claim
-          sudo packaging/install.sh --binary target/release/tadoru
+        run: sudo packaging/install.sh --binary target/release/tadoru
 
       - name: Start the service
         run: |
@@ -378,7 +311,8 @@ jobs:
           done
 
       # The service runs with the listener that the port 53 step set. The test stops it, changes
-      # its files, and puts them back, and it starts the service again. It needs the marker.
+      # its files, and puts them back, and it starts the service again. It needs the marker of a
+      # disposable host, which this step makes.
       #
       # The test refuses a store on the disk that holds counts, and the queries of the steps above
       # wrote some. So the step first stops the service and removes the store (the state root of
@@ -402,9 +336,8 @@ jobs:
             sudo journalctl -u tadoru --no-pager -n 50
             exit 1
           }
-          packaging/runner.sh disposable
-          sudo TADORU_TEST_SYSTEMD=127.0.0.1:53 systemd-run --scope --unit=tadoru-root-tests --collect \
-            -- timeout 540 "$TEST_BIN_service_memory" --ignored \
+          sudo touch /etc/tadoru-disposable-test-host
+          sudo TADORU_TEST_SYSTEMD=127.0.0.1:53 timeout 540 "$TEST_BIN_service_memory" --ignored \
             2>&1 | tee "$RUNNER_TEMP/service_memory.log"
           grep -qE '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/service_memory.log" || {
             echo "the service test did not run and pass as one test" >&2
@@ -413,7 +346,6 @@ jobs:
 
       # Two tests that fill or refuse a small tmpfs. They need root only for the mount: the
       # directory is the runner's, and the tests run as the runner, as the head of the test says.
-      # sudo starts the unit, and `--uid` and `--gid` run the tests as the user of the job.
       # `!cancelled()`, so a failure of the service test does not hide these two.
       - name: The query log in memory on a small tmpfs
         if: ${{ !cancelled() && env.TEST_BIN_telemetry_memory != '' }}
@@ -421,10 +353,12 @@ jobs:
         working-directory: tadoru
         run: |
           set -euo pipefail
-          small=$("$GITHUB_WORKSPACE/packaging/runner.sh" tmpfs 96)
-          sudo TADORU_TEST_SMALL_TMPFS="$small" systemd-run --scope --unit=tadoru-root-tests --collect \
-            --uid="$(id -u)" --gid="$(id -g)" \
-            -- timeout 420 "$TEST_BIN_telemetry_memory" --ignored --test-threads=1 \
+          small="$RUNNER_TEMP/small-tmpfs"
+          mkdir -p "$small"
+          sudo mount -t tmpfs -o size=96m tadoru-test-tmpfs "$small"
+          sudo chown "$(id -u):$(id -g)" "$small"
+          TADORU_TEST_SMALL_TMPFS="$small" \
+            timeout 420 "$TEST_BIN_telemetry_memory" --ignored --test-threads=1 \
             a_tmpfs_with_too_little_room_turns_telemetry_off_and_dns_answers \
             dns_answers_while_the_store_in_memory_is_full \
             2>&1 | tee "$RUNNER_TEMP/telemetry_memory.log"
@@ -433,20 +367,10 @@ jobs:
             exit 1
           }
 
-      # After a failure, a cancel or a timeout of a step too. It also removes the marker of a
-      # disposable host, stops the unit of the tests, and unmounts the tmpfs. It fails where the
-      # tmpfs stays mounted. A lost runner skips it, and the first step of the next test job
-      # recovers instead. The runner cannot end a process of root, so this recovery stops the tests
-      # that still run as root.
-      - name: Remove what the test made
-        if: always()
-        run: packaging/runner.sh recover
-
   smoke-fuzz:
-    needs: root-tests
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'smoke-fuzz') }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'smoke-fuzz') }}
     name: smoke fuzz ${{ matrix.crate }}
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     # One job per fuzz workspace: it builds the crate once and runs its targets side by side
     # (the maintainer, 2026-11-13). `-max_total_time` bounds the search, not a single input, so
     # `-timeout` below bounds an input that hangs. The limit covers a cold cache: the install of
@@ -455,9 +379,6 @@ jobs:
     strategy:
       # One crate failing is worth knowing about on its own, so let the rest finish.
       fail-fast: false
-      # One job at a time, so a job of a release that comes in waits for one crate, not for all
-      # of them.
-      max-parallel: 1
       matrix:
         include:
           - crate: dns-proto
@@ -525,16 +446,15 @@ jobs:
         with:
           persist-credentials: false
 
-      # The runner sets `RUSTUP_TOOLCHAIN`, which wins over a `+nightly` that a command leaves
-      # out, as `cargo install` does. So nightly becomes the toolchain of every later step.
-      # The sanitizer builds of a fuzz workspace take many gigabytes, as the builds of the other jobs
-      # do.
-      - name: Check the tools
+      # A hosted runner has about 14 GB free, and a sanitizer build of a fuzz workspace takes
+      # several gigabytes, so drop what this job never uses.
+      - name: Free disk space
         run: |
-          set -euo pipefail
-          packaging/runner.sh tools rustup nproc awk xargs
-          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE"
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup /usr/share/swift
+          df -h /
 
+      # Nightly becomes the toolchain of every later step.
       - name: Install nightly
         run: |
           rustup toolchain install nightly
@@ -544,18 +464,13 @@ jobs:
       # reads it and saves nothing, so the 10 GB of the repository hold one copy. The key holds the
       # version of nightly, which moves each day. So this job restores the cache only where no new
       # nightly came out since the last push, and most nights it builds cold.
-      # `cache-bin: false` on every use on the self-hosted runner. By default the action removes, when it saves a
-      # cache, each file that was in `~/.cargo/bin` when it started. On a runner that keeps its home between jobs,
-      # that deletes `rustup` itself, and every later job fails with `rustup: command not found`.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cache-bin: false
           workspaces: crates/${{ matrix.crate }}/fuzz
           shared-key: fuzz-${{ matrix.crate }}
           save-if: false
 
-      # An exact version, so the night builds no newer release of crates.io on the runner of the
-      # releases.
+      # An exact version, so the night builds no newer release of crates.io.
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --version 0.13.2 --locked
 
@@ -577,9 +492,9 @@ jobs:
           cargo +nightly fuzz build
 
       # A minute is not a search. It finds what a mutation finds quickly. The search is the
-      # rotation below. The targets run side by side: at most half as many at once as the host has
-      # cores, and at most one for each 2.5 GB of free memory, because libFuzzer lets each one grow
-      # to 2 GB. `FUZZ_JOBS` sets the number by hand.
+      # rotation below. The targets run side by side: at most as many at once as the host has
+      # cores, since the runner is this job's alone, and at most one for each 2.5 GB of free memory,
+      # because libFuzzer lets each one grow to 2 GB. `FUZZ_JOBS` sets the number by hand.
       - name: Fuzz each target for a minute
         working-directory: crates/${{ matrix.crate }}
         env:
@@ -591,7 +506,7 @@ jobs:
           # tr maps the two characters on purpose.
           # shellcheck disable=SC2020
           mapfile -t targets < <(tr -s ' \n' '\n\n' <<<"$TARGETS" | grep -v '^$')
-          by_cores=$(( $(nproc) / 2 ))
+          by_cores=$(nproc)
           by_memory=$(( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) / 2621440 ))
           limit=${FUZZ_JOBS:-$(( by_cores < by_memory ? by_cores : by_memory ))}
           (( limit >= 1 )) || limit=1
@@ -658,30 +573,28 @@ jobs:
   # where i mod 7 is the number of the day (Sunday 0), so each target has its turn once a week. The
   # day is the day on which GitHub made the run, not the day on which a job starts. So a run that
   # waited for the runner past midnight, and the four parts of one run, all take the same night.
-  # The night splits into four parts, one job each, so a job of a release waits for one part at a
-  # time, not for the whole rotation. A part runs its targets side by side, 30 minutes each.
+  # The night splits into four parts, one job each, side by side. A part runs its targets side by
+  # side, 30 minutes each.
   #
-  # The corpus of each target stays on the runner, in ~/.cache/tadoru-fuzz-corpus/<target>, so each
-  # turn starts where the last one stopped. Not the cache of GitHub: that needs an upload and a
-  # download each night, and it shares 10 GB with the Rust caches of the gate. A directory per
-  # target keeps its corpus when a new target moves the others to another night. After each run,
-  # libFuzzer merges the corpus into a new directory that keeps only the inputs that add coverage,
-  # and that directory takes its place. The job refuses to start while the whole directory holds
-  # more than 4 GB, and it fails where a part ends above that size. So 4 GB is a threshold at the
-  # start of a part, not a cap: a part can grow the corpora past it, and a person clears them by
-  # hand on the runner.
+  # The corpus of each target is in ~/.cache/tadoru-fuzz-corpus/<target>, and the cache of GitHub
+  # keeps it from one turn to the next, so each turn starts where the last one stopped. Each night
+  # and part has a cache of its own, and each run saves a new one, because a cache is never
+  # replaced: the restore takes the newest of its night and part. A target that a change of the list
+  # moved to another night or part starts again from its seeds, and its old corpus goes. After each
+  # run, libFuzzer merges the corpus into a new directory that keeps only the inputs that add
+  # coverage, and that directory takes its place. The job refuses to start where the corpora of its
+  # part hold more than 1 GB, and it fails where it ends above that size. So 1 GB is a threshold at
+  # the start of a part, not a cap: a person then deletes the caches of that night and part.
   fuzz-rotation:
-    needs: smoke-fuzz
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'fuzz-rotation') }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.suite == 'all' || inputs.suite == 'fuzz-rotation') }}
     name: fuzz rotation, part ${{ matrix.part }}
-    runs-on: [self-hosted, Linux, X64]
-    # The builds of up to three fuzz workspaces with no cache, the search, and the merge. These
-    # times are not measured yet: the input fuzz_minutes stops at 45, so the search leaves 55
-    # minutes for the builds and the merges.
-    timeout-minutes: 100
+    runs-on: ubuntu-24.04
+    # The builds of the targets of the part with no cache, the search, and the merge. These times
+    # are not measured yet: the input fuzz_minutes stops at 45, so the search leaves 75 minutes for
+    # the builds and the merges.
+    timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: 1
       matrix:
         part: [1, 2, 3, 4]
     # To read the day of the run from the API of the runs. A private repository needs the scope
@@ -736,7 +649,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          packaging/runner.sh tools curl python3
           curl -fsS --retry 3 --max-time 60 \
             -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
@@ -780,6 +692,16 @@ jobs:
           done
           echo "night $slot, part $PART of $PARTS: ${mine[*]-}"
           echo "targets=${mine[*]-}" >> "$GITHUB_OUTPUT"
+          echo "slot=$slot" >> "$GITHUB_OUTPUT"
+
+      # The corpora of the last turn of this night and part.
+      - name: Restore the corpora
+        if: steps.plan.outputs.targets != ''
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ~/.cache/tadoru-fuzz-corpus
+          key: fuzz-corpus-${{ steps.plan.outputs.slot }}-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-corpus-${{ steps.plan.outputs.slot }}-${{ matrix.part }}-
 
       # A cancel in the swap of a corpus, or a move that failed, can leave the merged corpus in
       # `.new` and the old one in `.old`, with no corpus in place. The merged one is whole once the
@@ -813,19 +735,47 @@ jobs:
             }
           done
 
-      - name: Check the tools
+      # A corpus of a target that is no longer of this part goes, so the cache keeps the targets of
+      # the part alone.
+      - name: Check the corpora
         if: steps.plan.outputs.targets != ''
+        env:
+          TARGETS: ${{ steps.plan.outputs.targets }}
+          NIGHT: ${{ steps.plan.outputs.slot }}
+          PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
-          packaging/runner.sh tools rustup awk du nproc xargs
-          mkdir -p "$HOME/.cache/tadoru-fuzz-corpus"
-          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE" "$HOME/.cache/tadoru-fuzz-corpus"
-          used=$(du -sk "$HOME/.cache/tadoru-fuzz-corpus" | awk '{print $1}')
+          corpora="$HOME/.cache/tadoru-fuzz-corpus"
+          mkdir -p "$corpora"
+          shopt -s nullglob
+          for corpus in "$corpora"/*; do
+            name=${corpus##*/}
+            mine=no
+            for entry in $TARGETS; do
+              if [ "${entry#*:}" = "$name" ]; then
+                mine=yes
+              fi
+            done
+            if [ "$mine" = no ]; then
+              echo "the corpus of $name is not of this part, so it goes"
+              rm -rf "$corpus"
+            fi
+          done
+          used=$(du -sk "$corpora" | awk '{print $1}')
           echo "the corpora hold $((used / 1024)) MB"
-          if [ "$used" -gt $((4 * 1024 * 1024)) ]; then
-            echo "::error::the corpora of the rotation hold more than 4 GB. Clear the largest by hand: du -sh ~/.cache/tadoru-fuzz-corpus/* | sort -h, then rm -rf ~/.cache/tadoru-fuzz-corpus/<target>"
+          if [ "$used" -gt $((1024 * 1024)) ]; then
+            echo "::error::the corpora of night $NIGHT, part $PART hold more than 1 GB. Delete the caches fuzz-corpus-$NIGHT-$PART- of the repository"
             exit 1
           fi
+
+      # A hosted runner has about 14 GB free, and the sanitizer builds of the part take several
+      # gigabytes, so drop what this job never uses.
+      - name: Free disk space
+        if: steps.plan.outputs.targets != ''
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup /usr/share/swift
+          df -h /
 
       - name: Install nightly
         if: steps.plan.outputs.targets != ''
@@ -842,11 +792,13 @@ jobs:
         env:
           TARGETS: ${{ steps.plan.outputs.targets }}
           MINUTES: ${{ inputs.fuzz_minutes || '30' }}
+          NIGHT: ${{ steps.plan.outputs.slot }}
+          PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
           # A free-text field reaches shell arithmetic, so check it first. "0" would mean fuzz
           # until the job is killed, and "08" is not a valid octal literal. Above 45, the search
-          # leaves too little of the 100 minutes of the job for the builds and the merges.
+          # leaves too little of the 120 minutes of the job for the builds and the merges.
           case "$MINUTES" in
             ''|*[!0-9]*) echo "::error::minutes must be a number: $MINUTES"; exit 1 ;;
           esac
@@ -861,12 +813,12 @@ jobs:
           rm -rf "$LOGS"
           mkdir -p "$LOGS"
           read -r -a targets <<<"$TARGETS"
-          # Each workspace builds once, before any search starts, so a build does not take a core
-          # from a fuzzer.
-          for dir in $(printf '%s\n' "${targets[@]}" | cut -d: -f1 | sort -u); do
-            (cd "$dir" && cargo +nightly fuzz build)
+          # Each target of the part builds before any search starts, so a build does not take a
+          # core from a fuzzer.
+          for entry in "${targets[@]}"; do
+            (cd "${entry%%:*}" && cargo +nightly fuzz build "${entry#*:}")
           done
-          by_cores=$(( $(nproc) / 2 ))
+          by_cores=$(nproc)
           by_memory=$(( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) / 2621440 ))
           limit=$(( by_cores < by_memory ? by_cores : by_memory ))
           (( limit >= 1 )) || limit=1
@@ -939,11 +891,20 @@ jobs:
           # to start. So this part says it now.
           used=$(du -sk "$CORPORA" | awk '{print $1}')
           echo "the corpora hold $((used / 1024)) MB"
-          if [ "$used" -gt $((4 * 1024 * 1024)) ]; then
-            echo "::error::the corpora of the rotation now hold more than 4 GB, and the next part will refuse to start. Clear the largest by hand: du -sh ~/.cache/tadoru-fuzz-corpus/* | sort -h, then rm -rf ~/.cache/tadoru-fuzz-corpus/<target>"
+          if [ "$used" -gt $((1024 * 1024)) ]; then
+            echo "::error::the corpora of night $NIGHT, part $PART now hold more than 1 GB, and its next turn will refuse to start. Delete the caches fuzz-corpus-$NIGHT-$PART- of the repository"
             failed=1
           fi
           exit "$failed"
+
+      # Also after a failure or a cancel, so a crash loses nothing that the turn found. A swap that
+      # a cancel cut is put back at the start of the next turn.
+      - name: Save the corpora
+        if: always() && steps.plan.outputs.targets != ''
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ~/.cache/tadoru-fuzz-corpus
+          key: fuzz-corpus-${{ steps.plan.outputs.slot }}-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Keep whatever crashed
         if: failure() || cancelled()
@@ -956,23 +917,26 @@ jobs:
           if-no-files-found: warn
 
   harness:
-    needs: fuzz-rotation
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'bench') }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'bench') }}
     name: the harness runs
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # dnsperf is a package of the one-time setup of the runner. No job installs one.
-      - name: Check the tools
+      # dnsperf and dig of the archive of Ubuntu, where the image of the runner lacks them.
+      - name: Install dnsperf and dig
         run: |
           set -euo pipefail
-          packaging/runner.sh tools dnsperf dig rustup ss
-          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
-          packaging/runner.sh ports 5300
+          missing=()
+          command -v dnsperf >/dev/null || missing+=(dnsperf)
+          command -v dig >/dev/null || missing+=(dnsutils)
+          if [ "${#missing[@]}" -gt 0 ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
           dnsperf -h 2>&1 | head -3 || true
 
       - name: Install the toolchain
@@ -1083,31 +1047,23 @@ jobs:
         run: tail -40 "${RUNNER_TEMP}/bench/under-test.log" || true
 
   differential:
-    needs: harness
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'differential') }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'differential') }}
     name: the answers agree with BIND
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      # `differential/run.sh` puts this label on its container of BIND, so a recovery removes a
-      # container that a killed run left.
-      TEST_LABEL: org.tadoru.test=${{ github.run_id }}.${{ github.run_attempt }}.differential
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       # BIND runs in a container that `differential/run.sh` builds and removes, on ports 5300 and
-      # 5301 of the loopback. The recovery removes a labelled container that an earlier run left,
-      # before the check of the ports. It removes no object without the label.
-      - name: Check the runner
+      # 5301 of the loopback. The image of the runner may lack dig.
+      - name: Install dig
         run: |
-          set -euo pipefail
-          packaging/runner.sh tools dig docker python3 rustup ss
-          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE" /var/lib/docker
-          packaging/runner.sh recover
-          packaging/runner.sh foreign
-          packaging/runner.sh ports 5300 5301
+          command -v dig >/dev/null || {
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends dnsutils
+          }
 
       - name: Install the toolchain
         run: |
@@ -1135,27 +1091,15 @@ jobs:
       - name: Check that BIND keeps the old serial when no NOTIFY tells it of a change
         run: ./differential/run.sh --notify-control
 
-      # After a failure, a cancel or a timeout of a step too.
-      - name: Remove what the test made
-        if: always()
-        run: packaging/runner.sh recover
-
   bounds:
-    needs: differential
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'bounds') }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'bounds') }}
     name: the tests at the bound of a config root
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Check the tools
-        run: |
-          set -euo pipefail
-          packaging/runner.sh tools rustup
-          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE"
 
       - name: Install the toolchain
         run: |
@@ -1172,21 +1116,22 @@ jobs:
         run: cargo test -p config --lib watcher::tests::owed::a_list_near_the_bound_of_the_set_survives_a_stop -- --ignored --exact --nocapture
 
   lookups:
-    needs: bounds
-    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'lookups') }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'lookups') }}
     name: a named forwarder makes no lookup
-    runs-on: [self-hosted, Linux, X64]
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Check the tools
+      # The test runs in a user namespace. The hosted image (Ubuntu 24.04) denies that by default,
+      # as the device tests of `ci.yml` find. A kernel without the key needs no change.
+      - name: Allow user namespaces
         run: |
-          set -euo pipefail
-          packaging/runner.sh tools rustup unshare
-          packaging/runner.sh disk 20 "$GITHUB_WORKSPACE"
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
 
       - name: Install the toolchain
         run: |
@@ -1198,8 +1143,6 @@ jobs:
 
       # The test runs itself again in a user, network and mount namespace of its own, where every
       # lookup of the process reaches a fake DNS server, and checks that a forwarder that a SOCKS5
-      # proxy reaches by its name makes none. A hosted Ubuntu runner needed a sysctl for user
-      # namespaces first. Debian 13 on the runner allows them, and the device tests of `ci.yml`
-      # prove it on each push. No job changes a setting of the kernel of the runner.
+      # proxy reaches by its name makes none.
       - name: A named forwarder makes no lookup
         run: cargo test -p resolver --lib named::a_named_upstream -- --ignored --nocapture

@@ -1,10 +1,10 @@
 name: CI
 
-# The gate. A pull request runs on hosted runners: format, clippy, the Rust tests, the console
-# checks, the workflow lint and the advisories of the dependencies, and no fuzz. A push to main runs
-# the same on the self-hosted runner, and adds the build and replay of each fuzz target and the image
-# from source. `ci passed` is the one status that a release reads. The search of the fuzzers, a minute
-# or 30 of each target, runs at night in scheduled.yml, which reads the advisories each night too.
+# The gate. A pull request runs format, clippy, the Rust tests, the console checks, the workflow
+# lint and the advisories of the dependencies, and no fuzz. A push to main runs the same, and adds
+# the build and replay of each fuzz target and the image from source. Every job runs on a hosted
+# runner. `ci passed` is the one status that a release reads. The search of the fuzzers, a minute or
+# 30 of each target, runs at night in scheduled.yml, which reads the advisories each night too.
 on:
   push:
     branches: [main]
@@ -17,11 +17,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # Eight compiler jobs exhausted an 8 GB runner during the benchmark build. A push runs on
-  # runner01, which has 8 cores and 16 GB for this runner alone, so it compiles six at a time.
-  # A pull request on a hosted runner compiles two. This bounds compilation alone. Tests and the
-  # fuzz targets keep their own parallelism.
-  CARGO_BUILD_JOBS: ${{ github.event_name == 'push' && '6' || '2' }}
 
 # A push that supersedes an earlier one should not leave the earlier one
 # burning runner minutes. This holds on `main` too: pushes come in batches, and
@@ -35,26 +30,20 @@ concurrency:
 jobs:
   check:
     name: test, clippy, fmt
-    # The expression sends a push to `main` to the self-hosted runner, and
-    # everything else to a hosted one. It does not keep pull request code off
-    # the self-hosted runner: a pull request runs its own copy of this file, and
-    # can change this line. What keeps it off is the repository setting that
-    # runs no workflow for a pull request from a fork. Keep that setting on.
-    # The hosted image is Ubuntu 24.04 by name, not ubuntu-latest: from 26.04 on,
-    # Ubuntu ships the uutils coreutils, and the release scripts that the tests
-    # run read the output of GNU sha256sum and GNU stat.
-    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-24.04' }}
+    # Ubuntu 24.04 by name, not ubuntu-latest: from 26.04 on, Ubuntu ships the
+    # uutils coreutils, and the release scripts that the tests run read the
+    # output of GNU sha256sum and GNU stat. Every job of the workflows names
+    # its image the same way.
+    runs-on: ubuntu-24.04
     env:
       # A warning that only shows up on a developer's machine is a warning
       # nobody fixes. Scoped to this job: the fuzz build pulls in code we do
       # not control.
       RUSTFLAGS: -D warnings
       # Less debug info, because the disk of a hosted runner is small. It
-      # changes no behavior. A pull request does not restore the cache of
-      # `main` all the same: rust-cache hashes each CARGO and RUST variable into
-      # its key, and CARGO_BUILD_JOBS is not the same on a push. Not
-      # `line-tables-only`: it drops the path of a function, and the panic test
-      # of tadoru/tests/log_stuck.rs reads `tadoru::start` in a backtrace.
+      # changes no behavior. Not `line-tables-only`: it drops the path of a
+      # function, and the panic test of tadoru/tests/log_stuck.rs reads
+      # `tadoru::start` in a backtrace.
       CARGO_PROFILE_DEV_DEBUG: limited
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,10 +52,8 @@ jobs:
 
       # A hosted runner has about 14 GB free. The debug build, the release
       # tests, the release check and the benchmark build together can pass
-      # that, so drop what this job never uses. The self-hosted runner keeps
-      # its disk as it is.
+      # that, so drop what this job never uses.
       - name: Free disk space
-        if: runner.environment == 'github-hosted'
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
             /usr/local/.ghcup /usr/share/swift
@@ -76,10 +63,9 @@ jobs:
       # moves on its own. A new release adds lints and deprecations, and
       # -D warnings then fails a commit that changed nothing. Move the pin in a
       # commit of its own, with the code that the new lints ask for.
-      # The self-hosted runner sets `RUSTUP_TOOLCHAIN`, and that variable wins
-      # over the file. So this step reads the channel from the file, installs
-      # it, makes it the toolchain of every later step, and fails if rustc is
-      # not that version. It names no version itself.
+      # This step reads the channel from the file, installs it with clippy and
+      # rustfmt, makes it the toolchain of every later step, and fails if rustc
+      # is not that version. It names no version itself.
       - name: Install the toolchain
         run: |
           set -euo pipefail
@@ -91,12 +77,8 @@ jobs:
 
       # Only a push saves the cache. A pull request restores it, and does not
       # fill the 10 GB of the repository with caches that `main` never reads.
-      # `cache-bin: false` on every use on the self-hosted runner. By default the action removes, when it saves a
-      # cache, each file that was in `~/.cargo/bin` when it started. On a runner that keeps its home between jobs,
-      # that deletes `rustup` itself, and every later job fails with `rustup: command not found`.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cache-bin: false
           save-if: ${{ github.event_name == 'push' }}
 
       # Formatting first, because it is the fastest way to fail and an
@@ -132,10 +114,9 @@ jobs:
       # The device tests run in a user namespace made with `unshare --user`.
       # The hosted image (Ubuntu 24.04) denies that by default, and a test that
       # cannot make the namespace fails here, because TADORU_REQUIRE_DEVICE_TESTS
-      # is set below. Hosted runners only: it is a setting of the kernel. A
-      # kernel without the key needs no change, so a miss is not an error.
+      # is set below. A kernel without the key needs no change, so a miss is not
+      # an error.
       - name: Allow user namespaces for the device tests
-        if: runner.environment == 'github-hosted'
         run: |
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -174,15 +155,15 @@ jobs:
         run: cargo bench --workspace --no-run
 
   # The checks of the console in console/, as manual/console/building.md lists them. mise itself is
-  # the release binary of its pinned version, checked against its published sha256, on both runners.
-  # It installs the Node and the pnpm of mise.toml. pnpm has an exact version there, but Node has
-  # only its major, so the two runners can run different releases of Node 26, and no checksum holds
-  # either one. mise reads the configuration of the checkout alone, as the build of a release does:
+  # the release binary of its pinned version, checked against its published sha256, the same one as
+  # in the build of a release. It installs the Node and the pnpm of mise.toml. pnpm has an exact
+  # version there, but Node has only its major, so two runs can take different releases of Node 26,
+  # and no checksum holds either one. mise reads the configuration of the checkout alone, as the build of a release does:
   # it reads no file of mise above the checkout, and no global one. Each check runs even where the
   # one before it failed, so one failure hides no other.
   console:
     name: console checks
-    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       MISE_VERSION: 2026.11.9
@@ -258,20 +239,18 @@ jobs:
   # and searches nothing, so a target takes seconds. The search, a minute and 30 minutes of each
   # target, runs at night in scheduled.yml. A pull request runs no fuzz. One job per fuzz workspace:
   # it builds the crate once (the maintainer, 2026-11-13). The time limit covers a cold cache: the
-  # install of cargo-fuzz and a sanitizer build of up to 18 targets.
+  # install of cargo-fuzz and a sanitizer build of up to 18 targets, which takes several gigabytes,
+  # so the job frees disk first, as `check` does.
   fuzz-replay:
     name: fuzz replay ${{ matrix.crate }}
     if: github.event_name != 'pull_request'
-    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       # One crate failing is worth knowing about on its own, so let the rest
       # finish.
       fail-fast: false
-      # No `max-parallel`: all the jobs queue at once. The self-hosted runner runs one job at a
-      # time anyway. A job of the night that comes in should then wait behind all of them, not
-      # between two of them. GitHub does not say in which order it gives waiting jobs to a runner,
-      # so this is not measured.
+      # No `max-parallel`: each crate takes a hosted runner of its own, side by side.
       matrix:
         include:
           - crate: dns-proto
@@ -339,9 +318,13 @@ jobs:
         with:
           persist-credentials: false
 
-      # The self-hosted runner sets `RUSTUP_TOOLCHAIN`, which wins over a
-      # `+nightly` that a command leaves out, as `cargo install` does. So
-      # nightly becomes the toolchain of every later step, and of the cache key.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+            /usr/local/.ghcup /usr/share/swift
+          df -h /
+
+      # Nightly becomes the toolchain of every later step, and of the cache key.
       - name: Install nightly
         run: |
           rustup toolchain install nightly
@@ -351,12 +334,8 @@ jobs:
       # key holds the version of nightly, which moves each day. So the night reads it only where no
       # new nightly came out since the push, which is rare, and a push after a new nightly builds
       # cold too.
-      # `cache-bin: false` on every use on the self-hosted runner. By default the action removes, when it saves a
-      # cache, each file that was in `~/.cargo/bin` when it started. On a runner that keeps its home between jobs,
-      # that deletes `rustup` itself, and every later job fails with `rustup: command not found`.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cache-bin: false
           workspaces: crates/${{ matrix.crate }}/fuzz
           shared-key: fuzz-${{ matrix.crate }}
           save-if: ${{ github.event_name == 'push' }}
@@ -436,11 +415,11 @@ jobs:
   # sha256 before it runs.
   workflows:
     name: workflow lint
-    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     env:
       JACTIONLINT_VERSION: 1.8.2
       JACTIONLINT_SHA256: 6533bd8047fc012a3f66238d84f65cacdac669da00b9f6cf042c1734c252bc93
-      # The shellcheck of jactionlint and of the scripts, the same on both runners. The release
+      # The shellcheck of jactionlint and of the scripts, the same on every run. The release
       # publishes no digest, so this one is of the archive that the release served on 2026-11-17.
       SHELLCHECK_VERSION: 0.10.0
       SHELLCHECK_SHA256: 6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87
@@ -448,14 +427,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      # The self-hosted runner is a machine of ours, so say at once which tool
-      # it lacks, rather than fail inside a pipe.
-      - name: Check the tools
-        run: |
-          for tool in curl sha256sum tar xz; do
-            command -v "$tool" >/dev/null || { echo "::error::$tool is missing"; exit 1; }
-          done
 
       - name: Install jactionlint
         run: |
@@ -482,10 +453,9 @@ jobs:
         run: '"$RUNNER_TEMP/jactionlint" -color .github/workflows/*.yml'
 
       # jactionlint reads the `run:` text of the workflows alone. The packaging tests of a release
-      # run these scripts, and the guards of the self-hosted runner, so they get the same
-      # shellcheck here.
+      # run these scripts, so they get the same shellcheck here.
       - name: shellcheck of the scripts of the release
-        run: shellcheck packaging/release/*.sh packaging/runner.sh
+        run: shellcheck packaging/release/*.sh
 
       # The two installers are POSIX sh, and run on shells that are not bash, so hold them to sh.
       - name: shellcheck of the installers
@@ -533,14 +503,14 @@ jobs:
   # commit that changed nothing. Move the pin of cargo-deny in a commit of its own.
   advisories:
     name: advisories
-    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       # The same step as in `check`: the toolchain of rust-toolchain.toml, made the toolchain of every
-      # later step, because the self-hosted runner sets `RUSTUP_TOOLCHAIN`, which wins over the file.
+      # later step.
       - name: Install the toolchain
         run: |
           set -euo pipefail
@@ -550,10 +520,8 @@ jobs:
           echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
           RUSTUP_TOOLCHAIN=$channel rustc --version | tee /dev/stderr | grep -qF "rustc $channel "
 
-      # `cache-bin: false` for the reason given in `check`.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          cache-bin: false
           save-if: ${{ github.event_name == 'push' }}
 
       - name: Install cargo-deny
@@ -586,17 +554,13 @@ jobs:
   # builds it. It starts, answers its own health check and one query, and names its commit. It
   # builds only where a change touches a file of the image. `ci passed` needs this job, so a broken
   # source image blocks the release of that push. A release builds its own image from
-  # packaging/release/Release.Dockerfile. On the self-hosted runner, the guards and the recovery of
-  # packaging/runner.sh come first, and the recovery again last. A leftover that the last recovery
-  # cannot remove fails this job, and so blocks the release too.
+  # packaging/release/Release.Dockerfile.
   image-source:
     name: the image builds from source and answers
     # A push and a run by hand. A pull request builds no image.
     if: github.event_name != 'pull_request'
-    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env:
-      TEST_LABEL: org.tadoru.test=${{ github.run_id }}.${{ github.run_attempt }}.image-source
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -636,19 +600,13 @@ jobs:
             echo "build=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Check the runner
-        if: steps.changed.outputs.build == 'true' && runner.environment == 'self-hosted'
-        run: |
-          set -euo pipefail
-          packaging/runner.sh tools docker dig ss
-          packaging/runner.sh disk 20 /var/lib/docker "$RUNNER_TEMP"
-          packaging/runner.sh recover
-          packaging/runner.sh foreign
-          packaging/runner.sh ports 5300
-
       - name: Make sure that dig is there
-        if: steps.changed.outputs.build == 'true' && runner.environment == 'github-hosted'
-        run: command -v dig >/dev/null || sudo apt-get install -y --no-install-recommends dnsutils
+        if: steps.changed.outputs.build == 'true'
+        run: |
+          command -v dig >/dev/null || {
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends dnsutils
+          }
 
       # The commit time gives the binary its clock floor, and the hash names the build. The build
       # context holds no `.git`, so both go in as arguments.
@@ -665,9 +623,8 @@ jobs:
         if: steps.changed.outputs.build == 'true'
         run: |
           set -euo pipefail
-          docker volume create --label "$TEST_LABEL" tadoru-source-data
-          docker run -d --name tadoru-source --network host --label "$TEST_LABEL" \
-            -v tadoru-source-data:/data tadoru-test:source
+          docker volume create tadoru-source-data
+          docker run -d --name tadoru-source --network host -v tadoru-source-data:/data tadoru-test:source
           for _ in $(seq 1 30); do
             if docker exec tadoru-source /usr/bin/tadoru health >/dev/null 2>&1; then
               break
@@ -690,7 +647,7 @@ jobs:
             echo "localhost A answered '$answer', not 127.0.0.1" >&2
             exit 1
           }
-          said=$(docker run --rm --label "$TEST_LABEL" tadoru-test:source --version)
+          said=$(docker run --rm tadoru-test:source --version)
           printf '%s\n' "$said"
           printf '%s\n' "$said" | grep -qF "($(git rev-parse --short HEAD))" || {
             echo "the version names no commit, or another one: $said" >&2
@@ -701,12 +658,6 @@ jobs:
         if: always() && steps.changed.outputs.build == 'true'
         run: docker logs tadoru-source 2>&1 || true
 
-      # After a failure or a cancel too. A lost runner skips it, and the first step of the next
-      # test job recovers instead.
-      - name: Remove what the test made
-        if: always() && runner.environment == 'self-hosted'
-        run: packaging/runner.sh recover
-
   # The one status check that a branch rule needs, and that a release reads. It runs when a job it
   # needs fails or is skipped, and it fails then, because a skipped job is not a passed one. A
   # pull request skips the jobs of PUSH_ONLY on purpose, so there and only there a skip of one of
@@ -716,9 +667,8 @@ jobs:
     name: ci passed
     needs: [check, console, fuzz-replay, workflows, advisories, image-source]
     if: always()
-    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     steps:
-      # Plain shell, because the self-hosted runner has no jq.
       - name: Every job passed
         env:
           EVENT: ${{ github.event_name }}

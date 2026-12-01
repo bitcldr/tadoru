@@ -196,7 +196,7 @@ fn every_fuzz_target_is_in_each_workflow_list() {
     }
 
     // The rotation names each target once, in the directory of its workspace. A target name is
-    // the name of its corpus on the runner, so no two workspaces share one.
+    // the name of its corpus in the cache of the rotation, so no two workspaces share one.
     let words = rotation(&workflow("scheduled.yml"));
     let mut found: Resolved = BTreeMap::new();
     let mut names = BTreeSet::new();
