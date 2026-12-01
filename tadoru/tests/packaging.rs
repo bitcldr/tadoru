@@ -1828,7 +1828,7 @@ fn each_use_of_the_cache_action_leaves_the_cargo_bin_of_the_runner_alone() {
 #[test]
 fn a_pull_request_runs_each_job_of_ci_on_a_hosted_runner() {
     let ci = workflow("ci.yml");
-    let routing = "    runs-on: ${{ github.event_name == 'push' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\"]') || 'ubuntu-latest' }}";
+    let routing = "    runs-on: ${{ github.event_name == 'push' && fromJSON('[\"self-hosted\",\"Linux\",\"X64\"]') || 'ubuntu-24.04' }}";
     let jobs = jobs(&ci);
     assert!(jobs.len() >= 6, "ci.yml has {} jobs", jobs.len());
     for (name, job) in &jobs {

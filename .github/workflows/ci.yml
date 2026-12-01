@@ -40,7 +40,10 @@ jobs:
     # the self-hosted runner: a pull request runs its own copy of this file, and
     # can change this line. What keeps it off is the repository setting that
     # runs no workflow for a pull request from a fork. Keep that setting on.
-    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
+    # The hosted image is Ubuntu 24.04 by name, not ubuntu-latest: from 26.04 on,
+    # Ubuntu ships the uutils coreutils, and the release scripts that the tests
+    # run read the output of GNU sha256sum and GNU stat.
+    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-24.04' }}
     env:
       # A warning that only shows up on a developer's machine is a warning
       # nobody fixes. Scoped to this job: the fuzz build pulls in code we do
@@ -179,7 +182,7 @@ jobs:
   # one before it failed, so one failure hides no other.
   console:
     name: console checks
-    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-24.04' }}
     timeout-minutes: 30
     env:
       MISE_VERSION: 2026.11.9
@@ -259,7 +262,7 @@ jobs:
   fuzz-replay:
     name: fuzz replay ${{ matrix.crate }}
     if: github.event_name != 'pull_request'
-    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-24.04' }}
     timeout-minutes: 45
     strategy:
       # One crate failing is worth knowing about on its own, so let the rest
@@ -433,7 +436,7 @@ jobs:
   # sha256 before it runs.
   workflows:
     name: workflow lint
-    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-24.04' }}
     env:
       JACTIONLINT_VERSION: 1.8.2
       JACTIONLINT_SHA256: 6533bd8047fc012a3f66238d84f65cacdac669da00b9f6cf042c1734c252bc93
@@ -530,7 +533,7 @@ jobs:
   # commit that changed nothing. Move the pin of cargo-deny in a commit of its own.
   advisories:
     name: advisories
-    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-24.04' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -590,7 +593,7 @@ jobs:
     name: the image builds from source and answers
     # A push and a run by hand. A pull request builds no image.
     if: github.event_name != 'pull_request'
-    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-24.04' }}
     timeout-minutes: 60
     env:
       TEST_LABEL: org.tadoru.test=${{ github.run_id }}.${{ github.run_attempt }}.image-source
@@ -713,7 +716,7 @@ jobs:
     name: ci passed
     needs: [check, console, fuzz-replay, workflows, advisories, image-source]
     if: always()
-    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
+    runs-on: ${{ github.event_name == 'push' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-24.04' }}
     steps:
       # Plain shell, because the self-hosted runner has no jq.
       - name: Every job passed
