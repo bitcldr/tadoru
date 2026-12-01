@@ -585,3 +585,82 @@ fn a_load_reads_the_digest_of_the_zone_in_force_before_the_lock() {
     );
     assert_eq!(hooks::digests_under_lock(), before + 1);
 }
+
+/// Whether the set that `live` serves holds the very zone of the copy that the book holds for
+/// `copy.test`, and the set holds one zone at the id.
+pub(super) fn one_zone(manager: &ConfigManager, live: &Live) -> bool {
+    let held = manager.zones().held_copy(&copy_id()).unwrap();
+    let snapshot = live.snapshot();
+    let mut at_id = snapshot.zones.iter().filter(|zone| zone.id() == &copy_id());
+    let served = at_id.next().unwrap();
+    at_id.next().is_none() && std::ptr::eq(held.copy().zone(), served)
+}
+
+/// After a load, after a load of the copy that the zone serves already, and after a load that a
+/// revision before its lock gives other values, the set and the book hold the very same zone. The
+/// control: a copy of the same records built apart is another object. Break: the set given a
+/// clone of the zone of the copy, or the book given the copy of the load where the set serves the
+/// copy before it.
+#[test]
+fn the_set_and_the_book_hold_one_zone_after_a_load() {
+    let (_dir, manager, live) = secondary();
+    load(&manager, copy_of(5, ""), NOW + 200).unwrap();
+    assert!(one_zone(&manager, &live));
+    let first = live.snapshot();
+    let apart = copy_of(5, "");
+    assert!(!std::ptr::eq(
+        apart.zone(),
+        first
+            .zones
+            .iter()
+            .find(|zone| zone.id() == &copy_id())
+            .unwrap()
+    ));
+    let current = load(&manager, apart, NOW + 300).unwrap();
+    assert!(matches!(current, CopyLoaded::Current { .. }), "{current:?}");
+    assert!(one_zone(&manager, &live));
+    hooks::before_next_lock(|manager| {
+        generation(
+            manager,
+            "query-from",
+            meta_with(
+                "name = \"copy.test\"\nprimaries = [\"192.0.2.53\"]\n\
+                 query_from = [\"192.0.2.0/24\"]\n",
+            ),
+            NOW + 350,
+        );
+    });
+    load(&manager, copy_of(6, ""), NOW + 400).unwrap();
+    assert!(one_zone(&manager, &live));
+    let held = manager.zones().held_copy(&copy_id()).unwrap();
+    let query_from: Vec<String> = held
+        .copy()
+        .zone()
+        .overrides()
+        .query_from()
+        .unwrap_or_default()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(query_from, ["192.0.2.0/24"]);
+}
+
+/// The digest of the zone in force read before the lock holds under the lock where a set
+/// published between holds the very same zone, now the zone of the copy that the book holds too:
+/// the reuse follows the zone, and not the set. Break: the reuse taken only where the set in force
+/// is the set read before the lock.
+#[test]
+fn a_load_reads_no_digest_under_the_lock_where_a_new_set_holds_the_same_zone() {
+    let (_dir, manager, _live) = secondary();
+    load(&manager, copy_of(5, ""), NOW + 200).unwrap();
+    let before = hooks::digests_under_lock();
+    hooks::before_next_lock(|manager| {
+        let live = manager.live.as_ref().unwrap();
+        let published = live.snapshot();
+        let shared = published.zones.with_frozen(&[]);
+        live.publish_zones(Arc::new(shared), |_| {});
+    });
+    let current = load(&manager, copy_of(5, ""), NOW + 300).unwrap();
+    assert!(matches!(current, CopyLoaded::Current { .. }), "{current:?}");
+    assert_eq!(hooks::digests_under_lock(), before);
+}

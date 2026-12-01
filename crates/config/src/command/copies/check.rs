@@ -5,13 +5,13 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use dns_proto::Serial;
-use zone::copy::CopyDeadline;
+use zone::copy::{Copy, CopyDeadline};
 use zone::{Fresh, ZoneId};
 use zone_store::secondary_copies::{Checked, PlaceError};
 
 use super::{
     LoadRefused, STOP_EXPIRED, answering_at, expire_of, seconds_until, served_zone,
-    serving_under_lock, set_refused, with_served_overrides,
+    serving_under_lock, set_refused, with_served_values,
 };
 use crate::command::ZonesHandle;
 use crate::command::journal::updates::Writing;
@@ -141,12 +141,15 @@ impl ZonesHandle<'_> {
             Some(_) => return Err(refused(LoadRefused::SameSerial { serial })),
             None => {}
         }
-        let zone = with_served_overrides(&published, id, copy.clone());
+        // The copy of the book with the values of the revision in force: the same zone where they
+        // did not change, and else a new zone that the book takes with the set, so the two hold
+        // one zone still.
+        let serving = with_served_values(&published, id, Copy::clone(&held.copy));
         let replays = manager
             .held_replays(&applying, Writing::Load, id)
             .map_err(|error| refused(LoadRefused::Held(error)))?;
         let zones = manager
-            .set_with_held(&published, replays, zone)
+            .set_with_held(&published, replays, Arc::clone(serving.shared_zone()))
             .map_err(|error| refused(set_refused(error)))?;
         let fresh = PublishedAs::Fresh {
             id,
@@ -155,6 +158,11 @@ impl ZonesHandle<'_> {
         let (zones, emptied) = locked.listed(zones, fresh);
         write(row.as_ref())?;
         locked.publish_copy_zones(zones);
+        if !Arc::ptr_eq(serving.shared_zone(), held.copy.shared_zone()) {
+            locked
+                .zone_book()
+                .keep_copy(id, held.with_copy(Arc::new(serving)));
+        }
         emptied.log(locked);
         tracing::info!(
             zone = %id,

@@ -216,6 +216,12 @@ impl HeldCopy {
         self.from
     }
 
+    /// This copy of the book with `copy` in its place, the same copy with other values of
+    /// `zone.toml`: the digest, the deadline and the primary stay.
+    pub(in crate::command) fn with_copy(self, copy: Arc<Copy>) -> Self {
+        Self { copy, ..self }
+    }
+
     /// This copy with the cell of the deadline of `before`, which takes the deadline of this one.
     pub(in crate::command) fn with_cell_of(self, before: &HeldCopy) -> Self {
         before.deadline.set(self.deadline.at());
@@ -282,15 +288,11 @@ impl ConfigManager {
         now: i64,
     ) -> Result<CopyLoaded, Ended> {
         let id = &load.id;
-        // Before the lock, the zone of the copy with the values of the zone in force, and its
-        // digest, which cost a pass over the copy. Under the lock the values are set again, as a
-        // revision can land between, and the digest holds: no value of `zone.toml` is part of it.
+        // Before the lock, the digest of the zone of the copy, which costs a pass over the copy. No
+        // value of `zone.toml` is part of it, so the values that the copy takes under the lock,
+        // from the revision in force then, leave it as it is.
         let early = self.live.as_ref().map(|live| live.snapshot());
-        let zone = match &early {
-            Some(early) => with_served_overrides(early, id, load.copy.zone().clone()),
-            None => load.copy.zone().clone(),
-        };
-        let digest = zone.digest();
+        let digest = load.copy.zone().digest();
         let serial = load.copy.zone().soa().serial;
         let early_serving = early
             .as_deref()
@@ -309,12 +311,14 @@ impl ConfigManager {
         };
         let published = live.snapshot();
         let secondary = locked.asks(&published, id, load.copy.zone().apex(), load.from)?;
-        let zone = with_served_overrides(&published, id, zone);
+        // The values of the revision in force, which a revision that landed since the read above
+        // changed. The copy of a transfer holds its zone alone, so the zone takes them in place.
+        let copy = Arc::new(with_served_values(&published, id, load.copy));
+        let zone = copy.zone();
         // Step 2: the serial witness judges the copy. The row covers the expire of the copy after
         // the clamps, and the deadline that the load sets too.
-        let expire =
-            expire_of(&secondary, &zone).max(seconds_until(load.transferred, load.expires));
-        let judged = locked.judge_copy(&zone, digest, expire, now)?;
+        let expire = expire_of(&secondary, zone).max(seconds_until(load.transferred, load.expires));
+        let judged = locked.judge_copy(zone, digest, expire, now)?;
         let serving = serving_under_lock(&published, early.as_deref(), early_serving, id, serial);
         let row = match judged {
             CopyJudged::Same { expire } if serving == Some(digest) => {
@@ -325,7 +329,8 @@ impl ConfigManager {
                 let check = Checked::new(serial, load.transferred, load.expires, load.from);
                 zone_store::secondary_copies::write_checked(&self.roots.state.path, id, &check)
                     .map_err(LoadRefused::Check)?;
-                locked.keep_copy(id, Arc::new(load.copy), digest, load.expires, load.from);
+                let kept = served_copy(&published, locked.held_copy(id).as_ref(), id);
+                locked.keep_copy(id, kept.unwrap_or(copy), digest, load.expires, load.from);
                 return Ok(CopyLoaded::Current { serial });
             }
             // The zone in force serves the serial with other records than its row names, and one
@@ -350,9 +355,9 @@ impl ConfigManager {
             .held_replays(&applying, Writing::Load, id)
             .map_err(LoadRefused::Held)?;
         let zones = self
-            .set_with_held(&published, held, zone)
+            .set_with_held(&published, held, Arc::clone(copy.shared_zone()))
             .map_err(set_refused)?;
-        let mut warnings: Vec<ZoneWarning> = load.copy.zone().warnings().to_vec();
+        let mut warnings: Vec<ZoneWarning> = copy.zone().warnings().to_vec();
         warnings.extend(zones.copy_warnings(id));
         let base = served_zone(&published, id);
         let (zones, emptied) = match (&load.transfer, base) {
@@ -389,7 +394,7 @@ impl ConfigManager {
         }
         // Step 7: the publish.
         locked.publish_copy_zones(zones);
-        locked.keep_copy(id, Arc::new(load.copy), digest, load.expires, load.from);
+        locked.keep_copy(id, copy, digest, load.expires, load.from);
         emptied.log(locked);
         tracing::info!(
             zone = %id,
@@ -551,17 +556,22 @@ fn served_zone<'s>(published: &'s Snapshot, id: &ZoneId) -> Option<&'s zone::Zon
         .find(|zone| zone.origin() == Origin::Operator && zone.id() == id)
 }
 
-/// `zone`, the zone of a copy, with what the revision of `published` sets on the zone at its id:
-/// its policy, whether it is on, and the values of its `zone.toml`, such as `query_from` and
-/// `notify`.
-fn with_served_overrides(published: &Snapshot, id: &ZoneId, zone: zone::Zone) -> zone::Zone {
+/// `copy` with what the revision of `published` sets on the zone at its id
+/// ([`Copy::with_values_of`]): its policy, whether it is on, and the values of its `zone.toml`,
+/// such as `query_from` and `notify`.
+fn with_served_values(published: &Snapshot, id: &ZoneId, copy: Copy) -> Copy {
     match served_zone(published, id) {
-        Some(served) => zone
-            .with_policy(served.policy().cloned())
-            .with_enabled(served.enabled())
-            .with_overrides(served.overrides().clone()),
-        None => zone,
+        Some(served) => copy.with_values_of(served),
+        None => copy,
     }
+}
+
+/// The copy of the book, `held`, where the set of `published` serves its very zone at `id`: a load
+/// that finds its copy served keeps the copy that serves, so the book and the set hold one zone.
+fn served_copy(published: &Snapshot, held: Option<&HeldCopy>, id: &ZoneId) -> Option<Arc<Copy>> {
+    let held = held?;
+    let served = served_zone(published, id)?;
+    std::ptr::eq(held.copy.zone(), served).then(|| Arc::clone(&held.copy))
 }
 
 /// The zone `id` that `published` serves, where it answers at `serial`: not stopped, with an SOA

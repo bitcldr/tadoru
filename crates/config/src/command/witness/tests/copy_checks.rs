@@ -410,3 +410,119 @@ fn a_check_reads_the_digest_of_the_zone_in_force_before_the_lock() {
     );
     assert_eq!(hooks::digests_under_lock(), before + 1);
 }
+
+/// After a check of a zone that serves its copy, and after a check that serves again the copy of a
+/// revision that changed no value of `zone.toml`, the set and the book hold the very zone of the
+/// load: the check clones no zone. Break: the copy of the book cloned for the set where its values
+/// hold.
+#[test]
+fn the_set_and_the_book_hold_one_zone_after_a_check() {
+    let (_dir, manager, live) = secondary();
+    load(&manager, copy_of(5, ""), NOW + 200).unwrap();
+    let loaded = manager.zones().held_copy(&copy_id()).unwrap();
+    let checked =
+        manager
+            .zones()
+            .checked(&copy_id(), &check_from(5, NOW + 250, primary()), NOW + 250);
+    assert!(matches!(checked, Ok(CheckDone::Checked)), "{checked:?}");
+    assert!(super::copy_steps::one_zone(&manager, &live));
+    generation(
+        &manager,
+        "more-primaries",
+        meta_with("name = \"copy.test\"\nprimaries = [\"192.0.2.53\", \"192.0.2.54\"]\n"),
+        NOW + 270,
+    );
+    let again =
+        manager
+            .zones()
+            .checked(&copy_id(), &check_from(5, NOW + 300, primary()), NOW + 300);
+    assert!(matches!(again, Ok(CheckDone::ServesAgain)), "{again:?}");
+    assert!(super::copy_steps::one_zone(&manager, &live));
+    let held = manager.zones().held_copy(&copy_id()).unwrap();
+    assert!(Arc::ptr_eq(
+        held.copy().shared_zone(),
+        loaded.copy().shared_zone()
+    ));
+}
+
+/// A revision that changes a value of `zone.toml` gives the served zone the new value, when the
+/// check serves the copy again, and the book takes the zone with the new value too, so the two
+/// hold one zone still. The control: the zone of the load served with no `query_from`. Break: the
+/// values of the revision in force not set on the copy that serves again, or the book left with
+/// the zone before.
+#[test]
+fn a_revision_that_changes_a_value_gives_the_served_zone_the_new_value() {
+    let (_dir, manager, live) = secondary();
+    load(&manager, copy_of(5, ""), NOW + 200).unwrap();
+    let query_from = |live: &Live| -> Option<Vec<String>> {
+        let snapshot = live.snapshot();
+        let served = snapshot.zones.iter().find(|zone| zone.id() == &copy_id())?;
+        let nets = served.overrides().query_from()?;
+        Some(nets.iter().map(ToString::to_string).collect())
+    };
+    assert_eq!(query_from(&live), None);
+    generation(
+        &manager,
+        "query-from",
+        meta_with(
+            "name = \"copy.test\"\nprimaries = [\"192.0.2.53\"]\nquery_from = [\"192.0.2.0/24\"]\n",
+        ),
+        NOW + 270,
+    );
+    let again =
+        manager
+            .zones()
+            .checked(&copy_id(), &check_from(5, NOW + 300, primary()), NOW + 300);
+    assert!(matches!(again, Ok(CheckDone::ServesAgain)), "{again:?}");
+    assert_eq!(query_from(&live), Some(vec![String::from("192.0.2.0/24")]));
+    assert_eq!(standing(&manager, &live).0, Some((5, None)));
+    assert!(super::copy_steps::one_zone(&manager, &live));
+}
+
+/// The book charges the zone of a copy once, and the set holds that zone and no second one. A
+/// revision that gives the zone 64 networks of `query_from`, served again by a check, raises the
+/// charge of the book by exactly what it raises the charge of the zone, and not twice that. The
+/// control: the networks raise the charge of the zone. Break: the zone counted twice in
+/// `Copy::footprint`, which the book charges, or the set given another zone.
+#[test]
+fn the_book_and_the_set_each_count_the_zone_of_a_copy_once() {
+    let (_dir, manager, live) = secondary();
+    assert_eq!(manager.zones().copies_footprint(), 0);
+    load(&manager, copy_of(5, ""), NOW + 200).unwrap();
+    let charge = |manager: &ConfigManager| {
+        let held = manager.zones().held_copy(&copy_id()).unwrap();
+        let zone = held.copy().zone().footprint();
+        (manager.zones().copies_footprint(), zone)
+    };
+    let (book_before, zone_before) = charge(&manager);
+    let networks: Vec<String> = (0..64u8).map(|at| format!("\"10.{at}.0.0/16\"")).collect();
+    generation(
+        &manager,
+        "wide-query-from",
+        meta_with(&format!(
+            "name = \"copy.test\"\nprimaries = [\"192.0.2.53\"]\nquery_from = [{}]\n",
+            networks.join(", ")
+        )),
+        NOW + 270,
+    );
+    let again =
+        manager
+            .zones()
+            .checked(&copy_id(), &check_from(5, NOW + 300, primary()), NOW + 300);
+    assert!(matches!(again, Ok(CheckDone::ServesAgain)), "{again:?}");
+    let (book_after, zone_after) = charge(&manager);
+    assert!(
+        zone_after > zone_before,
+        "the zone charges {zone_before} then {zone_after}"
+    );
+    assert_eq!(book_after - book_before, zone_after - zone_before);
+    assert!(super::copy_steps::one_zone(&manager, &live));
+    let snapshot = live.snapshot();
+    let set: usize = snapshot
+        .zones
+        .iter()
+        .filter(|served| served.id() == &copy_id())
+        .map(zone::Zone::footprint)
+        .sum();
+    assert_eq!(set, zone_after);
+}

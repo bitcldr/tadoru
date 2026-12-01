@@ -49,6 +49,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::ops::ControlFlow;
+use std::sync::Arc;
 
 use dns_proto::transfer::Difference;
 use dns_proto::{Class, Name, Record, RecordType, Serial, Ttl};
@@ -129,10 +130,15 @@ pub(crate) enum Rules {
 /// the lowest lifetime of its records. [`Copy::received`] is each record as the primary sent it,
 /// once by its identity, at its own lifetime. A difference of the primary applies to those, so
 /// the copy goes on matching its primary, and the zone is built from them again.
+///
+/// The zone and the records sit each behind an `Arc`, so a clone of a copy shares both, and a set
+/// of zones takes the zone itself ([`Copy::shared_zone`]): a secondary that serves its copy holds
+/// its zone once. The zone carries the values that `config` sets from `zone.toml`
+/// ([`Copy::with_values_of`]), which the set serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Copy {
-    zone: Zone,
-    received: Records,
+    zone: Arc<Zone>,
+    received: Arc<Records>,
 }
 
 /// Why [`Copy::whole`] refused the records of a transfer.
@@ -271,11 +277,11 @@ impl Copy {
         }
         let serial = zone.soa.serial;
         Ok(Self {
-            zone,
-            received: Records {
+            zone: Arc::new(zone),
+            received: Arc::new(Records {
                 held: received,
                 serial,
-            },
+            }),
         })
     }
 
@@ -298,7 +304,7 @@ impl Copy {
         &self,
         differences: impl IntoIterator<Item = &'d Difference>,
     ) -> Result<Self, CopyApplyError> {
-        let mut records = self.received.clone();
+        let mut records = Records::clone(&self.received);
         for (at, difference) in differences.into_iter().enumerate() {
             records.apply(at, difference)?;
         }
@@ -320,9 +326,10 @@ impl Copy {
         &self.zone
     }
 
-    /// The zone that the copy answers from, which a set of zones takes.
+    /// The zone that the copy answers from, as a value of its own: moved out where nothing else
+    /// holds it, and cloned where a set or another copy shares it.
     pub fn into_zone(self) -> Zone {
-        self.zone
+        Arc::unwrap_or_clone(self.zone)
     }
 }
 

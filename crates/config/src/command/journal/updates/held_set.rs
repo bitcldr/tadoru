@@ -2,6 +2,8 @@
 //! zones whose journals replay. An update and the load of the copy of a secondary build their sets
 //! this way, because neither makes a generation that would run the checks.
 
+use std::sync::Arc;
+
 use zone::ZoneId;
 
 use super::Held;
@@ -34,7 +36,7 @@ impl ConfigManager {
         &self,
         published: &Snapshot,
         held: Held,
-        zone: zone::Zone,
+        zone: impl Into<Arc<zone::Zone>>,
     ) -> Result<zone::Zones, SetRefused> {
         let check = |zones: &zone::Zones| {
             crate::cross_file::check(

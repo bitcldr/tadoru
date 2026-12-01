@@ -3469,24 +3469,24 @@ impl Zones {
         Self::from_shared(zones.into_iter().map(Arc::new).collect(), served)
     }
 
-    /// This set with `zone` in place of the operator's zone of the same id. The other zones of an
-    /// operator are shared rather than copied, in their order, and the set serves what this one
-    /// serves. A zone this build serves itself, or one whose id the set does not hold, is refused
-    /// (`ZoneError::NotHeld`): a zone comes or goes with a generation, in the order of its files. Every refusal of a set runs on the
-    /// new one, so a zone that did not change is refused where the new zone breaks it, such as an
+    /// This set with `zone` in place of the operator's zone of the same id, the very `Arc` where it
+    /// is one, such as the zone of a copy. The other zones of an operator are shared, in order,
+    /// and the set serves what this one serves. A zone this build serves itself, or one whose id
+    /// the set does not hold, is refused (`ZoneError::NotHeld`): a zone comes or goes with a
+    /// generation, in the order of its files. Every refusal of a set runs on the new one, so a zone that did not change is refused where the new zone breaks it, such as an
     /// MX target that became an alias. An update builds its set this way.
-    pub fn with_zone(&self, zone: Zone) -> Result<Self, ZoneError> {
+    pub fn with_zone(&self, zone: impl Into<Arc<Zone>>) -> Result<Self, ZoneError> {
+        let zone: Arc<Zone> = zone.into();
         let mut zones: Vec<Arc<Zone>> = self
             .zones
             .iter()
             .filter(|held| held.origin == Origin::Operator)
             .cloned()
             .collect();
-        let held = zones.iter_mut().find(|held| held.id == zone.id);
         let id = zone.id.clone();
-        match (zone.origin, held) {
-            (Origin::Operator, Some(held)) => *held = Arc::new(zone),
-            _ => return Err(ZoneError::NotHeld { id: zone.id }),
+        match (zone.origin, zones.iter_mut().find(|held| held.id == id)) {
+            (Origin::Operator, Some(held)) => *held = zone,
+            _ => return Err(ZoneError::NotHeld { id }),
         }
         let mut set = Self::from_shared(zones, self.served)?;
         set.lists = self.lists.without(|held| *held == id);

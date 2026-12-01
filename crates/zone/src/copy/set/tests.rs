@@ -201,3 +201,75 @@ fn the_charge_of_a_copy_counts_its_received_records() {
         50
     );
 }
+
+/// A set takes the zone of a copy by its `Arc`, so the set and the copy hold the very same zone.
+/// The control: the same zone passed by value is equal and another object. Break: the set given a
+/// clone of the zone behind the `Arc`.
+#[test]
+fn a_set_takes_the_zone_of_a_copy_by_its_arc() {
+    let copy = copy("");
+    let zones = set(vec![copy.clone().into_zone(), other("")]).unwrap();
+    let held = |zones: &Zones| {
+        zones
+            .iter()
+            .find(|zone| zone.id == copy.zone().id)
+            .map(|zone| zone as *const Zone)
+            .unwrap()
+    };
+    let shared = zones.with_zone(Arc::clone(copy.shared_zone())).unwrap();
+    assert!(std::ptr::eq(held(&shared), copy.zone()));
+    let by_value = zones.with_zone(copy.zone().clone()).unwrap();
+    assert!(!std::ptr::eq(held(&by_value), copy.zone()));
+    let found = by_value.iter().find(|zone| zone.id == copy.zone().id);
+    assert_eq!(found, Some(copy.zone()));
+}
+
+/// The zone of a copy takes the values that a served zone carries from its `zone.toml`, and keeps
+/// its records and its digest, while a copy that shares the zone before keeps the values before.
+/// The control: the values that the zone holds already leave the copy the same, its zone the same
+/// `Arc`. Break: a value left out of `Copy::with_values_of`, or the zone cloned where its values
+/// are the same.
+#[test]
+fn the_zone_of_a_copy_takes_the_values_of_a_served_zone() {
+    let copy = copy("www IN A 192.0.2.9\n");
+    let served = copy
+        .clone()
+        .into_zone()
+        .with_enabled(false)
+        .with_overrides(crate::Overrides::new(Some(600), None, None));
+    let taken = copy.clone().with_values_of(&served);
+    assert!(!taken.zone().enabled());
+    assert_eq!(taken.zone().overrides().default_ttl(), Some(600));
+    assert_eq!(taken.zone().digest(), copy.zone().digest());
+    assert!(taken.received().eq(copy.received()));
+    assert!(copy.zone().enabled());
+    assert_eq!(copy.zone().overrides().default_ttl(), None);
+    let same = taken.clone().with_values_of(&served);
+    assert!(Arc::ptr_eq(same.shared_zone(), taken.shared_zone()));
+    let again = copy.clone().with_values_of(copy.zone());
+    assert!(Arc::ptr_eq(again.shared_zone(), copy.shared_zone()));
+}
+
+/// The charge of a copy counts its zone once: a copy whose zone holds other values of `zone.toml`,
+/// here 256 networks of `query_from`, and the same records differs in its charge by exactly the
+/// charge of its zone. The control: the networks raise the charge of a clone of the zone. Break:
+/// the zone counted twice in `Copy::footprint`.
+#[test]
+fn the_charge_of_a_copy_counts_its_zone_once() {
+    let copy = copy("www IN A 192.0.2.9\n");
+    let networks: Vec<dns_proto::IpNet> = (0..=255u8)
+        .map(|at| dns_proto::IpNet::new(std::net::Ipv4Addr::new(10, at, 0, 0).into(), 16).unwrap())
+        .collect();
+    let served = copy
+        .clone()
+        .into_zone()
+        .with_overrides(crate::Overrides::new(None, None, Some(networks)));
+    let wide = copy.clone().with_values_of(&served);
+    let grown = wide.zone().footprint() - Zone::clone(copy.zone()).footprint();
+    let networks = 256 * size_of::<dns_proto::IpNet>();
+    assert!(grown >= networks, "the values charge {grown}");
+    assert_eq!(
+        wide.footprint() + copy.zone().footprint(),
+        copy.footprint() + wide.zone().footprint()
+    );
+}

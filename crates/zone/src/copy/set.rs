@@ -1,5 +1,10 @@
-//! A copy among the zones of a set: the charge of its memory, and the alias rule of a target
-//! between the copy and the other zones of the set.
+//! A copy among the zones of a set: the zone that the copy and the set share, the charge of its
+//! memory, and the alias rule of a target between the copy and the other zones of the set.
+//!
+//! A set takes the zone of a copy by its `Arc` ([`Copy::shared_zone`]), so the copy and the set
+//! hold one zone. The zone that a set serves carries the values that `config` sets from
+//! `zone.toml`, and [`Copy::with_values_of`] gives them to the zone of the copy before the set
+//! takes it.
 //!
 //! The alias rule of a target holds a zone file of this server in a set: an NS, MX, SRV or PTR
 //! record whose target is an alias in a zone of the set refuses the set. A copy is no file of this
@@ -8,22 +13,53 @@
 //! the set, because that record is the operator's.
 
 use std::ops::ControlFlow;
+use std::sync::Arc;
 
 use dns_proto::{Record, heap_block};
 
-use super::Copy;
+use super::{Copy, Records};
 use crate::footprint::{items, sum};
-use crate::{Origin, RecordKey, ZoneError, ZoneId, ZoneWarning, Zones, alias_target_faults};
+use crate::{Origin, RecordKey, Zone, ZoneError, ZoneId, ZoneWarning, Zones, alias_target_faults};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
 
 impl Copy {
+    /// The zone that the copy answers from, behind the `Arc` that a set of zones takes
+    /// ([`Zones::with_zone`]), so the set and the copy hold one zone.
+    pub fn shared_zone(&self) -> &Arc<Zone> {
+        &self.zone
+    }
+
+    /// This copy with the values that `config` sets on `served` from its `zone.toml`, the zone
+    /// that a set serves at the id: its policy, whether it is on, and its overrides, such as
+    /// `query_from` and `notify`. The records stay, and so does the digest of the zone, which no
+    /// value is part of. Where the zone of the copy holds those values already, the copy is the
+    /// same, its zone the same `Arc`. Else the zone is changed in place where nothing else holds
+    /// it, as the copy of a new transfer, and cloned where a set or another copy shares it.
+    pub fn with_values_of(self, served: &Zone) -> Self {
+        let same = self.zone.policy == served.policy
+            && self.zone.enabled == served.enabled
+            && self.zone.overrides == served.overrides;
+        if same {
+            return self;
+        }
+        let zone = Arc::unwrap_or_clone(self.zone)
+            .with_policy(served.policy.clone())
+            .with_enabled(served.enabled)
+            .with_overrides(served.overrides.clone());
+        Self {
+            zone: Arc::new(zone),
+            received: self.received,
+        }
+    }
+
     /// The octets that the copy holds, as an estimate: the zone that it answers from
-    /// ([`crate::Zone::footprint`]), and each record as its primary sent it ([`Copy::received`]),
-    /// with its key. The room of the nodes of the map of the records counts as twice the entries,
-    /// and one node more, which the nodes of a standard B-tree hold.
+    /// ([`crate::Zone::footprint`]), counted once though a set shares it, and each record as its
+    /// primary sent it ([`Copy::received`]), with its key and the block of the `Arc` that holds
+    /// them. The room of the nodes of the map of the records counts as twice the entries, and one
+    /// node more, which the nodes of a standard B-tree hold.
     pub fn footprint(&self) -> usize {
         let held = &self.received.held;
         let entries = items::<(RecordKey, Record<'static>)>(
@@ -36,7 +72,8 @@ impl Copy {
                 record.heap_bound(),
             ])
         }));
-        sum([self.zone.footprint(), entries, records])
+        let block = heap_block(16 + size_of::<Records>());
+        sum([self.zone.footprint(), block, entries, records])
     }
 }
 
