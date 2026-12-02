@@ -23,6 +23,8 @@ use crate::command::tests::{id, manager, roots_of};
 use crate::command::{Command, CommandError, ConfigManager, Payload};
 use crate::live::Live;
 
+// The lines of the lists beside a secondary with no copy.
+mod no_copy;
 // The whole-zone time at run time.
 mod whole_zone_time;
 

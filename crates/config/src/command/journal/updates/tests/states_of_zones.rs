@@ -477,3 +477,39 @@ fn an_unsettled_zone_is_named() {
     assert_eq!(states[0].1, ZoneState::Unsettled);
     assert!(states[0].2.contains("did not finish"), "{}", states[0].2);
 }
+
+/// The health report names a secondary with no copy `Stopped` with the reason `unloaded`, read
+/// from the stop of the zone alone: no serial, since its SOA is a stand-in that it never served.
+/// Turned off, it is `Off`, as every zone that is off. A secondary has no states of its own in
+/// the report yet. Breaks: the zones that the stops name filtered by `Zone::held_soa`, which leaves
+/// the secondary unnamed; and a stopped zone left out of the zones turned off, which names the
+/// secondary turned off `Stopped`.
+#[test]
+fn the_health_report_names_a_secondary_with_no_copy_stopped_unloaded() {
+    let (_dir, manager, live) = super::secondaries::secondary();
+    let states = manager.zones().zone_states(&live.snapshot());
+    assert_eq!(
+        states,
+        [(
+            example_test(),
+            ZoneState::Stopped,
+            Arc::from(zone::Zone::UNLOADED)
+        )]
+    );
+    super::stub_patch::submitted(
+        &manager,
+        "off",
+        super::stub_patch::replace(
+            "zone.toml",
+            &format!("enabled = false\n{}", super::secondaries::SECONDARY),
+        ),
+        200,
+    )
+    .expect("a secondary turned off");
+    let states = manager.zones().zone_states(&live.snapshot());
+    assert_eq!(states.len(), 1, "{states:?}");
+    assert_eq!(
+        (&states[0].0, states[0].1),
+        (&example_test(), ZoneState::Off)
+    );
+}
