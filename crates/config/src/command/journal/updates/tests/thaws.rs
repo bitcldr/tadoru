@@ -502,10 +502,7 @@ fn the_applier_refuses_a_thaw_of_a_stopped_zone() {
     manager.locked_for_tests(|locked| {
         locked
             .zone_book()
-            .stopped
-            .lock()
-            .unwrap()
-            .insert(example_test(), Arc::from("a test"))
+            .stop_for_tests(example_test(), Arc::from("a test"))
     });
     let error = manager
         .submit(
@@ -1326,10 +1323,7 @@ fn a_keyed_freeze_or_thaw_keeps_its_refusal() {
     manager.locked_for_tests(|locked| {
         locked
             .zone_book()
-            .stopped
-            .lock()
-            .unwrap()
-            .insert(zone.clone(), Arc::from("a damaged tail"))
+            .stop_for_tests(zone.clone(), Arc::from("a damaged tail"))
     });
     let error = manager
         .zones()
@@ -1527,10 +1521,7 @@ fn a_thaw_of_a_zone_that_cannot_take_one_is_refused() {
     manager.locked_for_tests(|locked| {
         locked
             .zone_book()
-            .stopped
-            .lock()
-            .unwrap()
-            .insert(example_test(), Arc::from("a test"))
+            .stop_for_tests(example_test(), Arc::from("a test"))
     });
     refuses(&manager, "is stopped");
     let (_dir, manager, _live, _frozen) = frozen_serving();

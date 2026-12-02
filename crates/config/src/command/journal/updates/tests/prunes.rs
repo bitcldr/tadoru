@@ -588,14 +588,7 @@ fn the_prune_leaves_a_zone_that_its_try_stops() {
             .with(|planned| !planned.borrow().contains(&example_test())),
         "the journal of the stopped zone is not read"
     );
-    assert!(manager.locked_for_tests(|locked| {
-        locked
-            .zone_book()
-            .stopped
-            .lock()
-            .unwrap()
-            .contains_key(&example_test())
-    }));
+    assert!(manager.locked_for_tests(|locked| { locked.zone_book().is_stopped(&example_test()) }));
     assert!(manager.owed.lock().unwrap().is_empty());
     assert_eq!(journal_frames(&dir), frames);
 }

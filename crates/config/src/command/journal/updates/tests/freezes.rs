@@ -248,10 +248,7 @@ fn a_generation_that_stops_a_frozen_zone_forgets_its_freeze() {
     manager.locked_for_tests(|locked| {
         locked
             .zone_book()
-            .stopped
-            .lock()
-            .unwrap()
-            .insert(example_test(), Arc::from("a test"))
+            .stop_for_tests(example_test(), Arc::from("a test"))
     });
     generation(&manager, "note", note(), 300);
     assert_eq!(example_served(&live).frozen(), None);
@@ -906,10 +903,7 @@ fn a_freeze_waits_for_the_queue_of_its_zone() {
     manager.locked_for_tests(|locked| {
         locked
             .zone_book()
-            .stopped
-            .lock()
-            .unwrap()
-            .insert(id.clone(), Arc::from("a damaged tail"))
+            .stop_for_tests(id.clone(), Arc::from("a damaged tail"))
     });
     let error = manager
         .zones()
@@ -1310,10 +1304,7 @@ fn a_freeze_of_a_zone_that_cannot_take_one_is_refused() {
     manager.locked_for_tests(|locked| {
         locked
             .zone_book()
-            .stopped
-            .lock()
-            .unwrap()
-            .insert(example_test(), Arc::from("a test"))
+            .stop_for_tests(example_test(), Arc::from("a test"))
     });
     refused(&manager, &dir, &example_test(), "stopped");
 

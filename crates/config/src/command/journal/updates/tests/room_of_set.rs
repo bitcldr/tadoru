@@ -899,7 +899,7 @@ fn a_zone_held_stopped_counts_a_whole_file_in_the_room_of_a_generation() {
     let set = running_room(&manager, &live) + 200;
     manager.set_room_for_tests(4000, set);
     manager.locked_for_tests(|locked| {
-        locked.zone_book().stopped.lock().unwrap().insert(
+        locked.zone_book().stop_for_tests(
             other.clone(),
             std::sync::Arc::from("a test holds it stopped"),
         )
@@ -912,7 +912,7 @@ fn a_zone_held_stopped_counts_a_whole_file_in_the_room_of_a_generation() {
         matches!(refused, Err(CommandError::Invalid(_))),
         "{refused:?}"
     );
-    manager.locked_for_tests(|locked| locked.zone_book().stopped.lock().unwrap().remove(&other));
+    manager.locked_for_tests(|locked| locked.zone_book().unstop_for_tests(&other));
     generation(&manager, "n2", sized_note("n2", 100), 210);
 }
 
@@ -1181,7 +1181,7 @@ fn a_zone_held_stopped_counts_a_whole_file_in_the_room_of_the_set() {
     assert!(file_cap - size("other-test") > 400);
     manager.set_room_for_tests(file_cap, set);
     manager.locked_for_tests(|locked| {
-        locked.zone_book().stopped.lock().unwrap().insert(
+        locked.zone_book().stop_for_tests(
             other.clone(),
             std::sync::Arc::from("a test holds it stopped"),
         )
@@ -1193,7 +1193,7 @@ fn a_zone_held_stopped_counts_a_whole_file_in_the_room_of_the_set() {
         panic!("the stopped zone takes its room: {refused:?}");
     };
     assert!(reason.contains("a whole configuration holds"), "{reason}");
-    manager.locked_for_tests(|locked| locked.zone_book().stopped.lock().unwrap().remove(&other));
+    manager.locked_for_tests(|locked| locked.zone_book().unstop_for_tests(&other));
     manager
         .zones()
         .submit_update(command("u2", add("h1", 1)), 210)

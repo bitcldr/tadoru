@@ -43,12 +43,8 @@ fn a_try_leaves_a_head_of_another_journal_where(disagrees: bool) {
     assert!(row.owed().is_none(), "{disagrees}");
     assert_eq!(row.manager.head(&row.id), Some(other), "{disagrees}");
     assert!(
-        row.manager.locked_for_tests(|locked| locked
-            .zone_book()
-            .stopped
-            .lock()
-            .unwrap()
-            .is_empty()),
+        row.manager
+            .locked_for_tests(|locked| locked.zone_book().stops_empty_for_tests()),
         "{disagrees}"
     );
 }
@@ -112,12 +108,8 @@ fn a_try_of_a_zone_that_a_generation_serves_at_its_files() {
             assert!(row.owed().is_none(), "{case}, {kind:?}");
             assert_eq!(row.manager.head(&row.id), None, "{case}, {kind:?}");
             assert!(
-                row.manager.locked_for_tests(|locked| locked
-                    .zone_book()
-                    .stopped
-                    .lock()
-                    .unwrap()
-                    .is_empty()),
+                row.manager
+                    .locked_for_tests(|locked| locked.zone_book().stops_empty_for_tests()),
                 "{case}, {kind:?}"
             );
         }
@@ -219,12 +211,8 @@ fn a_try_of_a_zone_that_a_generation_deleted() {
         assert!(row.owed().is_none(), "{case}");
         assert_eq!(row.manager.head(&row.id), None, "{case}");
         assert!(
-            row.manager.locked_for_tests(|locked| locked
-                .zone_book()
-                .stopped
-                .lock()
-                .unwrap()
-                .is_empty()),
+            row.manager
+                .locked_for_tests(|locked| locked.zone_book().stops_empty_for_tests()),
             "{case}"
         );
         let next = row
@@ -269,12 +257,8 @@ fn a_disagreement_of_a_deleted_zone_stops_no_zone() {
     assert_eq!(try_at(&row, 130), Tried::Settled);
     assert!(row.owed().is_none());
     assert!(
-        row.manager.locked_for_tests(|locked| locked
-            .zone_book()
-            .stopped
-            .lock()
-            .unwrap()
-            .is_empty())
+        row.manager
+            .locked_for_tests(|locked| locked.zone_book().stops_empty_for_tests())
     );
 }
 

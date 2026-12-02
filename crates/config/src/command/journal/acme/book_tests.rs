@@ -52,10 +52,7 @@ fn an_add_past_a_held_zone_names_it_and_its_way_out() {
     manager.locked_for_tests(|locked| {
         locked
             .zone_book()
-            .stopped
-            .lock()
-            .unwrap()
-            .insert(other.clone(), std::sync::Arc::from("held for the test"))
+            .stop_for_tests(other.clone(), std::sync::Arc::from("held for the test"))
     });
     let record = manager
         .recorded_generation(live.load().revision)

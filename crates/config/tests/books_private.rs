@@ -3,9 +3,9 @@
 //! The scan reads each book file, takes each line of a field of its struct (a line at the indent
 //! of four spaces that holds a `name:` and starts with a visibility or a name), and fails where
 //! one starts with `pub`. It also fails where it finds no field, so a scan that reads nothing
-//! cannot pass. The book of the zones lists the fields that are still `pub(in crate::command)`
-//! (`stopped` and `differing`), and a later step shrinks that list as
-//! it fixes the last use of a field. A public field that the list does not name fails.
+//! cannot pass. No book allows a public field: the list of each is empty, and a public field that
+//! the list does not name fails. A name in a list that is no longer public fails too, so a list
+//! that is filled again must name a field that is public.
 
 #![allow(clippy::expect_used)]
 
@@ -22,8 +22,15 @@ const BOOKS: [(&str, &[&str], &[&str]); 2] = [
     ),
     (
         "src/command/journal/book.rs",
-        &["view_prepared", "thaw_problem", "start_stops", "times"],
-        &["stopped", "differing"],
+        &[
+            "stopped",
+            "differing",
+            "view_prepared",
+            "thaw_problem",
+            "start_stops",
+            "times",
+        ],
+        &[],
     ),
 ];
 

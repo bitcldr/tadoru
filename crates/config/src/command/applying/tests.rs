@@ -6,14 +6,7 @@ use crate::command::tests::manager;
 /// Whether the book of the zones of `manager` holds zone `zone` stopped for a difference of its
 /// journal, read through a turn of that manager.
 fn differs(manager: &ConfigManager, zone: &zone::ZoneId) -> bool {
-    manager.locked_for_tests(|locked| {
-        locked
-            .zone_book()
-            .differing
-            .lock()
-            .unwrap()
-            .contains_key(zone)
-    })
+    manager.locked_for_tests(|locked| locked.zone_book().differing_reason(zone).is_some())
 }
 
 /// The turn of one manager changes its own books, and not those of another: a stop of a zone for a
@@ -42,8 +35,8 @@ fn the_turn_of_one_manager_writes_its_own_books_alone() {
             "the book of the other holds no stop"
         );
         writer.locked_for_tests(|locked| {
-            locked.zone_book().differing.lock().unwrap().clear();
-            locked.zone_book().stopped.lock().unwrap().clear();
+            locked.zone_book().differing_clear_for_tests();
+            locked.zone_book().clear_stops_for_tests();
         });
     }
 }

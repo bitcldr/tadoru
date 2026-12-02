@@ -316,10 +316,7 @@ fn a_checkpoint_by_hand_names_the_state_of_the_zone_in_its_way() {
     manager.locked_for_tests(|locked| {
         locked
             .zone_book()
-            .stopped
-            .lock()
-            .unwrap()
-            .insert(example_test(), Arc::from("a test stops it"))
+            .stop_for_tests(example_test(), Arc::from("a test stops it"))
     });
     let error = manager
         .zones()
@@ -329,7 +326,7 @@ fn a_checkpoint_by_hand_names_the_state_of_the_zone_in_its_way() {
         matches!(error, crate::CommandError::ZoneState(_)),
         "{error}"
     );
-    manager.locked_for_tests(|locked| locked.zone_book().stopped.lock().unwrap().clear());
+    manager.locked_for_tests(|locked| locked.zone_book().clear_stops_for_tests());
     manager
         .zones()
         .freeze(&example_test(), id("freeze-1"), operator(), 310)
@@ -414,10 +411,7 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
     manager.locked_for_tests(|locked| {
         locked
             .zone_book()
-            .stopped
-            .lock()
-            .unwrap()
-            .insert(example_test(), Arc::from("a test"))
+            .stop_for_tests(example_test(), Arc::from("a test"))
     });
     refusal(&manager, "the zone is stopped");
     // A checkpoint submitted as a command is refused the same way.
@@ -433,7 +427,7 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
     };
     let error = manager.submit(direct("direct", head), 300).unwrap_err();
     assert!(error.to_string().contains("the zone is stopped"), "{error}");
-    manager.locked_for_tests(|locked| locked.zone_book().stopped.lock().unwrap().clear());
+    manager.locked_for_tests(|locked| locked.zone_book().clear_stops_for_tests());
     let before = spent(&manager);
     let known = manager.control.places_of(&id("u1")).unwrap()[0];
     manager
@@ -2573,10 +2567,7 @@ fn a_stopped_zone_takes_no_quiet_entry() {
     manager.locked_for_tests(|locked| {
         locked
             .zone_book()
-            .stopped
-            .lock()
-            .unwrap()
-            .insert(example_test(), Arc::from("a test"))
+            .stop_for_tests(example_test(), Arc::from("a test"))
     });
     without_policy(&manager, 1_200);
     assert!(!due(&manager));

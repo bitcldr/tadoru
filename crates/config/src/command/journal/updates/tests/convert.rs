@@ -824,10 +824,7 @@ fn a_stopped_primary_with_no_journal_converts_at_its_id() {
         manager.locked_for_tests(|locked| {
             locked
                 .zone_book()
-                .stopped
-                .lock()
-                .unwrap()
-                .insert(example_test(), Arc::from("a test stops it"))
+                .stop_for_tests(example_test(), Arc::from("a test stops it"))
         });
         assert!(!journal(&dir).exists());
         submitted(

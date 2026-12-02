@@ -71,10 +71,7 @@ fn a_stopped_zone_fails_once_and_waits() {
     manager.locked_for_tests(|locked| {
         locked
             .zone_book()
-            .stopped
-            .lock()
-            .unwrap()
-            .insert(example_test(), Arc::from("a test"))
+            .stop_for_tests(example_test(), Arc::from("a test"))
     });
     assert!(matches!(
         manager

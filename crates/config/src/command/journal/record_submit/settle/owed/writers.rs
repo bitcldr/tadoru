@@ -123,14 +123,8 @@ impl Owing {
     }
 
     fn stopped(&self) -> bool {
-        self.manager.locked_for_tests(|locked| {
-            locked
-                .zone_book()
-                .stopped
-                .lock()
-                .unwrap()
-                .contains_key(&example())
-        })
+        self.manager
+            .locked_for_tests(|locked| locked.zone_book().is_stopped(&example()))
     }
 }
 
@@ -794,9 +788,7 @@ fn a_checkpoint_with_the_server_stopped_tries_nothing_once_a_server_runs() {
     assert!(error.contains("serves a server"), "{error}");
     assert_eq!(owing.settled_at(), None, "the row stays pending");
     assert!(stopped.owed.lock().unwrap().contains_key(&Some(example())));
-    assert!(
-        stopped.locked_for_tests(|locked| locked.zone_book().stopped.lock().unwrap().is_empty())
-    );
+    assert!(stopped.locked_for_tests(|locked| locked.zone_book().stops_empty_for_tests()));
     assert_eq!(stopped.generations.current().unwrap(), before);
 }
 

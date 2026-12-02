@@ -10,6 +10,9 @@ pub(in crate::command) mod times;
 
 mod start_stops;
 
+#[cfg(test)]
+mod for_tests;
+
 /// The state of the journals of the zones behind the gate of the applier, which only a turn of the
 /// held gate reaches. The heads, the zones at their files, the results owed, the freeze of each
 /// zone, the published view, the logs of the watcher, the checkpoints and the prunes stay on the
@@ -18,11 +21,11 @@ mod start_stops;
 pub(in crate::command) struct ZoneBook {
     /// The zones that the replay of the start stopped, with the reason, which every generation of
     /// this process keeps stopped (`command/journal/updates.rs`).
-    pub(in crate::command) stopped: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
+    stopped: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
     /// The zones of [`ZoneBook::stopped`] that this process stopped because their journal
     /// differs from what it wrote, with the reason. Each generation that changes and
     /// marks one is refused with that reason, and each goes with its stop.
-    pub(in crate::command) differing: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
+    differing: Mutex<std::collections::HashMap<zone::ZoneId, Arc<str>>>,
     /// The zones that the recovery of the start stopped, and whether it stopped every zone, which
     /// the replay of the start and every generation keep (`book/start_stops.rs`).
     start_stops: Mutex<start_stops::StartStops>,
