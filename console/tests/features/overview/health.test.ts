@@ -2,8 +2,10 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import type { Health } from "../../../lib/api/health.ts"
+import type { Info } from "../../../lib/api/info.ts"
 import type { InnerSwitch, Switch } from "../../../lib/blocking/switch.ts"
 import {
+  type HealthProblem,
   healthLevel,
   healthProblems,
   lineProblems,
@@ -700,5 +702,388 @@ test("a secret comes after the zones and before a refusal", () => {
   assert.deepEqual(
     healthProblems(health, NOW, null).map((problem) => problem.key),
     ["overview.health.zone", "overview.health.secret.wrong_mode", "overview.health.refused"],
+  )
+})
+
+// The query log. Each state of the server gives one degraded problem, with the words of the server
+// as they come in `detail`, a line of help of its own, and a link to the section "Query log store"
+// of This node. A word of a newer server gets the key and the help of other, with the word.
+type Telemetry = NonNullable<Health["telemetry"]>
+type OffReason = NonNullable<Telemetry["off"]>["reason"]
+
+const ON_DISK: Telemetry = {
+  requested: { storage: "disk", memory_mib: 64 },
+  effective: { storage: "disk", directory: "/var/lib/tadoru" },
+}
+const TELEMETRY_LINK = { href: "/settings/node/", setting: "telemetry_storage" }
+
+const OFF_HELP: [OffReason, string][] = [
+  ["not_linux", "linux"],
+  ["no_store_id", "place"],
+  ["place_unread", "place"],
+  ["place_unwritten", "place"],
+  ["place_unrecorded", "place"],
+  ["unfit", "unfit"],
+  ["unreachable", "roots"],
+  ["not_memory", "memory"],
+  ["ramfs", "memory"],
+  ["unbounded", "memory"],
+  ["one_directory", "roots"],
+  ["open_path", "roots"],
+  ["directory", "roots"],
+  ["store_file", "store"],
+  ["no_room", "memory"],
+  ["moved", "roots"],
+  ["unopenable", "store"],
+  ["unmeasured", "store"],
+  ["no_thread", "store"],
+  ["panicked", "store"],
+]
+
+function telemetryOf(part: Partial<Telemetry>): Health {
+  return { ...BASE, telemetry: { requested: { storage: "memory", memory_mib: 64 }, ...part } }
+}
+
+test("each reason of a query log that is off gives its line, the help of its group and the words of the server", () => {
+  for (const [reason, group] of OFF_HELP) {
+    assert.deepEqual(
+      healthProblems(telemetryOf({ off: { reason, problem: "the words of the server" } }), NOW, null),
+      [
+        {
+          key: `overview.health.telemetry.off.${reason}`,
+          level: "degraded",
+          values: {},
+          detail: "the words of the server",
+          help: { key: `overview.health.help.telemetry.off.${group}`, values: {} },
+          ...TELEMETRY_LINK,
+        },
+      ],
+      reason,
+    )
+  }
+})
+
+test("hourly counts that do not fit give the days, the days that fit and the room in the help", () => {
+  const off = {
+    reason: "unfit" as const,
+    problem: "p",
+    unfit: { days: 1826, days_that_fit: 204, room_needed_mib: 571 },
+  }
+  const [problem] = healthProblems(telemetryOf({ off }), NOW, null)
+  assert.ok(problem)
+  assert.equal(problem.key, "overview.health.telemetry.off.unfit")
+  assert.deepEqual(problemHelp(problem), {
+    key: "overview.health.help.telemetry.off.unfitDays",
+    values: { days: 1826, fit: 204, mib: 571 },
+  })
+})
+
+test("a reason of a query log that is off that the console does not know names the reason", () => {
+  const off = { reason: laterWord<OffReason>("no_power"), problem: "p" }
+  const [problem] = healthProblems(telemetryOf({ off }), NOW, null)
+  assert.deepEqual(problem, {
+    key: "overview.health.telemetry.off.other",
+    level: "degraded",
+    values: { reason: "no_power" },
+    detail: "p",
+    help: { key: "overview.health.help.telemetry.off.other", values: {} },
+    ...TELEMETRY_LINK,
+  })
+})
+
+test("each reason of a full query log, and one that the console does not know, gives its line and help", () => {
+  for (const reason of ["allowance", "mount", "sqlite", "checkpoint", "spill"]) {
+    const full = { reason: laterWord<NonNullable<Telemetry["full"]>["reason"]>(reason), problem: "1 of 64 MiB free" }
+    const state = reason === "spill" ? "other" : reason
+    assert.deepEqual(
+      healthProblems(telemetryOf({ full }), NOW, null),
+      [
+        {
+          key: `overview.health.telemetry.full.${state}`,
+          level: "degraded",
+          values: state === "other" ? { reason } : {},
+          detail: "1 of 64 MiB free",
+          help: { key: `overview.health.help.telemetry.full.${state}`, values: {} },
+          ...TELEMETRY_LINK,
+        },
+      ],
+      reason,
+    )
+  }
+})
+
+test("a room that could not be measured names the call, and its help takes the call", () => {
+  const [problem] = healthProblems(telemetryOf({ unmeasured: { call: "statvfs", problem: "EIO" } }), NOW, null)
+  assert.deepEqual(problem, {
+    key: "overview.health.telemetry.unmeasured",
+    level: "degraded",
+    values: { call: "statvfs" },
+    detail: "EIO",
+    ...TELEMETRY_LINK,
+  })
+  assert.deepEqual(problemHelp(problem), {
+    key: "overview.health.help.telemetry.unmeasured",
+    values: { call: "statvfs" },
+  })
+})
+
+test("each reason of a store in memory that started empty, and one that the console does not know", () => {
+  for (const reason of ["room", "marker_unread", "wiped"]) {
+    const emptied = { reason: laterWord<NonNullable<Telemetry["emptied"]>["reason"]>(reason), problem: "needs 9 MiB" }
+    const state = reason === "wiped" ? "other" : reason
+    const [problem] = healthProblems(telemetryOf({ emptied }), NOW, null)
+    assert.deepEqual(
+      problem,
+      {
+        key: `overview.health.telemetry.emptied.${state}`,
+        level: "degraded",
+        values: state === "other" ? { reason } : {},
+        detail: "needs 9 MiB",
+        help: { key: `overview.health.help.telemetry.emptied.${state}`, values: {} },
+        ...TELEMETRY_LINK,
+      },
+      reason,
+    )
+  }
+})
+
+test("an old copy gives its directory where a change left it, and the words of the server where it does not read", () => {
+  const left = { state: "left" as const, storage: "disk" as const, directory: "/var/lib/tadoru", files: 3, bytes: 9 }
+  const unread = { state: "unread" as const, directory: "/run/tadoru/telemetry-1", problem: "missing" }
+  const unknown = { state: "unknown" as const, problem: "telemetry.place is damaged" }
+  const later = { state: laterWord<NonNullable<Telemetry["old_copy"]>["state"]>("moving") }
+  const cases: [NonNullable<Telemetry["old_copy"]>, string, string | undefined][] = [
+    [left, "left", "/var/lib/tadoru"],
+    [unread, "unread", "missing"],
+    [unknown, "unknown", "telemetry.place is damaged"],
+    [later, "other", undefined],
+  ]
+  for (const [oldCopy, state, detail] of cases) {
+    const [problem] = healthProblems({ ...BASE, telemetry: { ...ON_DISK, old_copy: oldCopy } }, NOW, null)
+    assert.deepEqual(
+      problem,
+      {
+        key: `overview.health.telemetry.oldCopy.${state}`,
+        level: "degraded",
+        values: state === "other" ? { state: "moving" } : {},
+        ...(detail ? { detail } : {}),
+        help: { key: `overview.health.help.telemetry.oldCopy.${state}`, values: {} },
+        ...TELEMETRY_LINK,
+      },
+      state,
+    )
+  }
+})
+
+test("a place of node.toml that is not the place that runs waits for a restart", () => {
+  const restart = { key: "overview.health.help.telemetry.restart", values: {} }
+  const toMemory = telemetryOf({ effective: { storage: "disk", directory: "/var/lib/tadoru" } })
+  assert.deepEqual(healthProblems(toMemory, NOW, null), [
+    {
+      key: "overview.health.telemetry.restart.memory",
+      level: "degraded",
+      values: {},
+      help: restart,
+      ...TELEMETRY_LINK,
+    },
+  ])
+  const toDisk: Health = {
+    ...BASE,
+    telemetry: { ...ON_DISK, effective: { storage: "memory", memory_mib: 64, directory: "/run/tadoru/telemetry-1" } },
+  }
+  assert.deepEqual(healthProblems(toDisk, NOW, null)[0]?.key, "overview.health.telemetry.restart.disk")
+  const later: Health = {
+    ...BASE,
+    telemetry: {
+      ...ON_DISK,
+      requested: { storage: laterWord<Telemetry["requested"]["storage"]>("nvram"), memory_mib: 64 },
+    },
+  }
+  assert.deepEqual(healthProblems(later, NOW, null)[0]?.values, { storage: "nvram" })
+  assert.equal(healthProblems(later, NOW, null)[0]?.key, "overview.health.telemetry.restart.other")
+  // Another room of a store in memory waits too, and opens its own setting.
+  const room = telemetryOf({
+    requested: { storage: "memory", memory_mib: 128 },
+    effective: { storage: "memory", memory_mib: 64, directory: "/run/tadoru/telemetry-1" },
+  })
+  assert.deepEqual(healthProblems(room, NOW, null), [
+    {
+      key: "overview.health.telemetry.restart.room",
+      level: "degraded",
+      values: { mib: 128, now: 64 },
+      help: restart,
+      href: "/settings/node/",
+      setting: "telemetry_memory_mib",
+    },
+  ])
+})
+
+test("a query log that runs where node.toml asks, or that has no place that runs yet, gives no problem", () => {
+  assert.deepEqual(healthProblems({ ...BASE, telemetry: ON_DISK }, NOW, null), [])
+  // A room on the disk does nothing, so another room there waits for nothing.
+  const disk: Health = { ...BASE, telemetry: { ...ON_DISK, requested: { storage: "disk", memory_mib: 128 } } }
+  assert.deepEqual(healthProblems(disk, NOW, null), [])
+  assert.deepEqual(healthProblems(telemetryOf({}), NOW, null), [])
+  const memory = telemetryOf({ effective: { storage: "memory", memory_mib: 64, directory: "/run/tadoru/telemetry-1" } })
+  assert.deepEqual(healthProblems(memory, NOW, null), [])
+})
+
+// The listeners with a device. Each gives one problem, with its entry, its list, the sockets of
+// its worst state and all its sockets, and a link that opens its list on This node.
+type Device = NonNullable<Health["listener_devices"]>[number]
+type DeviceState = Device["states"][number]
+
+function device(states: DeviceState[], extra: Partial<Device> = {}): Health {
+  return {
+    ...BASE,
+    listener_devices: [
+      { listener: "192.0.2.1:53@wg0", setting: "listen", sockets: { udp: 4, tcp: 1 }, states, ...extra },
+    ],
+  }
+}
+
+test("a device that is gone or was made again fails, and a renamed device is degraded with its new name", () => {
+  const cases: [DeviceState, string, HealthProblem["level"], Record<string, string | number>][] = [
+    [{ state: "gone", index: 7, sockets: { udp: 2, tcp: 1 } }, "gone", "failing", {}],
+    [{ state: "made_again", index: 7, named: 9, sockets: { udp: 4, tcp: 1 } }, "made_again", "failing", {}],
+    [{ state: "renamed", index: 7, name: "wg9", sockets: { udp: 4, tcp: 0 } }, "renamed", "degraded", { name: "wg9" }],
+  ]
+  for (const [stateOf, state, level, extra] of cases) {
+    const sockets = stateOf.sockets.udp + stateOf.sockets.tcp
+    assert.deepEqual(
+      healthProblems(device([stateOf]), NOW, null),
+      [
+        {
+          key: `overview.health.device.${state}`,
+          level,
+          values: { listener: "192.0.2.1:53@wg0", setting: "listen", sockets, total: 5, ...extra },
+          help: { key: `overview.health.help.device.${state}`, values: {} },
+          href: "/settings/node/",
+          setting: "listen",
+        },
+      ],
+      state,
+    )
+  }
+})
+
+test("a listener in a state that the console does not know names the state and is degraded", () => {
+  const states = [{ state: laterWord<DeviceState["state"]>("moved"), index: 7, sockets: { udp: 1, tcp: 0 } }]
+  assert.deepEqual(healthProblems(device(states, { setting: "quic_listen", sockets: { udp: 1, tcp: 0 } }), NOW, null), [
+    {
+      key: "overview.health.device.other",
+      level: "degraded",
+      values: { listener: "192.0.2.1:53@wg0", setting: "quic_listen", sockets: 1, total: 1, state: "moved" },
+      help: { key: "overview.health.help.device.other", values: {} },
+      href: "/settings/node/",
+      setting: "quic_listen",
+    },
+  ])
+  // A renamed device with no new name names its state the same way.
+  const unnamed = healthProblems(device([{ state: "renamed", index: 7, sockets: { udp: 4, tcp: 1 } }]), NOW, null)
+  assert.equal(unnamed[0]?.key, "overview.health.device.other")
+  assert.equal(unnamed[0]?.values.state, "renamed")
+  // A list of a newer server keeps the problem, and the link opens This node with no setting.
+  const list = laterWord<Device["setting"]>("h4_listen")
+  const later = healthProblems(
+    device([{ state: "gone", index: 7, sockets: { udp: 1, tcp: 0 } }], { setting: list }),
+    NOW,
+    null,
+  )
+  assert.equal(later[0]?.href, "/settings/node/")
+  assert.equal(later[0]?.setting, undefined)
+  assert.equal(later[0]?.values.setting, "h4_listen")
+})
+
+test("a listener with sockets in two states names the worst, with the sockets of that state", () => {
+  const states: DeviceState[] = [
+    { state: "renamed", index: 8, name: "wg9", sockets: { udp: 2, tcp: 0 } },
+    { state: "gone", index: 7, sockets: { udp: 2, tcp: 1 } },
+  ]
+  const [problem] = healthProblems(device(states), NOW, null)
+  assert.equal(problem?.key, "overview.health.device.gone")
+  assert.equal(problem?.level, "failing")
+  assert.equal(problem?.values.sockets, 3)
+})
+
+test("a listener that a restart binds to another entry has a help that names that entry", () => {
+  const states: DeviceState[] = [{ state: "gone", index: 7, sockets: { udp: 4, tcp: 1 } }]
+  const [problem] = healthProblems(device(states, { restart: "192.0.2.1:53@eth1" }), NOW, null)
+  assert.ok(problem)
+  assert.deepEqual(problemHelp(problem), {
+    key: "overview.health.help.device.restart",
+    values: { entry: "192.0.2.1:53@eth1" },
+  })
+})
+
+test("each listener gives its own problem, and an empty list gives none", () => {
+  assert.deepEqual(healthProblems({ ...BASE, listener_devices: [] }, NOW, null), [])
+  const gone: DeviceState = { state: "gone", index: 7, sockets: { udp: 1, tcp: 0 } }
+  const health: Health = {
+    ...BASE,
+    listener_devices: [
+      { listener: "192.0.2.1:53@wg0", setting: "listen", sockets: { udp: 1, tcp: 1 }, states: [gone] },
+      {
+        listener: "192.0.2.1:853@wg0",
+        setting: "tls_listen",
+        sockets: { udp: 0, tcp: 1 },
+        states: [{ ...gone, sockets: { udp: 0, tcp: 1 } }],
+      },
+    ],
+  }
+  assert.deepEqual(
+    healthProblems(health, NOW, null).map((problem) => [problem.values.listener, problem.setting]),
+    [
+      ["192.0.2.1:53@wg0", "listen"],
+      ["192.0.2.1:853@wg0", "tls_listen"],
+    ],
+  )
+})
+
+test("a listener and the query log come after the secrets and before a refusal", () => {
+  const health: Health = {
+    ...device([{ state: "gone", index: 7, sockets: { udp: 1, tcp: 0 } }]),
+    secrets: [{ name: "tls_pkcs12_password", reason: "wrong_mode" }],
+    telemetry: { ...ON_DISK, old_copy: { state: "unknown" } },
+    last_failure: { at: 0, problem: "Bad rule.", revision: 8 },
+  }
+  assert.deepEqual(
+    healthProblems(health, NOW, null).map((problem) => problem.key),
+    [
+      "overview.health.secret.wrong_mode",
+      "overview.health.device.gone",
+      "overview.health.telemetry.oldCopy.unknown",
+      "overview.health.refused",
+    ],
+  )
+})
+
+// One change of the place of the query log is one problem: the problem of the query log names the
+// restart, so the count of the saved settings that wait leaves the settings of the place out.
+test("a place of the query log that waits for a restart is not counted again among the saved settings", () => {
+  const health = telemetryOf({ effective: { storage: "disk", directory: "/var/lib/tadoru" } })
+  const info = (waits: string[]) => ({ waits_for_restart: waits }) as unknown as Info
+  const alone = lineProblems({ health, readAt: NOW, info: info(["telemetry_storage"]) }, NOW, null)
+  assert.deepEqual(
+    alone.map((problem) => problem.key),
+    ["overview.health.telemetry.restart.memory"],
+  )
+  const more = lineProblems(
+    { health, readAt: NOW, info: info(["listen", "telemetry_storage", "telemetry_memory_mib"]) },
+    NOW,
+    null,
+  )
+  assert.deepEqual(
+    more.map((problem) => [problem.key, problem.values.count]),
+    [
+      ["overview.health.telemetry.restart.memory", undefined],
+      ["overview.health.restart", 1],
+    ],
+  )
+  // With no problem of the place, the settings of the query log still count.
+  const plain = lineProblems({ health: BASE, readAt: NOW, info: info(["telemetry_storage"]) }, NOW, null)
+  assert.deepEqual(
+    plain.map((problem) => [problem.key, problem.values.count]),
+    [["overview.health.restart", 1]],
   )
 })

@@ -2,7 +2,10 @@
 // parts of the page that are built have their keys in common.json, with the
 // text of the table.
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { test } from "node:test"
+
+import i18next from "i18next"
 
 import type { Health } from "../../../lib/api/health.ts"
 import type { Info } from "../../../lib/api/info.ts"
@@ -326,4 +329,196 @@ test("the help of reload_failed holds for a password that waits for the next rea
   assert.equal(typeof help, "string")
   assert.match(help as string, /a change of the password of a PKCS #12 file waits for the next read\./)
   assert.match(help as string, /If they name a refusal, fix what they name/)
+})
+
+// The query log and the listeners with a device: each state that the helpers give has its line,
+// its line of help, and both rows in the words table, also for a word of a newer server.
+type Telemetry = NonNullable<Health["telemetry"]>
+type Device = NonNullable<Health["listener_devices"]>[number]
+
+const OFF_REASONS: NonNullable<Telemetry["off"]>["reason"][] = [
+  "not_linux",
+  "no_store_id",
+  "place_unread",
+  "place_unwritten",
+  "place_unrecorded",
+  "unfit",
+  "unreachable",
+  "not_memory",
+  "ramfs",
+  "unbounded",
+  "one_directory",
+  "open_path",
+  "directory",
+  "store_file",
+  "no_room",
+  "moved",
+  "unopenable",
+  "unmeasured",
+  "no_thread",
+  "panicked",
+]
+
+const LISTEN_SETTINGS: Device["setting"][] = [
+  "listen",
+  "tls_listen",
+  "https_listen",
+  "http_listen",
+  "quic_listen",
+  "http3_listen",
+]
+
+function partsOf(telemetry: Partial<Telemetry>, devices: Device[] = []): Health {
+  return {
+    live: true,
+    revision: 1,
+    listen: [],
+    upstreams: 1,
+    query_log: "off",
+    telemetry: { requested: { storage: "memory", memory_mib: 64 }, ...telemetry },
+    listener_devices: devices,
+  }
+}
+
+function deviceOf(state: string, extra: Partial<Device> = {}): Device {
+  return {
+    listener: "192.0.2.1:53@wg0",
+    setting: "listen",
+    sockets: { udp: 4, tcp: 1 },
+    states: [
+      {
+        state: laterWord<Device["states"][number]["state"]>(state),
+        index: 7,
+        name: "wg9",
+        sockets: { udp: 4, tcp: 1 },
+      },
+    ],
+    ...extra,
+  }
+}
+
+test("each state of the query log and of a listener device has its words and its line of help", () => {
+  const memory = { storage: "memory" as const, memory_mib: 32, directory: "/run/tadoru/telemetry-1" }
+  const healths: Health[] = [
+    ...[...OFF_REASONS, laterWord<NonNullable<Telemetry["off"]>["reason"]>("no_power")].map((reason) =>
+      partsOf({ off: { reason, problem: "p" } }),
+    ),
+    partsOf({
+      off: { reason: "unfit", problem: "p", unfit: { days: 1826, days_that_fit: 204, room_needed_mib: 571 } },
+    }),
+    ...["allowance", "mount", "sqlite", "checkpoint", "spill"].map((reason) =>
+      partsOf({ full: { reason: laterWord(reason), problem: "p" } }),
+    ),
+    partsOf({ unmeasured: { call: "statvfs", problem: "p" } }),
+    ...["room", "marker_unread", "wiped"].map((reason) =>
+      partsOf({ emptied: { reason: laterWord(reason), problem: "p" } }),
+    ),
+    ...["unknown", "left", "unread", "moving"].map((state) =>
+      partsOf({ effective: memory, old_copy: { state: laterWord(state) } }),
+    ),
+    partsOf({ effective: { storage: "disk", directory: "/var/lib/tadoru" } }),
+    partsOf({ effective: memory, requested: { storage: "disk", memory_mib: 64 } }),
+    partsOf({ effective: memory, requested: { storage: laterWord("nvram"), memory_mib: 64 } }),
+    partsOf({ effective: memory }),
+    partsOf({ effective: memory }, [
+      ...["gone", "made_again", "renamed", "moved"].map((state) => deviceOf(state)),
+      deviceOf("gone", { restart: "192.0.2.1:53@eth1" }),
+    ]),
+  ]
+  const problems = healths.flatMap((health) => healthProblems(health, 0, null))
+  const keys = new Set(problems.map((problem) => problem.key))
+  const helps = new Set(problems.map((problem) => problemHelp(problem).key))
+  // 21 lines of off, 5 of full, 1 of unmeasured, 3 of emptied, 4 of an old copy, 4 of a restart, 4 of a device.
+  assert.equal(keys.size, 42)
+  // 8 helps of off, 5 of full, 1 of unmeasured, 3 of emptied, 4 of an old copy, 1 of a restart, 5 of a device.
+  assert.equal(helps.size, 27)
+  const table = new Set(OVERVIEW_WORDS.map(([key]) => key))
+  for (const key of [...keys, ...helps]) {
+    assert.equal(typeof english(key), "string", key)
+    assert.ok(table.has(key), `the words table has no ${key}`)
+  }
+})
+
+// The line of a listener names its list by the label of the setting on This node, and a list of
+// a newer server by its word.
+test("the line of a listener names its list by the label of its setting", async () => {
+  const t = await realEnglish()
+  for (const setting of LISTEN_SETTINGS) {
+    const [problem] = healthProblems(partsOf({}, [deviceOf("gone", { setting })]), 0, null)
+    assert.ok(problem)
+    const label = String(english(`settingsFields.node.${setting}.label`))
+    assert.equal(
+      t(problem.key, problem.values),
+      `The device of the listener 192.0.2.1:53@wg0 in "${label}" is gone. Sockets that take no query: 5 of 5`,
+    )
+  }
+  const [later] = healthProblems(partsOf({}, [deviceOf("renamed", { setting: laterWord("h4_listen") })]), 0, null)
+  assert.ok(later)
+  assert.equal(
+    t(later.key, later.values),
+    'The device of the listener 192.0.2.1:53@wg0 in "h4_listen" is named wg9 now. Sockets on it: 5 of 5',
+  )
+})
+
+// The help names the setting of the query log by its label, so the user finds it on This node.
+test("the help of the query log names its settings by their labels", () => {
+  const where = `"${String(english("settingsFields.node.telemetry_storage.label"))}"`
+  const memory = `"${String(english("settingsFields.node.telemetry_memory_mib.label"))}"`
+  const counts = `"${String(english("settingsFields.server.stats_retention_days.label"))}"`
+  const room = `"${String(english("settingsFields.server.retention_mib.label"))}"`
+  const help = (key: string) => String(english(`overview.health.help.telemetry.${key}`))
+  for (const key of ["off.linux", "off.memory", "off.roots", "oldCopy.left", "restart"]) {
+    assert.ok(help(key).includes(where), key)
+  }
+  for (const key of ["off.memory", "off.unfit", "off.unfitDays", "full.allowance", "emptied.room", "restart"]) {
+    assert.ok(help(key).includes(memory), key)
+  }
+  assert.ok(help("off.unfit").includes(counts))
+  assert.ok(help("off.unfitDays").includes(counts))
+  for (const key of ["full.allowance", "full.mount", "full.sqlite", "emptied.room"]) {
+    assert.ok(help(key).includes(room), key)
+  }
+  for (const key of ["off.place", "oldCopy.left", "oldCopy.unknown", "oldCopy.unread"]) {
+    assert.ok(help(key).includes('"The place file of the query log"'), key)
+  }
+})
+
+// The text of i18next itself, with the settings of i18n/index.ts, so the nested label of a list
+// comes through the real interpolation.
+async function realEnglish(): Promise<typeof i18next.t> {
+  const messages: unknown = JSON.parse(
+    readFileSync(new URL("../../../i18n/locales/en/common.json", import.meta.url), "utf8"),
+  )
+  const instance = i18next.createInstance()
+  await instance.init({
+    lng: "en",
+    resources: { en: { common: messages as Record<string, string> } },
+    defaultNS: "common",
+    interpolation: { escapeValue: false },
+  })
+  return instance.t
+}
+
+// An old copy that cannot be known comes from a telemetry.place that is damaged or does not read,
+// and also from a state root whose device and inode do not read. The file is not damaged then, so
+// the help asks for its deletion only in the first case, and says to keep it in the second.
+test("the help of an old copy that cannot be known follows the gray words of both causes", () => {
+  const help = String(english("overview.health.help.telemetry.oldCopy.unknown"))
+  assert.match(
+    help,
+    /Where they say that telemetry\.place is damaged or does not read, stop the server, delete telemetry\.place/,
+  )
+  assert.match(
+    help,
+    /Where they name the device and the inode of the state root, the file is not damaged, so do not delete it\./,
+  )
+  assert.match(help, /Fix what they name/)
+})
+
+// The data of a store in memory takes three quarters of its room, and the counts a quarter of
+// that, as the server measures them.
+test("the help of counts that do not fit names the share of the data and the share of the counts", () => {
+  const help = String(english("overview.health.help.telemetry.off.unfit"))
+  assert.match(help, /takes three quarters of its room/)
+  assert.match(help, /must fit a quarter of that/)
 })

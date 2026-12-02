@@ -637,4 +637,199 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
     "overview.health.help.secret.other",
     "A newer server gives a reason that this console does not know. The log of the server names the file and the reason.",
   ],
+  ["overview.health.telemetry.off.not_linux", "The query log is off: a query log in memory needs Linux"],
+  ["overview.health.telemetry.off.no_store_id", "The query log is off: its store in memory has no id"],
+  ["overview.health.telemetry.off.place_unread", "The query log is off: the file telemetry.place does not read"],
+  [
+    "overview.health.telemetry.off.place_unwritten",
+    "The query log is off: the file telemetry.place could not be written",
+  ],
+  [
+    "overview.health.telemetry.off.place_unrecorded",
+    "The query log is off: the file telemetry.place could not record where it runs",
+  ],
+  ["overview.health.telemetry.off.unfit", "The query log is off: the hourly counts do not fit its memory"],
+  ["overview.health.telemetry.off.unreachable", "The query log is off: a directory of the server does not open"],
+  ["overview.health.telemetry.off.not_memory", "The query log is off: the runtime root is not on a tmpfs"],
+  ["overview.health.telemetry.off.ramfs", "The query log is off: the runtime root is on ramfs, which has no size"],
+  ["overview.health.telemetry.off.unbounded", "The query log is off: the tmpfs of the runtime root has no size"],
+  ["overview.health.telemetry.off.one_directory", "The query log is off: the runtime root is the state root"],
+  [
+    "overview.health.telemetry.off.open_path",
+    "The query log is off: another account can change a directory on the way to the runtime root",
+  ],
+  ["overview.health.telemetry.off.directory", "The query log is off: the server cannot use the directory of its store"],
+  ["overview.health.telemetry.off.store_file", "The query log is off: the server cannot use a file of its store"],
+  [
+    "overview.health.telemetry.off.no_room",
+    'The query log is off: the tmpfs has less free room than "Memory for the query log"',
+  ],
+  ["overview.health.telemetry.off.moved", "The query log is off: the directory of its store moved during the start"],
+  ["overview.health.telemetry.off.unopenable", "The query log is off: its store did not open"],
+  [
+    "overview.health.telemetry.off.unmeasured",
+    "The query log is off: the room for an upgrade of its store could not be measured",
+  ],
+  ["overview.health.telemetry.off.no_thread", "The query log is off: its writer did not start"],
+  ["overview.health.telemetry.off.panicked", "The query log is off: its writer stopped before the store opened"],
+  ["overview.health.telemetry.off.other", "The query log is off, for the reason {{reason}}"],
+  [
+    "overview.health.telemetry.full.allowance",
+    'The query log in memory records nothing now: it is at "Memory for the query log"',
+  ],
+  [
+    "overview.health.telemetry.full.mount",
+    "The query log in memory records nothing now: its tmpfs has too little free room",
+  ],
+  ["overview.health.telemetry.full.sqlite", "The query log in memory records nothing now: SQLite found its tmpfs full"],
+  ["overview.health.telemetry.full.checkpoint", "The query log in memory records nothing now: a checkpoint failed"],
+  ["overview.health.telemetry.full.other", "The query log in memory records nothing now, for the reason {{reason}}"],
+  [
+    "overview.health.telemetry.unmeasured",
+    "The query log in memory records nothing now: its room could not be measured",
+  ],
+  ["overview.health.telemetry.emptied.room", "The query log in memory started empty: its upgrade did not fit the room"],
+  [
+    "overview.health.telemetry.emptied.marker_unread",
+    "The query log in memory started empty: a reset that a stop left does not read",
+  ],
+  ["overview.health.telemetry.emptied.other", "The query log in memory started empty, for the reason {{reason}}"],
+  ["overview.health.telemetry.oldCopy.left", "An old copy of the query log stays at its old place"],
+  ["overview.health.telemetry.oldCopy.unknown", "The server cannot know where an old copy of the query log is"],
+  ["overview.health.telemetry.oldCopy.unread", "The old place of the query log does not read"],
+  ["overview.health.telemetry.oldCopy.other", "An old copy of the query log is in the state {{state}}"],
+  ["overview.health.telemetry.restart.disk", "The query log moves to the disk at the next restart of the server"],
+  ["overview.health.telemetry.restart.memory", "The query log moves to memory at the next restart of the server"],
+  [
+    "overview.health.telemetry.restart.other",
+    "The query log moves to the place {{storage}} at the next restart of the server",
+  ],
+  [
+    "overview.health.telemetry.restart.room",
+    "The query log in memory takes {{mib}} MiB, not {{now}} MiB, at the next restart of the server",
+  ],
+  [
+    "overview.health.device.gone",
+    'The device of the listener {{listener}} in "$t(settingsFields.node.{{setting}}.label, {"defaultValue": "{{setting}}"})" is gone. Sockets that take no query: {{sockets}} of {{total}}',
+  ],
+  [
+    "overview.health.device.made_again",
+    'The device of the listener {{listener}} in "$t(settingsFields.node.{{setting}}.label, {"defaultValue": "{{setting}}"})" was made again. Sockets that take no query: {{sockets}} of {{total}}',
+  ],
+  [
+    "overview.health.device.renamed",
+    'The device of the listener {{listener}} in "$t(settingsFields.node.{{setting}}.label, {"defaultValue": "{{setting}}"})" is named {{name}} now. Sockets on it: {{sockets}} of {{total}}',
+  ],
+  [
+    "overview.health.device.other",
+    'The listener {{listener}} in "$t(settingsFields.node.{{setting}}.label, {"defaultValue": "{{setting}}"})" is in the state {{state}}. Sockets in that state: {{sockets}} of {{total}}',
+  ],
+  [
+    "overview.health.help.telemetry.off.linux",
+    'No query and no statistic is recorded, and DNS answers. "Where the query log lives" asks for memory, which works on Linux alone. Set it to "disk", then restart the server.',
+  ],
+  [
+    "overview.health.help.telemetry.off.memory",
+    'No query and no statistic is recorded, and DNS answers. A query log in memory lives on a tmpfs, a file system in memory, at the runtime root of the server, such as /run/tadoru. The tmpfs needs a size, and its free room must hold "Memory for the query log". Give the runtime root such a tmpfs, such as the shared /run of the machine or one of its own, or set "Where the query log lives" to "disk". Then restart the server.',
+  ],
+  [
+    "overview.health.help.telemetry.off.roots",
+    'No query and no statistic is recorded, and DNS answers. A query log in memory lives at the runtime root of the server, such as /run/tadoru, apart from the state root, the directory where the server keeps its data. Only the account of the server may change the directories on the way to it. The gray words above say which directory is wrong. Fix it, or set "Where the query log lives" to "disk", then restart the server.',
+  ],
+  [
+    "overview.health.help.telemetry.off.unfit",
+    'No query and no statistic is recorded, and DNS answers. The data of a query log in memory takes three quarters of its room, and the hourly counts of "Keep the hourly counts for" must fit a quarter of that. They do not. Lower "Keep the hourly counts for", or raise "Memory for the query log", then restart the server.',
+  ],
+  [
+    "overview.health.help.telemetry.off.unfitDays",
+    'No query and no statistic is recorded, and DNS answers. "Keep the hourly counts for" asks for {{days}} days of hourly counts, and the memory of the query log holds {{fit}}. Lower it to {{fit}} days, or raise "Memory for the query log" to {{mib}} MiB, then restart the server.',
+  ],
+  [
+    "overview.health.help.telemetry.off.place",
+    'No query and no statistic is recorded, and DNS answers. The server records where the query log is in telemetry.place, a file in its state root, the directory where it keeps its data. The gray words above say what went wrong. The troubleshooting page of the server manual says what to do under "The place file of the query log".',
+  ],
+  [
+    "overview.health.help.telemetry.off.store",
+    "No query and no statistic is recorded, and DNS answers. The store of the query log did not open, or its writer stopped. The gray words above say why, such as a full disk or too little memory. Read the log of the server, fix the cause, then restart the server.",
+  ],
+  [
+    "overview.health.help.telemetry.off.other",
+    "A newer server gives a reason that this console does not know. The gray words above and the log of the server say why.",
+  ],
+  [
+    "overview.health.help.telemetry.full.allowance",
+    'The store of the query log, with the recent writes that it has not folded in yet, would pass "Memory for the query log". So the query log in memory drops each new row and counts it. DNS answers. It records again by itself once a checkpoint, the step that folds the recent writes into the store, gives the room back. Where it stays, lower "Room for the query log", or raise "Memory for the query log" and restart the server.',
+  ],
+  [
+    "overview.health.help.telemetry.full.mount",
+    'The tmpfs, the file system in memory at the runtime root, has less free room than the next write needs. Another program can fill the same tmpfs, such as the shared /run. So the query log in memory drops each new row and counts it. DNS answers. It records again by itself once there is room. Where it stays, give the tmpfs more room than "Memory for the query log", or lower "Room for the query log".',
+  ],
+  [
+    "overview.health.help.telemetry.full.sqlite",
+    'SQLite, the database of the query log, found its tmpfs full. So the query log in memory drops each new row and counts it. DNS answers. It records again by itself once a checkpoint, the step that folds the recent writes into the store, gives the room back. Where it stays, give the tmpfs more room than "Memory for the query log", or lower "Room for the query log".',
+  ],
+  [
+    "overview.health.help.telemetry.full.checkpoint",
+    "A checkpoint, the step that folds the recent writes into the store, failed while a reader held the query log, so the recent writes keep their room. So the query log in memory drops each new row and counts it. DNS answers. It records again by itself once a checkpoint works. Where it stays, read the log of the server, or restart the server.",
+  ],
+  [
+    "overview.health.help.telemetry.full.other",
+    "A newer server gives a reason that this console does not know. The gray words above say what the store measured.",
+  ],
+  [
+    "overview.health.help.telemetry.unmeasured",
+    "The server measures the free room of the tmpfs, the file system in memory at the runtime root, before it writes, and the call {{call}} failed. So the query log in memory drops each new row and counts it. DNS answers. The gray words above give the error. It records again by itself once a measure works. Where it stays, read the log of the server, or restart the server.",
+  ],
+  [
+    "overview.health.help.telemetry.emptied.room",
+    'The new version of the server upgrades the store of the query log, and the upgrade needed more room than "Memory for the query log" gives. So the rows and the statistics of before are gone, and new ones are recorded from now on. DNS answers. To keep the rows at the next upgrade, raise "Memory for the query log", or lower "Keep the query log for" or "Room for the query log", before you upgrade.',
+  ],
+  [
+    "overview.health.help.telemetry.emptied.marker_unread",
+    "A stop came while a start emptied the store of the query log, and the mark that it left does not read. So this start finished the reset, and the rows and the statistics of before are gone. New ones are recorded from now on. You do not have to do anything.",
+  ],
+  [
+    "overview.health.help.telemetry.emptied.other",
+    "A newer server gives a reason that this console does not know. The gray words above and the log of the server say why.",
+  ],
+  [
+    "overview.health.help.telemetry.oldCopy.left",
+    'A change of "Where the query log lives" left the query log and the statistics of before in the directory in gray above. The server does not use that copy and never deletes it, and it takes room until you do. Check that the directory is the one that this server left. Then delete the files that the log of the server names, and nothing else, while no tadoru backup runs. The troubleshooting page of the server manual says more under "The place file of the query log".',
+  ],
+  [
+    "overview.health.help.telemetry.oldCopy.unknown",
+    'The server records where the query log is in telemetry.place, a file in its state root, the directory where it keeps its data. This start cannot tell whether an older copy is somewhere, so it deletes nothing. The query log still works. The gray words above say why. Where they say that telemetry.place is damaged or does not read, stop the server, delete telemetry.place, and start it again. Where they name the device and the inode of the state root, the file is not damaged, so do not delete it. Fix what they name, such as the owner or the mode of the state root or of a directory above it, then restart the server. The troubleshooting page of the server manual says more under "The place file of the query log".',
+  ],
+  [
+    "overview.health.help.telemetry.oldCopy.unread",
+    'The server cannot read the old place of the query log, so it cannot tell whether the old copy is still there, and keeps the record of it. The query log still works. The gray words above say why, such as a runtime root that is missing or was made again. Fix what they name. The troubleshooting page of the server manual says more under "The place file of the query log".',
+  ],
+  [
+    "overview.health.help.telemetry.oldCopy.other",
+    "A newer server gives a state that this console does not know. The log of the server names the old place.",
+  ],
+  [
+    "overview.health.help.telemetry.restart",
+    'A change of "Where the query log lives" or of "Memory for the query log" waits for a restart. Until then, the query log and the statistics stay where they started, and DNS answers as before. After a change of place, the copy at the old place stays until you delete it, and this icon names it.',
+  ],
+  [
+    "overview.health.help.device.gone",
+    "A listener with a device, such as 192.0.2.1:53@wg0, answers only the queries that arrive on that device. The device that these sockets, the doors of the listener, were bound to is gone, and no device has its name. So they take no query. For example, wg-quick down removed it, or it moved to another network namespace. Restart the server once the device is back. A save of the settings does not bind the listener again.",
+  ],
+  [
+    "overview.health.help.device.made_again",
+    "A listener with a device, such as 192.0.2.1:53@wg0, answers only the queries that arrive on that device. The device was deleted and made again under its name, such as by wg-quick down and wg-quick up. To the kernel, that is a new device, so these sockets, the doors of the listener, still hold the old one and take no query. Restart the server to bind them to the new device.",
+  ],
+  [
+    "overview.health.help.device.renamed",
+    "A listener with a device, such as 192.0.2.1:53@wg0, answers only the queries that arrive on that device. The device of these sockets, the doors of the listener, has another name now, and they still take its queries. A restart binds the entry to the device of its name, so the restart fails until a device has that name. Give the device its old name back, or change the entry to the new name, then restart the server.",
+  ],
+  [
+    "overview.health.help.device.other",
+    "A newer server gives a state that this console does not know. The log of the server names the listener and its sockets.",
+  ],
+  [
+    "overview.health.help.device.restart",
+    "A listener with a device answers only the queries that arrive on that device, and these sockets, the doors of the listener, do not hold the device of its name. The saved settings name another device for this address, so a restart binds {{entry}} in its place. Restart the server once that device is in place.",
+  ],
 ]

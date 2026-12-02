@@ -80,6 +80,68 @@ const CERTIFICATE_STATES = {
 const SELF_SIGNED_FILE = "pki/self-signed/current"
 const SELF_SIGNED_STATES = new Set<string>(["expired", "expires_soon", "renewal_failing"])
 
+type Telemetry = NonNullable<Health["telemetry"]>
+
+type ListenerDevice = NonNullable<Health["listener_devices"]>[number]
+
+// The line of help of each reason why the query log is off, in the groups of what to change:
+// the system (memory needs Linux), the tmpfs of the runtime root, the directories, the room of
+// the hourly counts, the file telemetry.place, and the store or its writer. A reason of a newer
+// server gets `other`.
+const OFF_HELP = {
+  not_linux: "linux",
+  no_store_id: "place",
+  place_unread: "place",
+  place_unwritten: "place",
+  place_unrecorded: "place",
+  unfit: "unfit",
+  unreachable: "roots",
+  not_memory: "memory",
+  ramfs: "memory",
+  unbounded: "memory",
+  one_directory: "roots",
+  open_path: "roots",
+  directory: "roots",
+  store_file: "store",
+  no_room: "memory",
+  moved: "roots",
+  unopenable: "store",
+  unmeasured: "store",
+  no_thread: "store",
+  panicked: "store",
+} satisfies Record<NonNullable<Telemetry["off"]>["reason"], string>
+
+// The words of the server that the console knows for the other states of the query log. Each has
+// its own line and its own line of help. A word of a newer server gets `other`.
+const FULL_REASONS = new Set<string>(["allowance", "mount", "sqlite", "checkpoint"] satisfies NonNullable<
+  Telemetry["full"]
+>["reason"][])
+const EMPTIED_REASONS = new Set<string>(["room", "marker_unread"] satisfies NonNullable<
+  Telemetry["emptied"]
+>["reason"][])
+const OLD_COPY_STATES = new Set<string>(["unknown", "left", "unread"] satisfies NonNullable<
+  Telemetry["old_copy"]
+>["state"][])
+const STORAGES = new Set<string>(["disk", "memory"] satisfies Telemetry["requested"]["storage"][])
+
+// The states of the sockets of a listener with a device, worst first: a device that is gone or
+// was made again leaves its sockets on an index that no device has, so they take no query, and
+// the listener fails. A renamed device still takes its queries. A state of a newer server gets
+// `other`, which is degraded.
+const DEVICE_STATES = ["gone", "made_again", "renamed"] satisfies ListenerDevice["states"][number]["state"][]
+const DEVICE_FAILS = new Set<string>(["gone", "made_again"])
+
+// The six lists of node.toml that a listener of listener_devices comes from. Each is a setting of
+// This node, so the link opens the list of the listener.
+const LISTEN_SETTINGS = new Set<string>([
+  "listen",
+  "tls_listen",
+  "https_listen",
+  "http_listen",
+  "quic_listen",
+  "http3_listen",
+] satisfies ListenerDevice["setting"][])
+
 // The states of a zone that takes no update, each with its line of help: a
 // zone turned off answers no name, a stopped zone answers SERVFAIL, and the
 // others answer from their files or as before. A newer state gets `other`.
@@ -131,6 +193,8 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
     })
   }
   for (const secret of health.secrets ?? []) problems.push(secretProblem(secret))
+  for (const device of health.listener_devices ?? []) problems.push(deviceProblem(device))
+  if (health.telemetry) problems.push(...telemetryProblems(health.telemetry))
   // A later change that works clears a refusal, so only a refusal above the
   // running revision is a problem.
   if (lastFailure && lastFailure.revision > health.revision) {
@@ -154,8 +218,20 @@ export type HealthRead = { health: Health; readAt: number; info?: Info | null }
 // the time of the read, so the problem goes at its end.
 export function lineProblems(read: HealthRead, clock: number, current: Switch | null): HealthProblem[] {
   const problems = healthProblems(read.health, Math.max(clock, read.readAt), knownSwitch(read, current))
-  const restart = restartProblem(read.info)
+  const restart = restartProblem(withoutTelemetry(read.info, problems))
   return restart ? [...problems, restart] : problems
+}
+
+// The settings of the place of the query log. Where a problem of the query log already says that
+// its place waits for a restart, the count of the saved settings that wait leaves them out, so
+// one change does not show as two problems.
+const TELEMETRY_SETTINGS = new Set(["telemetry_storage", "telemetry_memory_mib"])
+
+function withoutTelemetry(info: Info | null | undefined, problems: readonly HealthProblem[]): Info | null | undefined {
+  const waiting = info?.waits_for_restart
+  if (!info || !waiting) return info
+  if (!problems.some((problem) => problem.key.startsWith("overview.health.telemetry.restart."))) return info
+  return { ...info, waits_for_restart: waiting.filter((key) => !TELEMETRY_SETTINGS.has(key)) }
 }
 
 // True while the popup shows a timed off, so the clock has to tick for the
@@ -249,6 +325,142 @@ function secretProblem(secret: Secret): HealthProblem {
     help: { key: `overview.health.help.secret.${known ? SECRET_HELP[secret.reason] : "other"}`, values: {} },
     href: "/settings/node/",
     setting: secret.name,
+  }
+}
+
+// The setting that each problem of the query log opens: the first of the section "Query log
+// store" of This node, on the tab Disk and API.
+const TELEMETRY_LINK = { href: "/settings/node/", setting: "telemetry_storage" } as const
+
+// The problems of the query log: off, full, a room that could not be measured, a store in memory
+// that started empty, an old copy, and a place that waits for a restart. The server runs and DNS
+// answers in each, so each is degraded. The words of the server come as they are, in `detail`.
+function telemetryProblems(telemetry: Telemetry): HealthProblem[] {
+  const problems: HealthProblem[] = []
+  const { off, full, unmeasured, emptied, old_copy: oldCopy } = telemetry
+  if (off) {
+    const known = Object.hasOwn(OFF_HELP, off.reason)
+    const group = known ? OFF_HELP[off.reason] : "other"
+    // The figures of unfit name the days that fit and the room that the days need.
+    const help: Phrase =
+      group === "unfit" && off.unfit
+        ? {
+            key: "overview.health.help.telemetry.off.unfitDays",
+            values: { days: off.unfit.days, fit: off.unfit.days_that_fit, mib: off.unfit.room_needed_mib },
+          }
+        : { key: `overview.health.help.telemetry.off.${group}`, values: {} }
+    problems.push({
+      key: `overview.health.telemetry.off.${known ? off.reason : "other"}`,
+      level: "degraded",
+      values: known ? {} : { reason: off.reason },
+      detail: off.problem,
+      help,
+      ...TELEMETRY_LINK,
+    })
+  }
+  if (full) problems.push(wordProblem("full", full.reason, FULL_REASONS, "reason", full.problem))
+  if (unmeasured) {
+    problems.push({
+      key: "overview.health.telemetry.unmeasured",
+      level: "degraded",
+      values: { call: unmeasured.call },
+      detail: unmeasured.problem,
+      ...TELEMETRY_LINK,
+    })
+  }
+  if (emptied) problems.push(wordProblem("emptied", emptied.reason, EMPTIED_REASONS, "reason", emptied.problem))
+  if (oldCopy) {
+    // A copy that a change left gives its directory. A copy that cannot be known or read gives
+    // why, and else its directory.
+    const detail = oldCopy.state === "left" ? oldCopy.directory : (oldCopy.problem ?? oldCopy.directory)
+    problems.push(wordProblem("oldCopy", oldCopy.state, OLD_COPY_STATES, "state", detail))
+  }
+  const place = placeProblem(telemetry)
+  if (place) problems.push(place)
+  return problems
+}
+
+// A state of the query log with a word of the server: the key and the help name the word, and a
+// word that the console does not know gives `other` with the word.
+function wordProblem(
+  part: "full" | "emptied" | "oldCopy",
+  word: string,
+  known: ReadonlySet<string>,
+  name: "reason" | "state",
+  detail: string | undefined,
+): HealthProblem {
+  const state = known.has(word) ? word : "other"
+  return {
+    key: `overview.health.telemetry.${part}.${state}`,
+    level: "degraded",
+    values: state === "other" ? { [name]: word } : {},
+    ...(detail ? { detail } : {}),
+    help: { key: `overview.health.help.telemetry.${part}.${state}`, values: {} },
+    ...TELEMETRY_LINK,
+  }
+}
+
+// A place of node.toml that is not the place where the store runs waits for a restart: another
+// storage, or another room of a store in memory. While the store opens, or where it never got
+// ready, there is no place that runs, and `off` says why.
+function placeProblem({ requested, effective }: Telemetry): HealthProblem | null {
+  if (!effective) return null
+  const help = { key: "overview.health.help.telemetry.restart", values: {} }
+  if (requested.storage !== effective.storage) {
+    const known = STORAGES.has(requested.storage)
+    return {
+      key: `overview.health.telemetry.restart.${known ? requested.storage : "other"}`,
+      level: "degraded",
+      values: known ? {} : { storage: requested.storage },
+      help,
+      ...TELEMETRY_LINK,
+    }
+  }
+  if (requested.storage !== "memory" || effective.memory_mib === undefined) return null
+  if (requested.memory_mib === effective.memory_mib) return null
+  return {
+    key: "overview.health.telemetry.restart.room",
+    level: "degraded",
+    values: { mib: requested.memory_mib, now: effective.memory_mib },
+    help,
+    href: "/settings/node/",
+    setting: "telemetry_memory_mib",
+  }
+}
+
+// A listener with a device whose sockets do not all hold the device of the name of its entry. The
+// line names the worst state of its sockets, with the sockets in that state and all the sockets
+// of the listener. Where a restart binds another entry, the help names it in place of the help of
+// the state. The link opens the list of the listener on This node.
+function deviceProblem(device: ListenerDevice): HealthProblem {
+  const worst = DEVICE_STATES.find((state) => device.states.some((each) => each.state === state))
+  const word = worst ?? device.states[0]?.state ?? "other"
+  const named = device.states.filter((each) => each.state === word)
+  // Not `count`, which i18next takes for the form of a plural.
+  const sockets = named.reduce((sum, each) => sum + each.sockets.udp + each.sockets.tcp, 0)
+  const values: Record<string, string | number> = {
+    listener: device.listener,
+    setting: device.setting,
+    sockets,
+    total: device.sockets.udp + device.sockets.tcp,
+  }
+  // A renamed device gives its new name. A newer server could leave it out, and then the line
+  // names the state as for a word that the console does not know.
+  const name = named.find((each) => each.name !== undefined)?.name
+  let state: string = worst ?? "other"
+  if (state === "renamed" && name === undefined) state = "other"
+  if (state === "renamed" && name !== undefined) values.name = name
+  if (state === "other") values.state = word
+  const help: Phrase = device.restart
+    ? { key: "overview.health.help.device.restart", values: { entry: device.restart } }
+    : { key: `overview.health.help.device.${state}`, values: {} }
+  return {
+    key: `overview.health.device.${state}`,
+    level: DEVICE_FAILS.has(state) ? "failing" : "degraded",
+    values,
+    help,
+    href: "/settings/node/",
+    ...(LISTEN_SETTINGS.has(device.setting) ? { setting: device.setting } : {}),
   }
 }
 

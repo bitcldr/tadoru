@@ -62,6 +62,12 @@ failing, and "Blocking is off until 21:40" needs your attention.
 | "Encrypted DNS is not advertised"                          | Devices cannot find the encrypted DNS of the server                                  |
 | "The zone home.example takes no update: the file is wrong" | The server refuses changes to this zone                                              |
 | "A change was refused"                                     | The server refused the last change of its settings                                   |
+| "The query log is off: the runtime root is not on a tmpfs" | The server answers DNS, but it records no query and no statistic                     |
+| "The query log in memory records nothing now: ..."         | The query log in memory has no room for now, and drops each new row                  |
+| "The query log in memory started empty: ..."               | The rows and the statistics of before are gone, and new ones are recorded            |
+| "An old copy of the query log stays at its old place"      | A change of place left the old files, which the server never deletes                 |
+| "The query log moves to memory at the next restart ..."    | A change of "Where the query log lives" waits for a restart of the server            |
+| "The device of the listener 192.0.2.1:53@wg0 ... is gone"  | The sockets of the listener lost their device, so they take no query                 |
 | "1 saved setting waits for a restart of the server"        | A change on the This node page applies only after a restart of the server            |
 
 The problems of blocking follow the blocking switch in the top bar at once. For example, click
@@ -118,6 +124,56 @@ can write it again. The gray line under it says what the reason means, and in mo
 change on the machine of the server. The console never shows the value of a secret.
 [A secret of the node that is unreadable](../server/troubleshooting.md#a-secret-of-the-node-that-is-unreadable)
 in the server manual lists each reason.
+
+The query log and the statistics of the overview live on the disk of the state root, or in memory,
+as "Where the query log lives" on the This node page chooses. When the query log cannot record,
+the panel says why, and the problem needs your attention. The server answers DNS all the same. Each
+problem of the query log links to the section "Query log store" of the tab Disk and API of the This
+node page. Where the server gives its own words, such as the room that it measured, they show in
+gray under the problem.
+
+- "The query log is off" names one of 20 reasons. For a query log in memory, most reasons come from
+  the [runtime root](../server/glossary.md#runtime-root), the directory of the server for files in
+  memory, such as `/run/tadoru`. It needs a tmpfs, a file system in memory, with a size, and its
+  free room must hold "Memory for the query log". The gray line says what to change, and then you
+  restart the server. Where the hourly counts of "Keep the hourly counts for" do not fit the memory
+  of the query log, the gray line names the days that fit and the room that the days need.
+- "The query log in memory records nothing now" means that the store has no room for the next row.
+  It drops each new row and counts it, and it records again by itself once there is room.
+- "The query log in memory started empty" means that the rows and the statistics of before are
+  gone, such as after an upgrade that did not fit the room.
+- "An old copy of the query log stays at its old place" comes after a change of "Where the query
+  log lives". The gray words name the directory. The server does not use the copy and never
+  deletes it. Check the directory, and delete the files that the log of the server names. A copy
+  whose place does not read, or that the server cannot know, has its own line.
+- "The query log moves to memory at the next restart of the server" means that the saved place is
+  not the place where the query log runs. A change of "Memory for the query log" waits for a restart
+  too. Until then, the query log stays where it started. This line takes the place of these two
+  settings in "saved settings wait for a restart of the server", so one change shows once.
+
+The server manual lists each case in
+[The query log in memory](../server/troubleshooting.md#the-query-log-in-memory) and
+[The place file of the query log](../server/troubleshooting.md#the-place-file-of-the-query-log).
+
+A listener with a device, such as `192.0.2.1:53@wg0`, answers only the queries that arrive on that
+device. Every 10 seconds the server checks that the sockets of each such listener still hold their
+device. A socket is a door of the listener on its address and port. When they do not, the panel
+names the listener, its list, such as "DNS addresses", and its sockets in that state out of all its
+sockets, for example "Sockets that take no query: 3 of 5". The link opens that list on the This node
+page.
+
+- "Is gone": the device is gone, and no device has its name, such as after `wg-quick down`. Those
+  sockets take no query, so the part fails. Restart the server once the device is back.
+- "Was made again": the device was deleted and made again under its name, such as by `wg-quick down`
+  and `wg-quick up`. To the kernel, that is a new device. Those sockets take no query, so the part
+  fails. Restart the server.
+- "Is named wg9 now": the device has another name, and the sockets still take its queries. A restart
+  binds the device of the name in the settings, so it fails until a device has that name.
+
+A save of the settings does not bind a listener again: only a restart does. Where the saved
+settings name another device for the address, the gray line names the entry that a restart binds,
+such as `192.0.2.1:53@eth1`. The server manual says more in
+[A listener on a device that answers nothing](../server/troubleshooting.md#a-listener-on-a-device-that-answers-nothing).
 
 A problem with a link opens the page where you fix it. Click the words of the problem.
 
