@@ -1271,3 +1271,38 @@ fn a_browse_shows_the_cut_and_counts_the_cuts_below() {
     let (none, _) = store.survey(&name("www.example.com"), now, None);
     assert!(none.is_none());
 }
+
+/// The store merges a referral of the local copy of the root into the cut it holds with the tag of
+/// the copy on its DS evidence, keeps the tag where a later merge says nothing of signing, and
+/// drops it where newer evidence from a root server replaces it. Break: rebuild the evidence that
+/// the merge keeps without its tag.
+#[test]
+fn the_store_keeps_the_tag_of_the_copy_on_the_evidence_it_keeps() {
+    use crate::delegation::Signer;
+    use crate::local_root::CopyGeneration;
+    let now = Instant::now();
+    let store = Delegations::single(Delegations::DEFAULT_BYTES);
+    let generation = CopyGeneration::new(2);
+    let denial = |at: Instant| Signer::Unsigned {
+        evidence: Known::new(tadoru_core::Evidence::default(), at + HOUR, Source::Parent),
+    };
+    let held = || {
+        store
+            .closest(&name("www.example"), RecordType::A, now)
+            .unwrap()
+    };
+    assert!(put(&store, inside("example", now), now));
+    let of_copy = inside("example", now).with_signer(denial(now)).unwrap();
+    assert!(put(&store, of_copy.with_copy(generation), now));
+    assert_eq!(held().signer().copy(), Some(generation));
+    assert_eq!(held().servers().copy(), Some(generation));
+
+    let later = now + Duration::from_secs(1);
+    assert!(put(&store, inside("example", later), now));
+    assert_eq!(held().signer().copy(), Some(generation), "Unknown keeps it");
+    assert_eq!(held().servers().copy(), None);
+
+    let from_server = inside("example", later).with_signer(denial(later)).unwrap();
+    assert!(put(&store, from_server, now));
+    assert_eq!(held().signer(), &denial(later));
+}

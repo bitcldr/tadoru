@@ -489,7 +489,7 @@ async fn a_walk_given_an_offer_that_fell_back_asks_at_1232() {
         .await;
         let walking = namespace(&root, &[(6, server.address)], 4096);
         let deadline = Instant::now() + Duration::from_secs(2);
-        let reply = walking
+        let (reply, _) = walking
             .iteration
             .resolve_unjudged(&request, deadline, &offer, &mut Path::off())
             .await

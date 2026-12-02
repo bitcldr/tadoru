@@ -763,6 +763,77 @@ fn a_new_link_replaces_the_old_one() {
     assert!(chain.accounted_bytes() < large);
 }
 
+/// A link keeps the generation of the local copy of the root whose evidence proved it, and a link
+/// that replaces it keeps its own, where servers gave it. A link of the copy that replaces one of
+/// a server takes the tag. Breaks: keep the tag of the link before. Store no tag.
+#[test]
+fn a_link_keeps_the_tag_of_the_copy_that_proved_it() {
+    use crate::local_root::CopyGeneration;
+    let now = Instant::now();
+    let chain = Chain::default();
+    let generation = CopyGeneration::new(5);
+    let put = |link: Link, copy| {
+        chain.insert_with(
+            name("."),
+            link,
+            HOUR,
+            Above::Anchor,
+            Grounds::NONE,
+            copy,
+            now,
+        )
+    };
+    assert!(put(keys(".", 1, 32), Some(generation)));
+    assert_eq!(chain.get(&name("."), now).unwrap().copy(), Some(generation));
+    assert!(put(Link::Bogus(Fault::DnskeyMissing), None));
+    assert_eq!(chain.get(&name("."), now).unwrap().copy(), None);
+    assert!(put(Link::Bogus(Fault::DnskeyMissing), Some(generation)));
+    assert_eq!(chain.get(&name("."), now).unwrap().copy(), Some(generation));
+    assert!(chain.insert(
+        name("."),
+        keys(".", 1, 32),
+        HOUR,
+        Above::Anchor,
+        Grounds::NONE,
+        now
+    ));
+    assert_eq!(chain.get(&name("."), now).unwrap().copy(), None);
+}
+
+/// A chain reply of the copy carries its tag in its bound, which the chase hears, and a waiter of
+/// the single flight gets the same tag. A reply of a server carries none. Break: leave the tag out
+/// of the bound.
+#[tokio::test]
+async fn a_chain_reply_of_the_copy_carries_its_tag_to_a_waiter() {
+    use crate::local_root::CopyGeneration;
+    let chain = Chain::default();
+    let generation = CopyGeneration::new(8);
+    let dnskey = Question {
+        name: Name::root(),
+        qtype: RecordType::DNSKEY,
+        qclass: Class::IN,
+    };
+    let Joined::Leader(leader) = chain.ask(&dnskey) else {
+        panic!("the first asks");
+    };
+    let Joined::Waiter(mut waiting) = chain.ask(&dnskey) else {
+        panic!("the second waits");
+    };
+    let plain = ChainReply::new(reply_with(&[300]), Instant::now(), None, chain.epoch());
+    assert_eq!(plain.copy(), None);
+    assert_eq!(plain.bound().copy(), None);
+    let reply = Arc::new(plain.with_copy(Some(generation)));
+    assert_eq!(reply.bound().copy(), Some(generation));
+    leader.finish(Some(reply));
+    let heard = waiting
+        .recv()
+        .await
+        .flatten()
+        .expect("the reply of the leader");
+    assert_eq!(heard.copy(), Some(generation));
+    assert_eq!(heard.bound().copy(), Some(generation));
+}
+
 /// A DNSKEY set past the share one link may take of a shard is refused. The largest the
 /// smallest shard takes is a set of some twenty RSA keys of 4096 bits.
 #[test]

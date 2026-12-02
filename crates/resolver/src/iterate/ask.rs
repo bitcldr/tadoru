@@ -744,6 +744,7 @@ impl<'z> Round<'z> {
                 step,
                 from: address,
                 arrived,
+                copy: None,
             }));
         }
         // A reply that says nothing useful is worth what silence is worth. A server that
@@ -883,6 +884,7 @@ impl<'z> Round<'z> {
                     step,
                     from: address,
                     arrived,
+                    copy: None,
                 }));
             }
             walk.refuse().map_err(IterationError::Spent)?;

@@ -25,6 +25,7 @@ use crate::client::{Ask, Exchange, OnMismatch, Sends, UpstreamClient};
 use crate::delegation::{Delegation, Known, Source, address_of, sendable};
 use crate::delegations::Delegations;
 use crate::error::UpstreamError;
+use crate::local_root::CopyGeneration;
 use crate::minimise::{Disbelieved, Minimiser, Mode};
 use crate::offer::Offer;
 use crate::path::{Outcome, Path, Purpose};
@@ -917,13 +918,16 @@ impl Iteration {
     ///
     /// Each exchange of the walk is recorded in `path`, on an error too. Its datagrams offer what
     /// `offer`, the state of the client question of the chase, says.
+    ///
+    /// With the reply comes the generation of the local copy of the root that gave records of its
+    /// answer, where one did, which the chain reply of the chase carries.
     pub async fn resolve_unjudged(
         &self,
         request: &Request<'_>,
         deadline: Instant,
         offer: &Offer,
         path: &mut Path,
-    ) -> Result<Message<'static>, IterationError> {
+    ) -> Result<(Message<'static>, Option<CopyGeneration>), IterationError> {
         let seen = self.flushes.as_ref().map(|flushes| flushes.seen());
         let mut walk = Walk::new(self.limits)
             .offering(offer)
@@ -931,7 +935,7 @@ impl Iteration {
             .tracing(path.nested());
         let resolved = self.walk(&mut walk, request, deadline, None).await;
         path.absorb(walk.take_path(), Purpose::Answer);
-        Ok(reply_of(request, resolved?))
+        Ok((reply_of(request, resolved?), walk.replace_copy(None)))
     }
 
     /// Ask each server of the zone that holds `name` for the SOA record at `name`, and judge each
@@ -1369,6 +1373,7 @@ impl Iteration {
                         mut step,
                         from,
                         arrived,
+                        mut copy,
                     } = self
                         .ask(walk, &zone, &asking, Query::Whole, None, deadline)
                         .await?;
@@ -1398,7 +1403,9 @@ impl Iteration {
                                 )
                                 .await?
                             {
-                                Some((again, judged)) => (step, verdict) = (again, judged),
+                                Some((again, judged, of_copy)) => {
+                                    (step, verdict, copy) = (again, judged, of_copy);
+                                }
                                 None => judging.held = first,
                             }
                         }
@@ -1408,9 +1415,10 @@ impl Iteration {
                     }
                     // Where `ask_again` replaced the step, its reply arrived later. The time of the
                     // first reply still holds, so the records lose a little more than they spent,
-                    // and never less.
+                    // and never less. The tag of the copy is that of the reply that holds them.
                     if !matches!(step, Step::Referred(_)) {
                         walk.note_arrived(arrived);
+                        walk.note_copy(copy);
                     }
                     match step {
                         Step::Answered { records, evidence } => {
@@ -1551,7 +1559,7 @@ impl Iteration {
             store_names: request.store_names,
             ..Request::new(shortened.clone())
         };
-        let (step, from, arrived) = match self
+        let (step, from, arrived, mut copy) = match self
             .ask(walk, zone, &asking, Query::Shortened, None, deadline)
             .await
         {
@@ -1559,7 +1567,8 @@ impl Iteration {
                 step,
                 from,
                 arrived,
-            }) => (step, from, arrived),
+                copy,
+            }) => (step, from, arrived, copy),
             // A zone whose servers all failed the short name, and nothing else. A bound spent on
             // the way ends the resolution, as it does everywhere. Found by review.
             Err(
@@ -1604,6 +1613,7 @@ impl Iteration {
                         Short::Stop => Short::Stop,
                         short => {
                             walk.note_arrived(arrived);
+                            walk.note_copy(copy);
                             short
                         }
                     },
@@ -1612,6 +1622,7 @@ impl Iteration {
             }
             Step::TooLong { records } => {
                 walk.note_arrived(arrived);
+                walk.note_copy(copy);
                 Short::TooLong(records)
             }
             Step::Denied { mut denial, .. } => {
@@ -1635,8 +1646,8 @@ impl Iteration {
                             deadline,
                         );
                         match again.await? {
-                            Some((Step::Denied { denial: again, .. }, Some(judged))) => {
-                                (denial, verdict) = (again, Some(judged));
+                            Some((Step::Denied { denial: again, .. }, Some(judged), of_copy)) => {
+                                (denial, verdict, copy) = (again, Some(judged), of_copy);
                             }
                             // Another kind of reply to the shortened name keeps the first, which
                             // the fallback below still reads.
@@ -1670,6 +1681,7 @@ impl Iteration {
                     judging.sets.extend(verdict.sets);
                 }
                 walk.note_arrived(arrived);
+                walk.note_copy(copy);
                 Short::Gone(denial)
             }
             // A shortened query gets none of these, and asking the real question is the safe
@@ -1806,8 +1818,9 @@ impl Iteration {
     /// or a box on the path that strips records, gives such a reply, and another server of the
     /// zone can hold them.
     ///
-    /// Answers with the second reply and its verdict, which is `None` where the reply is not
-    /// judged, such as a referral. Answers `None` to keep the first reply: no other server
+    /// Answers with the second reply, its verdict, which is `None` where the reply is not judged,
+    /// such as a referral, and the tag of the copy of the root that gave it, which takes the place
+    /// of the tag of the first. Answers `None` to keep the first reply: no other server
     /// replied, a bound or the deadline ran out, or the chase of the second reply failed. The walk
     /// takes one more reply and no third. A server that does not reply is passed over, as in any
     /// ask. A second reply that is Bogus too stands. The aliases of both replies count against
@@ -1825,7 +1838,7 @@ impl Iteration {
         query: Query,
         from: IpAddr,
         deadline: Instant,
-    ) -> Result<Option<(Step, Option<Verdict>)>, IterationError> {
+    ) -> Result<Option<(Step, Option<Verdict>, Option<CopyGeneration>)>, IterationError> {
         tracing::debug!(
             zone = %zone.apex(),
             server = %from,
@@ -1833,7 +1846,9 @@ impl Iteration {
         );
         // An error that ends the walk goes on, so a deadline spent here is not the first reply
         // kept. Any other error keeps the first reply. Found by review.
-        let Heard { step, .. } = match self
+        // The tag of the reply that replaces the first goes with it. The copy is passed over here,
+        // so it is `None`.
+        let Heard { step, copy, .. } = match self
             .ask(walk, zone, asking, query, Some(from), deadline)
             .await
         {
@@ -1842,13 +1857,13 @@ impl Iteration {
             Err(_) => return Ok(None),
         };
         let Some(chase) = chase_of_step(&step, &asking.question, zone.apex()) else {
-            return Ok(Some((step, None)));
+            return Ok(Some((step, None, copy)));
         };
         match self
             .validate(walk, judging, chase, step_records(&step), deadline)
             .await
         {
-            Ok(verdict) => Ok(Some((step, Some(verdict)))),
+            Ok(verdict) => Ok(Some((step, Some(verdict), copy))),
             Err(error) if ends_the_walk(&error) => Err(error),
             Err(_) => Ok(None),
         }
@@ -3061,13 +3076,11 @@ impl Iteration {
         seen: Option<tadoru_core::Seen>,
         deadline: Instant,
     ) -> Result<Flight, IterationError> {
-        let shared = |message, epoch| {
-            Arc::new(crate::chain::ChainReply::new(
-                message,
-                StdInstant::now(),
-                seen,
-                epoch,
-            ))
+        // The reply keeps the generation of the copy of the root that gave it, and every waiter
+        // of the flight hears it with that tag.
+        let shared = |(message, copy), epoch| {
+            let reply = crate::chain::ChainReply::new(message, StdInstant::now(), seen, epoch);
+            Arc::new(reply.with_copy(copy))
         };
         for _ in 0..3 {
             match validator.chain.ask(question) {
@@ -3109,13 +3122,15 @@ impl Iteration {
     }
 
     /// The reply to one chain question, from a nested walk with DO and CD set. The walk judges
-    /// nothing of it, because the chase checks the sets it asked for itself.
+    /// nothing of it, because the chase checks the sets it asked for itself. With it comes the
+    /// generation of the local copy of the root that gave records of its answer, where one did. A
+    /// referral of the copy gives no tag, and neither does the walk that asks the chain question.
     async fn chain_reply(
         &self,
         walk: &mut Walk,
         question: &Question<'static>,
         deadline: Instant,
-    ) -> Result<Message<'static>, IterationError> {
+    ) -> Result<(Message<'static>, Option<CopyGeneration>), IterationError> {
         let request = Request {
             dnssec_ok: true,
             checking_disabled: true,
@@ -3124,11 +3139,13 @@ impl Iteration {
         // The chase judges the sets of this reply, and the answer does not hold them. Its
         // exchanges are chain questions of the path, a lookup inside it a lookup.
         let held = walk.arrived();
+        let copied = walk.replace_copy(None);
         let asking = walk.replace_purpose(Purpose::Chain);
         let resolved = self.walk(walk, &request, deadline, None).await;
         walk.replace_purpose(asking);
         walk.restore_arrived(held);
-        Ok(reply_of(&request, resolved?))
+        let copy = walk.replace_copy(copied);
+        Ok((reply_of(&request, resolved?), copy))
     }
 
     /// The addresses of the name server `server`, by the family rule of [`Iteration::families`].
@@ -3155,14 +3172,15 @@ impl Iteration {
             // The address of a server is not part of the answer, so its reply leaves the time alone.
             // The time its own reply arrived is read on the way, and its set lives from then. Review
             // found the time the walk returned used, which can come later.
-            let held = walk.arrived();
+            let held = (walk.arrived(), walk.replace_copy(None));
             walk.restore_arrived(None);
             // Its exchanges are lookups of the path, inside a chain question too.
             let asking = walk.replace_purpose(Purpose::Lookup);
             let resolved = self.walk(walk, &request, deadline, None).await;
             walk.replace_purpose(asking);
             let arrived = StdInstant::now();
-            walk.restore_arrived(held);
+            walk.restore_arrived(held.0);
+            walk.replace_copy(held.1);
             // A later question that fails denies nothing, so the sets an earlier one found are
             // kept. Review found an AAAA set dropped where the A question timed out, which left a
             // server with IPv6 alone unreachable.
@@ -3547,12 +3565,13 @@ struct Hedge {
     after: Duration,
 }
 
-/// The step one server's reply gave, the address that server answered at, and when the reply
-/// arrived.
+/// The step one server's reply gave, the address that server answered at, when the reply
+/// arrived, and the generation of the local copy of the root that gave it, where one did.
 struct Heard {
     step: Step,
     from: IpAddr,
     arrived: StdInstant,
+    copy: Option<CopyGeneration>,
 }
 
 /// The steps of one exchange of `ask` that wait for its reply to be read: the exchange, and each

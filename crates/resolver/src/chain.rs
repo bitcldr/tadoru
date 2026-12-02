@@ -19,6 +19,7 @@ use tadoru_core::cached::Running;
 use tadoru_core::{Fault, Flushes, RecordSet, Seen, Unsigned};
 
 use crate::inflight::{InFlight, Joined};
+use crate::local_root::CopyGeneration;
 use crate::request::Request;
 
 /// How many entries an eviction looks at before choosing one, for the reason
@@ -85,12 +86,14 @@ impl Link {
     }
 }
 
-/// A live link, until when it holds, and the epoch of its store read before the read of the link.
+/// A live link, until when it holds, the epoch of its store read before the read of the link, and
+/// the local copy of the root whose evidence proved it or failed it, where a copy gave it.
 #[derive(Debug, Clone)]
 pub struct Proved {
     link: Arc<Link>,
     expires_at: Instant,
     epoch: Epoch,
+    copy: Option<CopyGeneration>,
 }
 
 impl Proved {
@@ -107,6 +110,12 @@ impl Proved {
     /// stored only while it holds.
     pub fn epoch(&self) -> &Epoch {
         &self.epoch
+    }
+
+    /// The generation of the local copy of the root whose evidence proved or failed the link: the
+    /// keys of the root, or the DS evidence of a zone. `None` where servers gave all of it.
+    pub fn copy(&self) -> Option<CopyGeneration> {
+        self.copy
     }
 }
 
@@ -203,19 +212,23 @@ impl Grounds<'_> {
 }
 
 /// What bounds the use of a chain reply: when its TTL runs out, from its receipt, and the epoch of
-/// the store it came through. A chase that heard it stores no link from it past either.
+/// the store it came through. A chase that heard it stores no link from it past either. It also
+/// carries the generation of the local copy of the root that gave the reply, where one gave it,
+/// which the link proved from the reply keeps.
 #[derive(Debug, Clone)]
 pub struct ReplyBound {
     expires_at: Instant,
     epoch: Epoch,
+    copy: Option<CopyGeneration>,
 }
 
 impl ReplyBound {
-    /// A bound of `expires_at`, on the evidence of `chain` from now on.
+    /// A bound of `expires_at`, on the evidence of `chain` from now on, of a reply of a server.
     pub fn new(expires_at: Instant, chain: &Chain) -> Self {
         Self {
             expires_at,
             epoch: chain.epoch(),
+            copy: None,
         }
     }
 
@@ -233,10 +246,17 @@ impl ReplyBound {
     pub fn epoch(&self) -> &Epoch {
         &self.epoch
     }
+
+    /// The generation of the local copy of the root that gave the reply, or `None` where a server
+    /// gave it.
+    pub fn copy(&self) -> Option<CopyGeneration> {
+        self.copy
+    }
 }
 
 /// The reply to a chain question, as its flight hands it on: the message, its bound, and the count
-/// of flushes that the resolution of its leader started under.
+/// of flushes that the resolution of its leader started under. The bound holds the generation of
+/// the local copy of the root that gave it, where one did, so every waiter hears that tag too.
 ///
 /// A chase that did not ask uses the reply only within all three. A flush of the server since the
 /// leader started, or of the store since the leader began to ask, makes it Stale. Its TTL counts
@@ -292,6 +312,7 @@ impl ChainReply {
             bound: ReplyBound {
                 expires_at: received + Duration::from_secs(u64::from(least)),
                 epoch,
+                copy: None,
             },
             message,
             seen,
@@ -305,6 +326,19 @@ impl ChainReply {
     pub fn charged(mut self, chain: &Chain) -> Self {
         self.charge = chain.kept.reserve(self.size_bound());
         self
+    }
+
+    /// The same reply, given by the local copy of the root of `copy`, where that is `Some`.
+    #[must_use]
+    pub fn with_copy(mut self, copy: Option<CopyGeneration>) -> Self {
+        self.bound.copy = copy;
+        self
+    }
+
+    /// The generation of the local copy of the root that gave the reply, or `None` where a server
+    /// gave it.
+    pub fn copy(&self) -> Option<CopyGeneration> {
+        self.bound.copy
     }
 
     /// Whether the reply is charged, so its leader may keep its flight open until its chase ends.
@@ -563,6 +597,23 @@ impl Chain {
         grounds: Grounds<'_>,
         now: Instant,
     ) -> bool {
+        self.insert_with(apex, link, lives, above, grounds, None, now)
+    }
+
+    /// [`Chain::insert`], with the generation of the local copy of the root whose evidence proved or
+    /// failed the link, where a copy gave it. The link keeps it, and a link that replaces it later
+    /// keeps its own.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn insert_with(
+        &self,
+        apex: Name<'static>,
+        link: Link,
+        lives: Duration,
+        above: Above<'_>,
+        grounds: Grounds<'_>,
+        copy: Option<CopyGeneration>,
+        now: Instant,
+    ) -> bool {
         // Before the parent is read, so a flush that removes the parent before the write fences
         // the write too.
         let own = self.epoch();
@@ -617,7 +668,7 @@ impl Chain {
         if !(own.holds() && read.is_none_or(|read| read.holds()) && grounds.holds()) {
             return false;
         }
-        shard.put(apex, link, expires_at, now, tick)
+        shard.put(apex, link, copy, expires_at, now, tick)
     }
 
     /// The live link at `apex`, where the store holds one, with the epoch of the store read before
@@ -808,6 +859,8 @@ struct Shard {
 struct Held {
     link: Arc<Link>,
     expires_at: Instant,
+    /// The generation of the local copy of the root whose evidence proved or failed the link.
+    copy: Option<CopyGeneration>,
     slot: usize,
     /// What this entry accounts for, so replacing it gives back the right number.
     bytes: usize,
@@ -849,13 +902,16 @@ impl Shard {
             link: Arc::clone(&held.link),
             expires_at: held.expires_at,
             epoch,
+            copy: held.copy,
         })
     }
 
+    /// Store `link`, with the generation of the copy of the root that gave its evidence.
     fn put(
         &mut self,
         apex: Name<'static>,
         link: Link,
+        copy: Option<CopyGeneration>,
         expires_at: Instant,
         now: Instant,
         tick: u64,
@@ -878,6 +934,7 @@ impl Shard {
                 }
                 self.bytes = self.bytes - held.bytes + bytes;
                 held.link = Arc::new(link);
+                held.copy = copy;
                 held.expires_at = expires_at;
                 held.bytes = bytes;
                 held.used.store(tick, Ordering::Relaxed);
@@ -891,6 +948,7 @@ impl Shard {
                     Held {
                         link: Arc::new(link),
                         expires_at,
+                        copy,
                         slot,
                         bytes,
                         used: AtomicU64::new(tick),

@@ -26,6 +26,7 @@ use crate::delegations::Delegations;
 use crate::denial::{self, Claim, Failure, Proof, Unproven};
 use crate::evidence::{Found, denial_evidence};
 use crate::keys::{CandidateKeys, DsMatch, Support, Unmatched, UnsupportedWhy, ZoneKeys};
+use crate::local_root::CopyGeneration;
 use crate::serial_time::SerialTime;
 use crate::signature::{CryptoBudget, Expansion, Unverified};
 use crate::step::dname_target;
@@ -329,6 +330,9 @@ struct Established {
     /// of its proof, and not the parent link that the store holds at the write. A state proved
     /// from the walk's cut ends no later than the cut's DS evidence, too.
     above: Basis,
+    /// The generation of the local copy of the root that gave the DS evidence of the walk's cut
+    /// that decided the state, where a copy gave it. The replies of the chase carry their own.
+    copy: Option<CopyGeneration>,
 }
 
 impl Established {
@@ -339,6 +343,7 @@ impl Established {
             lives,
             parent: None,
             above: Basis::default(),
+            copy: None,
         }
     }
 
@@ -359,6 +364,13 @@ impl Established {
         self
     }
 
+    /// The same state, decided by evidence of the local copy of the root of `copy`, where that is
+    /// `Some`.
+    fn with_copy(mut self, copy: Option<CopyGeneration>) -> Self {
+        self.copy = copy;
+        self
+    }
+
     /// A state proved from `parent`, whose state the chase holds as `above`.
     fn under(zone: Zone, lives: Option<Duration>, parent: Name<'static>, above: Basis) -> Self {
         Self {
@@ -366,6 +378,7 @@ impl Established {
             lives,
             parent: Some(parent),
             above,
+            copy: None,
         }
     }
 }
@@ -1211,6 +1224,7 @@ impl Chase {
             lives,
             parent,
             above: rests,
+            copy,
         } = match established {
             Err(Need::Local) => return Ok(Kept::unproved(Zone::Insecure(Unsigned::Operator), now)),
             other => other?,
@@ -1280,6 +1294,11 @@ impl Chase {
             fence: &fence,
             seen: trust.seen,
         };
+        // The link keeps the copy of the root that gave its evidence: the DS evidence of the cut, or
+        // its own replies. The earliest, where two copies gave it, as the walk keeps it.
+        let copy = (self.evidence(zone).filter_map(ReplyBound::copy))
+            .chain(copy)
+            .min();
         if let Some(link) = link {
             // The parent's link from the store of the route that holds the parent, where that is
             // another store than this zone's.
@@ -1294,7 +1313,7 @@ impl Chase {
                 (Some(parent), Some(held)) => Above::Held(parent, held),
                 (Some(parent), None) => Above::Zone(parent),
             };
-            chain.insert(zone.clone(), link, lives, above, grounds, now);
+            chain.insert_with(zone.clone(), link, lives, above, grounds, copy, now);
         }
         // What the store holds is what this chase uses, so both judge by one expiry. A link the
         // store refused, such as one whose parent another route holds, lives for this chase alone.
@@ -1364,7 +1383,7 @@ impl Chase {
         {
             let found = self.by_evidence(zone, evidence, trust, now)?;
             if !matches!(found.zone, Zone::Bogus(_)) {
-                return Ok(found.resting_until(ends));
+                return Ok(found.resting_until(ends).with_copy(signer.copy()));
             }
             if let Some(cuts) = trust.cuts {
                 cuts.forget_signer(zone, &signer);

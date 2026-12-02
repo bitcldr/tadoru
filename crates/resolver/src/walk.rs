@@ -11,6 +11,7 @@ use std::time::Instant;
 use dns_proto::{Class, Name, Question, Record, RecordType};
 
 use crate::allowance::{Allowance, Budget, Used};
+use crate::local_root::CopyGeneration;
 use crate::offer::Offer;
 use crate::path::{Path, Purpose};
 
@@ -119,6 +120,10 @@ pub struct Walk {
     /// A time to live counts from the time a reply arrived (RFC 1035 section 3.2.1). The answer
     /// joins records from several replies, so the earliest one holds for all of them.
     arrived: Option<Instant>,
+    /// The generation of the local copy of the root whose reply holds records of the answer, or
+    /// `None` where no reply of a copy does. The earliest, where replies of two copies do, so the
+    /// tag never names the newer copy for records that the older one gave.
+    copy: Option<CopyGeneration>,
     /// The count of flushes this resolution started under, where the walk is given the count.
     /// A write the walk makes after the count moved is
     /// dropped.
@@ -149,6 +154,7 @@ impl Walk {
             allowances: Vec::new(),
             subnet_scope: None,
             arrived: None,
+            copy: None,
             seen: None,
             aliased: Vec::new(),
             path: Path::off(),
@@ -231,6 +237,21 @@ impl Walk {
     /// review: the first version kept the time of a nested reply, which is earlier than the answer.
     pub fn restore_arrived(&mut self, held: Option<Instant>) {
         self.arrived = held;
+    }
+
+    /// Record the generation of the local copy of the root that gave a reply whose records go into
+    /// the answer, where a copy gave it. The chain reply of a chain question carries it.
+    pub(crate) fn note_copy(&mut self, copy: Option<CopyGeneration>) {
+        if let Some(copy) = copy {
+            self.copy = Some(self.copy.map_or(copy, |held| held.min(copy)));
+        }
+    }
+
+    /// Put `held` in place of the copy that gave records of the answer, and answer that one. A
+    /// nested walk asks for the address of a server or for a set the chase needs, and its records
+    /// do not go into the answer, so it starts with none and puts back the one before it.
+    pub(crate) fn replace_copy(&mut self, held: Option<CopyGeneration>) -> Option<CopyGeneration> {
+        std::mem::replace(&mut self.copy, held)
     }
 
     pub fn spent(&self) -> Spent {
@@ -568,6 +589,26 @@ mod tests {
         walk.note_arrived(first);
         walk.note_arrived(later);
         assert_eq!(walk.arrived(), Some(first));
+    }
+
+    /// The copy of the answer is the earliest generation noted, a reply of a server notes none,
+    /// and a nested walk starts with none and gives back the one before it. Breaks: keep the last
+    /// generation noted. Let a reply of a server clear it.
+    #[test]
+    fn the_copy_of_the_answer_is_the_earliest_noted() {
+        use crate::local_root::CopyGeneration;
+        let mut walk = Walk::new(Limits::default());
+        walk.note_copy(None);
+        assert_eq!(walk.replace_copy(None), None);
+        walk.note_copy(Some(CopyGeneration::new(4)));
+        walk.note_copy(Some(CopyGeneration::new(3)));
+        walk.note_copy(None);
+        walk.note_copy(Some(CopyGeneration::new(5)));
+        let held = walk.replace_copy(None);
+        assert_eq!(held, Some(CopyGeneration::new(3)));
+        walk.note_copy(Some(CopyGeneration::new(9)));
+        assert_eq!(walk.replace_copy(held), Some(CopyGeneration::new(9)));
+        assert_eq!(walk.replace_copy(None), held);
     }
 
     #[test]

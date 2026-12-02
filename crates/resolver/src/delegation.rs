@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 use dns_proto::{Class, Name, RData, RecordType};
 use tadoru_core::{Evidence, RecordSet};
 
+use crate::local_root::CopyGeneration;
+
 /// The servers of one zone, and what is known about reaching them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delegation {
@@ -97,6 +99,28 @@ impl Delegation {
         }
     }
 
+    /// The same delegation, each of its sets and its DS evidence read from the local copy of the
+    /// root of `generation`, so the evidence keeps where it came from in the store.
+    pub(crate) fn with_copy(self, generation: CopyGeneration) -> Self {
+        let signer = match self.signer {
+            Signer::Unknown => Signer::Unknown,
+            Signer::Signed { ds } => Signer::Signed {
+                ds: ds.with_copy(generation),
+            },
+            Signer::Unsigned { evidence } => Signer::Unsigned {
+                evidence: evidence.with_copy(generation),
+            },
+        };
+        Self {
+            apex: self.apex,
+            servers: self.servers.with_copy(generation),
+            addresses: (self.addresses.into_iter())
+                .map(|known| known.with_copy(generation))
+                .collect(),
+            signer,
+        }
+    }
+
     pub fn apex(&self) -> &Name<'static> {
         &self.apex
     }
@@ -158,7 +182,8 @@ impl Delegation {
             self.take_address(address, now);
         }
         // A DS set comes only from the parent, so every copy has one rank, and the newer copy of
-        // the evidence wins. `Unknown` says nothing, so it replaces nothing.
+        // the evidence wins. It brings its own tag of the local root, or none. `Unknown` says
+        // nothing, so it replaces nothing.
         if incoming.signer.live(now) != Signer::Unknown {
             self.signer = incoming.signer;
         }
@@ -279,12 +304,16 @@ fn outranks<T>(incoming: &Known<T>, held: &Known<T>, now: Instant) -> bool {
     held.expires_at <= now || incoming.source >= held.source
 }
 
-/// One value, with how far it is trusted and when it dies.
+/// One value, with how far it is trusted, when it dies, and the local copy of the root that gave
+/// it, where the walk read it from one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Known<T> {
     value: T,
     expires_at: Instant,
     source: Source,
+    /// The generation of the copy of the root whose reply held it. `None` for a value from a
+    /// server. A chase can judge it later, or in another walk, so it keeps where it came from.
+    copy: Option<CopyGeneration>,
 }
 
 impl<T> Known<T> {
@@ -301,7 +330,14 @@ impl<T> Known<T> {
             value,
             expires_at,
             source,
+            copy: None,
         }
+    }
+
+    /// The same value, read from the local copy of the root of `generation`.
+    pub(crate) const fn with_copy(mut self, generation: CopyGeneration) -> Self {
+        self.copy = Some(generation);
+        self
     }
 
     pub const fn value(&self) -> &T {
@@ -314,6 +350,12 @@ impl<T> Known<T> {
 
     pub const fn source(&self) -> Source {
         self.source
+    }
+
+    /// The generation of the local copy of the root that gave the value, or `None` where a server
+    /// gave it.
+    pub const fn copy(&self) -> Option<CopyGeneration> {
+        self.copy
     }
 }
 
@@ -375,6 +417,15 @@ pub enum Signer {
 }
 
 impl Signer {
+    /// The generation of the local copy of the root that gave the evidence, where one gave it.
+    pub fn copy(&self) -> Option<CopyGeneration> {
+        match self {
+            Self::Unknown => None,
+            Self::Signed { ds } => ds.copy(),
+            Self::Unsigned { evidence } => evidence.copy(),
+        }
+    }
+
     /// This signer, or `Unknown` where what it holds died at `now`. Evidence, not a conclusion:
     /// nothing trusts it until a chase checks it with the parent's keys.
     pub(crate) fn live(&self, now: Instant) -> Self {
@@ -588,6 +639,80 @@ mod tests {
         assert_eq!(merged.signer(), &signed, "an incoming signer is taken");
         merged.absorb(delegation(), now);
         assert_eq!(merged.signer(), &signed, "Unknown replaces nothing");
+    }
+
+    /// The DS evidence of a referral of the local copy of the root keeps the generation of the copy
+    /// through a merge: a merge that says nothing of signing keeps it, and so does one of the
+    /// servers alone. Newer evidence from a root server replaces it, and the tag goes with it.
+    /// Breaks: drop the tag in `with_copy`, or keep the tag of the held evidence in `absorb`.
+    #[test]
+    fn the_evidence_of_the_copy_keeps_its_tag_through_absorb() {
+        let now = Instant::now();
+        let hour = Duration::from_secs(3_600);
+        let generation = CopyGeneration::new(7);
+        let signed = |at: Instant| Signer::Signed {
+            ds: Known::new(ds_set("example.com"), at + hour, Source::Parent),
+        };
+        let referral = |at: Instant| {
+            let servers = Known::new(
+                servers("example.com", "ns.example.net").value().clone(),
+                at + hour,
+                Source::Parent,
+            );
+            Delegation::new(name("example.com"), servers, Vec::new()).unwrap()
+        };
+        let of_copy = referral(now)
+            .with_signer(signed(now))
+            .unwrap()
+            .with_copy(generation);
+        assert_eq!(of_copy.signer().copy(), Some(generation));
+        assert_eq!(of_copy.servers().copy(), Some(generation));
+
+        let mut held = referral(now);
+        held.absorb(of_copy.clone(), now);
+        assert_eq!(
+            held.signer().copy(),
+            Some(generation),
+            "taken with the evidence"
+        );
+        held.absorb(referral(now + Duration::from_secs(1)), now);
+        assert_eq!(
+            held.signer().copy(),
+            Some(generation),
+            "Unknown replaces nothing"
+        );
+        assert_eq!(held.servers().copy(), None, "the newer NS set of a server");
+        assert_eq!(held.live(now).unwrap().signer().copy(), Some(generation));
+
+        let later = now + Duration::from_secs(1);
+        let from_server = referral(later).with_signer(signed(later)).unwrap();
+        held.absorb(from_server, now);
+        assert_eq!(held.signer(), &signed(later));
+        assert_eq!(held.signer().copy(), None, "replaced by a root server");
+    }
+
+    /// An address set and a denial of DS keep the tag of the copy too, and a value of a server has
+    /// none.
+    #[test]
+    fn each_set_of_a_referral_of_the_copy_keeps_its_tag() {
+        let now = Instant::now();
+        let generation = CopyGeneration::new(3);
+        assert_eq!(address("ns1.example.com").copy(), None);
+        let denial = Signer::Unsigned {
+            evidence: Known::new(Evidence::default(), now, Source::Parent),
+        };
+        let delegation = Delegation::new(
+            name("example.com"),
+            servers("example.com", "ns1.example.com"),
+            vec![address("ns1.example.com")],
+        )
+        .unwrap()
+        .with_signer(denial)
+        .unwrap()
+        .with_copy(generation);
+        assert_eq!(delegation.addresses()[0].copy(), Some(generation));
+        assert_eq!(delegation.signer().copy(), Some(generation));
+        assert_eq!(Signer::Unknown.copy(), None);
     }
 
     #[test]

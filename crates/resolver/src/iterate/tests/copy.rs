@@ -10,6 +10,7 @@ use std::sync::atomic::AtomicBool;
 
 use super::*;
 use crate::chase::testing::Signed;
+use crate::delegation::Signer;
 use crate::local_root::{CopyExpiry, CopyGeneration, LocalRoot, Origin, RootIndex};
 use dns_proto::{Nsec, TypeBitmap};
 use tadoru_core::Validation;
@@ -425,7 +426,9 @@ async fn the_copy_needs_a_validator_a_key_and_a_checked_clock() {
 /// The other paths that ask the root zone read the copy too: the chain question of the keys of
 /// `.`, the DNSKEY question of the tracker, which goes through `resolve_unjudged`, and the probe of
 /// a negative trust anchor whose closest zone is the root, which gives the state of the copy in
-/// place of each root server. Break: probe the servers of the store where the copy is in force.
+/// place of each root server. The walk of the tracker gives the tag of the copy with its reply.
+/// Breaks: probe the servers of the store where the copy is in force. Give no tag from
+/// `resolve_unjudged`.
 #[tokio::test]
 async fn the_chain_the_tracker_and_the_probe_read_the_copy() {
     let scratch = Scratch::new().await;
@@ -446,7 +449,7 @@ async fn the_chain_the_tracker_and_the_probe_read_the_copy() {
             qclass: Class::IN,
         })
     };
-    let reply = namespace
+    let (reply, copy) = namespace
         .iteration
         .resolve_unjudged(
             &keys,
@@ -458,6 +461,8 @@ async fn the_chain_the_tracker_and_the_probe_read_the_copy() {
         .unwrap();
     let types: Vec<RecordType> = reply.answers.iter().map(Record::record_type).collect();
     assert_eq!(types, [RecordType::DNSKEY, RecordType::RRSIG]);
+    // The chain reply of a chase of the pipeline takes the tag of the copy from here.
+    assert_eq!(copy, Some(GENERATION));
     // The probe: an ordinary walk, then the copy alone.
     let states = namespace
         .iteration
@@ -811,4 +816,355 @@ async fn a_priming_that_spends_the_refused_bound_stays_a_priming_failure() {
     );
     assert!(!error.is_network());
     assert!(empty.queries() > 0, "the fall back primed");
+}
+
+/// The generation that [`Scratch::slot`] installs.
+const GENERATION: CopyGeneration = CopyGeneration::new(1);
+
+/// The cut of `com` that the store holds now.
+fn stored_com(namespace: &Namespace) -> Delegation {
+    namespace
+        .iteration
+        .delegations
+        .closest(&name("com"), RecordType::NS, std::time::Instant::now())
+        .unwrap()
+}
+
+/// The tag of the copy on the link of `apex` that the chain store of `validator` holds.
+fn link_copy(validator: &Validator, apex: &str) -> Option<CopyGeneration> {
+    let link = validator.chain.get(&name(apex), std::time::Instant::now());
+    link.expect("a link").copy()
+}
+
+/// A walk with the copy in force stores the referral to `com` with the tag of the copy on each of
+/// its sets and on its DS evidence. The links of `.`, proved from the keys of the copy, and of
+/// `com`, proved from the DS set of that referral, keep the tag, and so does the root delegation of
+/// the copy. Beside it, the control walks without the copy and tags nothing. Breaks: leave the
+/// referral of the copy untagged, or its root delegation. Store each link with no tag. Drop the tag
+/// of the DS evidence of the cut, or of the replies, in the chase.
+#[tokio::test]
+async fn a_walk_on_the_copy_tags_the_evidence_it_stores_and_the_links_it_proves() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let anchors = validator(scratch.root_zone.anchor());
+    let namespace = scratch.primed(&slot, Some(Arc::clone(&anchors)));
+    let walked = walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert_eq!(validation(&walked), Validation::Secure);
+    assert_eq!(scratch.root.queries(), 0);
+    let com = stored_com(&namespace);
+    assert!(matches!(com.signer(), Signer::Signed { .. }));
+    assert_eq!(com.signer().copy(), Some(GENERATION));
+    assert_eq!(com.servers().copy(), Some(GENERATION));
+    assert!(
+        com.addresses()
+            .iter()
+            .all(|set| set.copy() == Some(GENERATION))
+    );
+    assert_eq!(link_copy(&anchors, "."), Some(GENERATION));
+    assert_eq!(link_copy(&anchors, "com"), Some(GENERATION));
+    let root = namespace.iteration.copy_root(std::time::Instant::now());
+    let root = root.expect("the root delegation of the copy");
+    assert_eq!(root.servers().copy(), Some(GENERATION));
+    assert!(
+        root.addresses()
+            .iter()
+            .all(|set| set.copy() == Some(GENERATION))
+    );
+
+    let control = validator(scratch.root_zone.anchor());
+    let mut namespace = Namespace::new(&scratch.routes(), Limits::default());
+    namespace.iteration = namespace.iteration.with_validator(Arc::clone(&control));
+    let walked = walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert_eq!(validation(&walked), Validation::Secure);
+    assert!(scratch.root.queries() > 0);
+    let com = stored_com(&namespace);
+    assert!(matches!(com.signer(), Signer::Signed { .. }));
+    assert_eq!(com.signer().copy(), None);
+    assert_eq!(com.servers().copy(), None);
+    assert_eq!(link_copy(&control, "."), None);
+    assert_eq!(link_copy(&control, "com"), None);
+}
+
+/// A walk that starts at a stored cut of `com` with no DS evidence asks `com DS` of the copy, and
+/// the link of `com` keeps the tag of that chain reply. Breaks: record no copy in the walk for an
+/// answer of the copy. Drop the tag of the replies in the chase.
+#[tokio::test]
+async fn a_link_proved_from_a_ds_reply_of_the_copy_keeps_its_tag() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let anchors = validator(scratch.root_zone.anchor());
+    let namespace = scratch.primed(&slot, Some(Arc::clone(&anchors)));
+    let later = std::time::Instant::now() + Duration::from_secs(3_600);
+    let com = Delegation::new(
+        name("com"),
+        Known::new(
+            RecordSet::new(vec![ns("com", "ns1.com")]).unwrap(),
+            later,
+            Source::Parent,
+        ),
+        vec![Known::new(
+            RecordSet::new(vec![a("ns1.com", ip(2))]).unwrap(),
+            later,
+            Source::Additional,
+        )],
+    )
+    .unwrap();
+    let store = &namespace.iteration.delegations;
+    assert!(store.insert(com, &Name::root(), std::time::Instant::now()));
+    let walked = walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert_eq!(validation(&walked), Validation::Secure);
+    assert_eq!(scratch.root.queries(), 0);
+    assert_eq!(stored_com(&namespace).signer(), &Signer::Unknown);
+    assert_eq!(link_copy(&anchors, "com"), Some(GENERATION));
+}
+
+/// The chain question of a chain question, as `chain_flight` asks it for a chase.
+fn chain_question(qname: &str, qtype: RecordType) -> Question<'static> {
+    Question {
+        name: name(qname),
+        qtype,
+        qclass: Class::IN,
+    }
+}
+
+/// A chain reply that read the copy carries its tag, to the walk that led its flight and to a
+/// waiter of it. A chain reply whose answer came from a server carries none, though a referral of
+/// the copy led its walk there, and the tag that the walk around it held stays out of it and comes
+/// back after it. Once the copy leaves force, the reply of a root server carries none. Breaks:
+/// leave the tag out of the chain reply. Record the copy of a referral. Keep the tag of the walk
+/// around a chain question. Give it no tag back.
+#[tokio::test]
+async fn a_chain_reply_that_read_the_copy_carries_its_tag_also_to_a_waiter() {
+    let scratch = Scratch::new().await;
+    let (slot, deadline) = scratch.slot(true);
+    let anchors = validator(scratch.root_zone.anchor());
+    let namespace = scratch.primed(&slot, Some(Arc::clone(&anchors)));
+    let iteration = &namespace.iteration;
+    let until = Instant::now() + Duration::from_secs(3);
+    let keys = chain_question(".", RecordType::DNSKEY);
+    let mut walk = Walk::new(Limits::default());
+    let Flight::Led(leader, reply) = iteration
+        .chain_flight(&mut walk, &anchors, &keys, None, until)
+        .await
+        .unwrap()
+    else {
+        panic!("the first walk leads the flight");
+    };
+    assert_eq!(reply.copy(), Some(GENERATION));
+    assert!(!reply.message().answers.is_empty());
+    // The waiter joins at its first poll, before the leader hands the reply on.
+    let mut other = Walk::new(Limits::default());
+    let (heard, ()) = tokio::join!(
+        iteration.chain_flight(&mut other, &anchors, &keys, None, until),
+        async { leader.finish(Some(Arc::clone(&reply))) },
+    );
+    let Flight::Heard(heard) = heard.unwrap() else {
+        panic!("the second walk waits");
+    };
+    assert!(Arc::ptr_eq(&heard, &reply), "the reply of the leader");
+    assert_eq!(heard.copy(), Some(GENERATION));
+    assert_eq!(scratch.root.queries(), 0);
+
+    let mut walk = Walk::new(Limits::default());
+    walk.note_copy(Some(CopyGeneration::new(9)));
+    let com_keys = chain_question("com", RecordType::DNSKEY);
+    let Flight::Led(_, reply) = iteration
+        .chain_flight(&mut walk, &anchors, &com_keys, None, until)
+        .await
+        .unwrap()
+    else {
+        panic!("the walk leads the flight");
+    };
+    assert_eq!(reply.copy(), None);
+    assert_eq!(walk.replace_copy(None), Some(CopyGeneration::new(9)));
+    assert_eq!(scratch.root.queries(), 0);
+
+    deadline.0.store(true, Ordering::SeqCst);
+    let Flight::Led(_, reply) = iteration
+        .chain_flight(
+            &mut Walk::new(Limits::default()),
+            &anchors,
+            &keys,
+            None,
+            until,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("the walk leads the flight");
+    };
+    assert_eq!(reply.copy(), None);
+    assert!(scratch.root.queries() > 0);
+}
+
+/// A chain question whose answer is the denial of a shortened name, which the copy gave, carries
+/// the tag of the copy: the walk records the copy of a denial of the minimiser as it records the
+/// copy of an answer. Break: record no copy for the denial of a shortened name.
+#[tokio::test]
+async fn a_denial_of_a_shortened_name_from_the_copy_tags_the_chain_reply() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let anchors = validator(scratch.root_zone.anchor());
+    let mut namespace = scratch.primed(&slot, Some(Arc::clone(&anchors)));
+    namespace.iteration = namespace
+        .iteration
+        .with_minimiser(Minimiser::new(Mode::Strict));
+    let question = chain_question("www.no-such-tld", RecordType::DS);
+    let until = Instant::now() + Duration::from_secs(3);
+    let Flight::Led(_, reply) = namespace
+        .iteration
+        .chain_flight(
+            &mut Walk::new(Limits::default()),
+            &anchors,
+            &question,
+            None,
+            until,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("the walk leads the flight");
+    };
+    assert_eq!(reply.message().rcode(), Rcode::NXDOMAIN);
+    assert_eq!(reply.copy(), Some(GENERATION));
+    assert_eq!(scratch.root.queries(), 0);
+}
+
+/// The tag of the copy that `walk` records for the answer of a judged walk of `qname A`.
+async fn walk_copy(namespace: &Namespace, qname: &str) -> Option<CopyGeneration> {
+    let iteration = &namespace.iteration;
+    let request = Request::new(chain_question(qname, RecordType::A));
+    let validator = iteration.validator.as_ref().expect("a validator");
+    let mut walk = Walk::new(Limits::default());
+    let mut judging = Judging::new(validator, &request.question.name, walk.seen());
+    let until = Instant::now() + Duration::from_secs(3);
+    iteration
+        .walk(&mut walk, &request, until, Some(&mut judging))
+        .await
+        .expect("an answer");
+    walk.replace_copy(None)
+}
+
+/// A reply of the copy that lacks records, an NXDOMAIN whose NSEC is not signed, is replaced by
+/// the reply of a root server, and the tag of the walk is the tag of the reply that holds the
+/// records, which is none. So it is for the whole name, and for a shortened one under the
+/// minimiser. Beside them, a denial that the copy proves keeps its tag. Breaks: keep the tag of
+/// the first reply where `ask_again` replaced it, in the walk, and in `shortened`.
+#[tokio::test]
+async fn a_reply_asked_again_of_a_root_server_takes_the_place_of_the_tag_of_the_copy() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(false);
+    let anchors = validator(scratch.root_zone.anchor());
+    for (mode, denied) in [(Mode::Off, "edu"), (Mode::Strict, "www.edu")] {
+        let mut namespace = scratch.primed(&slot, Some(Arc::clone(&anchors)));
+        namespace.iteration = namespace.iteration.with_minimiser(Minimiser::new(mode));
+        let before = scratch.root.queries();
+        assert_eq!(walk_copy(&namespace, denied).await, None, "{denied}");
+        assert!(
+            scratch.root.queries() > before,
+            "{denied}: a root server answered"
+        );
+        let before = scratch.root.queries();
+        let proven = walk_copy(&namespace, "no-such-tld").await;
+        assert_eq!(proven, Some(GENERATION), "{mode:?}");
+        assert_eq!(
+            scratch.root.queries(),
+            before,
+            "{mode:?}: the copy answered"
+        );
+    }
+}
+
+/// A link takes no tag from the link above it. A walk that starts at a stored cut of `com`, whose
+/// DS set came from a server with no tag, stores the link of `.` with the tag of the copy, which
+/// gave the keys of the root, and the link of `com` with none. Break: give a link the tag of the
+/// link above it.
+#[tokio::test]
+async fn a_link_takes_no_tag_from_the_link_above_it() {
+    let scratch = Scratch::new().await;
+    let (slot, _) = scratch.slot(true);
+    let anchors = validator(scratch.root_zone.anchor());
+    let namespace = scratch.primed(&slot, Some(Arc::clone(&anchors)));
+    let later = std::time::Instant::now() + Duration::from_secs(3_600);
+    let ds = crate::chase::sets_of(&scratch.root_zone.sign(vec![scratch.com_zone.ds()])).remove(0);
+    let com = Delegation::new(
+        name("com"),
+        Known::new(
+            RecordSet::new(vec![ns("com", "ns1.com")]).unwrap(),
+            later,
+            Source::Parent,
+        ),
+        vec![Known::new(
+            RecordSet::new(vec![a("ns1.com", ip(2))]).unwrap(),
+            later,
+            Source::Additional,
+        )],
+    )
+    .unwrap()
+    .with_signer(Signer::Signed {
+        ds: Known::new(ds, later, Source::Parent),
+    })
+    .unwrap();
+    let store = &namespace.iteration.delegations;
+    assert!(store.insert(com, &Name::root(), std::time::Instant::now()));
+    let walked = walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert_eq!(validation(&walked), Validation::Secure);
+    assert_eq!(scratch.root.queries(), 0);
+    assert_eq!(link_copy(&anchors, "."), Some(GENERATION));
+    assert_eq!(link_copy(&anchors, "com"), None);
+}
+
+/// The records of the scratch root with the signature over the DS set of `com` broken.
+fn with_broken_ds(records: Vec<Record<'static>>) -> Vec<Record<'static>> {
+    let mut broken = 0;
+    let records = records
+        .into_iter()
+        .map(|record| match &record.rdata {
+            RData::Rrsig(rrsig) if rrsig.type_covered() == RecordType::DS => {
+                broken += 1;
+                let mut signature = rrsig.signature().to_vec();
+                signature[0] ^= 0xff;
+                let rdata = RData::Rrsig(dns_proto::Rrsig::new(
+                    rrsig.type_covered(),
+                    rrsig.algorithm(),
+                    rrsig.labels(),
+                    rrsig.original_ttl(),
+                    rrsig.signature_expiration(),
+                    rrsig.signature_inception(),
+                    rrsig.key_tag(),
+                    rrsig.signer_name().clone().into_owned(),
+                    signature,
+                ));
+                Record { rdata, ..record }
+            }
+            _ => record,
+        })
+        .collect();
+    assert_eq!(broken, 1, "one signature over the DS set of com");
+    records
+}
+
+/// A copy whose signature over the DS set of `com` is broken makes the answer under `com` Bogus.
+/// The chase drops the DS evidence of the referral of the copy, with its tag, from the cut, and
+/// asks `com DS` of the copy, and the Bogus link of `com` keeps the tag of that reply. Breaks:
+/// store no tag on a Bogus link. Leave the evidence of the copy on the cut where it failed.
+#[tokio::test]
+async fn a_bogus_link_from_the_copy_keeps_its_tag_and_the_cut_drops_the_evidence() {
+    let scratch = Scratch::new().await;
+    let records = records_of(&scratch.root_zone, &scratch.com_zone, true);
+    let index = RootIndex::build(&with_broken_ds(records)).unwrap();
+    let slot = LocalRoot::new();
+    let expiry = Arc::new(Deadline::default()) as Arc<dyn CopyExpiry>;
+    slot.install(Arc::new(index), expiry, GENERATION, Origin::Load)
+        .unwrap();
+    let anchors = validator(scratch.root_zone.anchor());
+    let namespace = scratch.primed(&slot, Some(Arc::clone(&anchors)));
+    let walked = walk(&namespace, "www.com", RecordType::A).await.unwrap();
+    assert!(matches!(validation(&walked), Validation::Bogus(_)));
+    assert_eq!(scratch.root.queries(), 0);
+    let link = anchors.chain.get(&name("com"), std::time::Instant::now());
+    let link = link.expect("a link of com");
+    assert!(matches!(link.link(), crate::chain::Link::Bogus(_)));
+    assert_eq!(link.copy(), Some(GENERATION));
+    assert_eq!(stored_com(&namespace).signer(), &Signer::Unknown);
 }

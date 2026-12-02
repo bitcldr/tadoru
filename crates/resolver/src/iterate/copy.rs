@@ -13,6 +13,11 @@
 //! server lame and stores no servers of the root, because the root delegation of the copy is not
 //! in the store and must not replace a primed one. It counts as one exchange of the walk, so the
 //! bounds of a walk are the same with the copy as without it.
+//!
+//! What the walk takes from the copy keeps the generation of the copy: each set of a referral, with
+//! its DS evidence, and the root delegation of the copy. So does the reply, which [`Walk`] records
+//! where its records go into the answer, and which a chain reply then carries. A chase that judges
+//! such evidence later, or in another walk, still knows where it came from.
 
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
@@ -70,7 +75,7 @@ impl Iteration {
     /// The root delegation of the copy in force, made now. It writes nothing to the store, so a
     /// fall back finds the store as priming left it.
     pub(super) fn copy_root(&self, now: StdInstant) -> Option<Delegation> {
-        self.copy_in_force()?.index().root_delegation(now)
+        root_of(&*self.copy_in_force()?, now)
     }
 
     /// The deepest zone at or below `closest` that holds `name` and is failing, less the root
@@ -165,7 +170,7 @@ impl Iteration {
                     Step::read_with(&reply, asked, arrived, self.stray);
                 match step {
                     Step::Referred(child) if follows(&child, &asking.question) => {
-                        Some(Step::Referred(child))
+                        Some(Step::Referred(child.with_copy(copy.generation())))
                     }
                     Step::StopShortening(said) if query == Query::Shortened => {
                         Some(Step::StopShortening(said))
@@ -194,6 +199,7 @@ impl Iteration {
             step,
             from: COPY,
             arrived,
+            copy: Some(copy.generation()),
         }))
     }
 
@@ -213,7 +219,7 @@ impl Iteration {
             return None;
         }
         let copy = self.copy_in_force()?;
-        let zone = copy.index().root_delegation(now)?;
+        let zone = root_of(&copy, now)?;
         Some(self.probe_of_copy(&copy, &zone, request, deadline).await)
     }
 
@@ -246,4 +252,11 @@ impl Iteration {
         .ok()
         .map(|verdict| verdict.validation)
     }
+}
+
+/// The root delegation of `copy`, made at `now`, each of its sets tagged with the generation of the
+/// copy.
+fn root_of(copy: &Installed, now: StdInstant) -> Option<Delegation> {
+    let root = copy.index().root_delegation(now)?;
+    Some(root.with_copy(copy.generation()))
 }

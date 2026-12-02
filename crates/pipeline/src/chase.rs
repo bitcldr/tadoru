@@ -5,6 +5,8 @@ use crate::forward::Forwarder;
 use crate::policy::Policy;
 use crate::route::{ChainRoute, Route, RouteKind, RouteWalk};
 use crate::row::chain_json;
+#[cfg(all(test, debug_assertions))]
+mod copy_tests;
 #[cfg(test)]
 mod holds_tests;
 use crate::answer::{Answer, Cost};
@@ -917,13 +919,16 @@ impl Forwarder {
     /// The reply to one chain question from this route, with DO and CD set: from the upstreams,
     /// or from the walk. `None` where no usable reply came. Nothing here judges it, because the
     /// chase checks the sets it asked for itself. It reads no cache and writes none.
+    ///
+    /// With the reply comes the generation of the local copy of the root that gave it, where the
+    /// walk of the route took it from one.
     async fn ask_chain(
         &self,
         question: &Question<'static>,
         deadline: tokio::time::Instant,
         offer: &resolver::Offer,
         path: &mut resolver::Path,
-    ) -> Result<Message<'static>, Unjudged> {
+    ) -> Result<(Message<'static>, Option<resolver::CopyGeneration>), Unjudged> {
         let kind = match question.qtype {
             RecordType::DS => "ds",
             RecordType::DNSKEY => "dnskey",
@@ -934,13 +939,15 @@ impl Forwarder {
             None => "ordinary",
         };
         counter!(telemetry::DNSSEC_CHAIN_QUESTIONS, "type" => kind, "route" => route).increment(1);
-        self.ask_unjudged(question, deadline, offer, path).await
+        self.ask_unjudged_tagged(question, deadline, offer, path)
+            .await
     }
 
     /// [`Self::ask_chain`], with the reply shared, as the single flight of the chain store hands
     /// it on: its TTL counts from now, and it carries `seen`, the count of flushes that the
     /// resolution of the chase that asked started under, and the epoch of `store`, the store of
-    /// its flight, read before it asks.
+    /// its flight, read before it asks. It carries the tag of the copy of the root that gave it, so
+    /// the links proved from it, and every waiter of its flight, keep where it came from.
     async fn ask_chain_until(
         &self,
         question: &Question<'static>,
@@ -953,7 +960,9 @@ impl Forwarder {
         let epoch = store.epoch();
         self.ask_chain(question, deadline, offer, path)
             .await
-            .map(|message| resolver::ChainReply::new(message, Instant::now(), seen, epoch))
+            .map(|(message, copy)| {
+                resolver::ChainReply::new(message, Instant::now(), seen, epoch).with_copy(copy)
+            })
     }
 
     /// Ask this route one question with DO and CD set, and give back the reply nobody judged.
@@ -996,6 +1005,21 @@ impl Forwarder {
         offer: &resolver::Offer,
         path: &mut resolver::Path,
     ) -> Result<Message<'static>, Unjudged> {
+        self.ask_unjudged_tagged(question, until, offer, path)
+            .await
+            .map(|(message, _)| message)
+    }
+
+    /// [`Self::ask_unjudged`], with the generation of the local copy of the root that gave the
+    /// records of the reply, where the walk of the root took them from one. The walk of a stub and
+    /// the upstreams never read the copy, so they give none.
+    async fn ask_unjudged_tagged(
+        &self,
+        question: &Question<'static>,
+        until: tokio::time::Instant,
+        offer: &resolver::Offer,
+        path: &mut resolver::Path,
+    ) -> Result<(Message<'static>, Option<resolver::CopyGeneration>), Unjudged> {
         let request = Request {
             dnssec_ok: true,
             checking_disabled: true,
@@ -1027,7 +1051,7 @@ impl Forwarder {
                 )
                 .await
                 {
-                    Ok(Ok(walked)) => Ok(walked.reply),
+                    Ok(Ok(walked)) => Ok((walked.reply, None)),
                     Ok(Err(resolver::IterationError::StubExpired { .. })) => {
                         Err(Unjudged::StubExpired)
                     }
@@ -1054,7 +1078,7 @@ impl Forwarder {
                 })
                 .and_then(|reply| match resolver::is_failure_code(reply.rcode()) {
                     true => Err(Unjudged::Unknown),
-                    false => Ok(reply),
+                    false => Ok((reply, None)),
                 }),
         }
     }
