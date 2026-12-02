@@ -66,7 +66,7 @@ mod root;
 mod set;
 mod timers;
 
-pub use file::{COPY_FILE, CopyField, CopyHeader, CopyHeaderError, CopyReadError};
+pub use file::{COPY_FILE, CopyField, CopyHeader, CopyHeaderError, CopyMark, CopyReadError};
 pub use root::RootRecords;
 pub use timers::{CopyBounds, CopyBoundsError, CopyDeadline, CopyTimers};
 

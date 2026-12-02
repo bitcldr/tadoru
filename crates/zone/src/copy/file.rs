@@ -1,19 +1,26 @@
-//! The text of `secondary.zone`, the copy of a secondary on the disk: five header lines, then one
+//! The text of `secondary.zone`, the copy of a secondary on the disk: six header lines, then one
 //! line for each record of the copy.
 //!
 //! ```text
-//! ;tadoru secondary copy, form 1
+//! ;tadoru secondary copy, form 2
 //! ;serial=2026112901
 //! ;from=10.0.0.53:53
 //! ;transferred=2026-11-29T10:00:00Z
 //! ;expires=2026-12-06T10:00:00Z
+//! ;zonemd=verified 1 1
 //! ```
 //!
 //! Each header line is a comment to the reader of a master file, so the whole text reads as one.
-//! `expires` is the deadline that the load of the copy set. Each record is a record as the primary
-//! sent it ([`Copy::received`]), on one line: the owner in full, its own lifetime, the class, the
-//! type and the data. So the text needs no `$ORIGIN` and no `$TTL`, and a set keeps the lifetimes
-//! that its primary sent.
+//! `expires` is the deadline that the load of the copy set. `zonemd` is the mark of the copy
+//! ([`CopyMark`]): what the ZONEMD verification of its load found. The mark is written with the
+//! copy, in the same file, so a copy and its mark never part. The writer writes this form, form 2,
+//! alone. The reader also reads form 1, which an older build wrote: the same lines with no
+//! `zonemd`, so a copy of form 1 has no mark. A copy of form 1 whose sixth line is a line of the
+//! mark is refused, because no build wrote one. Any other first line is refused.
+//!
+//! Each record is a record as the primary sent it ([`Copy::received`]), on one line: the owner in
+//! full, its own lifetime, the class, the type and the data. So the text needs no `$ORIGIN` and no
+//! `$TTL`, and a set keeps the lifetimes that its primary sent.
 //!
 //! The data is the text form of [`Zone::master_line`] where that line reads back into the same
 //! record and is no longer than the generic form of RFC 3597 section 5, `\# <length> <hex>`. Else
@@ -28,6 +35,7 @@
 //! the bound that the writer and the reader of the file share. Pure: `zone-store` writes the file
 //! and reads it.
 
+use std::fmt;
 use std::net::SocketAddr;
 use std::time::SystemTime;
 
@@ -39,19 +47,28 @@ use crate::civil::{moment_of, moment_text};
 use crate::export::write_generic;
 use crate::master::{self, Files};
 use crate::record_line::is_record;
+use crate::zonemd::{HashAlgorithm, Scheme, ZonemdOutcome};
 use crate::{Zone, ZoneError, ZoneId, canonical_order, made_by_a_signer, read_line};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod mark_tests;
+
 /// The name of the file, which a refusal of one of its lines names.
 pub const COPY_FILE: &str = "secondary.zone";
 
-/// The first line of the text, with the form of the text.
-const FORM: &str = ";tadoru secondary copy, form 1";
+/// The first line of a text of form 1, which an older build wrote: five header lines, with no mark.
+const FORM_1: &str = ";tadoru secondary copy, form 1";
 
-/// The most octets of the header lines: five lines, of which the longest holds an IPv6 address
+/// The first line of a text of form 2, the one form that this build writes: six header lines, of
+/// which the last holds the mark.
+const FORM_2: &str = ";tadoru secondary copy, form 2";
+
+/// The most octets of the header lines: six lines, of which the longest holds an IPv6 address
 /// with its zone and its port.
 const HEADER: usize = 512;
 
@@ -77,14 +94,88 @@ impl Copy {
     pub const MAX_TEXT: u64 = HEADER as u64 + crate::MAX_RECORDS as u64 * Self::MAX_LINE as u64;
 }
 
+/// The mark of a copy: what the ZONEMD verification of the load of the copy found, which the line
+/// `;zonemd=` of its `secondary.zone` holds. A start reads it to tell a copy that this server
+/// verified, which the disk then changed, from a copy that no build verified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyMark {
+    /// `verified <scheme> <algorithm>`: a record of this pair verified the copy. The line holds
+    /// the numbers of the two registries of RFC 8976, such as `verified 1 1` for SHA-384.
+    Verified {
+        scheme: Scheme,
+        algorithm: HashAlgorithm,
+    },
+    /// `absent`: the apex held no ZONEMD record.
+    Absent,
+    /// `unsupported`: every apex ZONEMD record had a pair that this build does not support.
+    Unsupported,
+    /// `off`: no verification ran, because the value of the zone was `off`.
+    Off,
+}
+
+impl CopyMark {
+    /// The mark of a copy that loads after a verification that found `outcome`. `None` for
+    /// [`ZonemdOutcome::Failed`]: a copy that fails its verification never loads, so no file holds
+    /// its mark.
+    pub fn of(outcome: &ZonemdOutcome) -> Option<Self> {
+        match outcome {
+            ZonemdOutcome::Verified { scheme, algorithm } => Some(Self::Verified {
+                scheme: *scheme,
+                algorithm: *algorithm,
+            }),
+            ZonemdOutcome::Absent => Some(Self::Absent),
+            ZonemdOutcome::Unsupported { .. } => Some(Self::Unsupported),
+            ZonemdOutcome::Failed(_) => None,
+        }
+    }
+
+    /// The mark that `text` holds, or `None` where `text` is not the very text that the mark
+    /// writes: `verified`, one space, the number of a scheme that this build supports, one space
+    /// and the number of a supported algorithm, each in decimal with no leading zero, or
+    /// `absent`, `unsupported` or `off`. The case counts, and no space comes before or after.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mark = match text {
+            "absent" => Self::Absent,
+            "unsupported" => Self::Unsupported,
+            "off" => Self::Off,
+            _ => {
+                let (scheme, algorithm) = text.strip_prefix("verified ")?.split_once(' ')?;
+                Self::Verified {
+                    scheme: Scheme::from_value(scheme.parse().ok()?)?,
+                    algorithm: HashAlgorithm::from_value(algorithm.parse().ok()?)?,
+                }
+            }
+        };
+        // A number with a leading zero or a `+` reads as the number, and writes back without
+        // them. So the text must be the very one that the mark writes.
+        (mark.to_string() == text).then_some(mark)
+    }
+}
+
+/// The text of the mark in its line: `verified 1 1`, `absent`, `unsupported` or `off`.
+impl fmt::Display for CopyMark {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Verified { scheme, algorithm } => {
+                write!(f, "verified {} {}", scheme.value(), algorithm.value())
+            }
+            Self::Absent => f.write_str("absent"),
+            Self::Unsupported => f.write_str("unsupported"),
+            Self::Off => f.write_str("off"),
+        }
+    }
+}
+
 /// The header lines of `secondary.zone`: the serial of the copy, the primary that gave it, the time
-/// of its transfer, and the deadline that its load set. Each time is in whole seconds.
+/// of its transfer, the deadline that its load set, and its mark. Each time is in whole seconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyHeader {
     serial: Serial,
     from: SocketAddr,
     transferred: SystemTime,
     expires: SystemTime,
+    /// `None` for a text of form 1.
+    mark: Option<CopyMark>,
 }
 
 /// A field of the header of `secondary.zone`, in the order of its lines.
@@ -94,11 +185,13 @@ pub enum CopyField {
     From,
     Transferred,
     Expires,
+    /// The mark, on line 6 of a text of form 2 alone.
+    Zonemd,
 }
 
 impl CopyField {
-    /// The fields, in the order of the lines after the first.
-    const ALL: [Self; 4] = [Self::Serial, Self::From, Self::Transferred, Self::Expires];
+    /// The fields of every form, in the order of the lines after the first.
+    const DATED: [Self; 4] = [Self::Serial, Self::From, Self::Transferred, Self::Expires];
 
     /// The key of the field in its line.
     pub fn key(self) -> &'static str {
@@ -107,6 +200,7 @@ impl CopyField {
             Self::From => "from",
             Self::Transferred => "transferred",
             Self::Expires => "expires",
+            Self::Zonemd => "zonemd",
         }
     }
 }
@@ -114,8 +208,9 @@ impl CopyField {
 /// Why the header lines of a `secondary.zone` did not read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum CopyHeaderError {
-    /// The first line is not the first line of a copy of this form.
-    #[error("line 1 is not `;tadoru secondary copy, form 1`")]
+    /// The first line is not the first line of a copy of form 1 or form 2, such as a copy of a
+    /// later form that a newer build wrote.
+    #[error("line 1 is not `;tadoru secondary copy, form 1` or `;tadoru secondary copy, form 2`")]
     Form,
     /// The line of a field is missing, names another key, or holds a value that does not read.
     #[error("line {line} does not hold `;{}=` with a value that reads", field.key())]
@@ -143,31 +238,52 @@ pub enum CopyReadError {
 }
 
 impl CopyHeader {
-    /// The header lines at the start of `text`, the five lines of the module documentation, each
-    /// ended by a line feed, with no space and no other key. A serial is decimal digits alone, and
-    /// a time is `YYYY-MM-DDTHH:MM:SSZ`.
+    /// The header lines at the start of `text`, the lines of the module documentation, each
+    /// ended by a line feed, with no space and no other key: six lines for form 2, and five with no
+    /// mark for form 1, whose sixth line must not be a line of the mark. A serial is decimal digits
+    /// alone, a time is `YYYY-MM-DDTHH:MM:SSZ`, and a mark is a text that [`CopyMark::parse`]
+    /// reads.
     pub fn read(text: &str) -> Result<Self, CopyHeaderError> {
         let mut lines = text.split_inclusive('\n');
-        if lines.next() != Some(&format!("{FORM}\n")[..]) {
-            return Err(CopyHeaderError::Form);
-        }
-        let mut values = [""; 4];
-        for (at, field) in CopyField::ALL.into_iter().enumerate() {
-            let refused = CopyHeaderError::Field {
-                line: at + 2,
-                field,
-            };
-            values[at] = lines
+        let marked = match lines.next().and_then(|line| line.strip_suffix('\n')) {
+            Some(FORM_1) => false,
+            Some(FORM_2) => true,
+            _ => return Err(CopyHeaderError::Form),
+        };
+        let mut value = |line: usize, field: CopyField| {
+            lines
                 .next()
-                .and_then(|line| line.strip_suffix('\n'))
-                .and_then(|line| line.strip_prefix(';'))
-                .and_then(|line| line.strip_prefix(field.key()))
-                .and_then(|line| line.strip_prefix('='))
-                .ok_or(refused)?;
+                .and_then(|text| text.strip_suffix('\n'))
+                .and_then(|text| text.strip_prefix(';'))
+                .and_then(|text| text.strip_prefix(field.key()))
+                .and_then(|text| text.strip_prefix('='))
+                .ok_or(CopyHeaderError::Field { line, field })
+        };
+        let mut values = [""; 4];
+        for (at, field) in CopyField::DATED.into_iter().enumerate() {
+            values[at] = value(at + 2, field)?;
+        }
+        // The mark is the line after the dated fields.
+        let mark_line = CopyField::DATED.len() + 2;
+        let mark = match marked {
+            true => Some(value(mark_line, CopyField::Zonemd)?),
+            false => None,
+        };
+        // No build wrote a line of the mark into form 1. Such a line says that the first line was
+        // changed from form 2, so the copy is damaged, and it must not read as a copy with no mark.
+        if !marked
+            && lines
+                .next()
+                .is_some_and(|line| line.starts_with(";zonemd="))
+        {
+            return Err(CopyHeaderError::Field {
+                line: mark_line,
+                field: CopyField::Zonemd,
+            });
         }
         let refused = |at: usize| CopyHeaderError::Field {
             line: at + 2,
-            field: CopyField::ALL[at],
+            field: CopyField::DATED[at],
         };
         let [serial, from, transferred, expires] = values;
         let serial = Some(serial)
@@ -177,11 +293,19 @@ impl CopyHeader {
         let from = from.parse::<SocketAddr>().map_err(|_| refused(1))?;
         let transferred = moment_of(transferred).ok_or_else(|| refused(2))?;
         let expires = moment_of(expires).ok_or_else(|| refused(3))?;
+        let mark = match mark {
+            Some(text) => Some(CopyMark::parse(text).ok_or(CopyHeaderError::Field {
+                line: mark_line,
+                field: CopyField::Zonemd,
+            })?),
+            None => None,
+        };
         Ok(Self {
             serial: Serial::new(serial),
             from,
             transferred: moment(transferred),
             expires: moment(expires),
+            mark,
         })
     }
 
@@ -205,33 +329,28 @@ impl CopyHeader {
         self.expires
     }
 
-    /// The five header lines, each ended by a line feed.
-    fn to_text(&self) -> String {
-        let time = |at: SystemTime| moment_text(whole_seconds(at));
-        format!(
-            "{FORM}\n;serial={}\n;from={}\n;transferred={}\n;expires={}\n",
-            self.serial.value(),
-            self.from,
-            time(self.transferred),
-            time(self.expires),
-        )
+    /// The mark of the copy, or `None` for a text of form 1, which an older build wrote and no
+    /// build marked.
+    pub fn mark(&self) -> Option<CopyMark> {
+        self.mark
     }
 }
 
 impl Copy {
     /// The text of `secondary.zone` for this copy, which the primary `from` gave in a transfer that
-    /// ended at `transferred`, and whose load sets the deadline `expires`: the header lines with
-    /// the serial of the copy, then the line of each record as the primary sent it, in canonical
-    /// order (RFC 4034 section 6.1), in the text form or the generic form of the module
-    /// documentation. At most [`Copy::MAX_TEXT`] octets.
+    /// ended at `transferred`, whose load sets the deadline `expires`, and whose verification gave
+    /// the mark `mark`: the header lines of form 2 with the serial of the copy, then the line of
+    /// each record as the primary sent it, in canonical order (RFC 4034 section 6.1), in the text
+    /// form or the generic form of the module documentation. At most [`Copy::MAX_TEXT`] octets.
     pub fn to_text(
         &self,
         from: SocketAddr,
         transferred: SystemTime,
         expires: SystemTime,
+        mark: CopyMark,
     ) -> String {
-        let header = header_of(self.zone.soa.serial, from, transferred, expires);
-        text_of(&header, self.received())
+        let header = header_text(self.zone.soa.serial, from, transferred, expires, mark);
+        text_of(header, self.received())
     }
 
     /// The copy of the zone `id` at `apex` that `text`, the text of a `secondary.zone`, holds, with
@@ -253,17 +372,19 @@ impl Copy {
 
 impl RootRecords {
     /// The text of `secondary.zone` for this copy of the root, as [`Copy::to_text`] writes the
-    /// text of a copy: the header lines, then the line of each record in canonical order, each
-    /// record that a signer makes in the generic form. At most [`Copy::MAX_TEXT`] octets, because
-    /// the copy holds at most [`MAX_RECORDS`](crate::MAX_RECORDS) records.
+    /// text of a copy: the header lines of form 2 with the mark `mark`, then the line of each
+    /// record in canonical order, each record that a signer makes in the generic form. At most
+    /// [`Copy::MAX_TEXT`] octets, because the copy holds at most
+    /// [`MAX_RECORDS`](crate::MAX_RECORDS) records.
     pub fn to_text(
         &self,
         from: SocketAddr,
         transferred: SystemTime,
         expires: SystemTime,
+        mark: CopyMark,
     ) -> String {
-        let header = header_of(self.serial(), from, transferred, expires);
-        text_of(&header, self.received())
+        let header = header_text(self.serial(), from, transferred, expires, mark);
+        text_of(header, self.received())
     }
 
     /// The copy of the root of the zone `id` that `text`, the text of a `secondary.zone`, holds,
@@ -278,33 +399,34 @@ impl RootRecords {
     }
 }
 
-/// The header of a copy at `serial`, each time in whole seconds.
-fn header_of(
+/// The six header lines of form 2 of a copy at `serial`, each ended by a line feed, each time in
+/// whole seconds. The writer writes no other form, so every copy that it writes holds its mark.
+fn header_text(
     serial: Serial,
     from: SocketAddr,
     transferred: SystemTime,
     expires: SystemTime,
-) -> CopyHeader {
-    CopyHeader {
-        serial,
-        from,
-        transferred: moment(whole_seconds(transferred)),
-        expires: moment(whole_seconds(expires)),
-    }
+    mark: CopyMark,
+) -> String {
+    let time = |at: SystemTime| moment_text(whole_seconds(at));
+    format!(
+        "{FORM_2}\n;serial={}\n;from={from}\n;transferred={}\n;expires={}\n;zonemd={mark}\n",
+        serial.value(),
+        time(transferred),
+        time(expires),
+    )
 }
 
 /// The text of a copy: the lines of `header`, then the line of each of `records` in canonical
 /// order, each ended by a line feed.
-fn text_of<'r>(header: &CopyHeader, records: impl Iterator<Item = &'r Record<'static>>) -> String {
+fn text_of<'r>(header: String, records: impl Iterator<Item = &'r Record<'static>>) -> String {
     let mut records: Vec<_> = records.collect();
     records.sort_by(|one, other| canonical_order(one, other));
-    records
-        .into_iter()
-        .fold(header.to_text(), |mut text, record| {
-            text.push_str(&line_of(record));
-            text.push('\n');
-            text
-        })
+    records.into_iter().fold(header, |mut text, record| {
+        text.push_str(&line_of(record));
+        text.push('\n');
+        text
+    })
 }
 
 /// The header of `text`, the text of a `secondary.zone` of the zone `id` at `apex`, and its

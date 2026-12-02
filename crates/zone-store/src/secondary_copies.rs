@@ -1,8 +1,9 @@
 //! The files of the copy of a secondary zone in `STATE_ROOT/zones/<zone-id>/`:
 //!
 //! - `secondary.zone`, the copy as its transfer gave it, with header lines that name its serial,
-//!   its primary, the time of its transfer and the deadline that its load set
-//!   ([`zone::copy::Copy`] writes and reads the text);
+//!   its primary, the time of its transfer, the deadline that its load set and the mark of what
+//!   the ZONEMD verification of its load found ([`zone::copy::Copy`] writes and reads the text,
+//!   and [`CopyMark`] is the mark). A copy that an older build wrote has no mark;
 //! - `secondary.checked`, the last check that worked, a small TOML file that each such check
 //!   writes, so the copy is not written again for a check ([`Checked`]);
 //! - the temporary file of each, `.secondary.zone.<pid>.<n>.tmp` and
@@ -31,7 +32,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use dns_proto::{Name, Serial};
 use file_io::file_error::FileError;
 use zone::ZoneId;
-use zone::copy::{Copy, CopyHeader, CopyReadError};
+use zone::copy::{Copy, CopyHeader, CopyMark, CopyReadError};
 
 mod place;
 
@@ -40,6 +41,10 @@ pub use place::PlaceError;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod mark_tests;
 
 /// The name of the copy in the directory of its zone.
 pub const COPY: &str = zone::copy::COPY_FILE;
@@ -211,7 +216,8 @@ impl Checked {
     }
 }
 
-/// The copy of a secondary that a start read, with its header and its deadline.
+/// The copy of a secondary that a start read, with its header, which holds its mark, and its
+/// deadline.
 #[derive(Debug)]
 pub struct Stored {
     copy: Copy,
@@ -230,7 +236,8 @@ impl Stored {
         self.copy
     }
 
-    /// The header lines of the copy.
+    /// The header lines of the copy, with its mark ([`CopyHeader::mark`]), which is `None` for a
+    /// copy that an older build wrote.
     pub fn header(&self) -> &CopyHeader {
         &self.header
     }
@@ -277,11 +284,12 @@ pub struct Staged {
 }
 
 /// Write the copy `copy` of the zone `id`, which the primary `from` gave in a transfer that ended
-/// at `transferred`, and whose load sets the deadline `expires`, to a temporary file in the
-/// directory of the zone, and sync it. The directories up to the zone are made where they are
-/// missing, each with a sync of the directory above it. Nothing is in place until
-/// [`Staged::install`], so a crash before it leaves the copy that stood, and a stray temporary file
-/// that [`remove_strays`] deletes.
+/// at `transferred`, whose load sets the deadline `expires`, and whose ZONEMD verification gave
+/// the mark `mark`, to a temporary file in the directory of the zone, and sync it. The mark is in
+/// the same file as the copy, so the rename of [`Staged::install`] puts both in place at once.
+/// The directories up to the zone are made where they are missing, each with a sync of the
+/// directory above it. Nothing is in place until [`Staged::install`], so a crash before it leaves
+/// the copy that stood, and a stray temporary file that [`remove_strays`] deletes.
 pub fn stage(
     state_root: &Path,
     id: &ZoneId,
@@ -289,9 +297,10 @@ pub fn stage(
     from: SocketAddr,
     transferred: SystemTime,
     expires: SystemTime,
+    mark: CopyMark,
 ) -> Result<Staged, PlaceError> {
     let directory = place::made_zone(state_root, id)?;
-    let text = copy.to_text(from, transferred, expires);
+    let text = copy.to_text(from, transferred, expires, mark);
     let length = u64::try_from(text.len()).unwrap_or(u64::MAX);
     // The text of a copy is at most this bound, so the reader of a start takes every file that a
     // stage writes. The check holds the writer and the reader to the same bound.

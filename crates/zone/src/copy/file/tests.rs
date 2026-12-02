@@ -1,5 +1,6 @@
 //! The tests of the text of `secondary.zone`: the text of a copy octet for octet, its read back,
 //! each fault of the header lines, each fault of the body, and a round trip over seeded copies.
+//! The mark of a copy and the read of form 1 are in `mark_tests`.
 
 use std::time::Duration;
 
@@ -54,13 +55,17 @@ fn expires() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_551_200)
 }
 
-/// The text of the copy, written by hand: the header lines, then each record in canonical order
-/// with its owner in full and its own lifetime.
-const TEXT: &str = ";tadoru secondary copy, form 1\n\
+/// The mark of the copies of these tests, which hold no ZONEMD record.
+const MARK: CopyMark = CopyMark::Absent;
+
+/// The text of the copy, written by hand: the header lines of form 2, then each record in
+/// canonical order with its owner in full and its own lifetime.
+const TEXT: &str = ";tadoru secondary copy, form 2\n\
                     ;serial=2026112901\n\
                     ;from=10.0.0.53:53\n\
                     ;transferred=2026-11-29T10:00:00Z\n\
                     ;expires=2026-12-06T10:00:00Z\n\
+                    ;zonemd=absent\n\
                     home.arpa. 300 IN NS ns.home.arpa.\n\
                     home.arpa. 300 IN SOA ns.home.arpa. admin.home.arpa. 2026112901 3600 600 \
                     604800 300\n\
@@ -73,7 +78,7 @@ const TEXT: &str = ";tadoru secondary copy, form 1\n\
 /// The text of a copy is the header lines and one line for each record, octet for octet.
 #[test]
 fn a_copy_writes_its_header_and_one_line_for_each_record() {
-    assert_eq!(copy().to_text(from(), transferred(), expires()), TEXT);
+    assert_eq!(copy().to_text(from(), transferred(), expires(), MARK), TEXT);
 }
 
 /// The text reads back into the same copy, with its warnings, and the header that was written.
@@ -96,6 +101,7 @@ fn the_text_of_a_copy_reads_back_with_its_warnings() {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_795_946_400)
     );
     assert_eq!(header.expires(), expires());
+    assert_eq!(header.mark(), Some(MARK));
     assert_eq!(CopyHeader::read(TEXT).unwrap(), header);
 }
 
@@ -104,7 +110,7 @@ fn the_text_of_a_copy_reads_back_with_its_warnings() {
 #[test]
 fn a_primary_at_an_ipv6_address_reads_back() {
     let six: SocketAddr = "[2001:db8::53]:5300".parse().unwrap();
-    let text = copy().to_text(six, transferred(), expires());
+    let text = copy().to_text(six, transferred(), expires(), MARK);
     assert!(text.contains("\n;from=[2001:db8::53]:5300\n"), "{text}");
     assert_eq!(CopyHeader::read(&text).unwrap().from(), six);
 }
@@ -120,14 +126,23 @@ fn with_line(line: usize, with: &str) -> String {
         .collect()
 }
 
-/// Each fault of the first line refuses the text with `Form`.
+/// Each fault of the first line refuses the text with `Form`: a form that this build does not
+/// know, such as form 3 of a newer build, and each change of the line of form 1 or form 2.
 #[test]
 fn a_first_line_of_another_form_does_not_read() {
     for first in [
-        ";tadoru secondary copy, form 2",
+        ";tadoru secondary copy, form 3",
+        ";tadoru secondary copy, form 0",
+        ";tadoru secondary copy, form 12",
+        ";tadoru secondary copy, form 21",
+        ";tadoru secondary copy, form 02",
+        ";tadoru secondary copy, form 2 ",
+        ";tadoru secondary copy,  form 2",
         ";tadoru secondary copy,  form 1",
         "; tadoru secondary copy, form 1",
+        ";Tadoru secondary copy, form 2",
         ";tadoru secondary copy, form 1\r",
+        ";tadoru secondary copy, form 2\r",
         "",
     ] {
         let text = with_line(1, first);
@@ -142,14 +157,19 @@ fn a_first_line_of_another_form_does_not_read() {
         );
     }
     assert_eq!(CopyHeader::read(""), Err(CopyHeaderError::Form));
-    assert_eq!(
-        CopyHeader::read(";tadoru secondary copy, form 1"),
-        Err(CopyHeaderError::Form),
-        "no line feed"
-    );
+    for unended in [
+        ";tadoru secondary copy, form 1",
+        ";tadoru secondary copy, form 2",
+    ] {
+        assert_eq!(
+            CopyHeader::read(unended),
+            Err(CopyHeaderError::Form),
+            "no line feed"
+        );
+    }
     assert_eq!(
         CopyHeaderError::Form.to_string(),
-        "line 1 is not `;tadoru secondary copy, form 1`"
+        "line 1 is not `;tadoru secondary copy, form 1` or `;tadoru secondary copy, form 2`"
     );
 }
 
@@ -250,8 +270,8 @@ fn a_header_field_that_does_not_read_names_its_line() {
 #[test]
 fn a_record_line_that_does_not_read_names_its_line_in_the_file() {
     for (line, bad) in [
-        (8, "home.arpa. 300 IN MX ten alias.home.arpa."),
-        (12, "$INCLUDE other.zone"),
+        (9, "home.arpa. 300 IN MX ten alias.home.arpa."),
+        (13, "$INCLUDE other.zone"),
     ] {
         let text = with_line(line, bad);
         match Copy::read(id(), apex(), &text) {
@@ -266,7 +286,7 @@ fn a_record_line_that_does_not_read_names_its_line_in_the_file() {
             other => panic!("{bad}: {other:?}"),
         }
     }
-    let text = with_line(8, "home.arpa. 300 IN MX ten alias.home.arpa.");
+    let text = with_line(9, "home.arpa. 300 IN MX ten alias.home.arpa.");
     let Err(refused) = Copy::read(id(), apex(), &text) else {
         panic!("read");
     };
@@ -291,9 +311,9 @@ fn records_that_break_a_rule_of_a_copy_do_not_read() {
     // The reader of a master file refuses the type before any rule of a copy.
     assert!(matches!(
         Copy::read(id(), apex(), &signed),
-        Err(CopyReadError::Line(ZoneError::Line { line: 13, .. }))
+        Err(CopyReadError::Line(ZoneError::Line { line: 14, .. }))
     ));
-    let no_soa = with_line(7, "home.arpa. 300 IN TXT \"no soa\"");
+    let no_soa = with_line(8, "home.arpa. 300 IN TXT \"no soa\"");
     assert!(matches!(
         Copy::read(id(), apex(), &no_soa),
         Err(CopyReadError::Refused(CopyError::Zone(
@@ -379,14 +399,14 @@ fn every_drawn_copy_reads_back_from_its_text() {
             continue;
         };
         built += 1;
-        let written = copy.to_text(from(), transferred(), expires());
+        let written = copy.to_text(from(), transferred(), expires(), MARK);
         let (header, read) = Copy::read(id(), apex(), &written)
             .unwrap_or_else(|refused| panic!("seed {seed}: {refused}\n{written}"));
         // The text is in canonical order, so it is the same where the records, their case and
         // their lifetimes are. A set can hold its records in another order than the copy that
         // was written.
         assert_eq!(
-            read.to_text(from(), transferred(), expires()),
+            read.to_text(from(), transferred(), expires(), MARK),
             written,
             "seed {seed}"
         );
@@ -423,7 +443,7 @@ fn each_line_carries_the_lifetime_that_the_primary_sent() {
         ),
     )
     .unwrap();
-    let text = copy.to_text(from(), transferred(), expires());
+    let text = copy.to_text(from(), transferred(), expires(), MARK);
     for line in [
         "\nwww.home.arpa. 300 IN A 192.0.2.1\n",
         "\nwww.home.arpa. 60 IN A 192.0.2.2\n",
@@ -481,7 +501,7 @@ fn a_record_that_no_text_form_holds_reads_back_in_the_generic_form() {
         wire("d.home.arpa", RecordType::HINFO, "01410142"),
     ])
     .unwrap();
-    let text = copy.to_text(from(), transferred(), expires());
+    let text = copy.to_text(from(), transferred(), expires(), MARK);
     for line in [
         "\na.home.arpa. 300 IN HINFO \\# 2 0141\n",
         "\nb.home.arpa. 300 IN SSHFP \\# 3 040201\n",
@@ -521,7 +541,7 @@ fn a_zonemd_goes_on_one_line_and_a_short_one_reads_back_in_the_generic_form() {
         wire("b.home.arpa", RecordType::ZONEMD, "0000000701"),
     ])
     .unwrap();
-    let text = copy.to_text(from(), transferred(), expires());
+    let text = copy.to_text(from(), transferred(), expires(), MARK);
     let full = format!("home.arpa. 300 IN ZONEMD 2018031500 1 1 {digest}\n");
     let short = "a.home.arpa. 300 IN ZONEMD \\# 17 000000070101000102030405060708090A\n";
     let opaque = "b.home.arpa. 300 IN ZONEMD \\# 5 0000000701\n";
@@ -544,7 +564,7 @@ fn a_zonemd_goes_on_one_line_and_a_short_one_reads_back_in_the_generic_form() {
     assert!(is_record(&read_line(full.trim()).unwrap(), at_apex));
     let base = copy_with(Vec::new())
         .unwrap()
-        .to_text(from(), transferred(), expires());
+        .to_text(from(), transferred(), expires(), MARK);
     assert!(Zone::read(id(), apex(), &format!("{base}{full}")).is_ok());
     // The older build wrote the same opaque data under the number of the type.
     let numbered = "b.home.arpa. 300 IN TYPE63 \\# 5 0000000101\n";
@@ -600,7 +620,7 @@ fn more_records_that_no_text_form_holds_read_back() {
             Ok(copy) => copy,
             Err(refused) => panic!("{rtype}: {refused}"),
         };
-        let text = copy.to_text(from(), transferred(), expires());
+        let text = copy.to_text(from(), transferred(), expires(), MARK);
         let (_, read) = Copy::read(id(), apex(), &text)
             .unwrap_or_else(|refused| panic!("{rtype}: {refused}\n{text}"));
         assert!(read.received().eq(copy.received()), "{rtype}\n{text}");
@@ -614,7 +634,7 @@ fn more_records_that_no_text_form_holds_read_back() {
 fn a_generic_form_that_does_not_read_is_refused() {
     let base = copy_with(Vec::new())
         .unwrap()
-        .to_text(from(), transferred(), expires());
+        .to_text(from(), transferred(), expires(), MARK);
     for bad in [
         "a.home.arpa. 300 IN HINFO \\# 3 0141",
         "a.home.arpa. 300 IN HINFO \\# 2 01 41 00",
@@ -627,7 +647,7 @@ fn a_generic_form_that_does_not_read_is_refused() {
         assert!(
             matches!(
                 Copy::read(id(), apex(), &text),
-                Err(CopyReadError::Line(ZoneError::Line { line: 9, .. }))
+                Err(CopyReadError::Line(ZoneError::Line { line: 10, .. }))
             ),
             "{bad}"
         );
@@ -695,7 +715,7 @@ fn the_longest_line_of_a_copy_is_within_its_bound() {
 fn the_reader_of_a_copy_takes_its_text_to_its_bound() {
     let text = copy_with(Vec::new())
         .unwrap()
-        .to_text(from(), transferred(), expires());
+        .to_text(from(), transferred(), expires(), MARK);
     assert!(master::read_files(&Files::for_copy(&text, text.len()), &apex()).is_ok());
     let refused = master::read_files(&Files::for_copy(&text, text.len() - 1), &apex())
         .expect_err("one octet past the bound");

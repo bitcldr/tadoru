@@ -1,7 +1,7 @@
 //! The tests of the files of a secondary: the stage and the install of a copy, the deadline of the
 //! two files after each crash point of a load and a check, a copy that does not read and goes
 //! aside, a stray temporary file, the places that are refused, a write that fails at each step, and
-//! the deletions.
+//! the deletions. The mark of a copy, and a copy of form 1 with none, are in `mark_tests`.
 
 use std::path::Path;
 
@@ -15,6 +15,9 @@ fn id() -> ZoneId {
 fn apex() -> Name<'static> {
     Name::from_text("corp.example").unwrap()
 }
+
+/// The mark of the copies of these tests, which hold no ZONEMD record.
+const MARK: CopyMark = CopyMark::Absent;
 
 fn from() -> SocketAddr {
     "10.0.0.53:53".parse().unwrap()
@@ -37,7 +40,7 @@ fn copy(serial: u32) -> Copy {
 
 /// The copy at `serial`, with the deadline `expires`, staged and installed.
 fn load(root: &Path, serial: u32, expires: SystemTime) {
-    stage(root, &id(), &copy(serial), from(), at(0), expires)
+    stage(root, &id(), &copy(serial), from(), at(0), expires, MARK)
         .unwrap()
         .install()
         .unwrap();
@@ -88,7 +91,7 @@ fn temporaries(root: &Path) -> Vec<String> {
 fn a_staged_copy_is_in_place_only_after_its_install() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let staged = stage(root, &id(), &copy(1), from(), at(0), at(600)).unwrap();
+    let staged = stage(root, &id(), &copy(1), from(), at(0), at(600), MARK).unwrap();
     assert_eq!(started(root), None, "nothing in place yet");
     let temporary = staged.path();
     let name = temporary.file_name().unwrap().to_str().unwrap().to_owned();
@@ -108,8 +111,8 @@ fn a_staged_copy_is_in_place_only_after_its_install() {
     let text = std::fs::read_to_string(path(root, &id())).unwrap();
     assert!(
         text.starts_with(
-            ";tadoru secondary copy, form 1\n;serial=1\n;from=10.0.0.53:53\n\
-             ;transferred=2026-11-29T10:00:00Z\n;expires=2026-11-29T10:10:00Z\n"
+            ";tadoru secondary copy, form 2\n;serial=1\n;from=10.0.0.53:53\n\
+             ;transferred=2026-11-29T10:00:00Z\n;expires=2026-11-29T10:10:00Z\n;zonemd=absent\n"
         ),
         "{text}"
     );
@@ -122,7 +125,7 @@ fn a_dropped_stage_deletes_its_temporary_file() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     load(root, 1, at(600));
-    drop(stage(root, &id(), &copy(2), from(), at(0), at(900)).unwrap());
+    drop(stage(root, &id(), &copy(2), from(), at(0), at(900), MARK).unwrap());
     assert_eq!(temporaries(root), Vec::<String>::new());
     assert_eq!(started(root), Some((1, at(600), None)));
 }
@@ -171,7 +174,7 @@ fn the_deadline_follows_the_two_files_after_each_crash_point() {
     assert_eq!(started(root), Some((1, t1, None)), "the check gives T1");
 
     // A crash before the rename.
-    std::mem::forget(stage(root, &id(), &copy(2), from(), at(0), t2).unwrap());
+    std::mem::forget(stage(root, &id(), &copy(2), from(), at(0), t2, MARK).unwrap());
     let strays = temporaries(root);
     assert_eq!(strays.len(), 1);
     assert_eq!(started(root), Some((1, t1, None)));
@@ -258,21 +261,36 @@ fn a_check_that_does_not_read_counts_for_nothing() {
 
 /// A copy whose header does not read, whose records break a rule of a copy, or which is not UTF-8
 /// is damaged: its read fails, it goes aside over an older one, and the next read finds no copy.
+/// So are a mark that does not read, a form that this build does not know, such as one that a
+/// newer build wrote, and a copy of form 2 whose first line names form 1.
 #[test]
 fn a_copy_that_does_not_read_goes_aside() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     load(root, 1, at(600));
     let good = std::fs::read_to_string(path(root, &id())).unwrap();
-    let cases: [(Vec<u8>, &str); 4] = [
+    let mark = "secondary.zone: line 6 does not hold `;zonemd=` with a value that reads";
+    let form = "secondary.zone: line 1 is not `;tadoru secondary copy, form 1` or \
+                `;tadoru secondary copy, form 2`";
+    let cases: [(Vec<u8>, &str); 9] = [
         (
             good.replace(";serial=1\n", ";serial=one\n").into_bytes(),
             "secondary.zone: line 2 does not hold `;serial=` with a value that reads",
         ),
+        (good.replacen(";tadoru", ";other", 1).into_bytes(), form),
+        (good.replacen("form 2", "form 3", 1).into_bytes(), form),
         (
-            good.replacen(";tadoru", ";other", 1).into_bytes(),
-            "secondary.zone: line 1 is not `;tadoru secondary copy, form 1`",
+            good.replace(";zonemd=absent\n", ";zonemd=verified 1 3\n")
+                .into_bytes(),
+            mark,
         ),
+        (
+            good.replace(";zonemd=absent\n", ";zonemd=Absent\n")
+                .into_bytes(),
+            mark,
+        ),
+        (good.replace(";zonemd=absent\n", "").into_bytes(), mark),
+        (good.replacen("form 2\n", "form 1\n", 1).into_bytes(), mark),
         (
             format!("{good}www.example.net. 300 IN A 192.0.2.9\n").into_bytes(),
             "example.net",
@@ -329,7 +347,7 @@ fn a_copy_past_the_text_of_a_zone_file_reads_back() {
         ));
     }
     let big = Copy::whole(id(), apex(), records).unwrap();
-    stage(root, &id(), &big, from(), at(0), at(600))
+    stage(root, &id(), &big, from(), at(0), at(600), MARK)
         .unwrap()
         .install()
         .unwrap();
@@ -463,7 +481,7 @@ fn a_place_that_is_not_a_file_of_its_own_is_refused() {
         Err(CopyUnread::Place(PlaceError::DirectoryLink(_)))
     ));
     assert!(matches!(
-        stage(&root, &id(), &copy(3), from(), at(0), at(900)),
+        stage(&root, &id(), &copy(3), from(), at(0), at(900), MARK),
         Err(PlaceError::DirectoryLink(_))
     ));
     assert!(matches!(
@@ -556,19 +574,19 @@ fn a_write_that_fails_at_each_step_leaves_what_it_says() {
 
     FAIL.with(|fail| *fail.borrow_mut() = Some(Fail::Write));
     assert!(matches!(
-        stage(root, &id(), &copy(2), from(), at(0), at(900)),
+        stage(root, &id(), &copy(2), from(), at(0), at(900), MARK),
         Err(PlaceError::Io { .. })
     ));
     assert_eq!(temporaries(root), Vec::<String>::new());
     assert_eq!(started(root), Some((1, at(600), None)));
 
-    let staged = stage(root, &id(), &copy(2), from(), at(0), at(900)).unwrap();
+    let staged = stage(root, &id(), &copy(2), from(), at(0), at(900), MARK).unwrap();
     FAIL.with(|fail| *fail.borrow_mut() = Some(Fail::Rename));
     assert!(matches!(staged.install(), Err(PlaceError::Io { .. })));
     assert_eq!(temporaries(root), Vec::<String>::new());
     assert_eq!(started(root), Some((1, at(600), None)));
 
-    let staged = stage(root, &id(), &copy(2), from(), at(0), at(900)).unwrap();
+    let staged = stage(root, &id(), &copy(2), from(), at(0), at(900), MARK).unwrap();
     FAIL.with(|fail| *fail.borrow_mut() = Some(Fail::Sync));
     let failed = staged.install();
     assert!(
@@ -614,7 +632,7 @@ fn the_files_of_a_zone_that_left_go() {
     let kept = ZoneId::new("kept").unwrap();
     let gone = ZoneId::new("gone").unwrap();
     for zone in [&kept, &gone] {
-        stage(root, zone, &copy(1), from(), at(0), at(600))
+        stage(root, zone, &copy(1), from(), at(0), at(600), MARK)
             .unwrap()
             .install()
             .unwrap();
@@ -649,7 +667,7 @@ fn the_sweep_goes_on_past_a_zone_that_fails() {
         ZoneId::new("ccc").unwrap(),
     );
     for zone in [&aaa, &bbb, &ccc] {
-        stage(&root, zone, &copy(1), from(), at(0), at(600))
+        stage(&root, zone, &copy(1), from(), at(0), at(600), MARK)
             .unwrap()
             .install()
             .unwrap();

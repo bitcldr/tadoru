@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use dns_proto::transfer::Difference;
 use dns_proto::{Class, RData, Record, RecordType, Serial};
 
-use super::super::{Copy, CopyReadError, ROOT_SOURCES};
+use super::super::{Copy, CopyMark, CopyReadError, ROOT_SOURCES};
 use super::*;
 use crate::{MAX_NAMES, MAX_RECORDS, Problem, master};
 
@@ -476,10 +476,16 @@ fn expires() -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_637_600)
 }
 
+/// The mark of a copy of the root that a verification by SHA-384 loaded.
+const MARK: CopyMark = CopyMark::Verified {
+    scheme: crate::zonemd::Scheme::Simple,
+    algorithm: crate::zonemd::HashAlgorithm::Sha384,
+};
+
 fn text_of_signed_root() -> String {
     with(Vec::new())
         .unwrap()
-        .to_text(from(), transferred(), expires())
+        .to_text(from(), transferred(), expires(), MARK)
 }
 
 /// The copy file of a signed root holds each record of its signer in the generic form, and reads
@@ -488,10 +494,11 @@ fn text_of_signed_root() -> String {
 #[test]
 fn a_copy_file_of_a_signed_root_reads_back_byte_for_byte() {
     let copy = with(Vec::new()).unwrap();
-    let text = copy.to_text(from(), transferred(), expires());
+    let text = copy.to_text(from(), transferred(), expires(), MARK);
     assert!(text.starts_with(
-        ";tadoru secondary copy, form 1\n;serial=2026113000\n;from=192.0.32.132:53\n\
-         ;transferred=2026-11-30T10:00:00Z\n;expires=2026-12-07T10:00:00Z\n"
+        ";tadoru secondary copy, form 2\n;serial=2026113000\n;from=192.0.32.132:53\n\
+         ;transferred=2026-11-30T10:00:00Z\n;expires=2026-12-07T10:00:00Z\n\
+         ;zonemd=verified 1 1\n"
     ));
     let line = ". 86400 IN RRSIG \\# 23 00060800000151806A00000069000000303900ABABABAB\n";
     assert!(text.contains(line), "{text}");
@@ -504,6 +511,7 @@ fn a_copy_file_of_a_signed_root_reads_back_byte_for_byte() {
     }
     let (header, back) = RootRecords::read(id(), &text).unwrap();
     assert_eq!(header.serial(), Serial::new(2_026_113_000));
+    assert_eq!(header.mark(), Some(MARK));
     assert_eq!(back, copy);
     assert_eq!(exact(back.received()), exact(copy.received()));
     assert!(back.received().all(|record| match record.record_type() {
@@ -512,7 +520,36 @@ fn a_copy_file_of_a_signed_root_reads_back_byte_for_byte() {
         RecordType::DNSKEY => matches!(record.rdata, RData::Dnskey(_)),
         _ => true,
     }));
-    assert_eq!(back.to_text(from(), transferred(), expires()), text);
+    assert_eq!(back.to_text(from(), transferred(), expires(), MARK), text);
+}
+
+/// A copy of the root writes each mark, reads it back, and refuses a mark that does not read, as a
+/// copy of a secondary does. A text of form 1 of the root reads with no mark.
+#[test]
+fn a_copy_of_the_root_holds_its_mark() {
+    let copy = with(Vec::new()).unwrap();
+    for mark in [MARK, CopyMark::Absent, CopyMark::Unsupported, CopyMark::Off] {
+        let text = copy.to_text(from(), transferred(), expires(), mark);
+        let (header, back) = RootRecords::read(id(), &text).unwrap();
+        assert_eq!((header.mark(), &back), (Some(mark), &copy), "{mark}");
+    }
+    let text = text_of_signed_root();
+    let bad = text.replacen(";zonemd=verified 1 1\n", ";zonemd=verified 1 9\n", 1);
+    assert_ne!(bad, text);
+    assert_eq!(
+        RootRecords::read(id(), &bad),
+        Err(CopyReadError::Header(
+            super::super::CopyHeaderError::Field {
+                line: 6,
+                field: super::super::CopyField::Zonemd,
+            }
+        ))
+    );
+    let older = text
+        .replacen("form 2\n", "form 1\n", 1)
+        .replacen(";zonemd=verified 1 1\n", "", 1);
+    let (header, back) = RootRecords::read(id(), &older).unwrap();
+    assert_eq!((header.mark(), back), (None, copy));
 }
 
 /// The reader of a copy takes RRSIG, NSEC and DNSKEY in the generic form, and a zone file refuses

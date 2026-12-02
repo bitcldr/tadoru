@@ -35,8 +35,9 @@
 //!   canonical order; then NSEC3 or NSEC3PARAM, the first; then two SOA records at the root, an SOA
 //!   below it, or none; else the records once by their identity, each in the form of its first copy
 //!   at the lowest lifetime of its copies, and the serial of the SOA.
-//! - A copy writes a text that reads back as the same copy, and the copy that reads back writes the
-//!   same text, so each record of a signer reads back as itself.
+//! - A copy writes a text that reads back as the same copy, with the mark that it wrote, and the
+//!   copy that reads back writes the same text, so each record of a signer reads back as itself.
+//!   The mark is one of the five, picked by the serial of the copy.
 //! - Where the model refuses a difference, `apply` refuses it with the same fault at the same place.
 //!   Where the model takes every difference, `apply` gives what `whole` gives for the records of the
 //!   model, the same copy or the same refusal.
@@ -58,7 +59,8 @@ use dns_proto::transfer::Difference;
 use dns_proto::{Class, Name, RData, Record, RecordType, Serial, Ttl};
 use zone::ZoneError;
 use zone::ZoneId;
-use zone::copy::{CopyApplyError, CopyError, RootRecords};
+use zone::copy::{CopyApplyError, CopyError, CopyMark, RootRecords};
+use zone::zonemd::{HashAlgorithm, Scheme};
 
 /// The owners of a drawn record: the root, two TLDs, one in another case, their glue, and a name
 /// two labels below a TLD that the root does not hold.
@@ -476,13 +478,29 @@ fuzz_target!(|data: &[u8]| {
         (whole, model) => panic!("whole gave {whole:?}, and the model {model:?}"),
     };
 
-    // The text of the copy reads back as the copy, and writes again as the same text.
+    // The text of the copy reads back as the copy with its mark, and writes again as the same
+    // text.
     let from: SocketAddr = "192.0.32.132:53".parse().expect("an address");
     let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_000_000);
-    let text = copy.to_text(from, at, at);
-    let (_, back) = RootRecords::read(id.clone(), &text).expect("the text of a copy reads");
+    let marks = [
+        CopyMark::Verified {
+            scheme: Scheme::Simple,
+            algorithm: HashAlgorithm::Sha384,
+        },
+        CopyMark::Verified {
+            scheme: Scheme::Simple,
+            algorithm: HashAlgorithm::Sha512,
+        },
+        CopyMark::Absent,
+        CopyMark::Unsupported,
+        CopyMark::Off,
+    ];
+    let mark = marks[usize::try_from(copy.serial().value()).unwrap_or_default() % marks.len()];
+    let text = copy.to_text(from, at, at, mark);
+    let (header, back) = RootRecords::read(id.clone(), &text).expect("the text of a copy reads");
     assert_eq!(back, copy);
-    assert_eq!(back.to_text(from, at, at), text);
+    assert_eq!(header.mark(), Some(mark));
+    assert_eq!(back.to_text(from, at, at, mark), text);
 
     let soa = copy
         .received()

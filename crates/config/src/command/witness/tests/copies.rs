@@ -151,6 +151,7 @@ pub(super) fn load_until(
         from,
         at(now),
         at(expires),
+        zone::copy::CopyMark::Off,
     )
     .unwrap();
     CopyLoad {
