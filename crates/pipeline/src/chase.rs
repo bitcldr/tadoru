@@ -6,6 +6,7 @@ use crate::policy::Policy;
 use crate::route::{ChainRoute, Route, RouteKind, RouteWalk};
 use crate::row::chain_json;
 #[cfg(all(test, debug_assertions))]
+#[path = "chase/tests/copy.rs"]
 mod copy_tests;
 #[cfg(test)]
 mod holds_tests;
