@@ -14279,6 +14279,39 @@
         "description": "Which list an export writes.",
         "enum": ["allow", "block"]
       },
+      "ExposureHealth": {
+        "type": "object",
+        "description": "One list that lets in more of the internet than an operator likely meant.",
+        "required": ["setting", "range", "reason"],
+        "properties": {
+          "address": {
+            "type": "string",
+            "description": "The entry of `listen` at a global address, as `listen` gives it, such as `\"1.2.3.4:53\"`.\nAbsent for `rate_bypass`, which holds on every listener."
+          },
+          "range": {
+            "type": "string",
+            "description": "The entry of the list that holds an address that is not global, for `private_range`, and\nthe family, `0.0.0.0/0` or `::/0`, for `every_public_address`."
+          },
+          "reason": {
+            "$ref": "#/components/schemas/ExposureReason",
+            "description": "Why the setting is named."
+          },
+          "setting": {
+            "$ref": "#/components/schemas/ExposureSetting",
+            "description": "The setting of `node.toml`."
+          }
+        }
+      },
+      "ExposureReason": {
+        "type": "string",
+        "description": "Why an entry of `exposure` names its setting.",
+        "enum": ["private_range", "every_public_address"]
+      },
+      "ExposureSetting": {
+        "type": "string",
+        "description": "The setting that an entry of `exposure` names.",
+        "enum": ["allow_recursion", "rate_bypass"]
+      },
       "Failure": {
         "type": "object",
         "description": "A change the server refused.",
@@ -14671,6 +14704,13 @@
           "expiry": {
             "$ref": "#/components/schemas/ExpiryHealth",
             "description": "What blocks the removal of records at their expiry times: the zone clock and the clock\ngate once, and each zone whose last sweep a check refused or that failed. Absent where\nnothing blocks, and on the answer that needs no credential."
+          },
+          "exposure": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExposureHealth"
+            },
+            "description": "Each list of `node.toml` that lets in more of the internet than an operator likely meant,\nas the server log warns at each start and each revision. An entry of `listen` at a global\naddress gets one entry for each range of `allow_recursion` of its family that holds an\naddress that is not global, such as `10.0.0.0/8`: a machine of the internet can forge such\na source over UDP and get recursion. It gets one entry alone where `allow_recursion` holds\nevery public address of its family. And `rate_bypass` gets one entry for each family of\nwhich it holds every public address. Nothing here is refused, and the server answers as the\nlists say. Absent where no list is named, and on the answer that needs no credential."
           },
           "last_failure": {
             "oneOf": [
@@ -18687,7 +18727,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/ZoneDefaults",
-                "description": "The values a zone gets where nobody wrote one: the lifetime of a record that the API adds,\nthe SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone.\nA `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted\nname, such as `zones.default_ttl`. Every key acts with no restart. `serial` acts on each\nchange that the server makes to a zone, `query_from` on each query, `transfer` on each zone\ntransfer and `notify` on each change of a serial. `default_ttl` and `ns_ttl` act on each\nrecord change and on `POST /api/zones`, and the rest on `POST /api/zones`."
+                "description": "The values a zone gets where nobody wrote one: the lifetime of a record that the API adds,\nthe SOA of a zone that the API creates, the scheme of the serial, and who may ask a zone.\nA `[zones]` table, after every setting above it. In a PATCH, one key at a time by its dotted\nname, such as `zones.default_ttl`. Every key acts with no restart. `serial` acts on each\nchange that the server makes to a zone, `query_from` on each query, `transfer` on each zone\ntransfer and `notify` on each change of a serial. `default_ttl` and `ns_ttl` act on each\nrecord change and on `POST /api/zones`. `min_refresh`, `max_refresh`, `min_retry` and\n`max_retry` bound the timers of a secondary zone, and `zonemd` says what its copy needs of\nits ZONEMD record. This build reads a secondary and does not serve one yet. The rest act on\n`POST /api/zones`."
               },
               {
                 "type": "null"
@@ -19090,6 +19130,34 @@
             "maximum": 2147483647,
             "minimum": 0
           },
+          "zones.max_refresh": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The most time between two checks of the serial of a secondary zone, in seconds, for each\nsecondary whose `zone.toml` names none. At least `min_refresh`, at most 2147483647, and\n86400 (one day) by default.",
+            "maximum": 2147483647,
+            "minimum": 60
+          },
+          "zones.max_retry": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The most time before a secondary zone tries again after a failed check, in seconds, for\neach secondary whose `zone.toml` names none. At least `min_retry`, at most 2147483647, and\n3600 by default.",
+            "maximum": 2147483647,
+            "minimum": 10
+          },
+          "zones.min_refresh": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The least time between two checks of the serial of a secondary zone, in seconds, for each\nsecondary whose `zone.toml` names none. The refresh of the SOA of its copy is held to it.\nBetween 60 and 2147483647, and 300 by default.",
+            "maximum": 2147483647,
+            "minimum": 60
+          },
+          "zones.min_retry": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The least time before a secondary zone tries again after a failed check, in seconds, for\neach secondary whose `zone.toml` names none. The retry of the SOA of its copy is held to it.\nBetween 10 and 2147483647, and 60 by default.",
+            "maximum": 2147483647,
+            "minimum": 10
+          },
           "zones.minimum": {
             "type": ["integer", "null"],
             "format": "int32",
@@ -19127,7 +19195,7 @@
           "zones.refresh": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "How often a secondary checks the serial of a created zone, in seconds. 60 to 2147483647,\nand 3600 by default.",
+            "description": "How often a secondary checks the serial of a created zone, in seconds. 60 to 2147483647,\nand 3600 by default. It is also the refresh of the SOA of a catalog zone of this server.",
             "maximum": 2147483647,
             "minimum": 60
           },
@@ -19138,7 +19206,7 @@
           "zones.retry": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "How long a secondary waits after a failed check, in seconds. 0 to 2147483647, and 900 by\ndefault.",
+            "description": "How long a secondary waits after a failed check, in seconds. 0 to 2147483647, and 900 by\ndefault. It is also the retry of the SOA of a catalog zone of this server.",
             "maximum": 2147483647,
             "minimum": 0
           },
@@ -19161,6 +19229,11 @@
             },
             "description": "The rules, 16 at most: one `[[zones.transfer.allow]]` block each in `server.toml`, and one\n`[[transfer.allow]]` block each in `zone.toml`. A client that one rule allows can transfer\nthe zone, where the `query_from` of the zone, and that of each zone of this server below\nit, hold the client too. No rule allows nobody.",
             "maxItems": 16
+          },
+          "zones.zonemd": {
+            "type": ["string", "null"],
+            "description": "What a copy of a secondary zone needs of its ZONEMD record (RFC 8976) to load, for each\nsecondary whose `zone.toml` names none: `off`, `verify` or `require`. `verify` by default:\na copy whose ZONEMD record this build can check must match it, and a copy with none loads.\nUnder `require`, only a copy that matches its ZONEMD record loads. `off` checks nothing.\nThis build reads the key and checks no copy yet.",
+            "enum": ["off", "verify", "require", null]
           }
         },
         "additionalProperties": false
@@ -20214,6 +20287,38 @@
             "maximum": 2147483647,
             "minimum": 0
           },
+          "max_refresh": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The most time between two checks of the serial of a secondary zone, in seconds, for each\nsecondary whose `zone.toml` names none. At least `min_refresh`, at most 2147483647, and\n86400 (one day) by default.",
+            "default": 86400,
+            "maximum": 2147483647,
+            "minimum": 60
+          },
+          "max_retry": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The most time before a secondary zone tries again after a failed check, in seconds, for\neach secondary whose `zone.toml` names none. At least `min_retry`, at most 2147483647, and\n3600 by default.",
+            "default": 3600,
+            "maximum": 2147483647,
+            "minimum": 10
+          },
+          "min_refresh": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The least time between two checks of the serial of a secondary zone, in seconds, for each\nsecondary whose `zone.toml` names none. The refresh of the SOA of its copy is held to it.\nBetween 60 and 2147483647, and 300 by default.",
+            "default": 300,
+            "maximum": 2147483647,
+            "minimum": 60
+          },
+          "min_retry": {
+            "type": ["integer", "null"],
+            "format": "int32",
+            "description": "The least time before a secondary zone tries again after a failed check, in seconds, for\neach secondary whose `zone.toml` names none. The retry of the SOA of its copy is held to it.\nBetween 10 and 2147483647, and 60 by default.",
+            "default": 60,
+            "maximum": 2147483647,
+            "minimum": 10
+          },
           "minimum": {
             "type": ["integer", "null"],
             "format": "int32",
@@ -20263,7 +20368,7 @@
           "refresh": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "How often a secondary checks the serial of a created zone, in seconds. 60 to 2147483647,\nand 3600 by default.",
+            "description": "How often a secondary checks the serial of a created zone, in seconds. 60 to 2147483647,\nand 3600 by default. It is also the refresh of the SOA of a catalog zone of this server.",
             "default": 3600,
             "maximum": 2147483647,
             "minimum": 60
@@ -20276,7 +20381,7 @@
           "retry": {
             "type": ["integer", "null"],
             "format": "int32",
-            "description": "How long a secondary waits after a failed check, in seconds. 0 to 2147483647, and 900 by\ndefault.",
+            "description": "How long a secondary waits after a failed check, in seconds. 0 to 2147483647, and 900 by\ndefault. It is also the retry of the SOA of a catalog zone of this server.",
             "default": 900,
             "maximum": 2147483647,
             "minimum": 0
@@ -20305,6 +20410,12 @@
                 "type": "null"
               }
             ]
+          },
+          "zonemd": {
+            "type": ["string", "null"],
+            "description": "What a copy of a secondary zone needs of its ZONEMD record (RFC 8976) to load, for each\nsecondary whose `zone.toml` names none: `off`, `verify` or `require`. `verify` by default:\na copy whose ZONEMD record this build can check must match it, and a copy with none loads.\nUnder `require`, only a copy that matches its ZONEMD record loads. `off` checks nothing.\nThis build reads the key and checks no copy yet.",
+            "default": "verify",
+            "enum": ["off", "verify", "require", null]
           }
         },
         "additionalProperties": false
@@ -20395,7 +20506,7 @@
           "first_serial": {
             "type": "integer",
             "format": "int32",
-            "description": "The first serial of the history of the apex in the serial witness: every serial that the\napex serves lies less than 2^31 past it. From the same copy as `served_serial`, and present\nwith it alone.",
+            "description": "The first serial of the history of the apex in the serial witness: every serial that the\napex serves lies less than 2^31 past it. From the same copy as `served_serial`, and present\nwith it alone, so absent for a secondary zone that holds no copy yet.",
             "minimum": 0
           },
           "frozen_since": {
@@ -20449,13 +20560,13 @@
           "serial": {
             "type": "integer",
             "format": "int32",
-            "description": "The serial of the SOA record of the zone. Absent for a stub zone, which serves no SOA of\nits own.",
+            "description": "The serial of the SOA record of the zone. Absent for a stub zone, which serves no SOA of\nits own, and for a secondary zone that holds no copy yet.",
             "minimum": 0
           },
           "served_serial": {
             "type": "integer",
             "format": "int32",
-            "description": "The last serial that the apex of the zone served, from its row in the serial witness. A\nzone of the apex never serves a serial behind it. The value is the last copy of the rows\nthat the witness published, so a write in flight can leave it behind the row on the disk\nfor a moment. It can be ahead of `serial`: the row is written before the zone serves its new\nserial, and a zone that the witness stops can hold a serial behind its row until its serial\nmoves. Present on `GET /api/zones/{id}` alone, for a zone whose apex has a row, fenced or\npast the bound too. A row stays after its zone goes, so a zone made again at the apex, under\nany id, counts from it.",
+            "description": "The last serial that the apex of the zone served, from its row in the serial witness. A\nzone of the apex never serves a serial behind it. The value is the last copy of the rows\nthat the witness published, so a write in flight can leave it behind the row on the disk\nfor a moment. It can be ahead of `serial`: the row is written before the zone serves its new\nserial, and a zone that the witness stops can hold a serial behind its row until its serial\nmoves. Present on `GET /api/zones/{id}` alone, for a zone whose apex has a row, fenced or\npast the bound too, and absent for a secondary zone that holds no copy yet, whatever row\nstands at its apex. A row stays after its zone goes, so a zone made again at the apex, under\nany id, counts from it.",
             "minimum": 0
           },
           "serving": {

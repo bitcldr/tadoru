@@ -230,7 +230,16 @@ const SECTION_KEYS: Record<SettingsFile, Record<string, readonly string[]>> = {
 // in the console. Until its entry lands, the page shows the setting read-only
 // in "Other settings". The change that adds the entry takes its key out.
 const WAITING: Record<SettingsFile, Record<string, string>> = {
-  server: {},
+  // The defaults of a secondary zone, which came with the replication of
+  // zones. The Zones tab of the DNS page takes them with the pages of zone
+  // replication, so each waits for its form entry there.
+  server: {
+    "zones.max_refresh": "a default of a secondary zone, whose form entry is not built yet",
+    "zones.max_retry": "a default of a secondary zone, whose form entry is not built yet",
+    "zones.min_refresh": "a default of a secondary zone, whose form entry is not built yet",
+    "zones.min_retry": "a default of a secondary zone, whose form entry is not built yet",
+    "zones.zonemd": "a default of a secondary zone, whose form entry is not built yet",
+  },
   node: {},
   blocking: {},
 }
@@ -854,6 +863,7 @@ test("each name of SECRETS is in the closed set of the secret routes, once, and 
   assert.ok(closed.length > 0, "the schema has no closed set of the names of the secrets")
   for (const name of names) assert.ok(closed.includes(name), `${name} is not a name of the secret routes`)
   assert.equal(new Set(names).size, names.length)
+  assert.deepEqual([...names].sort(), [...closed].sort(), "each name of the secret routes has its entry in SECRETS")
   const keys = new Set(FIELDS.map((field) => field.key))
   for (const name of names) {
     assert.ok(!keys.has(name), `${name} is a field`)

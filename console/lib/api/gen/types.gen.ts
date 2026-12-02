@@ -2162,6 +2162,40 @@ export type ExpiryZoneHealth = {
 export type ExportList = 'allow' | 'block';
 
 /**
+ * One list that lets in more of the internet than an operator likely meant.
+ */
+export type ExposureHealth = {
+    /**
+     * The entry of `listen` at a global address, as `listen` gives it, such as `"1.2.3.4:53"`.
+     * Absent for `rate_bypass`, which holds on every listener.
+     */
+    address?: string;
+    /**
+     * The entry of the list that holds an address that is not global, for `private_range`, and
+     * the family, `0.0.0.0/0` or `::/0`, for `every_public_address`.
+     */
+    range: string;
+    /**
+     * Why the setting is named.
+     */
+    reason: ExposureReason;
+    /**
+     * The setting of `node.toml`.
+     */
+    setting: ExposureSetting;
+};
+
+/**
+ * Why an entry of `exposure` names its setting.
+ */
+export type ExposureReason = 'private_range' | 'every_public_address';
+
+/**
+ * The setting that an entry of `exposure` names.
+ */
+export type ExposureSetting = 'allow_recursion' | 'rate_bypass';
+
+/**
  * A change the server refused.
  */
 export type Failure = {
@@ -2480,6 +2514,17 @@ export type Health = {
      * nothing blocks, and on the answer that needs no credential.
      */
     expiry?: ExpiryHealth;
+    /**
+     * Each list of `node.toml` that lets in more of the internet than an operator likely meant,
+     * as the server log warns at each start and each revision. An entry of `listen` at a global
+     * address gets one entry for each range of `allow_recursion` of its family that holds an
+     * address that is not global, such as `10.0.0.0/8`: a machine of the internet can forge such
+     * a source over UDP and get recursion. It gets one entry alone where `allow_recursion` holds
+     * every public address of its family. And `rate_bypass` gets one entry for each family of
+     * which it holds every public address. Nothing here is refused, and the server answers as the
+     * lists say. Absent where no list is named, and on the answer that needs no credential.
+     */
+    exposure?: Array<ExposureHealth>;
     last_failure?: Failure | null;
     /**
      * Each entry of `listen`, as `node.toml` writes it back: the address with its port, and `@`
@@ -6620,6 +6665,30 @@ export type ServerPatch = {
      */
     'zones.expire'?: number | null;
     /**
+     * The most time between two checks of the serial of a secondary zone, in seconds, for each
+     * secondary whose `zone.toml` names none. At least `min_refresh`, at most 2147483647, and
+     * 86400 (one day) by default.
+     */
+    'zones.max_refresh'?: number | null;
+    /**
+     * The most time before a secondary zone tries again after a failed check, in seconds, for
+     * each secondary whose `zone.toml` names none. At least `min_retry`, at most 2147483647, and
+     * 3600 by default.
+     */
+    'zones.max_retry'?: number | null;
+    /**
+     * The least time between two checks of the serial of a secondary zone, in seconds, for each
+     * secondary whose `zone.toml` names none. The refresh of the SOA of its copy is held to it.
+     * Between 60 and 2147483647, and 300 by default.
+     */
+    'zones.min_refresh'?: number | null;
+    /**
+     * The least time before a secondary zone tries again after a failed check, in seconds, for
+     * each secondary whose `zone.toml` names none. The retry of the SOA of its copy is held to it.
+     * Between 10 and 2147483647, and 60 by default.
+     */
+    'zones.min_retry'?: number | null;
+    /**
      * The lifetime of a negative answer from a created zone, in seconds (RFC 2308 section 4). 0
      * to 2147483647, and 300 by default.
      */
@@ -6654,7 +6723,7 @@ export type ServerPatch = {
     'zones.query_from'?: Array<string> | null;
     /**
      * How often a secondary checks the serial of a created zone, in seconds. 60 to 2147483647,
-     * and 3600 by default.
+     * and 3600 by default. It is also the refresh of the SOA of a catalog zone of this server.
      */
     'zones.refresh'?: number | null;
     /**
@@ -6667,7 +6736,7 @@ export type ServerPatch = {
     'zones.responsible'?: string | null;
     /**
      * How long a secondary waits after a failed check, in seconds. 0 to 2147483647, and 900 by
-     * default.
+     * default. It is also the retry of the SOA of a catalog zone of this server.
      */
     'zones.retry'?: number | null;
     /**
@@ -6688,6 +6757,14 @@ export type ServerPatch = {
      * it, hold the client too. No rule allows nobody.
      */
     'zones.transfer.allow'?: Array<TransferAllow> | null;
+    /**
+     * What a copy of a secondary zone needs of its ZONEMD record (RFC 8976) to load, for each
+     * secondary whose `zone.toml` names none: `off`, `verify` or `require`. `verify` by default:
+     * a copy whose ZONEMD record this build can check must match it, and a copy with none loads.
+     * Under `require`, only a copy that matches its ZONEMD record loads. `off` checks nothing.
+     * This build reads the key and checks no copy yet.
+     */
+    'zones.zonemd'?: 'off' | 'verify' | 'require' | null;
 };
 
 /**
@@ -7662,6 +7739,30 @@ export type ZoneDefaults = {
      */
     expire?: number | null;
     /**
+     * The most time between two checks of the serial of a secondary zone, in seconds, for each
+     * secondary whose `zone.toml` names none. At least `min_refresh`, at most 2147483647, and
+     * 86400 (one day) by default.
+     */
+    max_refresh?: number | null;
+    /**
+     * The most time before a secondary zone tries again after a failed check, in seconds, for
+     * each secondary whose `zone.toml` names none. At least `min_retry`, at most 2147483647, and
+     * 3600 by default.
+     */
+    max_retry?: number | null;
+    /**
+     * The least time between two checks of the serial of a secondary zone, in seconds, for each
+     * secondary whose `zone.toml` names none. The refresh of the SOA of its copy is held to it.
+     * Between 60 and 2147483647, and 300 by default.
+     */
+    min_refresh?: number | null;
+    /**
+     * The least time before a secondary zone tries again after a failed check, in seconds, for
+     * each secondary whose `zone.toml` names none. The retry of the SOA of its copy is held to it.
+     * Between 10 and 2147483647, and 60 by default.
+     */
+    min_retry?: number | null;
+    /**
      * The lifetime of a negative answer from a created zone, in seconds (RFC 2308 section 4). 0
      * to 2147483647, and 300 by default.
      */
@@ -7696,7 +7797,7 @@ export type ZoneDefaults = {
     query_from?: Array<string> | null;
     /**
      * How often a secondary checks the serial of a created zone, in seconds. 60 to 2147483647,
-     * and 3600 by default.
+     * and 3600 by default. It is also the refresh of the SOA of a catalog zone of this server.
      */
     refresh?: number | null;
     /**
@@ -7709,7 +7810,7 @@ export type ZoneDefaults = {
     responsible?: string | null;
     /**
      * How long a secondary waits after a failed check, in seconds. 0 to 2147483647, and 900 by
-     * default.
+     * default. It is also the retry of the SOA of a catalog zone of this server.
      */
     retry?: number | null;
     /**
@@ -7724,6 +7825,14 @@ export type ZoneDefaults = {
      */
     soa_ttl?: number | null;
     transfer?: ZoneTransfer | null;
+    /**
+     * What a copy of a secondary zone needs of its ZONEMD record (RFC 8976) to load, for each
+     * secondary whose `zone.toml` names none: `off`, `verify` or `require`. `verify` by default:
+     * a copy whose ZONEMD record this build can check must match it, and a copy with none loads.
+     * Under `require`, only a copy that matches its ZONEMD record loads. `off` checks nothing.
+     * This build reads the key and checks no copy yet.
+     */
+    zonemd?: 'off' | 'verify' | 'require' | null;
 };
 
 /**
@@ -7822,7 +7931,7 @@ export type ZoneRow = {
     /**
      * The first serial of the history of the apex in the serial witness: every serial that the
      * apex serves lies less than 2^31 past it. From the same copy as `served_serial`, and present
-     * with it alone.
+     * with it alone, so absent for a secondary zone that holds no copy yet.
      */
     first_serial?: number;
     /**
@@ -7892,7 +8001,7 @@ export type ZoneRow = {
     replication?: ReplicationRow;
     /**
      * The serial of the SOA record of the zone. Absent for a stub zone, which serves no SOA of
-     * its own.
+     * its own, and for a secondary zone that holds no copy yet.
      */
     serial?: number;
     /**
@@ -7902,7 +8011,8 @@ export type ZoneRow = {
      * for a moment. It can be ahead of `serial`: the row is written before the zone serves its new
      * serial, and a zone that the witness stops can hold a serial behind its row until its serial
      * moves. Present on `GET /api/zones/{id}` alone, for a zone whose apex has a row, fenced or
-     * past the bound too. A row stays after its zone goes, so a zone made again at the apex, under
+     * past the bound too, and absent for a secondary zone that holds no copy yet, whatever row
+     * stands at its apex. A row stays after its zone goes, so a zone made again at the apex, under
      * any id, counts from it.
      */
     served_serial?: number;
